@@ -54,24 +54,24 @@ constexpr ::fixy::TextView kOpenObligation{
 constexpr Report kLinearConsumedTwice{
     .kind = kConsumedTwice,
     .site = ::fixy::TextView{" in constexpr T fixy::Qtt<Grade, T>::consume() && [with auto Grade = "
-                             "foundation::algebra::lattices::QttGrade::One"}};
+                             "foundation::algebra::lattices::QttGrade{1, 1}"}};
 constexpr Report kAffineConsumedTwice{
     .kind = kConsumedTwice,
     .site = ::fixy::TextView{" in constexpr T fixy::Qtt<Grade, T>::consume() && [with auto Grade = "
-                             "foundation::algebra::lattices::QttGrade::AtMostOne"}};
+                             "foundation::algebra::lattices::QttGrade{0, 1}"}};
 constexpr Report kLinearReadAfterConsume{
     .kind = kReadAfterConsume,
     .site = ::fixy::TextView{" in constexpr const T& fixy::Qtt<Grade, T>::peek() const & [with auto Grade = "
-                             "foundation::algebra::lattices::QttGrade::One"}};
+                             "foundation::algebra::lattices::QttGrade{1, 1}"}};
 constexpr Report kAffineReadAfterConsume{
     .kind = kReadAfterConsume,
     .site = ::fixy::TextView{" in constexpr const T& fixy::Qtt<Grade, T>::peek() const & [with auto Grade = "
-                             "foundation::algebra::lattices::QttGrade::AtMostOne"}};
+                             "foundation::algebra::lattices::QttGrade{0, 1}"}};
 constexpr Report kAffineWrittenAfterConsume{
     .kind = kWrittenAfterConsume,
     .site = ::fixy::TextView{" in constexpr T& fixy::Qtt<Grade, T>::peek_mut() & requires  Grade != "
-                             "foundation::algebra::lattices::QttGrade::One [with auto Grade = "
-                             "foundation::algebra::lattices::QttGrade::AtMostOne"}};
+                             "(foundation::algebra::lattices::QttGrade::One) [with auto Grade = "
+                             "foundation::algebra::lattices::QttGrade{0, 1}"}};
 constexpr Report kNeverDischargedAtScopeEnd{
     .kind = kOpenObligation,
     .site = ::fixy::TextView{" in constexpr fixy::detail::ConsumeTracker<Grade, T>::~ConsumeTracker()"}};

@@ -2,106 +2,158 @@
 
 #include <foundation/algebra/lattices/QttSemiring.h>
 
-#include <foundation/reflect/ReflectionList.h>
+#include <foundation/core/Array.h>
+
+#include <cstdint>
+#include <type_traits>
 
 namespace foundation::algebra::lattices {
 
 namespace detail::qtt_self_test {
 
-static_assert(::foundation::reflect::enum_count<QttGrade> == 4,
-              "QttGrade must hold exactly the four grades 0, 1, ≤1 and ω.");
-
-// The grades, read one time for each walk below.
-inline constexpr ::foundation::reflect::ReflectionList enumerators =
-    ::foundation::reflect::reflection_list(std::meta::enumerators_of(^^QttGrade));
-
-// The hand-written switch is the one place where a new grade can be
-// missed, and this walk covers each grade.  The name of each At<Grade>
-// comes from the same switch.
-[[nodiscard]] consteval bool every_qtt_grade_has_name() noexcept {
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wshadow"
-    template for (constexpr auto en : enumerators) {
-        if (qtt_grade_name([:en:]) == unknown_qtt_grade_name) {
-            return false;
-        }
-    }
-#pragma GCC diagnostic pop
-    return true;
-}
-static_assert(every_qtt_grade_has_name(), "qtt_grade_name() has no arm for at least one grade, so that grade "
-                                          "reports the '<unknown QttGrade>' sentinel.");
-
-// ── The table of the theory ──────────────────────────────────────────
+// ── The laws at each interval ────────────────────────────────────────
 //
-// Each grade is an interval of use counts, and the model below computes
-// the order, the join, add and mul of the theory from the intervals.  The
-// order is the inclusion of the intervals.  The join is the least grade
-// that holds the two intervals, add sums two intervals and mul multiplies
-// them, and each result rounds up to the least grade whose interval holds
-// it.  The checks compare each pair of grades of the header with the
-// model.  unbounded_uses stands for ∞: it is above each finite count that
-// the model reaches.
-inline constexpr int unbounded_uses = 1000;
+// The ends below give each interval that they can form: the small counts,
+// the counts whose product or sum crosses the largest count, and no bound.
+// The walk goes over each triple of these intervals.  Complexity: cubic in
+// the intervals.
+using ::foundation::core::FixedArray;
+using Count = QttGrade::Count;
+inline constexpr FixedArray<Count, 6> low_ends{0, 1, 2, 3, 0x10000U, QttGrade::largest_count};
+inline constexpr FixedArray<Count, 7> high_ends{0, 1, 2, 3, 0x10000U, QttGrade::largest_count, QttGrade::unbounded};
 
-struct use_interval {
-    int least = 0;
-    int most = 0;
-};
-
-[[nodiscard]] consteval use_interval interval_of(QttGrade grade) noexcept {
-    switch (grade) {
-        case QttGrade::Zero:
-            return {.least = 0, .most = 0};
-        case QttGrade::One:
-            return {.least = 1, .most = 1};
-        case QttGrade::AtMostOne:
-            return {.least = 0, .most = 1};
-        case QttGrade::Omega:
-        default:
-            return {.least = 0, .most = unbounded_uses};
-    }
-}
-
-[[nodiscard]] consteval bool holds(use_interval outer, use_interval inner) noexcept {
-    return outer.least <= inner.least && inner.most <= outer.most;
-}
-
-[[nodiscard]] consteval int capped(int uses) noexcept { return uses < unbounded_uses ? uses : unbounded_uses; }
-
-// The least grade whose interval holds the interval given, in the order of
-// the size of the intervals.
-[[nodiscard]] consteval QttGrade least_grade_holding(use_interval uses) noexcept {
-    if (holds(interval_of(QttGrade::Zero), uses)) return QttGrade::Zero;
-    if (holds(interval_of(QttGrade::One), uses)) return QttGrade::One;
-    if (holds(interval_of(QttGrade::AtMostOne), uses)) return QttGrade::AtMostOne;
-    return QttGrade::Omega;
-}
-
-[[nodiscard]] consteval bool pair_agrees_with_the_intervals(QttGrade left, QttGrade right) noexcept {
-    const use_interval a = interval_of(left);
-    const use_interval b = interval_of(right);
-    const use_interval hull{.least = a.least < b.least ? a.least : b.least, .most = a.most > b.most ? a.most : b.most};
-    const use_interval sum{.least = capped(a.least + b.least), .most = capped(a.most + b.most)};
-    const use_interval product{.least = capped(a.least * b.least), .most = capped(a.most * b.most)};
-    return QttSemiring::leq(left, right) == holds(b, a) && QttSemiring::join(left, right) == least_grade_holding(hull)
-        && QttSemiring::add(left, right) == least_grade_holding(sum)
-        && QttSemiring::mul(left, right) == least_grade_holding(product);
-}
-
-[[nodiscard]] consteval bool each_pair_agrees_with_the_intervals() noexcept {
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wshadow"
-    template for (constexpr auto ea : enumerators) {
-        template for (constexpr auto eb : enumerators) {
-            if (!pair_agrees_with_the_intervals([:ea:], [:eb:])) return false;
+template <class Law>
+[[nodiscard]] consteval bool holds_at_each_triple(Law law) {
+    for (QttGrade::Count a_low : low_ends) {
+        for (QttGrade::Count a_high : high_ends) {
+            if (a_high < a_low) continue;
+            QttGrade const a{a_low, a_high};
+            for (QttGrade::Count b_low : low_ends) {
+                for (QttGrade::Count b_high : high_ends) {
+                    if (b_high < b_low) continue;
+                    QttGrade const b{b_low, b_high};
+                    for (QttGrade::Count c_low : low_ends) {
+                        for (QttGrade::Count c_high : high_ends) {
+                            if (c_high < c_low) continue;
+                            if (!law(a, b, QttGrade{c_low, c_high})) return false;
+                        }
+                    }
+                }
+            }
         }
     }
-#pragma GCC diagnostic pop
     return true;
 }
-static_assert(each_pair_agrees_with_the_intervals(),
-              "QttSemiring: leq, join, add or mul differs from the interval table of the theory.");
+
+static_assert(Semiring<QttSemiring>);
+static_assert(!LatticeShape<QttSemiring>, "two intervals with no count in common have no meet");
+
+static_assert(holds_at_each_triple([](QttGrade a, QttGrade b, QttGrade c) consteval {
+                  return verify_semiring_axioms_at<QttSemiring>(a, b, c);
+              }),
+              "the semiring axioms must hold at each triple of intervals");
+
+// The join-semilattice laws: leq is a partial order, and join is the least
+// upper bound under it.
+static_assert(holds_at_each_triple([](QttGrade a, QttGrade b, QttGrade c) consteval {
+    QttGrade const upper = QttSemiring::join(a, b);
+    bool const is_order = QttSemiring::leq(a, a) && (!QttSemiring::leq(a, b) || !QttSemiring::leq(b, a) || a == b)
+                       && (!QttSemiring::leq(a, b) || !QttSemiring::leq(b, c) || QttSemiring::leq(a, c));
+    bool const is_least_upper = upper == QttSemiring::join(b, a) && QttSemiring::leq(a, upper)
+                             && QttSemiring::leq(b, upper)
+                             && (!QttSemiring::leq(a, c) || !QttSemiring::leq(b, c) || QttSemiring::leq(upper, c));
+    return is_order && is_least_upper;
+}));
+
+// The sum and the product keep the order, and both distribute over the join.
+// So a check of a branch and a check of its two arms give one answer.
+static_assert(holds_at_each_triple([](QttGrade a, QttGrade b, QttGrade c) consteval {
+    return !QttSemiring::leq(a, b)
+        || (QttSemiring::leq(QttSemiring::add(a, c), QttSemiring::add(b, c))
+            && QttSemiring::leq(QttSemiring::mul(a, c), QttSemiring::mul(b, c)));
+}));
+static_assert(holds_at_each_triple([](QttGrade a, QttGrade b, QttGrade c) consteval {
+    QttGrade const either = QttSemiring::join(b, c);
+    return QttSemiring::add(a, either) == QttSemiring::join(QttSemiring::add(a, b), QttSemiring::add(a, c))
+        && QttSemiring::mul(a, either) == QttSemiring::join(QttSemiring::mul(a, b), QttSemiring::mul(a, c));
+}));
+
+// ── The four grades 0, 1, ≤1 and ω ───────────────────────────────────
+//
+// The table of the theory over the four grades with a name.  A sum of the
+// four rounds up to the least of the four that holds it, because a sum such
+// as 1 + 1 is [2, 2], which is none of the four.  The order, the join, the
+// product and the rounded sum agree with the table on each pair.
+enum class FourGrades : std::uint8_t {
+    zero,
+    one,
+    at_most_one,
+    omega
+};
+inline constexpr FixedArray<FourGrades, 4> four{FourGrades::zero, FourGrades::one, FourGrades::at_most_one,
+                                                FourGrades::omega};
+
+[[nodiscard]] consteval QttGrade interval_of(FourGrades grade) noexcept {
+    switch (grade) {
+        case FourGrades::zero:
+            return QttGrade::Zero;
+        case FourGrades::one:
+            return QttGrade::One;
+        case FourGrades::at_most_one:
+            return QttGrade::AtMostOne;
+        case FourGrades::omega:
+        default:
+            return QttGrade::Omega;
+    }
+}
+
+[[nodiscard]] consteval bool table_leq(FourGrades a, FourGrades b) noexcept {
+    if (a == b || b == FourGrades::omega) return true;
+    return b == FourGrades::at_most_one && (a == FourGrades::zero || a == FourGrades::one);
+}
+
+[[nodiscard]] consteval FourGrades table_join(FourGrades a, FourGrades b) noexcept {
+    if (table_leq(a, b)) return b;
+    if (table_leq(b, a)) return a;
+    return FourGrades::at_most_one;
+}
+
+[[nodiscard]] consteval FourGrades table_add(FourGrades a, FourGrades b) noexcept {
+    if (a == FourGrades::zero) return b;
+    if (b == FourGrades::zero) return a;
+    return FourGrades::omega;
+}
+
+[[nodiscard]] consteval FourGrades table_mul(FourGrades a, FourGrades b) noexcept {
+    if (a == FourGrades::zero || b == FourGrades::zero) return FourGrades::zero;
+    if (a == FourGrades::one) return b;
+    if (b == FourGrades::one) return a;
+    if (a == FourGrades::at_most_one && b == FourGrades::at_most_one) return FourGrades::at_most_one;
+    return FourGrades::omega;
+}
+
+// The least of the four grades whose interval holds the interval given.
+[[nodiscard]] consteval FourGrades rounded_up(QttGrade uses) noexcept {
+    for (FourGrades grade : four) {
+        if (QttSemiring::leq(uses, interval_of(grade))) return grade;
+    }
+    return FourGrades::omega;
+}
+
+[[nodiscard]] consteval bool each_pair_agrees_with_the_table() noexcept {
+    for (FourGrades a : four) {
+        for (FourGrades b : four) {
+            QttGrade const left = interval_of(a);
+            QttGrade const right = interval_of(b);
+            if (QttSemiring::leq(left, right) != table_leq(a, b)) return false;
+            if (QttSemiring::join(left, right) != interval_of(table_join(a, b))) return false;
+            if (QttSemiring::mul(left, right) != interval_of(table_mul(a, b))) return false;
+            if (rounded_up(QttSemiring::add(left, right)) != table_add(a, b)) return false;
+        }
+    }
+    return true;
+}
+static_assert(each_pair_agrees_with_the_table());
 
 // 0 and 1 are incomparable, so they have no meet: a value used exactly one
 // time does not stand where a value must not be used, and the reverse.
@@ -109,65 +161,33 @@ static_assert(!QttSemiring::leq(QttGrade::Zero, QttGrade::One) && !QttSemiring::
               "the erased grade and the linear grade must be incomparable");
 static_assert(QttSemiring::join(QttGrade::Zero, QttGrade::One) == QttGrade::AtMostOne);
 
-// The carrier has no meet, so it is no lattice, and it is a semiring.
-static_assert(!LatticeShape<QttSemiring>);
-static_assert(Semiring<QttSemiring>);
-
-[[nodiscard]] consteval bool exhaustive_semiring_check() noexcept {
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wshadow"
-    template for (constexpr auto ea : enumerators) {
-        template for (constexpr auto eb : enumerators) {
-            template for (constexpr auto ec : enumerators) {
-                if (!verify_semiring_axioms_at<QttSemiring>([:ea:], [:eb:], [:ec:])) {
-                    return false;
-                }
-            }
-        }
-    }
-#pragma GCC diagnostic pop
-    return true;
-}
-static_assert(exhaustive_semiring_check(), "QttSemiring's semiring axioms must hold at every (QttGrade)³ "
-                                           "triple.");
-
-// The join-semilattice laws at each triple: leq is a partial order, and
-// join is the least upper bound under it.
-[[nodiscard]] consteval bool triple_obeys_the_join_laws(QttGrade a, QttGrade b, QttGrade c) noexcept {
-    const QttGrade upper = QttSemiring::join(a, b);
-    const bool is_order = QttSemiring::leq(a, a) && (!QttSemiring::leq(a, b) || !QttSemiring::leq(b, a) || a == b)
-                       && (!QttSemiring::leq(a, b) || !QttSemiring::leq(b, c) || QttSemiring::leq(a, c));
-    const bool is_least_upper = upper == QttSemiring::join(b, a) && QttSemiring::leq(a, upper)
-                             && QttSemiring::leq(b, upper)
-                             && (!QttSemiring::leq(a, c) || !QttSemiring::leq(b, c) || QttSemiring::leq(upper, c));
-    return is_order && is_least_upper;
-}
-
-[[nodiscard]] consteval bool join_semilattice_laws_hold() noexcept {
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wshadow"
-    template for (constexpr auto ea : enumerators) {
-        template for (constexpr auto eb : enumerators) {
-            template for (constexpr auto ec : enumerators) {
-                if (!triple_obeys_the_join_laws([:ea:], [:eb:], [:ec:])) return false;
-            }
-        }
-    }
-#pragma GCC diagnostic pop
-    return true;
-}
-static_assert(join_semilattice_laws_hold());
-
-// The ordinals are the identities that cache keys hold, and not the order.
-static_assert(static_cast<int>(QttGrade::Zero) == 0 && static_cast<int>(QttGrade::One) == 1
-              && static_cast<int>(QttGrade::Omega) == 2 && static_cast<int>(QttGrade::AtMostOne) == 3);
-
-static_assert(QttSemiring::add(QttGrade::One, QttGrade::One) == QttGrade::Omega,
-              "QTT additive saturation: One+One must equal Omega (linearity loss).");
+static_assert(QttSemiring::add(QttGrade::One, QttGrade::One) == QttGrade::exactly(2),
+              "two uses at the grade 1 are two uses, so the sum is not linear");
+static_assert(!QttSemiring::leq(QttGrade::exactly(2), QttGrade::AtMostOne));
 static_assert(QttSemiring::mul(QttGrade::AtMostOne, QttGrade::AtMostOne) == QttGrade::AtMostOne,
               "an affine use of an affine value stays affine");
 static_assert(QttSemiring::join(QttGrade::One, QttGrade::One) == QttGrade::One,
-              "Lattice join is idempotent: One ∨ One = One, unlike semiring add One+One = Omega.");
+              "a join is idempotent, unlike a sum of two uses");
+
+// ── The counted grades ───────────────────────────────────────────────
+static_assert(QttSemiring::mul(QttGrade::exactly(2), QttGrade::exactly(3)) == QttGrade::exactly(6));
+static_assert(QttSemiring::mul(QttGrade::Zero, QttGrade::Omega) == QttGrade::Zero);
+static_assert(QttGrade::at_most(1) == QttGrade::AtMostOne && QttGrade::at_least(0) == QttGrade::Omega);
+
+// A result that does not fit becomes wider and never false: the low end stays
+// a true lower bound, and the high end has no bound.
+static_assert(QttSemiring::add(QttGrade::exactly(QttGrade::largest_count), QttGrade::One)
+              == QttGrade::at_least(QttGrade::largest_count));
+static_assert(QttSemiring::mul(QttGrade::exactly(0x10000U), QttGrade::exactly(0x10000U))
+              == QttGrade::at_least(QttGrade::largest_count));
+
+// A grade is a template argument, and equal intervals are one argument.
+template <QttGrade Grade>
+struct Holder {};
+static_assert(std::is_same_v<Holder<QttGrade::One>, Holder<QttGrade::exactly(1)>>);
+static_assert(!std::is_same_v<Holder<QttGrade::exactly(3)>, Holder<QttGrade::Omega>>);
+static_assert(!std::is_aggregate_v<QttGrade> && !std::is_convertible_v<QttGrade::Count, QttGrade>,
+              "each grade goes through the check of its constructor, and no plain count is a grade");
 
 static_assert(claim_orientation_t<QttSemiring>::value == ClaimOrientation::stronger_is_higher);
 static_assert(QttSemiring::At<QttGrade::One>::name() == "QttSemiring::At<1>");
@@ -175,9 +195,14 @@ static_assert(QttSemiring::At<QttGrade::Omega>::name() == "QttSemiring::At<\xCF\
 static_assert(QttSemiring::At<QttGrade::AtMostOne>::name()
               == "QttSemiring::At<\xE2\x89\xA4"
                  "1>");
-static_assert(QttSemiring::At<static_cast<QttGrade>(9)>::name() == "QttSemiring::At<?>");
-static_assert(qtt_grade_name(QttGrade::Zero) == "0");
-static_assert(qtt_grade_name(QttGrade::One) == "1");
+static_assert(QttSemiring::At<QttGrade::exactly(12)>::name() == "QttSemiring::At<12>");
+static_assert(QttSemiring::At<QttGrade::Zero>::name() == "QttSemiring::At<0>");
+static_assert(QttSemiring::At<QttGrade::at_least(2)>::name()
+              == "QttSemiring::At<\xE2\x89\xA5"
+                 "2>");
+static_assert(QttSemiring::At<QttGrade{2, 5}>::name() == "QttSemiring::At<2..5>");
+static_assert(QttSemiring::At<QttGrade{4294967293U, 4294967294U}>::name() == "QttSemiring::At<4294967293..4294967294>",
+              "the longest name of a grade must fit its text");
 
 static_assert(qtt::Erased::grade == QttGrade::Zero);
 static_assert(qtt::LinearGrade::grade == QttGrade::One);

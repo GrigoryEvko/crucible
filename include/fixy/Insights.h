@@ -30,6 +30,8 @@
 #include <foundation/diag/Insights.h>
 #include <foundation/reflect/Anchor.h>
 #include <foundation/reflect/ConstevalText.h>
+#include <foundation/reflect/ReflectionList.h>
+#include <foundation/reflect/Refusal.h>
 
 #include <cstddef>
 #include <meta>
@@ -46,9 +48,32 @@ template <class Anchor = void>
     return ::foundation::core::mint_static_text(text);
 }
 
+// The name of the static constant of its own class that holds Value, such as
+// One of QttGrade.  A pole of the table is one of the constants of its class,
+// so a value with no constant stops the build.  Complexity: linear in the
+// static data members of the class.
+template <auto Value>
+[[nodiscard]] consteval ::foundation::core::TextView constant_name_() noexcept {
+    using Class = std::remove_cv_t<decltype(Value)>;
+    static constexpr ::foundation::reflect::ReflectionList members = ::foundation::reflect::reflection_list(
+        std::meta::static_data_members_of(^^Class, std::meta::access_context::current()));
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wshadow"
+    template for (constexpr auto member : members) {
+        if constexpr (std::is_same_v<std::remove_cv_t<typename[:std::meta::type_of(member):]>, Class>) {
+            if ([:member:] == Value) return ::foundation::core::identifier_text(member);
+        }
+    }
+#pragma GCC diagnostic pop
+    ::foundation::reflect::refuse_at_compile_time(
+        u8"the strict pole of an axis is a value of a class with no constant that holds it, so the pole has no name",
+        ^^Class);
+}
+
 // The name of an axis's strict pole, read off the table.  A value pole
-// is named by its value: the enumerator's identifier, or the digits of
-// an integer.  A type pole is named by its class, or by its template
+// is named by its value: the enumerator's identifier, the constant of a
+// class, or the digits of an integer.  A type pole is named by its class, or
+// by its template
 // when it is a specialisation, so pole::Unconstrained<A> reads as
 // Unconstrained and Row<> as Row.  The Type axis has no pole; its grade
 // is the payload the caller named.
@@ -62,6 +87,8 @@ template <Axis A>
             constexpr auto value = Strict::value;
             if constexpr (std::is_enum_v<decltype(value)>) {
                 return ::foundation::core::enum_name_text(value);
+            } else if constexpr (std::is_class_v<decltype(value)>) {
+                return constant_name_<value>();
             } else {
                 return digits_<::foundation::reflect::anchored_t<^^Strict, void>>(
                     static_cast<unsigned long long>(value));

@@ -3802,7 +3802,7 @@ crucible_neg_compile_test(neg_tcam_table_plan_default
   "no matching function for call to .crucible::cntp::tcam::TcamTablePlan::TcamTablePlan\\(\\).")
 crucible_neg_compile_test(neg_tcam_raw_rule_add
   "cannot convert .crucible::cntp::tcam::TcamFlowRule. to .crucible::cntp::tcam::DeclaredTcamFlowRule."
-  "initializing argument 1 of .constexpr foundation::core::Result<fixy::Qtt<foundation::algebra::lattices::QttGrade::One, crucible::cntp::tcam::TcamRuleHandle>, crucible::cntp::tcam::TcamError> crucible::cntp::tcam::TcamRules<MaxRules, Generation>::add_rule\\(")
+  "initializing argument 1 of .constexpr foundation::core::Result<fixy::Qtt<foundation::algebra::lattices::QttGrade\\{1, 1\\}, crucible::cntp::tcam::TcamRuleHandle>, crucible::cntp::tcam::TcamError> crucible::cntp::tcam::TcamRules<MaxRules, Generation>::add_rule\\(")
 crucible_neg_compile_test(neg_tcam_rule_foreign_tag
   "conversion from .Tagged<\\[\\.\\.\\.\\],fixy::tags::source::TcamFlowRule>. to non-scalar type"
   "Tagged<\\[\\.\\.\\.\\],crucible::cntp::tcam::declared::TcamRule>. requested")
@@ -3810,7 +3810,7 @@ crucible_neg_compile_test(neg_tcam_rule_key_outside_mint
   ".constexpr crucible::cntp::tcam::detail::TcamRuleKey::TcamRuleKey\\(\\). is private within this context"
   "declared private here")
 crucible_neg_compile_test(neg_tcam_rule_handle_copy
-  "use of deleted function .fixy::Qtt<Grade, T>::Qtt\\(const fixy::Qtt<Grade, T>&\\) .with auto Grade = foundation::algebra::lattices::QttGrade::One. T = crucible::cntp::tcam::TcamRuleHandle.."
+  "use of deleted function .fixy::Qtt<Grade, T>::Qtt\\(const fixy::Qtt<Grade, T>&\\) .with auto Grade = foundation::algebra::lattices::QttGrade\\{1, 1\\}. T = crucible::cntp::tcam::TcamRuleHandle.."
   "Linear<T> and Affine<T> are move-only. use std::move or drop\\(\\)")
 crucible_neg_compile_test(neg_tcam_rule_handle_forge
   "error: .constexpr crucible::cntp::tcam::TcamRuleHandle::TcamRuleHandle\\(foundation::core::Identity, crucible::cog::Uuid, crucible::cntp::tcam::TcamRuleId, uint64_t, uint64_t\\). is private within this context"

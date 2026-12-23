@@ -2,12 +2,12 @@
 # format-version:  1
 # matrix-size:     59
 # fold-seed:       0xf0117a11eda11a5e
-# fold-anchor:     0x6c64cdfbaf2d35fe
+# fold-anchor:     0x12e9fb469ea451db
 # toolchain-tag:   0xbf3c010b87dc8102
 # (a diff means a row_hash_contribution specialisation moved. Name the ceremony in the commit message and recapture this golden.)
 # (the R** lines fold no reflected name and are portable across toolchains. Every other line is not.)
-G01_Linear               0x1d459776daf5970d
-G02_Affine               0x62dc8bf5de01a375
+G01_Linear               0xcb1a648917711b0c
+G02_Affine               0x66ccbc2b0f0eaa7f
 G03_TaggedVerified       0xda909da3bd58d721
 G04_TaggedUnverified     0x1190638994f0134f
 G05_Secret               0x8f5cca9d55d191e3
@@ -25,26 +25,26 @@ R05_RowIoBg              0x3a57703490bfba7f
 C01_CompEmpty            0x49a55be1cfc23fb0
 C02_CompBg               0x3ace35615f0f9243
 C03_CompNested           0x44ae5b8b654b243f
-B01_FnStrictPole         0x23f9d7254276c536
-B02_FnClassified         0x23f9d7254276c536
-B03_FnSecret             0x97d867fa4bce8121
-B04_FnInternal           0x3bc609d7b6ced783
-B05_FnPublic             0x498bf0863cc2386d
-B06_FnUnverified         0x23f9d7254276c536
-B07_FnDoublePayload      0x23f9d7254276c536
-B08_FnVerified           0xcb0d76430c546da0
-S01_PureLinear           0x23f9d7254276c536
+B01_FnStrictPole         0x70af8e103ae3b708
+B02_FnClassified         0x70af8e103ae3b708
+B03_FnSecret             0x19ee77c3145b711d
+B04_FnInternal           0x464d705aa8036f39
+B05_FnPublic             0xe8ff832eef0dc980
+B06_FnUnverified         0x70af8e103ae3b708
+B07_FnDoublePayload      0x70af8e103ae3b708
+B08_FnVerified           0x3273cab52c1668f7
+S01_PureLinear           0x70af8e103ae3b708
 S02_PureCopy             0xa02da8e7d07c6fcc
-S03_IoFunction           0xb80889bfaee25caa
-S04_BgWorker             0xfb09186c392590e8
-S05_CtCrypto             0xd93b858ef7913d76
-L01_FnFutexCall          0xe7537d36eb539822
-L02_FnPark               0x4aaa19843f09cbb3
-L03_FnProcessStateRead   0x5a0c5e091a36155e
-L04_FnStderrWrite        0xa0fe4f9f6c49785b
-O01_FnSurfaceIo          0x37c7d2225b3d266a
-O02_FnSurfaceAllocIo     0x4dd47a083f097871
-O03_FnSurfaceUnion       0x4dd47a083f097871
+S03_IoFunction           0xbfb37bd270294be8
+S04_BgWorker             0x19c6c7972523a5ee
+S05_CtCrypto             0xbafabf4339a5a4d9
+L01_FnFutexCall          0xe5561ca3c91b58ad
+L02_FnPark               0x003e5fc390127cc8
+L03_FnProcessStateRead   0xc1bcfa036bef8952
+L04_FnStderrWrite        0xb5963dd03ae9a647
+O01_FnSurfaceIo          0x551f873b19290421
+O02_FnSurfaceAllocIo     0x23db53879a2aa021
+O03_FnSurfaceUnion       0x23db53879a2aa021
 G10_EpochVersioned       0xe3543c60534b7736
 G11_Budgeted             0xdefcdb2e9f0ea002
 K02_OnDualGeneration     0x9e071212337c3790

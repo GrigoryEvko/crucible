@@ -66,6 +66,22 @@ template <auto Value>
     return {};
 }
 
+// The identifier of the static constant of its class that holds Value, such
+// as One of QttGrade.
+template <auto Value>
+[[nodiscard]] consteval TextView identifier_of_constant() noexcept {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wshadow"
+    template for (constexpr auto member : std::define_static_array(std::meta::static_data_members_of(
+                      ^^std::remove_cv_t<decltype(Value)>, std::meta::access_context::current()))) {
+        if constexpr (requires { [:member:] == Value; }) {
+            if ([:member:] == Value) return identifier_text(member);
+        }
+    }
+#pragma GCC diagnostic pop
+    return {};
+}
+
 template <Axis A>
 [[nodiscard]] consteval TextView expected_pole_name() noexcept {
     if constexpr (::fixy::IsCallerSupplied<A>) {
@@ -76,6 +92,8 @@ template <Axis A>
             constexpr auto value = Strict::value;
             if constexpr (std::is_enum_v<decltype(value)>) {
                 return identifier_of_value<value>();
+            } else if constexpr (std::is_class_v<decltype(value)>) {
+                return identifier_of_constant<value>();
             } else {
                 return digits(static_cast<unsigned long long>(value));
             }

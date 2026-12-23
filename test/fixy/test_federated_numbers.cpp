@@ -116,7 +116,7 @@ struct golden_row {
     std::uint64_t offset = 0;
 };
 
-inline constexpr ::fixy::FixedArray<golden_row, 119> golden{
+inline constexpr ::fixy::FixedArray<golden_row, 120> golden{
     golden_row{^^::foundation::effects::Row, 1},
     golden_row{^^::foundation::effects::Computation, 2},
     golden_row{^^::foundation::algebra::Graded, 3},
@@ -134,6 +134,7 @@ inline constexpr ::fixy::FixedArray<golden_row, 119> golden{
     golden_row{^^::fixy::Secret, 15},
     golden_row{^^::fixy::Qtt, 16},
     golden_row{^^::foundation::permissions::PermSet, 17},
+    golden_row{^^lat::QttGrade, 18},
     golden_row{^^::fixy::tags::source::FromUser, 100},
     golden_row{^^::fixy::tags::source::FromDb, 101},
     golden_row{^^::fixy::tags::source::FromConfig, 102},

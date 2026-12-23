@@ -10,7 +10,7 @@
 //
 //  Offset Size  Field
 //   0      4    magic                 'CFED' as a little-endian word
-//   4      2    protocol_version      3
+//   4      2    protocol_version      4
 //   6      2    universe_cardinality  the sender's effect-atom count
 //   8      4    payload_size          bytes following the header
 //  12      1    key kind              1: BLAKE3 in its keyed mode
@@ -91,9 +91,14 @@ inline constexpr std::uint32_t FEDERATION_MAGIC = 0x44454643u;
 
 // A version is compared for equality and never fallen back from. A
 // header of another version is refused before the reader reads its key.
-// The key of version 3 reads the numbered identity of a computation, and the
-// key of version 2 read its names, so the two keys of one computation differ.
-inline constexpr std::uint16_t FEDERATION_PROTOCOL_V3 = 3u;
+// The key of a version reads the identity of a computation in its own way, so
+// one computation has a different key in each version:
+//   version 2   the names of the types
+//   version 3   the numbered identity, with a grade of use as one word
+//   version 4   the numbered identity, with a grade of use as the number of
+//               its class and its two counts (QttGrade of
+//               foundation/algebra/lattices/QttSemiring.h)
+inline constexpr std::uint16_t FEDERATION_PROTOCOL_V4 = 4u;
 
 // The count of effect atoms of this build: the stamp that a sender writes,
 // and the count that a receiver of this build states.  The check file of
@@ -285,7 +290,7 @@ serialize_federation_entry(::fixy::ViewMut<std::byte, Brand, Extent> out_buf, Fe
         .stamp =
             FederationEntryStamp{
                 .magic = FEDERATION_MAGIC,
-                .protocol_version = FEDERATION_PROTOCOL_V3,
+                .protocol_version = FEDERATION_PROTOCOL_V4,
                 .universe_cardinality = FEDERATION_UNIVERSE_CARDINALITY,
             },
         .payload_size = payload_size,
@@ -333,7 +338,7 @@ deserialize_federation_header(::fixy::View<std::byte const> in_buf, std::uint16_
         return ::fixy::err(FederationError::BadMagic);
     }
 
-    if (stamp.protocol_version != FEDERATION_PROTOCOL_V3) {
+    if (stamp.protocol_version != FEDERATION_PROTOCOL_V4) {
         return ::fixy::err(FederationError::UnsupportedVersion);
     }
 
@@ -449,7 +454,7 @@ struct[[= ::foundation::reflect::stable_number{3}]] PullLabel {};
 struct[[= ::foundation::reflect::stable_number{4}]] BodyLabel {};
 
 // The versions of the session protocol.  They are not the version of the
-// entry header, FEDERATION_PROTOCOL_V3, which the entry carries.
+// entry header, FEDERATION_PROTOCOL_V4, which the entry carries.
 inline constexpr ::fixy::session::Versions FEDERATION_SESSION_VERSIONS{.oldest = 1, .current = 1};
 
 struct[[= ::foundation::reflect::stable_number{9}]] AnyFederationKey {};

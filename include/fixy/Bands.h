@@ -124,10 +124,10 @@ class BandDoor;
 template <typename L>
 concept IsPinnedGrade = requires {
     typename L::outer_lattice;
-    typename L::enum_type;
+    typename L::pinned_type;
     typename L::element_type;
-    requires std::is_scoped_enum_v<typename L::enum_type>;
-    requires std::same_as<std::remove_const_t<decltype(L::pinned)>, typename L::enum_type>;
+    requires std::is_scoped_enum_v<typename L::pinned_type>;
+    requires std::same_as<std::remove_const_t<decltype(L::pinned)>, typename L::pinned_type>;
     requires std::is_empty_v<typename L::element_type>;
     requires ::foundation::algebra::claim_orientation_t<typename L::outer_lattice>::value
                  == ::foundation::algebra::ClaimOrientation::stronger_is_higher;
@@ -162,7 +162,7 @@ template <IsBand B>
 using band_lattice_t = typename std::remove_cvref_t<B>::lattice_type::outer_lattice;
 
 template <IsBand B>
-using band_tier_t = typename std::remove_cvref_t<B>::lattice_type::enum_type;
+using band_tier_t = typename std::remove_cvref_t<B>::lattice_type::pinned_type;
 
 // The tier a band pins, read from the type.
 template <IsBand B>

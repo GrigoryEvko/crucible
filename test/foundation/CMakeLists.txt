@@ -289,6 +289,15 @@ foundation_neg_compile_test(neg_semiring_subtraction_for_add
 foundation_neg_compile_test(neg_semiring_zero_does_not_annihilate
   "no matching function for call to .verify_semiring_axioms_at<\\{anonymous\\}::MaxMax>"
   "the expression .\\(semiring_laws_hold<S>\\)\\(\\) \\[with S = <unnamed>::MaxMax\\]. evaluated to .false.")
+# An interval of use counts with its low end above its high end, and a write to
+# a count of a grade after the check of its constructor.
+foundation_neg_compile_test(neg_qtt_grade_low_end_above_high_end
+  "non-constant condition for static assertion"
+  "foundation/algebra/lattices/QttSemiring\\.h:[0-9]+:[0-9]+: note: in expansion of macro .CRUCIBLE_PRE."
+  "foundation/contracts/Pre\\.h:[0-9]+:[0-9]+: error: .__builtin_trap\\(\\). is not a constant expression")
+foundation_neg_compile_test(neg_qtt_grade_count_written
+  "assignment of read-only member .foundation::algebra::lattices::QttGrade::high."
+  "neg_qtt_grade_count_written\\.cpp:[0-9]+:[0-9]+: error:")
 # Two shapes that are no partial commutative monoid: an add that is not
 # commutative, which the claim at its witnesses refuses, and a carrier with
 # no unit, which the signature of the claim refuses.

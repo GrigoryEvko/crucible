@@ -50,9 +50,8 @@ static_assert(every_axis_has_a_provider_(),
               "fixy/Insights.h: an axis has no substantive insight provider on its duplicate tag, or the "
               "provider's text does not name the axis and its strict pole.");
 
-// The pole names, one per shape the table carries: an enum value, an
-// integer value, a plain class, a specialisation, and the caller-
-// supplied axis.
+// The pole names, one per shape the table carries: a constant of a class, an
+// enum value, a plain class, a specialisation, and the caller-supplied axis.
 static_assert(strict_pole_name_<Axis::Usage>() == "One");
 static_assert(strict_pole_name_<Axis::Security>() == "Secret");
 static_assert(strict_pole_name_<Axis::Version>() == "Unconstrained");

@@ -65,11 +65,17 @@ struct ChainLatticeOps {
     [[nodiscard]] static constexpr EnumT meet(EnumT a, EnumT b) noexcept { return leq(a, b) ? a : b; }
 };
 
+// The type of a value that a lattice pins: a scoped enum, or a class such as
+// the interval QttGrade.  Neither converts to an integer, so no arithmetic
+// on a pinned value compiles.
+template <typename T>
+concept PinnedGradeType = std::is_scoped_enum_v<T> || std::is_class_v<T>;
+
 // The element of a pinned grade.  It is empty, so a carrier graded on it
 // collapses to the size of its payload.  It converts to the one
-// enumerator it pins, so a holder can read the value back.
+// value it pins, so a holder can read the value back.
 template <auto Value>
-    requires std::is_scoped_enum_v<decltype(Value)>
+    requires PinnedGradeType<decltype(Value)>
 struct PinnedElement {
     using pinned_value_type = decltype(Value);
 
@@ -123,15 +129,17 @@ inline constexpr ::foundation::core::TextView pinned_at_sentinel_v = detail::mak
 //
 // name() reads Outer::name() only when it is called.  Outer is still
 // incomplete when its At is declared, and it is complete by the time a
-// name is asked for, so the read must not move into the class body.
+// name is asked for, so the read must not move into the class body.  Only an
+// enumerator has a name to read, so a lattice over a class states name() in
+// its own At.
 template <typename Outer, auto Value>
-    requires std::is_scoped_enum_v<decltype(Value)>
+    requires PinnedGradeType<decltype(Value)>
 struct PinnedAt {
     using element_type = PinnedElement<Value>;
-    using enum_type = decltype(Value);
+    using pinned_type = decltype(Value);
     using outer_lattice = Outer;
 
-    static constexpr enum_type pinned = Value;
+    static constexpr pinned_type pinned = Value;
 
     [[nodiscard]] static constexpr element_type bottom() noexcept { return {}; }
     [[nodiscard]] static constexpr element_type top() noexcept { return {}; }
@@ -139,7 +147,9 @@ struct PinnedAt {
     [[nodiscard]] static constexpr element_type join(element_type, element_type) noexcept { return {}; }
     [[nodiscard]] static constexpr element_type meet(element_type, element_type) noexcept { return {}; }
 
-    [[nodiscard]] static consteval ::foundation::core::TextView name() noexcept {
+    [[nodiscard]] static consteval ::foundation::core::TextView name() noexcept
+        requires std::is_scoped_enum_v<pinned_type>
+    {
         return pinned_at_name_v<Outer, Value>;
     }
 };

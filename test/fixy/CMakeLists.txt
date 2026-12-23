@@ -259,14 +259,14 @@ fixy_neg_compile_test(neg_qtt_consume_through_const_ref
 # A borrow of the value of a temporary Linear.  The reference would dangle at
 # the end of the full expression, so peek() of an rvalue is deleted.
 fixy_neg_compile_test(neg_qtt_peek_of_temporary
-  "use of deleted function .const T& fixy::Qtt<Grade, T>::peek\\(\\) const && \\[with auto Grade = foundation::algebra::lattices::QttGrade::One. T = int\\]."
+  "use of deleted function .const T& fixy::Qtt<Grade, T>::peek\\(\\) const && \\[with auto Grade = foundation::algebra::lattices::QttGrade\\{1, 1\\}. T = int\\]."
   "a reference into a temporary Linear or Affine dangles at the end of the full expression")
 
 # A mutable reference to the value of a Linear.  A caller could move the value
 # out through it with no consume, and the consume of the Linear would then give
 # a moved-from value.  So peek_mut() of a Linear is deleted.
 fixy_neg_compile_test(neg_qtt_linear_peek_mut_moves_the_value_out
-  "use of deleted function .T& fixy::Qtt<Grade, T>::peek_mut\\(\\) & requires +Grade == foundation::algebra::lattices::QttGrade::One \\[with auto Grade = foundation::algebra::lattices::QttGrade::One. T = foundation::core::HeapArray<int>\\]."
+  "use of deleted function .T& fixy::Qtt<Grade, T>::peek_mut\\(\\) & requires +Grade == \\(foundation::algebra::lattices::QttGrade::One\\) \\[with auto Grade = foundation::algebra::lattices::QttGrade\\{1, 1\\}. T = foundation::core::HeapArray<int>\\]."
   "a Linear gives no mutable reference to its value, because a caller could move the value out")
 
 # A class that compares equal to the One grade is not a grade.  The
@@ -2357,7 +2357,7 @@ fixy_test(test_canonical_order)
 # DetSafe inside a DetSafe repeats one position.
 fixy_neg_compile_test(neg_canonical_order_inverted_two_layer
   "no matching function for call to .accept_canonical_stack<"
-  "satisfaction of .CanonicallyOrdered<Stack>. .with Stack = fixy::Qtt<foundation::algebra::lattices::QttGrade::One, foundation::algebra::Graded<")
+  "satisfaction of .CanonicallyOrdered<Stack>. .with Stack = fixy::Qtt<foundation::algebra::lattices::QttGrade\\{1, 1\\}, foundation::algebra::Graded<")
 fixy_neg_compile_test(neg_canonical_order_duplicate_layer
   "no matching function for call to .accept_canonical_stack<"
   "satisfaction of .CanonicallyOrdered<Stack>. .with Stack = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::DetSafeLattice::At<foundation::algebra::lattices::DetSafeTier::Pure>, foundation::algebra::Graded<")
@@ -11120,30 +11120,30 @@ fixy_neg_compile_test(neg_spawn_independent_parts_ctx_lacks_block
 # the instantiation, which the fixture source never spells.
 fixy_neg_compile_test(neg_qtt_affine_over_linear
   "Affine<Token> over a consume-disciplined token is unsound"
-  "QttGrade::AtMostOne, fixy::Qtt<foundation::algebra::lattices::QttGrade::One")
+  "QttGrade\\{0, 1\\}, fixy::Qtt<foundation::algebra::lattices::QttGrade\\{1, 1\\}")
 
 fixy_neg_compile_test(neg_qtt_linear_over_linear
   "Linear<Token> over an already-linear token is redundant"
-  "QttGrade::One, fixy::Qtt<foundation::algebra::lattices::QttGrade::One")
+  "QttGrade\\{1, 1\\}, fixy::Qtt<foundation::algebra::lattices::QttGrade\\{1, 1\\}")
 
 fixy_neg_compile_test(neg_qtt_linear_over_permission
   "Linear<Token> over an already-linear token is redundant"
-  "QttGrade::One, foundation::permissions::Permission")
+  "QttGrade\\{1, 1\\}, foundation::permissions::Permission")
 
 fixy_neg_compile_test(neg_qtt_affine_over_permission
   "Affine<Token> over a consume-disciplined token is unsound"
-  "QttGrade::AtMostOne, foundation::permissions::Permission")
+  "QttGrade\\{0, 1\\}, foundation::permissions::Permission")
 
 # The clause of each mint of a wrapper refuses the payload at the call, so the
 # error names the call and the concept, not the assertion of the class body.
 # The third fixture gives mint_affine an lvalue of a payload that cannot copy.
 fixy_neg_compile_test(neg_qtt_mint_affine_over_linear
   "no matching function for call to .mint_affine<fixy::Linear<int> >\\(fixy::Linear<int>\\)."
-  "required for the satisfaction of .AffineMintable<T, Args ...>. \\[with T = fixy::Qtt<foundation::algebra::lattices::QttGrade::One, int>")
+  "required for the satisfaction of .AffineMintable<T, Args ...>. \\[with T = fixy::Qtt<foundation::algebra::lattices::QttGrade\\{1, 1\\}, int>")
 
 fixy_neg_compile_test(neg_qtt_mint_linear_over_linear
   "no matching function for call to .mint_linear<fixy::Linear<int> >\\(fixy::Linear<int>\\)."
-  "required for the satisfaction of .LinearMintable<T, Args ...>. \\[with T = fixy::Qtt<foundation::algebra::lattices::QttGrade::One, int>")
+  "required for the satisfaction of .LinearMintable<T, Args ...>. \\[with T = fixy::Qtt<foundation::algebra::lattices::QttGrade\\{1, 1\\}, int>")
 
 fixy_neg_compile_test(neg_qtt_mint_affine_copies_a_move_only_value
   "no matching function for call to .mint_affine<.anonymous.::SoleHandle>\\(.anonymous.::SoleHandle&\\)."
@@ -11153,7 +11153,7 @@ fixy_neg_compile_test(neg_qtt_mint_affine_copies_a_move_only_value
 # holds a value at it.  A value moved to grade 0 does not compile.
 fixy_neg_compile_test(neg_qtt_value_at_erased_grade
   "template constraint failure for .template<auto Grade, class T> +requires +IsConsumeBound<Grade> class fixy::Qtt."
-  "required for the satisfaction of .IsConsumeBound<Grade>. \\[with Grade = foundation::algebra::lattices::QttGrade::Zero\\]")
+  "required for the satisfaction of .IsConsumeBound<Grade>. \\[with Grade = foundation::algebra::lattices::QttGrade\\{0, 0\\}\\]")
 
 # The move assignment of the wrapper is user-provided, so the wrapper is
 # not trivially copyable, and std::bit_cast builds no Linear from bytes.
@@ -11177,37 +11177,37 @@ fixy_neg_compile_test(neg_core_option_linear_cursor_moves_out
   "neg_core_option_linear_cursor_moves_out\\.cpp:14:[0-9]+: error: use of deleted function .void foundation::core::Option<T>::begin\\(\\) const &"
   "a loop over an owning Option counts no lend of its payload")
 fixy_neg_compile_test(neg_core_option_linear_value_or_drops_fallback
-  "no matching function for call to .foundation::core::Option<fixy::Qtt<foundation::algebra::lattices::QttGrade::One, int> >::value_or"
+  "no matching function for call to .foundation::core::Option<fixy::Qtt<foundation::algebra::lattices::QttGrade\\{1, 1\\}, int> >::value_or"
   "required for the satisfaction of .DroppablePayload<T>.")
 fixy_neg_compile_test(neg_core_result_linear_value_or_drops_fallback
-  "no matching function for call to .foundation::core::Result<fixy::Qtt<foundation::algebra::lattices::QttGrade::One, int>, .anonymous.::Refusal>::value_or"
+  "no matching function for call to .foundation::core::Result<fixy::Qtt<foundation::algebra::lattices::QttGrade\\{1, 1\\}, int>, .anonymous.::Refusal>::value_or"
   "required for the satisfaction of .DroppablePayload<T>.")
 fixy_neg_compile_test(neg_core_result_linear_error_copied
-  "passing .const foundation::core::Result<int, fixy::Qtt<foundation::algebra::lattices::QttGrade::One, int> >. as .this. argument discards qualifiers"
+  "passing .const foundation::core::Result<int, fixy::Qtt<foundation::algebra::lattices::QttGrade\\{1, 1\\}, int> >. as .this. argument discards qualifiers"
   "in call to .constexpr foundation::core::Option<E> foundation::core::Result<T, E>::err\\(\\) && requires !\\(DroppablePayload<E>\\)")
 fixy_neg_compile_test(neg_core_option_ok_or_linear_error
   "no matching function for call to .foundation::core::Option<int>::ok_or\\(fixy::Linear<int>\\)."
-  "required for the satisfaction of .DroppablePayload<E>. \\[with E = fixy::Qtt<foundation::algebra::lattices::QttGrade::One, int>\\]")
+  "required for the satisfaction of .DroppablePayload<E>. \\[with E = fixy::Qtt<foundation::algebra::lattices::QttGrade\\{1, 1\\}, int>\\]")
 fixy_neg_compile_test(neg_core_result_ok_drops_linear_error
-  "no matching function for call to .foundation::core::Result<int, fixy::Qtt<foundation::algebra::lattices::QttGrade::One, int> >::ok\\(\\)."
-  "required for the satisfaction of .DroppablePayload<E>. \\[with E = fixy::Qtt<foundation::algebra::lattices::QttGrade::One, int>\\]")
+  "no matching function for call to .foundation::core::Result<int, fixy::Qtt<foundation::algebra::lattices::QttGrade\\{1, 1\\}, int> >::ok\\(\\)."
+  "required for the satisfaction of .DroppablePayload<E>. \\[with E = fixy::Qtt<foundation::algebra::lattices::QttGrade\\{1, 1\\}, int>\\]")
 fixy_neg_compile_test(neg_core_result_err_drops_linear_value
-  "no matching function for call to .foundation::core::Result<fixy::Qtt<foundation::algebra::lattices::QttGrade::One, int>, fixy::Qtt<foundation::algebra::lattices::QttGrade::One, long int> >::err\\(\\)."
-  "required for the satisfaction of .DroppablePayload<T>. \\[with T = fixy::Qtt<foundation::algebra::lattices::QttGrade::One, int>\\]")
+  "no matching function for call to .foundation::core::Result<fixy::Qtt<foundation::algebra::lattices::QttGrade\\{1, 1\\}, int>, fixy::Qtt<foundation::algebra::lattices::QttGrade\\{1, 1\\}, long int> >::err\\(\\)."
+  "required for the satisfaction of .DroppablePayload<T>. \\[with T = fixy::Qtt<foundation::algebra::lattices::QttGrade\\{1, 1\\}, int>\\]")
 
 # A Record with a linear part is linear: it does not copy, and a binding by
 # value of an lvalue Record copies the Record, so it does not compile.
 fixy_test(test_core_record_linear)
 
 fixy_neg_compile_test(neg_core_record_linear_copied
-  "use of deleted function .foundation::core::Record<fixy::Qtt<foundation::algebra::lattices::QttGrade::One, int>, int>::Record\\(const foundation::core::Record<fixy::Qtt<foundation::algebra::lattices::QttGrade::One, int>, int>&\\)."
-  "use of deleted function .foundation::core::detail::RecordCells<std::integer_sequence<long unsigned int, 0, 1>, fixy::Qtt<foundation::algebra::lattices::QttGrade::One, int>, int>::RecordCells\\(const"
-  "use of deleted function .foundation::core::detail::RecordCell<0, fixy::Qtt<foundation::algebra::lattices::QttGrade::One, int>, false, false>::RecordCell\\(const"
+  "use of deleted function .foundation::core::Record<fixy::Qtt<foundation::algebra::lattices::QttGrade\\{1, 1\\}, int>, int>::Record\\(const foundation::core::Record<fixy::Qtt<foundation::algebra::lattices::QttGrade\\{1, 1\\}, int>, int>&\\)."
+  "use of deleted function .foundation::core::detail::RecordCells<std::integer_sequence<long unsigned int, 0, 1>, fixy::Qtt<foundation::algebra::lattices::QttGrade\\{1, 1\\}, int>, int>::RecordCells\\(const"
+  "use of deleted function .foundation::core::detail::RecordCell<0, fixy::Qtt<foundation::algebra::lattices::QttGrade\\{1, 1\\}, int>, false, false>::RecordCell\\(const"
   "Linear<T> and Affine<T> are move-only. use std::move or drop\\(\\)")
 fixy_neg_compile_test(neg_core_record_linear_binding_of_lvalue
-  "use of deleted function .foundation::core::Record<fixy::Qtt<foundation::algebra::lattices::QttGrade::One, int> >::Record\\(const foundation::core::Record<fixy::Qtt<foundation::algebra::lattices::QttGrade::One, int> >&\\)."
-  "use of deleted function .foundation::core::detail::RecordCells<std::integer_sequence<long unsigned int, 0>, fixy::Qtt<foundation::algebra::lattices::QttGrade::One, int> >::RecordCells\\(const"
-  "use of deleted function .foundation::core::detail::RecordCell<0, fixy::Qtt<foundation::algebra::lattices::QttGrade::One, int>, false, false>::RecordCell\\(const"
+  "use of deleted function .foundation::core::Record<fixy::Qtt<foundation::algebra::lattices::QttGrade\\{1, 1\\}, int> >::Record\\(const foundation::core::Record<fixy::Qtt<foundation::algebra::lattices::QttGrade\\{1, 1\\}, int> >&\\)."
+  "use of deleted function .foundation::core::detail::RecordCells<std::integer_sequence<long unsigned int, 0>, fixy::Qtt<foundation::algebra::lattices::QttGrade\\{1, 1\\}, int> >::RecordCells\\(const"
+  "use of deleted function .foundation::core::detail::RecordCell<0, fixy::Qtt<foundation::algebra::lattices::QttGrade\\{1, 1\\}, int>, false, false>::RecordCell\\(const"
   "Linear<T> and Affine<T> are move-only. use std::move or drop\\(\\)")
 
 # ── Brands: identity per mint ────────────────────────────────────────

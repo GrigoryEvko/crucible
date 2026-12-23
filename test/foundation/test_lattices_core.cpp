@@ -218,14 +218,18 @@ void qtt_semiring_runs_at_run_time(Tally& checks) {
     CRUCIBLE_TEST_EXPECT(checks, QttSemiring::join(one, omega) == QttGrade::Omega);
     CRUCIBLE_TEST_EXPECT(checks, QttSemiring::join(one, one) == QttGrade::One);
 
-    // Two uses of a value are not one use: add saturates where join does not.
-    CRUCIBLE_TEST_EXPECT(checks, QttSemiring::add(one, one) == QttGrade::Omega);
+    // Two uses of a value are not one use: add counts where join does not.
+    CRUCIBLE_TEST_EXPECT(checks, QttSemiring::add(one, one) == QttGrade::exactly(2));
+    CRUCIBLE_TEST_EXPECT(checks, !QttSemiring::leq(QttSemiring::add(one, one), at_most_one));
+    CRUCIBLE_TEST_EXPECT(checks, QttSemiring::mul(opaque(QttGrade::exactly(3)), one) == QttGrade::exactly(3));
+    CRUCIBLE_TEST_EXPECT(checks, QttSemiring::add(opaque(QttGrade::exactly(QttGrade::largest_count)), one)
+                                     == QttGrade::at_least(QttGrade::largest_count));
     CRUCIBLE_TEST_EXPECT(checks, QttSemiring::add(zero, one) == QttGrade::One);
     CRUCIBLE_TEST_EXPECT(checks, QttSemiring::mul(zero, omega) == QttGrade::Zero);
     CRUCIBLE_TEST_EXPECT(checks, QttSemiring::mul(one, omega) == QttGrade::Omega);
     CRUCIBLE_TEST_EXPECT(checks, QttSemiring::mul(omega, omega) == QttGrade::Omega);
     CRUCIBLE_TEST_EXPECT(checks, QttSemiring::mul(at_most_one, at_most_one) == QttGrade::AtMostOne);
-    CRUCIBLE_TEST_EXPECT(checks, QttSemiring::add(at_most_one, at_most_one) == QttGrade::Omega);
+    CRUCIBLE_TEST_EXPECT(checks, QttSemiring::add(at_most_one, at_most_one) == QttGrade::at_most(2));
     CRUCIBLE_TEST_EXPECT(checks, QttSemiring::zero() == QttGrade::Zero);
     CRUCIBLE_TEST_EXPECT(checks, QttSemiring::one() == QttGrade::One);
 

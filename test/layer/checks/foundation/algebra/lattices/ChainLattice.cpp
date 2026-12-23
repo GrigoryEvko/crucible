@@ -43,7 +43,7 @@ static_assert(SmokeChainLattice::At<static_cast<SmokeTier>(9)>::name() == "Smoke
 static_assert(pinned_at_sentinel_v<SmokeChainLattice> == "SmokeChainLattice::At<?>");
 static_assert(SmokeChainLattice::At<SmokeTier::Hi>::tier == SmokeTier::Hi);
 static_assert(SmokeChainLattice::At<SmokeTier::Hi>::pinned == SmokeTier::Hi);
-static_assert(std::is_same_v<SmokeChainLattice::At<SmokeTier::Hi>::enum_type, SmokeTier>);
+static_assert(std::is_same_v<SmokeChainLattice::At<SmokeTier::Hi>::pinned_type, SmokeTier>);
 static_assert(std::is_same_v<SmokeChainLattice::At<SmokeTier::Hi>::outer_lattice, SmokeChainLattice>);
 static_assert(std::is_same_v<SmokeChainLattice::At<SmokeTier::Hi>::element_type::pinned_value_type, SmokeTier>);
 static_assert(std::is_empty_v<SmokeChainLattice::At<SmokeTier::Lo>::element_type>);

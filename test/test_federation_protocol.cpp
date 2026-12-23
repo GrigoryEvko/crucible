@@ -89,7 +89,7 @@ void prefix(Whole const&&, Rest&&...) = delete("the View borrows the buffer, and
 // a well-formed header of this build.
 struct HeaderSpec {
     std::uint32_t magic = fed::FEDERATION_MAGIC;
-    std::uint16_t protocol_version = fed::FEDERATION_PROTOCOL_V3;
+    std::uint16_t protocol_version = fed::FEDERATION_PROTOCOL_V4;
     std::uint16_t universe_cardinality = 6;
     std::uint32_t payload_size = 0;
     fed::FederationKey key = key_of(0x42, 0x43, 0x44, 0x45);
@@ -145,7 +145,7 @@ static void test_header_layout_invariants() {
     spec.key = key_of(0x1716151413121110ULL, 0x1F1E1D1C1B1A1918ULL, 0x2726252423222120ULL, 0x2F2E2D2C2B2A2928ULL);
     const Bytes<kHeader> buf = header_bytes(spec);
     CRUCIBLE_TEST_ASSERT(kTest, buf.at(index<0>()) == std::byte{'C'});
-    CRUCIBLE_TEST_ASSERT(kTest, buf.at(index<4>()) == std::byte{0x03});
+    CRUCIBLE_TEST_ASSERT(kTest, buf.at(index<4>()) == std::byte{0x04});
     CRUCIBLE_TEST_ASSERT(kTest, buf.at(index<5>()) == std::byte{0x00});
     CRUCIBLE_TEST_ASSERT(kTest, buf.at(index<6>()) == std::byte{0x06});
     CRUCIBLE_TEST_ASSERT(kTest, buf.at(index<7>()) == std::byte{0x07});
@@ -184,8 +184,8 @@ static void test_magic_byte_order() {
 }
 
 // The federation entry wire format puts the protocol version at offset 4
-// of the header, as a 16-bit little-endian word.  Version 2 is the byte
-// 0x02 at offset 4 and the byte 0x00 at offset 5.
+// of the header, as a 16-bit little-endian word.  Version 4 is the byte
+// 0x04 at offset 4 and the byte 0x00 at offset 5.
 
 struct VersionFieldBytes {
     std::uint8_t at_offset_4 = 0;
@@ -194,8 +194,8 @@ struct VersionFieldBytes {
 
 static void test_version_byte_order() {
     constexpr VersionFieldBytes version_bytes =
-        fixy::decode<VersionFieldBytes>(fed::FEDERATION_PROTOCOL_V3).value_or(VersionFieldBytes{});
-    static_assert(version_bytes.at_offset_4 == 0x03);
+        fixy::decode<VersionFieldBytes>(fed::FEDERATION_PROTOCOL_V4).value_or(VersionFieldBytes{});
+    static_assert(version_bytes.at_offset_4 == 0x04);
     static_assert(version_bytes.at_offset_5 == 0x00);
 
     ::fixy::check::pass(kTest, "  test_version_byte_order:                        PASSED\n");
@@ -217,7 +217,7 @@ static void test_round_trip_basic() {
     ASSERT_TRUE(view.is_ok());
 
     CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header.stamp.magic == fed::FEDERATION_MAGIC);
-    CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header.stamp.protocol_version == fed::FEDERATION_PROTOCOL_V3);
+    CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header.stamp.protocol_version == fed::FEDERATION_PROTOCOL_V4);
     CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header.stamp.universe_cardinality == receiver_card);
     CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header.key == key);
     CRUCIBLE_TEST_ASSERT(kTest, value_of(view).header.key.kind() == fed::FederationHashKind::blake3_keyed);
@@ -339,7 +339,7 @@ static void test_deserialize_rejects_bad_magic() {
 
 static void test_deserialize_rejects_unsupported_version() {
     HeaderSpec spec{};
-    spec.protocol_version = 99u;  // not V3
+    spec.protocol_version = 99u;  // not V4
     const Bytes<kHeader> buf = header_bytes(spec);
 
     auto view = fed::deserialize_untrusted_federation_entry(buf.view(), 6);
@@ -369,21 +369,24 @@ static void test_deserialize_rejects_version_one() {
     ::fixy::check::pass(kTest, "  test_deserialize_rejects_version_one:           PASSED\n");
 }
 
-// An entry of version 2 has the layout of version 3, but its key read the
-// names of a computation, so the key of one computation differs between the
-// two.  The reader refuses it for its version, and a peer of version 2 never
-// lands in a slot of version 3.
+// The entries of the versions 2 and 3 have the layout of version 4, but their
+// keys read a computation in another way: version 2 by names, and version 3
+// with a grade of use as one word.  So the key of one computation differs
+// between the versions.  The reader refuses each for its version, and a peer
+// of an earlier version never lands in a slot of version 4.
 
-static void test_deserialize_rejects_version_two() {
-    HeaderSpec spec{};
-    spec.protocol_version = 2u;
-    const Bytes<kHeader> buf = header_bytes(spec);
+static void test_deserialize_rejects_the_versions_with_another_key() {
+    for (std::uint16_t const version : {std::uint16_t{2}, std::uint16_t{3}}) {
+        HeaderSpec spec{};
+        spec.protocol_version = version;
+        const Bytes<kHeader> buf = header_bytes(spec);
 
-    auto view = fed::deserialize_untrusted_federation_entry(buf.view(), 6);
-    ASSERT_TRUE(!view.is_ok());
-    CRUCIBLE_TEST_ASSERT(kTest, error_of(view) == fed::FederationError::UnsupportedVersion);
+        auto view = fed::deserialize_untrusted_federation_entry(buf.view(), 6);
+        ASSERT_TRUE(!view.is_ok());
+        CRUCIBLE_TEST_ASSERT(kTest, error_of(view) == fed::FederationError::UnsupportedVersion);
+    }
 
-    ::fixy::check::pass(kTest, "  test_deserialize_rejects_version_two:           PASSED\n");
+    ::fixy::check::pass(kTest, "  test_deserialize_rejects_versions_of_other_key: PASSED\n");
 }
 
 // The kind and the width of the key name its hash.  A reader refuses each
@@ -1153,7 +1156,7 @@ int main() {
     test_deserialize_rejects_bad_magic();
     test_deserialize_rejects_unsupported_version();
     test_deserialize_rejects_version_one();
-    test_deserialize_rejects_version_two();
+    test_deserialize_rejects_the_versions_with_another_key();
     test_deserialize_rejects_kind_and_width();
     test_deserialize_rejects_reserved_nonzero();
     test_universe_cardinality_acceptance();

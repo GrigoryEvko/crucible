@@ -50,6 +50,7 @@
 #include <fixy/Tagged.h>
 #include <fixy/Tags.h>
 #include <foundation/algebra/Graded.h>
+#include <foundation/algebra/lattices/QttSemiring.h>
 #include <foundation/effects/Computation.h>
 #include <foundation/diag/RowHash.h>
 #include <foundation/effects/Row.h>
@@ -99,6 +100,7 @@ inline constexpr entry roster[] = {
     {.entity = ^^::fixy::Secret, .number = base + 15},
     {.entity = ^^::fixy::Qtt, .number = base + 16},
     {.entity = ^^::foundation::permissions::PermSet, .number = base + 17},
+    {.entity = ^^lat::QttGrade, .number = base + 18},
 
     // The tags of fixy/Tags.h.
     {.entity = ^^src::FromUser, .number = base + 100},
