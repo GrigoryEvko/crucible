@@ -334,9 +334,11 @@ struct PinnedObject {
 // The pinned state of a plan: the tuple of its prepare (PinnedPart), or null,
 // and the references that each replay compares (holds_references), in two
 // arrays.  The tuple is a strong reference, and the arrays borrow the objects
-// that it holds.  So the three leave together (release_watch).  An array of the
-// base would put the allocator of the base into this library, and the vessel
-// holds that allocator one time.
+// that it holds.  So the three leave together (release_watch).  The arrays are
+// no HeapArray, because its heap door would link a second copy of the allocator
+// into this library, and the copy that starts the process-wide root registers
+// its own code as the fork hooks of the process, which is the work of the two
+// libraries that this one links (cmake/HeapDoor.cmake).
 struct PinnedState {
     PyObject* tuple = nullptr;
     std::vector<PinnedCell> cells{};
