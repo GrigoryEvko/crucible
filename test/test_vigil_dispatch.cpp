@@ -3,8 +3,9 @@
 // dispatch_op.  Nothing here is mocked, so a failure can come from any
 // stage and the assertions say which one.
 //
-// The test is several source files of one executable, so that no
-// translation unit holds every test:
+// The test is several source files that compile as one unit.  This file
+// includes each other file by name, so the unit compiles the Vigil one time.
+// Each file also parses alone (crucible_test of test/CMakeLists.txt):
 //
 //   vigil_dispatch.h                      the shared part
 //   this file                             the helpers, the compile-time
@@ -18,9 +19,12 @@
 //                                         dispatch_op
 //   ..._pure_recovery.cpp                 dispatch_op_pure through a
 //                                         divergence and a recovery
+//   ..._built.cpp                         dispatch_built_op against
+//                                         dispatch_op
 //   ..._scalars.cpp                       the data scalars of a replayed
 //                                         region
-//   ..._watch.cpp                         the watch of the outputs of an
+//   ..._tails.cpp                         the tail of an op
+//   ..._watch.cpp                        the watch of the outputs of an
 //                                         iteration
 
 #include "vigil_dispatch.h"
@@ -35,13 +39,6 @@
 #include <bit>
 #include <cstdint>
 #include <cstdio>
-
-namespace {
-
-// The context of the test, which each check of the Check family takes.
-constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
-
-}  // namespace
 
 using namespace crucible;
 
@@ -149,6 +146,17 @@ static_assert(DispatchResult::record_into_region().enters_region() && !DispatchR
 static_assert(sizeof(DispatchResult) == 8);
 
 }  // namespace test_vigil_dispatch
+
+#include "test_vigil_dispatch_alignment.cpp"
+#include "test_vigil_dispatch_built.cpp"
+#include "test_vigil_dispatch_pool.cpp"
+#include "test_vigil_dispatch_pure.cpp"
+#include "test_vigil_dispatch_pure_recovery.cpp"
+#include "test_vigil_dispatch_replay.cpp"
+#include "test_vigil_dispatch_scalars.cpp"
+#include "test_vigil_dispatch_tails.cpp"
+#include "test_vigil_dispatch_threads.cpp"
+#include "test_vigil_dispatch_watch.cpp"
 
 int main() {
     using namespace test_vigil_dispatch;
