@@ -1072,17 +1072,18 @@ template <class Body>
 
 // The overlaps that the copy that loads ahead permits (copy_up_ahead_ of
 // foundation/core/MemoryForms.h): the target above the source by each count to
-// two blocks of four chunks, and below it by some counts.  No public entry gives
-// the form an overlap.  Two ranges apart keep their bytes also when the loads run
-// less far ahead, so only these overlaps show how far they run.
+// five chunks, and below it by some counts.  No public entry gives the form an
+// overlap.  Two ranges apart keep their bytes also when the loads run less far
+// ahead, so only these overlaps show how far they run.  With loads one block of
+// four chunks ahead, a target more than four chunks above gets wrong bytes.
 [[nodiscard]] std::uint64_t check_ahead_overlaps(Blocks const& blocks) noexcept {
-    constexpr std::size_t lead = 8 * kChunkBytes;
-    ::foundation::core::FixedArray<std::size_t, 6> const below{1, 63, 64, lead, lead + 1, 1000};
+    constexpr std::size_t farthest = 5 * kChunkBytes;
+    ::foundation::core::FixedArray<std::size_t, 6> const below{1, 63, 64, farthest, 8 * kChunkBytes + 1, 1000};
     ::foundation::core::FixedArray<std::size_t, 4> const sizes{kPage, kPage + 1, 5000, 2 * kPage};
     std::uint64_t checks = 0;
     for (std::size_t const size : sizes) {
         auto const move = [size](Runs runs) noexcept { forms::copy_up_ahead_(runs.target, runs.source, size); };
-        for (std::size_t shift = 1; shift <= lead; ++shift) {
+        for (std::size_t shift = 1; shift <= farthest; ++shift) {
             check_move(blocks, size, kGuard + shift, kGuard, move);
             ++checks;
         }

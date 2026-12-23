@@ -276,7 +276,11 @@ inline constexpr ::fixy::FixedArray<std::size_t, kSizeCount> kSizes{
     kLargest,
 };
 
-// The offsets of the target and of the source of a row from a line.
+// The offsets of the target and of the source of a row from a line.  The rows of
+// 4096 bytes at (1,0) and at (31,17) have a target that ends 129 and 159 bytes
+// past a page.  So they show whether an end of a copy or of a fill stores a chunk
+// across a page, which costs some 15 to 20 ns on Zen 4c (copy_up_ of
+// foundation/core/MemoryForms.h).
 struct OffsetPair {
     std::size_t target = 0;
     std::size_t source = 0;
