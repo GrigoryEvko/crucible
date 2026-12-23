@@ -80,6 +80,7 @@ void test_a_forward_that_raises_keeps_its_region();
 void test_a_region_past_the_exit_gives_way();
 void test_an_exit_inside_a_training_iteration_replays_on();
 void test_a_teacher_leaves_its_iteration_whole();
+void test_a_branch_switches_to_a_region_of_many_slots();
 void test_a_change_of_the_eager_word_ends_a_pause();
 
 // The pool behind the compiled iterations (test_vigil_dispatch_pool.cpp).

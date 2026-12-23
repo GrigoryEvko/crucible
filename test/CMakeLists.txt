@@ -558,12 +558,7 @@ crucible_test(test_reflect)
 crucible_test(test_pool_allocator)
 crucible_test(test_replay_engine)
 crucible_test(test_crucible_context)
-# The migration of a region switch refuses a plan wider than its bitset,
-# under the contract semantic of the preset and under the ignore semantic,
-# where a CRUCIBLE_PRE gives its condition to the optimizer as an assumption.
 crucible_test(test_crucible_context_migration)
-crucible_test(test_crucible_context_migration_ignore test_crucible_context_migration.cpp)
-crucible_contract_ignore_target(test_crucible_context_migration_ignore)
 # The reset of a trace ring refuses the ends of two rings, under the contract
 # semantic of the preset and under the ignore semantic.
 crucible_test(test_reset_of_two_ends)

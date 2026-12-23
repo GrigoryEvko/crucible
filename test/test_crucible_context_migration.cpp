@@ -1,15 +1,6 @@
 // A switch of region copies the slots of the shared prefix into the new pool,
-// and a bitset of MIGRATION_MAX_SLOTS bits records each slot that it copied.
-// A new slot smaller than its old slot takes only the bytes that it holds.
-// A plan with more slots than the bitset is refused before a slot is copied,
-// under each contract semantic.  The build compiles this file twice: one time
-// under the contract semantic of the preset, and one time under the ignore
-// semantic, where no contract assertion checks and a CRUCIBLE_PRE gives its
-// condition to the optimizer as an assumption.
-//
-// Each refusal ends the process, so each attack runs in a child process
-// through expect_dies of the Check family, which requires SIGABRT and a report
-// that names the bound.
+// for a plan of each count of slots that the pool takes.  A new slot smaller
+// than its old slot takes only the bytes that it holds.
 
 #include "context_rig.h"
 #include <crucible/CrucibleContext.h>
@@ -52,11 +43,34 @@ using crucible::TensorSlot;
 using crucible::TraceEntry;
 using crucible::TraceNodeKind;
 
-// The bound of the bitset in CrucibleContext.
-constexpr std::uint32_t kBitsetSlots = 1024;
-// A plan two times as wide as the bitset.
-constexpr std::uint32_t kWideSlots = 2 * kBitsetSlots;
 constexpr std::uint64_t kSlotBytes = 256;
+
+// The byte that the output of the shared prefix holds.
+constexpr std::uint8_t kPrefixByte = 0x5A;
+
+// The body of with_output_views that writes kPrefixByte into each byte of each
+// output, and gives their count.
+constexpr auto kFillOutputs = [](auto& views) noexcept {
+    std::size_t count = 0;
+    std::move(views).drain([&count](auto view) noexcept {
+        for (std::uint8_t& byte : view) {
+            byte = kPrefixByte;
+            ++count;
+        }
+    });
+    return count;
+};
+
+// Replays the first op of the active region, and fills its output.  True when
+// the output has the count of bytes.
+[[nodiscard]] bool fill_prefix_output(CrucibleContext& context, std::size_t bytes) {
+    const auto is_filled = [bytes](crucible::CompiledScope& scope) noexcept {
+        return scope.advance(SchemaHash{100}, ShapeHash{200}).status() == crucible::ReplayStatus::MATCH
+            && scope.with_output_views<std::uint8_t>(kFillOutputs)
+                   .is_ok_and([bytes](std::size_t const& count) noexcept { return count == bytes; });
+    };
+    return context.with_compiled(is_filled).value_or(false);
+}
 
 // Every slot is internal and kSlotBytes wide, so slot i sits at offset
 // i * kSlotBytes and no two slots overlap.  The plan and its slots are in the
@@ -131,13 +145,13 @@ crucible::DagRef<RegionNode> build_region(::foundation::effects::Alloc alloc,
     });
 }
 
-// Activates a region of two slots, then switches at position 1 to a region
-// whose plan has new_count slots.  The first operation of the new region
-// writes slot new_slot.  Returns the result of the switch.
+// Activates a region of two slots and fills the output of its first op, then
+// switches at position 1 to a region whose plan has new_count slots.  The first
+// op of the new region writes slot new_slot.  True when the context replays the
+// new region, and that slot holds the bytes of the old output.
 bool switch_to_plan(std::uint32_t new_count, std::uint32_t new_slot) {
     auto test = ::foundation::effects::testing::test();
-    // The wide plan has 2048 slots of 40 bytes, and a run larger than a block
-    // takes a block of its own.
+    // A run of slots larger than a block takes a block of its own.
     ::fixy::BumpArena<crucible::DagArena> arena = ::fixy::mint_bump_arena<crucible::DagArena>(Bytes{4096});
     const crucible::DagRef<RegionNode> old_region =
         build_region(test.alloc, arena, [&test](auto& frame, auto& old_ops_run) noexcept {
@@ -164,32 +178,27 @@ bool switch_to_plan(std::uint32_t new_count, std::uint32_t new_slot) {
         cache.find(new_region->content_hash).expect("the cache holds the new region");
     CrucibleContext context{::foundation::effects::testing::test().alloc, rig.held};
     CRUCIBLE_TEST_ASSERT(kTest, context.activate(rig.source()).is_ok());
-    const bool was_switched = context.switch_region(cache, entry, 1).is_ok();
-    return was_switched && crucible::test::replays_region(context, new_region);
+    CRUCIBLE_TEST_ASSERT(kTest, fill_prefix_output(context, kSlotBytes));
+    if (context.switch_region(cache, entry, 1).is_err()) return false;
+    const auto holds_prefix = [](std::uint8_t const& byte) noexcept { return byte == kPrefixByte; };
+    return crucible::test::replays_region(context, new_region)
+        && context.pool()
+               .bytes()
+               .window(new_slot * kSlotBytes, kSlotBytes)
+               .expect("the plan holds the slot")
+               .walk()
+               .all_of(holds_prefix);
 }
 
-// The text of each refusal names the bound.
-constexpr ::fixy::TextView kBoundName{"MIGRATION_MAX_SLOTS"};
-
-// A plan at the bound of the bitset migrates.  This shows that the attacks
-// below fail for the width of the plan and for no other reason.
-void test_plan_at_the_bound_migrates() {
-    CRUCIBLE_TEST_ASSERT(kTest, switch_to_plan(kBitsetSlots, kBitsetSlots - 1));
-    ::fixy::check::pass(kTest, "  test_plan_at_the_bound_migrates: PASSED\n");
-}
-
-// The shared prefix writes a slot that the bitset can record, and the plan is
-// still too wide.  The switch is refused before it copies the slot.
-void test_wide_plan_is_refused(::fixy::TestRunnerCtx const& test) {
-    ::fixy::check::expect_dies(test, [] noexcept { (void)switch_to_plan(kWideSlots, 5); }, kBoundName);
-    ::fixy::check::pass(kTest, "  test_wide_plan_is_refused: PASSED\n");
-}
-
-// The shared prefix writes a slot past the end of the bitset.  Without the
-// refusal, the migration sets a bit outside the bitset on the stack.
-void test_slot_past_the_bitset_is_refused(::fixy::TestRunnerCtx const& test) {
-    ::fixy::check::expect_dies(test, [] noexcept { (void)switch_to_plan(kWideSlots, kBitsetSlots + 476); }, kBoundName);
-    ::fixy::check::pass(kTest, "  test_slot_past_the_bitset_is_refused: PASSED\n");
+// A plan of each count of slots migrates, with the slot of the shared prefix
+// at its first place, inside it and at its end.
+void test_each_count_of_slots_migrates() {
+    for (const std::uint32_t count : ::fixy::FixedArray<std::uint32_t, 5>{1u, 64u, 1024u, 1025u, 5000u}) {
+        CRUCIBLE_TEST_ASSERT(kTest, switch_to_plan(count, 0));
+        CRUCIBLE_TEST_ASSERT(kTest, switch_to_plan(count, count / 2));
+        CRUCIBLE_TEST_ASSERT(kTest, switch_to_plan(count, count - 1));
+    }
+    ::fixy::check::pass(kTest, "  test_each_count_of_slots_migrates: PASSED\n");
 }
 
 // The old slot of the shared prefix holds two times the bytes of its new slot,
@@ -233,32 +242,16 @@ void test_smaller_new_slot_takes_its_own_size() {
     CrucibleContext context{::foundation::effects::testing::test().alloc, rig.held};
     CRUCIBLE_TEST_ASSERT(kTest, context.activate(rig.source()).is_ok());
     // The output of the first op holds each byte of the old slot.
-    const auto fill_outputs = [](auto& views) noexcept {
-        std::size_t count = 0;
-        std::move(views).drain([&count](auto view) noexcept {
-            for (std::uint8_t& byte : view) {
-                byte = 0x5A;
-                ++count;
-            }
-        });
-        return count;
-    };
-    const auto is_filled = [&fill_outputs](crucible::CompiledScope& scope) noexcept {
-        return scope.advance(SchemaHash{100}, ShapeHash{200}).status() == crucible::ReplayStatus::MATCH
-            && scope.with_output_views<std::uint8_t>(fill_outputs).is_ok_and([](std::size_t const& count) noexcept {
-                   return count == 2 * kSlotBytes;
-               });
-    };
-    CRUCIBLE_TEST_ASSERT(kTest, context.with_compiled(is_filled) == ::fixy::some(true));
+    CRUCIBLE_TEST_ASSERT(kTest, fill_prefix_output(context, 2 * kSlotBytes));
     CRUCIBLE_TEST_ASSERT(kTest, context.switch_region(cache, entry, 1).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, context.pool().bytes().size() == kSlotBytes);
     for (const std::uint8_t byte : context.pool().bytes()) {
-        CRUCIBLE_TEST_ASSERT(kTest, byte == 0x5A);
+        CRUCIBLE_TEST_ASSERT(kTest, byte == kPrefixByte);
     }
     // The scope after the switch holds the plan of the new region, so the
     // output of the op of the shared prefix has the size of its new slot.
-    const auto has_new_window = [&fill_outputs](crucible::CompiledScope& scope) noexcept {
-        return scope.with_output_views<std::uint8_t>(fill_outputs).is_ok_and([](std::size_t const& count) noexcept {
+    const auto has_new_window = [](crucible::CompiledScope& scope) noexcept {
+        return scope.with_output_views<std::uint8_t>(kFillOutputs).is_ok_and([](std::size_t const& count) noexcept {
             return count == kSlotBytes;
         });
     };
@@ -269,11 +262,8 @@ void test_smaller_new_slot_takes_its_own_size() {
 }  // namespace
 
 int main() {
-    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
     ::fixy::report(::fixy::Sink::Out, "test_crucible_context_migration:\n");
-    test_plan_at_the_bound_migrates();
-    test_wide_plan_is_refused(test);
-    test_slot_past_the_bitset_is_refused(test);
+    test_each_count_of_slots_migrates();
     test_smaller_new_slot_takes_its_own_size();
     ::fixy::check::pass(kTest, "test_crucible_context_migration: all tests passed\n");
     return 0;

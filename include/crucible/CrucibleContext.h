@@ -534,7 +534,9 @@ public:
         // never a region whose lease ended.
         migrate_prefix_slots_(
             *table_->region_of(guard_).expect("a compiled context holds the lease of the region that it replays"), *alt,
-            old_pool.view(), div_pos);
+            old_pool.view(), div_pos,
+            ::fixy::mint_heap_bit_set<MigratedSlot>(
+                allocation_, ::fixy::Quantity<::fixy::unit::Element, uint32_t>{new_plan->num_slots()}));
 
         // The guard takes the lease of the new region first, and then ends the
         // lease of the old one (the life of a region of crucible/HeldRegions.h).
@@ -644,12 +646,10 @@ private:
         return pool_.slot_view<T>(sid, pv);
     }
 
-    // The bitset below is sized at this bound, so a plan with more slots than
-    // this would lose track of which it had already copied and copy some
-    // twice. It is far tighter than the allocator's own slot ceiling, which is
-    // why the migration checks it separately.
-    static constexpr uint32_t MIGRATION_MAX_SLOTS = 1024;
-    static constexpr uint32_t VISITED_WORDS = ::fixy::div_ceil(MIGRATION_MAX_SLOTS, uint32_t{64});
+    // The domain of the set of the slots that a migration copied: the slots of
+    // the plan of the new region (migrate_prefix_slots_).
+    struct MigratedSlot final {};
+    using MigratedSlots = ::fixy::HeapBitSet<MigratedSlot>;
 
     // The windows of the outputs of the matched op in the bytes of the pool,
     // one for each output, in the order of the outputs.
@@ -1024,23 +1024,27 @@ private:
         }
     }
 
+    // Copies the bytes of each pooled slot that an op of the shared prefix
+    // wrote, from the pool of the old region into the slot of the new one.  Two
+    // ops can write one slot, so copied holds each slot of the new plan that the
+    // migration copied.  The caller gives the empty set of the slots of that
+    // plan, so each count of slots that the pool takes migrates.  A switch is
+    // cold, and it builds a pool before it, so the one allocation of the set
+    // adds no cost to the replay of an op.  Complexity: O(outputs of the prefix
+    // + slots / 64) and the copied bytes.
+    //
+    // The set ends in the caller.  A migration that ended it would free it with
+    // a tail call, and a raise passes through the tail call of a noexcept
+    // function (refuse_storage_).
     void migrate_prefix_slots_(const RegionNode& old_region, const RegionNode& alt,
-                               ::fixy::View<const uint8_t> old_pool, uint32_t div_pos) CRUCIBLE_NO_THREAD_SAFETY {
+                               ::fixy::View<const uint8_t> old_pool, uint32_t div_pos, MigratedSlots copied) noexcept
+        CRUCIBLE_NO_THREAD_SAFETY {
         // The two regions are compiled regions, so each has a plan.  A region
         // with no plan ends the process in each build.
         const MemoryPlan& old_plan = *old_region.plan.expect("the region of a migration has a memory plan");
         const MemoryPlan& new_plan = *alt.plan.expect("the region of a migration has a memory plan");
         const uint32_t old_num_slots = old_plan.num_slots();
         const uint32_t new_num_slots = new_plan.num_slots();
-        // The bound of the bitset below.  The check runs in each build and
-        // before any slot is copied, so a plan that the bitset cannot track
-        // is refused and not half-migrated.  It is not a CRUCIBLE_PRE: under
-        // the `ignore` semantic a CRUCIBLE_PRE gives its condition to the
-        // optimizer as an assumption, and no check of that condition after
-        // the assumption is certain to stay.
-        CRUCIBLE_FATAL_INVARIANT(new_num_slots <= MIGRATION_MAX_SLOTS);
-        using VisitedWord = ::fixy::Index<VISITED_WORDS>;
-        ::fixy::FixedArray<uint64_t, VISITED_WORDS> visited{};
 
         for (uint32_t i = 0; i < div_pos; i++) {
             const auto& old_te = old_region.op_at(i);
@@ -1064,9 +1068,7 @@ private:
                 if (!old_sid.is_valid() || !new_sid.is_valid()) continue;
 
                 // Each id indexes the slot array of its own plan on the next
-                // line, and the new id then indexes the bitset on the stack.
-                // The check of the new id and the check of the plan bound
-                // above keep the bitset index below MIGRATION_MAX_SLOTS.
+                // line, and the new id then names its place in the set.
                 CRUCIBLE_FATAL_INVARIANT(old_sid.raw() < old_num_slots);
                 CRUCIBLE_FATAL_INVARIANT(new_sid.raw() < new_num_slots);
 
@@ -1078,12 +1080,9 @@ private:
                                                   .expect("the check above keeps the new slot id below its count");
                 if (old_slot.is_external || new_slot.is_external) continue;
 
-                const uint32_t ns = new_sid.raw();
-                const VisitedWord word = VisitedWord::check(ns / 64).expect(
-                    "the bound of the plan keeps a slot id of the migration below MIGRATION_MAX_SLOTS");
-                const uint64_t bit = uint64_t{1} << (ns % 64);
-                if ((visited.at(word) & bit) != 0) continue;
-                visited.set(word, visited.at(word) | bit);
+                const MigratedSlots::index_type copied_id{new_sid.raw()};
+                if (copied.test(copied_id)) continue;
+                copied.set(copied_id);
 
                 // The copy takes the bytes of the old slot that the new slot
                 // holds.  A new slot smaller than the old one gets its own

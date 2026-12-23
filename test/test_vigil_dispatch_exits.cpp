@@ -26,6 +26,14 @@ enum class Exits : uint8_t {
     Unmarked,
 };
 
+// The branch of a forward with two branches after its common ops, and the count
+// of the common ops and of the ops of each branch.
+enum class Branch : uint8_t {
+    First,
+    Second,
+};
+constexpr uint32_t BRANCH_OPS = 600;
+
 // A program that calls a wrapped module: forwards of make_op, and other ops
 // between them.  It gives each op its marks first, as the front end does.
 class Program {
@@ -42,6 +50,19 @@ public:
             compiled += give(forward_op(position)).is_compiled() ? 1u : 0u;
         ++iteration_;
         if (exits == Exits::Marked) vigil.mark_forward_exit(context(), IterationDetector::ModelNumber{0}, exit);
+        flush();
+        return compiled;
+    }
+
+    // Runs a forward of BRANCH_OPS common ops and BRANCH_OPS ops of a branch,
+    // and gives how many of them replayed.  Each op writes a tensor of its own.
+    uint32_t run_branch(Branch branch) {
+        vigil.mark_forward_entry(context());
+        uint32_t compiled = 0;
+        for (uint32_t position = 0; position < 2 * BRANCH_OPS; ++position)
+            compiled += give(branch_op(branch, position)).is_compiled() ? 1u : 0u;
+        ++iteration_;
+        vigil.mark_forward_exit(context(), IterationDetector::ModelNumber{0}, ForwardExit::returned);
         flush();
         return compiled;
     }
@@ -75,6 +96,17 @@ public:
             .value_or(0);
     }
 
+    // The count of the slots of the plan of the newest region, or 0 with no
+    // region.
+    [[nodiscard]] uint32_t region_slots() {
+        return vigil
+            .with_active_region(context(),
+                                [](RegionNode const& region) noexcept {
+                                    return region.plan.expect("the region of a loop has a plan")->num_slots();
+                                })
+            .value_or(0);
+    }
+
     // True when the first input of the region, which no op of it makes, has the
     // storage that the last forward gave it.
     [[nodiscard]] bool has_external_storage() {
@@ -98,6 +130,24 @@ private:
         const TensorMeta output = op.metas.at(::fixy::index<0>());
         op.metas = {make_meta(fake_ptr(iteration_, NUM_OPS)), output};
         op.entry.num_inputs = 1;
+        op.n_metas = 2;
+        return op;
+    }
+
+    // Op position of a forward with a branch: it reads the tensor of the op
+    // before it.  The addresses of an iteration do not overlap, because each
+    // iteration of fake_ptr has room for 256 ops.
+    [[nodiscard]] OpData branch_op(Branch branch, uint32_t position) const {
+        const auto address_of = [first = iteration_ * 16](uint32_t op) { return fake_ptr(first, op); };
+        const bool is_common = position < BRANCH_OPS;
+        OpData op{};
+        op.entry.schema_hash = SchemaHash{is_common                 ? 0x10000 + position
+                                          : branch == Branch::First ? 0x20000 + position
+                                                                    : 0x30000 + position};
+        op.entry.shape_hash = ShapeHash{0x300};
+        op.entry.num_inputs = 1;
+        op.entry.num_outputs = 1;
+        op.metas = {make_meta(address_of(position)), make_meta(address_of(position + 1))};
         op.n_metas = 2;
         return op;
     }
@@ -233,6 +283,26 @@ void test_a_teacher_leaves_its_iteration_whole() {
         }
     }
     ::fixy::check::pass(kTest, "  test_a_teacher_leaves_its_iteration_whole: PASSED\n");
+}
+
+// Two branches of one forward take turns after each got a region of more than
+// 1,024 slots.  The first op of the other branch leaves the region in the
+// middle, the Vigil finds the region of that branch in the cache, and each op of
+// the forward replays.
+void test_a_branch_switches_to_a_region_of_many_slots() {
+    Program program{};
+    for (const Branch branch : ::fixy::FixedArray<Branch, 2>{Branch::First, Branch::Second}) {
+        uint32_t compiled = 0;
+        for (uint32_t call = 0; call < 8; ++call)
+            compiled = program.run_branch(branch);
+        CRUCIBLE_TEST_ASSERT(kTest, compiled == 2 * BRANCH_OPS && program.region_ops() == 2 * BRANCH_OPS);
+        CRUCIBLE_TEST_ASSERT(kTest, program.region_slots() > 1024);
+    }
+    for (uint32_t turn = 0; turn < 4; ++turn) {
+        CRUCIBLE_TEST_ASSERT(kTest, program.run_branch(Branch::First) == 2 * BRANCH_OPS);
+        CRUCIBLE_TEST_ASSERT(kTest, program.run_branch(Branch::Second) == 2 * BRANCH_OPS);
+    }
+    ::fixy::check::pass(kTest, "  test_a_branch_switches_to_a_region_of_many_slots: PASSED\n");
 }
 
 // A pause keeps the storage of each external slot, which the front end reads

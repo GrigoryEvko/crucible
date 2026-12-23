@@ -186,6 +186,7 @@ int main() {
     test_a_region_past_the_exit_gives_way();
     test_an_exit_inside_a_training_iteration_replays_on();
     test_a_teacher_leaves_its_iteration_whole();
+    test_a_branch_switches_to_a_region_of_many_slots();
     test_a_change_of_the_eager_word_ends_a_pause();
     test_dispatch_data_flow();
     test_dispatch_pool_bounds();
