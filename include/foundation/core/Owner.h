@@ -108,8 +108,8 @@
 // the inlining of a unit when the unit grows past --param inline-unit-growth,
 // and a call that stays out of line takes the address of a state, which
 // then goes through the stack.  So the hot path of an owner does not depend
-// on the inline budget of its unit.  The release of a state that is small
-// and hot is always inline too, as AlignedBytesState::release is.
+// on the inline budget of its unit.  The release of a state with facts is always
+// inline too: OwnerBlocks::release of foundation/core/Storage.h.
 //
 // Marker
 // A state opts in to the core with the member

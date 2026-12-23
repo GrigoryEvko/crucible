@@ -87,7 +87,7 @@ static_assert(!std::is_copy_constructible_v<Unwritten> && !std::is_copy_assignab
 // 2. A block holds its state and nothing else: the first byte of the storage
 //    and the count.  So it holds no thread brand and no borrow, and its one
 //    pointer is the storage that it owns.
-using BlockState = ::foundation::core::detail::owner::AlignedBytesState<64>;
+using BlockState = ::foundation::core::detail::owner::AlignedBytesState<64, ::foundation::core::Alloc>;
 
 // The reflection of a type with no alias, through a template parameter.
 template <class T>
@@ -113,19 +113,25 @@ static_assert(sizeof(Block) == sizeof(BlockState) && sizeof(Unwritten) == sizeof
 static_assert(std::is_base_of_v<::foundation::core::OwnerCore<BlockState, Block>, Block>
               && std::is_base_of_v<::foundation::core::OwnerCore<BlockState, Unwritten>, Unwritten>);
 
-// 3. The release takes only the state, and it gives the storage to
-//    heap_release_storage_ of foundation/core/Heap.h, the free of the C
-//    library, which takes a block from each thread.  No parameter names a
-//    thread, and no parameter is a layout.
-static_assert(std::is_same_v<decltype(&BlockState::release), void (*)(BlockState const&) noexcept>);
+// 3. The state names the facts of its storage and has no release of its own.  The
+//    core gives the storage to heap_release_storage_ of foundation/core/Heap.h, which
+//    takes a block from each thread.  No parameter names a thread, and no parameter
+//    is a layout.
+static_assert(::foundation::core::NamesItsFacts<BlockState> && !::foundation::core::ReleasesItself<BlockState>);
 static_assert(std::is_same_v<decltype(&::foundation::core::detail::heap_release_storage_),
                              void (*)(void*, ::foundation::core::ByteCount) noexcept>);
 
-// The bytes of the release are the bytes of the layout of the allocation, for
+// The bytes that the give of a block of Bytes bytes names.
+template <std::size_t Align, std::size_t Bytes>
+inline constexpr ::foundation::core::ByteCount given_bytes =
+    ::foundation::core::detail::owner::AlignedBytesState<Align, ::foundation::core::Alloc>::facts::bytes_of(
+        ::foundation::core::ElementCount{Bytes});
+
+// The bytes of the give are the bytes of the layout of the allocation, for
 // a count at a step of the alignment, one byte past it and one byte below it.
 template <std::size_t Align, std::size_t Bytes>
 inline constexpr bool releases_the_bytes_of_its_layout =
-    ::foundation::core::detail::owner::AlignedBytesState<Align>::storage_bytes_of({.storage = nullptr, .bytes = Bytes})
+    given_bytes<Align, Bytes>
     == ::foundation::alloc::Layout::of_slots(::foundation::alloc::BlockBytes<Align>::template constant<Bytes>())
            .bytes();
 static_assert(releases_the_bytes_of_its_layout<1, 1> && releases_the_bytes_of_its_layout<16, 15>);
@@ -135,9 +141,7 @@ static_assert(releases_the_bytes_of_its_layout<4096, 4095> && releases_the_bytes
 // A block takes no byte past its bytes rounded up to the alignment, at each
 // alignment: a block of 2 MiB is a slot of the allocator, and not a span.
 template <std::size_t Align, std::size_t Bytes>
-inline constexpr std::size_t storage_of_a_block =
-    ::foundation::core::detail::owner::AlignedBytesState<Align>::storage_bytes_of({.storage = nullptr, .bytes = Bytes})
-        .raw();
+inline constexpr std::size_t storage_of_a_block = given_bytes<Align, Bytes>.raw();
 static_assert(storage_of_a_block<1, 100> == 100 && storage_of_a_block<64, 100> == 128);
 static_assert(storage_of_a_block<4096, 4096> == 4096 && storage_of_a_block<2097152, 2097152> == 2097152);
 

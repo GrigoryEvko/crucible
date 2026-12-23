@@ -4149,7 +4149,7 @@
       "header": "foundation/core/Owner.h"
     },
     {
-      "type": "foundation::core::OwnerCore<foundation::core::detail::owner::AlignedBytesState<64>, foundation::AlignedBytes<64>>",
+      "type": "foundation::core::OwnerCore<foundation::core::detail::owner::AlignedBytesState<64, foundation::core::Alloc>, foundation::AlignedBytes<64>>",
       "header": "foundation/AlignedBytes.h"
     },
     {

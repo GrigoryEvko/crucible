@@ -18,6 +18,8 @@
 //                                  the storage of count elements
 //   try_take_storage_<Facts>(alloc, count)
 //                                  the same, or the reason of a refusal
+//   take_zeroed_storage_, try_take_zeroed_storage_
+//                                  the two takes of a count whose bytes read zero
 //   clear_ended_<Facts>(first)    the clear of a block whose object ended, when
 //                                  the element holds a secret
 //   HeldBlock<Facts>               one block that an owner holds: its first element,
@@ -109,13 +111,9 @@
 //   program of the tree holds the two forms.
 //
 // Next step
-//   Two more takes fit beside the others, with the same facts and the same give:
-//   take_zeroed_storage_<Facts> for an owner whose bytes read zero, and
-//   try_take_zeroed_storage_<Facts> for one that also takes a refusal as a value.
-//   An owner with some runs of one
-//   count in one block, such as a SlotMap, needs one more template of facts,
-//   SharedRuns<Align, First, Rest...>.  Each one comes with the first owner that
-//   needs it.
+//   An owner with some runs of one count in one block, such as a SlotMap, needs one
+//   more template of facts, SharedRuns<Align, First, Rest...>.  It comes with the
+//   first owner that needs it.
 //
 // The door is in namespace detail, as the raw door is: code outside the base gets
 // storage only from an owner of the base.
@@ -433,6 +431,23 @@ template <BoundedStorage Facts>
 try_take_storage_(PlaceRight<typename Facts::place> const& /*right*/, typename Facts::count count) noexcept {
     static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
     CRUCIBLE_TRY(storage, try_heap_allocate_(Facts::layout_of(count)));
+    return StorageTake<Facts>{as_storage_of_<Facts>(storage)};
+}
+
+// The two takes of count elements whose bytes read zero.
+template <BoundedStorage Facts>
+[[nodiscard, gnu::always_inline]] inline typename Facts::element*
+take_zeroed_storage_(PlaceRight<typename Facts::place> const& /*right*/, typename Facts::count count) noexcept {
+    static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
+    void* const storage = heap_allocate_zeroed_(Facts::layout_of(count));
+    [[assume(storage != nullptr)]];
+    return as_storage_of_<Facts>(storage);
+}
+template <BoundedStorage Facts>
+[[nodiscard, gnu::always_inline]] inline StorageTake<Facts>
+try_take_zeroed_storage_(PlaceRight<typename Facts::place> const& /*right*/, typename Facts::count count) noexcept {
+    static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
+    CRUCIBLE_TRY(storage, try_heap_allocate_zeroed_(Facts::layout_of(count)));
     return StorageTake<Facts>{as_storage_of_<Facts>(storage)};
 }
 
