@@ -278,12 +278,14 @@ constexpr std::uint64_t address_of(std::size_t offset) noexcept { return kLoadAd
     std::uint32_t const two_name = put_text(image, cursor, "V_TWO");
     std::size_t const string_bytes = cursor - kStringOffset;
 
-    Elf64_Dyn const hash_entry =
-        table == HashTable::system_v ? Elf64_Dyn{.d_tag = DT_HASH, .d_un = {.d_ptr = address_of(kHashOffset)}}
-        : table == HashTable::gnu    ? Elf64_Dyn{.d_tag = DT_GNU_HASH, .d_un = {.d_ptr = address_of(kGnuHashOffset)}}
-                                     : Elf64_Dyn{.d_tag = DT_DEBUG, .d_un = {.d_val = 0}};
+    // An image with no hash table has an entry of DT_DEBUG in its place, which the
+    // reader does not read.
+    std::int64_t const hash_tag = table == HashTable::system_v ? DT_HASH
+                                : table == HashTable::gnu      ? DT_GNU_HASH
+                                                               : DT_DEBUG;
+    std::uint64_t const hash_address = address_of(table == HashTable::gnu ? kGnuHashOffset : kHashOffset);
     Elf64_Dyn const entries[kDynamicCount] = {
-        hash_entry,
+        {.d_tag = hash_tag, .d_un = {.d_ptr = hash_address}},
         {.d_tag = DT_STRTAB, .d_un = {.d_ptr = address_of(kStringOffset)}},
         {.d_tag = DT_STRSZ, .d_un = {.d_val = string_bytes}},
         {.d_tag = DT_SYMTAB, .d_un = {.d_ptr = address_of(kSymbolOffset)}},
@@ -310,8 +312,9 @@ constexpr std::uint64_t address_of(std::size_t offset) noexcept { return kLoadAd
         std::uint32_t const first_symbol = defect == Defect::bucket_before_the_chains ? 2 : 1;
         std::uint32_t const second_bucket = defect == Defect::bucket_past_the_chains ? 0xfffffff0 : 3;
         std::uint32_t const last_chain = defect == Defect::chain_with_no_end ? 0x20 : 0x21;
-        std::uint32_t const words[4 + 2 + 2 + 5] = {bucket_count,  first_symbol, 1,    5,    0xffffffff, 0xffffffff, 1,
-                                                    second_bucket, 0x10,         0x11, 0x12, 0x14,       last_chain};
+        core::FixedArray<std::uint32_t, 4 + 2 + 2 + 5> const words{
+            bucket_count,  first_symbol, 1,    5,    0xffffffff, 0xffffffff, 1,
+            second_bucket, 0x10,         0x11, 0x12, 0x14,       last_chain};
         put(image, kGnuHashOffset, words);
     }
 
