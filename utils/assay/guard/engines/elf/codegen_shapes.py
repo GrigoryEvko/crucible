@@ -847,6 +847,11 @@ PROBES: tuple[Probe, ...] = (
         calls=("foundation::core::detail::heap_release_storage_",),
     ),
     Probe(
+        "paired_storage_mut",
+        "with_storage_mut of a pair is the loop of a raw pointer over the storage of the owner, with no move of the "
+        "owner, no compare and no call",
+    ),
+    Probe(
         "fixed_list_sum",
         "a loop over a FixedList is the loop of a raw pointer up to the count, with no test of the address of the list",
     ),

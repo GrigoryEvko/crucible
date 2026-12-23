@@ -53,6 +53,7 @@
 #include <foundation/core/Immortal.h>
 #include <foundation/core/Keyed.h>
 #include <foundation/core/MemoryRuns.h>
+#include <foundation/core/Paired.h>
 #include <foundation/core/Seat.h>
 #include <foundation/core/TurnLines.h>
 #include <foundation/core/WindowStack.h>
@@ -1024,6 +1025,18 @@ using BrandedColumn = fixy::BrandedView<std::uint32_t const, BrandedProbeBrand>;
 // destructible, so the release ends no element, and it tests no layout.
 [[gnu::used]] void heap_array_end(::foundation::core::HeapArray<std::uint64_t>& held) noexcept {
     ::foundation::core::HeapArray<std::uint64_t> const ended{std::move(held)};
+}
+
+// A write of the storage of a pair: the loop of a raw pointer over the storage of the
+// owner in the pair, with no move of the owner and no compare of its storage.
+[[gnu::used]] void paired_storage_mut(
+    ::foundation::core::Paired<::foundation::core::HeapArray<std::uint64_t>, fixy::View<std::uint64_t const>>& pair,
+    std::uint64_t value) noexcept {
+    pair.with_storage_mut([value](auto run) noexcept {
+        for (std::uint64_t& element : run) {
+            element = value;
+        }
+    });
 }
 
 // The sum of the elements of a FixedList: the loop of a raw pointer up to the
@@ -2930,6 +2943,19 @@ struct RawWindowStack final {
     RawHeapWords const taken = held;
     held = RawHeapWords{nullptr, 0};
     if (taken.first != nullptr) give_block(taken.first, taken.count * sizeof(std::uint64_t));
+}
+
+// The raw form of a pair: the two words of the owner, and then the two words of the
+// View that borrows from it.
+struct RawPair final {
+    RawHeapWords owner;
+    RawHeapWords window;
+};
+[[gnu::used]] void paired_storage_mut_raw(RawPair& pair, std::uint64_t value) noexcept {
+    std::uint64_t* const last = pair.owner.first + pair.owner.count;
+    for (std::uint64_t* element = pair.owner.first; element != last; ++element) {
+        *element = value;
+    }
 }
 
 [[gnu::used]] bool bit_set_test_raw(std::uint64_t const* words, std::uint32_t position) noexcept {

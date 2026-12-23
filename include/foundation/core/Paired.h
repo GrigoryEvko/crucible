@@ -17,8 +17,12 @@
 //   pair.update_dependent(body)
 //                       body changes the dependent in place
 //   pair.storage()      the View of the storage of the owner, for a read
+//   pair.with_storage_mut(body)
+//                       body writes the storage of the owner through a ViewMut,
+//                       and the dependent stays
 //   pair.with_owner_out(body)
-//                       body takes the owner and gives it back with its answer
+//                       body takes the owner and gives it back with its answer,
+//                       for a door of the owner that takes it by move
 //
 // Why a class cannot hold the two as members of its own
 //   A class with a HeapArray and a View of it can give the array new storage
@@ -62,10 +66,10 @@
 //   the error.
 //
 // Second name of a pair
-//   While update_dependent or with_owner_out calls its body, the pair is between
-//   two states.  A body that ends or replaces the pair by a second name would
-//   leave the dependent with a borrow of ended storage.  So no body reaches a
-//   pair of its type, on any way:
+//   While update_dependent, with_storage_mut or with_owner_out calls its body, the
+//   body has a part of the pair.  A body that ends or replaces the pair by a second
+//   name would leave the dependent, or itself, with a borrow of ended storage.  So
+//   no body reaches a pair of its type, on any way:
 //     - A capture that names the pair, or an object that holds it, is a borrow
 //       that the body can write.  The gate of the frame doors refuses it, and
 //       LeadsToNoPair reads the same captures for a writer of the pair.
@@ -92,7 +96,9 @@
 //   its two parts.  Each other door costs the ends and the build that it
 //   states.  No door allocates.
 
+#include <foundation/Brand.h>
 #include <foundation/Linear.h>
+#include <foundation/NoObject.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
@@ -152,6 +158,48 @@ class Paired;
 // such a pair, and no erased object, which could hide one.
 template <class Root, class Pair>
 concept LeadsToNoPair = ReachesNoWriterOf<std::remove_cvref_t<Root>, Pair> && ReachesNoErasedObject<Root>;
+
+// The door of a pair to the key of the frame doors (the doors of the owners above
+// foundation/core/Frame.h).  Its one member is private, and Paired is its one
+// friend.  The invariant: with_storage_mut lends the storage of the owner in place,
+// with the scope brand of the call, and the gates of the door refuse a body that
+// leads to a pair of the type.  So no second frame of the storage is open, and no
+// code ends the storage while a body has its ViewMut.  A home owner row of
+// utils/rule-table.txt keeps this definition in this header.
+class PairedFrameKeyDoor final : ::foundation::NoObject<PairedFrameKeyDoor> {
+    template <class Owner, class Dependent>
+        requires PairOwner<Owner> && PairDependent<Dependent>
+    friend class Paired;
+
+    // The key of the frame doors, for the storage of the owner of a pair.
+    [[nodiscard]] CRUCIBLE_INLINE static constexpr detail::FrameKey key_() noexcept { return detail::FrameDoor::key(); }
+};
+
+// An owner that gives the run of its storage to a frame door of the base, such as a
+// HeapArray, an AlignedBytes and an AnyAlignedBytes.
+template <class Owner>
+concept LendsPairStorage = requires(detail::FrameKey const& key, Owner& owner) {
+    { frame_run_(key, owner) } noexcept;
+};
+
+namespace detail {
+
+// The element of the storage that an owner gives to a frame door.  The class of a
+// pair forms the return type of with_storage_mut for each owner, so an owner that
+// gives no run gets a byte here, and the constraint of the door refuses it.
+template <class Owner>
+[[nodiscard]] consteval auto name_pair_element_() noexcept {
+    if constexpr (LendsPairStorage<Owner>) {
+        using Run = decltype(frame_run_(std::declval<FrameKey const&>(), std::declval<Owner&>()));
+        return std::type_identity<typename Run::element_type>{};
+    } else {
+        return std::type_identity<std::byte>{};
+    }
+}
+template <class Owner>
+using pair_element_t = typename decltype(name_pair_element_<Owner>())::type;
+
+}  // namespace detail
 
 // A closure that gives a value for an element, and no borrow.
 template <class Project, class Element>
@@ -355,13 +403,42 @@ public:
         return ::foundation::linear::call_lent(static_cast<Body&&>(body), parts_.dependent_);
     }
 
+    // body writes the storage of the owner, for the time of the call, through a
+    // ViewMut with the brand of the frame, and the door gives the result of body.
+    // The dependent stays, and its borrows stay valid, because no byte of the
+    // storage moves.
+    //
+    // The owner stays in the pair, as the dependent does in update_dependent.  No code
+    // of body opens a second frame of the storage or ends a part of the pair, and only
+    // two proofs at compile time say so, because the door moves no owner and compares
+    // nothing:
+    //   - LeadsToNoPair of body and of the owner: neither holds a name that writes a
+    //     pair of this type, or an erased object that could hide one.
+    //   - The quarantine plugin refuses a pair in static or thread storage, which no
+    //     type of a body shows.
+    // Without one of the two, a body could end the storage under the dependent and
+    // under its own ViewMut.  Complexity: O(1), and the cost of body.
+    template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+        requires NamesNoArgument<Refused...> && LendsPairStorage<Owner>
+              && FrameBody<Body, detail::pair_element_t<Owner>, Fresh> && LeadsToNoPair<Body, Paired>
+              && LeadsToNoPair<Owner, Paired>
+    CRUCIBLE_INLINE scope_result_t<
+        Fresh, std::decay_t<::foundation::linear::lent_result_t<Body&&, ViewMut<detail::pair_element_t<Owner>, Fresh>>>>
+    with_storage_mut(Body&& body) & noexcept {
+        detail::FrameKey const key = PairedFrameKeyDoor::key_();
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), ViewMut<detail::pair_element_t<Owner>, Fresh>{
+                                                                              key, frame_run_(key, parts_.owner_)});
+    }
+
     // body takes the owner, and gives a Record of its answer and the owner.  The
     // door keeps that owner again and gives the answer.  The dependent stays, and
     // its borrows stay valid, because a move leaves the storage at its address
     // (the owner).  So body gives back the owner that it took, as a door does
     // that takes a block by move and gives it back.  An owner with different
-    // storage would leave the dependent with a borrow of the old one, so the
-    // test builds compare the storage of the two (OracleKind::restated_write).
+    // storage would leave the dependent with a borrow of the old one.  The type of
+    // the two owners is the same, so only the test builds find it: they compare the
+    // storage of the two (OracleKind::restated_write).  A body that only writes the
+    // storage takes with_storage_mut, where it holds no owner.
     // body and the owner lead to no pair of this type (the second name of a pair),
     // so body opens no second frame of the owner, and it ends no part of the pair.
     // Complexity: two moves of the owner, and the cost of body.

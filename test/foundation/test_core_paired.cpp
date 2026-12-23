@@ -254,6 +254,64 @@ void test_owner_out_and_back() {
     CRUCIBLE_TEST_ASSERT(kTest, sum(pair.peek().window()) == 12 && pair.storage().size() == 8);
 }
 
+// with_storage_mut lends the storage for a write, and the dependent reads the new
+// values through its borrow.  The door gives the result of the body, or nothing for a
+// body that gives nothing.  An empty pair lends no element.
+void test_storage_for_a_write() {
+    Paired<HeapArray<int>, View<int const>> pair{};
+    int calls = 0;
+    pair.with_storage_mut([&calls](auto run) noexcept { calls += run.size() == 0 ? 1 : 100; });
+    pair.replace(mint_heap_array(allocation(), HeapCount<int>::constant<6>(), 0), kNoNumbers, kSameNumber,
+                 [](View<int const> rows, auto) noexcept -> View<int const> {
+                     return rows.window(2, 3).expect("the window fits");
+                 });
+    std::size_t const written = pair.with_storage_mut([](auto run) noexcept {
+        int value = 1;
+        for (int& row : run) {
+            row = value;
+            value *= 2;
+        }
+        return run.size();
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, calls == 1 && written == 6);
+    CRUCIBLE_TEST_ASSERT(kTest, sum(pair.peek()) == 4 + 8 + 16 && sum(pair.storage()) == 63);
+}
+
+// The owner of a block of a run-time alignment lends its bytes to the window door, and
+// the pair keeps its block and its dependent.
+void test_windows_of_the_storage() {
+    using Start = ::foundation::core::side::WindowStart;
+    using Length = ::foundation::core::side::WindowLength;
+    using ::foundation::core::ByteCount;
+    using ::foundation::core::side_as;
+    Paired<::foundation::AnyAlignedBytes<64>, View<std::uint8_t>> pair{};
+    pair.replace(::foundation::AnyAlignedBytes<64>{::foundation::mint_aligned_bytes_zeroed(
+                     allocation(), ::foundation::alloc::BlockBytes<256>::constant<128>())},
+                 kNoNumbers, kSameNumber,
+                 [](View<std::uint8_t> bytes, auto) noexcept -> View<std::uint8_t> { return bytes; });
+    ::fixy::FixedList<::foundation::ByteWindow, 2> windows{};
+    static_cast<void>(windows.append({side_as<Start>(ByteCount{64}), side_as<Length>(ByteCount{8})}).is_ok());
+    static_cast<void>(windows.append({side_as<Start>(ByteCount{0}), side_as<Length>(ByteCount{16})}).is_ok());
+    auto const written = pair.with_storage_mut([&windows](auto bytes) noexcept {
+        return ::foundation::with_mut_windows<std::uint32_t>(std::move(bytes), windows, [](auto& views) noexcept {
+            std::size_t count = 0;
+            std::move(views).drain([&count](auto view) noexcept {
+                for (std::uint32_t& word : view) {
+                    word = 0x01010101u;
+                    ++count;
+                }
+            });
+            return count;
+        });
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, written.is_ok_and([](std::size_t const& count) noexcept { return count == 6; }));
+    int ones = 0;
+    for (std::uint8_t const byte : pair.peek()) {
+        ones += byte;
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, ones == 24 && pair.storage().size() == 128);
+}
+
 // The text of the check that compares the storage before and after a move.
 constexpr ::fixy::TextView kMovedStorage{"a door did not hold a fact that its own writes state"};
 
@@ -363,6 +421,8 @@ int main() {
     test_refused_build_leaves_no_half_pair();
     test_update_of_the_dependent();
     test_owner_out_and_back();
+    test_storage_for_a_write();
+    test_windows_of_the_storage();
     test_other_owner_back_ends_the_process(kTest);
     test_false_statement_ends_the_process(kTest);
     test_source_bounds_its_position(kTest);

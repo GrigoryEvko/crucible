@@ -3591,7 +3591,7 @@ foundation_neg_compile_test(neg_core_frame_door_lookalike
   "Frame\\.h:[0-9]+:[0-9]+: note: declared private here")
 foreach(_frame_key_door region:Region array:Array box:Box choice:Choice one_of:OneOf
         window_loan:WindowLoan sort:Sort reduce:Reduce protocol:Protocol aligned_bytes:AlignedBytes
-        keyed_mint:KeyedMint)
+        keyed_mint:KeyedMint paired:Paired)
   string(REPLACE ":" ";" _frame_key_parts "${_frame_key_door}")
   list(GET _frame_key_parts 0 _frame_key_file)
   list(GET _frame_key_parts 1 _frame_key_class)
@@ -7201,6 +7201,12 @@ foundation_neg_compile_test(neg_paired_owner_out_erased_capture
 foundation_neg_compile_test(neg_paired_owner_out_element_names_pair
   "no matching function for call to .foundation::core::Paired<foundation::core::HeapArray<foundation::core::Option<foundation::core::Ref<\\{anonymous\\}::Node, \\{anonymous\\}::NodeBrand> > >, foundation::core::Option<long unsigned int> >::with_owner_out\\("
   "required for the satisfaction of .LeadsToNoPair<Owner, foundation::core::Paired<Owner, Dependent> >.")
+foundation_neg_compile_test(neg_paired_storage_mut_captures_pair
+  "no matching function for call to .foundation::core::Paired<foundation::core::HeapArray<int>, foundation::core::View<const int> >::with_storage_mut\\("
+  "required for the satisfaction of .StoresNoBorrowOutside<Body>.")
+foundation_neg_compile_test(neg_paired_storage_mut_leaves_frame
+  "no matching function for call to .foundation::core::Paired<foundation::core::HeapArray<int>, foundation::core::View<const int> >::with_storage_mut\\("
+  "required for the satisfaction of .FrameCallable<Body, T, Brand, Extent>.")
 foundation_neg_compile_test(neg_paired_update_dependent_names_pair
   "no matching function for call to .foundation::core::Paired<foundation::core::HeapArray<int>, foundation::core::HeapArray<foundation::core::Option<foundation::core::Ref<\\{anonymous\\}::Node, \\{anonymous\\}::NodeBrand> > > >::update_dependent\\("
   "required for the satisfaction of .LeadsToNoPair<Dependent, foundation::core::Paired<Owner, Dependent> >.")
