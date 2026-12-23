@@ -690,34 +690,46 @@ private:
 // =====================================================================
 // What each argument shape contributes
 //
-// The boxed fallback walks the IValue stack asking six questions: is this a
-// tensor, a tensor list, an optional-tensor list, an int or double or bool, an
-// int list, a double list. An element that answers no to all six contributes
-// nothing to the entry. This enum is that decision as a total function of the
-// declared C++ type, so the mapping is one table a reader checks against the
-// fallback rather than an overload set whose answer emerges from partial
-// ordering.
+// The boxed fallback asks each value of the IValue stack for its tag.  This
+// enum is that decision as a total function of the declared C++ type, so the
+// mapping is one table that a reader compares with the fallback, and no
+// overload set whose answer comes from partial ordering.
+//
+// Each kind of an argument contributes to the entry, so no argument of an
+// operator leaves the entry with no trace.  A parameter type that no kind names
+// stops the build in record_argument.  The kernel of each operator records each
+// of its parameters there, so the build proves this over each operator of the
+// table.
 //
 // The boxing rules the table encodes, from ATen/core/ivalue.h:
 //   * ScalarType, Layout and MemoryFormat box into the Int tag (:991-1005),
 //     so each contributes its ordinal with the tag INT.
-//   * Device, Generator, Storage, Stream and a string carry tags of their
-//     own, so each contributes nothing.
-//   * A Scalar boxes by its payload: Int, Double or Bool contributes, and
-//     ComplexDouble does not.  An ArrayRef<Scalar> boxes into a list of
-//     numbers, and each element contributes as a Scalar does.
-//   * A concrete SymInt boxes into Int and contributes. A symbolic one boxes
-//     into the SymInt tag and does not.
+//   * A string and a Device carry tags of their own.  Each contributes one slot
+//     with the tag INT, and a long string an opaque slot.
+//   * Generator, Storage and Stream carry tags of their own, and each
+//     contributes an opaque slot of its kind.
+//   * A Scalar boxes by its payload: Int, Double or Bool contributes its
+//     value, and ComplexDouble an opaque slot over its two doubles.  An
+//     ArrayRef<Scalar> boxes into a list of numbers, and each element
+//     contributes as a Scalar does.
+//   * A bool[n] boxes into a list of bools, and each element contributes one
+//     slot with the tag BOOL.
+//   * A concrete SymInt boxes into Int and contributes its value.  A symbolic
+//     one boxes into the SymInt tag and contributes an opaque slot.
 //   * An absent optional boxes into None, whatever its payload, and
-//     contributes one slot with the value zero and the tag NONE.  So does a
-//     None element of a list of optional tensors.
-// Each slot has the tag of its boxed value (ScalarType2 of TraceRing.h).
+//     contributes an absent slot with the position of the argument.  So does a
+//     None element of a list, with its index too, and an undefined tensor.
+// Each slot has the tag of its boxed value, or the tag NONE when it holds no
+// plain value (ScalarType2 of crucible/Types.h).
 // =====================================================================
 
 enum class ArgumentKind : uint8_t {
-    // Contributes no field of the entry.
-    Ignored,
-    // One metadata slot per defined tensor.
+    // A type that no argument has, such as the std::vector of a result.  A
+    // result follows from the operation and its arguments, so the entry needs
+    // no trace of it.
+    Unnamed,
+    // One metadata slot per defined tensor, and one absent slot per undefined
+    // tensor and per None.
     Tensor,
     TensorList,
     OptionalTensorList,
@@ -728,10 +740,18 @@ enum class ArgumentKind : uint8_t {
     Double,
     Scalar,
     SymInt,
+    BoolList,
     IntegerList,
     DoubleList,
     SymIntList,
     ScalarList,
+    // One scalar slot (the slots of an argument with no plain value).
+    Text,
+    Device,
+    // One opaque slot, because the record path cannot read the argument.
+    Generator,
+    Storage,
+    Stream,
     // An optional or an OptionalArrayRef. Contributes what its payload
     // contributes when it holds one.
     Optional,
@@ -749,6 +769,12 @@ template <class T>
 inline constexpr bool is_optional_array_ref_v = false;
 template <class T>
 inline constexpr bool is_optional_array_ref_v<c10::OptionalArrayRef<T>> = true;
+
+// The type bool[n] of a schema, such as the output mask of a backward op.
+template <class T>
+inline constexpr bool is_bool_array_v = false;
+template <std::size_t Count>
+inline constexpr bool is_bool_array_v<std::array<bool, Count>> = true;
 
 // The payload of an optional argument, with the reference and the const
 // stripped, so the classification of the payload is one recursive step.
@@ -796,12 +822,24 @@ template <class T>
         return ArgumentKind::DoubleList;
     else if constexpr (std::is_same_v<Arg, at::ArrayRef<at::Scalar>>)
         return ArgumentKind::ScalarList;
+    else if constexpr (is_bool_array_v<Arg>)
+        return ArgumentKind::BoolList;
+    else if constexpr (std::is_same_v<Arg, c10::string_view> || std::is_same_v<Arg, std::string_view>)
+        return ArgumentKind::Text;
+    else if constexpr (std::is_same_v<Arg, at::Device>)
+        return ArgumentKind::Device;
+    else if constexpr (std::is_same_v<Arg, at::Generator>)
+        return ArgumentKind::Generator;
+    else if constexpr (std::is_same_v<Arg, at::Storage>)
+        return ArgumentKind::Storage;
+    else if constexpr (std::is_same_v<Arg, at::Stream>)
+        return ArgumentKind::Stream;
     else if constexpr (std::is_enum_v<Arg>)
         return ArgumentKind::Enumerator;
     else if constexpr (std::integral<Arg>)
         return ArgumentKind::Integer;
     else
-        return ArgumentKind::Ignored;
+        return ArgumentKind::Unnamed;
 }
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
@@ -850,9 +888,20 @@ inline constexpr bool is_scalar_kind_v =
     || argument_kind_of<T>() == ArgumentKind::Enumerator || argument_kind_of<T>() == ArgumentKind::Double
     || argument_kind_of<T>() == ArgumentKind::Scalar || argument_kind_of<T>() == ArgumentKind::SymInt;
 
+// True for a type that fills one scalar slot and that no result has: a text, a
+// device, a generator, a storage or a stream.
+template <class T>
+inline constexpr bool is_one_slot_kind_v =
+    argument_kind_of<T>() == ArgumentKind::Text || argument_kind_of<T>() == ArgumentKind::Device
+    || argument_kind_of<T>() == ArgumentKind::Generator || argument_kind_of<T>() == ArgumentKind::Storage
+    || argument_kind_of<T>() == ArgumentKind::Stream;
+
 // The scalar slots one argument can fill, with kMoreThanInlineScalars for a
 // list, whose length has no compile-time bound.  An absent optional fills
-// one slot, so an optional fills at least one.
+// one slot, so an optional fills at least one.  A tensor counts none, although
+// an undefined tensor and a wrapped number fill one: the two are rare, and an
+// operator whose slots are full refuses the operation then
+// (Recording::add_absent and push_wrapped_number).
 template <class T>
 [[nodiscard]] consteval uint32_t scalar_bound_of() noexcept {
     constexpr ArgumentKind kind = argument_kind_of<T>();
@@ -860,10 +909,11 @@ template <class T>
         return ::fixy::max(uint32_t{1}, scalar_bound_of<optional_payload_t<T>>());
     else if constexpr (kind == ArgumentKind::OptionalTensorList)
         return kMoreThanInlineScalars;
-    else if constexpr (is_scalar_kind_v<T>)
+    else if constexpr (is_scalar_kind_v<T> || is_one_slot_kind_v<T>)
         return 1;
     else if constexpr (kind == ArgumentKind::IntegerList || kind == ArgumentKind::DoubleList
-                       || kind == ArgumentKind::SymIntList || kind == ArgumentKind::ScalarList)
+                       || kind == ArgumentKind::SymIntList || kind == ArgumentKind::ScalarList
+                       || kind == ArgumentKind::BoolList)
         return kMoreThanInlineScalars;
     else
         return 0;
@@ -937,7 +987,7 @@ static_assert(argument_kind_of<std::optional<at::Layout>>() == ArgumentKind::Opt
 static_assert(argument_kind_of<std::optional<at::Device>>() == ArgumentKind::Optional);
 static_assert(argument_kind_of<std::optional<int64_t>>() == ArgumentKind::Optional);
 static_assert(argument_kind_of<std::optional<at::Generator>>() == ArgumentKind::Optional);
-static_assert(argument_kind_of<c10::string_view>() == ArgumentKind::Ignored);
+static_assert(argument_kind_of<c10::string_view>() == ArgumentKind::Text);
 static_assert(argument_kind_of<std::optional<c10::string_view>>() == ArgumentKind::Optional);
 static_assert(argument_kind_of<at::OptionalIntArrayRef>() == ArgumentKind::Optional);
 static_assert(argument_kind_of<std::optional<at::MemoryFormat>>() == ArgumentKind::Optional);
@@ -947,15 +997,16 @@ static_assert(argument_kind_of<at::ScalarType>() == ArgumentKind::Enumerator);
 static_assert(argument_kind_of<const std::optional<at::Scalar>&>() == ArgumentKind::Optional);
 static_assert(argument_kind_of<at::ArrayRef<at::Scalar>>() == ArgumentKind::ScalarList);
 static_assert(argument_kind_of<std::optional<at::ArrayRef<double>>>() == ArgumentKind::Optional);
-static_assert(argument_kind_of<std::array<bool, 3>>() == ArgumentKind::Ignored);
+static_assert(argument_kind_of<std::array<bool, 3>>() == ArgumentKind::BoolList);
 static_assert(argument_kind_of<const at::ITensorListRef&>() == ArgumentKind::TensorList);
 static_assert(argument_kind_of<const c10::List<std::optional<at::Tensor>>&>() == ArgumentKind::OptionalTensorList);
-static_assert(argument_kind_of<at::Storage>() == ArgumentKind::Ignored);
+static_assert(argument_kind_of<at::Storage>() == ArgumentKind::Storage);
+static_assert(argument_kind_of<optional_payload_t<std::optional<at::Generator>>>() == ArgumentKind::Generator);
 static_assert(argument_kind_of<at::DeviceIndex>() == ArgumentKind::Integer);
-static_assert(argument_kind_of<at::Device>() == ArgumentKind::Ignored);
+static_assert(argument_kind_of<at::Device>() == ArgumentKind::Device);
 static_assert(argument_kind_of<at::MemoryFormat>() == ArgumentKind::Enumerator);
 static_assert(argument_kind_of<at::Layout>() == ArgumentKind::Enumerator);
-static_assert(argument_kind_of<at::Stream>() == ArgumentKind::Ignored);
+static_assert(argument_kind_of<at::Stream>() == ArgumentKind::Stream);
 static_assert(argument_kind_of<at::ArrayRef<double>>() == ArgumentKind::DoubleList);
 
 // The optional payload resolves to what it wraps, which is what makes the
@@ -1175,6 +1226,20 @@ struct Recording {
     }
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
+    // An undefined tensor, or a None in a list of tensors, at its place.  An
+    // operator whose scalars cannot overflow counts no slot for it, so an
+    // operation with full slots gets no record (push_wrapped_number has the
+    // same rule).  Cold: only a kernel of PyTorch gives an undefined tensor.
+    CRUCIBLE_COLD void add_absent(uint32_t position, uint32_t element) noexcept {
+        if constexpr (!MayOverflow) {
+            if (scalars.inline_scalars.stored == ScalarArgs<false>::kCapacity) {
+                each_tensor_description = TensorDescription::refused;
+                return;
+            }
+        }
+        push_absent(scalars, position, element);
+    }
+
     // A result that is one scalar, as the meta of scalar_result_meta.
     void add_scalar_output(crucible::ScalarType dtype) {
         if (counts.total() < Capacity) {
@@ -1190,15 +1255,23 @@ struct Recording {
 // One argument, classified by the table above and recorded accordingly. An
 // Optional recurses once into its payload, which the payload witnesses prove
 // terminates.  Role is the role of each slot of the argument (argument_role),
-// and an absent optional fills a structural slot.
+// and Position is its position in the schema, which an absent slot holds.  An
+// absent slot and an opaque slot are structural.
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[record-reads-arguments]: the record reads the arguments and the results of an operator of PyTorch")
-template <crucible::ScalarRole Role, uint32_t Capacity, bool MayOverflow, class Home, class T>
+template <crucible::ScalarRole Role, uint32_t Position, uint32_t Capacity, bool MayOverflow, class Home, class T>
 void record_argument(Recording<Capacity, MayOverflow, Home>& recording, const T& value) {
     constexpr ArgumentKind kind = argument_kind_of<T>();
+    static_assert(kind != ArgumentKind::Unnamed,
+                  "an operator of PyTorch has a parameter of a type that no kind names, so its entry would have no "
+                  "trace of the argument: give the type a kind in argument_kind_of and a branch here");
 
     if constexpr (kind == ArgumentKind::Tensor) {
+        if (!value.defined()) [[unlikely]] {
+            recording.add_absent(Position, kNoElement);
+            return;
+        }
         recording.add_input(value);
-        if (value.defined() && value.unsafeGetTensorImpl()->is_wrapped_number()) [[unlikely]]
+        if (value.unsafeGetTensorImpl()->is_wrapped_number()) [[unlikely]]
             push_wrapped_number(recording.scalars, recording.each_tensor_description, value);
     } else if constexpr (kind == ArgumentKind::TensorList) {
         // IListRef dereferences to const Tensor& for Tensor through its
@@ -1206,27 +1279,50 @@ void record_argument(Recording<Capacity, MayOverflow, Home>& recording, const T&
         // dereferences to the element, so both bind to the list's own storage.
         // Each list folds its length into the guard word (ListShape of
         // entry_slots.h).  The list gives its length in O(1).
-        for (const at::Tensor& tensor : value)
-            recording.add_input(tensor);
+        uint32_t index = 0;
+        for (const at::Tensor& tensor : value) {
+            if (tensor.defined()) [[likely]]
+                recording.add_input(tensor);
+            else
+                recording.add_absent(Position, index);
+            ++index;
+        }
         recording.scalars.lists.fold(value.size());
     } else if constexpr (kind == ArgumentKind::OptionalTensorList) {
         // A c10::List iterator dereferences to a proxy whose conversion
         // returns by value, so a reference would bind to a temporary.
+        uint32_t index = 0;
         for (const auto element : value) {
             const std::optional<at::Tensor> tensor = element;
-            if (tensor.has_value()) {
+            if (tensor.has_value() && tensor->defined())
                 recording.add_input(*tensor);
-            } else {
-                recording.scalars.push_absent();
-            }
+            else
+                recording.add_absent(Position, index);
+            ++index;
         }
         recording.scalars.lists.fold(value.size());
     } else if constexpr (kind == ArgumentKind::Optional) {
         if (value.has_value()) {
-            record_argument<Role>(recording, *value);
+            record_argument<Role, Position>(recording, *value);
         } else {
-            recording.scalars.push_absent();
+            push_absent(recording.scalars, Position);
         }
+    } else if constexpr (kind == ArgumentKind::Text) {
+        push_text(recording.scalars,
+                  ::fixy::mint_foreign_text(value.data(), ::fixy::ElementCount{value.size()}).characters());
+    } else if constexpr (kind == ArgumentKind::Device) {
+        recording.scalars.push(device_slot(std::to_underlying(value.type()), value.index()), crucible::ScalarType2::INT,
+                               Role);
+    } else if constexpr (kind == ArgumentKind::Generator) {
+        push_opaque(recording.scalars, opaque_seed(OpaqueKind::generator));
+    } else if constexpr (kind == ArgumentKind::Storage) {
+        push_opaque(recording.scalars, opaque_seed(OpaqueKind::storage));
+    } else if constexpr (kind == ArgumentKind::Stream) {
+        push_opaque(recording.scalars, opaque_seed(OpaqueKind::stream));
+    } else if constexpr (kind == ArgumentKind::BoolList) {
+        for (const bool element : value)
+            recording.scalars.push(element ? 1 : 0, crucible::ScalarType2::BOOL, Role);
+        recording.scalars.lists.fold(value.size());
     } else if constexpr (kind == ArgumentKind::Bool) {
         recording.scalars.push(value ? 1 : 0, crucible::ScalarType2::BOOL, Role);
     } else if constexpr (kind == ArgumentKind::Integer) {
@@ -1236,16 +1332,28 @@ void record_argument(Recording<Capacity, MayOverflow, Home>& recording, const T&
     } else if constexpr (kind == ArgumentKind::Double) {
         recording.scalars.push(::fixy::bit_cast<int64_t>(value), crucible::ScalarType2::FLOAT, Role);
     } else if constexpr (kind == ArgumentKind::Scalar) {
-        if (value.isFloatingPoint()) {
+        // The cases in the order of the constructor of IValue: a symbolic float
+        // is a floating point Scalar too.
+        if (value.isSymbolic()) [[unlikely]] {
+            push_opaque(recording.scalars, opaque_seed(OpaqueKind::symbolic_number));
+        } else if (value.isFloatingPoint()) {
             recording.scalars.push(::fixy::bit_cast<int64_t>(value.toDouble()), crucible::ScalarType2::FLOAT, Role);
+        } else if (value.isComplex()) {
+            const c10::complex<double> number = value.toComplexDouble();
+            push_opaque_pair(recording.scalars, OpaqueKind::complex_number, ::fixy::bit_cast<uint64_t>(number.real()),
+                             ::fixy::bit_cast<uint64_t>(number.imag()));
         } else if (value.isBoolean()) {
             recording.scalars.push(value.toBool() ? 1 : 0, crucible::ScalarType2::BOOL, Role);
-        } else if (value.isIntegral(/*includeBool=*/false)) {
+        } else if (value.isUnsigned() && value.toUInt64() > kMaxSignedInteger) [[unlikely]] {
+            push_opaque_pair(recording.scalars, OpaqueKind::unsigned_number, value.toUInt64(), 0);
+        } else {
             recording.scalars.push(value.toLong(), crucible::ScalarType2::INT, Role);
         }
     } else if constexpr (kind == ArgumentKind::SymInt) {
         if (const auto concrete = value.maybe_as_int(); concrete.has_value())
             recording.scalars.push(*concrete, crucible::ScalarType2::INT, Role);
+        else
+            push_opaque(recording.scalars, opaque_seed(OpaqueKind::symbolic_number));
     } else if constexpr (kind == ArgumentKind::IntegerList) {
         for (const int64_t element : value)
             recording.scalars.push(element, crucible::ScalarType2::INT, Role);
@@ -1256,14 +1364,13 @@ void record_argument(Recording<Capacity, MayOverflow, Home>& recording, const T&
         recording.scalars.lists.fold(value.size());
     } else if constexpr (kind == ArgumentKind::SymIntList) {
         for (const c10::SymInt& element : value)
-            record_argument<Role>(recording, element);
-        recording.scalars.lists.fold(value.size());
-    } else if constexpr (kind == ArgumentKind::ScalarList) {
-        for (const at::Scalar& element : value)
-            record_argument<Role>(recording, element);
+            record_argument<Role, Position>(recording, element);
         recording.scalars.lists.fold(value.size());
     } else {
-        static_assert(kind == ArgumentKind::Ignored, "every ArgumentKind must have a branch");
+        static_assert(kind == ArgumentKind::ScalarList, "every ArgumentKind must have a branch");
+        for (const at::Scalar& element : value)
+            record_argument<Role, Position>(recording, element);
+        recording.scalars.lists.fold(value.size());
     }
 }
 
@@ -1792,7 +1899,7 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
     template <class Home, std::size_t... Positions>
     CRUCIBLE_INLINE static void record_arguments(Recording<kCapacity, kMayOverflow, Home>& recording,
                                                  std::index_sequence<Positions...>, const Args&... args) {
-        (record_argument<kArgumentRole<Positions, Args>>(recording, args), ...);
+        (record_argument<kArgumentRole<Positions, Args>, uint32_t{Positions}>(recording, args), ...);
     }
 
     // Records the inputs into the slots of recording, runs the operation,

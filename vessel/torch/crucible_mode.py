@@ -133,32 +133,40 @@ def _schema_hash(name: bytes) -> int:
 # slots that extract_inputs pushes for the boxed value.  The rules of
 # extract_inputs, for the value of each argument:
 #
-#   None of an optional       one slot with the tag NONE, structural
-#   None of a tensor that is  no slot: the stack holds an undefined tensor
-#   no optional
+#   None                      one absent slot with the position of the argument
+#                             (_absent_slot), also for an undefined tensor,
+#                             which PyTorch gives as None
 #   a tensor                  one input record
 #   a Python number in a      one input record of rank zero: PyTorch wraps the
 #   tensor position           number into a tensor before the dispatch
-#   a list of tensors         one input record for each tensor
-#   a list of optional        one input record for each tensor, and one NONE
-#   tensors                   slot for each None
+#   a list of tensors, also   one input record for each tensor, and one absent
+#   of optional tensors       slot for each None, with its index too
 #   int, SymInt               one INT slot
 #   float                     one FLOAT slot
 #   bool                      one BOOL slot
-#   Scalar                    one slot with the tag of its Python type, and no
-#                             slot for a complex number
+#   Scalar                    one slot with the tag of its Python type
 #   int[], SymInt[]           one INT slot for each element
 #   float[]                   one FLOAT slot for each element
+#   bool[n]                   one BOOL slot for each element
 #   Scalar[]                  one slot for each element, as for a Scalar
 #   ScalarType, Layout,       one INT slot with the c10 ordinal
 #   MemoryFormat
-#   each other type           no slot, such as a Device, a str or a bool[]
+#   str                       one INT slot with the text, or an opaque slot for
+#                             a text of more than seven bytes (_push_text)
+#   Device                    one INT slot with the type and the index
+#   each other value          one opaque slot (_opaque_slot): a complex number,
+#                             a symbolic number, a Generator, a Storage, a
+#                             Stream
+#
+# So each argument gives an input or a slot, and no argument leaves the entry
+# with no trace.  The values of the slots are those of entry_slots.h (the slots
+# of an argument with no plain value).
 #
 # These rules are a second statement of extract_inputs.  test_mode_entries.py
 # records one op for each rule under this mode and under CrucibleNative, and
 # it compares the two entries, so it keeps the two statements equal.  The rule
-# of None of a tensor that is no optional has no case: a Python caller cannot
-# give an op an undefined tensor, and only a kernel of PyTorch can.
+# of an undefined tensor has no case: a Python caller cannot give an op one,
+# and only a kernel of PyTorch can.
 
 # The tags of a scalar slot, as ScalarType2 of crucible/TraceRing.h numbers
 # them, and the roles of a slot, as ScalarRole of crucible/Types.h numbers them.
@@ -172,9 +180,9 @@ MAX_SCHEMA_ARGUMENTS = 32
 
 # The kinds of an argument of a schema, one for each row of the rules above
 # that reads the type of the argument.
-(_KIND_TENSOR, _KIND_TENSOR_LIST, _KIND_OPTIONAL_TENSOR_LIST, _KIND_INT, _KIND_FLOAT, _KIND_BOOL, _KIND_NUMBER,
- _KIND_INT_LIST, _KIND_FLOAT_LIST, _KIND_NUMBER_LIST, _KIND_DTYPE, _KIND_LAYOUT, _KIND_MEMORY_FORMAT,
- _KIND_OTHER) = range(14)
+(_KIND_TENSOR, _KIND_TENSOR_LIST, _KIND_INT, _KIND_FLOAT, _KIND_BOOL, _KIND_NUMBER, _KIND_INT_LIST, _KIND_FLOAT_LIST,
+ _KIND_BOOL_LIST, _KIND_NUMBER_LIST, _KIND_DTYPE, _KIND_LAYOUT, _KIND_MEMORY_FORMAT, _KIND_TEXT, _KIND_DEVICE,
+ _KIND_OTHER) = range(16)
 
 # The kind of each type of a schema, by the name of its kind.  The kind of an
 # optional is the kind of its payload.
@@ -188,16 +196,35 @@ _KIND_OF_TYPE = {
     "ScalarTypeType": _KIND_DTYPE,
     "LayoutType": _KIND_LAYOUT,
     "MemoryFormatType": _KIND_MEMORY_FORMAT,
+    "StringType": _KIND_TEXT,
+    "DeviceObjType": _KIND_DEVICE,
 }
 
 # The kind of a list, by the name of the kind of its element.  A list of
-# optional tensors is a kind of its own.
+# optional tensors is a list of tensors that can hold None.
 _KIND_OF_LIST = {
     "TensorType": _KIND_TENSOR_LIST,
     "IntType": _KIND_INT_LIST,
     "SymIntType": _KIND_INT_LIST,
     "FloatType": _KIND_FLOAT_LIST,
+    "BoolType": _KIND_BOOL_LIST,
     "NumberType": _KIND_NUMBER_LIST,
+}
+
+# The kinds of an opaque slot (OpaqueKind of vessel/torch/entry_slots.h).
+(_OPAQUE_TEXT, _OPAQUE_COMPLEX, _OPAQUE_SYMBOLIC, _OPAQUE_UNSIGNED, _OPAQUE_GENERATOR, _OPAQUE_STORAGE, _OPAQUE_STREAM,
+ _OPAQUE_OTHER) = range(1, 9)
+
+# The most bytes of a text that a slot holds (kMaxSlotText of
+# vessel/torch/entry_slots.h).
+_MAX_SLOT_TEXT = 7
+
+# The c10 ordinal of each type of a device (c10::DeviceType of
+# torch/headeronly/core/DeviceType.h), by the name that torch.device gives.
+_C10_DEVICE_ORDINALS = {
+    name: ordinal for ordinal, name in enumerate(
+        ("cpu", "cuda", "mkldnn", "opengl", "opencl", "ideep", "hip", "fpga", "maia", "xla", "vulkan", "metal", "xpu",
+         "mps", "meta", "hpu", "ve", "lazy", "ipu", "mtia", "privateuseone"))
 }
 
 # The position of a kwarg-only argument in the walk: past each args tuple, so
@@ -265,126 +292,158 @@ def _is_data_type(argument_type) -> bool:
     return argument_type.kind() in ("NumberType", "FloatType")
 
 
-def _kind_of(argument_type) -> tuple[int, bool]:
-    """Return the kind of a type of a schema and True when the type is an optional."""
-    is_optional = argument_type.kind() == "OptionalType"
-    if is_optional:
+def _kind_of(argument_type) -> int:
+    """Return the kind of a type of a schema.  An optional has the kind of its payload."""
+    if argument_type.kind() == "OptionalType":
         argument_type = argument_type.getElementType()
     if argument_type.kind() != "ListType":
-        return _KIND_OF_TYPE.get(argument_type.kind(), _KIND_OTHER), is_optional
+        return _KIND_OF_TYPE.get(argument_type.kind(), _KIND_OTHER)
     element = argument_type.getElementType()
-    if element.kind() == "OptionalType" and element.getElementType().kind() == "TensorType":
-        return _KIND_OPTIONAL_TENSOR_LIST, is_optional
-    return _KIND_OF_LIST.get(element.kind(), _KIND_OTHER), is_optional
+    if element.kind() == "OptionalType":
+        element = element.getElementType()
+    return _KIND_OF_LIST.get(element.kind(), _KIND_OTHER)
 
 
-def _push_number(value, role: int, values: list, tags: list, roles: list) -> None:
-    """Push the slot of a Python number in a Scalar position: no slot for a complex number."""
-    if isinstance(value, bool):
-        values.append(int(value))
-        tags.append(TAG_BOOL)
-    elif isinstance(value, int):
-        values.append(value)
-        tags.append(TAG_INT)
-    elif isinstance(value, float):
-        values.append(_INT64.unpack(_DOUBLE.pack(value))[0])
-        tags.append(TAG_FLOAT)
-    else:
-        return
-    roles.append(role)
+class _Slots:
+    """The scalar slots of one op, in the order of its arguments: a value, a tag and a role for each.
+
+    Each method pushes the slot that extract_inputs pushes for the same value
+    (entry_slots.h, the slots of an argument with no plain value).
+    """
+
+    __slots__ = ("values", "tags", "roles")
+
+    def __init__(self) -> None:
+        """Make the slots of an op with no argument yet."""
+        self.values: list[int] = []
+        self.tags: list[int] = []
+        self.roles: list[int] = []
+
+    def push(self, value: int, tag: int, role: int = ROLE_STRUCTURAL) -> None:
+        """Push one slot."""
+        self.values.append(value)
+        self.tags.append(tag)
+        self.roles.append(role)
+
+    def push_absent(self, position: int, element: int | None = None) -> None:
+        """Push the slot of None at a position of the schema, or at an element of the list at that position."""
+        self.push(position if element is None else (element + 1) << 32 | position, TAG_NONE)
+
+    def push_opaque(self, kind: int, payload: bytes = b"") -> None:
+        """Push the slot of a value that no slot can hold: a fold of its kind and of the bytes that tell it."""
+        fold = _fnv1a(bytes((kind,)) + payload) | 1 << 63
+        self.push(fold - (1 << 64), TAG_NONE)
+
+    def push_text(self, text: str) -> None:
+        """Push the slot of a text: the text itself with its length, or a fold of a longer one."""
+        data = text.encode()
+        if len(data) > _MAX_SLOT_TEXT:
+            self.push_opaque(_OPAQUE_TEXT, data)
+        else:
+            self.push(len(data) << 56 | int.from_bytes(data, "little"), TAG_INT)
+
+    def push_device(self, device: torch.device) -> None:
+        """Push the slot of a device: its type and its index.  A renamed type is the one of PrivateUse1."""
+        ordinal = _C10_DEVICE_ORDINALS.get(device.type, _C10_DEVICE_ORDINALS["privateuseone"])
+        self.push(ordinal << 8 | (0xff if device.index is None else device.index), TAG_INT)
+
+    def push_value(self, value, role: int) -> None:
+        """Push the slot of a value by its Python type: a number, or a value that no slot can hold."""
+        if isinstance(value, bool):
+            self.push(int(value), TAG_BOOL, role)
+        elif isinstance(value, int):
+            if value < 1 << 63:
+                self.push(value, TAG_INT, role)
+            else:
+                self.push_opaque(_OPAQUE_UNSIGNED, struct.pack("<QQ", value, 0))
+        elif isinstance(value, float):
+            self.push(_INT64.unpack(_DOUBLE.pack(value))[0], TAG_FLOAT, role)
+        elif isinstance(value, complex):
+            self.push_opaque(_OPAQUE_COMPLEX, struct.pack("<dd", value.real, value.imag))
+        elif isinstance(value, (torch.SymInt, torch.SymFloat, torch.SymBool)):
+            self.push_opaque(_OPAQUE_SYMBOLIC)
+        elif isinstance(value, torch.Generator):
+            self.push_opaque(_OPAQUE_GENERATOR)
+        elif isinstance(value, (torch.TypedStorage, torch.UntypedStorage)):
+            self.push_opaque(_OPAQUE_STORAGE)
+        elif isinstance(value, torch.Stream):
+            self.push_opaque(_OPAQUE_STREAM)
+        else:
+            self.push_opaque(_OPAQUE_OTHER)
 
 
-def _extract_inputs(
-        steps: tuple, args: tuple, kwargs: dict) -> tuple[list, list[int], list[int], list[int], list[int]]:
-    """Walk the arguments of an op by its plan, and return its inputs, the values, tags and roles of its slots,
-    and the lengths of its lists.
+def _extract_inputs(steps: tuple, args: tuple, kwargs: dict) -> tuple[list, _Slots, list[int]]:
+    """Walk the arguments of an op by its plan, and return its inputs, its slots and the lengths of its lists.
 
     Each input is a tensor, or a Python number that PyTorch wraps into a
     tensor.  The walk follows the rules at the head of this section, which
     state the rules of extract_inputs of vessel/torch/crucible_fallback.cpp
     again.  test_mode_entries.py keeps the two statements equal.  The length
     of each list argument is the count of its elements as the caller gave the
-    list, which the guard word folds (ListShape of entry_slots.h): a list of
-    tensors, of optional tensors, of integers, of floats or of numbers.
+    list, which the guard word folds (ListShape of entry_slots.h).
 
     Complexity: O(arguments + elements of the lists).
     """
     inputs: list = []
-    values: list[int] = []
-    tags: list[int] = []
-    roles: list[int] = []
+    slots = _Slots()
     lengths: list[int] = []
     count = len(args)
-    for position, name, default, kind, is_optional, role in steps:
-        value = args[position] if position < count else kwargs.get(name, default)
+    for key, name, default, position, kind, role in steps:
+        value = args[key] if key < count else kwargs.get(name, default)
         if value is None:
-            # An undefined tensor of a position that is no optional gives no
-            # slot.  PyTorch gives it as None too.
-            if is_optional:
-                values.append(0)
-                tags.append(TAG_NONE)
-                roles.append(ROLE_STRUCTURAL)
+            slots.push_absent(position)
         elif kind == _KIND_TENSOR:
             inputs.append(value)
             if not isinstance(value, torch.Tensor):
                 # A wrapped number is a value and no memory: its input has no
                 # data address, and its value is a data slot at the position of
-                # its argument (push_wrapped_number of record_kernel.h).  A
-                # complex number gives no slot, and its input refuses the op
-                # (_fill_number_meta).
-                _push_number(value, ROLE_DATA, values, tags, roles)
+                # its argument (push_wrapped_number of record_kernel.h).  The
+                # input of a complex number refuses the op (_fill_number_meta).
+                slots.push_value(value, ROLE_DATA)
         elif kind == _KIND_TENSOR_LIST:
             lengths.append(len(value))
-            inputs.extend(element for element in value if element is not None)
-        elif kind == _KIND_OPTIONAL_TENSOR_LIST:
-            lengths.append(len(value))
-            for element in value:
+            for index, element in enumerate(value):
                 if element is None:
-                    values.append(0)
-                    tags.append(TAG_NONE)
-                    roles.append(ROLE_STRUCTURAL)
+                    slots.push_absent(position, index)
                 else:
                     inputs.append(element)
-        elif kind == _KIND_INT:
-            if isinstance(value, int):
-                values.append(int(value))
-                tags.append(TAG_INT)
-                roles.append(role)
-        elif kind == _KIND_FLOAT:
-            values.append(_INT64.unpack(_DOUBLE.pack(float(value)))[0])
-            tags.append(TAG_FLOAT)
-            roles.append(role)
-        elif kind == _KIND_BOOL:
-            values.append(int(bool(value)))
-            tags.append(TAG_BOOL)
-            roles.append(role)
-        elif kind == _KIND_NUMBER:
-            _push_number(value, role, values, tags, roles)
-        elif kind == _KIND_INT_LIST:
+        elif kind in _KINDS_OF_LISTS:
             lengths.append(len(value))
+            convert = _PLAIN_TYPE_OF_KIND.get(kind)
             for element in value:
-                if isinstance(element, int):
-                    values.append(int(element))
-                    tags.append(TAG_INT)
-                    roles.append(role)
-        elif kind == _KIND_FLOAT_LIST:
-            lengths.append(len(value))
-            for element in value:
-                values.append(_INT64.unpack(_DOUBLE.pack(float(element)))[0])
-                tags.append(TAG_FLOAT)
-                roles.append(role)
-        elif kind == _KIND_NUMBER_LIST:
-            lengths.append(len(value))
-            for element in value:
-                _push_number(element, role, values, tags, roles)
-        elif kind in (_KIND_DTYPE, _KIND_LAYOUT, _KIND_MEMORY_FORMAT):
+                slots.push_value(_as_plain(element, convert), role)
+        elif kind == _KIND_TEXT:
+            slots.push_text(value)
+        elif kind == _KIND_DEVICE:
+            slots.push_device(value)
+        elif kind in _ORDINALS_OF_KIND:
             ordinal = value if isinstance(value, int) else _ORDINALS_OF_KIND[kind].get(value)
-            if ordinal is not None:
-                values.append(ordinal)
-                tags.append(TAG_INT)
-                roles.append(role)
-    return inputs, values, tags, roles, lengths
+            if ordinal is None:
+                slots.push_opaque(_OPAQUE_OTHER)
+            else:
+                slots.push(ordinal, TAG_INT, role)
+        else:
+            slots.push_value(_as_plain(value, _PLAIN_TYPE_OF_KIND.get(kind)), role)
+    return inputs, slots, lengths
 
+
+def _as_plain(value, plain_type: type | None):
+    """Return a Python number as the type that the stack holds for its argument, such as 1 as 1.0 for a float.
+
+    A value that is no Python number, such as a symbolic integer, and a value of an argument with no such type stay.
+    """
+    return plain_type(value) if plain_type is not None and isinstance(value, (bool, int, float)) else value
+
+
+# The Python type of the value that the stack holds for each kind of a number.
+# A Scalar keeps the type of its Python number, so it has none.
+_PLAIN_TYPE_OF_KIND: dict[int, type] = {
+    _KIND_INT: int, _KIND_FLOAT: float, _KIND_BOOL: bool,
+    _KIND_INT_LIST: int, _KIND_FLOAT_LIST: float, _KIND_BOOL_LIST: bool,
+}
+
+# The kinds of a list whose elements are no tensors.
+_KINDS_OF_LISTS = frozenset({_KIND_INT_LIST, _KIND_FLOAT_LIST, _KIND_BOOL_LIST, _KIND_NUMBER_LIST})
 
 # The c10 ordinals of the objects of each kind that the stack holds as an
 # integer.
@@ -443,9 +502,10 @@ def _fill_number_meta(meta, number, is_input: bool) -> None:
 class _OpPlan(NamedTuple):
     """The walk plan of one operator overload, which the mode builds once.
 
-    steps holds one tuple for each argument of the schema that can give an
-    input or a slot: (position, name, default, kind, is_optional, role).  The
-    position of a kwarg-only argument is _KWARG_ONLY.  op_traits holds the
+    steps holds one tuple for each argument of the schema: (key, name,
+    default, position, kind, role).  key is the index of the argument in the
+    args tuple, which is position, or _KWARG_ONLY for a kwarg-only argument.
+    op_traits holds the
     OpTrait bits of the schema: MUTABLE for an op that writes an argument, and
     FOREACH for a fused multi-tensor op, whose name holds "_foreach_"
     (is_foreach_op_name of record_kernel.h).  The C entry reads each other
@@ -652,11 +712,11 @@ class CrucibleMode(TorchDispatchMode):
         if plan is None:
             plan = self._plan_of(func)
         op_name = plan.name
-        inputs, values, tags, roles, lengths = _extract_inputs(plan.steps, args, kwargs)
+        inputs, slots, lengths = _extract_inputs(plan.steps, args, kwargs)
         outputs = _extract_outputs(result, plan.num_returns)
         num_inputs = len(inputs)
         num_outputs = len(outputs)
-        num_scalars = len(values)
+        num_scalars = len(slots.values)
         shape = (plan.schema_hash, num_inputs, num_outputs, num_scalars)
         block = self._blocks.get(shape)
         if block is None:
@@ -679,9 +739,9 @@ class CrucibleMode(TorchDispatchMode):
         # The slots of the op as three arrays of the block, and the lengths of
         # its lists.
         if block.values is not None:
-            block.values[:] = values
-            block.tags[:] = tags
-            block.roles[:] = roles
+            block.values[:] = slots.values
+            block.tags[:] = slots.tags
+            block.roles[:] = slots.roles
         block.set_lists(lengths)
         # The C entry reads the other fields of the op flags from the thread.
         # A tensor subclass with __torch_dispatch__ (types is not empty) sets
@@ -756,9 +816,7 @@ class CrucibleMode(TorchDispatchMode):
         the positions that the native paths name (MAX_SCHEMA_ARGUMENTS) or the
         list of the vessel makes it structural (the structural positions of
         crucible_plan_schema).
-        A tensor, a list of tensors and an optional of each other kind can
-        give an input or a slot.  An argument of each other kind gives
-        neither, and the plan leaves it out.
+        Each argument has a step, because each one gives an input or a slot.
 
         Complexity: O(arguments of the schema), once for each overload.
         """
@@ -767,14 +825,11 @@ class CrucibleMode(TorchDispatchMode):
         schema = func._schema
         steps = []
         for position, argument in enumerate(schema.arguments):
-            kind, is_optional = _kind_of(argument.real_type)
-            if kind == _KIND_OTHER and not is_optional:
-                continue
             is_data = (position < MAX_SCHEMA_ARGUMENTS and _is_data_type(argument.real_type)
                        and not (structural_positions >> position) & 1)
             default = argument.default_value if argument.has_default_value() else None
-            steps.append((_KWARG_ONLY if argument.kwarg_only else position, argument.name, default, kind,
-                          is_optional, ROLE_DATA if is_data else ROLE_STRUCTURAL))
+            steps.append((_KWARG_ONLY if argument.kwarg_only else position, argument.name, default, position,
+                          _kind_of(argument.real_type), ROLE_DATA if is_data else ROLE_STRUCTURAL))
         traits = ((OpTrait.MUTABLE if schema.is_mutable else 0)
                   | (OpTrait.FOREACH if "_foreach_" in name else 0))
         plan = _OpPlan(name, schema_hash, len(schema.returns), tuple(steps), traits)

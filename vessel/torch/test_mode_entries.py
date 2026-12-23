@@ -107,12 +107,20 @@ def copy_of(source: torch.Tensor, first: list[int], second: list[int]) -> torch.
     return source.clone()
 
 
-# An operator of two int[] lists outside the table of aten_op_table.h, so the
-# native session records it through the boxed fallback.  The library lives for
-# the process.
+def copy_with_text(source: torch.Tensor, text: str) -> torch.Tensor:
+    """The CPU kernel of crucible_lists::text: a copy of the source, which does not read the text."""
+    del text
+    return source.clone()
+
+
+# An operator of two int[] lists and an operator of a text, outside the table of
+# aten_op_table.h, so the native session records them through the boxed
+# fallback.  The library lives for the process.
 LISTS_LIBRARY = torch.library.Library("crucible_lists", "FRAGMENT")
 LISTS_LIBRARY.define("two(Tensor source, int[] first, int[] second) -> Tensor")
 LISTS_LIBRARY.impl("two", copy_of, "CPU")
+LISTS_LIBRARY.define("text(Tensor source, str text) -> Tensor")
+LISTS_LIBRARY.impl("text", copy_with_text, "CPU")
 
 
 def fused_adam(width: int, lr=0.001, maximize: bool = False) -> Callable[[], None]:
@@ -135,6 +143,7 @@ def rule_steps() -> list[Rule]:
     source = torch.arange(6.0).reshape(2, 3)
     other = torch.ones(2, 3)
     index = torch.tensor([0, 2])
+    normalized = torch.native_layer_norm(source, [3], None, None, 1e-5)
     vector = torch.ones(2)
     first = torch.ones(3)
     second = torch.ones(4)
@@ -160,9 +169,21 @@ def rule_steps() -> list[Rule]:
 
     return [
         Rule("a left-out default (alpha of add.Tensor)", lambda: torch.ops.aten.add.Tensor(source, other)),
-        Rule("a complex Scalar, which gives no slot (alpha of add.Tensor)",
+        Rule("a complex Scalar, which gives an opaque slot (alpha of add.Tensor)",
              lambda: torch.ops.aten.add.Tensor(complex_source, complex_source, alpha=1 + 2j)),
         Rule("a None (the max of clamp)", lambda: torch.ops.aten.clamp.default(source, 0.5)),
+        Rule("a None before a number (the min of clamp)", lambda: torch.ops.aten.clamp.default(source, None, 0.5)),
+        Rule("a text of one slot (the approximate of gelu)",
+             lambda: torch.ops.aten.gelu.default(source, approximate="tanh")),
+        Rule("a text in an optional argument (the rounding_mode of div.Tensor_mode)",
+             lambda: torch.ops.aten.div.Tensor_mode(source, other, rounding_mode="floor")),
+        Rule("a text past one slot, which gives an opaque slot (crucible_lists::text)",
+             lambda: torch.ops.crucible_lists.text.default(source, "a text past one slot")),
+        Rule("a device (empty.memory_format)",
+             lambda: torch.ops.aten.empty.memory_format([2, 3], device=torch.device("cpu"))),
+        Rule("a bool[] list (the output_mask of native_layer_norm_backward)",
+             lambda: torch.ops.aten.native_layer_norm_backward.default(other, source, [3], *normalized[1:], None, None,
+                                                                       [True, False, False])),
         Rule("a None element of a Tensor?[] list (index.Tensor)",
              lambda: torch.ops.aten.index.Tensor(source, [None, index])),
         Rule("an int[] list (the dim of sum.dim_IntList)",

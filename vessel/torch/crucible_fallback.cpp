@@ -203,11 +203,18 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 using crucible::vessel::argument_position_at;
 using crucible::vessel::ArgumentPosition;
 using crucible::vessel::DataArguments;
+using crucible::vessel::device_slot;
 using crucible::vessel::InputOverflow;
 using crucible::vessel::is_structural_scalar;
 using crucible::vessel::kMaxSchemaArguments;
 using crucible::vessel::kAfterCrucibleKeyset;
 using crucible::vessel::MAX_INLINE_METAS;
+using crucible::vessel::opaque_seed;
+using crucible::vessel::OpaqueKind;
+using crucible::vessel::push_absent;
+using crucible::vessel::push_opaque;
+using crucible::vessel::push_opaque_pair;
+using crucible::vessel::push_text;
 using crucible::vessel::ScalarArgs;
 using crucible::vessel::scalar_result_meta;
 using crucible::vessel::fnv1a_text;
@@ -794,6 +801,38 @@ boxed_entry_of(crucible::SchemaHash schema_hash, crucible::OpFlags flags, Extrac
 // The two extractions below read the boxed stack of PyTorch, so they are in
 // an ABI region.
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[extraction-reads-boxed]: the extraction reads the boxed stack of an operator of PyTorch")
+// The kind of a boxed value that no slot can hold.
+[[nodiscard]] static OpaqueKind opaque_kind_of(c10::IValue const& value) noexcept {
+    if (value.isSymInt() || value.isSymFloat() || value.isSymBool()) return OpaqueKind::symbolic_number;
+    if (value.isGenerator()) return OpaqueKind::generator;
+    if (value.isStorage()) return OpaqueKind::storage;
+    return value.isStream() ? OpaqueKind::stream : OpaqueKind::other;
+}
+
+// Pushes the slot of a boxed value that is no tensor, no list and not None, by
+// its tag (the slots of an argument with no plain value, entry_slots.h).  Each
+// tag gives a slot, so also a value of a kind that this file does not name.
+// record_argument of record_kernel.h pushes the same slot for the same value.
+static void push_boxed_value(ScalarArgs<true>& scalars, c10::IValue const& value, crucible::ScalarRole role) {
+    if (value.isInt() || value.isDouble() || value.isBool()) [[likely]] {
+        scalars.push(scalar_to_int64(value), scalar_tag(value), role);
+    } else if (value.isString()) {
+        std::string const& text = value.toStringRef();
+        push_text(scalars, ::fixy::mint_foreign_text(text.data(), ::fixy::ElementCount{text.size()}).characters());
+    } else if (value.isDevice()) {
+        const c10::Device device = value.toDevice();
+        scalars.push(device_slot(std::to_underlying(device.type()), device.index()), crucible::ScalarType2::INT, role);
+    } else if (value.isComplexDouble()) {
+        const c10::complex<double> number = value.toComplexDouble();
+        push_opaque_pair(scalars, OpaqueKind::complex_number, ::fixy::bit_cast<uint64_t>(number.real()),
+                         ::fixy::bit_cast<uint64_t>(number.imag()));
+    } else if (value.isUnsigned()) {
+        push_opaque_pair(scalars, OpaqueKind::unsigned_number, value.toUInt(), 0);
+    } else {
+        push_opaque(scalars, opaque_seed(opaque_kind_of(value)));
+    }
+}
+
 template <class Brand>
 [[nodiscard]] static ExtractionResult extract_inputs(const torch::jit::Stack& stack, size_t args_begin, size_t num_args,
                                                      DataArguments data_arguments, MetaSlots<Brand>& metas) {
@@ -805,11 +844,16 @@ template <class Brand>
         // schema, and not from the tag of its boxed value: an int and a
         // Scalar that holds an integer box into the same tag.
         const crucible::ScalarRole role = data_arguments.role(i);
+        const uint32_t position = ::fixy::narrow<uint32_t>(i).expect("a schema has fewer arguments");
 
         if (iv.isTensor()) {
             const auto& t = iv.toTensor();
-            if (t.defined()) r.add_input(t, metas);
-            if (t.defined() && t.unsafeGetTensorImpl()->is_wrapped_number()) [[unlikely]] {
+            if (!t.defined()) {
+                push_absent(r.scalars, position);
+                continue;
+            }
+            r.add_input(t, metas);
+            if (t.unsafeGetTensorImpl()->is_wrapped_number()) [[unlikely]] {
                 TensorDescription description = TensorDescription::described;
                 push_wrapped_number(r.scalars, description, t);
                 if (description == TensorDescription::refused) r.is_each_tensor_described = false;
@@ -822,10 +866,13 @@ template <class Brand>
             // Each list folds its length into the guard word (ListShape of
             // entry_slots.h), as on the unboxed path.  The walk counts the
             // elements, so the list is read one time.
-            uint64_t length = 0;
+            uint32_t length = 0;
             for (const auto ref : iv.toTensorList()) {
                 const at::Tensor t = ref;
-                if (t.defined()) r.add_input(t, metas);
+                if (t.defined())
+                    r.add_input(t, metas);
+                else
+                    push_absent(r.scalars, position, length);
                 ++length;
             }
             r.scalars.lists.fold(length);
@@ -833,24 +880,21 @@ template <class Brand>
             // c10::List iterator dereferences to a proxy object (like
             // vector<bool>). Binding `const auto&` to it triggers
             // -Wrange-loop-bind-reference. Use value to avoid the warning.
-            // A None element takes one slot with the tag NONE, as on the
-            // unboxed path.
-            uint64_t length = 0;
+            // A None element takes one slot with its place, as on the unboxed
+            // path.
+            uint32_t length = 0;
             for (const auto ref : iv.toOptionalTensorList()) {
                 const auto opt = static_cast<std::optional<at::Tensor>>(ref);
-                if (!opt.has_value()) {
-                    r.scalars.push_absent();
-                } else if (opt->defined()) {
+                if (opt.has_value() && opt->defined())
                     r.add_input(*opt, metas);
-                }
+                else
+                    push_absent(r.scalars, position, length);
                 ++length;
             }
             r.scalars.lists.fold(length);
         } else if (iv.isNone()) {
             // An absent optional, whatever its payload.
-            r.scalars.push_absent();
-        } else if (iv.isInt() || iv.isDouble() || iv.isBool()) {
-            r.scalars.push(scalar_to_int64(iv), scalar_tag(iv), role);
+            push_absent(r.scalars, position);
         } else if (iv.isIntList()) {
             // IntList args (e.g., size=[3,4] in reshape, padding=[1,2] in conv).
             uint64_t length = 0;
@@ -866,18 +910,20 @@ template <class Brand>
                 ++length;
             }
             r.scalars.lists.fold(length);
-        } else if (iv.isList() && iv.toList().elementType()->kind() == c10::NumberType::Kind) {
-            // A Scalar[] argument boxes into a list of numbers.  Each element
-            // contributes as a Scalar argument does: a complex one gives
-            // nothing.
+        } else if (iv.isList()) {
+            // A Scalar[] argument boxes into a list of numbers, a bool[n] into
+            // a list of bools, and a SymInt[] with a symbolic element into a
+            // list of its elements.  Each element contributes as an argument
+            // of its own does.
             uint64_t length = 0;
             for (const auto ref : iv.toList()) {
                 const c10::IValue element = ref;
-                if (element.isInt() || element.isDouble() || element.isBool())
-                    r.scalars.push(scalar_to_int64(element), scalar_tag(element), role);
+                push_boxed_value(r.scalars, element, role);
                 ++length;
             }
             r.scalars.lists.fold(length);
+        } else {
+            push_boxed_value(r.scalars, iv, role);
         }
     }
 
@@ -2033,6 +2079,34 @@ struct ArgumentShape {
 inline constexpr uint32_t kReplayMaxArguments = 64;
 using ArgumentShapes = ::fixy::FixedList<ArgumentShape, kReplayMaxArguments>;
 
+// The absent arguments of an op, by their position in the schema: each
+// argument with an absent slot of its own (absent_slot of entry_slots.h), so an
+// undefined tensor too.  The slot of an absent element of a list and the slot
+// of an opaque argument hold a value past each position, so they name no
+// argument here.  Linear in the scalars of the op.
+using ArgumentSet = ::fixy::BitSet<kReplayMaxArguments>;
+[[nodiscard]] static ArgumentSet absent_arguments_of(RecordedOpPod const& pod) noexcept {
+    ArgumentSet absent{};
+    for (uint32_t slot = 0; slot < pod.num_scalars; ++slot) {
+        if (scalar_tag_at(pod, slot) != kTagNone) continue;
+        const uint64_t place = ::fixy::bit_cast<uint64_t>(pod.scalars.at(scalar_index(slot)));
+        for (const ::fixy::Index<kReplayMaxArguments> argument : ::fixy::Index<kReplayMaxArguments>::check(place))
+            absent.set(argument);
+    }
+    return absent;
+}
+
+// True when an absent slot names the argument at a position of the schema.
+[[nodiscard]] static bool is_absent(ArgumentSet const& absent, uint32_t argument) noexcept {
+    return absent.test(::fixy::Index<kReplayMaxArguments>::check(argument).expect("the shapes hold fewer arguments"));
+}
+
+// True when the argument is a tensor or an optional tensor, which takes an
+// input of the op unless it is absent.
+[[nodiscard]] static bool is_tensor_argument(ArgumentShape const& shape) noexcept {
+    return shape.plan.source == ArgumentSource::Tensor || shape.plan.source == ArgumentSource::OptionalTensor;
+}
+
 // The kind of the boxed value of one argument.
 enum class StepKind : uint8_t {
     // The tensor of the input at index of the op.
@@ -2093,10 +2167,10 @@ static void append_step(ArgumentSteps& steps, ArgumentStep step) noexcept { appe
 // The boxed value of each argument of a schema over the records of one op,
 // in order, into steps, or false for an argument that the records do not
 // hold.  A tensor takes the next input.  A wrapped number (is_wrapped_input)
-// takes its input and the next scalar slot, which holds its value.  An
-// optional tensor is present when the records hold one input for each
-// optional tensor of the schema, and absent, as a NONE slot, when they hold
-// none.
+// takes its input and the next scalar slot, which holds its value.  An absent
+// argument takes one slot, which names its position (absent_arguments_of), so
+// each other tensor argument has an input.  An absent argument that is no
+// optional is an undefined tensor, and a replay does not give it.
 //
 // The record flattens a list of integers into one INT slot for each element,
 // with no length.  The length that a schema states, such as int[2], binds no
@@ -2105,51 +2179,61 @@ static void append_step(ArgumentSteps& steps, ArgumentStep step) noexcept { appe
 // crucible/ScalarTail.h), and each list takes its length in the order of the
 // lists, such as the stride, the padding and the dilation of a convolution.
 // An op with one list keeps no length, and its list takes the slots that the
-// other arguments leave.  A schema with two lists and an op with no lengths,
-// such as an op whose second list is an absent optional, is refused.  An
-// absent optional list takes one NONE slot.  Linear in the arguments of the
-// schema and the scalar slots.
+// other arguments leave.  An absent optional list counts as no list.  Linear in
+// the arguments of the schema and the scalar slots.
 [[nodiscard]] static bool decode_steps(RecordedOpPod const& pod, ::fixy::View<ArgumentShape const> shapes,
                                        ArgumentSteps& steps) noexcept {
     const uint32_t input_count = pod.num_inputs;
     const uint32_t scalar_count = pod.num_scalars;
-    uint32_t required_tensors = 0;
-    uint32_t optional_tensors = 0;
+    const ArgumentSet absent = absent_arguments_of(pod);
+    uint32_t tensors = 0;
     uint32_t fixed_slots = 0;
     uint32_t lists = 0;
     // The value of each wrapped number takes one scalar slot.
     for (uint32_t position = 0; position < input_count; ++position) {
         if (is_wrapped_input(pod, position)) ++fixed_slots;
     }
+    uint32_t argument = 0;
     for (ArgumentShape const& shape : shapes) {
-        const ArgumentSource source = shape.plan.source;
-        if (source == ArgumentSource::Refused) return false;
-        if (source == ArgumentSource::Tensor) ++required_tensors;
-        if (source == ArgumentSource::OptionalTensor) ++optional_tensors;
-        if (source == ArgumentSource::IntegerList) ++lists;
-        if (source != ArgumentSource::Tensor && source != ArgumentSource::OptionalTensor
-            && source != ArgumentSource::IntegerList)
+        const bool is_absent_argument = is_absent(absent, argument);
+        ++argument;
+        if (is_absent_argument && !shape.plan.is_optional) return false;
+        if (is_absent_argument) {
             ++fixed_slots;
+        } else if (shape.plan.source == ArgumentSource::Refused) {
+            return false;
+        } else if (is_tensor_argument(shape)) {
+            ++tensors;
+        } else if (shape.plan.source == ArgumentSource::IntegerList) {
+            ++lists;
+        } else {
+            ++fixed_slots;
+        }
     }
-    if (input_count < required_tensors) return false;
-    const uint32_t present = input_count - required_tensors;
-    if (present != 0 && present != optional_tensors) return false;
-    const bool are_optionals_present = present != 0;
     const bool has_lengths = pod.num_lengths != 0;
-    if (lists > 1 && !has_lengths) return false;
-    // An absent optional tensor takes one NONE slot.
-    if (!are_optionals_present) fixed_slots += optional_tensors;
-    if (fixed_slots > scalar_count) return false;
+    if (tensors != input_count || (lists > 1 && !has_lengths) || fixed_slots > scalar_count) return false;
     // The length of the one list of an op with no lengths.
     const uint32_t list_length = scalar_count - fixed_slots;
 
     uint32_t next_input = 0;
     uint32_t next_scalar = 0;
     uint32_t next_list = 0;
+    argument = 0;
     for (ArgumentShape const& shape : shapes) {
         const ArgumentPlan plan = shape.plan;
-        if (plan.source == ArgumentSource::Tensor
-            || (plan.source == ArgumentSource::OptionalTensor && are_optionals_present)) {
+        const uint32_t position = argument;
+        ++argument;
+        if (is_absent(absent, position)) {
+            // The slots come in the order of the arguments, so the next slot
+            // is the one that names this argument.
+            if (next_scalar >= scalar_count || scalar_tag_at(pod, next_scalar) != kTagNone
+                || pod.scalars.at(scalar_index(next_scalar)) != absent_slot(position))
+                return false;
+            append_step(steps, ArgumentStep{.kind = StepKind::none});
+            ++next_scalar;
+            continue;
+        }
+        if (is_tensor_argument(shape)) {
             if (next_input >= input_count) return false;
             if (!is_wrapped_input(pod, next_input)) {
                 append_step(steps, ArgumentStep{.kind = StepKind::tensor, .index = next_input});
@@ -2166,8 +2250,7 @@ static void append_step(ArgumentSteps& steps, ArgumentStep step) noexcept { appe
             ++next_scalar;
             continue;
         }
-        if (plan.source == ArgumentSource::IntegerList
-            && !(plan.is_optional && next_scalar < scalar_count && scalar_tag_at(pod, next_scalar) == kTagNone)) {
+        if (plan.source == ArgumentSource::IntegerList) {
             uint32_t length = list_length;
             if (has_lengths) {
                 if (next_list >= pod.num_lengths) return false;
@@ -2187,11 +2270,8 @@ static void append_step(ArgumentSteps& steps, ArgumentStep step) noexcept { appe
         const uint32_t tag = scalar_tag_at(pod, next_scalar);
         const int64_t value = pod.scalars.at(scalar_index(next_scalar));
         ++next_scalar;
-        if (tag == kTagNone) {
-            if (!plan.is_optional) return false;
-            append_step(steps, ArgumentStep{.kind = StepKind::none});
-            continue;
-        }
+        // The slot of an opaque argument, whose value the record does not hold.
+        if (tag == kTagNone) return false;
         CRUCIBLE_LET_ELSE(step, scalar_step(plan.source, tag, value), false);
         append_step(steps, step);
     }
@@ -2274,8 +2354,8 @@ enum class InputWrite : uint8_t {
     // The op writes an external input.
     external,
     // The inputs of the record do not align with the arguments of the schema:
-    // an op past the caps of a copy, two lists of tensors, a list of tensors
-    // beside an optional tensor, or a count that does not match.
+    // an op past the caps of a copy, two lists of tensors, or a count that does
+    // not match.
     unknown,
 };
 
@@ -2288,34 +2368,29 @@ enum class InputWrite : uint8_t {
 // external input.  Linear in the arguments of the schema and the inputs.
 [[nodiscard]] static InputWrite external_write_of(RecordedOpPod const& pod,
                                                   ::fixy::View<ArgumentShape const> shapes) noexcept {
-    uint32_t required_tensors = 0;
-    uint32_t optional_tensors = 0;
+    if (pod.is_refused != 0) return InputWrite::unknown;
+    const ArgumentSet absent = absent_arguments_of(pod);
+    uint32_t tensors = 0;
     uint32_t lists = 0;
+    uint32_t argument = 0;
     for (ArgumentShape const& shape : shapes) {
-        if (shape.is_tensor_list) {
+        if (shape.is_tensor_list)
             ++lists;
-            continue;
-        }
-        if (shape.plan.source == ArgumentSource::Tensor) ++required_tensors;
-        if (shape.plan.source == ArgumentSource::OptionalTensor) ++optional_tensors;
+        else if (is_tensor_argument(shape) && !is_absent(absent, argument))
+            ++tensors;
+        ++argument;
     }
     const uint32_t input_count = pod.num_inputs;
-    if (pod.is_refused != 0 || lists > 1 || (lists == 1 && optional_tensors != 0) || input_count < required_tensors)
-        return InputWrite::unknown;
-    const uint32_t spare = input_count - required_tensors;
-    if (lists == 0 && spare != 0 && spare != optional_tensors) return InputWrite::unknown;
-    const bool are_optionals_present = lists == 0 && spare != 0;
+    if (lists > 1 || input_count < tensors) return InputWrite::unknown;
+    // The inputs of the one list.
+    const uint32_t spare = input_count - tensors;
+    if (lists == 0 && spare != 0) return InputWrite::unknown;
     uint32_t next_input = 0;
+    argument = 0;
     for (ArgumentShape const& shape : shapes) {
-        uint32_t taken = 0;
-        if (shape.is_tensor_list) {
-            taken = spare;
-        } else {
-            const ArgumentSource source = shape.plan.source;
-            const bool binds_input =
-                source == ArgumentSource::Tensor || (source == ArgumentSource::OptionalTensor && are_optionals_present);
-            taken = binds_input ? 1U : 0U;
-        }
+        const bool is_one_tensor = is_tensor_argument(shape) && !is_absent(absent, argument);
+        ++argument;
+        const uint32_t taken = shape.is_tensor_list ? spare : uint32_t{is_one_tensor};
         for (uint32_t element = 0; element < taken; ++element) {
             if (next_input >= input_count) return InputWrite::unknown;
             if (shape.is_written && pod.external.at(input_index(next_input)) != 0) return InputWrite::external;

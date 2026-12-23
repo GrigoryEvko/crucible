@@ -317,14 +317,16 @@ enum class EntryMarks : uint8_t {
 // The tag is the tag of the value as PyTorch boxes it, because the boxed
 // fallback reads a boxed value and the unboxed kernels must write the same
 // entry.  An enumerator, such as a ScalarType or a MemoryFormat, boxes into an
-// integer, so it takes INT.  An argument that boxes into None, such as an
-// absent optional, takes one slot with the value zero and the tag NONE.  So
-// clamp with only min and clamp with only max give two entries.
+// integer, so it takes INT.  The tag NONE marks an argument with no plain
+// value: an absent one, such as None of an optional, whose slot holds the
+// place of the argument, and an opaque one, whose slot has its top bit set
+// (absent_slot and opaque_slot of vessel/torch/entry_slots.h).  So clamp with
+// only min and clamp with only max give two entries.
 enum class ScalarType2 : uint8_t {
     INT = 0,  // int64_t, sign-extended from any narrower integer, or an enumerator
     FLOAT = 1,  // double, recovered with std::bit_cast
     BOOL = 2,  // canonicalised to 0 or 1 when recorded
-    NONE = 3,  // an argument that boxes into None; the value is zero
+    NONE = 3,  // an argument with no plain value, absent or opaque
 };
 
 // The tag of slot i of a packed set of tags (ScalarType2): two bits for each

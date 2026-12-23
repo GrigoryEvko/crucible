@@ -109,8 +109,18 @@ using LoadedRegionNode = ::fixy::Tagged<DagRef<RegionNode>, ::fixy::tags::source
 // with two or more lists holds their lengths (crucible/ScalarTail.h).  A
 // region of version 23 holds guard words and a content hash that the current
 // code no longer computes, and the version refuses it.
+// 25 (2026-12-23): each argument of an op leaves a trace in its slots (the
+// slots of an argument with no plain value, vessel/torch/entry_slots.h).  In
+// version 24, a text, a device, a generator and a complex number gave no slot,
+// and the slot of an absent argument held no place.  So two ops that differ in
+// such an argument, such as gelu with none and with tanh, had one content hash,
+// and one key named two programs.  A region of version 24 can be one of them,
+// and the version refuses it.  So a restart with a store of version 24 finds no
+// region and records again.  A region with no such argument keeps its hash, and
+// the next store of it writes an image of this version over the old one.  The
+// tail of an op also counts its tensors that have no record (crucible/ScalarTail.h).
 static constexpr CdagFormatVersion CDAG_VERSION =
-    ::fixy::mint_tagged<::fixy::tags::source::FormatVersion>(uint32_t{24});
+    ::fixy::mint_tagged<::fixy::tags::source::FormatVersion>(uint32_t{25});
 
 // The validator of the version word of an image: the version of this build.
 struct CdagVersionCheck {

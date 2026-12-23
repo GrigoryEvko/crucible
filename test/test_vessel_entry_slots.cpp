@@ -49,6 +49,7 @@ using crucible::TraceRing;
 using crucible::vessel::compute_shape_hash;
 using crucible::vessel::InputOverflow;
 using crucible::vessel::kInlineScalars;
+using crucible::vessel::push_absent;
 using crucible::vessel::ScalarArgs;
 using crucible::vessel::write_scalar_slots;
 
@@ -175,15 +176,15 @@ void test_tag_tells_an_integer_from_a_double() {
                                     && "the digest slot is an integer");
 }
 
-// An argument that boxes into None takes one slot with the value zero and
-// the tag NONE, so an absent first optional and an absent second optional
-// give two entries.
+// An argument that boxes into None takes one slot with its place and the tag
+// NONE, so an absent first optional and an absent second optional give two
+// entries.
 void test_absent_optional_takes_a_slot() {
     ScalarArgs<false> min_only{};
     min_only.push(::fixy::bit_cast<int64_t>(1.0), ScalarType2::FLOAT, kData);
-    min_only.push_absent();
+    push_absent(min_only, 2);
     ScalarArgs<false> max_only{};
-    max_only.push_absent();
+    push_absent(max_only, 0);
     max_only.push(::fixy::bit_cast<int64_t>(1.0), ScalarType2::FLOAT, kData);
     TraceRing::Entry first{};
     TraceRing::Entry second{};
@@ -195,6 +196,114 @@ void test_absent_optional_takes_a_slot() {
     CRUCIBLE_TEST_ASSERT(kTest, role_of<0>(second) == kStructural && "an absent optional is structural");
     CRUCIBLE_TEST_ASSERT(kTest, role_of<1>(second) == kData);
     CRUCIBLE_TEST_ASSERT(kTest, !same_slots(first, second));
+}
+
+// The slots of one argument: its value and its tag.
+struct Slot {
+    int64_t value = 0;
+    ScalarType2 tag = ScalarType2::INT;
+
+    [[nodiscard]] bool operator==(Slot const&) const = default;
+};
+
+// The slot that push gives to an operation with no other argument.  Each such
+// slot is structural.
+template <class Push>
+[[nodiscard]] Slot slot_of(Push&& push) {
+    ScalarArgs<false> scalars{};
+    push(scalars);
+    TraceRing::Entry entry{};
+    write_scalar_slots(entry, scalars);
+    CRUCIBLE_TEST_ASSERT(kTest, entry.num_scalar_args == 1 && role_of<0>(entry) == kStructural);
+    return Slot{.value = entry.scalar_values.at(::fixy::index<0>()), .tag = entry.get_scalar_type(0)};
+}
+
+[[nodiscard]] Slot text_slot_of(::fixy::TextView text) {
+    return slot_of([text](ScalarArgs<false>& scalars) { crucible::vessel::push_text(scalars, text); });
+}
+
+[[nodiscard]] Slot absent_slot_of(uint32_t position, uint32_t element) {
+    return slot_of([=](ScalarArgs<false>& scalars) { push_absent(scalars, position, element); });
+}
+
+// The values of a list differ from each other.  Quadratic in the values.
+template <std::size_t Count>
+[[nodiscard]] bool are_distinct(::fixy::FixedArray<Slot, Count> const& slots) {
+    for (std::size_t position = 0; position < Count; ++position) {
+        for (std::size_t earlier = 0; earlier < position; ++earlier) {
+            if (*slots.view().get(position).expect("below the count")
+                == *slots.view().get(earlier).expect("below the count"))
+                return false;
+        }
+    }
+    return true;
+}
+
+// The place of an absent argument is its position and, in a list, the index of
+// its element.  Element 0 of a list is another place than an argument that is
+// no list.  An absent slot is never an opaque one.
+void test_absent_slot_holds_the_place() {
+    using crucible::vessel::kNoElement;
+    const ::fixy::FixedArray<Slot, 6> places{absent_slot_of(0, kNoElement), absent_slot_of(1, kNoElement),
+                                             absent_slot_of(0, 0),          absent_slot_of(0, 1),
+                                             absent_slot_of(1, 0),          absent_slot_of(31, kNoElement - 1)};
+    CRUCIBLE_TEST_ASSERT(kTest, are_distinct(places));
+    for (Slot const& place : places) {
+        CRUCIBLE_TEST_ASSERT(kTest, place.tag == ScalarType2::NONE);
+        CRUCIBLE_TEST_ASSERT(kTest, !crucible::vessel::is_opaque_slot(place.value));
+    }
+}
+
+// A text of at most seven bytes is its own slot, with its length, so a text
+// with a zero byte at its end is another one.  A longer text gives an opaque
+// slot over each of its bytes.
+void test_text_slot_holds_the_text() {
+    const ::fixy::FixedArray<Slot, 8> texts{
+        text_slot_of(::fixy::TextView{""}),          text_slot_of(::fixy::TextView{"none"}),
+        text_slot_of(::fixy::TextView{"tanh"}),      text_slot_of(::fixy::TextView{"sevenab"}),
+        text_slot_of(::fixy::TextView{"eightabc"}),  text_slot_of(::fixy::TextView{"eightabd"}),
+        text_slot_of(::fixy::TextView{"eightabcd"}), text_slot_of(::fixy::TextView{"enon"})};
+    CRUCIBLE_TEST_ASSERT(kTest, are_distinct(texts));
+    CRUCIBLE_TEST_ASSERT(kTest, text_slot_of(::fixy::TextView{"none"})
+                                    == (Slot{.value = 0x04000000656e6f6e, .tag = ScalarType2::INT}));
+    CRUCIBLE_TEST_ASSERT(kTest, text_slot_of(::fixy::TextView{"sevenab"}).tag == ScalarType2::INT);
+    const Slot longer = text_slot_of(::fixy::TextView{"eightabc"});
+    CRUCIBLE_TEST_ASSERT(kTest, longer.tag == ScalarType2::NONE && crucible::vessel::is_opaque_slot(longer.value));
+}
+
+// A device is its type and its index, and a device with no index is another
+// one than the device of index 0.
+void test_device_slot_holds_the_type_and_the_index() {
+    using crucible::vessel::device_slot;
+    CRUCIBLE_TEST_ASSERT(kTest, device_slot(0, -1) == 0xff);
+    CRUCIBLE_TEST_ASSERT(kTest, device_slot(0, 0) == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, device_slot(1, 0) == 0x100 && device_slot(1, 1) == 0x101);
+    CRUCIBLE_TEST_ASSERT(kTest, device_slot(14, -1) == 0xeff);
+}
+
+// An opaque slot tells the kind of the argument and each word that a path can
+// read of it.
+void test_opaque_slot_folds_the_kind_and_the_words() {
+    using crucible::vessel::OpaqueKind;
+    const auto pair_slot = [](OpaqueKind kind, uint64_t first, uint64_t second) {
+        return slot_of(
+            [=](ScalarArgs<false>& scalars) { crucible::vessel::push_opaque_pair(scalars, kind, first, second); });
+    };
+    const auto kind_slot = [](OpaqueKind kind) {
+        return slot_of([=](ScalarArgs<false>& scalars) {
+            crucible::vessel::push_opaque(scalars, crucible::vessel::opaque_seed(kind));
+        });
+    };
+    const ::fixy::FixedArray<Slot, 7> values{pair_slot(OpaqueKind::complex_number, 1, 2),
+                                             pair_slot(OpaqueKind::complex_number, 2, 1),
+                                             pair_slot(OpaqueKind::complex_number, 1, uint64_t{1} << 63),
+                                             pair_slot(OpaqueKind::unsigned_number, 1, 2),
+                                             kind_slot(OpaqueKind::generator),
+                                             kind_slot(OpaqueKind::storage),
+                                             kind_slot(OpaqueKind::stream)};
+    CRUCIBLE_TEST_ASSERT(kTest, are_distinct(values));
+    for (Slot const& slot : values)
+        CRUCIBLE_TEST_ASSERT(kTest, slot.tag == ScalarType2::NONE && crucible::vessel::is_opaque_slot(slot.value));
 }
 
 void test_input_past_the_limit_reaches_the_digest() {
@@ -976,6 +1085,10 @@ int main() {
     test_tag_tells_an_integer_from_a_double();
     test_digest_tells_two_tags_of_one_value_apart();
     test_absent_optional_takes_a_slot();
+    test_absent_slot_holds_the_place();
+    test_text_slot_holds_the_text();
+    test_device_slot_holds_the_type_and_the_index();
+    test_opaque_slot_folds_the_kind_and_the_words();
     test_input_past_the_limit_reaches_the_digest();
     test_host_index_is_one_device();
     test_content_hash_folds_the_tags();

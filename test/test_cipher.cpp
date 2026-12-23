@@ -1231,6 +1231,49 @@ int main() {
         CRUCIBLE_TEST_ASSERT(kTest, region_of(loaded).content_hash == hash);
     }
 
+    // A restart with a store of the version before this build.  A region can
+    // have one content hash in the two versions, because the hash does not fold
+    // the version.  The load refuses the object by its version, so the Vigil
+    // records again.  The next store of the region does not count the object as
+    // stored: it writes the image of this build over it, and a later restart
+    // loads that image from the disk.
+    {
+        const ::fixy::fs::TemporaryDirectory old_dir = make_temporary_directory();
+        CRUCIBLE_TEST_ASSERT(kTest, old_dir.is_open());
+        ::fixy::BumpArena<DagArena> old_dag_arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 16});
+        const crucible::RegionNode& kept_region = *make_test_region(old_dag_arena);
+        const crucible::ContentHash kept_hash = kept_region.content_hash;
+        auto [image_bytes, image] = ::fixy::with_mut(
+            ::fixy::mint_heap_array(g_test.alloc, ::fixy::HeapCount<std::byte>::constant<4096>(), std::byte{0}),
+            [&kept_region](auto run) noexcept {
+                return crucible::serialize_region(::fixy::to(kept_region), std::move(run));
+            });
+        CRUCIBLE_TEST_ASSERT(kTest, image_bytes > 0);
+        // The version word follows the four bytes of the magic number.
+        const std::uint8_t version =
+            ::fixy::narrow<std::uint8_t>(crucible::CDAG_VERSION.value()).expect("a version of one byte");
+        CRUCIBLE_TEST_ASSERT(kTest, *image.get(4).expect("the image holds its header") == std::byte{version});
+        image.set(4, static_cast<std::byte>(version - 1));
+        ::fixy::BumpArena<DagArena> old_read_arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 16});
+        {
+            auto cipher = open_cipher(old_dir.path().view());
+            auto ov = cipher.mint_open_view(store_ctx());
+            write_object_file(root_of(cipher), kept_hash,
+                              image.view().window(0, image_bytes).expect("the image holds its bytes"));
+            const auto refused =
+                cipher.load_content_addressed(store_ctx(), ov, g_test.alloc, kept_hash, old_read_arena);
+            CRUCIBLE_TEST_ASSERT(kTest, reason_of(refused) == crucible::LoadError::version_mismatch);
+            const auto payload = crucible::Cipher::content_addressed(::fixy::to(kept_region));
+            CRUCIBLE_TEST_ASSERT(kTest, cipher.store(store_ctx(), ov, payload) == kept_hash);
+        }
+        auto reopened = open_cipher(old_dir.path().view());
+        auto ov = reopened.mint_open_view(store_ctx());
+        const auto loaded = reopened.load_content_addressed(store_ctx(), ov, g_test.alloc, kept_hash, old_read_arena);
+        CRUCIBLE_TEST_ASSERT(kTest, loaded.is_ok() && !is_cache_hit(loaded)
+                                        && "a store writes an object of an older version again");
+        CRUCIBLE_TEST_ASSERT(kTest, region_of(loaded).content_hash == kept_hash);
+    }
+
     // Two independent stores of the same region, in two separate roots,
     // must agree on the name.  That agreement is what lets one side
     // send a hash instead of the bytes.

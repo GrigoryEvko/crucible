@@ -18,9 +18,9 @@
 // overflows no limit keeps its scalars as they are and has no digest, so its
 // entry is the entry that a path with no digest writes.
 //
-// Each slot has the tag of its boxed value (ScalarType2 of TraceRing.h).  An
-// argument that boxes into None takes one slot with push_absent, also an
-// absent optional tensor and a None element of a list of optional tensors.
+// Each slot has the tag of its boxed value (ScalarType2 of TraceRing.h).  Each
+// argument that gives no input record gives a slot, also an absent one and one
+// that no slot can hold (the slots of an argument with no plain value).
 //
 // The guard word of an entry (compute_shape_hash) folds the input metadata
 // and the scalar slots after they are written.
@@ -263,6 +263,148 @@ private:
     Positions positions_{};
 };
 
+// =====================================================================
+// The slots of an argument with no plain value
+//
+// Each argument of an operation, and each element of a list argument, gives an
+// input record or a scalar slot.  So no argument leaves the entry with no
+// trace, and two operations that differ in an argument differ in their
+// entries, as far as the record path can read the argument.  An integer, a
+// float and a bool are the value of their slot.  The other arguments follow
+// these rules, on each of the three recording paths:
+//
+//   an absent argument   None of an optional, an undefined tensor, and a None
+//                        in a list.  A slot of the tag NONE whose value is the
+//                        place of the argument (absent_slot).  Two calls that
+//                        leave out another argument then give two entries,
+//                        such as clamp with a tensor min and with a tensor max.
+//   a text               a slot of the tag INT that holds the text itself, for
+//                        a text of at most kMaxSlotText bytes (text_slot).  A
+//                        longer text is an opaque argument.
+//   a device             a slot of the tag INT that holds the type and the
+//                        index (device_slot)
+//   an opaque argument   one that no slot can hold, such as a complex number,
+//                        a symbolic number or a generator.  A slot of the tag
+//                        NONE whose top bit is set, over a fold of the kind and
+//                        of what the path can read (opaque_slot).
+//
+// A replay reads the value of each slot back, except of an opaque one.  So the
+// prepare of a replay refuses an operation with an opaque argument, and
+// is_opaque_slot tells it from an absent one.  An opaque slot of a generator
+// folds the kind alone, because the record path cannot tell two generators
+// apart.
+//
+// Each of these slots is structural: another value is another operation, and
+// the replay guard diverges at it.
+// =====================================================================
+
+// The kinds of an opaque argument.  The value is the first byte of its fold.
+enum class OpaqueKind : uint8_t {
+    // A text of more than kMaxSlotText bytes.
+    text = 1,
+    // A complex number, as the sixteen bytes of its two doubles.
+    complex_number = 2,
+    // A symbolic number, whose value the record path cannot read.
+    symbolic_number = 3,
+    // An unsigned integer past the range of int64_t, as its value and a zero.
+    unsigned_number = 4,
+    generator = 5,
+    storage = 6,
+    stream = 7,
+    // A value of each other kind, which only the boxed path can meet.
+    other = 8,
+};
+
+// The element of an argument that is no list, for absent_slot.
+inline constexpr uint32_t kNoElement = UINT32_MAX;
+
+// The value of the slot of an absent argument: the position of the argument in
+// the schema in the low 32 bits, and in the bits above them the index of the
+// element plus one, or 0 for an argument that is no list.  The value is never
+// negative, because an index below kNoElement keeps the top bit clear for each
+// list that a call can hold.
+[[nodiscard]] constexpr int64_t absent_slot(uint32_t position, uint32_t element = kNoElement) noexcept {
+    const uint64_t place = element == kNoElement ? 0 : (uint64_t{element} + 1) & 0x7fffffffU;
+    return ::fixy::bit_cast<int64_t>((place << 32) | uint64_t{position});
+}
+
+// The bit that marks an opaque slot.
+inline constexpr uint64_t kOpaqueMark = uint64_t{1} << 63;
+
+// The largest unsigned integer that a slot of the tag INT holds.
+inline constexpr uint64_t kMaxSignedInteger = kOpaqueMark - 1;
+
+// The value of the slot of an opaque argument, from the fold of the bytes that
+// the path can read (fnv1a_text or fnv1a_step), whose seed is opaque_seed of
+// the kind.
+[[nodiscard]] constexpr uint64_t opaque_seed(OpaqueKind kind) noexcept {
+    return fnv1a_step(kFnvOffset, ::fixy::bit_cast<uint8_t>(kind));
+}
+[[nodiscard]] constexpr int64_t opaque_slot(uint64_t fold) noexcept {
+    return ::fixy::bit_cast<int64_t>(fold | kOpaqueMark);
+}
+
+// True for the value of an opaque slot, among the values of the tag NONE.
+[[nodiscard]] constexpr bool is_opaque_slot(int64_t value) noexcept { return value < 0; }
+
+// The most bytes of a text that a slot holds.
+inline constexpr std::size_t kMaxSlotText = 7;
+
+// The value of the slot of a text of at most kMaxSlotText bytes: the bytes from
+// the low end on, and the length in the top byte.  So each such text has a
+// value of its own.  Linear in the characters.
+[[nodiscard]] constexpr int64_t text_slot(::fixy::TextView text) noexcept {
+    CRUCIBLE_PRE(text.size() <= kMaxSlotText);
+    uint64_t word = uint64_t{text.size()} << 56;
+    uint32_t shift = 0;
+    for (const char character : text) {
+        word |= uint64_t{static_cast<uint8_t>(character)} << shift;
+        shift += 8;
+    }
+    return ::fixy::bit_cast<int64_t>(word);
+}
+
+// The value of the slot of a device: the ordinal of its type in the bits from
+// 8 on, and its index as one byte below them, which is 255 for a device with no
+// index.
+[[nodiscard]] constexpr int64_t device_slot(int8_t type, int8_t index) noexcept {
+    return (int64_t{type} << 8) | int64_t{::fixy::bit_cast<uint8_t>(index)};
+}
+
+// Pushes the slot of an absent argument.
+template <class Scalars>
+constexpr void push_absent(Scalars& scalars, uint32_t position, uint32_t element = kNoElement) noexcept {
+    scalars.push(absent_slot(position, element), crucible::ScalarType2::NONE, crucible::ScalarRole::STRUCTURAL);
+}
+
+// Pushes the slot of an opaque argument from its fold.
+template <class Scalars>
+constexpr void push_opaque(Scalars& scalars, uint64_t fold) noexcept {
+    scalars.push(opaque_slot(fold), crucible::ScalarType2::NONE, crucible::ScalarRole::STRUCTURAL);
+}
+
+// Pushes the slot of an opaque argument that a path reads as two words, such
+// as the two doubles of a complex number.
+template <class Scalars>
+constexpr void push_opaque_pair(Scalars& scalars, OpaqueKind kind, uint64_t first, uint64_t second) noexcept {
+    uint64_t fold = opaque_seed(kind);
+    for (const uint64_t word : ::fixy::FixedArray<uint64_t, 2>{first, second}) {
+        for (uint32_t shift = 0; shift < 64; shift += 8)
+            fold = fnv1a_step(fold, static_cast<uint8_t>(word >> shift));
+    }
+    push_opaque(scalars, fold);
+}
+
+// Pushes the slot of a text.  Linear in the characters.
+template <class Scalars>
+constexpr void push_text(Scalars& scalars, ::fixy::TextView text) noexcept {
+    if (text.size() > kMaxSlotText) {
+        push_opaque(scalars, fnv1a_text(text, opaque_seed(OpaqueKind::text)));
+        return;
+    }
+    scalars.push(text_slot(text), crucible::ScalarType2::INT, crucible::ScalarRole::STRUCTURAL);
+}
+
 // The seed of the fold of the list lengths: "listlens" in ASCII.
 inline constexpr uint64_t kListSeed = 0x6c6973746c656e73ULL;
 
@@ -352,9 +494,6 @@ struct ScalarArgs<false> {
     void push(int64_t value, crucible::ScalarType2 tag, crucible::ScalarRole role) noexcept {
         inline_scalars.push(value, tag, role);
     }
-
-    // An argument that boxes into None.  Its absence is structural.
-    void push_absent() noexcept { push(0, crucible::ScalarType2::NONE, crucible::ScalarRole::STRUCTURAL); }
 };
 
 // The scalars of an operation that can carry more than the inline slots.
@@ -420,9 +559,6 @@ struct ScalarArgs<true> {
                                                     is_value_bound ? 0 : static_cast<uint64_t>(value));
         count = ::fixy::saturating_add(count, uint32_t{1});
     }
-
-    // An argument that boxes into None.  Its absence is structural.
-    void push_absent() noexcept { push(0, crucible::ScalarType2::NONE, crucible::ScalarRole::STRUCTURAL); }
 
 private:
     // Puts a scalar at the position count into the tail, with the role of a
