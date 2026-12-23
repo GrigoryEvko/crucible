@@ -3689,6 +3689,10 @@ class CrucibleNative:
                 if self._handle != 0 and not is_refused[0]:
                     reasons.note("keyword argument" if kwargs else "grad mode", is_verify=False)
                 return run_eagerly(*args, **kwargs)
+            # A known limit: a signal handler or a finalizer can run between
+            # this test and the replay.  When it calls another wrapped model of
+            # the same architecture, and that call prepares a plan, this call
+            # returns the result of the other model.
             if planned[0] is None:
                 return verify(*args) if is_plain_call(*args) else run_unplain(*args)
             calls = since_prepare[0]
