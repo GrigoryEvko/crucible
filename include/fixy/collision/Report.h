@@ -14,7 +14,12 @@
 #include <fixy/Axis.h>
 #include <fixy/Collision.h>
 #include <fixy/collision/Codes.h>
+#include <foundation/core/Algorithms.h>
+#include <foundation/core/BuildText.h>
+#include <foundation/core/Text.h>
 #include <foundation/reflect/Anchor.h>
+#include <foundation/reflect/ConstevalList.h>
+#include <foundation/reflect/ConstevalText.h>
 #include <foundation/reflect/ReflectionList.h>
 
 #include <cstddef>
@@ -70,11 +75,10 @@ namespace detail {
 // The members of a roster, each dealiased, so two spellings of one atom
 // give one reflection.
 template <class Roster>
-[[nodiscard]] consteval std::vector<std::meta::info> dealiased_roster_members_() {
-    std::vector<std::meta::info> types = std::meta::template_arguments_of(std::meta::dealias(^^Roster));
-    std::meta::info* const type = types.data();
-    for (std::size_t place = 0; place < types.size(); ++place)
-        type[place] = std::meta::dealias(type[place]);
+[[nodiscard]] consteval ::foundation::reflect::ConstevalList<std::meta::info> dealiased_roster_members_() {
+    ::foundation::reflect::ConstevalList<std::meta::info> types;
+    for (std::meta::info const member : ::foundation::reflect::read_template_arguments(std::meta::dealias(^^Roster)))
+        types.push(std::meta::dealias(member));
     return types;
 }
 
@@ -118,24 +122,23 @@ template <class Roster, class Population = all_atom_roster>
 #pragma GCC diagnostic ignored "-Wshadow"
 
 template <class Site>
-[[nodiscard]] consteval std::string_view roster_declared_but_not_joined() {
-    ::foundation::reflect::anchored_t<^^Site, std::string> offenders;
+[[nodiscard]] consteval ::foundation::core::TextView roster_declared_but_not_joined() {
+    ::foundation::reflect::anchored_t<^^Site, ::foundation::reflect::ConstevalText> offenders;
     static constexpr ::foundation::reflect::ReflectionList members = ::foundation::reflect::reflection_list<^^Site>(
         std::meta::members_of(^^::fixy::atom::detail, std::meta::access_context::current()));
     template for (constexpr auto member : members) {
         if constexpr (std::meta::is_type_alias(member)) {
-            constexpr std::string_view name = std::meta::identifier_of(member);
-            if constexpr (name.ends_with("_atom_roster")) {
+            if constexpr (::foundation::core::ends_with(::foundation::core::identifier_text(member), "_atom_roster")) {
                 using Roster = [:std::meta::dealias(member):];
                 if constexpr (!detail::every_atom_joined_<Roster>()) {
-                    if (!offenders.empty()) offenders += ", ";
-                    offenders += name;
+                    if (!offenders.is_empty()) offenders.append(", ");
+                    offenders.append_identifier(member);
                 }
             }
         }
     }
-    if (offenders.empty()) return {};
-    return std::string_view{std::define_static_string(offenders)};
+    if (offenders.is_empty()) return {};
+    return ::foundation::core::mint_static_text(offenders);
 }
 
 // The other direction, and it is what keeps the first from being dodged
@@ -144,24 +147,23 @@ template <class Site>
 // population; if one is joined, the two categories have blurred and the
 // name no longer says which it is.
 template <class Site>
-[[nodiscard]] consteval std::string_view sample_set_wrongly_joined() {
-    ::foundation::reflect::anchored_t<^^Site, std::string> offenders;
+[[nodiscard]] consteval ::foundation::core::TextView sample_set_wrongly_joined() {
+    ::foundation::reflect::anchored_t<^^Site, ::foundation::reflect::ConstevalText> offenders;
     static constexpr ::foundation::reflect::ReflectionList members = ::foundation::reflect::reflection_list<^^Site>(
         std::meta::members_of(^^::fixy::atom::detail, std::meta::access_context::current()));
     template for (constexpr auto member : members) {
         if constexpr (std::meta::is_type_alias(member)) {
-            constexpr std::string_view name = std::meta::identifier_of(member);
-            if constexpr (name.ends_with("_atom_samples")) {
+            if constexpr (::foundation::core::ends_with(::foundation::core::identifier_text(member), "_atom_samples")) {
                 using Samples = [:std::meta::dealias(member):];
                 if constexpr (detail::every_atom_joined_<Samples>()) {
-                    if (!offenders.empty()) offenders += ", ";
-                    offenders += name;
+                    if (!offenders.is_empty()) offenders.append(", ");
+                    offenders.append_identifier(member);
                 }
             }
         }
     }
-    if (offenders.empty()) return {};
-    return std::string_view{std::define_static_string(offenders)};
+    if (offenders.is_empty()) return {};
+    return ::foundation::core::mint_static_text(offenders);
 }
 
 #pragma GCC diagnostic pop
@@ -174,44 +176,38 @@ template <class Site>
 // line to edit, which is the difference between a guard that reports a
 // fault and a guard that reports a fault somebody can fix.
 template <class Site>
-[[nodiscard]] consteval std::string_view roster_join_diagnostic() {
-    const std::string_view offenders = roster_declared_but_not_joined<Site>();
-    if (offenders.empty()) return {};
-    ::foundation::reflect::anchored_t<^^Site, std::string> message =
+[[nodiscard]] consteval ::foundation::core::BuildMessage roster_join_diagnostic() {
+    ::foundation::core::TextView const offenders = roster_declared_but_not_joined<Site>();
+    if (offenders.size() == 0) return {};
+    ::foundation::reflect::anchored_t<^^Site, ::foundation::reflect::ConstevalText> message{
         "fixy/collision/Report.h: the atom-population relation: declared in fixy::atom::detail and NOT joined into "
         "fixy::collision::all_atom_roster, so their atoms sit outside the population that every axis-coverage "
-        "and collision-rule check reads: ";
-    // One character at a time.  The offenders are in a static string, and an
-    // append of its pointer compares that pointer with null.  Under
-    // -fno-delete-null-pointer-checks, GCC cannot fold that compare in a
-    // constant evaluation, and the check then gives no message.
-    for (const char letter : offenders)
-        message += letter;
-    message += ".  Join each at the all_atom_roster alias in include/fixy/Collision.h.  If one is representative "
-               "instantiations for a local self-test rather than a family population, rename it to end in "
-               "_atom_samples instead — that spelling says so, and sample_set_wrongly_joined() holds it to it.";
-    return std::string_view{std::define_static_string(message)};
+        "and collision-rule check reads: "};
+    ::foundation::core::append_text(message, offenders);
+    message.append(".  Join each at the all_atom_roster alias in include/fixy/Collision.h.  If one is representative "
+                   "instantiations for a local self-test rather than a family population, rename it to end in "
+                   "_atom_samples instead — that spelling says so, and sample_set_wrongly_joined() holds it to it.");
+    return ::foundation::core::BuildMessage{::foundation::core::mint_static_text(message)};
 }
 
 template <class Site>
-[[nodiscard]] consteval std::string_view sample_set_diagnostic() {
-    const std::string_view offenders = sample_set_wrongly_joined<Site>();
-    if (offenders.empty()) return {};
-    ::foundation::reflect::anchored_t<^^Site, std::string> message =
+[[nodiscard]] consteval ::foundation::core::BuildMessage sample_set_diagnostic() {
+    ::foundation::core::TextView const offenders = sample_set_wrongly_joined<Site>();
+    if (offenders.size() == 0) return {};
+    ::foundation::reflect::anchored_t<^^Site, ::foundation::reflect::ConstevalText> message{
         "fixy/collision/Report.h: the atom-population relation: these sample sets ARE joined into "
-        "fixy::collision::all_atom_roster: ";
-    // One character at a time, for the reason in roster_join_diagnostic().
-    for (const char letter : offenders)
-        message += letter;
-    message += ".  A sample set is a set of INSTANTIATIONS of a parametric family, kept outside the population "
-               "because the family has no finite membership and no list can enumerate it; the instantiations are "
-               "placeholders chosen to instantiate a local self-test, not grades anybody writes.  A family whose "
-               "members are distinct grades is finite and belongs in the joined population instead, under a name "
-               "ending in _atom_roster.  Joining a sample set blurs the two categories, and a blurred boundary is "
-               "what would let a real family be renamed out of roster_declared_but_not_joined() rather than joined "
-               "into the population.  So: drop each from the all_atom_roster alias in include/fixy/Collision.h, or, "
-               "if its members really are distinct grades, rename it to end in _atom_roster and leave it joined.";
-    return std::string_view{std::define_static_string(message)};
+        "fixy::collision::all_atom_roster: "};
+    ::foundation::core::append_text(message, offenders);
+    message.append(".  A sample set is a set of INSTANTIATIONS of a parametric family, kept outside the population "
+                   "because the family has no finite membership and no list can enumerate it; the instantiations are "
+                   "placeholders chosen to instantiate a local self-test, not grades anybody writes.  A family whose "
+                   "members are distinct grades is finite and belongs in the joined population instead, under a name "
+                   "ending in _atom_roster.  Joining a sample set blurs the two categories, and a blurred boundary is "
+                   "what would let a real family be renamed out of roster_declared_but_not_joined() rather than "
+                   "joined into the population.  So: drop each from the all_atom_roster alias in "
+                   "include/fixy/Collision.h, or, if its members really are distinct grades, rename it to end in "
+                   "_atom_roster and leave it joined.");
+    return ::foundation::core::BuildMessage{::foundation::core::mint_static_text(message)};
 }
 
 // ---------------------------------------------------------------------

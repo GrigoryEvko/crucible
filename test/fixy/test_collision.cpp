@@ -960,7 +960,7 @@ static_assert(every_corpus_code_is_unique());
     for (const col::corpus_entry& entry : col::rule_corpus) {
         const bool needs_reason =
             entry.disposition == col::Disposition::Absent || entry.disposition == col::Disposition::Retired;
-        if (needs_reason && entry.note.empty()) return false;
+        if (needs_reason && entry.note.size() == 0) return false;
     }
     return true;
 }
@@ -991,7 +991,7 @@ static_assert(col::axis_has_an_atom<Axis::GlobalState>);
 [[nodiscard]] consteval bool every_pending_rule_waits_on_a_pending_axis() noexcept {
     for (const col::pending_rule& rule : col::pending_rules) {
         if (!col::axis_is_pending(rule.waits_on)) return false;
-        if (rule.theorem.empty()) return false;
+        if (rule.theorem.size() == 0) return false;
     }
     return true;
 }
@@ -1192,7 +1192,7 @@ static_assert(!pack_verdict_v<at::dispatch::indirect_call<signature_is_itself>>.
 
     std::size_t seen = 0;
     for (const col::pending_rule& rule : col::pending_rules) {
-        if (rule.theorem.empty()) return 4;
+        if (rule.theorem.size() == 0) return 4;
         ++seen;
     }
     if (seen != col::pending_rule_count) return 5;
@@ -1203,7 +1203,7 @@ static_assert(!pack_verdict_v<at::dispatch::indirect_call<signature_is_itself>>.
     std::size_t absent = 0;
     std::size_t retired = 0;
     for (const col::corpus_entry& entry : col::rule_corpus) {
-        if (entry.code.empty() || entry.note.empty()) return 7;
+        if (entry.code.size() == 0 || entry.note.size() == 0) return 7;
         switch (entry.disposition) {
             case col::Disposition::Live:
                 ++live;

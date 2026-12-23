@@ -38,42 +38,46 @@ static_assert(rule_corpus_size == 59,
 
 namespace detail {
 
-[[nodiscard]] consteval std::string_view named_(std::string_view lead, std::string_view code) noexcept {
-    return std::define_static_string(std::string{lead} + std::string{code});
+// The message of a pin: the lead, then the codes that the pin found.
+[[nodiscard]] consteval ::foundation::core::BuildMessage named_(::foundation::core::TextView lead,
+                                                                ::foundation::reflect::ConstevalText const& codes) {
+    ::foundation::reflect::ConstevalText message;
+    ::foundation::core::append_text(message, lead);
+    message.append(codes);
+    return ::foundation::core::BuildMessage{::foundation::core::mint_static_text(message)};
 }
 
-[[nodiscard]] consteval std::string_view absent_pin_message_(std::string_view lead, const std::string& offenders) {
-    std::string message;
-    for (const char letter : lead)
-        message += letter;
-    message += offenders;
-    return std::define_static_string(message);
+[[nodiscard]] consteval ::foundation::core::BuildMessage named_(::foundation::core::TextView lead,
+                                                                ::foundation::core::TextView code) {
+    ::foundation::reflect::ConstevalText codes;
+    ::foundation::core::append_text(codes, code);
+    return named_(lead, codes);
 }
 
 }  // namespace detail
 
-static_assert(detail::code_the_enum_disagrees_about_().empty(),
+static_assert(detail::code_the_enum_disagrees_about_().size() == 0,
               detail::named_("fixy/collision/Codes.h: the rule corpus and the RuleCode enum disagree about rule ",
                              detail::code_the_enum_disagrees_about_()));
 
-static_assert(detail::code_the_corpus_never_listed_().empty(),
+static_assert(detail::code_the_corpus_never_listed_().size() == 0,
               detail::named_("fixy/collision/Codes.h: this RuleCode enumerator is in no rule_corpus entry: ",
                              detail::code_the_corpus_never_listed_()));
 
-static_assert(detail::absent_rows_not_listed_().empty(),
-              detail::absent_pin_message_(
-                  "fixy/collision/Codes.h: the corpus marks these rules Absent and absent_rule_codes does not name "
-                  "them.  The Absent set only shrinks: a rule leaves it by being written or by a recorded reason, "
-                  "and never joins it.  Write the rule, or keep the row it had: ",
-                  detail::absent_rows_not_listed_()));
+static_assert(
+    detail::absent_rows_not_listed_().is_empty(),
+    detail::named_("fixy/collision/Codes.h: the corpus marks these rules Absent and absent_rule_codes does not name "
+                   "them.  The Absent set only shrinks: a rule leaves it by being written or by a recorded reason, "
+                   "and never joins it.  Write the rule, or keep the row it had: ",
+                   detail::absent_rows_not_listed_()));
 
-static_assert(detail::listed_codes_not_absent_().empty(),
-              detail::absent_pin_message_(
-                  "fixy/collision/Codes.h: absent_rule_codes names these codes and the corpus does not mark them "
-                  "Absent.  A code whose row left the Absent set leaves this list in the same edit: ",
-                  detail::listed_codes_not_absent_()));
+static_assert(
+    detail::listed_codes_not_absent_().is_empty(),
+    detail::named_("fixy/collision/Codes.h: absent_rule_codes names these codes and the corpus does not mark them "
+                   "Absent.  A code whose row left the Absent set leaves this list in the same edit: ",
+                   detail::listed_codes_not_absent_()));
 
-static_assert(detail::absent_code_listed_twice_().empty(),
+static_assert(detail::absent_code_listed_twice_().size() == 0,
               detail::named_("fixy/collision/Codes.h: absent_rule_codes names this code twice: ",
                              detail::absent_code_listed_twice_()));
 

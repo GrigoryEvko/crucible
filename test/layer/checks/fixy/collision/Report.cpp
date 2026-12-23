@@ -14,8 +14,10 @@ namespace collision {
 // point, not a type anyone uses.
 struct collision_header_site;
 
-static_assert(roster_join_diagnostic<collision_header_site>().empty(), roster_join_diagnostic<collision_header_site>());
-static_assert(sample_set_diagnostic<collision_header_site>().empty(), sample_set_diagnostic<collision_header_site>());
+static_assert(roster_join_diagnostic<collision_header_site>().size() == 0,
+              roster_join_diagnostic<collision_header_site>());
+static_assert(sample_set_diagnostic<collision_header_site>().size() == 0,
+              sample_set_diagnostic<collision_header_site>());
 
 // Each atom declaration of the dispatch family and of the spawn family has
 // a reading.

@@ -11,14 +11,15 @@
 // corpus with the rules that the build compiles.
 
 #include <fixy/Axis.h>
+#include <foundation/core/BuildText.h>
+#include <foundation/core/Region.h>
+#include <foundation/core/Text.h>
+#include <foundation/reflect/ConstevalText.h>
 #include <foundation/reflect/ReflectionList.h>
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <meta>
-#include <string>
-#include <string_view>
 
 namespace fixy {
 
@@ -656,7 +657,7 @@ struct rule_row {
 struct pending_rule {
     RuleCode code{};
     Axis waits_on{};
-    std::string_view theorem{};
+    ::foundation::core::TextView theorem{};
 };
 
 // Empty, and empty for two different reasons.
@@ -679,7 +680,7 @@ struct pending_rule {
 // That is the distinction this list exists to draw: pending means
 // waiting on an atom, and absent means waiting on something this layer
 // does not have.
-inline constexpr std::array<pending_rule, 0> pending_rules{};
+inline constexpr ::foundation::core::View<pending_rule const> pending_rules{};
 
 inline constexpr std::size_t pending_rule_count = pending_rules.size();
 
@@ -708,9 +709,9 @@ enum class Disposition : std::uint8_t {
 };
 
 struct corpus_entry {
-    std::string_view code{};
+    ::foundation::core::TextView code{};
     Disposition disposition{};
-    std::string_view note{};
+    ::foundation::core::TextView note{};
 };
 
 inline constexpr corpus_entry rule_corpus[] = {
@@ -878,14 +879,14 @@ inline constexpr std::size_t rule_corpus_size = sizeof(rule_corpus) / sizeof(rul
 
 namespace detail {
 
-[[nodiscard]] consteval bool corpus_lists_(std::string_view code) noexcept {
+[[nodiscard]] consteval bool corpus_lists_(::foundation::core::TextView code) noexcept {
     for (const corpus_entry& entry : rule_corpus) {
         if (entry.code == code) return true;
     }
     return false;
 }
 
-[[nodiscard]] consteval bool corpus_ships_(std::string_view code) noexcept {
+[[nodiscard]] consteval bool corpus_ships_(::foundation::core::TextView code) noexcept {
     for (const corpus_entry& entry : rule_corpus) {
         if (entry.code == code)
             return entry.disposition == Disposition::Live || entry.disposition == Disposition::Pending;
@@ -907,13 +908,13 @@ namespace detail {
 // depends on Anchor (foundation/reflect/Anchor.h), and each call between
 // the walks passes Anchor on.
 template <class Anchor = void>
-[[nodiscard]] consteval bool rule_code_names_(std::string_view code) noexcept {
+[[nodiscard]] consteval bool rule_code_names_(::foundation::core::TextView code) noexcept {
     bool found = false;
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wshadow"
     template for (constexpr auto enumerator :
                   ::foundation::reflect::reflection_list<^^Anchor>(std::meta::enumerators_of(^^RuleCode))) {
-        if (std::meta::identifier_of(enumerator) == code) found = true;
+        if (::foundation::core::identifier_text(enumerator) == code) found = true;
     }
 #pragma GCC diagnostic pop
     return found;
@@ -935,7 +936,7 @@ inline constexpr std::size_t live_rule_count = detail::corpus_count_(Disposition
 namespace detail {
 
 template <class Anchor = void>
-[[nodiscard]] consteval std::string_view code_the_enum_disagrees_about_() noexcept {
+[[nodiscard]] consteval ::foundation::core::TextView code_the_enum_disagrees_about_() noexcept {
     for (const corpus_entry& entry : rule_corpus) {
         const bool shipped = entry.disposition == Disposition::Live || entry.disposition == Disposition::Pending;
         if (rule_code_names_<Anchor>(entry.code) != shipped) return entry.code;
@@ -944,14 +945,14 @@ template <class Anchor = void>
 }
 
 template <class Anchor = void>
-[[nodiscard]] consteval std::string_view code_the_corpus_never_listed_() noexcept {
-    std::string_view missing{};
+[[nodiscard]] consteval ::foundation::core::TextView code_the_corpus_never_listed_() noexcept {
+    ::foundation::core::TextView missing{};
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wshadow"
     template for (constexpr auto enumerator :
                   ::foundation::reflect::reflection_list<^^Anchor>(std::meta::enumerators_of(^^RuleCode))) {
-        constexpr std::string_view name = std::meta::identifier_of(enumerator);
-        if (missing.empty() && !corpus_lists_(name)) missing = name;
+        constexpr ::foundation::core::TextView name = ::foundation::core::identifier_text(enumerator);
+        if (missing.size() == 0 && !corpus_lists_(name)) missing = name;
     }
 #pragma GCC diagnostic pop
     return missing;
@@ -975,20 +976,20 @@ template <class Anchor = void>
 // and records why the code needs no rule.  A code never joins it: adding a name here
 // is the one edit that grows the set, and it is a visible line in a diff
 // rather than a disposition changed in passing.
-inline constexpr std::string_view absent_rule_codes[] = {
+inline constexpr ::foundation::core::TextView absent_rule_codes[] = {
     "F002", "N002", "L004", "F001", "L005", "S004",
 };
 
 namespace detail {
 
-[[nodiscard]] consteval bool absent_list_names_(std::string_view code) noexcept {
-    for (const std::string_view listed : absent_rule_codes) {
+[[nodiscard]] consteval bool absent_list_names_(::foundation::core::TextView code) noexcept {
+    for (::foundation::core::TextView const listed : absent_rule_codes) {
         if (listed == code) return true;
     }
     return false;
 }
 
-[[nodiscard]] consteval bool corpus_marks_absent_(std::string_view code) noexcept {
+[[nodiscard]] consteval bool corpus_marks_absent_(::foundation::core::TextView code) noexcept {
     for (const corpus_entry& entry : rule_corpus) {
         if (entry.code == code) return entry.disposition == Disposition::Absent;
     }
@@ -998,34 +999,30 @@ namespace detail {
 // Every offender, comma-separated, so one known offender cannot mask a
 // second.  O(n^2) over the corpus, at compile time only.
 //
-// The two collectors return a std::string rather than a static view, and
-// the diagnostic is assembled in one call.  Handing a static view built
-// by define_static_string to std::string's constructor is not a constant
-// expression under GCC 16: the constructor compares the pointer against
-// null, and GCC refuses that comparison for such a pointer.
-[[nodiscard]] consteval std::string absent_rows_not_listed_() {
-    std::string offenders;
+// The two collectors return the text of the evaluation, and the check file
+// puts it into the static text of its message.  So a unit that finds no
+// offender makes no static text.
+[[nodiscard]] consteval ::foundation::reflect::ConstevalText absent_rows_not_listed_() {
+    ::foundation::reflect::ConstevalText offenders;
     for (const corpus_entry& entry : rule_corpus) {
         if (entry.disposition != Disposition::Absent || absent_list_names_(entry.code)) continue;
-        if (!offenders.empty()) offenders += ", ";
-        for (const char letter : entry.code)
-            offenders += letter;
+        if (!offenders.is_empty()) offenders.append(", ");
+        ::foundation::core::append_text(offenders, entry.code);
     }
     return offenders;
 }
 
-[[nodiscard]] consteval std::string listed_codes_not_absent_() {
-    std::string offenders;
-    for (const std::string_view listed : absent_rule_codes) {
+[[nodiscard]] consteval ::foundation::reflect::ConstevalText listed_codes_not_absent_() {
+    ::foundation::reflect::ConstevalText offenders;
+    for (::foundation::core::TextView const listed : absent_rule_codes) {
         if (corpus_marks_absent_(listed)) continue;
-        if (!offenders.empty()) offenders += ", ";
-        for (const char letter : listed)
-            offenders += letter;
+        if (!offenders.is_empty()) offenders.append(", ");
+        ::foundation::core::append_text(offenders, listed);
     }
     return offenders;
 }
 
-[[nodiscard]] consteval std::string_view absent_code_listed_twice_() noexcept {
+[[nodiscard]] consteval ::foundation::core::TextView absent_code_listed_twice_() noexcept {
     const std::size_t listed = sizeof(absent_rule_codes) / sizeof(absent_rule_codes[0]);
     for (std::size_t first = 0; first < listed; ++first) {
         for (std::size_t second = first + 1; second < listed; ++second) {
