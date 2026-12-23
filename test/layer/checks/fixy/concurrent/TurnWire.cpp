@@ -97,6 +97,38 @@ static_assert(start_of_the_looks(5, ::foundation::core::kNoWork) == start_of_the
 static_assert(start_of_the_looks(0, ::foundation::core::kNoWork) > 0);
 static_assert(start_of_the_looks(16, ::foundation::core::kNoWork) == 0);
 
+// The messages until the looks of a side start before `arrival` multiplies again.  Its first
+// poll phase measured the step 300, which is 2400 multiplies, and each message after it comes
+// at `arrival`.  The count is at most 20000.
+[[nodiscard]] consteval int messages_to_forget_slow_answers(std::uint64_t arrival) {
+    using ::foundation::core::kNoWork;
+    detail::ArrivalGuess<8> guess{};
+    while (guess.is_polling())
+        guess.note_poll(300, kNoWork);
+    int messages = 0;
+    for (; messages < 20000 && guess.start_after(kNoWork).raw() > arrival * 5 / 4; ++messages) {
+        bool const is_there = guess.has_glance() && guess.glance_after(kNoWork).raw() >= arrival;
+        if (guess.has_glance()) guess.note_glance(is_there);
+        if (!is_there) guess.note_hit(0);
+    }
+    return messages;
+}
+static_assert(messages_to_forget_slow_answers(100) < 100 && messages_to_forget_slow_answers(400) < 100);
+
+// A glance that finds nothing changes no time, so steady messages keep the start of the looks.
+[[nodiscard]] consteval bool keeps_its_start_after_an_empty_glance() {
+    using ::foundation::core::kNoWork;
+    detail::ArrivalGuess<8> guess{};
+    while (guess.is_polling())
+        guess.note_poll(50, kNoWork);
+    while (!guess.has_glance())
+        guess.note_hit(0);
+    std::uint64_t const start = guess.start_after(kNoWork).raw();
+    guess.note_glance(false);
+    return !guess.has_glance() && guess.start_after(kNoWork).raw() == start;
+}
+static_assert(keeps_its_start_after_an_empty_glance());
+
 // No count of a caller makes the chain before the first look longer than its bound.
 static_assert(start_of_the_looks(0, ::foundation::core::WorkSteps{std::uint64_t{1000000}})
               == Wire::kMostKnownWork.raw());

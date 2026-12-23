@@ -24,10 +24,18 @@
 //   looks and their distance are counts of multiplies that the side learns (ArrivalGuess).
 //   After a hit of the first look the looks start earlier, and after a hit of a late look
 //   they start later.  A hit makes the distance a little smaller, and a miss makes it larger.
-//   When steady answers become much faster, the start falls slowly, by a part of the distance
-//   for each message.  A trip then takes at most the time that it took before the change.
-//   After steady work of 2000 multiplies on each side that ended at once, a trip took about
-//   2700 ns for the first 1000 messages, and its usual 160 ns after 10000 messages.
+//
+// Glance
+//   A hit of the first look tells that the message was there, and not since when.  So steady
+//   answers that become much faster would leave the start late: it falls only by a part of the
+//   distance for each message.  After kRowOfHits such hits in a row, the side reads the poll
+//   place one time at half of its start.  If the message is there, the start falls to that
+//   time, and the next message gets a glance too.  If it is not there, nothing changes.  A
+//   glance costs at most one trip more, for one message of kRowOfHits.
+//   After steady work of 2000 multiplies on each side that ended at once, a trip took 240 ns
+//   at the messages 300 to 1000 and its usual 160 ns after them.  With no glance it took 2600
+//   ns there, and its usual time after 10000 messages.  With steady work, a trip with the
+//   glance took at most 2.6 % more inside one L3 group, and the same time between two.
 //
 // Poll phase
 //   When the distance passes its limit, the answers come at times that differ too much for
@@ -159,6 +167,8 @@ class[[= ::foundation::transfer::not_shareable{}]] ArrivalGuess final {
     static constexpr std::int64_t kMostDistance = 128 * kOne;
     static constexpr std::int32_t kFirstPhase = 16;
     static constexpr std::int32_t kLongestPhase = 4096;
+    // The hits of the first look in a row before a glance.
+    static constexpr std::int32_t kRowOfHits = 64;
     static constexpr std::int64_t kLooks = static_cast<std::int64_t>(LookCount);
 
     std::int64_t start_ = 0;
@@ -169,6 +179,17 @@ class[[= ::foundation::transfer::not_shareable{}]] ArrivalGuess final {
     std::int32_t measured_ = 0;
     std::int32_t polls_left_ = kFirstPhase;
     std::int32_t phase_ = kFirstPhase;
+    // The hits of the first look in a row, the place of the next glance in eighths of the start,
+    // or 0 for no glance, and whether a glance of this search found its message (the glance).
+    std::int32_t row_ = 0;
+    std::int32_t eighths_ = 0;
+    bool is_falling_ = false;
+
+    constexpr void end_the_search_() noexcept {
+        row_ = 0;
+        eighths_ = 0;
+        is_falling_ = false;
+    }
 
     [[nodiscard]] static constexpr std::int64_t larger_(std::int64_t left, std::int64_t right) noexcept {
         return left < right ? right : left;
@@ -223,10 +244,38 @@ public:
         if (at == 0) start_ -= distance_ / 32;
         if (at > 1) start_ += distance_ / 64;
         distance_ = larger_(kLeastDistance, distance_ - distance_ / 128);
+        row_ = at == 0 ? row_ + 1 : 0;
+        if (row_ == kRowOfHits) [[unlikely]] {
+            row_ = 0;
+            eighths_ = 4;
+        }
+    }
+
+    // True when a glance comes before the looks at the next message, and its time (the glance).
+    // The known work stays whole, because it is no part of what the side learned.
+    [[nodiscard]] constexpr bool has_glance() const noexcept { return eighths_ != 0 && start_ >= 2 * kLeastDistance; }
+    [[nodiscard]] constexpr WorkSteps glance_after(WorkSteps known) const noexcept {
+        return steps_of_(smaller_(start_ / 8 * eighths_ + scaled_(known), scaled_(kLongestWait)));
+    }
+
+    // The glance found the message, or it did not.  A message that is there proves that the
+    // start is late, so the start falls to the glance.  The search then goes on.  The first
+    // glance that finds nothing ends a search that found nothing before.
+    constexpr void note_glance(bool is_there) noexcept {
+        if (is_there) {
+            start_ = start_ / 8 * eighths_;
+            eighths_ = 4;
+            is_falling_ = true;
+        } else if (is_falling_ && eighths_ < 7) {
+            eighths_ = eighths_ == 4 ? 6 : 7;
+        } else {
+            end_the_search_();
+        }
     }
 
     // No look found the message, and it came soon after them.
     constexpr void note_miss() noexcept {
+        end_the_search_();
         start_ += distance_ * 6 / 64;
         distance_ += distance_ / 8;
         if (distance_ <= smaller_(larger_(2 * kLeastDistance, least_ / 4), kMostDistance)) return;
@@ -446,6 +495,10 @@ private:
     look_(Lines const& lines, Side& own, TurnCount turn, ::foundation::core::WorkSteps known) noexcept {
         using LookIndex = typename Lines::LookIndex;
         constexpr std::size_t looks = Lines::look_count;
+        if (own.guess_.has_glance()) [[unlikely]] {
+            auto item = glance_(lines, own, turn, known);
+            if (item.is_some()) return item;
+        }
         ::foundation::core::WorkSteps const distance = own.guess_.distance();
         WorkChain chain = WorkChain::after(own.last_words_);
         chain.wait(own.guess_.start_after(known));
@@ -469,6 +522,17 @@ private:
             }
         }
         return ::foundation::core::none;
+    }
+
+    // One read of the poll place before the looks (the glance).  It is rare, so it is a call.
+    template <class Lines, class Side>
+    [[nodiscard, gnu::noinline]] static ::foundation::core::Option<typename Lines::value_type>
+    glance_(Lines const& lines, Side& own, TurnCount turn, ::foundation::core::WorkSteps known) noexcept {
+        WorkChain chain = WorkChain::after(own.last_words_);
+        chain.wait(own.guess_.glance_after(known));
+        auto item = lines.poll_after(turn, chain);
+        own.guess_.note_glance(item.is_some());
+        return item;
     }
 
     // A row of polls whose steps have a known length (the poll phase).
