@@ -1,11 +1,12 @@
 // The dialog of two threads: a question, some work, its answer, some work, and so on.
 //
 // Rows
-//   limit     two loads of a line and the work of both sides.  The load is the mean of loads
+//   estimate  two loads of a line and the work of both sides.  The load is the mean of loads
 //             of lines that the other core wrote, each after the one before it.  It is the
-//             time of a dialog whose sides load each message right after its store.  A look
-//             that is on its way at the time of the store pays only the way back, so a row
-//             can stand a little under the limit
+//             time of a dialog whose sides load each message right after its store.  It is
+//             no bound: a look that is on its way at the time of the store pays only the way
+//             back, so a row can be less than the estimate.  The load also differs from
+//             start to start of the program, by 10 % on one pair of cores of an EPYC 9754
 //   poll      one line for each direction.  The sender stores the message, and the reader
 //             reads the line and pauses until the message is there
 //   looks     fixy/concurrent/TurnWire.h with no word about the work of the other side
@@ -26,7 +27,7 @@
 // Times
 //   One sample is one trip: the send of the question, the wait, the answer and the work of
 //   the measuring side.  The report gives p50, p99 and the maximum.  The clock steps by 10
-//   to 20 ns, and the limit is a mean, so the table also gives the mean.  A side can find a
+//   to 20 ns, and the estimate is a mean, so the table also gives the mean.  A side can find a
 //   speed and keep it for its life, so the row of each form runs kRounds times, in turns
 //   with the other forms.  The table gives the median of the rounds and their spread.
 //
@@ -390,8 +391,9 @@ void run_place(bench::Spread const& spread, Place place, Reports& reports) {
             run_round<Form::Looks>(spread, partner, place, range, round, looks, reports);
             run_round<Form::Knows>(spread, partner, place, range, round, knows, reports);
         }
-        double const limit_ns = 2 * (load_ns + measure_work(range, mix(range.raw())));
-        bench::print("  work 0 to {}: limit {} ns\n", range.raw() - 1, ::fixy::Fixed<1>{limit_ns});
+        double const estimate_ns = 2 * (load_ns + measure_work(range, mix(range.raw())));
+        bench::print("  work 0 to {}: estimate of two loads and the work {} ns\n", range.raw() - 1,
+                     ::fixy::Fixed<1>{estimate_ns});
         print_form(name_of(Form::Poll), poll);
         print_form(name_of(Form::Looks), looks);
         print_form(name_of(Form::Knows), knows);

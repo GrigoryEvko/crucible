@@ -49,6 +49,15 @@
 //   long work.  With more than kMostKnownWork multiplies, a receive reads the poll place one
 //   time, and the side learns nothing from that message.
 //
+// Time of a trip
+//   The estimate of a trip is two loads of a line that the other core wrote, and the work of
+//   both sides.  Inside one L3 group of an EPYC 9754, a trip with known work of 0 to 39, 99,
+//   299 or 999 multiplies took from 7 % less to 3 % more than the estimate.  With no work it
+//   took from the estimate to 8 % more, because the load moves by 10 % with the start of the
+//   program.  With unknown work a trip took 21 to 38 % less than with a poll at 0 to 39 and 0
+//   to 99 multiplies, and at most 1.3 % more at 0 to 299 and 0 to 999.  Between two L3 groups
+//   it took 27 to 51 % less than with a poll up to 0 to 299 multiplies.
+//
 // Waits
 //   A receive looks for a bounded time and gives no value when no message came.  The chain
 //   before its first look has at most kMostKnownWork multiplies, about 3 us, and a row of
