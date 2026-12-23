@@ -141,6 +141,12 @@ def header_cases(expect: testing.Expect) -> None:
             "a header of the two layers with no record header is a problem of the build",
             [item.path for item in problems] == [OTHER_HEADER],
         )
+        census = runner.Census(1, frozenset(one), unread_headers=frozenset({OTHER_HEADER}))
+        found = definition_home.findings(runner.PluginContext(root, build, census))
+        expect(
+            "an unread header of the census is no problem of the build",
+            [item for item in found if not item.kind] == [],
+        )
         each = [*one, line(OTHER_HEADER, 1, definition_home.HEADER, OTHER_HEADER)]
         expect(
             "each header with its record gives no problem",

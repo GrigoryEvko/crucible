@@ -56,12 +56,17 @@ Paths of a home row
     judge a path that holds no file of the build.  A site of such a path can
     be in a different configuration, such as a bench build.  A path that
     admits no site is an error in each build that compiles a file of the
-    path.  The row then lists only the paths that hold a site.
+    path.  The row then lists only the paths that hold a site.  The plugin
+    reads the sites of a header in its sentinel unit.  So the rule does not
+    judge a path that is an unread header of the census, or a directory that
+    holds one (the unread headers of assay.guard.engines.plugin.runner).
 
 Build
     A file that the build compiles is a source of the compile database, or a
     header in include/.  test/layer gives each header of include/ a sentinel
-    unit in each build.  The run does not judge a ledger row of a file that
+    unit, which can be outside the target all.  The run judges the rows of an
+    unread header too, because a count below its row passes.  The run does
+    not judge a ledger row of a file that
     the build does not compile, and a write keeps the row.  The run judges a
     row with no file in each build.  A context with no build directory holds
     a planted census, such as the census of a plant of the witness.  The run
@@ -84,7 +89,7 @@ Usage
     guard write --rule home --build-dir DIR [--raise] [--reason TEXT]
 
 Complexity: linear in the finding lines of the build and in the entries of the compile database.
-O(r * l) for r paths of home rows and l at-home lines, and O(k log k) for k rows of the ledger.
+O(r * (l + u)) for r paths of home rows, l at-home lines and u unread headers, and O(k log k) for k rows of the ledger.
 """
 
 import dataclasses
@@ -101,7 +106,6 @@ from assay.core import ruletable
 from assay.core.paths import REPO_ROOT
 from assay.guard.engines.meta import runner as meta_runner
 from assay.guard.engines.plugin import runner
-from assay.readers import compdb
 from assay.readers import sections as quarantine_sections
 
 RULE = "home"
@@ -142,9 +146,11 @@ class Build:
     """The source files of the compile database of a build, relative to the root of the tree (the build).
 
     `sources` is None for a planted census with no build directory, and the run then judges each path and each row.
+    `unread` holds the unread headers of the census (the paths of a home row).
     """
 
     sources: frozenset[str] | None
+    unread: frozenset[str] = frozenset()
 
     def compiles(self, path: str) -> bool:
         """Say if the build compiles a file of PATH: a file in the directory PATH when PATH ends with '/'."""
@@ -153,6 +159,11 @@ class Build:
         if path.endswith("/"):
             return any(source.startswith(path) for source in self.sources)
         return path in self.sources
+
+    def shows_sites(self, path: str) -> bool:
+        """Say if the census shows each site under PATH: the build compiles a file of PATH and leaves no header of it
+        unread.  Complexity: linear in the unread headers."""
+        return self.compiles(path) and not any(ruletable.holds(path, header) for header in self.unread)
 
     def judges(self, key: rule_ledger.Key) -> bool:
         """Say if the run judges a ledger row: a row with no file, or a row of a file that the build compiles."""
@@ -167,20 +178,20 @@ def read_as(path: str) -> str:
 
 
 def build_of(context: runner.PluginContext) -> Build:
-    """Return the source files of the build of the context, or a planted build for a context with none (the build).
+    """Return the source files and the unread headers of the build of the context, or a planted build for a context with
+    none (the build).
 
     Raises:
-        BuildError: If the compile database cannot be read
+        NotApplicable: If the rule does not apply to the build
+        BuildError: If the build cannot be read
     """
     if context.build_dir is None:
         return Build(None)
-    try:
-        rows = compdb.entries(context.build_dir)
-    except compdb.CompdbError as problem:
-        raise runner.BuildError(f"the compile database cannot be read: {problem}") from None
+    rows = runner.compile_rows(context.build_dir)
     root = str(context.root.resolve())
     prefix = f"{root}/"
-    return Build(frozenset(row.file[len(prefix) :] for row in rows if row.file.startswith(prefix)))
+    sources = frozenset(row.file[len(prefix) :] for row in rows if row.file.startswith(prefix))
+    return Build(sources, context.census().unread_headers)
 
 
 def homes_of(root: Path) -> tuple[ruletable.Home, ...]:
@@ -288,9 +299,9 @@ def site_findings(census: runner.Census, homes: Sequence[ruletable.Home]) -> lis
 
 
 def stale_findings(census: runner.Census, homes: Sequence[ruletable.Home], build: Build) -> list[check_report.Finding]:
-    """Give one error for each path of a home row that admits no site in a build that compiles a file of the path.
+    """Give one error for each path of a home row that admits no site in a build that shows the sites of the path.
 
-    Complexity: O(r * l) for r paths of the rows and l at-home lines.
+    Complexity: O(r * (l + u)) for r paths of the rows, l at-home lines and u unread headers.
     """
     sites: dict[str, list[str]] = {}
     for item in census.of_rule(RULE):
@@ -299,7 +310,7 @@ def stale_findings(census: runner.Census, homes: Sequence[ruletable.Home], build
     found: list[check_report.Finding] = []
     for home in homes:
         for path in home.paths:
-            if not build.compiles(path) or any(ruletable.holds(path, file) for file in sites.get(home.entity, ())):
+            if any(ruletable.holds(path, file) for file in sites.get(home.entity, ())) or not build.shows_sites(path):
                 continue
             found.append(
                 check_report.Finding(

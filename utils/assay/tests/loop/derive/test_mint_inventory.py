@@ -12,7 +12,8 @@ census.  The fixtures parse with the pinned tree-sitter kit.  The cases hold:
   * The rows of the records: the count of each mint, the carve-out of the
     ledger, the cx cell and the label of an overload
   * The finding of drift() before and after a write of the inventory
-  * The refusal of a build with an object that holds no current records
+  * The refusal of a build with an object that holds no current records, and
+    of a build with an unread header
   * The command line of main.
 Exit 0 when each case holds, else 1.
 """
@@ -282,6 +283,16 @@ def census_cases(expect: testing.Expect) -> None:
         expect(
             "drift() of a build with a stale object raises, and does not report the records of the other objects",
             is_refused and (root / inventory.INVENTORY).read_text(encoding="utf-8") == "kept\n",
+        )
+        unread = runner.Census(1, frozenset(RECORDS[:1]), unread_headers=frozenset({"include/fixy/Rest.h"}))
+        try:
+            inventory.drift(runner.PluginContext(root, census=unread))
+            reason = ""
+        except runner.NotApplicable as problem:
+            reason = str(problem)
+        expect(
+            f"drift() does not compare a build that keeps the sentinel unit of a header out of all: {reason}",
+            "keeps the sentinel units of 1 headers out of the target all, such as include/fixy/Rest.h" in reason,
         )
 
 

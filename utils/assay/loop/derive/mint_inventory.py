@@ -19,6 +19,11 @@ Mints
     older sources.  The gate builds the target all before it writes the
     inventory.
 
+    The records of a mint can stand only in the sentinel unit of its header.
+    So a build with an unread header (assay.guard.engines.plugin.runner), such
+    as the build of the preset tsan, does not apply: --check compares nothing
+    and --write writes no file (expect_each_header()).
+
 Rows
     One row is one function: an overload is a row of its own, and a
     declaration and its definition are one row at the definition.  A section
@@ -282,6 +287,25 @@ def expect_full_census(context: runner.PluginContext) -> None:
     )
 
 
+def expect_each_header(context: runner.PluginContext) -> None:
+    """Raise NotApplicable when the build of the context has an unread header, whose mints the rows do not hold.
+
+    Raises:
+        NotApplicable: If the build has an unread header, the build does not apply, or the call gives no build directory
+        InventoryError: If the build cannot be read
+    """
+    try:
+        unread = sorted(context.census().unread_headers)
+    except runner.BuildError as problem:
+        raise InventoryError(str(problem)) from None
+    if unread:
+        raise runner.NotApplicable(
+            f"{context.build_shown()} keeps the sentinel units of {len(unread)} headers out of the target all, such as "
+            f"{unread[0]}, so its records do not hold each mint.  Use a build with CRUCIBLE_EACH_LAYER_UNIT, such as "
+            f"the build of the preset default"
+        )
+
+
 def rows_of(context: runner.PluginContext) -> list[Row]:
     """Return one row for each mint of the build of the context, sorted by section, name, path and entity.
 
@@ -490,10 +514,11 @@ def drift(context: runner.PluginContext) -> list[check_report.Finding]:
     Complexity: linear in the records and the fixtures (rows_of()).
 
     Raises:
-        NotApplicable: If the build does not apply, or the call gives no build directory
+        NotApplicable: If the build does not apply or has an unread header, or the call gives no build directory
         InventoryError: If the build, a record, the rule table or the ledger of the rule mint cannot be read
         tsast.KitMissing: If the pinned kit is not installed
     """
+    expect_each_header(context)
     path = context.root / INVENTORY
     if path.is_file() and path.read_text(encoding="utf-8") == render(rows_of(context)):
         return []
@@ -529,6 +554,7 @@ def main(argv: list[str]) -> int:
             for finding in differences:
                 check_report.write_line(finding.text(), is_error=True)
             return ExitCode.FINDINGS if differences else ExitCode.OK
+        expect_each_header(context)
         rows = rows_of(context)
     except (runner.NotApplicable, InventoryError, tsast.KitMissing) as problem:
         check_report.write_line(f"{PROGRAM}: {problem}", is_error=True)

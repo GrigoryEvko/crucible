@@ -170,6 +170,19 @@ def finding_cases(expect: testing.Expect) -> None:
             ]
             == [(ARMED_LINE, True, False)],
         )
+        unread = runner.Census(1, frozenset(lines), unread_headers=frozenset({"include/fixy/os/File.h"}))
+        found_unread = home.findings(runner.PluginContext(root, build_dir, census=unread))
+        expect(
+            "a directory that holds an unread header is no path with no site, because the build does not show its sites",
+            [item for item in found_unread if item.path == str(home.TABLE)] == [],
+        )
+        elsewhere = runner.Census(1, frozenset([FORGED]), unread_headers=frozenset({"include/fixy/Tagged.h"}))
+        found_elsewhere = home.findings(runner.PluginContext(root, build_dir, census=elsewhere))
+        expect(
+            "an unread header of a row gives no error, and a header of a row that the build read and that holds no "
+            "site gives one",
+            [("Federation.h" in item.message) for item in found_elsewhere if item.path == str(home.TABLE)] == [True],
+        )
         forged = next((item for item in found if item.kind == home.Kind.OUTSIDE_HOME), None)
         expect(
             "the text of a site outside its home names the paths of its row",

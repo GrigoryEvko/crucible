@@ -59,11 +59,12 @@ Rule header-standalone
     test/layer/crucible-not-standalone.txt names each crucible header that
     cannot compile alone, `crucible/<path>.h | reason`.  Such a header has no
     sentinel.  The rule compiles each listed header alone with the command of
-    a unit of the target layer_sentinel_crucible from the compile database.
+    a crucible sentinel from the compile database, a unit of a target of
+    SENTINEL_TARGETS.
     The list can only become shorter.  The rule gives these kinds:
       list         the list is not there, or a row does not have its shape or gives no reason
       list         a row names no crucible header, or names a header a second time
-      no-sentinel  the compile database holds no unit of layer_sentinel_crucible
+      no-sentinel  the compile database holds no crucible sentinel
       compile      the compiler of a listed header cannot start, or it runs for more than its time limit
       standalone   a listed header that compiles alone.  Remove its row, and the header gets its sentinel again
     The entity of a finding is the header, relative to include/.
@@ -103,8 +104,11 @@ LAYERS = ("foundation", "fixy", "crucible")
 CRUCIBLE_LAYER = "crucible"
 # The directory of the one-line units in a build directory, as test/layer/CMakeLists.txt writes them.
 SENTINELS = ("test", "layer", "sentinels")
-# The object directory of the target of the crucible sentinels, one component of the path of each of its objects.
-SENTINEL_OBJECTS = "layer_sentinel_crucible.dir"
+# The targets of the crucible sentinels: those in the target all, and those that a build with no CRUCIBLE_EACH_LAYER_UNIT
+# keeps out of it (test/layer/CMakeLists.txt).  The object directory of a target, TARGET.dir, is one component of the
+# path of each of its objects.
+SENTINEL_TARGETS = ("layer_sentinel_crucible", "layer_rest_crucible")
+SENTINEL_OBJECTS = frozenset(f"{target}.dir" for target in SENTINEL_TARGETS)
 LIMIT_FLAG = "-fconstexpr-ops-limit="
 # The words of the GCC message of an evaluation that the operation limit stops.
 OPS_ERROR = "evaluation operation count exceeds limit"
@@ -563,12 +567,12 @@ def standalone_rows(
 
 
 def sentinel_unit(entries: Sequence[compdb.CompileEntry]) -> compdb.CompileEntry | None:
-    """Return the first compile of a unit of the target layer_sentinel_crucible, or None.
+    """Return the first compile of a crucible sentinel, or None.
 
     Complexity: linear in the compiles.
     """
     for entry in entries:
-        if entry.output is not None and SENTINEL_OBJECTS in Path(entry.output).parts:
+        if entry.output is not None and not SENTINEL_OBJECTS.isdisjoint(Path(entry.output).parts):
             return entry
     return None
 
@@ -602,8 +606,7 @@ def standalone_findings(context: BuildContext) -> list[check_report.Finding]:
                 context.shown(compdb.database_file(build)),
                 0,
                 STANDALONE_RULE,
-                f"the compile database holds no unit of {SENTINEL_OBJECTS.removesuffix('.dir')}.  "
-                f"Configure the build again",
+                f"the compile database holds no unit of {' or '.join(SENTINEL_TARGETS)}.  Configure the build again",
                 "no-sentinel",
             ),
         ]

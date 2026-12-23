@@ -81,8 +81,10 @@ Files of the fixtures
     mode stamp of assay.loop.stamps, is no such file too.  Each such file
     gives an error with no kind.  Give the file a compile in all, as
     test/layer gives each header of include/, or include it from a unit of
-    all.  A census with a problem gets no such check, because the problem
-    fails the rule first.
+    all.  An unread header of the census of the objects is no such file,
+    because its sentinel unit is in the target all of a different preset (the
+    unread headers of assay.guard.engines.plugin.runner).  A census with a
+    problem gets no such check, because the problem fails the rule first.
     The census cannot read the files of the objects of a build that made
     only some targets.  The function then prints the reason and gives no
     error.
@@ -323,7 +325,8 @@ class FixtureContext(runner.PluginContext):
                 ),
             )
         fixture_reads = [(unit.item, path) for unit in units if unit.kind == "fixture" for path in unit.files]
-        objects = frozenset(path for unit in units if unit.kind == "object" for path in unit.files)
+        unread = (os.path.realpath(root / header) for header in self.objects().unread_headers)
+        objects = frozenset(path for unit in units if unit.kind == "object" for path in unit.files).union(unread)
         return unjudged_findings(fixture_reads, objects, sources, stamp_directories, root, self.build_dir)
 
 

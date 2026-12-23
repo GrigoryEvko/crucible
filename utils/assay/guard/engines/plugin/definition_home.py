@@ -38,8 +38,11 @@ Join
     It gives the kind elsewhere, at each later definition, for a class of the
     records defined and a symbol of the records body that two files define.
     A build in which a header of include/foundation/ or include/fixy/ has no
-    record header is a problem: the rule has not read that header.  A planted
-    census with no build directory has no such problem.
+    record header is a problem: the rule has not read that header.  An unread
+    header of the census is no such problem, because the build keeps its
+    sentinel unit out of the target all (the unread headers of
+    assay.guard.engines.plugin.runner).  A planted census with no build
+    directory has no such problem.
 
 Ledger, write
     assay.guard.engines.plugin.linear_family: the ledger counts the findings
@@ -181,12 +184,17 @@ def duplicate_findings(names: dict[str, list[tuple[str, int]]], what: str) -> li
     return found
 
 
-def header_problems(root: Path, headers: Iterable[str]) -> list[check_report.Finding]:
-    """Give one problem for each header of the two layers with no record header (the join).
+def header_problems(root: Path, headers: Iterable[str], unread: frozenset[str]) -> list[check_report.Finding]:
+    """Give one problem for each header of the two layers with no record header that is no unread header (the join).
+
+    Args:
+        root: The root of the tree
+        headers: The header of each record header
+        unread: The unread headers of the census
 
     Complexity: linear in the headers of the two layers.
     """
-    read = frozenset(headers)
+    read = unread.union(headers)
     expected: list[str] = []
     for tree in HEADER_TREES:
         if (root / tree).is_dir():
@@ -221,7 +229,8 @@ def findings(context: runner.PluginContext) -> list[check_report.Finding]:
     found += duplicate_findings(classes, "the class")
     found += duplicate_findings(definers(item for item in lines if item.kind == BODY), "the symbol")
     if context.build_dir is not None:
-        found += header_problems(context.root, (item.entity for item in lines if item.kind == HEADER))
+        headers = (item.entity for item in lines if item.kind == HEADER)
+        found += header_problems(context.root, headers, census.unread_headers)
     found += linear_family.reason_errors(declarations.rule_of(context, RULE), context.root)
     return found
 

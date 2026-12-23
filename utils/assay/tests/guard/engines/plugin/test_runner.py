@@ -140,6 +140,8 @@ class Scratch:
         self.configure(BASE_NAME, "Debug")
         self.objects: dict[str, tuple[list[str], str, bool]] = {}
         self.fixtures: dict[str, tuple[str, str]] = {}
+        # The header of each sentinel unit that the build keeps out of all, by the name of its object.
+        self.sentinels_outside: dict[str, str] = {}
         header = "quarantine std-object include/crucible/Vigil.h:10:5 std::vector"
         self.add(
             "a",
@@ -256,6 +258,16 @@ class Scratch:
                     "command": f"g++ -fplugin=q.so {runner.STAMP_ARGUMENT}{STAMP_VALUE} -c {name}.cpp",
                 }
             )
+        rows += [
+            {
+                "directory": str(self.build),
+                "file": str(self.root / f"{name}.cpp"),
+                "output": f"rest/{name}.o",
+                "command": f"g++ -fplugin=q.so {runner.STAMP_ARGUMENT}{STAMP_VALUE} {runner.SENTINEL_ARGUMENT}{header} "
+                f"-c {name}.cpp",
+            }
+            for name, header in self.sentinels_outside.items()
+        ]
         compdb.plant(self.build, rows)
         (self.build / "inputs.txt").write_text("".join(f"{name}.o\n" for name in self.objects), encoding="utf-8")
         header = self.root / SOURCES[0]
@@ -393,6 +405,31 @@ def unit_cases(expect: testing.Expect) -> None:
             runner.stamp_of("g++ -c a.cpp"),
         )
         == ("00ab", "", "", None),
+    )
+
+
+def unread_header_cases(expect: testing.Expect) -> None:
+    """Hold the unread headers: those whose sentinel units are all outside the objects of the census."""
+
+    def compiled(output: str, argument: str) -> compdb.CompileEntry:
+        """Return a compile of the object OUTPUT whose command holds ARGUMENT."""
+        return compdb.CompileEntry("/tree/a.cpp", "/tree", f"/build/{output}", f"g++ {argument} -c a.cpp")
+
+    rows = (
+        compiled("read.o", f"{runner.SENTINEL_ARGUMENT}include/fixy/Read.h"),
+        compiled("rest.o", f"{runner.SENTINEL_ARGUMENT}include/fixy/Rest.h"),
+        compiled("rest/read.o", f"{runner.SENTINEL_ARGUMENT}include/fixy/Read.h"),
+        compiled("plain.o", ""),
+        compiled("rest/plain.o", ""),
+    )
+    expect(
+        "a header is unread when no object of the census is a sentinel unit of it, and a compile that names no header "
+        "gives none",
+        runner.headers_unread(rows, {"/build/read.o", "/build/plain.o"}) == frozenset({"include/fixy/Rest.h"}),
+    )
+    expect(
+        "a census that reads each sentinel unit has no unread header",
+        runner.headers_unread(rows, {row.output for row in rows if row.output}) == frozenset(),
     )
 
 
@@ -1201,6 +1238,17 @@ def fixture_problem_cases(expect: testing.Expect, scratch: Scratch) -> None:
         "that fixture, and a file that did not change after the run makes it run none",
         newer == frozenset({"neg_b"}) and older == frozenset(),
     )
+    alone = scratch.errors()
+    scratch.sentinels_outside["shared"] = "include/Shared.h"
+    scratch.flush()
+    outside = scratch.errors()
+    del scratch.sentinels_outside["shared"]
+    scratch.flush()
+    expect(
+        "a header that only the compiles of fixtures read fails, and it passes when the build keeps its sentinel unit "
+        "out of the target all",
+        len(alone) == 1 and alone[0].startswith("only the compiles of the fixtures neg_b") and outside == [],
+    )
     sources = {name: source for name, (source, _stamp) in scratch.fixtures.items()}
     for name, source in sources.items():
         scratch.add_fixture(name, source, stamp="eeee")
@@ -1487,6 +1535,7 @@ def main(argv: list[str]) -> int:
         argv,
         (
             unit_cases,
+            unread_header_cases,
             census_cases,
             ledger_cases,
             path_cases,

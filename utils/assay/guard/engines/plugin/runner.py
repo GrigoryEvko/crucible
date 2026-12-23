@@ -44,6 +44,18 @@ Partial read
     that read with its statuses (PluginRun).  The call gives SKIPPED only when
     the build made no unit under the paths.
 
+Unread headers
+    The plugin reads some facts of a header only in the sentinel unit of the
+    header, whose compile names the header with the argument sentinel.
+    test/layer/CMakeLists.txt keeps the sentinel units of most headers out of
+    the target all of a build with no CRUCIBLE_EACH_LAYER_UNIT.  The census
+    names each such header (Census.unread_headers), from the compile database
+    and the objects of the targets.  A rule that expects a fact of each header
+    then does not expect it of an unread header.  A header with no sentinel
+    unit in the compile database is no unread header.  Each count of a ledger
+    is the largest count over the builds of the gate, and the presets default
+    and release-v3 read each header, so an unread header lowers no row.
+
 Problems
     The census gives a problem for each object with a compile that loads the
     plugin and with no section.  It also gives a problem for each section
@@ -164,6 +176,8 @@ from assay.readers import sections as quarantine_sections
 
 PLUGIN_ARGUMENT = "-fplugin-arg-crucible_quarantine-"
 STAMP_ARGUMENT = f"{PLUGIN_ARGUMENT}stamp="
+# The argument that names the header of a sentinel unit, relative to the root (the unread headers).
+SENTINEL_ARGUMENT = f"{PLUGIN_ARGUMENT}sentinel="
 # The threads that read the sections of the objects: the job count of the package (the job count of
 # assay.core.proc).
 READERS = proc.DEFAULT_JOBS
@@ -231,7 +245,8 @@ class Census:
 
     `findings` holds each finding line one time, with no line of the kind region.  `regions` holds the first line
     and the reason of each region of each file, sorted.  `partial` tells the read of a census of some paths, and it is
-    None for a census of each unit of the targets (the partial read).
+    None for a census of each unit of the targets (the partial read).  `unread_headers` holds each header, relative to
+    the root, whose sentinel unit the build keeps out of the targets (the unread headers).
     """
 
     objects: int
@@ -239,6 +254,7 @@ class Census:
     regions: Mapping[str, tuple[tuple[int, str], ...]] = field(default_factory=dict)
     problems: tuple[Problem, ...] = ()
     partial: PartialRead | None = None
+    unread_headers: frozenset[str] = frozenset()
 
     def of_rule(self, rule_id: str) -> list[quarantine_sections.Finding]:
         """Return the finding lines of one rule, sorted."""
@@ -316,13 +332,41 @@ class WriteRequest:
 # ── The sections ───────────────────────────────────────────────────
 
 
-def stamp_of(command: str) -> str | None:
-    """Return the value of the plugin argument stamp= of a compile command, or None when the command has none."""
-    start = command.find(STAMP_ARGUMENT)
+def argument_of(command: str, argument: str) -> str | None:
+    """Return the value of a plugin argument of a compile command, or None when the command does not hold it.
+
+    `argument` ends with the sign `=`, such as STAMP_ARGUMENT.
+    """
+    start = command.find(argument)
     if start < 0:
         return None
-    rest = command[start + len(STAMP_ARGUMENT) :]
+    rest = command[start + len(argument) :]
     return rest.split(None, 1)[0] if rest and not rest[0].isspace() else ""
+
+
+def stamp_of(command: str) -> str | None:
+    """Return the value of the plugin argument stamp= of a compile command, or None when the command has none."""
+    return argument_of(command, STAMP_ARGUMENT)
+
+
+def headers_unread(rows: Sequence[compdb.CompileEntry], objects: Collection[str]) -> frozenset[str]:
+    """Return each header whose sentinel units are all outside the objects that a census reads (the unread headers).
+
+    Args:
+        rows: The compiles of the compile database of the build
+        objects: The absolute path of each object that the census reads
+
+    Complexity: linear in the rows.
+    """
+    read: set[str] = set()
+    named: set[str] = set()
+    for row in rows:
+        header = argument_of(row.command, SENTINEL_ARGUMENT)
+        if header:
+            named.add(header)
+            if (row.output or row.directory) in objects:
+                read.add(header)
+    return frozenset(named - read)
 
 
 def plugin_objects(
@@ -374,6 +418,18 @@ def plugin_objects_within(
     return stamped_objects(build_dir, {str(path) for path, _ in listing.objects}), read
 
 
+def compile_rows(build_dir: Path) -> tuple[compdb.CompileEntry, ...]:
+    """Return each compile of the compile database of a build.
+
+    Raises:
+        BuildError: If the compile database cannot be read
+    """
+    try:
+        return compdb.entries(build_dir)
+    except compdb.CompdbError as problem:
+        raise BuildError(f"the compile database cannot be read: {problem}") from None
+
+
 def stamped_objects(build_dir: Path, objects: Collection[str]) -> list[tuple[Path, str, str]]:
     """Return each of the objects with a compile that loads the plugin, with the stamp and the compile command, sorted.
 
@@ -382,12 +438,8 @@ def stamped_objects(build_dir: Path, objects: Collection[str]) -> list[tuple[Pat
     Raises:
         BuildError: If the compile database cannot be read
     """
-    try:
-        rows = compdb.entries(build_dir)
-    except compdb.CompdbError as problem:
-        raise BuildError(f"the compile database cannot be read: {problem}") from None
     found: list[tuple[Path, str, str]] = []
-    for row in rows:
+    for row in compile_rows(build_dir):
         output = row.output or row.directory
         stamp = stamp_of(row.command)
         if output in objects and stamp is not None:
@@ -503,7 +555,8 @@ def read_census(build_dir: Path, root: Path, targets: Sequence[str] = ALL_TARGET
     reader = read_parsed if is_parse else read_object
     with ThreadPoolExecutor(max_workers=READERS) as pool:
         items = list(pool.map(lambda item: reader(item[0], item[1], build_dir), objects))
-    census = census_of(items)
+    unread = headers_unread(compile_rows(build_dir), {str(path) for path, _, _ in objects})
+    census = replace(census_of(items), unread_headers=unread)
     if partial is None:
         return census
     return replace(
