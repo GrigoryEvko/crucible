@@ -1002,14 +1002,21 @@ public:
     // diverges at it.  The result of the dispatch tells the adapter nothing,
     // so the call drops it.  VigilOpNest calls it at its close, also in an
     // unwind.  Cold: an op that raises or that the adapter refuses is rare.
+    //
+    // The opaque op takes the marks of the front end, as each other op does
+    // (take_entry_marks), and its shape hash folds them above the 16 bits of
+    // the depth.  So a forward whose first op is opaque starts its region at
+    // this op, and not at the op after it.
     [[gnu::cold]] CRUCIBLE_NOINLINE void give_opaque_op(OpDepth depth) {
-        const TraceRing::SealedEntry entry{
-            ::fixy::build_sealed, [depth]() noexcept {
-                TraceRing::Entry built{};
-                built.schema_hash = kOpaqueOpSchema;
-                built.shape_hash = ShapeHash{::foundation::reflect::combine_ids(kOpaqueOpSchema.raw(), depth.raw())};
-                return built;
-            }};
+        const EntryMarks marks = take_entry_marks(mint_producer_context());
+        const uint64_t place = (uint64_t{::fixy::bit_cast<uint8_t>(marks)} << 16) | uint64_t{depth.raw()};
+        const ShapeHash shape_hash{::foundation::reflect::combine_ids(kOpaqueOpSchema.raw(), place)};
+        const TraceRing::SealedEntry entry{::fixy::build_sealed, [shape_hash]() noexcept {
+                                               TraceRing::Entry built{};
+                                               built.schema_hash = kOpaqueOpSchema;
+                                               built.shape_hash = shape_hash;
+                                               return built;
+                                           }};
         // This code builds each field of the entry, and the trust ladder
         // admits it: a schema hash other than zero, and no tensor or scalar.
         const ValidatedOp op =
