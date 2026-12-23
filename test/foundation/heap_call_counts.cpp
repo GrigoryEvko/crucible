@@ -142,4 +142,12 @@ void require_one_allocator(::fixy::TestRunnerCtx const& test) noexcept {
     CRUCIBLE_TEST_ASSERT(test, heap_takes() != 0 && (is_c_library || is_base));
 }
 
+bool fills_its_slot(std::size_t capacity, std::size_t element_bytes) noexcept {
+    for (::foundation::alloc::SizeClass const size_class :
+         ::foundation::alloc::class_of_rounded_bytes(::foundation::core::ByteCount{capacity * element_bytes})) {
+        return (capacity + 1) * element_bytes > ::foundation::alloc::slot_bytes(size_class).raw();
+    }
+    return true;
+}
+
 }  // namespace crucible::test

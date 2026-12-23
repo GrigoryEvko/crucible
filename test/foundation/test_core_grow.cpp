@@ -18,6 +18,7 @@
 #include <fixy/check/Check.h>
 #include <fixy/check/Property.h>
 
+#include "heap_call_counts.h"
 #include "limited_child.h"
 #include "property_main.h"
 
@@ -34,6 +35,8 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 namespace {
 
+using ::crucible::test::fills_its_slot;
+using ::crucible::test::heap_takes;
 using ::fixy::check::Draw;
 using ::fixy::check::property;
 using ::fixy::check::PropertyPlan;
@@ -424,47 +427,46 @@ void test_c_text_doors() {
     CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::foreign_c_str(CText{"ok"})[2] == '\0');
 }
 
-// True when the slot of the class of capacity elements has no room for one more
-// element, or when the storage has no class.
-[[nodiscard]] constexpr bool fills_its_slot(std::size_t capacity, std::size_t element_bytes) noexcept {
-    for (::foundation::alloc::SizeClass const size_class :
-         ::foundation::alloc::class_of_rounded_bytes(::foundation::core::ByteCount{capacity * element_bytes})) {
-        return (capacity + 1) * element_bytes > ::foundation::alloc::slot_bytes(size_class).raw();
+// The capacity of a text: its size when the append of one more character takes storage, or
+// its maximum when the text refuses the character.
+[[nodiscard]] std::size_t capacity_of(GrowText& text) {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    std::size_t const takes = heap_takes();
+    std::size_t capacity = text.size();
+    while (text.append(alloc, '.').is_ok() && heap_takes() == takes) {
+        capacity = text.size();
     }
-    return true;
+    return capacity;
 }
 
-// The next capacity holds what is needed, stays at or below the maximum, and leaves no
-// room for an element in the slot of its class.  A maximum below that room is the one
-// reason for a slot with room.
-void test_next_capacity_fills_its_slot() {
-    using ::foundation::core::detail::next_capacity_;
-    constexpr FixedArray<std::size_t, 7> element_sizes{1, 3, 8, 24, 40, 100, 4096};
-    constexpr FixedArray<std::size_t, 4> maxima{5, 100, 4099, std::size_t{1} << 30};
-    for (std::size_t const element_bytes : element_sizes) {
-        for (std::size_t const maximum : maxima) {
-            std::size_t capacity = 0;
-            while (capacity < maximum) {
-                std::size_t const wanted = capacity + 1 + capacity / 7;
-                std::size_t const needed = wanted < maximum ? wanted : maximum;
-                std::size_t const next = next_capacity_(capacity, needed, maximum, element_bytes);
-                CRUCIBLE_TEST_ASSERT(kTest, next >= needed && next > capacity && next <= maximum);
-                CRUCIBLE_TEST_ASSERT(kTest, next == maximum || fills_its_slot(next, element_bytes));
-                capacity = next;
+// Each growth of a text leaves no room for a character in the slot of its class, also the
+// growth of an append of many characters.  A maximum below that room is the one reason
+// for a slot with room.
+void test_growth_fills_its_slot() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    FixedArray<char, 3000> const letters{};
+    for (std::size_t const first : {1UL, 9UL, 17UL, 100UL, 450UL, 3000UL}) {
+        for (std::size_t const maximum : {3001UL, 4099UL, 20000UL}) {
+            std::size_t const takes = heap_takes();
+            GrowText text = mint_grow_text(maximum);
+            text.append(alloc, letters.view().window(0, first).expect("the array holds the run"))
+                .expect("the text is below its maximum");
+            std::size_t held = first;
+            while (held != maximum) {
+                std::size_t const capacity = capacity_of(text);
+                CRUCIBLE_TEST_ASSERT(kTest, capacity >= held && capacity <= maximum);
+                CRUCIBLE_TEST_ASSERT(kTest, capacity == maximum || fills_its_slot(capacity, 1));
+                held = capacity;
             }
+            CRUCIBLE_TEST_ASSERT(kTest, heap_takes() - takes >= (maximum == 20000 ? 3U : 1U));
         }
     }
-    // Nine elements of 100 bytes lie in the class of 1,024 bytes, which holds a tenth one.
-    // A maximum of nine keeps the slot with its room.  Four of them lie in the class of
-    // 448 bytes, which holds no fifth one.
-    CRUCIBLE_TEST_ASSERT(kTest, next_capacity_(0, 9, 1000, 100) == 10 && next_capacity_(0, 9, 9, 100) == 9);
-    CRUCIBLE_TEST_ASSERT(kTest, next_capacity_(2, 3, 1000, 100) == 4);
 }
 
 }  // namespace
 
 int crucible::test::run_properties(::fixy::TestRunnerCtx const& /*test*/, PropertyPlan const& plan) {
-    test_next_capacity_fills_its_slot();
+    test_growth_fills_its_slot();
     test_text_appends();
     test_try_append();
     test_try_append_refused_growth(kTest);

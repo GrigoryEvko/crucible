@@ -7296,9 +7296,10 @@ foundation_neg_compile_test(neg_core_lend_count_lend_copied
 
 # A GrowText grows through many doublings up to the maximum of its mint, and
 # refuses an append past it.  The foreign doors give a View and a TextView of a
-# run that a caller holds.
+# run that a caller holds.  The test counts the calls of the allocation door.
 foundation_test(test_core_grow)
 crucible_property_test(test_core_grow)
+crucible_counted_heap_test(test_core_grow)
 
 # An append takes the allocation capability, and a text does not copy.
 foundation_neg_compile_test(neg_core_grow_text_append_without_allocation_marker

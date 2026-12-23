@@ -30,6 +30,7 @@
 
 namespace {
 
+using ::crucible::test::fills_its_slot;
 using ::crucible::test::heap_gives;
 using ::crucible::test::heap_takes;
 using ::fixy::check::Draw;
@@ -217,6 +218,44 @@ void test_full_below_the_inline_slots() {
     CRUCIBLE_FATAL_INVARIANT(heap_takes() == takes_before);
 }
 
+// An element of the bytes.
+template <std::size_t Bytes>
+struct SizedElement final {
+    FixedArray<std::uint8_t, Bytes> bytes{};
+};
+
+// Appends to a list up to the maximum.  Each block of the heap that is full, and thus
+// makes the list take the next one, leaves no room for an element in the slot of its
+// class.  A maximum below that room is the one reason for a slot with room.
+template <std::size_t Bytes>
+void expect_full_slots(std::size_t maximum) {
+    using List = SmallList<SizedElement<Bytes>, 2>;
+    List list = mint_small_list<SizedElement<Bytes>, 2>(Maximum{maximum});
+    std::size_t const takes_before = heap_takes();
+    std::size_t blocks = 0;
+    while (list.append(allocation(), SizedElement<Bytes>{}).is_ok()) {
+        if (heap_takes() - takes_before == blocks) continue;
+        // The append above took a block, because the elements before it filled the last one.
+        std::size_t const capacity = list.size() - 1;
+        CRUCIBLE_FATAL_INVARIANT(blocks == 0 ? capacity == 2 : fills_its_slot(capacity, Bytes));
+        ++blocks;
+        CRUCIBLE_FATAL_INVARIANT(heap_takes() - takes_before == blocks);
+    }
+    CRUCIBLE_FATAL_INVARIANT(list.size() == maximum && blocks != 0);
+}
+
+void test_growth_fills_its_slot() {
+    for (std::size_t const maximum : {5UL, 100UL, 1000UL}) {
+        expect_full_slots<1>(maximum);
+        expect_full_slots<3>(maximum);
+        expect_full_slots<8>(maximum);
+        expect_full_slots<24>(maximum);
+        expect_full_slots<40>(maximum);
+        expect_full_slots<100>(maximum);
+        expect_full_slots<4096>(maximum);
+    }
+}
+
 // ── The lend count ─────────────────────────────────────────────────────────
 
 constexpr ::foundation::core::TextView kLentChange{
@@ -358,6 +397,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPl
     test_frame_doors();
     test_full_at_the_maximum();
     test_full_below_the_inline_slots();
+    test_growth_fills_its_slot();
     test_lent_list_refuses_changes(test);
     test_list_agrees_with_the_model(test, plan);
     require_one_allocator(test);

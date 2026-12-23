@@ -8,6 +8,12 @@
 //   require_one_allocator(test)   ends the test when the allocator of the C
 //                                 library got a different count of calls than
 //                                 the door made, or none
+//   fills_its_slot(capacity, element_bytes)
+//                                 true when the slot of so many elements has no
+//                                 room for one more, or when they have no size
+//                                 class.  A growable owner takes storage only
+//                                 when an element does not fit, so its size at
+//                                 the next take is its capacity
 //
 // The target of the test links with the linker option --wrap for each take
 // and each release of the door, and for malloc, aligned_alloc, calloc and free
@@ -40,5 +46,7 @@ namespace crucible::test {
 [[nodiscard]] std::size_t heap_gives() noexcept;
 
 void require_one_allocator(::fixy::TestRunnerCtx const& test) noexcept;
+
+[[nodiscard]] bool fills_its_slot(std::size_t capacity, std::size_t element_bytes) noexcept;
 
 }  // namespace crucible::test
