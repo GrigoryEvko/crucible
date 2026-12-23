@@ -112,6 +112,7 @@
 #include <foundation/core/Saturated.h>
 #include <fixy/ScopedView.h>
 #include <fixy/Secret.h>
+#include <fixy/session/ChannelMessage.h>
 #include <fixy/session/Checkpoint.h>
 #include <fixy/session/ContentAddressed.h>
 #include <fixy/session/Delegate.h>
@@ -2179,6 +2180,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::session::SessionOpenKey,
      "the passkey of the builders that open a session: only the door of the mints makes one, for one call, and it "
      "is never stored or a template argument of a kernel signature"},
+    {^^::fixy::session::ChannelMessage,
+     "one message of a direction of a protocol with its kind: a plain value of a cell of a channel, never a value in "
+     "a kernel signature"},
     {^^::fixy::session::MessageBound,
      "the most messages under way in one direction of a protocol: a count that the compiler reads, never a value in a "
      "kernel signature"},
