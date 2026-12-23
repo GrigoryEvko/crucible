@@ -699,10 +699,13 @@ private:
     // The zeroed block of pool_bytes bytes at the alignment Align, or the
     // AllocError of the host.  Each byte of the pool reads zero until a slot
     // writes it, in each build, so a read before the first write of a slot
-    // gives the same bytes on each run.  A large pool comes from fresh pages
-    // of the kernel, so the mint writes no page outside ThreadSanitizer.  The
-    // count is the boundary of the number of the plan: the precondition of
-    // init bounds it by kMaxPoolBytes, so the check of the count gives a count.
+    // gives the same bytes on each run.  A pool of more than 2 MiB is a span of
+    // the allocator (foundation/alloc/Spans.h).  A fresh span comes from zero
+    // pages of the kernel, so the mint writes none of its pages.  A span that
+    // an earlier pool gave back holds the bytes of that pool, and the take
+    // writes zero over each byte of the request.  The count is the boundary of
+    // the number of the plan: the precondition of init bounds it by
+    // kMaxPoolBytes, so the check of the count gives a count.
     template <size_t Align>
     [[nodiscard]] static ::fixy::Result<::foundation::AlignedBytes<Align>, ::fixy::AllocError>
     mint_pool_bytes_(::foundation::effects::Alloc allocation, uint64_t pool_bytes) noexcept {
