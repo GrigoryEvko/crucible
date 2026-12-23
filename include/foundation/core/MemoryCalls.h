@@ -68,16 +68,68 @@ namespace foundation::os::detail {
 [[nodiscard, gnu::visibility("hidden")]] RunEquality
 equate_bytes_out_(unsigned char const* left, unsigned char const* right, std::size_t size) noexcept;
 
-// True when the size bytes at left and at right are the same.  A count that GCC
-// knows takes the units of a memcmp in line when it is at most KnownBytes, and each
-// unit of a literal is then a constant of its compare.  Each other count is one call
-// of the equality.
+// True when GCC knows count at the place of the call, also when it learns the count
+// only after it put the function of the caller in line.  A door asks this for a count
+// that no type holds.  A count that a type holds is a template argument, and it needs
+// no question.
+//
+// Each arm of the test gives the right result for each count, so the answer selects
+// only the faster arm.  That needs both arms to stay in the code until GCC gives the
+// answer, and a plain __builtin_constant_p(count) does not have this property:
+//   - The inliner of GCC 16 (set_cond_stmt_execution_predicate of ipa-fnsummary.cc)
+//     marks the arm for a count that is not known as dead when it knows the count
+//     itself, and it makes each call in that arm unreachable code.
+//   - A later pass gives the answer.  It can fail to see a count that came through
+//     a struct.  Then its answer is 0, and the program runs into the arm that is
+//     gone, with a wrong result and no message.
+//
+// The mark needs a question about a parameter, a field of a parameter, or arithmetic
+// with constants on one of them.  The inliner looks through no call, except a call
+// that returns its own argument, and a byte swap returns another value.  Thus it
+// marks no arm here, and each arm stays until a pass folds the answer to 0 or 1.  A
+// byte swap of a constant is a constant, and a byte swap of another count is not, so
+// the answer is the same.  The byte swap costs no instruction: only the question
+// reads it.
+//
+// This reads the source of GCC 16.  A later GCC can learn to look through the byte
+// swap.  test_core_known_count runs the shape that failed, and
+// test/shape/check_constant_question.py watches the inliner for both forms.
+[[nodiscard, gnu::always_inline]] inline bool is_known_count_(std::size_t count) noexcept {
+    return __builtin_constant_p(__builtin_bswap64(count));
+}
+
+// True when the size bytes at left and at right are the same.  For a short count that
+// GCC knows, the compare is some units in line, and each unit of a literal is a
+// constant of its compare.  The answer is right for each other count too.
+[[nodiscard, gnu::always_inline]] inline bool equal_in_line_(void const* left, void const* right,
+                                                             std::size_t size) noexcept {
+    return __builtin_memcmp(left, right, size) == 0;
+}
+
+// The same with one call of the equality.
+[[nodiscard, gnu::always_inline]] inline bool equal_by_call_(void const* left, void const* right,
+                                                             std::size_t size) noexcept {
+    return equate_bytes_out_(static_cast<unsigned char const*>(left), static_cast<unsigned char const*>(right), size)
+        .is_equal();
+}
+
+// The same for a count that no type holds.  A count of at most KnownBytes that GCC
+// knows stands in line, and each other count is one call.
 template <std::size_t KnownBytes>
 [[nodiscard, gnu::always_inline]] inline bool equal_bytes_(void const* left, void const* right,
                                                            std::size_t size) noexcept {
-    if (__builtin_constant_p(size) && size <= KnownBytes) return __builtin_memcmp(left, right, size) == 0;
-    return equate_bytes_out_(static_cast<unsigned char const*>(left), static_cast<unsigned char const*>(right), size)
-        .is_equal();
+    if (is_known_count_(size) && size <= KnownBytes) return equal_in_line_(left, right, size);
+    return equal_by_call_(left, right, size);
+}
+
+// The same for a count that a type holds, with no question to GCC.
+template <std::size_t KnownBytes, std::size_t Bytes>
+[[nodiscard, gnu::always_inline]] inline bool equal_constant_bytes_(void const* left, void const* right) noexcept {
+    if constexpr (Bytes <= KnownBytes) {
+        return equal_in_line_(left, right, Bytes);
+    } else {
+        return equal_by_call_(left, right, Bytes);
+    }
 }
 
 }  // namespace foundation::os::detail

@@ -115,6 +115,16 @@ if(CMAKE_BUILD_TYPE MATCHES "Release")
   crucible_script_test(NAME text_equal_shape
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_text_equal.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
 
+  # The compiler itself.  GCC 16 can give a wrong answer for a plain question
+  # about a known count, and is_known_count_ of foundation/core/MemoryCalls.h
+  # asks in a form that keeps each arm.  cmake/probes/constant_question.cpp
+  # includes no header of the project.  The check compiles it with the command
+  # of text_equal.cpp, runs it and reads the summary that the inliner writes, so
+  # a failure names a change of the compiler
+  # (test/shape/check_constant_question.py).
+  crucible_script_test(NAME gcc_constant_question
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_constant_question.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
+
   # The place of the C symbols of memory.  A path that runs over the end of a
   # page of code is slower, and the link order places a symbol.  The check
   # compiles src/foundation/os/Memory.cpp at each x86-64 level and reads the

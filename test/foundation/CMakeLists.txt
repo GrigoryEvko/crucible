@@ -6510,6 +6510,11 @@ target_compile_options(test_core_window_stack_raise PRIVATE -fexceptions -frtti)
 foundation_test(test_core_lap_sealed)
 foundation_test(test_core_algorithms)
 crucible_property_test(test_core_algorithms)
+# The doors that ask GCC if it knows a count keep the arm for each other count.
+# Only a build at -O2 or -O3 puts the functions of the test in line, so a
+# release preset judges the claim and a debug preset runs the same code.
+foundation_test(test_core_known_count)
+target_link_libraries(test_core_known_count PRIVATE fixy)
 # The words of a text: each run of characters with no space and no tab, in
 # order, and the tail after the last word that the cursor gave.
 foundation_test(test_core_word_cursor)

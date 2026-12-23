@@ -131,10 +131,11 @@ template <class IsBelow>
 // equal of the Protocol family (foundation/core/Equatable.h).  A float
 // compares by its bits.  An element whose equal is the compare of its bytes
 // (CompareElement of foundation/core/CopyElement.h), such as an integer, a
-// float or an id, compares its bytes as the raw form.  A short count that GCC
-// knows takes the units of a memcmp in line.  Each other count is one call of the
-// equality of the memory floor, which searches no first difference
-// (equal_bytes_ of foundation/core/MemoryCalls.h).  Complexity: O(n).
+// float or an id, compares its bytes as the raw form.  A short count that the
+// extent of one View or GCC knows takes the units of a memcmp in line.  Each
+// other count is one call of the equality of the memory floor, which searches no
+// first difference (equal_constant_bytes_ and equal_bytes_ of
+// foundation/core/MemoryCalls.h).  Complexity: O(n).
 template <class T, std::size_t LeftExtent, class U, std::size_t RightExtent>
     requires std::same_as<std::remove_const_t<T>, std::remove_const_t<U>> && Equatable<std::remove_const_t<T>>
 [[nodiscard]] constexpr bool equal(View<T, LeftExtent> left, View<U, RightExtent> right) noexcept {
@@ -146,8 +147,15 @@ template <class T, std::size_t LeftExtent, class U, std::size_t RightExtent>
     Element const* const second = first_of_(detail::BaseLayerRead{}, right);
     if constexpr (CompareElement<Element>) {
         if !consteval {
-            return ::foundation::os::detail::equal_bytes_<detail::kInlineEqualBytes>(first, second,
-                                                                                     count * sizeof(Element));
+            // The two counts are the same here, so the extent of one View is the count of both.
+            constexpr std::size_t extent = LeftExtent != dynamic_extent ? LeftExtent : RightExtent;
+            if constexpr (extent != dynamic_extent) {
+                return ::foundation::os::detail::equal_constant_bytes_<detail::kInlineEqualBytes,
+                                                                       extent * sizeof(Element)>(first, second);
+            } else {
+                return ::foundation::os::detail::equal_bytes_<detail::kInlineEqualBytes>(first, second,
+                                                                                         count * sizeof(Element));
+            }
         }
     }
     for (std::size_t index = 0; index < count; ++index) {

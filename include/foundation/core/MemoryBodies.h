@@ -25,11 +25,14 @@ inline namespace CRUCIBLE_SIMD_TARGET {
 // bytes, so each other value stays in its register.  The bit cast gives the
 // operand its pointer type with no reinterpret_cast.  A count that GCC knows
 // and that is at most eight chunks takes its stores in line, and each other
-// count is one call of the body.  The caller gives a first byte that is not
-// null and a count that is not zero.  Complexity: linear in the count.
+// count is one call of the body.  The clear of a secret must lose neither arm,
+// so the question about the count is is_known_count_
+// (foundation/core/MemoryCalls.h), which keeps both.  The caller gives a first
+// byte that is not null and a count that is not zero.  Complexity: linear in the
+// count.
 [[gnu::always_inline]] inline void clear_kept(void* first, std::size_t count) noexcept {
     unsigned char* const bytes = static_cast<unsigned char*>(first);
-    if (__builtin_constant_p(count) && count <= 8 * detail::kMemoryChunkBytes) {
+    if (detail::is_known_count_(count) && count <= 8 * detail::kMemoryChunkBytes) {
         detail::fill_bytes_(bytes, 0, count);
     } else {
         detail::fill_bytes_out_(bytes, 0, count);

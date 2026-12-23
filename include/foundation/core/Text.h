@@ -278,8 +278,9 @@ public:
     [[nodiscard, gnu::always_inline]] friend constexpr bool operator==(TextView left, TextView right) noexcept {
         if (left.size_ != right.size_) return false;
         if !consteval {
-            // The two counts are the same here, so the one that GCC knows is the count of both.
-            std::size_t const count = __builtin_constant_p(right.size_) ? right.size_ : left.size_;
+            // The two counts are the same here, so the one that GCC knows is the count of both.  A literal
+            // becomes a TextView before the call, so its count is in no type.
+            std::size_t const count = ::foundation::os::detail::is_known_count_(right.size_) ? right.size_ : left.size_;
             return ::foundation::os::detail::equal_bytes_<detail::kInlineTextBytes>(left.first_, right.first_, count);
         }
         for (std::size_t index = 0; index < left.size_; ++index) {
