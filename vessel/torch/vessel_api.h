@@ -528,7 +528,11 @@ enum {
     // the plan.  The error of the eager forward has the class that a caller
     // catches, such as an IndexError, so the caller runs the forward eagerly.
     // crucible_dispatch_last_error gives the text of the error of the kernel.
-    CRUCIBLE_REPLAY_KERNEL_ERROR = 14
+    CRUCIBLE_REPLAY_KERNEL_ERROR = 14,
+    // No follow compared the plan on other inputs than those of its prepare,
+    // and the input bytes of the call are other ones.  No op ran, and the
+    // caller sends the call to a follow.
+    CRUCIBLE_REPLAY_UNPROVEN = 15
 };
 
 // Extended dispatch with scalar arguments and op flags, with its arguments in

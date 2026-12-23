@@ -2669,6 +2669,32 @@ template <class IsSame>
     return false;
 }
 
+// True when holds gives true for each position below count.  The walk stops at
+// the first false.  Linear in count.
+template <class Holds>
+[[nodiscard]] static bool holds_below(std::size_t count, Holds&& holds) {
+    for (std::size_t position = 0; position < count; ++position) {
+        if (!holds(position)) return false;
+    }
+    return true;
+}
+
+// The outcome of a call for its input bytes: run() for a proven plan.  A call
+// of a plan that no follow proved compares its input bytes with those of the
+// prepare (has_warm_bytes).  Equal bytes run, because they can only give the
+// result that the first follows compared.  Other bytes give refuse() for the
+// use answer.  A follow runs on them after prove(), and its caller drops the
+// plan when the compare with the eager forward fails.
+template <class HasWarmBytes, class Refuse, class Prove, class Run>
+[[nodiscard]] static uint32_t run_on_inputs(bool is_proven, ReplayUse use, HasWarmBytes&& has_warm_bytes,
+                                            Refuse&& refuse, Prove&& prove, Run&& run) {
+    if (!is_proven && !has_warm_bytes()) [[unlikely]] {
+        if (use == ReplayUse::answer) return refuse();
+        prove();
+    }
+    return run();
+}
+
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[replay-calls-aten]: the replay calls the ATen kernels of a region through the dispatcher of PyTorch")
 
 // The tensors of one call of a plan by their position: first the parameters
@@ -3084,10 +3110,18 @@ struct ReplayKernels {
     return kernels;
 }
 
+// The outcome of a call that runs no op, after the table dropped each tensor.
+// Linear in the values.
+[[nodiscard]] static uint32_t refuse_call(ReplayKernels& kernels, uint32_t outcome) noexcept {
+    for (at::Tensor& held : kernels.table)
+        held.reset();
+    return outcome;
+}
+
 // The table takes the tensor of each source of a call, and true, when each
 // source has the place of the prepare and each bound source the storage of
-// the prepare.  Else the table holds no tensor, and false.  Each tensor takes
-// one reference.  Linear in the sources and their ranks.
+// the prepare.  Else false, and the caller refuses the call (refuse_call).
+// Each tensor takes one reference.  Linear in the sources and their ranks.
 [[nodiscard]] static bool bind_call_sources(ReplayKernels& kernels, ::fixy::View<SlotSource const> sources,
                                             CallTensors const& call) {
     for (SlotSource const& source : sources) {
@@ -3099,32 +3133,25 @@ struct ReplayKernels {
                     return key == held;
                 });
         }
-        if (!is_bindable) {
-            for (at::Tensor& bound : kernels.table)
-                bound.reset();
-            return false;
-        }
+        if (!is_bindable) return false;
         kernels.table[source.value] = tensor;
     }
     return true;
 }
 
 // The ops of a plan, at the CPU key, with the Crucible key excluded, so no
-// op of the replay reaches the Vigil.  The table takes the tensor of each
-// source first, and a source that left the place or the storage of the
-// prepare gives BINDING with no op run.  result takes the tensor of the value
-// that the followed forward returned.
+// op of the replay reaches the Vigil.  The table holds the tensor of each
+// source of the call (bind_call_sources).  result takes the tensor of the
+// value that the followed forward returned.
 //
 // The table drops each tensor right after its last op (OpCall::released), so a
 // replay holds no more memory than the eager forward, and the plan holds no
 // tensor between two calls.  An error of PyTorch leaves tensors in the table,
 // and the caller drops the plan.  The table holds one tensor for each value of
 // the plan, so a view and its base are two tensors of one storage, and an op
-// that writes in place writes the bytes of both.  Linear in the sources, the
-// ops and the arguments of each.
-[[nodiscard]] static uint32_t run_kernels(ReplayKernels& kernels, ::fixy::View<SlotSource const> sources,
-                                          uint32_t result_value, CallTensors const& tensors, at::Tensor& result) {
-    if (!bind_call_sources(kernels, sources, tensors)) return CRUCIBLE_REPLAY_BINDING;
+// that writes in place writes the bytes of both.  Linear in the ops and the
+// arguments of each.
+[[nodiscard]] static uint32_t run_kernels(ReplayKernels& kernels, uint32_t result_value, at::Tensor& result) {
     const c10::impl::ExcludeDispatchKeyGuard no_crucible{c10::DispatchKey::Crucible};
     const c10::DispatchKeySet cpu{c10::DispatchKey::CPU};
     for (OpCall const& call : kernels.calls) {
@@ -3160,6 +3187,12 @@ struct ReplayKernels {
 //
 // The plan holds copies and op handles, and no part of the region, so the
 // region can end before it.
+//
+// warm_inputs holds a copy of each argument of the prepare until a follow
+// proves the plan on other bytes (run_plan).  The first follows of a plan
+// compare the replay with the eager forward on the inputs of the prepare, and
+// inputs such as zeros can give equal bits for a wrong plan.  An empty list
+// marks a proven plan.
 struct ReplayPlan {
     CrucibleHandle handle = 0;
     uint64_t content_hash = 0;
@@ -3168,6 +3201,7 @@ struct ReplayPlan {
     uint32_t n_args = 0;
     BoundSources sources{};
     ReplayKernels kernels{};
+    std::vector<at::Tensor> warm_inputs{};
 };
 
 // The plans, one for each slot of the table of the Vigils
@@ -3263,19 +3297,55 @@ static void drop_plan(CrucibleHandle handle) noexcept {
     });
 }
 
+// A copy of the bytes of each argument of a prepare, each in one run of memory.
+// The copies run with the Crucible key excluded, so no op of them reaches the
+// Vigil.  Linear in the bytes.
+[[nodiscard]] static std::vector<at::Tensor> copy_inputs(std::span<at::Tensor const> args) {
+    const c10::impl::ExcludeDispatchKeyGuard no_crucible{c10::DispatchKey::Crucible};
+    std::vector<at::Tensor> copies(args.begin(), args.end());
+    for (at::Tensor& copy : copies)
+        copy = copy.clone(at::MemoryFormat::Contiguous);
+    return copies;
+}
+
+// The bytes of a tensor that lies in one run of memory.
+[[nodiscard]] static ::fixy::View<std::byte const> bytes_in(at::Tensor const& tensor) {
+    return ::fixy::mint_foreign_view(static_cast<std::byte const*>(tensor.const_data_ptr()),
+                                     ::fixy::ElementCount{tensor.nbytes()});
+}
+
+// True when each argument of a call has the bytes of its copy.  Each argument
+// has the place of the prepare, so the two have one count of bytes.  The
+// compare stops at the first difference.  An argument that does not lie in one
+// run of memory takes a copy first.  Linear in the bytes up to the difference.
+[[nodiscard]] static bool has_warm_inputs(std::vector<at::Tensor> const& copies, std::span<at::Tensor const> args) {
+    const c10::impl::ExcludeDispatchKeyGuard no_crucible{c10::DispatchKey::Crucible};
+    return holds_below(args.size(), [&copies, args](std::size_t position) {
+        const at::Tensor run = args[position].contiguous();
+        return ::fixy::equal(bytes_in(run), bytes_in(copies[position]));
+    });
+}
+
 // One forward through a plan (run_replay), with the tensor arguments of the
 // call and the bound tensors of the prepare.  The caller checked the key of
 // the plan.  The arguments must be distinct tensors, each source must have the
 // place of the prepare, and each bound source its storage, else BINDING and no
-// op runs.  Linear in the sources, the ops and the arguments of each, and
-// quadratic in the arguments of the call.
-[[nodiscard]] static uint32_t run_plan(ReplayPlan& plan, std::span<at::Tensor const> args, at::Tensor& result) {
+// op runs.  A plan that no follow proved gives UNPROVEN and runs no op for
+// other input bytes than those of the prepare (run_on_inputs), and the caller
+// sends the call to a follow.  Linear in the sources, the ops and the arguments
+// of each, and quadratic in the arguments of the call.
+[[nodiscard]] static uint32_t run_plan(ReplayPlan& plan, std::span<at::Tensor const> args, ReplayUse use,
+                                       at::Tensor& result) {
     if (args.size() != plan.n_args || has_equal_arguments(args)) return CRUCIBLE_REPLAY_BINDING;
     if (read_dispatch_state() != plan.state) return CRUCIBLE_REPLAY_DISPATCH_STATE;
     const ::fixy::View<SlotSource const> sources =
         plan.sources.sources.view().window(0, plan.sources.count).expect("the sources of the plan");
     const CallTensors call{.bound = plan.kernels.bound, .args = args};
-    return run_kernels(plan.kernels, sources, plan.sources.result_value, call, result);
+    if (!bind_call_sources(plan.kernels, sources, call)) return refuse_call(plan.kernels, CRUCIBLE_REPLAY_BINDING);
+    return run_on_inputs(
+        plan.warm_inputs.empty(), use, [&plan, args] { return has_warm_inputs(plan.warm_inputs, args); },
+        [&plan] { return refuse_call(plan.kernels, CRUCIBLE_REPLAY_UNPROVEN); }, [&plan] { plan.warm_inputs.clear(); },
+        [&plan, &result] { return run_kernels(plan.kernels, plan.sources.result_value, result); });
 }
 
 // The prepare of the plan of the replayed region for the tensors of the call,
@@ -3298,10 +3368,12 @@ static void drop_plan(CrucibleHandle handle) noexcept {
                     .n_bound = 0,
                     .n_args = 0,
                     .sources = {},
-                    .kernels = {}};
+                    .kernels = {},
+                    .warm_inputs = {}};
     const uint32_t outcome = prepare_plan(region, block, vigil, fg, alloc, plan, refused_op);
     if (outcome != CRUCIBLE_REPLAY_DONE) return outcome;
     plan.kernels.bound.assign(block.bound.begin(), block.bound.end());
+    plan.warm_inputs = copy_inputs(block.args);
     replay_plans.set(plan_index_of(handle), ::fixy::Option<ReplayPlan>::some(std::move(plan)));
     return CRUCIBLE_REPLAY_DONE;
 }
@@ -3309,14 +3381,14 @@ static void drop_plan(CrucibleHandle handle) noexcept {
 // One forward through the plan of the handle, when content_hash is the key of
 // the plan (published_hash_of), else STALE.  The plan leaves its slot for the
 // run, so an error of PyTorch drops it, and the next call is STALE.
-[[nodiscard]] static uint32_t replay_entry(CrucibleHandle handle, std::span<at::Tensor const> args,
+[[nodiscard]] static uint32_t replay_entry(CrucibleHandle handle, std::span<at::Tensor const> args, ReplayUse use,
                                            uint64_t content_hash, at::Tensor& result) {
     const std::size_t index = plan_index_of(handle);
     if (index >= replay_plans.size()) return CRUCIBLE_REPLAY_STALE;
     CRUCIBLE_LET_ELSE(plan, replay_plans.exchange(index, ::fixy::Option<ReplayPlan>{::fixy::none}),
                       uint32_t{CRUCIBLE_REPLAY_STALE});
     const bool is_current = plan.handle == handle && plan.content_hash == content_hash;
-    const uint32_t outcome = is_current ? run_plan(plan, args, result) : uint32_t{CRUCIBLE_REPLAY_STALE};
+    const uint32_t outcome = is_current ? run_plan(plan, args, use, result) : uint32_t{CRUCIBLE_REPLAY_STALE};
     replay_plans.set(index, ::fixy::Option<ReplayPlan>::some(std::move(plan)));
     return outcome;
 }
@@ -3399,11 +3471,12 @@ ReplayStatus prepare_replay(CrucibleHandle handle, std::span<at::Tensor const> b
     return status;
 }
 
-ReplayStatus run_replay(CrucibleHandle handle, std::span<at::Tensor const> args, at::Tensor& result) noexcept {
+ReplayStatus run_replay(CrucibleHandle handle, std::span<at::Tensor const> args, ReplayUse use,
+                        at::Tensor& result) noexcept {
     return enter_replay(handle, published_hash_of,
-                        [handle, args, &result](crucible::Vigil& /*vigil*/, crucible::VigilFgCtx const& /*fg*/,
-                                                uint64_t content_hash) -> uint32_t {
-                            return replay_entry(handle, args, content_hash, result);
+                        [handle, args, use, &result](crucible::Vigil& /*vigil*/, crucible::VigilFgCtx const& /*fg*/,
+                                                     uint64_t content_hash) -> uint32_t {
+                            return replay_entry(handle, args, use, content_hash, result);
                         });
 }
 

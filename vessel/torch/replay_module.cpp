@@ -26,7 +26,13 @@
 //       refused the call.  An argument whose class is not torch.Tensor or
 //       torch.nn.Parameter itself, that has another of the two classes than at
 //       the prepare, or that holds an attribute gives BINDING.  An error of a
-//       kernel gives KERNEL_ERROR and drops the plan.
+//       kernel gives KERNEL_ERROR and drops the plan.  While no follow proved
+//       the plan, a call whose input bytes differ from those of the prepare
+//       gives UNPROVEN and runs no op.
+//   follow(handle, *args) -> Tensor | int
+//       The same forward for a compare with the eager one.  It runs on each
+//       input, and input bytes that differ from those of the prepare make the
+//       plan a proven one.  The caller drops the plan when the compare fails.
 //   is_plain_call(*args) -> bool
 //       Whether a replay can stand for a forward of these arguments on the
 //       calling thread: the class of each argument is torch.Tensor or
@@ -653,10 +659,11 @@ static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t
     return prepare_result(status);
 }
 
-// replay(handle, *args) -> Tensor | int.
-static PyObject* replay(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
+// One forward through the plan for a call of Python, whose arguments are the
+// handle and the tensors of the forward: the body of replay and of follow.
+static PyObject* run_call(PyObject* const* args, Py_ssize_t nargs, crucible::vessel::replay::ReplayUse use) {
     if (nargs < 1) {
-        PyErr_SetString(PyExc_TypeError, "replay takes a handle and the tensor arguments of the forward");
+        PyErr_SetString(PyExc_TypeError, "a replay takes a handle and the tensor arguments of the forward");
         return nullptr;
     }
     CrucibleHandle handle = 0;
@@ -681,10 +688,20 @@ static PyObject* replay(PyObject* /*module*/, PyObject* const* args, Py_ssize_t 
         return PyLong_FromUnsignedLong(CRUCIBLE_REPLAY_BINDING);
     at::Tensor result;
     const crucible::vessel::replay::ReplayStatus status = status_of_run(
-        crucible::vessel::replay::run_replay(handle, std::span<at::Tensor const>{tensors.data(), count}, result));
+        crucible::vessel::replay::run_replay(handle, std::span<at::Tensor const>{tensors.data(), count}, use, result));
     if (status.handle_status != CRUCIBLE_HANDLE_LIVE) return raise_status(status.handle_status);
     if (status.outcome != CRUCIBLE_REPLAY_DONE) return PyLong_FromUnsignedLong(status.outcome);
     return THPVariable_Wrap(std::move(result));
+}
+
+// replay(handle, *args) -> Tensor | int.
+static PyObject* replay(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
+    return run_call(args, nargs, crucible::vessel::replay::ReplayUse::answer);
+}
+
+// follow(handle, *args) -> Tensor | int.
+static PyObject* follow(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
+    return run_call(args, nargs, crucible::vessel::replay::ReplayUse::compare);
 }
 
 // is_plain_call(*args) -> bool.  Linear in the arguments.
@@ -809,11 +826,13 @@ static void free_module(void* /*module*/) {
 
 // The methods of the module.  _PyCFunction_CAST of CPython gives a fast-call
 // function the type of the slot of a method.
-CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 9> methods{{
+CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 10> methods{{
     {"prepare", _PyCFunction_CAST(prepare), METH_FASTCALL,
      "Build the plan of the active region, and watch the pinned dicts."},
     {"replay", _PyCFunction_CAST(replay), METH_FASTCALL,
      "Run one forward through the plan: the output tensor, or the outcome that refused the call."},
+    {"follow", _PyCFunction_CAST(follow), METH_FASTCALL,
+     "Run one forward through the plan for a compare with the eager forward, which proves the plan."},
     {"is_plain_call", _PyCFunction_CAST(is_plain_call), METH_FASTCALL,
      "Whether a replay can stand for a forward of the arguments on the calling thread."},
     {"has_plain_classes", _PyCFunction_CAST(has_plain_classes), METH_FASTCALL,

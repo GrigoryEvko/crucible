@@ -635,6 +635,17 @@ def result_of(case: Case, model: Net, inputs: tuple[torch.Tensor, ...]) -> Any:
     return result.to_dense() if isinstance(result, torch.Tensor) and result.is_sparse else result
 
 
+def with_other_bytes(tensor: torch.Tensor) -> torch.Tensor:
+    """Return a tensor whose values differ, and are still indexes of the weight for integers.
+
+    It has the sizes, the strides and the storage offset of the tensor, such as
+    those of an imaginary part, so a replay binds it.
+    """
+    values = tensor + 0.5 if tensor.is_floating_point() or tensor.is_complex() else (tensor + 1) % WIDTH
+    storage = torch.empty(tensor.untyped_storage().nbytes() // tensor.element_size(), dtype=tensor.dtype)
+    return storage.as_strided(tensor.size(), tensor.stride(), tensor.storage_offset()).copy_(values)
+
+
 def judge_case(case: Case) -> list[str]:
     """Warm the forward of a case, call it on another input, and return one line for each problem."""
     torch.manual_seed(SEED)
@@ -656,6 +667,8 @@ def judge_case(case: Case) -> list[str]:
         # The verify, which prepares the plan, and the first follows of it.
         for _ in range(1 + ReplayFollow().first):
             model(*warm)
+        # The first call with other bytes is a follow, which proves the plan.
+        model(*map(with_other_bytes, warm))
         prepares = {outcome for outcome, count in ctx.prepare_outcomes.items() if count}
         if case.change is not None:
             case.change(model)

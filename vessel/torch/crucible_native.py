@@ -623,6 +623,8 @@ class ReplayOutcome(enum.IntEnum):
     DYNAMIC_SHAPE = 13
     # A kernel of the plan raised an error, and the plan is gone.  The eager forward raises its own error.
     KERNEL_ERROR = 14
+    # The plan is new, and the input bytes differ from those of its prepare.  The call runs as a follow.
+    UNPROVEN = 15
 
 
 # Each outcome at the index of its value, for the read of an outcome on each
@@ -661,6 +663,14 @@ class ReplayFollow:
     A follow runs at each of the first `first` calls after a plan is built, and
     then at each call whose count since the build is a multiple of `every`.
     The schedule is a counter, so it is the same on each run.
+
+    The proof of a plan: the first follows can all run on one input, and an
+    input such as zeros can give equal bits for a wrong plan.  So the first
+    call whose input bytes differ from those of the prepare is a follow too,
+    whatever its place in the schedule (UNPROVEN).  Until then, each replay
+    answers a call with the input bytes that the first follows compared.  Such
+    a call compares its input bytes with a copy, up to the first difference.
+    A proven plan holds no copy and compares no input.
 
     The window: a change that the pins miss gives a wrong replay result for at
     most every - 1 calls, until the next follow sees it.  The text of
@@ -2908,9 +2918,10 @@ class CrucibleNative:
            cell, the class and the __dict__ of each object, the plan key, the
            storage and the layout of each tensor, grad mode, inference mode,
            the default element type and autocast, and gives the output
-           tensor.  A call that the schedule of follow
-           names runs as a follow: a replay, then an eager forward that must
-           run one iteration of the region and give the same bits.  A follow
+           tensor.  A call that the schedule of follow names, and the first
+           call with other input bytes than the prepare, runs as a follow: a
+           replay, then an eager forward that must run one iteration of the
+           region and give the same bits.  A follow
            that diverges drops the plan, so no replay result returns until
            follow.first follows of a new plan pass.  After
            FOLLOW_DIVERGENCES_TO_EAGER divergent follows in a row, the module
@@ -3121,8 +3132,13 @@ class CrucibleNative:
                           "Crucible: report it with the code of the forward", type(model).__name__, error)
             return result
 
-        def follow_call(*args: Any) -> Any:
+        def follow_call(is_proof: bool, *args: Any) -> Any:
             """Run the call as a follow of the plan, and drop the plan when the call shows a divergence.
+
+            is_proof is True for the first call whose input bytes differ from
+            those of the prepare (UNPROVEN).  Before it, each replay had the
+            inputs of the prepare, which the first follows compared, so a
+            divergence of this follow returned no wrong tensor to a caller.
 
             The replay runs first.  An outcome other than DONE, such as STALE
             after a write to a watched dict, is no follow: the call counts the
@@ -3137,9 +3153,9 @@ class CrucibleNative:
             runs eagerly for the rest of the session.
             """
             try:
-                replayed = replay(self._handle, *args)
+                replayed = module.follow(self._handle, *args)
             except handle_status_error as error:
-                check_handle_status(error.args[0], "_crucible_replay.replay")
+                check_handle_status(error.args[0], "_crucible_replay.follow")
                 raise
             if type(replayed) is int:
                 return run_after_refusal(REPLAY_OUTCOMES[replayed], *args)
@@ -3161,7 +3177,12 @@ class CrucibleNative:
             # comes before each replay of the plan, so no caller got a wrong
             # tensor.
             returned = min(since_prepare[0] - 1 - follow.first, follow.every - 1)
-            if returned > 0:
+            if is_proof:
+                log.error(
+                    "a new plan of %s gives another result than the eager forward on the first inputs that differ from "
+                    "those of its prepare. The session drops the plan, and no call returned a wrong result. That is a "
+                    "defect of Crucible: report it with the code of the forward (ReplayFollow)", type(model).__name__)
+            elif returned > 0:
                 log.error(
                     "a sampled follow of %s found a replay that differs from the eager forward, so the results of up "
                     "to %d calls before it can be wrong. The forward read state that the pins of the replay missed. "
@@ -3188,7 +3209,7 @@ class CrucibleNative:
                 if not is_plain_call(*args):
                     return run_eagerly(*args)
                 since_prepare[0] = calls + 1
-                return follow_call(*args)
+                return follow_call(False, *args)
             since_prepare[0] = calls + 1
             try:
                 result = replay(self._handle, *args)
@@ -3198,6 +3219,9 @@ class CrucibleNative:
             if type(result) is not int:
                 outcomes[done] += 1
                 return result
+            if result == ReplayOutcome.UNPROVEN:
+                outcomes[ReplayOutcome.UNPROVEN] += 1
+                return follow_call(True, *args)
             return run_after_refusal(REPLAY_OUTCOMES[result], *args)
 
         model.forward = forward

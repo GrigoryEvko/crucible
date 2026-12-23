@@ -44,6 +44,16 @@ struct ReplayStatus {
     crucible::SchemaHash refused_op{};
 };
 
+// What the caller does with the result of a replay.
+enum class ReplayUse : uint8_t {
+    // The result answers the call, so the plan must be proven for its inputs.
+    answer,
+    // A follow compares the result with the eager forward, so a plan that no
+    // follow proved runs on each input, and other input bytes than those of
+    // the prepare prove it.
+    compare,
+};
+
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[replay-calls-aten-kernels-region]: the replay calls the ATen kernels of a region through the dispatcher of PyTorch")
 
 // The plan of the replayed region of the Vigil of handle for the parameters
@@ -59,8 +69,10 @@ CRUCIBLE_API ReplayStatus prepare_replay(CrucibleHandle handle, std::span<at::Te
 // One forward through the plan of handle for the tensor arguments args.  With
 // the outcome DONE, result holds the tensor of the value that the followed
 // forward returned.  Each other outcome leaves result undefined, and wrote no
-// argument, no parameter and no buffer.
-CRUCIBLE_API ReplayStatus run_replay(CrucibleHandle handle, std::span<at::Tensor const> args,
+// argument, no parameter and no buffer.  A plan that no follow proved gives
+// UNPROVEN for the use answer when the input bytes are not those of the
+// prepare.
+CRUCIBLE_API ReplayStatus run_replay(CrucibleHandle handle, std::span<at::Tensor const> args, ReplayUse use,
                                      at::Tensor& result) noexcept;
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

@@ -96,6 +96,13 @@ covers the rest (ReplayFollow):
                   one, so the type watch sees each change
     stale follow  a write to a watched dict that a follow meets counts as
                   STALE and verifies, so the follows go on with a new plan
+    proof         the first follows run on the inputs of the warm-up, and the
+                  first call with other input bytes is a follow too.  Before
+                  it, a call with the bytes of the warm-up replays, and after
+                  it, each input replays
+    wrong plan    a plan that holds the two arguments in the wrong order passes
+                  the follows on equal arguments.  The first call with other
+                  bytes finds it, and the caller gets the eager result
     follow after ops of the script
                   ops of the script between two forwards make the Vigil replay
                   no region for a time.  A follow in that time compares the
@@ -613,6 +620,69 @@ with CrucibleNative() as ctx:
     after = ctx.replay_counts()
     print(f"the follow counts the STALE replay: {stale(ctx) == stale_before + 1}", flush=True)
     print(f"the follows go on with a new plan: {after['follow_calls'] - counts['follow_calls'] == 3}", flush=True)
+print("the child ended", flush=True)
+"""
+
+# The first call with other input bytes than the prepare is a follow, and it
+# proves the plan.  The calls before it have the bytes of the prepare.
+PROOF = PRELUDE + """
+class Net(Linear):
+    def forward(self, x):
+        return self.lin(x).relu()
+
+model = Net().eval()
+zeros = torch.zeros(8, 16)
+first, second = torch.randn(8, 16), torch.randn(8, 16)
+with CrucibleNative() as ctx:
+    wrap_and_verify(ctx, model, zeros)
+    before, follows = done(ctx), ctx.replay_counts()["follow_calls"]
+    with torch.no_grad():
+        model(zeros)
+        model(torch.zeros(8, 16))
+        print(f"the bytes of the prepare replay: {done(ctx) == before + 2}", flush=True)
+        model(first)
+        unproven = ctx.replay_outcomes[ReplayOutcome.UNPROVEN]
+        print(f"the first other bytes are a follow: {unproven == 1 and done(ctx) == before + 2}", flush=True)
+        counts = ctx.replay_counts()
+        print(f"the follow agrees: {(counts['follow_calls'] - follows, counts['follow_divergences']) == (1, 0)}", flush=True)
+        result = model(second)
+        model(first)
+        print(f"the proven plan replays each input: {done(ctx) == before + 4}", flush=True)
+        with ctx.unrecorded():
+            print(f"the replay gives the bits of eager: {torch.equal(result, model.lin(second).relu())}", flush=True)
+print("the child ended", flush=True)
+"""
+
+# A wrong plan: the prepare gets the two arguments of the forward in the wrong
+# order.  The two are equal in the warm-up, so its follows see no difference.
+WRONG_PLAN = PRELUDE + """
+class Net(nn.Module):
+    def forward(self, left, right):
+        return torch.sub(left * 3.0 + 1.0, right * 2.0 + 1.0).relu()
+
+model = Net().eval()
+ones = (torch.ones(8, 16), torch.ones(8, 16))
+other = (torch.randn(8, 16), torch.randn(8, 16))
+with CrucibleNative() as ctx:
+    prepare = ctx._dispatch.replay_prepare
+    ctx._dispatch.replay_prepare = lambda handle, pins, args, *rest: prepare(handle, pins, args[::-1], *rest)
+    ctx.enable_region_replay(model)
+    with torch.no_grad():
+        for _ in range(64):
+            model(*ones)
+            ctx.flush()
+            if ctx.is_compiled():
+                break
+        for _ in range(8):
+            model(*ones)
+        before = ctx.replay_counts()["follow_divergences"]
+        print(f"the follows on the warm-up see nothing: {before == 0 and done(ctx) > 0}", flush=True)
+        result = model(*other)
+        with ctx.unrecorded():
+            eager = torch.sub(other[0] * 3.0 + 1.0, other[1] * 2.0 + 1.0).relu()
+            print(f"the first other input gives the eager result: {torch.equal(result, eager)}", flush=True)
+    after = ctx.replay_counts()["follow_divergences"]
+    print(f"the follow finds the wrong plan: {after == 1}", flush=True)
 print("the child ended", flush=True)
 """
 
@@ -1251,6 +1321,12 @@ CASES = {
     "type dict": (TYPE_DICT, STATE_CHANGE_LINES),
     "stale follow": (STALE_FOLLOW, ("the follow counts the STALE replay: True",
                                     "the follows go on with a new plan: True")),
+    "proof of a plan": (PROOF, ("the bytes of the prepare replay: True", "the first other bytes are a follow: True",
+                                "the follow agrees: True", "the proven plan replays each input: True",
+                                "the replay gives the bits of eager: True")),
+    "wrong plan": (WRONG_PLAN, ("the follows on the warm-up see nothing: True",
+                                "the first other input gives the eager result: True",
+                                "the follow finds the wrong plan: True")),
     "follow after ops of the script": (FOLLOW_AFTER_OPS, ("the Vigil replays no region: True",
                                                           "the two calls are follows: True",
                                                           "no follow diverged: True")),
