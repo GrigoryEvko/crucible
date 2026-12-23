@@ -6,8 +6,9 @@
 // increment + ONE jne on the hot path. No ring, no fingerprint, no
 // multiply.
 //
-// Six Reports: steady-state, boundary-every-100, cold-start build,
-// match-advance, reset, and a 1000-op tight loop. Each scenario gets
+// Eight Reports: steady-state, boundary-every-100, cold-start build,
+// match-advance, reset, a 1000-op tight loop, and the exit of a forward of
+// 5000 ops with other keys and with equal keys. Each scenario gets
 // a freshly warmed detector so the bench observes the right phase.
 
 #include <cstddef>
@@ -131,6 +132,44 @@ struct FreshRow {
     IterationDetector detector{};
 };
 
+// The count of the ops of the forward of the rows of the exits.
+constexpr uint32_t FORWARD_LEN = 5000;
+
+// A detector that holds the newest forwards of FORWARD_LEN ops.  Each step
+// gives it one op and ends the forward of the newest FORWARD_LEN ops, so each
+// forward has its own keys when the ops are random, and the same keys when each
+// op is one op.  The detector compares fingerprints, so the place of the
+// different op in the forward changes nothing.
+struct ForwardRow {
+    IterationDetector detector{};
+    uint64_t next_op = 0;
+
+    explicit ForwardRow(SchemaHash first) noexcept {
+        for (uint32_t op = 0; op < FORWARD_LEN; ++op)
+            give(first);
+        for (uint32_t forward = 0; forward < 2 * IterationDetector::FORWARDS_HELD; ++forward)
+            (void)end_forward(first);
+    }
+
+    void give(SchemaHash hash) noexcept {
+        (void)detector.check(kAlloc, hash);
+        ++next_op;
+    }
+
+    [[nodiscard]] bool end_forward(SchemaHash hash) noexcept {
+        detector.note_mark(IterationDetector::MarkKind::forward_entry, next_op, next_op + 1 - FORWARD_LEN);
+        give(hash);
+        return detector.end_forward(
+            {.length = FORWARD_LEN, .model = IterationDetector::ModelNumber{0}, .is_whole = true, .pad = {}});
+    }
+};
+
+// A row of the exits that gives the op at the next position of the pool.
+struct OtherForwardRow {
+    ForwardRow forwards{SchemaHash{splitmix64()}};
+    uint32_t hash_idx = 0;
+};
+
 }  // namespace
 
 int main() {
@@ -144,7 +183,7 @@ int main() {
 
     init_random_hashes();
 
-    ::fixy::FixedArray<bench::Report, 6> reports{
+    ::fixy::FixedArray<bench::Report, 8> reports{
         // 1. Steady state — no boundary, ~99.5% of real calls. Hot path
         // is one cmp + one inc, everything in the same cache line.
         // The mask keeps the position below NUM_HASHES, so the compiler
@@ -224,6 +263,27 @@ int main() {
                     bench::do_not_optimize(b);
                     row.hash_idx++;
                 }
+            }),
+
+        // 7. One op and the exit of a forward of 5000 ops that equals none of
+        // the held forwards: a fingerprint for each held one.
+        bench::run_in_home(
+            "end_forward() 5000 ops, other keys", []() noexcept { return OtherForwardRow{}; },
+            [](OtherForwardRow& row) noexcept {
+                bool b = row.forwards.end_forward(
+                    random_hashes.at(::fixy::Index<NUM_HASHES>::check(row.hash_idx & (NUM_HASHES - 1))
+                                         .expect("a mask of the low bits stays below NUM_HASHES")));
+                bench::do_not_optimize(b);
+                row.hash_idx++;
+            }),
+
+        // 8. One op and the exit of a forward of 5000 ops that equals the last
+        // one: the compare reads each key of the two.
+        bench::run_in_home(
+            "end_forward() 5000 ops, equal keys", []() noexcept { return ForwardRow{SIG.at(::fixy::index<0>())}; },
+            [](ForwardRow& row) noexcept {
+                bool b = row.end_forward(SIG.at(::fixy::index<0>()));
+                bench::do_not_optimize(b);
             }),
     };
 
