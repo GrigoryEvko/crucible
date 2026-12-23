@@ -11625,6 +11625,19 @@ fixy_neg_compile_test(neg_closure_keeps_a_view_of_a_capture_past_its_end
   "neg_closure_keeps_a_view_of_a_capture_past_its_end\\.cpp:21:[0-9]+: error: this use reads a borrow of rows in window after the end of the scope of rows"
   "this call keeps the borrow in the object that the use reads later")
 
+# A body of the unit can keep a View of a local in an object of the caller, with no mark
+# on its parameter: a member function that gets the local, the same one behind a Ref, and
+# an arm of match.
+fixy_neg_compile_test(neg_body_keeps_a_view_of_a_local_behind_a_ref
+  "neg_body_keeps_a_view_of_a_local_behind_a_ref\\.cpp:29:[0-9]+: error: this function stores a borrow of the local rows into the parameter window"
+  "a body that this call reaches keeps the borrow in that object")
+fixy_neg_compile_test(neg_body_keeps_a_view_of_a_local_in_an_object_of_the_caller
+  "neg_body_keeps_a_view_of_a_local_in_an_object_of_the_caller\\.cpp:27:[0-9]+: error: this function stores a borrow of the local rows into the parameter window"
+  "a body that this call reaches keeps the borrow in that object")
+fixy_neg_compile_test(neg_arm_keeps_a_view_of_a_local_in_an_object_of_the_caller
+  "neg_arm_keeps_a_view_of_a_local_in_an_object_of_the_caller\\.cpp:20:[0-9]+: error: this function stores a borrow of the local rows into the object of the member function"
+  "a body that this call reaches keeps the borrow in that object")
+
 # A door that ends an element of a list or a text ends each older View of it, also
 # when an element has no end of its own and when a member function calls the door.
 fixy_neg_compile_test(neg_view_of_a_list_counts_a_taken_element

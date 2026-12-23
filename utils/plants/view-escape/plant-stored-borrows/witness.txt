@@ -110,6 +110,36 @@ error holders src/holders.cpp:58 | this function stores a borrow of the local li
 error holders src/holders.cpp:63 | this function stores a borrow of the local list into the parameter library, and the borrowed object can end before the object that keeps the borrow
 text holders | the call counts as a store, because the object can keep a value of this type
 
+# In the unit frame_stores a body of the unit keeps a View of a local in an object of the
+# caller, and no parameter has a mark: a member function (49), an assignment operator
+# (54), a function that gives the local on (59), a parameter by value (67), a part of a
+# local (71), a closure that captures the two (84) and an arm of match (91).  A local that
+# holds a View of a second local lends that second local (78).  A View by value (64) is a
+# store by its type alone, as in the unit holders.  A reading of the marks alone gives the
+# line 64 and no other line.
+compile frame_stores src/frame_stores.cpp
+flag frame_stores -freflection
+exit frame_stores fail
+finding frame_stores view-escape stored-borrow src/frame_stores.cpp:49:13 | borrow of the local items into the parameter out
+finding frame_stores view-escape stored-borrow src/frame_stores.cpp:54:11 | borrow of the local items into the parameter out
+finding frame_stores view-escape stored-borrow src/frame_stores.cpp:59:28 | borrow of the local items into the parameter out
+finding frame_stores view-escape stored-borrow src/frame_stores.cpp:64:18 | borrow of the local items into the parameter out
+finding frame_stores view-escape stored-borrow src/frame_stores.cpp:67:85 | borrow of the parameter items into the parameter out
+finding frame_stores view-escape stored-borrow src/frame_stores.cpp:71:19 | borrow of the local table into the parameter out
+finding frame_stores view-escape stored-borrow src/frame_stores.cpp:78:23 | borrow of the local items into the parameter out
+finding frame_stores view-escape stored-borrow src/frame_stores.cpp:84:9 | borrow of the local items into the parameter out
+finding frame_stores view-escape stored-borrow src/frame_stores.cpp:91:21 | borrow of the local items into the object of the member function
+error frame_stores src/frame_stores.cpp:49 | this function stores a borrow of the local items into the parameter out, and the borrowed object can end before the object that keeps the borrow
+error frame_stores src/frame_stores.cpp:54 | this function stores a borrow of the local items into the parameter out, and the borrowed object can end before the object that keeps the borrow
+error frame_stores src/frame_stores.cpp:59 | this function stores a borrow of the local items into the parameter out, and the borrowed object can end before the object that keeps the borrow
+error frame_stores src/frame_stores.cpp:64 | this function stores a borrow of the local items into the parameter out, and the borrowed object can end before the object that keeps the borrow
+error frame_stores src/frame_stores.cpp:67 | this function stores a borrow of the parameter items into the parameter out, and the borrowed object can end before the object that keeps the borrow
+error frame_stores src/frame_stores.cpp:71 | this function stores a borrow of the local table into the parameter out, and the borrowed object can end before the object that keeps the borrow
+error frame_stores src/frame_stores.cpp:78 | this function stores a borrow of the local items into the parameter out, and the borrowed object can end before the object that keeps the borrow
+error frame_stores src/frame_stores.cpp:84 | this function stores a borrow of the local items into the parameter out, and the borrowed object can end before the object that keeps the borrow
+error frame_stores src/frame_stores.cpp:91 | this function stores a borrow of the local items into the object of the member function, and the borrowed object can end before the object that keeps the borrow
+text frame_stores | a body that this call reaches keeps the borrow in that object
+
 # A closure stores a borrow of its own parameter by value or of its own local
 # into an object of its caller that it captures by reference: an arm of an
 # rvalue match of an Option that stores into a keeper (41), a generic arm (52),

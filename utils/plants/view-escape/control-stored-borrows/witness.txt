@@ -17,6 +17,19 @@ compile stores src/stores.cpp
 flag stores -freflection
 exit stores pass
 
+# In the unit frame_stores no body keeps a borrow of a local in an object of the caller.
+# A local table holds a View of the items of the caller, and a body copies that View.  A
+# body keeps the size of a local object.  A table moves into the object with its items,
+# beside an empty View.  A static object outlives the frame, and a local holder ends with
+# it.  A record that a body makes from a local header, an element that moves out of a local
+# list and a copy of such an element hold only a View of the caller.  A reading that counts
+# each source of a store as a borrow of the object refuses the first form, and a reading
+# that takes a guess of the types refuses the last three.
+
+compile frame_stores src/frame_stores.cpp
+flag frame_stores -freflection
+exit frame_stores pass
+
 # An object of an empty class goes to a call as a tag, and the result names no
 # object, so a constructor that keeps the result keeps no borrow.
 

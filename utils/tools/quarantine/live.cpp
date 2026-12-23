@@ -272,6 +272,35 @@
 //     closure_stores of the plant plant-stale-borrows and of the control
 //     control-live-borrows pin these forms.
 //
+// Borrows of a local
+//     A call can store a borrow of a local in an object of the caller, as a setter of a
+//     holder does.  The local ends with the frame, and the caller then reads dead
+//     storage.  When CRUCIBLE_LIFETIMEBOUND marks the parameter, escape.cpp refuses the
+//     call (the stores into a holder).  When a body of the unit makes the store, the
+//     effect of the body gives the same kind stored-borrow, with a mark or with none.
+//     The walk keeps each such call with its loans, and the end of the unit judges it by
+//     the fixed point of the stores.
+//     A local lends two things: a borrow of itself, and each borrow that it holds.  A
+//     body that copies a View out of a table of the caller stores no borrow of the table.
+//     So the effect tells for each source whether the body borrows the object of the
+//     parameter (Stores::objects), and a step tells how its argument names that object
+//     (Lending).  A local that holds a borrow is a finding only when the body borrows
+//     the local itself.  Each borrow of a second local that it holds is one too.
+//     An object that the call takes by an rvalue reference moves to its new owner with
+//     its storage, so only the borrows that it holds count.
+//     The kind takes no guess.  The types say that a result can borrow each argument whose
+//     bytes it could name, and a body that returns a count or a moved element borrows none
+//     of them.  So each call between the local and the object must prove its borrow
+//     (is_sure_borrow): by a mark, by a door of an object that can hold no borrow, by a door
+//     of a View or a Ref, or by a value that goes into the result.  Each other chain gives no
+//     finding, as a free function with no mark that returns a View of its argument, or a
+//     constructor with no mark (fail open).  The kind stale-borrow keeps its reading of the
+//     types for a holder that is a local.
+//     The walk does not read whether the local moves into the object of the caller after
+//     the store, so such a call is a finding (fail closed), as a marked one is.  A callee
+//     with no body in the unit tells nothing with no mark (fail open).  The units
+//     frame_stores of plant-stored-borrows and of control-stored-borrows pin these forms.
+//
 // Verified mark
 //     A callee with no body in the unit stores a borrow only of a parameter that
 //     CRUCIBLE_LIFETIMEBOUND marks.  The unit of the body proves the mark: a
@@ -1032,13 +1061,20 @@ struct StoreCall {
     bool operator==(const StoreCall& other) const { return tied() == other.tied(); }
 };
 
-// Whether only a class that stays incomplete in the unit can hold the borrow of a step,
-// and whether the store of it goes through a closure (the guessed stores).  Each value
-// is a weaker fact than the one before it.
+// How sure the borrow of a step is.  Each value is a weaker fact than the one before it.
 enum class Guess : std::uint8_t {
     none,
-    direct,
-    closure,
+    types,  // only the types tell that a call of the chain carries the borrow (the borrows of a local)
+    direct,  // only a class that stays incomplete in the unit can hold the borrow (the guessed stores)
+    closure,  // the same, and a closure stores it
+};
+
+// How the argument of a call names the parameter that a step passes on (the borrows of
+// a local).
+enum class Lending : std::uint8_t {
+    held,  // the argument holds a borrow that the object of the parameter holds
+    object,  // the argument is the object, so the callee tells which borrow it stores
+    borrow,  // the argument holds a borrow of the object, or the object holds no borrow
 };
 
 // A call of a body that can store a borrow of its parameter SOURCE in the object of
@@ -1050,8 +1086,9 @@ struct StoreStep {
     int source = -1;
     int named = kNoPlace;
     Guess guess = Guess::none;
+    Lending lending = Lending::held;
 
-    auto tied() const { return std::tie(call, source, named, guess); }
+    auto tied() const { return std::tie(call, source, named, guess, lending); }
     bool operator<(const StoreStep& other) const { return tied() < other.tied(); }
     bool operator==(const StoreStep& other) const { return tied() == other.tied(); }
 };
@@ -1065,17 +1102,31 @@ int source_of_capture(unsigned field) { return static_cast<int>(field) + kFromAr
 
 // The stores of a body into the object of one parameter or of one capture (the
 // stores): the parameters whose borrows the body stores there, or the sources of a
-// closure, and the calls that can store them there.
+// closure, and the calls that can store them there.  OBJECTS has the sources whose own
+// object the body borrows there.  Each other source gives only a borrow that its object
+// holds (the borrows of a local).
 struct Stores {
     std::set<int> sources;
+    std::set<int> objects;
     std::set<StoreStep> steps;
 
     void add(const Stores& other) {
         sources.insert(other.sources.begin(), other.sources.end());
+        objects.insert(other.objects.begin(), other.objects.end());
         steps.insert(other.steps.begin(), other.steps.end());
     }
 
-    bool operator==(const Stores& other) const { return sources == other.sources && steps == other.steps; }
+    // Adds the source SOURCE, whose own object the store borrows when IS_OBJECT.
+    void add_source(int source, bool is_object) {
+        sources.insert(source);
+        if (is_object) {
+            objects.insert(source);
+        }
+    }
+
+    bool operator==(const Stores& other) const {
+        return sources == other.sources && objects == other.objects && steps == other.steps;
+    }
 };
 
 // The effect of a body on a parameter or on a capture (the effects).  INNER has the
@@ -1184,6 +1235,18 @@ struct SiblingBorrow {
     std::string cure;
 };
 
+// A call that can store a borrow of a local in an object of the caller (the borrows of
+// a local).  EARLIER is the call that gave the argument the borrow, when an earlier store
+// did.  NEEDS_OBJECT tells that the argument is the local itself, or a part of it, and that
+// it can hold a borrow, so only a store of a borrow of the local is a finding.
+struct FrameStore {
+    location_t location = UNKNOWN_LOCATION;
+    std::string entity;
+    StoreCall store;
+    StoreCall earlier;
+    bool needs_object = false;
+};
+
 // The way in which a borrowed member ends or stays behind (sibling_end), with the texts
 // for a person who reads the error.  An empty text is no finding.
 struct SiblingEnd {
@@ -1289,6 +1352,7 @@ struct Reading {
     std::vector<TwoNames> two_names;
     std::vector<AliasCall> alias_calls;
     std::vector<SiblingBorrow> sibling_borrows;
+    std::vector<FrameStore> frame_stores;
     std::vector<MovedUse> moved_uses;
 };
 
@@ -1302,6 +1366,7 @@ std::unordered_set<unsigned> deleted_functions;
 std::vector<StaleUse> stale_uses;
 std::vector<AliasCall> alias_calls;
 std::vector<SiblingBorrow> sibling_borrows;
+std::vector<FrameStore> frame_stores;
 // The DECL_UID of each member in which the unit stores a borrow of the own bytes of
 // its object (the borrow of a sibling).
 std::unordered_set<unsigned> own_borrow_members;
@@ -1393,6 +1458,7 @@ struct Loan {
     bool is_moved = false;  // a move took the owner to the place
     bool is_class_borrow = false;  // a borrow class that a door gave, as a View or a Ref, and no reference
     bool is_self = false;  // a loan of an object that holds a borrow of itself (stores_own_part)
+    bool is_guess = false;  // only the types tell that a call carried the borrow on (the borrows of a local)
     unsigned closure = 0;  // the closure and the field of a capture
     unsigned field = 0;
     TypeSet route;
@@ -1404,7 +1470,7 @@ struct Loan {
 
     auto key(location_t location) const {
         return std::make_tuple(place, named, static_cast<int>(source), is_unique, is_erased, is_moved, is_class_borrow,
-                               closure, field, route, direct, targets, types, store.tied(),
+                               is_guess, closure, field, route, direct, targets, types, store.tied(),
                                static_cast<unsigned>(location));
     }
 };
@@ -2473,13 +2539,45 @@ private:
             if (!is_passed_on && borrow_route(result, held).reach == Reach::none) {
                 continue;
             }
-            bool const is_marked = callee != NULL_TREE && is_marked_argument(callee, static_cast<std::size_t>(index));
-            if (is_store_reading() && !is_marked && is_guessed_borrow(result, held)) {
-                add_guessed_parameters(argument, depth);
+            Guess const guess =
+                is_store_reading() ? guess_of_argument(callee, index, result, held, parameter_type) : Guess::none;
+            if (guess != Guess::none) {
+                add_guessed_parameters(argument, guess, depth);
             } else {
                 add_parameters_of(argument, found, depth);
             }
         }
+    }
+
+    // How sure it is that the RESULT of a call of CALLEE holds a borrow of its argument at
+    // INDEX, of the class HELD at a parameter of the type PARAMETER.  A mark tells it.
+    static Guess guess_of_argument(tree callee, int index, tree result, tree held, tree parameter) {
+        if (callee != NULL_TREE && is_marked_argument(callee, static_cast<std::size_t>(index))) {
+            return Guess::none;
+        }
+        if (is_guessed_borrow(result, held)) {
+            return Guess::direct;
+        }
+        return is_sure_borrow(callee, index, result, held, parameter) ? Guess::none : Guess::types;
+    }
+
+    // True when the types prove that the result borrows an argument with no mark (the
+    // borrows of a local).  A door of an object that can hold no borrow gives a borrow of
+    // that object, and a door of a View or a Ref gives a borrow of its target.  An object
+    // that a door consumes gives a borrow that it holds.  A result that can hold an object
+    // of the class of a value takes the value into itself, as some() does.
+    static bool is_sure_borrow(tree callee, int index, tree result, tree held, tree parameter) {
+        if (callee == NULL_TREE || held == NULL_TREE) {
+            return false;
+        }
+        if (index == 0 && DECL_IOBJ_MEMBER_FUNCTION_P(callee) && !DECL_CONSTRUCTOR_P(callee)) {
+            bool const is_consumed = FUNCTION_RVALUE_QUALIFIED(TREE_TYPE(callee));
+            return is_borrow_class(held)
+                || (is_consumed ? holds_borrow(held) && !is_indirect_type(result) : !holds_borrow(held));
+        }
+        bool const is_taken =
+            parameter != NULL_TREE && (!is_indirect_type(parameter) || is_rvalue_reference(parameter));
+        return is_taken && holds_borrow(held) && can_hold_object(result, held);
     }
 
     // True when only a class that stays incomplete in the unit can hold the borrow that
@@ -2490,15 +2588,22 @@ private:
     }
 
     // The steps of the reading of a store get each parameter whose borrow ARGUMENT holds,
-    // as a guess (the guessed stores).
-    void add_guessed_parameters(tree argument, int depth) {
+    // and each step of ARGUMENT, as facts that are no surer than GUESS.
+    void add_guessed_parameters(tree argument, Guess guess, int depth) {
+        std::set<StoreStep> inner;
+        std::set<StoreStep>* const outer = std::exchange(read_steps_, &inner);
         std::vector<int> guessed;
         add_parameters_of(argument, guessed, depth);
+        read_steps_ = outer;
         for (int named : guessed) {
             int const source = parameter_index(named);
             if (source >= 0) {
-                read_steps_->insert(StoreStep{StoreCall{}, source, named, Guess::direct});
+                outer->insert(StoreStep{StoreCall{}, source, named, guess});
             }
+        }
+        for (StoreStep step : inner) {
+            step.guess = std::max(step.guess, guess);
+            outer->insert(step);
         }
     }
 
@@ -2676,10 +2781,28 @@ private:
             if (is_built_object_argument(callee, index)) {
                 continue;
             }
-            add_indices(found, loans_of_argument(argument_at(call, index), parameter_type, result,
-                                                 index == 0 && type != NULL_TREE && TREE_CODE(type) == METHOD_TYPE
-                                                     && FUNCTION_RVALUE_QUALIFIED(type),
-                                                 index == 0 ? part : -1, !is_try_door(callee)));
+            tree const argument = argument_at(call, index);
+            std::vector<int> const lent = loans_of_argument(
+                argument, parameter_type, result,
+                index == 0 && type != NULL_TREE && TREE_CODE(type) == METHOD_TYPE && FUNCTION_RVALUE_QUALIFIED(type),
+                index == 0 ? part : -1, !is_try_door(callee));
+            bool const is_guess =
+                !lent.empty()
+                && guess_of_argument(callee, index, result, lent_class(argument, parameter_type), parameter_type)
+                       != Guess::none;
+            add_indices(found, is_guess ? guessed_loans(lent) : lent);
+        }
+        return found;
+    }
+
+    // The loans LENT as guesses: only the types tell that the result of a call carries them
+    // (the borrows of a local).
+    std::vector<int> guessed_loans(const std::vector<int>& lent) {
+        std::vector<int> found;
+        for (int source : lent) {
+            Loan guess = loans_[source];
+            guess.is_guess = true;
+            add_index(found, add_derived_loan(std::move(guess), source));
         }
         return found;
     }
@@ -3208,14 +3331,167 @@ private:
             return;
         }
         std::set<StoreStep> steps;
+        std::vector<int> const lent = loans_of_stored(value, type);
         for (int named : read_store_sources(value, steps)) {
             int const source = parameter_index(named);
+            Lending const lending = lending_of(named, kNoPlace, lent);
             if (source >= 0 && source != holder) {
-                reading_.effects[parameter_key(function_, holder)].stores.sources.insert(source);
+                Stores& stores = reading_.effects[parameter_key(function_, holder)].stores;
+                stores.add_source(source, lending == Lending::borrow);
             }
-            note_closure_store(place, StoreStep{StoreCall{}, source, named});
+            note_closure_store(place, StoreStep{StoreCall{}, source, named, Guess::none, lending});
         }
         add_store_steps(place, steps);
+    }
+
+    // ── The borrows of a local ──
+
+    // The loans of the value VALUE that a store writes in an object of TYPE.  A stored
+    // address has a loan of the object that it names.
+    std::vector<int> loans_of_stored(tree value, tree type) {
+        if (is_indirect_type(type)) {
+            return loans_of_member_address(value);
+        }
+        tree const given = TREE_TYPE(value);
+        return given != NULL_TREE && is_indirect_type(given) ? loans_at(value) : loans_of_value(value);
+    }
+
+    // The loans of the address VALUE: the object that it names, and what that object
+    // holds.
+    std::vector<int> loans_of_member_address(tree value) {
+        std::vector<int> found;
+        int const place = place_of_pointee(value);
+        if (place != kNoPlace) {
+            Loan loan;
+            loan.place = place;
+            loan.named = place;
+            found.push_back(add_loan(std::move(loan)));
+        }
+        add_indices(found, loans_at(value));
+        return found;
+    }
+
+    // The type of the object of the parameter or of the capture that NAMED names, with no
+    // reference and no pointer.
+    tree named_object_type(int named) const {
+        tree const capture = capture_at(named);
+        tree const type = TREE_TYPE(capture != NULL_TREE ? capture : places_.root_decl(named));
+        return is_indirect_type(type) ? TREE_TYPE(type) : type;
+    }
+
+    // True when PLACE is a part of the object of the parameter or of the capture that
+    // NAMED names, and no pointer or borrow of that object leads to PLACE.
+    bool is_own_part_of(int place, int named) const {
+        if (place == kNoPlace || places_.root_decl(place) != places_.root_decl(named)
+            || capture_at(place) != capture_at(named)) {
+            return false;
+        }
+        tree const capture = capture_at(place);
+        int from = places_.ancestor(place, capture != NULL_TREE ? 2 : 0);
+        if (is_indirect_type(TREE_TYPE(capture != NULL_TREE ? capture : places_.root_decl(place)))) {
+            int const object = places_.ancestor(place, places_.depth(from) + 1);
+            if (object == from || places_.kind(object) != StepKind::dereference) {
+                return false;
+            }
+            from = object;
+        }
+        return !has_dereference_below(place, from);
+    }
+
+    // How an argument lends the parameter of NAMED: OBJECT is the place that the argument
+    // names, or none, and LOANS are the borrows that it holds.  An object that holds no
+    // borrow lends only a borrow of itself.
+    Lending lending_of(int named, int object, const std::vector<int>& loans) const {
+        if (!holds_borrow(named_object_type(named))) {
+            return Lending::borrow;
+        }
+        if (is_own_part_of(object, named)) {
+            return Lending::object;
+        }
+        bool const is_lent = std::any_of(loans.begin(), loans.end(), [&](int loan) {
+            return !loans_[loan].is_guess && is_own_part_of(loans_[loan].place, named);
+        });
+        return is_lent ? Lending::borrow : Lending::held;
+    }
+
+    // True for an object that outlives the frame because the caller has it: behind a
+    // parameter by a reference or a pointer, or behind a parameter of a class that names
+    // one object, as a Ref.
+    bool is_object_of_caller(int place) const {
+        if (holder_parameter(place) >= 0) {
+            return true;
+        }
+        tree const root = place != kNoPlace ? places_.root_decl(place) : NULL_TREE;
+        return root != NULL_TREE && TREE_CODE(root) == PARM_DECL && places_.has_dereference(place)
+            && names_one_object(TREE_TYPE(root));
+    }
+
+    // True for a part of an object that ends with the frame: a local of automatic storage,
+    // a temporary or a parameter by value, through no pointer and no borrow.
+    bool ends_with_frame(int place) const {
+        tree const root = place != kNoPlace ? places_.root_decl(place) : NULL_TREE;
+        if (root == NULL_TREE || places_.has_dereference(place) || is_indirect_type(TREE_TYPE(root))) {
+            return false;
+        }
+        return TREE_CODE(root) == PARM_DECL
+            || (VAR_P(root) && !TREE_STATIC(root) && !DECL_EXTERNAL(root) && !DECL_THREAD_LOCAL_P(root));
+    }
+
+    // The call CALL can store the loans LENT in the object of the caller at TARGET.  Each
+    // sure loan of an object that ends with the frame is a finding, when a body of the unit
+    // makes the store.  OBJECT is the place that the argument names, or none.  PART is the
+    // type of an argument that points into the object of a loan at a place that the walk
+    // does not know, or null.  A mark on the parameter gives the finding in escape.cpp (the
+    // stores into a holder).  Complexity: linear in the loans, times the depth of their
+    // places.
+    void note_frame_loans(int target, const std::vector<int>& lent, int object, tree part, const StoreCall& call) {
+        if (!reads_uses_ || !state_.is_reachable || call.is_marked || !is_object_of_caller(target)) {
+            return;
+        }
+        for (int index : lent) {
+            int const place = loans_[index].place;
+            if (loans_[index].is_guess || !ends_with_frame(place)) {
+                continue;
+            }
+            tree const type = place == object ? places_.type(object) : part;
+            bool const needs_object = type != NULL_TREE && holds_borrow(type);
+            std::string const holder = capture_at(target) != NULL_TREE
+                                         ? "the capture " + places_.text(places_.ancestor(target, 2))
+                                         : place_text(places_.root_decl(target));
+            reading_.frame_stores.push_back(
+                FrameStore{location_, "borrow of " + object_text(places_.root_decl(place)) + " into " + holder, call,
+                           loans_[index].store, needs_object});
+        }
+    }
+
+    // True when the address NODE names a temporary, so its loans are the borrows that the
+    // temporary holds.
+    static bool names_temporary(tree node) {
+        tree const address = strip_value(node);
+        tree const object =
+            address != NULL_TREE && TREE_CODE(address) == ADDR_EXPR ? strip_value(TREE_OPERAND(address, 0)) : NULL_TREE;
+        return object != NULL_TREE && TREE_CODE(object) == TARGET_EXPR;
+    }
+
+    // The place of the object that the argument GIVEN names by a reference or a pointer, or
+    // none.
+    int object_of_argument(const Argument& given) {
+        return is_indirect_type(given.parameter) ? place_of_pointee(given.node) : kNoPlace;
+    }
+
+    // The call CALL can store the loans LENT of the argument GIVEN in the object of the
+    // caller at TARGET (note_frame_loans).  An object that the call takes by an rvalue
+    // reference moves to its new owner with its storage, so only the borrows that it holds
+    // count.
+    void note_frame_stores(int target, std::vector<int> lent, const Argument& given, const StoreCall& call) {
+        int const object = object_of_argument(given);
+        if (given.is_rvalue && object != kNoPlace) {
+            lent.erase(std::remove_if(lent.begin(), lent.end(),
+                                      [&](int loan) { return places_.holds(object, loans_[loan].place); }),
+                       lent.end());
+        }
+        bool const is_part = is_indirect_type(given.parameter) && object == kNoPlace && !names_temporary(given.node);
+        note_frame_loans(target, lent, object, is_part ? TREE_TYPE(given.parameter) : NULL_TREE, call);
     }
 
     // The field of the capture that PLACE reads in the body of a closure, or null (the
@@ -3243,14 +3519,14 @@ private:
                                                               : kFromValueCapture;
         Stores& stores = reading_.effects[capture_key(closure_, DECL_UID(kept))].stores;
         if (step.call.source < 0 && step.guess == Guess::none) {
-            stores.sources.insert(source);
+            stores.add_source(source, step.lending == Lending::borrow);
         } else {
-            stores.steps.insert(StoreStep{step.call, source, kNoPlace, guess_in_closure(step.guess)});
+            stores.steps.insert(StoreStep{step.call, source, kNoPlace, guess_in_closure(step.guess), step.lending});
         }
     }
 
     // GUESS for a store that goes through a closure (the guessed stores).
-    static Guess guess_in_closure(Guess guess) { return guess == Guess::none ? Guess::none : Guess::closure; }
+    static Guess guess_in_closure(Guess guess) { return guess < Guess::direct ? guess : Guess::closure; }
 
     // ── The borrow of a sibling ──
 
@@ -3494,7 +3770,7 @@ private:
         for (const StoreStep& step : steps) {
             if (step.source != holder) {
                 reading_.effects[parameter_key(function_, holder)].stores.steps.insert(
-                    StoreStep{step.call, step.source, kNoPlace, step.guess});
+                    StoreStep{step.call, step.source, kNoPlace, step.guess, step.lending});
             }
             note_closure_store(place, step);
         }
@@ -7034,10 +7310,14 @@ private:
                 std::set<StoreStep> const steps =
                     given.is_closure ? std::set<StoreStep>{} : store_steps_of(given, call);
                 for (int place : kept.places) {
-                    if (holder_parameter(place) >= 0) {
-                        add_store_steps(place, steps);
-                        note_sibling_borrows(
-                            place, loans_of_argument(given.node, given.parameter, kept.held, false, -1, false), call);
+                    if (is_object_of_caller(place)) {
+                        std::vector<int> const lent =
+                            loans_of_argument(given.node, given.parameter, kept.held, false, -1, false);
+                        note_frame_stores(place, lent, given, call);
+                        if (holder_parameter(place) >= 0) {
+                            add_store_steps(place, steps);
+                            note_sibling_borrows(place, lent, call);
+                        }
                     } else if (!places_.has_dereference(place) && VAR_P(places_.root_decl(place))) {
                         give_stored_loans(place, given, kept.held, call);
                         if (!steps.empty()) {
@@ -7081,7 +7361,8 @@ private:
                     }
                     int const source = is_capture ? source_of_capture(lender.field) : kFromValueCapture;
                     StoreCall const call{key, kNoCallee, source, false};
-                    keep_closure_store(keeper.place, lent, store_steps_at(lender.place, call), call);
+                    note_frame_loans(keeper.place, lent, is_capture ? lender.place : kNoPlace, NULL_TREE, call);
+                    keep_closure_store(keeper.place, lent, store_steps_at(lender.place, is_capture, call), call);
                 }
                 for (std::size_t given = 0; given < arguments.size(); ++given) {
                     const Argument& argument = arguments[given];
@@ -7089,9 +7370,10 @@ private:
                         continue;
                     }
                     StoreCall const call{key, kNoCallee, kFromArgument, false};
-                    keep_closure_store(keeper.place,
-                                       loans_of_argument(argument.node, argument.parameter, holder, false, -1, false),
-                                       store_steps_of(argument, call), call);
+                    std::vector<int> const lent =
+                        loans_of_argument(argument.node, argument.parameter, holder, false, -1, false);
+                    note_frame_stores(keeper.place, lent, argument, call);
+                    keep_closure_store(keeper.place, lent, store_steps_of(argument, call), call);
                 }
             }
         }
@@ -7116,8 +7398,9 @@ private:
 
     // The steps of the call CALL that can store a borrow of the captured object at
     // PLACE: one for each parameter that the object is or whose borrow it holds
-    // (store_steps_of).
-    std::set<StoreStep> store_steps_at(int place, const StoreCall& call) {
+    // (store_steps_of).  IS_CAPTURED tells that the closure captures the object by a
+    // reference, and not a borrow of it.
+    std::set<StoreStep> store_steps_at(int place, bool is_captured, const StoreCall& call) {
         std::vector<int> found;
         std::set<StoreStep> earlier;
         if (place != kNoPlace && parameter_index(place) >= 0) {
@@ -7128,21 +7411,29 @@ private:
             read_steps_ = outer;
         }
         std::set<StoreStep> made;
+        std::vector<int> const lent = place != kNoPlace ? loans_of_place(place) : std::vector<int>{};
         for (int named : found) {
-            made.insert(StoreStep{call, parameter_index(named), named});
+            bool const is_borrow = !is_captured && is_own_part_of(place, named);
+            Lending const lending = is_borrow ? Lending::borrow : lending_of(named, place, lent);
+            made.insert(StoreStep{call, parameter_index(named), named, Guess::none, lending});
         }
         add_earlier_steps(made, earlier, call);
         return made;
     }
 
     // Adds to MADE the steps of the call CALL for a borrow of EARLIER: one that an earlier
-    // call can store in a local of the argument, or a guess.  A guess that a closure stores
-    // gives no claim on a mark (the guessed stores).
+    // call can store in a local of the argument, or a guess.  The local then holds that
+    // borrow, so only an earlier borrow of the object of a parameter stays one.  A guess
+    // that a closure stores gives no claim on a mark (the guessed stores).  The earlier
+    // call is no condition here, so a finding of a new kind must not trust such a step (the
+    // borrows of a local).
     static void add_earlier_steps(std::set<StoreStep>& made, const std::set<StoreStep>& earlier,
                                   const StoreCall& call) {
         for (const StoreStep& step : earlier) {
-            Guess const guess = call.callee == kNoCallee ? guess_in_closure(step.guess) : step.guess;
-            made.insert(StoreStep{call, step.source, step.named, guess});
+            Guess const known = step.call.source >= 0 && step.guess == Guess::none ? Guess::types : step.guess;
+            Guess const guess = call.callee == kNoCallee ? guess_in_closure(known) : known;
+            Lending const lending = step.lending == Lending::borrow ? Lending::borrow : Lending::held;
+            made.insert(StoreStep{call, step.source, step.named, guess, lending});
         }
     }
 
@@ -7157,10 +7448,11 @@ private:
             return made;
         }
         std::set<StoreStep> earlier;
+        int const object = object_of_argument(given);
         for (int named : read_store_sources(given.node, earlier)) {
             int const source = parameter_index(named);
             if (source >= 0) {
-                made.insert(StoreStep{call, source, named});
+                made.insert(StoreStep{call, source, named, Guess::none, lending_of(named, object, given.loans)});
             }
         }
         add_earlier_steps(made, earlier, call);
@@ -7598,6 +7890,9 @@ void commit(tree function, Reading&& reading) {
     for (SiblingBorrow& store : reading.sibling_borrows) {
         sibling_borrows.push_back(std::move(store));
     }
+    for (FrameStore& store : reading.frame_stores) {
+        frame_stores.push_back(std::move(store));
+    }
     for (AliasCall& call : reading.alias_calls) {
         alias_calls.push_back(std::move(call));
     }
@@ -7641,7 +7936,7 @@ void read_body(tree function) {
 bool read_body_wide(tree function) {
     Reading const reading = read_live_wide(function);
     if (!reading.uses.empty() || !reading.sibling_borrows.empty() || !reading.moved_uses.empty()
-        || !(reading.effects == open_reading.effects)) {
+        || !reading.frame_stores.empty() || !(reading.effects == open_reading.effects)) {
         return true;
     }
     commit(function, std::move(open_reading));
@@ -7921,6 +8216,58 @@ StoreAnswer store_answer(const StoreCall& call, const std::set<StoredPair>& with
         return StoreAnswer::none;
     }
     return with_mark.count(StoredPair{call.holder, call.source}) != 0 ? StoreAnswer::body : StoreAnswer::none;
+}
+
+// The pairs of WITH_MARK whose body borrows the own object of the stored parameter, and
+// not only a borrow that this object holds (the borrows of a local).  The set is a least
+// fixed point as close_stores() is, and no guess counts.  A function with no body in the
+// unit tells no such fact, so its call gives a pair only when the argument itself is a
+// borrow of the object.
+// Complexity: the pairs of the steps times the steps of the unit.
+std::set<StoredPair> close_objects(const std::set<StoredPair>& with_mark) {
+    std::set<StoredPair> objects;
+    for (const auto& [key, effect] : unit_effects) {
+        for (int source : effect.stores.objects) {
+            objects.emplace(key, source);
+        }
+    }
+    for (bool is_grown = true; is_grown;) {
+        is_grown = false;
+        for (const auto& [key, effect] : unit_effects) {
+            for (const StoreStep& step : effect.stores.steps) {
+                if (step.guess != Guess::none) {
+                    continue;
+                }
+                StoreAnswer const answer = store_answer(step.call, with_mark);
+                bool const is_borrow = step.lending == Lending::borrow && answer != StoreAnswer::none;
+                bool const is_object = step.lending == Lending::object && answer == StoreAnswer::body
+                                    && objects.count(StoredPair{step.call.holder, step.call.source}) != 0;
+                if ((is_borrow || is_object) && objects.emplace(key, step.source).second) {
+                    is_grown = true;
+                }
+            }
+        }
+    }
+    return objects;
+}
+
+// Gives the kind stored-borrow for each call that stores a borrow of a local in an object
+// of the caller, when a body of the unit makes the store (the borrows of a local).  SURE
+// is the fixed point with no guess.
+void judge_frame_stores(const std::set<StoredPair>& sure) {
+    std::set<StoredPair> const objects = close_objects(sure);
+    for (const FrameStore& store : frame_stores) {
+        bool const is_held = store.earlier.source < 0 || store_answer(store.earlier, sure) != StoreAnswer::none;
+        bool const is_stored =
+            is_held && store_answer(store.store, sure) == StoreAnswer::body
+            && (!store.needs_object || objects.count(StoredPair{store.store.holder, store.store.source}) != 0);
+        Place const place = is_stored ? place_of(store.location, Scope::quarantine) : Place{};
+        if (place.file != nullptr) {
+            add_finding(Kind::stored_borrow, nullptr, place, store.entity);
+            note_body_store(place.spelling);
+        }
+    }
+    frame_stores.clear();
 }
 
 // ── The judgment of the moves ──
@@ -8495,6 +8842,9 @@ void finish_live_borrows() {
     std::set<StoredPair> const with_mark = has_store ? close_stores(Guess::closure) : std::set<StoredPair>{};
     if (!store_definitions.empty()) {
         check_store_marks(close_stores(Guess::direct));
+    }
+    if (!frame_stores.empty()) {
+        judge_frame_stores(close_stores(Guess::none));
     }
     store_definitions.clear();
     store_definition_ids.clear();

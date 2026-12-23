@@ -1,0 +1,138 @@
+// No body of the unit stores a borrow of a local in an object of the caller.  A body
+// copies a View that a local table holds, and that View names items of the caller.  A
+// body reads the local and keeps a count.  A table moves into the object of the caller
+// with its items, beside an empty View.  A static object outlives the frame, and a holder
+// that is a local ends with it.
+// The types alone say that some results can borrow a local.  A body makes a record from a
+// local header, and the record holds only the View of the caller.  An element moves out of
+// a local list, and an element of a local list goes into the object as a copy.
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/List.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using View = fc::View<int const>;
+
+class Items {
+public:
+    View view() const& noexcept { return cells_.view(); }
+    void view() const&& = delete("the cells end with the items");
+
+private:
+    fc::FixedArray<int, 4> cells_{};
+};
+
+class Keeper {
+public:
+    void keep(Items const& items) noexcept { view_ = items.view(); }
+    void keep_view(View view) noexcept { view_ = view; }
+    void keep_count(Items const& items) noexcept { count_ = items.view().size(); }
+    unsigned long count() const noexcept { return view_.size() + count_; }
+
+private:
+    View view_{};
+    unsigned long count_ = 0;
+};
+
+struct Table {
+    Items own{};
+    View outside{};
+};
+
+inline void keep_outside_items(Keeper& out, Table const& table) noexcept { out.keep_view(table.outside); }
+
+inline void store_a_view_of_the_caller(Keeper& out, Items const& items) noexcept {
+    Table table{};
+    table.outside = items.view();
+    keep_outside_items(out, table);
+}
+
+inline void store_items_of_the_caller(Keeper& out, Items const& items) noexcept {
+    View const view = items.view();
+    out.keep(items);
+    out.keep_view(view);
+}
+
+void store_a_count(Keeper& out) noexcept {
+    Items const items{};
+    out.keep_count(items);
+}
+
+void store_a_static_object(Keeper& out) noexcept {
+    static Items const kItems{};
+    out.keep(kItems);
+}
+
+unsigned long store_in_a_local(Items const& outer) noexcept {
+    Items const items{};
+    Keeper keeper{};
+    keeper.keep(outer);
+    keeper.keep(items);
+    return keeper.count();
+}
+
+class Shelf {
+public:
+    void take(Table&& table) noexcept { table_ = static_cast<Table&&>(table); }
+
+private:
+    Table table_{};
+};
+
+void move_the_table_in(Shelf& out) noexcept {
+    Table table{};
+    out.take(static_cast<Table&&>(table));
+}
+
+class Inbox {
+public:
+    void keep_the_last(Items const& items) noexcept {
+        fc::Option<View>::some(items.view()).match([this](View view) noexcept { last_ = view; }, [] noexcept {});
+    }
+
+private:
+    View last_{};
+};
+
+struct Entry {
+    View bytes{};
+    unsigned long length = 0;
+};
+
+using Entries = fc::FixedList<Entry, 4>;
+
+class Registry {
+public:
+    void add(Entry const& entry) noexcept { static_cast<void>(entries_.append(entry)); }
+
+private:
+    Entries entries_{};
+};
+
+inline Entry read_entry(View bytes, Items const& header) noexcept { return Entry{bytes, header.view().size()}; }
+
+inline void add_entry(Registry& out, View bytes, Items const& header) noexcept { out.add(read_entry(bytes, header)); }
+
+inline void store_an_entry_of_a_header(Registry& out, View bytes) noexcept {
+    Items const header{};
+    add_entry(out, bytes, header);
+}
+
+inline void store_a_moved_element(Registry& out, View bytes) noexcept {
+    Entries entries{};
+    static_cast<void>(entries.append(Entry{bytes, 1}));
+    entries.take_last().match([&out](Entry entry) noexcept { out.add(entry); }, [] noexcept {});
+}
+
+inline void store_copies_of_elements(Registry& out, View bytes) noexcept {
+    Entries entries{};
+    static_cast<void>(entries.append(Entry{bytes, 1}));
+    for (Entry const& entry : entries.view()) {
+        out.add(entry);
+    }
+}
+
+}  // namespace planted

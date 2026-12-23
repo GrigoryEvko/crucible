@@ -2182,6 +2182,14 @@ void report_borrow_match(const Finding& finding);
 void register_view_escape(const char* plugin_name);
 void report_view_escape(const Finding& finding);
 
+// escape.cpp: the texts of a finding of the kind stored-borrow, for a store that a body of
+// the unit makes (the borrows of a local of live.cpp).  object_text() names the borrowed
+// object, and place_text() names the object that keeps the borrow.  note_body_store() tells
+// report_view_escape() that a body makes the store of the finding at LOCATION.
+std::string object_text(tree decl);
+std::string place_text(tree place);
+void note_body_store(location_t location);
+
 // escape.cpp: the facts of a type that the rule reads (the borrow), for the
 // families borrow route and live borrow.  holds_borrow() is true when a value of
 // TYPE can hold a borrow.  held_owner_arguments() gives the positions of the type

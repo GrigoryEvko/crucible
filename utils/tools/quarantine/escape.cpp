@@ -2189,6 +2189,8 @@ struct ReturnWalk {
     tree function = NULL_TREE;
 };
 
+}  // namespace
+
 // The text of an object of a finding.
 std::string object_text(tree decl) {
     if (is_beyond_bound(decl)) {
@@ -2208,6 +2210,8 @@ std::string object_text(tree decl) {
     }
     return (TREE_CODE(decl) == PARM_DECL ? "the parameter " : "the local ") + identifier_text(DECL_NAME(decl));
 }
+
+namespace {
 
 // True for a parameter by an rvalue reference.
 bool is_rvalue_parameter(tree decl) {
@@ -2407,6 +2411,8 @@ void collect_store(tree current, std::vector<Store>& stores) {
     }
 }
 
+}  // namespace
+
 // The text of the object outside the frame of a store.
 std::string place_text(tree place) {
     if (TREE_CODE(place) == PARM_DECL && is_this_parameter(place)) {
@@ -2425,6 +2431,8 @@ std::string place_text(tree place) {
     return (DECL_THREAD_LOCAL_P(place) ? "the thread_local " : "the static ") + name;
 }
 
+namespace {
+
 // True when the object ORIGIN outlives the object of static or thread storage
 // PLACE: an object of static storage, and for a place of thread storage also an
 // object of thread storage (the stores).
@@ -2436,6 +2444,10 @@ bool outlives_static_place(tree origin, tree place) {
 // The places of the findings whose store is a call that gives a borrow to an object
 // (the stores into a holder), so the notes of the error tell why the call counts.
 std::unordered_set<location_t> call_stores;
+
+// The places of the findings whose store a body of the unit makes (the borrows of a local
+// of live.cpp).
+std::unordered_set<location_t> body_stores;
 
 // Gives the line stored-borrow for each store of STORES whose value has an
 // origin that can end before the object of the store (the stores): an origin
@@ -2720,6 +2732,8 @@ bool has_static_constant_initializer(tree decl) {
 
 }  // namespace
 
+void note_body_store(location_t location) { body_stores.insert(location); }
+
 bool holds_borrow(tree type) { return can_hold_borrow(type); }
 
 OwnedPositions held_owner_arguments(tree type) {
@@ -2854,6 +2868,9 @@ void report_view_escape(const Finding& finding) {
             inform(finding.spelling, "store a value that owns its storage, or a borrow of an object that outlives the "
                                      "store, such as an object of the caller behind a parameter that "
                                      "%<CRUCIBLE_LIFETIMEBOUND%> marks");
+            if (call_stores.count(finding.spelling) == 0 && body_stores.count(finding.spelling) != 0) {
+                inform(finding.spelling, "a body that this call reaches keeps the borrow in that object");
+            }
             if (call_stores.count(finding.spelling) != 0) {
                 inform(
                     finding.spelling,

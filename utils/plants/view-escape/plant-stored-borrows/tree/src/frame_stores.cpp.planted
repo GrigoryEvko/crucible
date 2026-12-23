@@ -1,0 +1,98 @@
+// A body of the unit stores a borrow of a local in an object of the caller, and no
+// parameter has a mark.  The store stands in a member function, in an assignment
+// operator, behind two bodies, in an arm of match and in a closure.  The call gives the
+// local itself, a View of it, a part of it, or a second local that holds a View of it.
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using View = fc::View<int const>;
+
+// The cells stand in the object, so the types prove that view() borrows the object.
+class Items {
+public:
+    View view() const& noexcept { return cells_.view(); }
+    void view() const&& = delete("the cells end with the items");
+
+private:
+    fc::FixedArray<int, 4> cells_{};
+};
+
+class Keeper {
+public:
+    Keeper& operator=(Items const& items) noexcept {
+        view_ = items.view();
+        return *this;
+    }
+    void keep(Items const& items) noexcept { view_ = items.view(); }
+    void keep_view(View view) noexcept { view_ = view; }
+    unsigned long count() const noexcept { return view_.size(); }
+
+private:
+    View view_{};
+};
+
+struct Table {
+    Items own{};
+    View outside{};
+};
+
+inline void keep_through_two_bodies(Keeper& out, Items const& items) noexcept { out.keep(items); }
+inline void keep_own_items(Keeper& out, Table const& table) noexcept { out.keep(table.own); }
+inline void keep_outside_items(Keeper& out, Table const& table) noexcept { out.keep_view(table.outside); }
+
+void store_in_a_member_function(Keeper& out) noexcept {
+    Items const items{};
+    out.keep(items);
+}
+
+void store_in_an_operator(Keeper& out) noexcept {
+    Items const items{};
+    out = items;
+}
+
+void store_behind_two_bodies(Keeper& out) noexcept {
+    Items const items{};
+    keep_through_two_bodies(out, items);
+}
+
+void store_a_view(Keeper& out) noexcept {
+    Items const items{};
+    out.keep_view(items.view());
+}
+
+inline void store_a_parameter_by_value(Keeper& out, Items items) noexcept { out.keep(items); }
+
+void store_a_part_of_a_local(Keeper& out) noexcept {
+    Table const table{};
+    keep_own_items(out, table);
+}
+
+void store_a_view_in_a_second_local(Keeper& out) noexcept {
+    Items const items{};
+    Table table{};
+    table.outside = items.view();
+    keep_outside_items(out, table);
+}
+
+void store_in_a_closure(Keeper& out) noexcept {
+    Items const items{};
+    auto const fill = [&out, &items]() noexcept { out.keep(items); };
+    fill();
+}
+
+class Owner {
+public:
+    void store_in_an_arm(fc::Option<int> const& chosen) noexcept {
+        Items const items{};
+        chosen.match([this, &items](int) noexcept { keeper_.keep(items); }, [] noexcept {});
+    }
+
+private:
+    Keeper keeper_{};
+};
+
+}  // namespace planted
