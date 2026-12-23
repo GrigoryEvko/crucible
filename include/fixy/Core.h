@@ -388,6 +388,7 @@ using ::foundation::core::Walk;
 using ::foundation::core::widen_list;
 using ::foundation::core::with_mut;
 using ::foundation::core::with_rows;
+using ::foundation::core::with_view;
 using ::foundation::core::write_each;
 using ::foundation::core::WindowPartText;
 using ::foundation::core::WindowWholeText;

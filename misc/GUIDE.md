@@ -1929,6 +1929,17 @@ Organized by category. Each has a remediation.
 | Pointer into arena after arena reset | Generation counter on arena in debug; ASan catches |
 | Self-copy not guarded | Non-trivial copies = `delete`; trivial types fine |
 
+The life of an object chooses the place of its storage:
+
+| Life of the object | Place | Door |
+|---|---|---|
+| It fits the frame and ends with it | A value in the frame | Its constructor |
+| It is one of many small objects, and it ends on its own thread inside one call, at a time of its own | A `LocalBox` in a heap scope | `mint_box<T>(scope.place(), ...)` inside `mint_heap_scope` (`fixy/HeapScope.h`) |
+| It leaves the call, or it goes to another thread | A `Box` | `mint_box<T>(alloc, ...)` (`fixy/Core.h`) |
+| It ends together with many others, and its end runs no code | An arena | `BumpArena` (`fixy/Core.h`) or `EpochArena` (`fixy/EpochArena.h`) |
+
+`test/fixy/test_heap_scope_use.cpp` holds an example of a heap scope.
+
 ### Object model
 
 | Footgun | Remediation |

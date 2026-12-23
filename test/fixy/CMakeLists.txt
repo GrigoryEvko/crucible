@@ -10261,6 +10261,9 @@ set_tests_properties(test_concurrent_parallel_for_n PROPERTIES PROCESSORS 8)
 # facts before the load of the host facts and on the facts of this host.
 fixy_test(test_host_facts_bits)
 
+# The example of a heap scope that foundation/heap/HeapScope.h names.
+fixy_test(test_heap_scope_use)
+
 # test_concurrent_parallel_reads gives a parallel loop an input of each family
 # of reads(), and it shows that an input that shares a byte with the region of
 # the shards ends the process before a shard starts.
