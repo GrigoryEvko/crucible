@@ -2,20 +2,36 @@
 
 #include <fixy/Axis.h>
 
+#include <foundation/core/BuildText.h>
+#include <foundation/reflect/ConstevalText.h>
+
 namespace fixy {
 
 namespace detail {
 
-// Both answers, so a caller's walk cannot pass through a helper that
-// always says yes.
-static_assert(text_contains("fixy::fn<T>", "fn<"));
-static_assert(text_contains("abc", "abc"));
-static_assert(text_contains("abc", "a"));
-static_assert(text_contains("abc", "c"));
-static_assert(text_contains("abc", ""));
-static_assert(!text_contains("abc", "abcd"));
-static_assert(!text_contains("abc", "x"));
-static_assert(!text_contains("", "a"));
+// The message of the rule of the poles, with the name of each axis that breaks
+// it.
+[[nodiscard]] consteval ::foundation::core::BuildMessage weakest_claim_diagnostic_() {
+    ::foundation::reflect::ConstevalText message{
+        "fixy/Axis.h: the strict pole of each axis must be its weakest claim, and these axes break the rule: "};
+    bool found = false;
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wshadow"
+    template for (constexpr auto en : std::define_static_array(std::meta::enumerators_of(^^Axis))) {
+        constexpr Axis axis = [:en:];
+        if constexpr (!is_pole_the_weakest_claim<axis>()) {
+            if (found) message.append(", ");
+            ::foundation::core::append_text(message, axis_name(axis));
+            found = true;
+        }
+    }
+#pragma GCC diagnostic pop
+    message.append(
+        ".  An axis states its claim in its row of axis_record.  The pole of a Fact axis must claim nothing: "
+        "pole::Unconstrained<A>, or the point of its vocabulary that states nothing.  The pole of a Right axis "
+        "must grant no right, so it is never a pole that claims nothing.");
+    return ::foundation::core::BuildMessage{::foundation::core::mint_static_text(message)};
+}
 
 }  // namespace detail
 

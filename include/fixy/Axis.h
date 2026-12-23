@@ -63,8 +63,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <meta>
-#include <string>
-#include <string_view>
 #include <type_traits>
 
 namespace fixy {
@@ -187,46 +185,6 @@ inline constexpr std::size_t axis_count = 33;
 [[nodiscard]] constexpr ::foundation::core::TextView axis_name(Axis axis) noexcept {
     return ::foundation::core::enum_name_text(axis);
 }
-
-namespace detail {
-
-// Puts the characters of text after the last character of the string of a
-// builder.  A builder of a diagnostic of this layer gives its string to
-// std::define_static_string.  The function is a template over the string, so
-// only a unit that builds such a text instantiates it.  Complexity: linear in
-// the length of text.
-template <class Builder>
-consteval void append_text_(Builder& builder, ::foundation::core::TextView text) {
-    for (char const character : text) {
-        builder += character;
-    }
-}
-
-// Whether one text contains another, for a constant expression.
-//
-// std::string_view::find null-checks the pointer char_traits::find hands
-// back, and GCC 16.2's constant evaluator refuses that comparison on a
-// pointer into the template-parameter object std::define_static_string
-// returns; indexing the same pointer is accepted, so this walks indices.
-// The checks of the tier messages of fixy/Reject.h read it, because each
-// tier message is a std::string_view.  A search of a TextView is find of
-// foundation/core/Algorithms.h.
-[[nodiscard]] consteval bool text_contains(std::string_view haystack, std::string_view needle) noexcept {
-    if (needle.size() > haystack.size()) return false;
-    for (std::size_t start = 0; start + needle.size() <= haystack.size(); ++start) {
-        bool same = true;
-        for (std::size_t offset = 0; offset < needle.size(); ++offset) {
-            if (haystack[start + offset] != needle[offset]) {
-                same = false;
-                break;
-            }
-        }
-        if (same) return true;
-    }
-    return false;
-}
-
-}  // namespace detail
 
 // The strict poles that are not a point of a foundation lattice.  Each
 // is the claim a binding makes when it says nothing.  The atoms of
@@ -623,8 +581,7 @@ using strict_pole_t = typename[:axis_record(A).strict:];
 //
 // The walk is a template, so that only a translation unit that calls it
 // expands it.  The two walks below are templates for the same reason.
-// Each list and each text depends on Anchor (foundation/reflect/Anchor.h),
-// and each call between the walks passes Anchor on.
+// Each list depends on Anchor (foundation/reflect/Anchor.h).
 template <class Anchor = void>
 [[nodiscard]] consteval bool every_axis_has_traits() noexcept {
     static constexpr ::foundation::reflect::ReflectionList axes =
@@ -669,58 +626,40 @@ template <class Anchor = void>
 }
 
 // The rule of the header comment, over the table.  Each axis with a pole
-// states its claim, and its pole must be the weakest claim of that kind.
-// The walk answers with the names of the axes that break the rule, so
-// the diagnostic names each one.  A row with a pole states the claim of
-// its axis.
+// states its claim, and its pole must be the weakest claim of that kind.  A
+// row with a pole states the claim of its axis.
 template <Axis A>
 concept StatesItsClaim = HasStrictPole<A>;
 
-namespace detail {
+// True when the pole of the axis is its weakest claim.  An axis whose grade
+// the caller names has no pole, so the rule does not read it.  An axis with
+// no claim breaks the rule.
+template <Axis A>
+[[nodiscard]] consteval bool is_pole_the_weakest_claim() noexcept {
+    if constexpr (IsCallerSupplied<A>) {
+        return true;
+    } else if constexpr (StatesItsClaim<A>) {
+        return PoleFitsClaim<axis_record(A).claim, strict_pole_t<A>>;
+    } else {
+        return false;
+    }
+}
 
+// The rule over each axis.  The check file of this header names each axis
+// that breaks it.
 template <class Anchor = void>
-[[nodiscard]] consteval std::string axes_whose_pole_is_not_the_weakest_claim_() {
+[[nodiscard]] consteval bool every_pole_is_the_weakest_claim() {
     static constexpr ::foundation::reflect::ReflectionList axes =
         ::foundation::reflect::reflection_list<^^Anchor>(std::meta::enumerators_of(^^Axis));
-    std::string offenders;
+    bool is_each_weakest = true;
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wshadow"
     template for (constexpr auto en : axes) {
         constexpr Axis axis = [:en:];
-        if constexpr (!IsCallerSupplied<axis>) {
-            bool is_weakest = false;
-            if constexpr (StatesItsClaim<axis>) {
-                is_weakest = PoleFitsClaim<axis_record(axis).claim, strict_pole_t<axis>>;
-            }
-            if (!is_weakest) {
-                if (!offenders.empty()) offenders += ", ";
-                append_text_(offenders, axis_name(axis));
-            }
-        }
+        is_each_weakest = is_each_weakest && is_pole_the_weakest_claim<axis>();
     }
 #pragma GCC diagnostic pop
-    return offenders;
-}
-
-// The diagnostic is a std::string_view, because the check file of this header
-// prints it in a static_assert.  The message of a static_assert needs data()
-// and size(), and a TextView gives no address by design.
-template <class Anchor = void>
-[[nodiscard]] consteval std::string_view weakest_claim_diagnostic_() {
-    ::foundation::reflect::anchored_t<^^Anchor, std::string> message =
-        "fixy/Axis.h: the strict pole of each axis must be its weakest claim, and these axes break the rule: ";
-    message += axes_whose_pole_is_not_the_weakest_claim_<Anchor>();
-    message += ".  An axis states its claim in its row of axis_record.  The pole of a Fact axis must claim nothing: "
-               "pole::Unconstrained<A>, or the point of its vocabulary that states nothing.  The pole of a Right axis "
-               "must grant no right, so it is never a pole that claims nothing.";
-    return std::define_static_string(message);
-}
-
-}  // namespace detail
-
-template <class Anchor = void>
-[[nodiscard]] consteval bool every_pole_is_the_weakest_claim() {
-    return detail::axes_whose_pole_is_not_the_weakest_claim_<Anchor>().empty();
+    return is_each_weakest;
 }
 
 }  // namespace fixy
