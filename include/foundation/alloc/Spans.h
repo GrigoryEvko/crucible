@@ -58,15 +58,18 @@
 //   class, and the request sees only its own bytes.  A span past 1 GiB, a
 //   span of an interleaved placement, and a span of a node past the
 //   kNodeStackCount nodes with stacks are one mapping of their own bytes,
-//   which the give unmaps.  A fresh span is a reservation at the alignment of
-//   a huge page, bound to its node, committed, and advised MADV_NOHUGEPAGE: no
-//   fault of a client in the span compacts, and khugepaged does not collapse
-//   it.  The kernel counts the bytes at the commit (reserve_counted of
-//   foundation/os/PageSource.h).  So a request of more bytes than the memory and
-//   the swap of the host gives out_of_memory at the take, except under
-//   vm.overcommit_memory=1, where the kernel refuses nothing.  The count holds
-//   for one request.  Many spans that fit one by one can still pass the memory
-//   of the host, as with the C library, and the kernel then ends a process.
+//   which the give unmaps.  A fresh span is a reservation at the next place of
+//   a span, so the starts of the spans that follow each other share no way tag
+//   of a first cache of AMD (the places of spans of
+//   foundation/os/PageSource.h).  It is bound to its node, committed, and
+//   advised MADV_NOHUGEPAGE: no fault of a client in the span compacts, and
+//   khugepaged does not collapse it.  The kernel counts the bytes at the
+//   commit (reserve_counted of the page door).  So a request of more bytes
+//   than the memory and the swap of the host gives out_of_memory at the take,
+//   except under vm.overcommit_memory=1, where the kernel refuses nothing.  The
+//   count holds for one request.  Many spans that fit one by one can still
+//   pass the memory of the host, as with the C library, and the kernel then
+//   ends a process.
 //   A broker thread, which may wait, books huge spans (book_span of
 //   foundation/os/PageSource.h) and feeds them onto the huge stacks.
 //
@@ -143,7 +146,9 @@
 //   first byte, and when the span holds fewer bytes than the release names.
 //
 //   A source reserves its table for reads and writes at its first span, so a
-//   process with no block past 2 MiB pays no address space for it.  Each page
+//   process with no block past 2 MiB pays no address space for it.  The kernel
+//   puts the table below that span, so the first two spans of a source stand
+//   the bytes of the table further apart than each later pair.  Each page
 //   of the table commits at its first write, and one page of 4 KiB covers
 //   2 GiB of address space.  The table is advised MADV_NOHUGEPAGE, so one
 //   entry commits no huge page.  Two threads that map the first spans at the

@@ -192,9 +192,19 @@ note_writable(core::Result<os::Reservation, os::Errno> mapped) noexcept {
     return kWindowLadder;
 }
 
+// The place of a commit is the count of pages of its reservation and the page
+// of its first byte in it.  A span that the process asks for again gets the next
+// place of a span, so its address does not tell that the request is the same.
 [[nodiscard]] HostRequest commit_request(os::Reservation const& owner, os::ReservedRange const& range) noexcept {
     if (is_writable(owner)) return kNoRequest;
-    return is_in_ladder.load_acquire() != 0 ? kWindowLadder : request_at(kCommit, owner.address_of(range));
+    if (is_in_ladder.load_acquire() != 0) return kWindowLadder;
+    constexpr int kPagesShift = 35;
+    constexpr int kFirstPageShift = 3;
+    std::uint64_t const page = owner.page_size().raw();
+    std::uint64_t const pages = owner.size().raw() / page;
+    os::RangeStart const start = range.start();
+    std::uint64_t const first_page = start.value().raw() / page;
+    return request_at(kCommit, pages << kPagesShift | first_page << kFirstPageShift);
 }
 
 // The answer of a wrapper: the refusal, when the plant refuses the request,

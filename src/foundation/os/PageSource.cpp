@@ -6,9 +6,13 @@
 #include <foundation/os/PageSource.h>
 
 #include <foundation/NoObject.h>
+#include <foundation/Platform.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Compare.h>
 #include <foundation/core/Convert.h>
+#include <foundation/core/Fatal.h>
 #include <foundation/core/Report.h>
 #include <foundation/os/FutexWords.h>
 #include <foundation/os/KernelFloor.h>
@@ -74,6 +78,14 @@ public:
     }
 };
 
+// The bytes of the spans that the process reserved, with a span larger than a
+// period as one period (the places of spans of foundation/os/PageSource.h).
+// The libraries of a process share the one count (CRUCIBLE_PROCESS_WIDE of
+// foundation/Platform.h), so the spans of two libraries take their places in
+// one row.  The count passes 64 bits after 2^39 spans of a period, and a wrap
+// would move one place.
+CRUCIBLE_PROCESS_WIDE inline constinit core::Atomic<std::uint64_t> span_place_bytes_{0U};
+
 }  // namespace detail
 
 namespace {
@@ -113,10 +125,41 @@ constexpr std::uint64_t kLargestPageBytes = std::uint64_t{64} << 10;
 }
 #endif
 
-// The bytes of the alignment of a reservation.  A huge page of 2 MiB is a
-// whole count of pages of each size that the two architectures use.
-[[nodiscard]] std::size_t alignment_bytes(ReserveAlignment alignment, std::size_t page_bytes) noexcept {
-    return alignment == ReserveAlignment::huge_page ? core::kHugePageBytes.raw() : page_bytes;
+// The first byte of a map: offset bytes after a multiple of period, a power of
+// two that is a whole count of pages.  The offset is a whole count of pages
+// below the period.
+struct StartRule final {
+    std::size_t period = 0;
+    std::size_t offset = 0;
+};
+
+// The offset of the next span in its period (the places of spans of
+// foundation/os/PageSource.h).  The spans stand from the top down, so the depth
+// of a span is the bytes of the spans before it, its own bytes, and the gaps.
+// The step takes no order from another thread: each caller gets its own part of
+// the count.
+[[nodiscard]] std::size_t next_span_offset(std::size_t bytes) noexcept {
+    constexpr std::uint64_t kPeriod = kSpanPlacePeriod.raw();
+    std::uint64_t const counted = core::min(std::uint64_t{bytes}, kPeriod);
+    std::uint64_t const filled = detail::span_place_bytes_.fetch_add_acq_rel(counted) + counted;
+    std::uint64_t const depth = filled + filled / kPeriod * core::kHugePageBytes.raw();
+    return (kPeriod - depth % kPeriod) % kPeriod;
+}
+
+// The start of a reservation of bytes at the alignment.  A huge page of 2 MiB
+// is a whole count of pages of each size that the two architectures use.
+[[nodiscard]] StartRule start_rule_of(ReserveAlignment alignment, std::size_t bytes, std::size_t page_bytes) noexcept {
+    switch (alignment) {
+        case ReserveAlignment::page:
+            return StartRule{.period = page_bytes};
+        case ReserveAlignment::huge_page:
+            return StartRule{.period = core::kHugePageBytes.raw()};
+        case ReserveAlignment::span_place:
+            return StartRule{.period = kSpanPlacePeriod.raw(), .offset = next_span_offset(bytes)};
+        default:
+            break;
+    }
+    core::unreachable();
 }
 
 // A count of bytes rounded up to a whole count of pages, or none when the
@@ -154,25 +197,19 @@ void unmap_mapped(std::uint8_t* first, std::size_t bytes) noexcept {
     }
 }
 
-// The first byte of a map of bytes at the alignment, with the protection: one
-// map of the bytes and the alignment less one page, and an unmap of the head
-// and of the tail outside the aligned bytes.  A map of the kernel starts at a
-// page, so an alignment of one page takes no more bytes.
-[[nodiscard]] core::Result<std::uint8_t*, Errno> map_aligned(std::size_t bytes, std::size_t alignment,
-                                                             std::size_t page_bytes, int protection,
-                                                             CommitCount count) noexcept {
-    std::size_t const slack = alignment > page_bytes ? alignment - page_bytes : 0;
+// The first byte of a map of bytes at the start of the rule, with the
+// protection: one map of the bytes and the period less one page, and an unmap
+// of the head and of the tail outside the bytes.  A map of the kernel starts at
+// a page, so the map holds exactly one start of the rule, and a period of one
+// page takes no more bytes.
+[[nodiscard]] core::Result<std::uint8_t*, Errno> map_at(std::size_t bytes, StartRule start, std::size_t page_bytes,
+                                                        int protection, CommitCount count) noexcept {
+    std::size_t const slack = start.period - page_bytes;
     std::size_t total = 0;
     if (__builtin_add_overflow(bytes, slack, &total)) return core::err(Errno::enomem);
     CRUCIBLE_TRY(mapped, map_with(total, protection, count));
-    CRUCIBLE_TRY(aligned, core::align_up(word_of(mapped), std::uintptr_t{alignment})
-                              .ok_or(Errno::enomem)
-                              .map_err([mapped, total](Errno error) noexcept {
-                                  unmap_mapped(mapped, total);
-                                  return error;
-                              }));
-    std::size_t const head = aligned - word_of(mapped);
-    std::size_t const tail = total - head - bytes;
+    std::size_t const head = (start.offset - word_of(mapped)) & (start.period - 1);
+    std::size_t const tail = slack - head;
     if (head != 0) unmap_mapped(mapped, head);
     if (tail != 0) unmap_mapped(mapped + head + bytes, tail);
     return mapped + head;
@@ -190,7 +227,7 @@ namespace {
     std::size_t const page_bytes = read_page_bytes();
     CRUCIBLE_TRY(size, whole_pages(bytes.raw(), page_bytes).ok_or(Errno::enomem));
     int const protection = access == ReserveAccess::read_write ? kProtectReadWrite : kProtectNone;
-    CRUCIBLE_TRY(first, map_aligned(size, alignment_bytes(alignment, page_bytes), page_bytes, protection, count));
+    CRUCIBLE_TRY(first, map_at(size, start_rule_of(alignment, size, page_bytes), page_bytes, protection, count));
     return detail::PageSourceDoor::build(first, size, page_bytes, alignment, access);
 }
 
@@ -543,8 +580,8 @@ core::Result<core::Unit, Errno> Reservation::grow(ByteCount bytes) noexcept {
     // maps an aligned place of the new size, and the move replaces that place
     // with the map of the reservation, which keeps its own count.  A refused
     // move leaves the reservation as it was, and the door unmaps the place.
-    CRUCIBLE_TRY(place, map_aligned(size, alignment_bytes(alignment_, page_bytes_), page_bytes_, kProtectNone,
-                                    CommitCount::none));
+    CRUCIBLE_TRY(place, map_at(size, start_rule_of(alignment_, size, page_bytes_), page_bytes_, kProtectNone,
+                               CommitCount::none));
     core::Result<std::uint64_t, Errno> moved =
         result_of(raw_syscall(key_of<Syscall::mremap>(), first_, bytes_, size, kRemapMayMove | kRemapFixed, place));
     if (moved.is_err()) {
@@ -579,7 +616,7 @@ core::Result<BookedSpan, Errno> book_span(BookingKey, core::Alloc, core::IO io, 
                                           RootSetRef const& roots, BookingFloor const& floor, SpanUnits units,
                                           Placement placement) noexcept {
     std::size_t const bytes = units.raw() * core::kHugePageBytes.raw();
-    CRUCIBLE_TRY(reservation, reserve(ByteCount{bytes}, ReserveAlignment::huge_page));
+    CRUCIBLE_TRY(reservation, reserve(ByteCount{bytes}, ReserveAlignment::span_place));
     ReservedRange const whole = reservation.whole();
     Placement const placed =
         placement.kind() == PlacementKind::unknown ? Placement::unknown() : reservation.bind(whole, placement);

@@ -295,7 +295,7 @@ core::Result<NodeSpan, AllocError> SpanSource::map_fresh_(SpanRequest request, c
     // the allocator reserves far more than a process takes and commits it in
     // small steps, so its reserve counts nothing (src/foundation/alloc/Window.cpp).
     core::Result<os::Reservation, os::Errno> reserved =
-        os::reserve_counted(mapped_bytes, os::ReserveAlignment::huge_page);
+        os::reserve_counted(mapped_bytes, os::ReserveAlignment::span_place);
     if (reserved.is_err()) {
         push_(free_records_, record);
         return core::err(AllocError::out_of_memory);

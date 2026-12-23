@@ -93,6 +93,35 @@
 //   book_span, and the span then holds MADV_NOHUGEPAGE: no later fault of it
 //   waits for compaction.
 //
+// Places of spans
+//   ReserveAlignment::span_place starts a reservation on a unit of 2 MiB, at
+//   the next of the 16 places that a period of 32 MiB has (kSpanPlacePeriod).
+//   A count of the process gives the place, and no clock and no random number.
+//   Spans that follow each other stand side by side, from the top down, with
+//   2 MiB that no mapping holds for each 32 MiB of spans.  A span larger than
+//   32 MiB counts as 32 MiB.  The map takes the room of one period more, and
+//   the door gives the room back at once.  For spans of a power of two of
+//   units, or of more than a period, two spans in a row have different places.
+//   So has each two of 15 such spans of one size in a row.  Both hold for each
+//   address that the kernel gives.
+//
+//   The place prevents a loss on the cores of AMD.  Their first cache finds
+//   the way of a line by a tag of 8 bits that it folds from the bits 12 to 27
+//   of the address, each of the bits 12 to 19 with one of the bits 20 to 27.
+//   Two lines with one tag and one set push each other out.  Two starts on 2 MiB
+//   that are equal modulo 32 MiB can have such lines less than 32 KiB from
+//   their starts, and starts that are equal modulo 256 MiB have them at each
+//   offset.  With spans of a power of two side by side, each span meets the
+//   next one: on Zen 4, a copy of 16 KiB between the starts of two spans of
+//   64 MiB then takes 454 ns in place of 280 ns, and at 128 MiB a copy of 8 KiB
+//   takes 224 ns in place of 117 ns.  Other cores lose nothing by a place.
+//
+//   A gap costs address space and no memory.  It ends a mapping of the kernel,
+//   which joins spans side by side into one.  So the spans take at most one
+//   mapping for each 32 MiB, or one for each span above that size.
+//   A place is no promise for each pair: the places come back after 15 spans,
+//   and a span that a caller takes again can meet any older one.
+//
 // Fallbacks
 //   A request that cannot fail stays a request that cannot fail.  Each call
 //   that can be refused has a result that names what the range got, and the
@@ -199,12 +228,17 @@ namespace foundation::os {
 
 using core::ByteCount;
 
-// The first byte of a reservation: at the alignment of a page, or of a huge
-// page of core::kHugePageBytes.
+// The first byte of a reservation: at the alignment of a page, at the
+// alignment of a huge page of core::kHugePageBytes, or at that alignment and at
+// the next place of a span (the places of spans).
 enum class ReserveAlignment : std::uint8_t {
     page,
     huge_page,
+    span_place,
 };
+
+// The period of the places of spans: 16 places, one for each huge page.
+inline constexpr ByteCount kSpanPlacePeriod{16 * core::kHugePageBytes.raw()};
 
 // The access of a reservation at its map: none, as reserve gives, or reads
 // and writes, as reserve_read_write gives.

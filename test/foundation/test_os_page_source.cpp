@@ -2,7 +2,9 @@
 //
 // The reservation: a count of bytes rounds up to whole pages, a reservation
 // of a huge page starts at a huge page, a count of zero and a count above a
-// cap are refused, and the ranges of a reservation lie inside it.
+// cap are refused, and the ranges of a reservation lie inside it.  Spans of 4
+// to 128 MiB in a row start on different places of a period of 32 MiB, and no
+// mapping holds the gap between two of them.
 //
 // The calls: a committed range reads zero, a decommit with MADV_DONTNEED
 // makes it read zero again, a decommit of a locked range drops its frames
@@ -136,6 +138,72 @@ void test_reserve_at_a_huge_page(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, reservation.address_of(reservation.whole()) % kHugePageBytes.raw() == 0);
     CRUCIBLE_TEST_ASSERT(test, reservation.size() == ByteCount{6 * kMebibyte});
     ::fixy::check::pass(test, "a reserve of the alignment of a huge page starts at a huge page\n");
+}
+
+// The spans of one size that the test of the places reserves, and the spans in
+// a row that have different places (the places of spans).
+constexpr std::size_t kPlacedSpans = 64;
+constexpr std::size_t kSpansApart = 15;
+using PlacedSpans = ::fixy::FixedList<os::Reservation, kPlacedSpans>;
+
+[[nodiscard]] PlacedSpans reserve_spans(std::size_t mebibytes) noexcept {
+    PlacedSpans spans{};
+    for (std::size_t index = 0; index < kPlacedSpans; ++index) {
+        static_cast<void>(
+            spans.append(reserve_or_end(ByteCount{mebibytes * kMebibyte}, os::ReserveAlignment::span_place))
+                .expect("the list has room for each span"));
+    }
+    return spans;
+}
+
+[[nodiscard]] std::uintptr_t start_of(PlacedSpans& spans, std::size_t index) noexcept {
+    os::Reservation const& span = *spans.view().get(index).expect("a span of the list");
+    return span.address_of(span.whole());
+}
+
+// The starts of two spans in a row are different modulo 64 MiB, and each two
+// starts of 15 spans in a row modulo 32 MiB, so no copy of up to 16 KiB
+// between the starts of two of them meets one way tag (the places of spans).
+void test_spans_in_a_row_have_different_places(::fixy::TestRunnerCtx const& test) {
+    constexpr ::fixy::FixedArray<std::size_t, 6> kSizes{4, 8, 16, 32, 64, 128};
+    constexpr std::size_t kNeighborPeriod = 64 * kMebibyte;
+    for (std::size_t const mebibytes : kSizes) {
+        PlacedSpans spans = reserve_spans(mebibytes);
+        for (std::size_t index = 0; index < kPlacedSpans; ++index) {
+            std::uintptr_t const start = start_of(spans, index);
+            CRUCIBLE_TEST_ASSERT(test, start % kHugePageBytes.raw() == 0);
+            if (index != 0) {
+                CRUCIBLE_TEST_ASSERT(test, start_of(spans, index - 1) % kNeighborPeriod != start % kNeighborPeriod);
+            }
+            for (std::size_t back = 1; back < kSpansApart && back <= index; ++back) {
+                CRUCIBLE_TEST_ASSERT(test, start_of(spans, index - back) % os::kSpanPlacePeriod.raw()
+                                               != start % os::kSpanPlacePeriod.raw());
+            }
+        }
+    }
+    ::fixy::check::pass(test, "spans in a row start at different places\n");
+}
+
+// The gap between two spans side by side belongs to no mapping, and the bytes
+// of the two spans do.  The case holds only that the door gives the room of a
+// place back.  It shows nothing about the starts of the spans, which the case
+// before it does.  The kernel can put a span elsewhere, such as below a mapping
+// of a library, so the test reads the first pair with a gap.
+void test_no_mapping_holds_the_gap_of_two_spans(::fixy::TestRunnerCtx const& test) {
+    constexpr std::size_t kSpanMebibytes = 32;
+    PlacedSpans spans = reserve_spans(kSpanMebibytes);
+    for (std::size_t index = 1; index < kPlacedSpans; ++index) {
+        std::uintptr_t const upper = start_of(spans, index - 1);
+        std::uintptr_t const end_of_lower = start_of(spans, index) + kSpanMebibytes * kMebibyte;
+        if (end_of_lower + kHugePageBytes.raw() != upper) continue;
+        CRUCIBLE_TEST_ASSERT(test, ::crucible::test::record_of_mapping(test, end_of_lower - 1).is_some());
+        CRUCIBLE_TEST_ASSERT(test, ::crucible::test::record_of_mapping(test, end_of_lower).is_none());
+        CRUCIBLE_TEST_ASSERT(test, ::crucible::test::record_of_mapping(test, upper - 1).is_none());
+        CRUCIBLE_TEST_ASSERT(test, ::crucible::test::record_of_mapping(test, upper).is_some());
+        ::fixy::check::pass(test, "no mapping holds the gap of two spans\n");
+        return;
+    }
+    CRUCIBLE_TEST_ASSERT(test, false);
 }
 
 void test_reserve_refusals(::fixy::TestRunnerCtx const& test) {
@@ -1021,6 +1089,8 @@ int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
     test_reserve_rounds_to_whole_pages(test);
     test_reserve_at_a_huge_page(test);
+    test_spans_in_a_row_have_different_places(test);
+    test_no_mapping_holds_the_gap_of_two_spans(test);
     test_reserve_refusals(test);
     test_ranges_lie_inside(test);
     test_commit_and_decommit(test);

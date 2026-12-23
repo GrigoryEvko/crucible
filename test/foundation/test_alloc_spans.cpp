@@ -129,6 +129,27 @@ void each_class_is_aligned_and_zero(TestRunnerCtx const& test) {
     pass(test, "  each_class_is_aligned_and_zero: PASSED\n");
 }
 
+// The starts of the fresh spans that a source gives in a row differ modulo
+// 64 MiB, so a copy between two of them meets no way tag of a first cache (the
+// places of spans of foundation/os/PageSource.h).  The first two stand the
+// bytes of the unit table further apart.
+void fresh_spans_in_a_row_start_apart(TestRunnerCtx const& test) {
+    constexpr std::size_t kSpansInRow = 8;
+    constexpr std::size_t kSpanBytes = 64 * kMiB;
+    alloc::SpanSource source{fresh_registry()};
+    core::FixedList<alloc::NodeSpan, kSpansInRow> spans{};
+    std::uintptr_t before = 0;
+    for (std::size_t index = 0; index < kSpansInRow; ++index) {
+        alloc::NodeSpan span = source.take(request_of(kSpanBytes)).expect("a span of 64 MiB");
+        std::uintptr_t const start = span.address();
+        CRUCIBLE_TEST_ASSERT(test, index == 0 || start % kSpanBytes != before % kSpanBytes);
+        before = start;
+        static_cast<void>(spans.append(std::move(span)).expect("the list has room for each span"));
+    }
+    CRUCIBLE_TEST_ASSERT(test, source.counts().fresh_maps == kSpansInRow);
+    pass(test, "  fresh_spans_in_a_row_start_apart: PASSED\n");
+}
+
 // The proof of the record of a span is live while the span lives, and it
 // reads as ended after the end of the span, also when a later take gives the
 // same record a new life.  The proof of the new life differs from the old
@@ -513,6 +534,7 @@ int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
     full_registry_refuses_with_no_bump(test);
     each_class_is_aligned_and_zero(test);
+    fresh_spans_in_a_row_start_apart(test);
     fresh_span_is_advised_no_huge(test);
     fresh_span_holds_no_huge_unit(test);
     ended_span_ends_its_proof(test);
