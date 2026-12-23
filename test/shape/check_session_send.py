@@ -81,6 +81,20 @@ Merge of the holder checks
     must hold at least one, so the check cannot pass on a loop that it does
     not read.
 
+Steps over a wire
+    An end of a wire holds the position of its side, two words that move at
+    each step (fixy/concurrent/SpscRing.h).  receive_from_a_wire receives
+    through a session in a Seat of the caller.  A receive moves its handle more
+    times than a send, and GCC merges the holder checks of the moves only while
+    few statements stand between them.  Each steady loop of it must hold no more
+    holder compares than the steady loop of send_to_a_wire, and each of the two
+    loops must hold at least one.
+    move_a_producer_end moves a producer end.  A send moves the end before it
+    pushes, and the send before stored one of the two words, so one vector load
+    of both words would wait for that store.  The hot part must hold no load of a
+    vector register.  The control copy_two_words copies two words with no such
+    rule, and its hot part must hold one.
+
 Verdict
     send_on_a_local_handle must have at least one steady loop, and no refusal
     in it.  send_through_a_pin must have at least one steady loop, and no
@@ -94,9 +108,10 @@ Verdict
     move_through_two_names holds one: the control shows that the check sees
     the guard.  The steady loop of send_in_caller_memory holds no more holder
     compares than the steady loop of send_on_a_local_handle, which holds at
-    least one.  Exit 0 when the seven hold.  Exit 1 when one does not hold, the
-    probe does not compile or the build is one that the check refuses, and 2 on
-    a usage error.  Complexity: one compile, one disassembly, and a walk linear
+    least one.  The two loops over a wire and the move of a producer end keep
+    their rules (the steps over a wire).  Exit 0 when each rule holds.  Exit 1
+    when one does not hold, the probe does not compile or the build is one that
+    the check refuses, and 2 on a usage error.  Complexity: one compile, one disassembly, and a walk linear
     in the edges of each loop and in the instructions of the functions of the
     count and the guard.
 """
@@ -116,6 +131,12 @@ CALLER_MEMORY_FORM = "send_in_caller_memory"
 OUTSIDE_A_LOOP_FORM = "send_once_outside_a_loop"
 IN_A_LOOP_FORM = "send_once_in_a_loop"
 GUARD_CONTROL = "move_through_two_names"
+WIRE_SEND_FORM = "send_to_a_wire"
+WIRE_RECEIVE_FORM = "receive_from_a_wire"
+PRODUCER_MOVE_FORM = "move_a_producer_end"
+VECTOR_CONTROL = "copy_two_words"
+# The first letters of the names of the vector registers (the steps over a wire).
+VECTOR_REGISTERS = ("xmm", "ymm", "zmm")
 # The 64-bit general registers, whose compare can be a compare of two addresses.
 ADDRESS_REGISTERS = frozenset(
     {"rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"}
@@ -338,6 +359,41 @@ def holder_compares(code) -> int:
     return most
 
 
+def hot_vector_loads(code) -> list[str]:
+    """Return each load of a vector register from memory in the hot part of a function (the steps over a wire).
+
+    Complexity: linear in the instructions.
+    """
+    from assay.guard.engines.elf import codegen_shapes as shapes
+    from assay.readers import objdump
+
+    return [
+        item.shown
+        for item in shapes.flow_of(code).parts[0]
+        if len(item.operands) >= 2
+        and isinstance(item.operands[0], objdump.Register)
+        and item.operands[0].name.startswith(VECTOR_REGISTERS)
+        and any(isinstance(operand, objdump.Memory) for operand in item.operands[1:])
+    ]
+
+
+def wire_problems(codes: Mapping[str, object]) -> list[str]:
+    """Return the problems of the two steps over a wire (the steps over a wire)."""
+    problems = [f"{PRODUCER_MOVE_FORM}: the move loads two words at one time: {item}"
+                for item in hot_vector_loads(codes[PRODUCER_MOVE_FORM])]
+    if not hot_vector_loads(codes[VECTOR_CONTROL]):
+        problems.append(f"{VECTOR_CONTROL} holds no vector load, so the check does not see one")
+    sent, received = holder_compares(codes[WIRE_SEND_FORM]), holder_compares(codes[WIRE_RECEIVE_FORM])
+    if sent == 0:
+        problems.append(f"{WIRE_SEND_FORM} holds no holder compare, so the check does not see the holder check")
+    elif received == 0:
+        problems.append(f"{WIRE_RECEIVE_FORM} holds no holder compare, so the check does not see the holder check")
+    elif received > sent:
+        problems.append(f"{WIRE_RECEIVE_FORM}: a steady loop holds {received} holder compares, and the loop of "
+                        f"{WIRE_SEND_FORM} holds {sent}: the holder checks of a receive are not merged")
+    return problems
+
+
 def hot_address_compares(code) -> list[str]:
     """Return each compare of an address of a handle in the hot part of a function."""
     from assay.guard.engines.elf import codegen_shapes as shapes
@@ -346,9 +402,10 @@ def hot_address_compares(code) -> list[str]:
 
 
 def verdict(codes: Mapping[str, object]) -> list[str]:
-    """Return the problems of the six functions of the probe (the verdict)."""
+    """Return the problems of the ten functions of the probe (the verdict)."""
     problems: list[str] = []
-    for name in (LOCAL_FORM, PIN_FORM, CALLER_MEMORY_FORM, OUTSIDE_A_LOOP_FORM, IN_A_LOOP_FORM, GUARD_CONTROL):
+    for name in (LOCAL_FORM, PIN_FORM, CALLER_MEMORY_FORM, OUTSIDE_A_LOOP_FORM, IN_A_LOOP_FORM, GUARD_CONTROL,
+                 WIRE_SEND_FORM, WIRE_RECEIVE_FORM, PRODUCER_MOVE_FORM, VECTOR_CONTROL):
         if name not in codes:
             problems.append(f"the object of {PROBE_UNIT} holds no function {name}")
     if problems:
@@ -379,7 +436,7 @@ def verdict(codes: Mapping[str, object]) -> list[str]:
     elif in_memory > one_check:
         problems.append(f"{CALLER_MEMORY_FORM}: a steady loop holds {in_memory} holder compares, and the loop of "
                         f"{LOCAL_FORM} holds {one_check}: the two holder checks of a step are not merged")
-    return problems
+    return problems + wire_problems(codes)
 
 
 def main(arguments: Sequence[str]) -> int:
@@ -415,7 +472,10 @@ def main(arguments: Sequence[str]) -> int:
           f"compares an address of a handle, and the control {GUARD_CONTROL} holds "
           f"{len(hot_address_compares(codes[GUARD_CONTROL]))} such compare(s).  A steady loop of "
           f"{CALLER_MEMORY_FORM} holds {holder_compares(codes[CALLER_MEMORY_FORM])} holder compare(s), and the loop "
-          f"of {LOCAL_FORM} holds {holder_compares(codes[LOCAL_FORM])}.")
+          f"of {LOCAL_FORM} holds {holder_compares(codes[LOCAL_FORM])}.  A steady loop of {WIRE_RECEIVE_FORM} holds "
+          f"{holder_compares(codes[WIRE_RECEIVE_FORM])} holder compare(s), and the loop of {WIRE_SEND_FORM} holds "
+          f"{holder_compares(codes[WIRE_SEND_FORM])}.  {PRODUCER_MOVE_FORM} holds no vector load, and the control "
+          f"{VECTOR_CONTROL} holds {len(hot_vector_loads(codes[VECTOR_CONTROL]))}.")
     return 0
 
 

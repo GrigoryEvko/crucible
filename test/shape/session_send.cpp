@@ -13,11 +13,15 @@
 // them into the code.  It is [[gnu::used]] in an unnamed namespace, so the
 // compiler emits it and its name stays in this unit.
 
+#include <fixy/channels/SubstrateSessionBridge.h>
+#include <fixy/concurrent/PermissionedChannel.h>
 #include <fixy/session/Entry.h>
 #include <fixy/session/Handle.h>
 #include <fixy/session/Mint.h>
 
+#include <foundation/core/Seat.h>
 #include <foundation/effects/Ctx.h>
+#include <foundation/permissions/Permission.h>
 
 #include <cstdint>
 #include <utility>
@@ -116,5 +120,63 @@ using OnceMoreHandle = decltype(std::declval<TwiceHandle>().send(std::declval<It
         handle = std::move(handle).send(++item, write_item);
     }
 }
+
+// The two sessions of a wire, each in a Seat of the caller.  The end of a wire
+// holds the position of its side, two words that move at each step
+// (fixy/concurrent/SpscRing.h).  A receive runs the holder check at each of its
+// moves, and GCC merges the checks only while few statements stand between them.
+// So the receive must hold no more holder compares than the send.
+struct WireTag final {};
+struct WireScope final {};
+
+[[nodiscard]] auto wire_root() noexcept {
+    return ::foundation::permissions::mint_permission_root<
+        ::fixy::concurrent::channel_tag::Whole<::fixy::concurrent::ChannelForm::wire, WireTag>>();
+}
+
+using Wire = ::fixy::concurrent::channel_t<Item, 64, decltype(wire_root())>;
+
+using WireProducer = ::fixy::concurrent::ProducerHandle<Wire, WireScope>;
+using WireConsumer = ::fixy::concurrent::ConsumerHandle<Wire, WireScope>;
+
+template <::fixy::channels::Direction Dir, class Handle>
+using WireSeat = ::foundation::core::Seat<decltype(::fixy::channels::mint_substrate_session<Wire, Dir>(
+    ::foundation::effects::testing::foreground(), std::declval<Handle>()))>;
+using SendSeat = WireSeat<::fixy::channels::Direction::Producer, WireProducer>;
+using ReceiveSeat = WireSeat<::fixy::channels::Direction::Consumer, WireConsumer>;
+
+[[gnu::used]] void send_to_a_wire(SendSeat& seat, Item& item, std::uint32_t count) noexcept {
+    for (std::uint32_t sent = 0; sent < count; ++sent) {
+        seat.step([value = ++item](auto&& session) noexcept {
+            return std::move(session).send(::foundation::effects::testing::foreground(), value);
+        });
+    }
+}
+
+[[gnu::used]] void receive_from_a_wire(ReceiveSeat& seat, Item& sum, std::uint32_t count) noexcept {
+    for (std::uint32_t received = 0; received < count; ++received) {
+        Item taken = 0;
+        seat.step([&taken](auto&& session) noexcept {
+            auto [value, next] = std::move(session).recv(::foundation::effects::testing::foreground());
+            taken = value;
+            return std::move(next);
+        });
+        sum += taken;
+    }
+}
+
+// The move of a producer end.  A send moves the end before it pushes, and the
+// send before stored one of the two words of the position.  A core forwards no
+// store into a wider load, so the move must load the two words one by one.
+[[gnu::used]] WireProducer move_a_producer_end(WireProducer& end) noexcept { return std::move(end); }
+
+// The control of the vector load: a copy of two words with no such rule is one
+// load of the two, and the check must find that load.
+struct TwoWords final {
+    Item first = 0;
+    Item second = 0;
+};
+
+[[gnu::used]] void copy_two_words(TwoWords& target, TwoWords const& source) noexcept { target = source; }
 
 }  // namespace

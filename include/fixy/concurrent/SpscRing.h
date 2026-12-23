@@ -186,10 +186,12 @@ concept SpscRunBody =
     ::foundation::core::CellRunBody<Body, T> && ::foundation::core::ReachesNoWriterOf<std::remove_cvref_t<Body>, Ring>;
 
 // A word that the compiler loads by itself, and not in one vector load with the
-// word beside it.  A step of a session moves the position of its side, and the
-// step before stored one word of it.  A core forwards no store into a wider load,
-// so a move with one load of both words would wait for the cache at each step.
-// In the bench of a session that wait takes 6 ns.
+// word beside it.  A send of a session moves the position of the producer before
+// it pushes, and the send before stored one word of it.  A core forwards no store
+// into a wider load, so a move with one load of both words would wait for the
+// cache at each send.  In the bench of a session that wait takes 6 ns.  The
+// compiler merges no two holder checks of a receive across this word, so the
+// position of the consumer does without it (test/shape/check_session_send.py).
 [[nodiscard]] CRUCIBLE_INLINE constexpr std::uint64_t take_word_alone(std::uint64_t word) noexcept {
     if !consteval {
         __asm__("" : "+r"(word));
@@ -284,9 +286,9 @@ public:
                                                            "second");
         ConsumerPosition&
         operator=(ConsumerPosition const&) = delete("a ring has one consumer, and a copy of its position is a second");
-        ConsumerPosition(ConsumerPosition&& from) noexcept
-            : own_tail_{from.own_tail_},
-              cached_head_{::fixy::mint_monotonic<std::uint64_t>(detail::take_word_alone(from.cached_head_.get()))} {}
+        // A step of a session pops before it moves the position, so its two words are
+        // in registers at the move, and the move loads nothing.
+        ConsumerPosition(ConsumerPosition&&) noexcept = default;
         ConsumerPosition& operator=(ConsumerPosition&&) = delete("a position belongs to one ring for its life");
         ~ConsumerPosition() = default;
     };
