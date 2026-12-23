@@ -36,7 +36,7 @@ namespace foundation::os {
 
 // The capacity of the text of the report.  The lines of each release that the
 // floor admits fit it with room to spare.
-inline constexpr std::size_t kernel_fallback_text_capacity = 4096;
+inline constexpr std::size_t kernel_fallback_text_capacity = 8192;
 
 // Writes into out, from its start, one line for each row of the need fallback
 // that the release running lacks, in the order of KernelFlag: the release, the

@@ -284,6 +284,9 @@ enum class KernelFlag : std::uint8_t {
     // booking of a span of the page source faults huge pages in only under
     // it, so its compaction holds no lock of another thread.
     per_vma_anonymous_fault,
+    // PR_GET_AUXV of the start-up read of the auxiliary vector of
+    // foundation/os/Auxiliary.h.
+    auxiliary_vector_call,
 };
 
 // What a door does on a kernel that lacks the word of a row.
@@ -678,6 +681,16 @@ inline constexpr KernelVersion kBpfAtomics{5, 12, 0};
                              .word = "close_range",
                              .fallback = "The child of the start of a program closes each descriptor from 3 up to "
                                          "the soft limit of open files with one close for each."};
+        case KernelFlag::auxiliary_vector_call:
+            // The kernel 6.4.0 has the word, but its case stood inside the switch
+            // of PR_MCE_KILL, so each call gave einval.  6.4.7 and 6.5.0 have it
+            // in the right place.
+            return FlagFloor{.release = {6, 4, 7},
+                             .need = FlagNeed::fallback,
+                             .word = "PR_GET_AUXV",
+                             .fallback = "The start-up hook reads the auxiliary vector from /proc/self/auxv. A "
+                                         "library that opens in a process that is not dumpable gets no entry of the "
+                                         "vector, and each of its doors takes a default."};
         default:
             break;
     }

@@ -18,6 +18,8 @@
 
 #include <fixy/os/LockedMmap.h>
 
+#include "../filtered_call.h"
+
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -90,22 +92,22 @@ enum class PageFate : std::uint8_t {
     is_not_discarded,
 };
 
-// The answer that a filter gives to each madvise with the advice: an errno, or
-// success for none.
-struct AdviceAnswer final {
-    int advice = 0;
-    ::fixy::Option<Errno> answer{};
-};
+// Each madvise with the advice, whose answer a filter gives: an errno, or
+// success for none.  The advice is the third argument.
+[[nodiscard]] constexpr ::crucible::test::FilteredCall filtered_advice(int advice,
+                                                                       ::fixy::Option<Errno> answer) noexcept {
+    return ::crucible::test::FilteredCall{.call = ::crucible::test::FilteredSyscall::madvise,
+                                          .argument = ::crucible::test::CallArgument::third,
+                                          .value = ::fixy::bit_cast<std::uint32_t>(advice),
+                                          .error = answer};
+}
 
 }  // namespace
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[maps-raw-descriptor]: the test maps the raw descriptor of an object, and the oracle discards its page")
 #include <linux/bpf.h>
-#include <linux/filter.h>
-#include <linux/seccomp.h>
 #include <signal.h>
 #include <sys/mman.h>
-#include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -159,25 +161,6 @@ void discard_and_read(mmap::ForeignDescriptor descriptor) noexcept {
     if (::madvise(page, 1, MADV_DONTNEED) != 0) ::_exit(kNotDiscarded);
     static_cast<void>(*static_cast<unsigned char const volatile*>(page));
     ::_exit(kCameBack);
-}
-
-// Makes each madvise of this process with the advice give the answer.  A host
-// that refuses the filter ends the process with the code kNoFilter.
-void filter_advice(AdviceAnswer const& given) noexcept {
-    auto const advice = static_cast<std::uint32_t>(given.advice);
-    auto const answer = given.answer.match([](Errno error) noexcept { return static_cast<std::uint32_t>(error); },
-                                           []() noexcept { return std::uint32_t{0}; });
-    ::sock_filter filter[] = {
-        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(::seccomp_data, nr)),
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_madvise, 0, 3),
-        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(::seccomp_data, args) + 2 * sizeof(std::uint64_t)),
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, advice, 0, 1),
-        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | answer),
-        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
-    };
-    ::sock_fprog program{.len = 6, .filter = filter};
-    if (::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) ::_exit(kNoFilter);
-    if (::prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) != 0) ::_exit(kNoFilter);
 }
 
 }  // namespace
@@ -395,10 +378,10 @@ void refuses_a_file_of_hugetlbfs() {
 // The mint of shared memory in a child process whose kernel gives the answer to
 // the advice.  The mint refuses the memory with the error, and it does not skip
 // the test.
-void a_kernel_with_no_advice_refuses_the_object(AdviceAnswer const& given, Errno error) {
+void a_kernel_with_no_advice_refuses_the_object(::crucible::test::FilteredCall const& given, Errno error) {
     ::fixy::process::Child child =
         ::fixy::process::spawn_child(kTest, [given, error]() noexcept {
-            filter_advice(given);
+            if (!::crucible::test::filter_call(given)) ::fixy::process::exit_now(kTest, kNoFilter);
             auto memory = ::fixy::fs::mint_sealed_memory(kCtx, ::fixy::fs::FileOffset{std::int64_t{kPageBytes}})
                               .expect("sealed memory of one page")
                               .consume();
@@ -492,11 +475,10 @@ int main() {
     a_negative_descriptor_gives_the_exclusive_back();
     // A kernel below 5.14 has no MADV_POPULATE_READ, and it gives einval.
     a_kernel_with_no_advice_refuses_the_object(
-        AdviceAnswer{.advice = ::foundation::os::kAdvisePopulateRead, .answer = ::fixy::some(Errno::einval)},
-        Errno::einval);
+        filtered_advice(::foundation::os::kAdvisePopulateRead, ::fixy::some(Errno::einval)), Errno::einval);
     // An emulator gives success for each advice, also for one that does not
     // exist.
-    a_kernel_with_no_advice_refuses_the_object(AdviceAnswer{.advice = -1, .answer = ::fixy::none}, Errno::eopnotsupp);
+    a_kernel_with_no_advice_refuses_the_object(filtered_advice(-1, ::fixy::none), Errno::eopnotsupp);
     check_an_io_uring_ring();
     check_a_bpf_array();
     check_a_perf_ring();

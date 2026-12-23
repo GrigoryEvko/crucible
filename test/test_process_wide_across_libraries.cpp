@@ -15,10 +15,12 @@
 // The program links the same archives as the two libraries, so it is a third
 // party of each case: it shares each marked object with the libraries that it
 // loads, and a heap block crosses between it and a library.  The first case
-// shows that a library keeps the vDSO clock of the process, and the second one
-// that the report of the fallback rows of the kernel floor is one for each
-// process.  The last case is the run-time witness of the rule static-tls.
+// shows that a library reads the auxiliary vector of the process and keeps its
+// vDSO clock, and the second one that the report of the fallback rows of the
+// kernel floor is one for each process.  The last case is the run-time witness
+// of the rule static-tls.
 
+#include "filtered_call.h"
 #include "process_wide_libraries.h"
 
 #include <crucible/CKernel.h>
@@ -30,9 +32,13 @@
 #include <fixy/os/Process.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/Auxiliary.h>
+#include <foundation/os/ChildProcess.h>
 #include <foundation/os/KernelFallbacks.h>
 #include <foundation/os/KernelFloor.h>
+#include <foundation/os/PrctlWords.h>
 #include <foundation/os/Vdso.h>
+#include <foundation/reflect/EnumName.h>
 
 #include <cstdint>
 #include <utility>
@@ -180,26 +186,116 @@ void test_one_fallback_report_for_the_process(::fixy::TestRunnerCtx const& test)
     ::fixy::check::pass(test, "  test_one_fallback_report_for_the_process: PASSED\n");
 }
 
-// A library that opens in a process keeps the vDSO clock of the process.  A
-// child of the process door is not dumpable, so the kernel refuses it the
-// auxiliary vector in /proc/self/auxv, and the start-up hook of each library
-// that opens there finds no vDSO.  The program found the clock before the fork,
-// and the record of the clock is one for the process, so the child still reads
-// the clock with no system call.  A host with no vDSO clock prints one skip line.
-void test_a_library_keeps_the_vdso_clock(::fixy::TestRunnerCtx const& test) {
+// The code of a child whose host refuses a filter of system calls.
+constexpr std::uint8_t kNoFilter = 4;
+
+// A kernel before 6.4.7, which has no PR_GET_AUXV.
+constexpr ::crucible::test::FilteredCall kNoAuxiliaryCall{.call = ::crucible::test::FilteredSyscall::prctl,
+                                                          .argument = ::crucible::test::CallArgument::first,
+                                                          .value = ::foundation::os::kPrctlGetAuxiliaryVector,
+                                                          .error = ::fixy::some(::foundation::os::Errno::einval)};
+
+// Whether the process reads the clock through the vDSO.
+[[nodiscard]] bool has_vdso_clock() noexcept {
     constexpr std::int32_t kClockMonotonic = 1;
-    if (::foundation::os::read_vdso_clock(kClockMonotonic).is_none()) {
-        ::fixy::report(::fixy::Sink::Out, "[skipped] the process has no vDSO clock\n");
+    return ::foundation::os::read_vdso_clock(kClockMonotonic).is_some();
+}
+
+// Whether the library kept the auxiliary vector that the program kept: the page
+// size, the smallest signal stack, and each other entry of the door.
+template <class Brand>
+[[nodiscard]] bool keeps_the_vector(fo::Library<Brand> const& library) noexcept {
+    namespace os = ::foundation::os;
+    auto const read = find<decltype(process_wide_read_auxiliary)>(library, "process_wide_read_auxiliary");
+    bool is_same = read(os::AuxiliaryEntry::page_size) != 0;
+    ::foundation::reflect::for_each_enumerator_value<os::AuxiliaryEntry>([&](os::AuxiliaryEntry entry) noexcept {
+        is_same = is_same && read(entry) == os::read_auxiliary(entry).value_or(0);
+    });
+    return is_same;
+}
+
+// Writes what a process has after it loads the two libraries: whether each
+// library kept the auxiliary vector, and whether the process has a vDSO clock.
+void report_start_facts() noexcept {
+    auto write_facts = [](auto const& writer, auto const& reader) noexcept {
+        bool const has_vector = keeps_the_vector(writer) && keeps_the_vector(reader);
+        ::fixy::report(::fixy::Sink::Err, "vector {}, clock {}", has_vector, has_vdso_clock());
+    };
+    with_libraries(write_facts);
+}
+
+// Whether the process ended with 0 after the facts: the vector as stated, and a
+// clock exactly when this program has one.
+[[nodiscard]] bool has_start_facts(::fixy::process::ChildReport const& report, bool has_vector) noexcept {
+    ::fixy::FixedText<64> expected{};
+    static_cast<void>(
+        ::fixy::format(expected, "vector {}, clock {}", has_vector, has_vdso_clock()).expect("the facts fit the text"));
+    return report.is_exit_with(0) && report.output() == expected.view();
+}
+
+// Whether a child of the process door makes itself dumpable, and whether a
+// filter refuses its PR_GET_AUXV.
+enum class ChildDump : std::uint8_t {
+    refused,
+    permitted,
+};
+enum class AuxiliaryCall : std::uint8_t {
+    filtered,
+    given,
+};
+
+// The report of a child that writes its start facts.  A child whose host refuses
+// the filter ends with kNoFilter.
+[[nodiscard]] ::fixy::process::ChildReport run_start_facts(::fixy::TestRunnerCtx const& test, ChildDump dump,
+                                                           AuxiliaryCall call) {
+    ::fixy::process::Child child =
+        ::fixy::process::spawn_child(test, [test, dump, call] noexcept {
+            if (dump == ChildDump::permitted) ::foundation::os::detail::make_child_dumpable_();
+            if (call == AuxiliaryCall::filtered && !::crucible::test::filter_call(kNoAuxiliaryCall)) {
+                ::fixy::process::exit_now(test, kNoFilter);
+            }
+            report_start_facts();
+        }).expect("the test starts a child");
+    return ::fixy::process::wait(std::move(child)).expect("the test waits for its child");
+}
+
+// A library that opens in a process reads the auxiliary vector of the process,
+// and the process keeps its vDSO clock.  Three children load the two libraries:
+//   - A child of the process door is not dumpable, so only root reads its
+//     /proc/self/auxv.  PR_GET_AUXV gives each library the vector.
+//   - A dumpable child whose filter refuses PR_GET_AUXV.  Each library reads the
+//     same vector from the file.
+//   - A child that is not dumpable, with the filter.  The libraries get no
+//     vector, so their start-up hooks find no vDSO.  The program found the clock
+//     before the fork, and a miss does not replace it.
+// A kernel with no PR_GET_AUXV prints one skip line, and so does a host that
+// refuses a filter, such as qemu-user, and a test that root runs.
+void test_a_library_reads_the_start_facts(::fixy::TestRunnerCtx const& test) {
+    namespace os = ::foundation::os;
+    if (os::judge_flag(os::KernelFlag::auxiliary_vector_call, os::running_kernel()) == os::FlagVerdict::admitted) {
+        if (!has_start_facts(run_start_facts(test, ChildDump::refused, AuxiliaryCall::given), true)) {
+            fail_claim("a library reads the auxiliary vector of a process that is not dumpable");
+        }
+    } else {
+        ::fixy::report(::fixy::Sink::Out, "[skipped] the kernel has no PR_GET_AUXV\n");
+    }
+
+    ::fixy::process::ChildReport const from_file = run_start_facts(test, ChildDump::permitted, AuxiliaryCall::filtered);
+    if (from_file.is_exit_with(kNoFilter)) {
+        ::fixy::report(::fixy::Sink::Out, "[skipped] the host refuses a filter of the system calls of a process\n");
         return;
     }
-    ::fixy::process::ChildReport const opened = run_with_libraries(test, [](auto const&, auto const&) noexcept {
-        bool const is_kept = ::foundation::os::read_vdso_clock(kClockMonotonic).is_some();
-        ::fixy::report(::fixy::Sink::Err, "the clock is kept: {}", is_kept);
-    });
-    if (!(opened.is_exit_with(0) && opened.output() == ::fixy::TextView{"the clock is kept: true"})) {
-        fail_claim("a library that cannot read the auxiliary vector keeps the vDSO clock of the process");
+    if (!has_start_facts(from_file, true)) {
+        fail_claim("a library reads the auxiliary vector from the file when the kernel refuses the call");
     }
-    ::fixy::check::pass(test, "  test_a_library_keeps_the_vdso_clock: PASSED\n");
+
+    ::fixy::process::ChildReport const refused = run_start_facts(test, ChildDump::refused, AuxiliaryCall::filtered);
+    if (has_start_facts(refused, true)) {
+        ::fixy::report(::fixy::Sink::Out, "[skipped] this user reads the files of a process that is not dumpable\n");
+    } else if (!has_start_facts(refused, false)) {
+        fail_claim("a library that gets no auxiliary vector keeps the vDSO clock of the process");
+    }
+    ::fixy::check::pass(test, "  test_a_library_reads_the_start_facts: PASSED\n");
 }
 
 template <class WriterBrand, class ReaderBrand>
@@ -518,7 +614,7 @@ int main() {
     ::fixy::report(::fixy::Sink::Out, "test_process_wide_across_libraries:\n");
     // The children of these two cases load the two libraries themselves, so they
     // run before this process loads them.
-    if (is_selected(::fixy::TextView{"clock"})) test_a_library_keeps_the_vdso_clock(test);
+    if (is_selected(::fixy::TextView{"start_facts"})) test_a_library_reads_the_start_facts(test);
     if (is_selected(::fixy::TextView{"fallbacks"})) test_one_fallback_report_for_the_process(test);
     if (is_selected(::fixy::TextView{"closes"})) test_a_closed_library_stays_loaded();
     auto run_cases = [&test, &is_selected](auto const& writer, auto const& reader) noexcept {

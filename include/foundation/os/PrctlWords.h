@@ -3,8 +3,9 @@
 // The argument words of the prctl calls of the doors: the dumpable flag of
 // the child door (foundation/os/ChildProcess.h), the setting of the
 // transparent huge pages of the page door (fixy/os/Pages.h), the name of a
-// thread of the thread door (fixy/os/ThreadTasks.h), and the read of the
-// timestamp counter of the trap door (fixy/os/CounterTrap.h).
+// thread of the thread door (fixy/os/ThreadTasks.h), the read of the
+// timestamp counter of the trap door (fixy/os/CounterTrap.h), and the read of
+// the auxiliary vector (foundation/os/Auxiliary.h).
 //
 // The options are the values of <linux/prctl.h> on x86_64 and aarch64.  The
 // door file src/foundation/os/Syscall.cpp compares each one with that header,
@@ -44,5 +45,12 @@ inline constexpr int kPrctlGetCounterRead = 25;
 inline constexpr int kPrctlSetCounterRead = 26;
 inline constexpr int kCounterGivesCount = 1;
 inline constexpr int kCounterSendsSignal = 2;
+
+// The option of prctl that copies the auxiliary vector of the calling process
+// (PR_GET_AUXV).  The answer is the size of the whole vector in bytes, and the
+// kernel writes at most the size of the buffer.  The third argument is that
+// size, and the fourth and the fifth are zero.  The kernel gives the vector to a
+// process that is not dumpable too.
+inline constexpr int kPrctlGetAuxiliaryVector = 0x41555856;
 
 }  // namespace foundation::os

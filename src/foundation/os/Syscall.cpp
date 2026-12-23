@@ -198,6 +198,8 @@ static_assert(kPrctlGetThpDisable == PR_GET_THP_DISABLE,
 static_assert(kPrctlSetName == PR_SET_NAME, "kPrctlSetName is not PR_SET_NAME of <linux/prctl.h>");
 static_assert(kPrctlGetCounterRead == PR_GET_TSC, "kPrctlGetCounterRead is not PR_GET_TSC of <linux/prctl.h>");
 static_assert(kPrctlSetCounterRead == PR_SET_TSC, "kPrctlSetCounterRead is not PR_SET_TSC of <linux/prctl.h>");
+static_assert(kPrctlGetAuxiliaryVector == PR_GET_AUXV,
+              "kPrctlGetAuxiliaryVector is not PR_GET_AUXV of <linux/prctl.h>");
 static_assert(kCounterGivesCount == PR_TSC_ENABLE, "kCounterGivesCount is not PR_TSC_ENABLE of <linux/prctl.h>");
 static_assert(kCounterSendsSignal == PR_TSC_SIGSEGV, "kCounterSendsSignal is not PR_TSC_SIGSEGV of <linux/prctl.h>");
 

@@ -176,3 +176,7 @@ std::uint64_t process_wide_count_calls() noexcept {
 std::uint32_t process_wide_thread_slot() noexcept { return ::foundation::current_thread_slot().raw(); }
 
 std::uint64_t process_wide_fork_epoch() noexcept { return ::foundation::os::current_fork_epoch().raw(); }
+
+std::uint64_t process_wide_read_auxiliary(::foundation::os::AuxiliaryEntry entry) noexcept {
+    return ::foundation::os::read_auxiliary(entry).value_or(0);
+}

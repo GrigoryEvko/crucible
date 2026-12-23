@@ -323,7 +323,7 @@ test/ | opted-out | 1 | ABI[case-records-caller] | the tests of the C entries of
 test/ | opted-out | 1 | ABI[case-writes-data] | -
 test/ | opted-out | 3 | ABI[data-ptr-typed] | -
 test/ | opted-out | 11 | ABI[dlsym-finds-entry] | the case fallbacks of test_process_wide_across_libraries finds the two entry points of each test library by their C names with dlsym, as Python finds the entry points of the vessel, so the two declarations have C linkage.  dlsym also finds the two entries that mint and end the blocks which cross the libraries, and the entry that counts its calls since the load
-test/ | opted-out | 2 | ABI[dlsym-finds-slot] | test_process_wide_across_libraries finds the thread slot and fork epoch entries of each test library by their C names with dlsym, as it finds the heap entries
+test/ | opted-out | 3 | ABI[dlsym-finds-slot] | test_process_wide_across_libraries finds the thread slot and fork epoch entries of each test library by their C names with dlsym, as it finds the heap entries, and the entry that reads the auxiliary vector that the library kept
 test/ | opted-out | 1 | ABI[ffi-records-read] | -
 test/ | opted-out | 2 | ABI[meta-encode-inverts-decode] | -
 test/ | opted-out | 1 | ABI[reads-address-weak] | the test of the proof of the GIL reads the address of the weak symbol of the interpreter, so it knows that the mint gives none through its null arm
@@ -332,6 +332,7 @@ test/ | opted-out | 3 | ABI[unwind-raises-pytorch] | the C++ test of the unwind 
 test/ | opted-out | 13 | ORACLE[block-std-philox4x32] | -
 test/ | opted-out | 31 | ORACLE[libbpf-opened-objects] | libbpf is the oracle of the model of a BPF object, and it gives its object, its maps, its programs and its type records as raw pointers of C. The region goes when libbpf leaves the tree
 test/ | opted-out | 22 | ORACLE[libbpf-prepared-programs] | libbpf is the oracle of the relocated instructions, and it gives its object, its programs and their instructions as raw pointers of C. The region goes when libbpf leaves the tree.
+test/ | opted-out | 6 | PROBE[answers-one-system-call] | a test gives a door the answer of a kernel that lacks a call or one of its words, through a filter of seccomp(2) in a child of its own. No door of the base makes a filter, because the product filters no call
 test/ | opted-out | 2 | PROBE[case-compares-bytes] | -
 test/ | opted-out | 3 | PROBE[case-door-pointer] | the tests of the C entries of the vessel call the entries of libcrucible_vessel.so with the raw pointers and the counts of a C caller, and the door test gives misaligned and null pointers
 test/ | opted-out | 2 | PROBE[crucible-target-unit] | PROBE: test_crucible_target_units reads the address of a kernel in each of two units of two targets, a probe of the raw behavior of the link.  The test test_target_units of foundation holds the same regions.  The count is the bound of the row before the split of its key, and the first write that reads each unit of the row lowers it
@@ -368,6 +369,7 @@ test/ | region | 1 | ORACLE[block-std-philox4x32] | -
 test/ | region | 1 | ORACLE[libbpf-opened-objects] | libbpf is the oracle of the model of a BPF object, and it gives its object, its maps, its programs and its type records as raw pointers of C. The region goes when libbpf leaves the tree
 test/ | region | 1 | ORACLE[libbpf-prepared-programs] | libbpf is the oracle of the relocated instructions, and it gives its object, its programs and their instructions as raw pointers of C. The region goes when libbpf leaves the tree.
 test/ | region | 1 | PROBE[address-body-tells] | PROBE: test_crucible_target_units reads the address of a kernel in each of two units of two targets, a probe of the raw behavior of the link.  The test test_target_units of foundation holds the same regions
+test/ | region | 1 | PROBE[answers-one-system-call] | a test gives a door the answer of a kernel that lacks a call or one of its words, through a filter of seccomp(2) in a child of its own. No door of the base makes a filter, because the product filters no call
 test/ | region | 1 | PROBE[arm-full-frame] | -
 test/ | region | 1 | PROBE[arm-outer-frame] | -
 test/ | region | 1 | PROBE[arms-nested-frames] | -

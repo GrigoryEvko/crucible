@@ -282,9 +282,10 @@ struct VdsoLookup {
 // facts, which reads the clock.
 //
 // The hook of a library runs again at the load of the library, and it can find no
-// vDSO in a process that has one: the kernel refuses /proc/self/auxv to a process
-// that is not dumpable.  The kernel does not move the vDSO, so a miss does not
-// replace an address that an earlier hook found.
+// vDSO in a process that has one: a kernel before 6.4.7 gives the auxiliary vector
+// to no process that is not dumpable (foundation/os/Auxiliary.h).  The kernel does
+// not move the vDSO, so a miss does not replace an address that an earlier hook
+// found.
 //
 // The hook keeps the reason of a miss for the report of the init door.  An
 // architecture whose vDSO never has a getcpu has no miss of it.

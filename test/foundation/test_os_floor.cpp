@@ -298,6 +298,10 @@ void test_judges_each_flag_above_the_floor() {
     CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::pagemap_scan, KernelVersion{6, 6, 30})
                              == FlagVerdict::fallback);
     CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::pagemap_scan, KernelVersion{6, 7, 0}) == FlagVerdict::admitted);
+    CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::auxiliary_vector_call, KernelVersion{6, 4, 6})
+                             == FlagVerdict::fallback);
+    CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::auxiliary_vector_call, KernelVersion{6, 4, 7})
+                             == FlagVerdict::admitted);
     // The release of the BPF atomics is 5.12 on x86-64 and 5.18 on aarch64.
     CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::bpf_atomics, KernelVersion{5, 11, 22})
                              == FlagVerdict::fallback);

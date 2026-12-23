@@ -13,6 +13,7 @@
 #include <foundation/Quarantine.h>
 #include <foundation/ThreadLocalRef.h>
 #include <foundation/effects/Ctx.h>
+#include <foundation/os/Auxiliary.h>
 
 #include <cstdint>
 
@@ -158,10 +159,14 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // Defined in the two libraries, for the dense slot of a thread
 // (foundation/ThreadSlot.h): the slot of the calling thread, which the first
 // call of the thread claims, and the fork epoch of the process
-// (foundation/os/Fork.h).
+// (foundation/os/Fork.h).  And the value of ENTRY of the auxiliary vector that
+// the start-up hook of the library kept (foundation/os/Auxiliary.h), or zero for
+// no value: each library has a copy of that record.
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[dlsym-finds-slot]: dlsym finds the slot and fork entries of a test library by name")
 [[gnu::visibility("default")]] std::uint32_t process_wide_thread_slot() noexcept;
 [[gnu::visibility("default")]] std::uint64_t process_wide_fork_epoch() noexcept;
+[[gnu::visibility("default")]] std::uint64_t
+process_wide_read_auxiliary(::foundation::os::AuxiliaryEntry entry) noexcept;
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 }  // extern "C"

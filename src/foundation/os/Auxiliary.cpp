@@ -1,14 +1,19 @@
 // The auxiliary vector door of the base (foundation/os/Auxiliary.h).  It is
-// the one includer of <linux/auxvec.h>.  Its start-up hook reads the vector
-// through the file floor of foundation/os/File.h, because no context exists
-// before main.
+// the one includer of <linux/auxvec.h>.  Its start-up hook asks the kernel
+// for the vector with a raw call, and reads the file of the vector through the
+// file floor of foundation/os/File.h when the kernel refuses the call.  Both
+// take no context, because none exists before main.
 
 #include <foundation/os/Auxiliary.h>
 
+#include <foundation/NoObject.h>
 #include <foundation/StartOrder.h>
+#include <foundation/core/Region.h>
 #include <foundation/core/Text.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/File.h>
+#include <foundation/os/PrctlWords.h>
+#include <foundation/os/Syscall.h>
 
 #include <linux/auxvec.h>
 
@@ -16,6 +21,18 @@
 #include <cstdint>
 
 namespace foundation::os {
+
+namespace detail {
+
+// The source of the key of prctl of this file (SyscallKey of
+// foundation/os/Syscall.h).  The class is defined only in this file, so only
+// this file makes its key.  No object of the class exists.
+class AuxiliaryDoorKey final : ::foundation::NoObject<AuxiliaryDoorKey> {
+public:
+    [[nodiscard]] static constexpr SyscallKey<Syscall::prctl> prctl_() noexcept { return SyscallKey<Syscall::prctl>{}; }
+};
+
+}  // namespace detail
 
 namespace {
 
@@ -42,12 +59,32 @@ struct AuxiliaryRecord {
 // priority than this hook reads the zero record.
 constinit AuxiliaryRecord auxiliary_at_load{};
 
+// Copies the vector of the process into TEXT, and gives whether TEXT holds it.
+// The call of prctl comes first, because it reads no file and the kernel gives the
+// vector to each process, also to one that is not dumpable, whose /proc/self/auxv
+// only root reads.  A kernel that lacks the call refuses it (the row
+// auxiliary_vector_call of foundation/os/KernelFloor.h), and so can a filter of
+// system calls, so each refusal takes the file.
+[[nodiscard]] bool read_vector(core::FixedText<kAuxvCapacity>& text) noexcept {
+    char* const first = first_of_(core::detail::BaseLayerRead{}, core::detail::buffer_of_text_(text));
+    long const answer = raw_syscall(detail::AuxiliaryDoorKey::prctl_(), kPrctlGetAuxiliaryVector,
+                                    static_cast<void const*>(first), kAuxvCapacity, 0, 0);
+    return result_of(answer).match(
+        // The answer is the size of the whole vector, and the kernel writes at
+        // most the capacity.
+        [&text](std::uint64_t whole) noexcept {
+            core::detail::text_resize_(text, whole < kAuxvCapacity ? whole : kAuxvCapacity);
+            return true;
+        },
+        [&text](Errno) noexcept { return detail::read_file_floor_("/proc/self/auxv", text).is_ok(); });
+}
+
 // The record of the vector of the process.  Complexity: linear in the bytes
 // of the vector.
 [[nodiscard]] AuxiliaryRecord read_auxiliary_record() noexcept {
     AuxiliaryRecord record{};
     core::FixedText<kAuxvCapacity> auxiliary{};
-    if (detail::read_file_floor_("/proc/self/auxv", auxiliary).is_err()) return record;
+    if (!read_vector(auxiliary)) return record;
     char const* const bytes = core::detail::text_first_(auxiliary.view());
     constexpr std::size_t kEntryBytes = 2 * sizeof(std::uint64_t);
     for (std::size_t offset = 0; offset + kEntryBytes <= auxiliary.size(); offset += kEntryBytes) {

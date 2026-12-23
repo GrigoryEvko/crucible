@@ -112,9 +112,9 @@ constexpr int kNoFile = -1;
 // The unit of the pages of the door.  x86_64 has pages of 4 KiB only, so the
 // door reads no file there.  An aarch64 kernel can use pages of 4 KiB,
 // 16 KiB or 64 KiB, and the auxiliary vector gives the size.  A process that
-// cannot read the vector, such as a process that is not dumpable, whose
-// /proc/self/auxv only root reads, takes 64 KiB: a whole count of each of the
-// three, so each range of the door is still a whole count of pages.
+// cannot read the vector (foundation/os/Auxiliary.h), such as a process that is
+// not dumpable on a kernel before 6.4.7, takes 64 KiB: a whole count of each of
+// the three, so each range of the door is still a whole count of pages.
 #if defined(__x86_64__)
 [[nodiscard]] std::size_t read_page_bytes() noexcept { return std::size_t{4} << 10; }
 #else

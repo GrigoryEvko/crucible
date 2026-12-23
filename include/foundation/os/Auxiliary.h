@@ -3,16 +3,19 @@
 // The auxiliary vector door of the base: a read of one entry of the vector
 // that the kernel gives each process at its start.
 //
-// A start-up hook of src/foundation/os/Auxiliary.cpp reads /proc/self/auxv
-// one time, before main, and keeps the entries that the base reads.
+// A start-up hook of src/foundation/os/Auxiliary.cpp asks the kernel for the
+// vector one time, before main, with the option PR_GET_AUXV of prctl, and keeps
+// the entries that the base reads.  When the kernel refuses the call, as a
+// release before 6.4.7 does, the hook reads /proc/self/auxv.  The kernel gives
+// that file to no process that is not dumpable, and it gives the call to each.
 // read_auxiliary gives the kept value of one entry, so it issues no call of
 // the kernel and takes no tag.  The vector holds pairs of two words: the type
 // and the value.  The type AT_NULL ends it.  The door names each entry that
 // the base reads with an enumerator, so no caller gives the door a number.
 //
 // The door does not call getauxval of the C library.  <sys/auxv.h> declares
-// getauxval, and a quarantined file includes that header.  So the hook reads
-// the file of the kernel.
+// getauxval, and a quarantined file includes that header.  So the hook asks
+// the kernel itself.
 //
 // This header is in the layer F0_doors of utils/rule-table.txt.  The door file
 // is src/foundation/os/Auxiliary.cpp, which includes <linux/auxvec.h>.
@@ -44,9 +47,9 @@ enum class AuxiliaryEntry : std::uint8_t {
 };
 
 // The value of ENTRY that the start-up hook kept.  The Option is empty when
-// the hook could not read the file, when the vector does not hold the entry
-// or holds the value zero for it, and in a start-up hook that runs before
-// the hook of the vector.
+// the hook got the vector from neither place, when the vector does not hold
+// the entry or holds the value zero for it, and in a start-up hook that runs
+// before the hook of the vector.
 [[nodiscard]] core::Option<std::uint64_t> read_auxiliary(AuxiliaryEntry entry) noexcept;
 
 }  // namespace foundation::os
