@@ -23,7 +23,7 @@ void test_the_report_names_its_kind_and_its_site() {
         ::fixy::TextView{"foundation: fatal: a body of update wrote the element that the door then puts back"});
     ::fixy::check::expect_dies(
         kTest, [] noexcept { fc::report_oracle(fc::OracleKind::consumed_twice); },
-        ::fixy::TextView{"foundation: fatal: a Linear, an Affine or a parked end of a channel was consumed twice\n  at "
+        ::fixy::TextView{"foundation: fatal: a Linear or an Affine was consumed twice\n  at "
                          "test/foundation/test_core_oracle.cpp:"});
     ::fixy::check::expect_dies(
         kTest, [] noexcept { fc::report_oracle(fc::OracleKind::restated_write); },

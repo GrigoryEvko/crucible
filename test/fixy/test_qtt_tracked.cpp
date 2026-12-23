@@ -41,14 +41,13 @@ struct Report {
 
 // The line of each kind of report, with the file of the site.
 constexpr ::fixy::TextView kConsumedTwice{
-    "foundation: fatal: a Linear, an Affine or a parked end of a channel was consumed twice\n  at include/fixy/Qtt.h:"};
+    "foundation: fatal: a Linear or an Affine was consumed twice\n  at include/fixy/Qtt.h:"};
 constexpr ::fixy::TextView kReadAfterConsume{
     "foundation: fatal: a Linear or an Affine was read after its consume\n  at include/fixy/Qtt.h:"};
 constexpr ::fixy::TextView kWrittenAfterConsume{
     "foundation: fatal: an Affine was written after its consume\n  at include/fixy/Qtt.h:"};
 constexpr ::fixy::TextView kOpenObligation{
-    "foundation: fatal: a Linear or a parked end of a channel ended, or took an assignment, while its obligation was "
-    "open\n  at include/fixy/Qtt.h:"};
+    "foundation: fatal: a Linear ended, or took an assignment, while its obligation was open\n  at include/fixy/Qtt.h:"};
 
 // The reports of the tracker, each with the door and the grade that it names.
 constexpr Report kLinearConsumedTwice{

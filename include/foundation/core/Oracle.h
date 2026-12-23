@@ -76,19 +76,15 @@ enum class OracleKind : std::uint8_t {
     // A body of update wrote the element that the door then puts back
     // (foundation/core/Array.h and foundation/core/List.h).
     lost_update = 2,
-    // A Linear, an Affine or a parked end of a channel was consumed a second
-    // time (fixy/Qtt.h and fixy/concurrent/ParkedChannel.h).
+    // A Linear or an Affine was consumed a second time (fixy/Qtt.h).
     consumed_twice = 3,
     // A Linear or an Affine was read after its consume (fixy/Qtt.h).
     read_after_consume = 4,
     // An Affine was written after its consume (fixy/Qtt.h).
     written_after_consume = 5,
-    // A Linear or a parked end of a channel ended, or took an assignment, with
-    // its obligation open (fixy/Qtt.h and fixy/concurrent/ParkedChannel.h).
+    // A Linear ended, or took an assignment, with its obligation open
+    // (fixy/Qtt.h).
     open_obligation = 6,
-    // A door used a parked end of a channel after a door consumed it
-    // (fixy/concurrent/ParkedChannel.h).
-    parked_end_used_after_consume = 7,
     // A door does not hold a fact that its own writes state, such as a member
     // that the door wrote a line before.  Each postcondition of this class in
     // a door of the product takes this kind.
@@ -113,15 +109,13 @@ namespace detail {
             return "a body of update wrote the element that the door then puts back, so that write is lost: change "
                    "the element only through the argument of the body";
         case OracleKind::consumed_twice:
-            return "a Linear, an Affine or a parked end of a channel was consumed twice";
+            return "a Linear or an Affine was consumed twice";
         case OracleKind::read_after_consume:
             return "a Linear or an Affine was read after its consume";
         case OracleKind::written_after_consume:
             return "an Affine was written after its consume";
         case OracleKind::open_obligation:
-            return "a Linear or a parked end of a channel ended, or took an assignment, while its obligation was open";
-        case OracleKind::parked_end_used_after_consume:
-            return "a door used a parked end of a channel after a door consumed it";
+            return "a Linear ended, or took an assignment, while its obligation was open";
         case OracleKind::restated_write:
             return "a door did not hold a fact that its own writes state: a write went to another place, or a later "
                    "write changed it";
