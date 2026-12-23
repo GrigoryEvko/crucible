@@ -85,10 +85,35 @@
 //   `bench_memory check` runs only the check, up to 64 KiB, as the test
 //   bench_memory_check does.
 //
+// Page copies
+//   A copy of 4, 16 and 64 KiB whose target lies 0, 256 and 2048 bytes past its
+//   source in the page.  A distance of 0 is a copy from page to page.
+//   - warm: one target again and again, so a cache holds it.
+//   - cold: the target walks page after page through 64 MiB, so a core with less
+//     than 32 MiB of cache holds no line of it.  The source walks through 64 KiB
+//     at the same time, so each copy keeps its distance.
+//   - small: blocks with the pages that the kernel gives with no advice, which
+//     are pages of 4 KiB when the THP mode of the host is madvise or never.
+//   - huge: blocks with the advice for pages of 2 MiB.
+//   The doors are direct, glibc and loop, a plain loop of loads and stores of 64
+//   bytes that runs up.  Each door of a cold row first writes 32 MiB with no
+//   clock, so its times pay for its own dirty lines and not for those of the
+//   door before it.  Each door of a row gives one report, such as "page copy
+//   4096 B +0 cold small glibc".  The rows have no verdict.
+//
+//   A core compares the low bits of the physical address of a load with those of
+//   its older stores, 16 bits on Zen 4c.  With a match, a copy up waits for a
+//   store that it does not need.  In a huge page the low 21 bits of the program
+//   are those of the physical address, so each copy of a row "+256 warm huge"
+//   has the match, and such a row shows its full cost for a door that runs up.
+//   In small pages the kernel picks the physical bits 12 to 15, so a row "+256
+//   warm small" has the match in one of 16 runs for each page.
+//
 // Selection
 //   `bench_memory KIND` runs the check and the rows of one kind: copy,
-//   move-up, move-down, fill or compare.  With no argument, the bench runs
-//   the rows of each kind.
+//   move-up, move-down, fill or compare.  `bench_memory page-copy` runs the
+//   page copies.  With no argument, the bench runs the rows of each kind and the
+//   page copies.
 //
 // Level of glibc
 //   The IFUNC of glibc picks the bodies of the highest level of the host, not
@@ -151,6 +176,7 @@
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Region.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/PageSource.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -384,6 +410,109 @@ struct Sampling {
     return Sampling{15, 2, 1};
 }
 
+// The page copies (the head comment).  A source walks through a frame, and a cold
+// target through a ring.
+inline constexpr std::size_t kHugePageBytes = std::size_t{2} << 20;
+inline constexpr std::size_t kFrameBytes = std::size_t{64} << 10;
+inline constexpr std::size_t kRingBytes = std::size_t{64} << 20;
+inline constexpr std::size_t kColdWarmupBytes = kRingBytes / 2;
+inline constexpr std::size_t kWarmWarmupCalls = 1000;
+inline constexpr std::size_t kPageCopySamples = 300;
+inline constexpr std::size_t kPageCopySizeCount = 3;
+inline constexpr ::fixy::FixedArray<std::size_t, kPageCopySizeCount> kPageCopySizes{
+    std::size_t{4} << 10, std::size_t{16} << 10, std::size_t{64} << 10};
+inline constexpr std::size_t kDistanceCount = 3;
+inline constexpr ::fixy::FixedArray<std::size_t, kDistanceCount> kDistances{0, 256, 2048};
+
+// The state of the target of a page copy.
+enum class Warmth : std::uint8_t {
+    Warm,
+    Cold,
+};
+inline constexpr std::size_t kWarmthCount = 2;
+inline constexpr ::fixy::FixedArray<Warmth, kWarmthCount> kWarmths{Warmth::Warm, Warmth::Cold};
+
+// The pages of the blocks of a page copy.
+enum class PageSize : std::uint8_t {
+    Small,
+    Huge,
+};
+inline constexpr std::size_t kPageSizeCount = 2;
+inline constexpr ::fixy::FixedArray<PageSize, kPageSizeCount> kPageSizes{PageSize::Small, PageSize::Huge};
+
+// The doors of a page copy.
+enum class PageDoor : std::uint8_t {
+    Direct,
+    Glibc,
+    Loop,
+};
+inline constexpr std::size_t kPageDoorCount = 3;
+inline constexpr ::fixy::FixedArray<PageDoor, kPageDoorCount> kPageDoors{PageDoor::Direct, PageDoor::Glibc,
+                                                                         PageDoor::Loop};
+
+[[nodiscard]] constexpr ::fixy::TextView name_of(Warmth warmth) noexcept {
+    return warmth == Warmth::Warm ? ::fixy::TextView{"warm"} : ::fixy::TextView{"cold"};
+}
+
+[[nodiscard]] constexpr ::fixy::TextView name_of(PageSize pages) noexcept {
+    return pages == PageSize::Small ? ::fixy::TextView{"small"} : ::fixy::TextView{"huge"};
+}
+
+[[nodiscard]] constexpr ::fixy::TextView name_of(PageDoor door) noexcept {
+    if (door == PageDoor::Direct) return ::fixy::TextView{"direct"};
+    if (door == PageDoor::Glibc) return ::fixy::TextView{"glibc"};
+    return ::fixy::TextView{"loop"};
+}
+
+// The bytes of a block of the page copies: address space from the page source,
+// at a multiple of 2 MiB, with the advice for huge pages before the first write
+// or with none.
+class PageBlock final {
+public:
+    [[nodiscard]] static PageBlock reserve(std::size_t bytes, PageSize pages) noexcept {
+        ::foundation::os::Reservation reservation =
+            ::foundation::os::reserve(::foundation::core::ByteCount{bytes},
+                                      ::foundation::os::ReserveAlignment::huge_page)
+                .expect("the host gives a reservation of a block");
+        if (pages == PageSize::Huge) bench::do_not_optimize(reservation.advise_huge(reservation.whole()));
+        ::foundation::os::CommittedRange const range =
+            reservation.commit(reservation.whole()).expect("the host commits the pages of a block");
+        ::foundation::core::fill(reservation.bytes_of(range), std::uint8_t{0});
+        return PageBlock{std::move(reservation), range};
+    }
+
+    [[nodiscard]] ::fixy::View<std::uint8_t> view() & noexcept { return reservation_.bytes_of(range_); }
+
+private:
+    PageBlock(::foundation::os::Reservation reservation, ::foundation::os::CommittedRange const& range) noexcept
+        : reservation_{std::move(reservation)}, range_{range} {}
+
+    ::foundation::os::Reservation reservation_;
+    ::foundation::os::CommittedRange range_;
+};
+
+// The blocks of the page copies.  The source holds one huge page, because a
+// smaller block has no place for one, and it uses the first 128 KiB of it: a
+// frame, and the largest copy after its last page.  The target holds the ring,
+// and a huge page for the largest distance and the largest copy.
+struct PageBlocks {
+    PageBlock source;
+    PageBlock target;
+    PageSize pages = PageSize::Small;
+    std::size_t ring = 0;
+};
+
+[[nodiscard]] PageBlocks allocate_page_blocks(PageSize pages, std::size_t ring) noexcept {
+    PageBlocks blocks{PageBlock::reserve(kHugePageBytes, pages), PageBlock::reserve(ring + kHugePageBytes, pages),
+                      pages, ring};
+    std::size_t position = 0;
+    for (std::uint8_t& byte : blocks.source.view()) {
+        byte = pattern_at(position);
+        ++position;
+    }
+    return blocks;
+}
+
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[memory-symbol-rows]: the rows of the base call the hidden memcpy, memmove, memset and memcmp of the program through raw addresses of the blocks, as a caller of a C library does")
 
 }  // namespace
@@ -528,6 +657,84 @@ template <Kind kind>
     return call_once<GlibcCalls, kind>(place);
 }
 
+// The plain loop of a page copy: blocks of four chunks of 64 bytes, each load of
+// a block before its stores, up from the start.  The count is a multiple of a
+// block.  GCC would turn such a loop into a call of memcpy, and the attribute
+// keeps it a loop.
+typedef std::uint8_t LoopChunk __attribute__((vector_size(64), aligned(1), may_alias));
+inline constexpr std::size_t kLoopChunkBytes = sizeof(LoopChunk);
+inline constexpr std::size_t kLoopBlockBytes = 4 * kLoopChunkBytes;
+
+[[nodiscard, gnu::always_inline]] inline LoopChunk load_loop_chunk(Place const& place, std::size_t at) noexcept {
+    return *static_cast<LoopChunk const*>(static_cast<void const*>(place.from + at));
+}
+[[gnu::always_inline]] inline void store_loop_chunk(Place const& place, std::size_t at,
+                                                    LoopChunk const& chunk) noexcept {
+    *static_cast<LoopChunk*>(static_cast<void*>(place.to + at)) = chunk;
+}
+[[gnu::noipa, gnu::optimize("no-tree-loop-distribute-patterns")]] void copy_with_loop(Place const place) noexcept {
+    for (std::size_t at = 0; at < place.size; at += kLoopBlockBytes) {
+        LoopChunk const first = load_loop_chunk(place, at);
+        LoopChunk const second = load_loop_chunk(place, at + kLoopChunkBytes);
+        LoopChunk const third = load_loop_chunk(place, at + 2 * kLoopChunkBytes);
+        LoopChunk const fourth = load_loop_chunk(place, at + 3 * kLoopChunkBytes);
+        store_loop_chunk(place, at, first);
+        store_loop_chunk(place, at + kLoopChunkBytes, second);
+        store_loop_chunk(place, at + 2 * kLoopChunkBytes, third);
+        store_loop_chunk(place, at + 3 * kLoopChunkBytes, fourth);
+    }
+}
+
+template <PageDoor door>
+[[gnu::always_inline]] inline void copy_page_once(Place const& place) noexcept {
+    if constexpr (door == PageDoor::Direct) {
+        static_cast<void>(call_once<DirectCalls, Kind::Copy>(place));
+    } else if constexpr (door == PageDoor::Glibc) {
+        static_cast<void>(call_once<GlibcCalls, Kind::Copy>(place));
+    } else {
+        copy_with_loop(place);
+    }
+}
+
+// The report of one door that copies the bytes of a place.  After each call the
+// target moves by the count through the ring, and the source moves with it in
+// its frame.  A ring of 0 keeps the place.
+template <PageDoor door>
+[[nodiscard]] bench::Report measure_page_place(bench::RunName const& name, Place const place, std::size_t const ring) {
+    bench::Run run{name};
+    for (::fixy::CpuIndex const core : bench::env_core())
+        static_cast<void>(run.core(core));
+    std::size_t const warmup = ring == 0 ? kWarmWarmupCalls : kColdWarmupBytes / place.size;
+    static_cast<void>(run.samples(kPageCopySamples).warmup(warmup).batch(0).max_wall_ms(kRowWallMs));
+    std::size_t walk = 0;
+    return run.measure([&walk, place, ring]() noexcept {
+        copy_page_once<door>(Place{place.to + walk, place.from + (walk & (kFrameBytes - 1)), place.size});
+        walk += place.size;
+        if (walk >= ring) walk = 0;
+    });
+}
+
+[[nodiscard]] bench::Report measure_page_door(PageDoor door, bench::RunName const& name, Place const place,
+                                              std::size_t ring) {
+    if (door == PageDoor::Direct) return measure_page_place<PageDoor::Direct>(name, place, ring);
+    if (door == PageDoor::Glibc) return measure_page_place<PageDoor::Glibc>(name, place, ring);
+    return measure_page_place<PageDoor::Loop>(name, place, ring);
+}
+
+void run_page_door_once(PageDoor door, Place const place) noexcept {
+    if (door == PageDoor::Direct) return copy_page_once<PageDoor::Direct>(place);
+    if (door == PageDoor::Glibc) return copy_page_once<PageDoor::Glibc>(place);
+    copy_page_once<PageDoor::Loop>(place);
+}
+
+// The place of a page copy at the start of the ring.
+[[nodiscard]] Place page_place_of(PageBlocks& blocks, std::size_t size, std::size_t distance) noexcept {
+    std::size_t const held = blocks.target.view().size();
+    CRUCIBLE_PRE(distance + size <= held && size <= kFrameBytes);
+    return Place{::foundation::core::foreign_first(blocks.target.view()) + distance,
+                 ::foundation::core::foreign_first(blocks.source.view()), size};
+}
+
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 // The positions that the check of a call reads: the bytes that the call can
@@ -631,6 +838,38 @@ void check_kind(Blocks& blocks, std::size_t largest) noexcept {
     check_kind<Kind::MoveDown>(blocks, largest);
     check_kind<Kind::Fill>(blocks, largest);
     check_kind<Kind::Compare>(blocks, largest);
+}
+
+// One call of each door of each page copy, and the compare of each byte of the
+// target and of the bytes beside it.  Complexity: linear in the sum of the
+// counts, for each distance and each door.
+[[gnu::noipa]] void check_page_copies(PageBlocks& blocks) noexcept {
+    for (std::size_t const size : kPageCopySizes) {
+        for (std::size_t const distance : kDistances) {
+            std::size_t const end = distance + size + kGuardBytes;
+            for (PageDoor const door : kPageDoors) {
+                std::size_t position = 0;
+                for (std::uint8_t& byte : blocks.target.view().window(0, end).expect("the target holds each row")) {
+                    byte = target_pattern_at(position);
+                    ++position;
+                }
+                run_page_door_once(door, page_place_of(blocks, size, distance));
+                position = 0;
+                for (std::uint8_t const byte :
+                     blocks.target.view().window(0, end).expect("the target holds each row")) {
+                    bool const is_copied = position >= distance && position < distance + size;
+                    std::uint8_t const expected =
+                        is_copied ? pattern_at(position - distance) : target_pattern_at(position);
+                    if (byte != expected) {
+                        ::fixy::fatal("bench_memory: the {} page copy of {} bytes at the distance {} wrote {} at {}, "
+                                      "and the definition gives {}",
+                                      name_of(door), size, distance, byte, position, expected);
+                    }
+                    ++position;
+                }
+            }
+        }
+    }
 }
 
 // The p50 and the p99 of each round of one door of a row, its largest time,
@@ -1050,8 +1289,9 @@ void judge_row(Kind kind, Spot spot, OffsetPair pair, ::fixy::topology::Megahert
     if (is_miss) static_cast<void>(tallies.misses.append(row).expect("each row of the bench fits the list"));
 }
 
-// The reports of each door of each row (the reports).
-using RowReports = ::fixy::FixedList<bench::Report, kRowCount * kDoorCount>;
+// The reports of each door of each row and of each page copy (the reports).
+inline constexpr std::size_t kPageCopyCount = kPageSizeCount * kPageCopySizeCount * kDistanceCount * kWarmthCount;
+using RowReports = ::fixy::FixedList<bench::Report, kRowCount * kDoorCount + kPageCopyCount * kPageDoorCount>;
 
 // Moves the report of the middle round of each door of a row into the list.
 void keep_reports(RowReports& reports, RowRounds& rounds) noexcept {
@@ -1085,6 +1325,69 @@ void run_rows(Blocks& blocks, Judge const& judge, Tallies& tallies, RowReports& 
             }
             judge_row(kind, spot, pair, clock, rounds, judge, tallies);
             keep_reports(reports, rounds);
+        }
+    }
+}
+
+// The bytes that one call copies in one ns.
+[[nodiscard]] double bytes_per_ns(std::size_t size, DoorSummary const& summary) noexcept {
+    return static_cast<double>(size) / summary.p50;
+}
+
+// The rounds of the doors of a page copy.
+struct PageRounds {
+    DoorRounds direct{};
+    DoorRounds glibc{};
+    DoorRounds loop{};
+};
+
+[[nodiscard]] DoorRounds& rounds_of(PageRounds& row, PageDoor door) noexcept {
+    if (door == PageDoor::Direct) return row.direct;
+    if (door == PageDoor::Glibc) return row.glibc;
+    return row.loop;
+}
+
+// One row of the page copies: five rounds of its doors, its line, and the report
+// of the middle round of each door.  The first door of a round moves by one at
+// each round.
+void run_page_copy(PageBlocks& blocks, std::size_t size, std::size_t distance, Warmth warmth, RowReports& reports) {
+    bench::RunName const row =
+        bench::format_name("page copy {} B +{} {} {}", size, distance, name_of(warmth), name_of(blocks.pages));
+    Place const place = page_place_of(blocks, size, distance);
+    std::size_t const ring = warmth == Warmth::Cold ? blocks.ring : 0;
+    PageRounds rounds{};
+    for (std::size_t round = 0; round < kRounds; ++round) {
+        for (std::size_t step = 0; step < kPageDoorCount; ++step) {
+            PageDoor const door = kPageDoors.at(::fixy::Index<kPageDoorCount>::check((round + step) % kPageDoorCount)
+                                                    .expect("a rest is below its divisor"));
+            bench::RunName const name = bench::format_name("{} {}", row.view(), name_of(door));
+            record(rounds_of(rounds, door), round, measure_page_door(door, name, place, ring));
+        }
+    }
+    bench::print("{}", row.view());
+    for (PageDoor const door : kPageDoors) {
+        DoorRounds& found = rounds_of(rounds, door);
+        DoorSummary const summary = summary_of(found);
+        bench::print("  {} p50={} ns spread={} {} B/ns", name_of(door), ::fixy::Fixed<2>{summary.p50},
+                     ::fixy::Fixed<2>{summary.spread}, ::fixy::Fixed<1>{bytes_per_ns(size, summary)});
+        bench::add_report(
+            reports, found.reports.remove(middle_round_of(found.p50)).expect("each round of a door gave its report"));
+    }
+    bench::print("\n");
+}
+
+// The rows of the page copies: each page size, count and distance, warm and
+// cold, after the check of each door.
+void run_page_copies(RowReports& reports) {
+    for (PageSize const pages : kPageSizes) {
+        PageBlocks blocks = allocate_page_blocks(pages, kRingBytes);
+        check_page_copies(blocks);
+        for (std::size_t const size : kPageCopySizes) {
+            for (std::size_t const distance : kDistances) {
+                for (Warmth const warmth : kWarmths) {
+                    run_page_copy(blocks, size, distance, warmth, reports);
+                }
+            }
         }
     }
 }
@@ -1132,20 +1435,29 @@ void print_tallies(Tallies const& tallies) noexcept {
     return ::fixy::TextView{"compare"};
 }
 
-// The selection of a run: the check alone, or the rows of each kind, or of
-// the one kind that the argument names.
+// The rows of a run.
+enum class Rows : std::uint8_t {
+    Each,
+    Check,
+    OneKind,
+    PageCopies,
+};
+
+// The selection of a run: the check alone, the rows of each kind with the page
+// copies, the rows of the one kind that the argument names, or the page copies.
 struct Selection {
-    bool is_check = false;
+    Rows rows = Rows::Each;
     ::fixy::Option<Kind> kind{};
 };
 
 [[nodiscard]] Selection selection_of(::fixy::TextView argument) noexcept {
-    if (argument == ::fixy::TextView{"check"}) return Selection{.is_check = true, .kind = ::fixy::none};
+    if (argument == ::fixy::TextView{"check"}) return Selection{.rows = Rows::Check, .kind = ::fixy::none};
+    if (argument == ::fixy::TextView{"page-copy"}) return Selection{.rows = Rows::PageCopies, .kind = ::fixy::none};
     for (Kind const kind : kKinds) {
-        if (argument == argument_of(kind)) return Selection{.is_check = false, .kind = ::fixy::some(kind)};
+        if (argument == argument_of(kind)) return Selection{.rows = Rows::OneKind, .kind = ::fixy::some(kind)};
     }
-    ::fixy::fatal("bench_memory: the argument is check, copy, move-up, move-down, fill or compare, or none for each "
-                  "kind");
+    ::fixy::fatal("bench_memory: the argument is check, copy, move-up, move-down, fill, compare or page-copy, or none "
+                  "for each kind and the page copies");
 }
 
 [[nodiscard]] Selection read_selection() noexcept {
@@ -1156,7 +1468,7 @@ struct Selection {
 
 [[nodiscard]] bool is_selected(Selection const& selection, Kind kind) noexcept {
     return selection.kind.match([kind](Kind chosen) noexcept { return chosen == kind; },
-                                []() noexcept { return true; });
+                                [&selection]() noexcept { return selection.rows == Rows::Each; });
 }
 
 // The names of the access patterns of the ladders, in the order of their
@@ -1371,12 +1683,26 @@ void check_floor_arithmetic() noexcept {
 
 int main() {
     Selection const selection = read_selection();
-    std::size_t const checked = selection.is_check ? kTestLargest : kCheckLargest;
-    Blocks blocks = allocate_blocks(selection.is_check ? kTestLargest : kLargest);
+    bool const is_check = selection.rows == Rows::Check;
+    if (selection.rows == Rows::PageCopies) {
+        ::fixy::Box<RowReports> page_reports = ::fixy::mint_box<RowReports>(eff::testing::test().alloc);
+        bench::print_system_info();
+        run_page_copies(*page_reports);
+        bench::emit_reports_json((*page_reports).view(), bench::env_json());
+        return 0;
+    }
+
+    std::size_t const checked = is_check ? kTestLargest : kCheckLargest;
+    Blocks blocks = allocate_blocks(is_check ? kTestLargest : kLargest);
     check_doors(blocks, checked);
     bench::print("bench_memory: each door of each function gives the bytes of its definition up to {} bytes\n",
                  checked);
-    if (selection.is_check) {
+    if (is_check) {
+        for (PageSize const pages : kPageSizes) {
+            PageBlocks page_blocks = allocate_page_blocks(pages, 0);
+            check_page_copies(page_blocks);
+        }
+        bench::print("bench_memory: each door of each page copy gives the bytes of its definition\n");
         check_floor_arithmetic();
         return 0;
     }
@@ -1385,6 +1711,7 @@ int main() {
     Judge const judge = load_judge();
     Tallies tallies{};
     ::fixy::Box<RowReports> reports = ::fixy::mint_box<RowReports>(eff::testing::test().alloc);
+    if (selection.rows == Rows::Each) run_page_copies(*reports);
     if (is_selected(selection, Kind::Copy)) run_rows<Kind::Copy>(blocks, judge, tallies, *reports);
     if (is_selected(selection, Kind::MoveUp)) run_rows<Kind::MoveUp>(blocks, judge, tallies, *reports);
     if (is_selected(selection, Kind::MoveDown)) run_rows<Kind::MoveDown>(blocks, judge, tallies, *reports);
