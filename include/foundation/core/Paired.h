@@ -61,6 +61,23 @@
 //   the pair is empty, the new owner stays with the caller, and replace gives
 //   the error.
 //
+// Second name of a pair
+//   While update_dependent or with_owner_out calls its body, the pair is between
+//   two states.  A body that ends or replaces the pair by a second name would
+//   leave the dependent with a borrow of ended storage.  So no body reaches a
+//   pair of its type, on any way:
+//     - A capture that names the pair, or an object that holds it, is a borrow
+//       that the body can write.  The gate of the frame doors refuses it, and
+//       LeadsToNoPair reads the same captures for a writer of the pair.
+//     - A capture of an erased object, such as a CallRef, hides the pair behind
+//       it.  LeadsToNoPair refuses each erased object.
+//     - What the door lends, the owner or the dependent, can hold elements that
+//       name the object of the pair.  LeadsToNoPair reads their types too.
+//     - A pair in static or thread storage, also inside a different object, is a
+//       finding of the quarantine plugin.
+//   The gate reads the type, so it cannot tell one pair of a type from a second
+//   one, and it refuses a body that reaches either.
+//
 // Order of the ends
 //   The dependent always ends before the owner whose storage it names: in
 //   replace, in end, in take, and at the end of the pair, where the members end
@@ -81,6 +98,7 @@
 #include <foundation/Transfer.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
+#include <foundation/core/Frame.h>
 #include <foundation/core/Oracle.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Record.h>
@@ -128,6 +146,12 @@ concept PairDependent =
 template <class Owner, class Dependent>
     requires PairOwner<Owner> && PairDependent<Dependent>
 class Paired;
+
+// A body of a door of a pair, or a value that the door lends to it, that leads to
+// no pair of the type Pair (the second name of a pair): it reaches no writer of
+// such a pair, and no erased object, which could hide one.
+template <class Root, class Pair>
+concept LeadsToNoPair = ReachesNoWriterOf<std::remove_cvref_t<Root>, Pair> && ReachesNoErasedObject<Root>;
 
 // A closure that gives a value for an element, and no borrow.
 template <class Project, class Element>
@@ -320,12 +344,13 @@ public:
     // body changes the dependent in place, for the time of the call, and the
     // door gives the result of body.  body can put a borrow of its caller in
     // the dependent, such as a window of external bytes, and the caller then
-    // keeps that object alive.  body reaches no pair of this type, so it ends
-    // no owner.  Complexity: the cost of body.
+    // keeps that object alive.  body and the dependent lead to no pair of this type
+    // (the second name of a pair), so body ends no owner.  Complexity: the cost of
+    // body.
     template <class Body>
         requires ::foundation::linear::LentNothrowCall<Body, Dependent&>
               && HoldsNoBorrow<::foundation::linear::lent_result_t<Body, Dependent&>> && FrameGates<Body>
-              && ReachesNoWriterOf<std::remove_cvref_t<Body>, Paired>
+              && LeadsToNoPair<Body, Paired> && LeadsToNoPair<Dependent, Paired>
     CRUCIBLE_INLINE auto update_dependent(Body&& body) & noexcept {
         return ::foundation::linear::call_lent(static_cast<Body&&>(body), parts_.dependent_);
     }
@@ -337,10 +362,12 @@ public:
     // that takes a block by move and gives it back.  An owner with different
     // storage would leave the dependent with a borrow of the old one, so the
     // test builds compare the storage of the two (OracleKind::restated_write).
-    // A second call in body finds an empty owner.  Complexity: two moves of the
-    // owner, and the cost of body.
+    // body and the owner lead to no pair of this type (the second name of a pair),
+    // so body opens no second frame of the owner, and it ends no part of the pair.
+    // Complexity: two moves of the owner, and the cost of body.
     template <class Body>
         requires ::foundation::linear::LentNothrowCall<Body&&, Owner&&> && FrameGates<Body>
+              && LeadsToNoPair<Body, Paired> && LeadsToNoPair<Owner, Paired>
     [[nodiscard]] CRUCIBLE_INLINE auto with_owner_out(Body&& body) & noexcept {
         [[maybe_unused]] StoragePlace_ const held = place_of_(storage());
         auto [answer, given] = ::foundation::linear::call_lent(static_cast<Body&&>(body), std::move(parts_.owner_));

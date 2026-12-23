@@ -7141,6 +7141,25 @@ foundation_neg_compile_test(neg_paired_keeps_source_ref
 foundation_neg_compile_test(neg_paired_inline_owner
   "template constraint failure for .template<class Owner, class Dependent>  requires \\(PairOwner<Owner>\\) && \\(PairDependent<Dependent>\\) class foundation::core::Paired."
   "required for the satisfaction of .KeepsStorageInMove<Owner>. \\[with Owner = foundation::core::FixedArray<int, 4>\\]")
+# The ways of a body to a second name of its pair: a capture of the pair, an erased
+# object, an element of the owner or of the dependent that names the object of the
+# pair, and a pair in static storage.  A way that compiles lets a body end the
+# storage that the dependent names.
+foundation_neg_compile_test(neg_paired_owner_out_captures_pair
+  "no matching function for call to .foundation::core::Paired<foundation::core::HeapArray<int>, foundation::core::View<const int> >::with_owner_out\\("
+  "required for the satisfaction of .StoresNoBorrowOutside<Body>.")
+foundation_neg_compile_test(neg_paired_owner_out_erased_capture
+  "no matching function for call to .foundation::core::Paired<foundation::core::HeapArray<int>, foundation::core::View<const int> >::with_owner_out\\("
+  "required for the satisfaction of .ReachesNoErasedObject<Root>.")
+foundation_neg_compile_test(neg_paired_owner_out_element_names_pair
+  "no matching function for call to .foundation::core::Paired<foundation::core::HeapArray<foundation::core::Option<foundation::core::Ref<\\{anonymous\\}::Node, \\{anonymous\\}::NodeBrand> > >, foundation::core::Option<long unsigned int> >::with_owner_out\\("
+  "required for the satisfaction of .LeadsToNoPair<Owner, foundation::core::Paired<Owner, Dependent> >.")
+foundation_neg_compile_test(neg_paired_update_dependent_names_pair
+  "no matching function for call to .foundation::core::Paired<foundation::core::HeapArray<int>, foundation::core::HeapArray<foundation::core::Option<foundation::core::Ref<\\{anonymous\\}::Node, \\{anonymous\\}::NodeBrand> > > >::update_dependent\\("
+  "required for the satisfaction of .LeadsToNoPair<Dependent, foundation::core::Paired<Owner, Dependent> >.")
+foundation_neg_compile_test(neg_paired_static_storage
+  "an object with static or thread storage duration reaches a loan key, a keyed owner or an owner of the base through a path that is not const, so a body with no capture reaches it: .anonymous namespace.::kept_pair"
+  "neg_paired_static_storage\\.cpp:[0-9]+:[0-9]+: error")
 
 # A holder Keyed owns a HeapArray, a MaskedArray or a FixedArray and the one
 # key of its frames.  Its doors take no key, and a body of a door reaches no
