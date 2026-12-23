@@ -155,6 +155,7 @@ def rule_steps() -> list[Rule]:
     # period in the inputs of one op.
     forty = [torch.ones(1 + i) for i in range(40)]
     many = [torch.ones(1 + i) for i in range(130)]
+    long_row = torch.ones(40)
 
     def optimizer_step() -> None:
         with torch.no_grad():
@@ -210,6 +211,8 @@ def rule_steps() -> list[Rule]:
              lambda: torch.ops.aten.div.Tensor(source, 2.0)),
         Rule("a scalar result (_local_scalar_dense)", lambda: torch.ops.aten._local_scalar_dense.default(single)),
         Rule("inputs past the 32 records (cat of 40 tensors)", lambda: torch.ops.aten.cat.default(forty)),
+        Rule("results past the 32 records (split_with_sizes into 40 pieces)",
+             lambda: torch.ops.aten.split_with_sizes.default(long_row, [1] * 40)),
         Rule("more records than the record stack (cat of 130 tensors)", lambda: torch.ops.aten.cat.default(many)),
         Rule("an in-place op of a fused optimizer step with grad off (the phase OPTIMIZER)", optimizer_step),
         Rule("the ops of a backward pass (the phase BACKWARD)", backward_step),

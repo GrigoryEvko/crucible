@@ -47,7 +47,7 @@ using crucible::ScalarRole;
 using crucible::ScalarType2;
 using crucible::TraceRing;
 using crucible::vessel::compute_shape_hash;
-using crucible::vessel::InputOverflow;
+using crucible::vessel::TensorOverflow;
 using crucible::vessel::kInlineScalars;
 using crucible::vessel::push_absent;
 using crucible::vessel::ScalarArgs;
@@ -67,7 +67,7 @@ template <std::size_t Slot>
 // The entry of an operation whose scalars are the integers 1, 2, ... count,
 // with the last scalar replaced by last of the tag last_tag and the role
 // last_role.  O(count).
-[[nodiscard]] TraceRing::Entry entry_of(uint32_t count, int64_t last, InputOverflow const& inputs,
+[[nodiscard]] TraceRing::Entry entry_of(uint32_t count, int64_t last, TensorOverflow const& inputs,
                                         ScalarType2 last_tag = ScalarType2::INT, ScalarRole last_role = kStructural) {
     ScalarArgs<true> scalars{};
     for (uint32_t index = 1; index < count; index++)
@@ -116,7 +116,7 @@ void test_fitting_operation_keeps_its_scalars() {
     write_scalar_slots(plain, bounded);
     CRUCIBLE_TEST_ASSERT(kTest, plain.num_scalar_args == kInlineScalars);
 
-    TraceRing::Entry const digested = entry_of(kInlineScalars, kInlineScalars, InputOverflow{});
+    TraceRing::Entry const digested = entry_of(kInlineScalars, kInlineScalars, TensorOverflow{});
     CRUCIBLE_TEST_ASSERT(kTest, same_slots(plain, digested));
     CRUCIBLE_TEST_ASSERT(kTest, digested.num_scalar_args == kInlineScalars);
     CRUCIBLE_TEST_ASSERT(kTest, digested.scalar_values.at(::fixy::index<kInlineScalars - 1>()) == kInlineScalars);
@@ -124,9 +124,9 @@ void test_fitting_operation_keeps_its_scalars() {
 
 void test_scalar_past_the_slots_reaches_the_digest() {
     constexpr uint32_t kStepSizes = 136;
-    TraceRing::Entry const first = entry_of(kStepSizes, 7, InputOverflow{});
-    TraceRing::Entry const second = entry_of(kStepSizes, 8, InputOverflow{});
-    TraceRing::Entry const again = entry_of(kStepSizes, 7, InputOverflow{});
+    TraceRing::Entry const first = entry_of(kStepSizes, 7, TensorOverflow{});
+    TraceRing::Entry const second = entry_of(kStepSizes, 8, TensorOverflow{});
+    TraceRing::Entry const again = entry_of(kStepSizes, 7, TensorOverflow{});
     CRUCIBLE_TEST_ASSERT(kTest, first.num_scalar_args == kInlineScalars);
     CRUCIBLE_TEST_ASSERT(kTest, !same_slots(first, second));
     CRUCIBLE_TEST_ASSERT(kTest, same_slots(first, again));
@@ -137,8 +137,8 @@ void test_scalar_past_the_slots_reaches_the_digest() {
 }
 
 void test_scalar_count_reaches_the_digest() {
-    TraceRing::Entry const shorter = entry_of(6, 6, InputOverflow{});
-    TraceRing::Entry const longer = entry_of(7, 6, InputOverflow{});
+    TraceRing::Entry const shorter = entry_of(6, 6, TensorOverflow{});
+    TraceRing::Entry const longer = entry_of(7, 6, TensorOverflow{});
     CRUCIBLE_TEST_ASSERT(kTest, !same_slots(shorter, longer));
 }
 
@@ -169,8 +169,8 @@ void test_tag_tells_an_integer_from_a_double() {
     CRUCIBLE_TEST_ASSERT(kTest, floating.op_flags == kOtherFlags.with_fifth_tag(ScalarType2::FLOAT));
 
     constexpr uint32_t kStepSizes = 40;
-    TraceRing::Entry const past_integer = entry_of(kStepSizes, kOneBits, InputOverflow{}, ScalarType2::INT);
-    TraceRing::Entry const past_floating = entry_of(kStepSizes, kOneBits, InputOverflow{}, ScalarType2::FLOAT);
+    TraceRing::Entry const past_integer = entry_of(kStepSizes, kOneBits, TensorOverflow{}, ScalarType2::INT);
+    TraceRing::Entry const past_floating = entry_of(kStepSizes, kOneBits, TensorOverflow{}, ScalarType2::FLOAT);
     CRUCIBLE_TEST_ASSERT(kTest, !same_slots(past_integer, past_floating) && "the digest folds the tag of each scalar");
     CRUCIBLE_TEST_ASSERT(kTest, past_integer.get_scalar_type(kInlineScalars - 1) == ScalarType2::INT
                                     && "the digest slot is an integer");
@@ -307,9 +307,9 @@ void test_opaque_slot_folds_the_kind_and_the_words() {
 }
 
 void test_input_past_the_limit_reaches_the_digest() {
-    InputOverflow narrow{};
+    TensorOverflow narrow{};
     narrow.fold(vector_meta(3));
-    InputOverflow wide{};
+    TensorOverflow wide{};
     wide.fold(vector_meta(5));
 
     TraceRing::Entry const first = entry_of(2, 2, narrow);
@@ -411,7 +411,7 @@ void test_content_hash_reads_no_data_value() {
 
 // The overflow digest of the vessel after the fold of meta.
 [[nodiscard]] uint64_t overflow_digest_of(crucible::TensorMeta const& meta) {
-    InputOverflow overflow{};
+    TensorOverflow overflow{};
     overflow.fold(meta);
     return overflow.digest;
 }
@@ -635,11 +635,11 @@ void test_guard_word_reads_each_field_of_the_computation() {
 // overflow digest of the last slot.
 void test_guard_word_reads_the_overflow_digest() {
     constexpr uint32_t kStepSizes = 136;
-    CRUCIBLE_FATAL_INVARIANT(!(guard_word_of(entry_of(kStepSizes, 7, InputOverflow{}))
-                               == guard_word_of(entry_of(kStepSizes, 8, InputOverflow{}))));
-    InputOverflow narrow{};
+    CRUCIBLE_FATAL_INVARIANT(!(guard_word_of(entry_of(kStepSizes, 7, TensorOverflow{}))
+                               == guard_word_of(entry_of(kStepSizes, 8, TensorOverflow{}))));
+    TensorOverflow narrow{};
     narrow.fold(vector_meta(3));
-    InputOverflow wide{};
+    TensorOverflow wide{};
     wide.fold(vector_meta(5));
     CRUCIBLE_FATAL_INVARIANT(!(guard_word_of(entry_of(2, 2, narrow)) == guard_word_of(entry_of(2, 2, wide))));
 }
@@ -654,7 +654,7 @@ void test_guard_word_reads_the_overflow_digest() {
     scalars.lists.fold(split);
     scalars.lists.fold(4 - split);
     TraceRing::Entry entry{};
-    write_scalar_slots(entry, scalars, InputOverflow{});
+    write_scalar_slots(entry, scalars, TensorOverflow{});
     return compute_shape_hash(::fixy::View<const crucible::TensorMeta>{}, entry, crucible::OpDepth{},
                               crucible::EntryMarks::none, scalars.lists);
 }
@@ -751,7 +751,7 @@ void test_guard_word_reads_no_data_value() {
     for (uint32_t index = 1; index < count; index++)
         scalars.push(index, ScalarType2::FLOAT, kStructural);
     TraceRing::Entry entry{};
-    write_scalar_slots(entry, scalars, InputOverflow{});
+    write_scalar_slots(entry, scalars, TensorOverflow{});
     return entry;
 }
 
@@ -785,11 +785,11 @@ void test_overflow_keeps_the_first_data_slots() {
     }
     TraceRing::Entry late_entry{};
     TraceRing::Entry late_moved_entry{};
-    write_scalar_slots(late_entry, late, InputOverflow{});
-    write_scalar_slots(late_moved_entry, late_moved, InputOverflow{});
+    write_scalar_slots(late_entry, late, TensorOverflow{});
+    write_scalar_slots(late_moved_entry, late_moved, TensorOverflow{});
     CRUCIBLE_FATAL_INVARIANT(guard_word_of(late_entry) == guard_word_of(late_moved_entry)
                              && "a data value of the tail moves no word");
-    CRUCIBLE_FATAL_INVARIANT(crucible::vessel::overflows_slots(late_moved, InputOverflow{})
+    CRUCIBLE_FATAL_INVARIANT(crucible::vessel::overflows_slots(late_moved, TensorOverflow{})
                              && "an entry that overflows gives its tail");
     // The tail holds each scalar from the position 4 on: the structural
     // scalars at 4 and 6, whose values the digest folds too, and the data
@@ -810,7 +810,7 @@ void test_overflow_keeps_the_first_data_slots() {
     for (uint32_t index = 0; index < kCount; index++)
         late_structural.push(index == 6 ? 77 : index, ScalarType2::FLOAT, index == 5 ? kData : kStructural);
     TraceRing::Entry late_structural_entry{};
-    write_scalar_slots(late_structural_entry, late_structural, InputOverflow{});
+    write_scalar_slots(late_structural_entry, late_structural, TensorOverflow{});
     CRUCIBLE_FATAL_INVARIANT(!(guard_word_of(late_entry) == guard_word_of(late_structural_entry))
                              && "a structural value of the tail moves the word");
     // The tag of a data scalar of the tail moves the word.
@@ -818,7 +818,7 @@ void test_overflow_keeps_the_first_data_slots() {
     for (uint32_t index = 0; index < kCount; index++)
         late_integer.push(index, index == 5 ? ScalarType2::INT : ScalarType2::FLOAT, index == 5 ? kData : kStructural);
     TraceRing::Entry late_integer_entry{};
-    write_scalar_slots(late_integer_entry, late_integer, InputOverflow{});
+    write_scalar_slots(late_integer_entry, late_integer, TensorOverflow{});
     CRUCIBLE_FATAL_INVARIANT(!(guard_word_of(late_entry) == guard_word_of(late_integer_entry))
                              && "the tag of a data scalar of the tail moves the word");
 
@@ -835,8 +835,8 @@ void test_overflow_keeps_the_first_data_slots() {
     CRUCIBLE_FATAL_INVARIANT(past.tail.size() == crucible::kTailValueCapacity && past.folded_data == 1);
     TraceRing::Entry past_entry{};
     TraceRing::Entry past_moved_entry{};
-    write_scalar_slots(past_entry, past, InputOverflow{});
-    write_scalar_slots(past_moved_entry, past_moved, InputOverflow{});
+    write_scalar_slots(past_entry, past, TensorOverflow{});
+    write_scalar_slots(past_moved_entry, past_moved, TensorOverflow{});
     CRUCIBLE_FATAL_INVARIANT(!(guard_word_of(past_entry) == guard_word_of(past_moved_entry))
                              && "a data value past the tail moves the word");
 
@@ -851,7 +851,7 @@ void test_overflow_keeps_the_first_data_slots() {
     }
     TraceRing::Entry fits_entry{};
     TraceRing::Entry bounded_entry{};
-    write_scalar_slots(fits_entry, fits, InputOverflow{});
+    write_scalar_slots(fits_entry, fits, TensorOverflow{});
     write_scalar_slots(bounded_entry, bounded);
     CRUCIBLE_FATAL_INVARIANT(same_slots(fits_entry, bounded_entry));
     CRUCIBLE_FATAL_INVARIANT(role_of<4>(fits_entry) == kData);
@@ -888,21 +888,21 @@ void test_tail_holds_the_list_lengths() {
     using crucible::vessel::tail_of_scalars;
     const ::fixy::FixedArray<uint64_t, 1> one{3};
     const ::fixy::FixedArray<uint64_t, 2> two{3, 255};
-    CRUCIBLE_FATAL_INVARIANT(!gives_tail(scalars_with_lists(0, one.view()), InputOverflow{}));
+    CRUCIBLE_FATAL_INVARIANT(!gives_tail(scalars_with_lists(0, one.view()), TensorOverflow{}));
 
     const ScalarArgs<true> fitting = scalars_with_lists(0, two.view());
-    CRUCIBLE_FATAL_INVARIANT(gives_tail(fitting, InputOverflow{}));
-    const crucible::ScalarTail lengths = tail_of_scalars(fitting, InputOverflow{});
+    CRUCIBLE_FATAL_INVARIANT(gives_tail(fitting, TensorOverflow{}));
+    const crucible::ScalarTail lengths = tail_of_scalars(fitting, TensorOverflow{});
     CRUCIBLE_FATAL_INVARIANT(lengths.size() == 2 && lengths.data_count() == 0 && lengths.is_well_formed());
     const crucible::ScalarTailSlot second = lengths.slot(::fixy::index<1>());
     CRUCIBLE_FATAL_INVARIANT(second.role == crucible::TailRole::LENGTH && second.position == 1 && second.value == 255);
 
     // A data scalar at position 4 of an op with no overflow stays inline, so
     // the tail holds only the lengths.
-    const crucible::ScalarTail inline_data = tail_of_scalars(scalars_with_lists(1, two.view()), InputOverflow{});
+    const crucible::ScalarTail inline_data = tail_of_scalars(scalars_with_lists(1, two.view()), TensorOverflow{});
     CRUCIBLE_FATAL_INVARIANT(inline_data.size() == 2 && inline_data.data_count() == 0);
 
-    const crucible::ScalarTail after_data = tail_of_scalars(scalars_with_lists(3, two.view()), InputOverflow{});
+    const crucible::ScalarTail after_data = tail_of_scalars(scalars_with_lists(3, two.view()), TensorOverflow{});
     CRUCIBLE_FATAL_INVARIANT(after_data.size() == 5 && after_data.data_count() == 3 && after_data.is_well_formed());
     CRUCIBLE_FATAL_INVARIANT(after_data.slot(::fixy::index<3>()).position == 0
                              && after_data.slot(::fixy::index<3>()).value == 3);
@@ -910,20 +910,21 @@ void test_tail_holds_the_list_lengths() {
     ::fixy::FixedArray<uint64_t, crucible::kMaxTailLists + 1> many{};
     for (const ::fixy::Index<crucible::kMaxTailLists + 1> list : ::fixy::IndexRange<crucible::kMaxTailLists + 1>{})
         many.set(list, 2);
-    CRUCIBLE_FATAL_INVARIANT(is_marked_after(tail_of_scalars(scalars_with_lists(0, many.view()), InputOverflow{}), 0)
+    CRUCIBLE_FATAL_INVARIANT(is_marked_after(tail_of_scalars(scalars_with_lists(0, many.view()), TensorOverflow{}), 0)
                              && "more than eight lists give the mark");
     const ::fixy::FixedArray<uint64_t, 2> long_list{3, crucible::kMaxTailLength + 1};
     CRUCIBLE_FATAL_INVARIANT(
-        is_marked_after(tail_of_scalars(scalars_with_lists(0, long_list.view()), InputOverflow{}), 0)
+        is_marked_after(tail_of_scalars(scalars_with_lists(0, long_list.view()), TensorOverflow{}), 0)
         && "a length past 255 gives the mark");
-    const crucible::ScalarTail exact = tail_of_scalars(scalars_with_lists(14, two.view()), InputOverflow{});
-    CRUCIBLE_FATAL_INVARIANT(exact.size() == crucible::kScalarTailCapacity && exact.is_well_formed()
-                             && "fourteen data scalars and two lengths fill the sixteen slots");
+    constexpr uint32_t kBeforeTwo = crucible::kTailListCapacity - 2;
+    const crucible::ScalarTail exact = tail_of_scalars(scalars_with_lists(kBeforeTwo, two.view()), TensorOverflow{});
+    CRUCIBLE_FATAL_INVARIANT(exact.size() == crucible::kTailListCapacity && exact.is_well_formed()
+                             && "two lengths fill the last two slots of the lists");
     const ::fixy::FixedArray<uint64_t, 3> three{1, 2, 3};
-    const crucible::ScalarTail full = tail_of_scalars(scalars_with_lists(14, three.view()), InputOverflow{});
-    CRUCIBLE_FATAL_INVARIANT(is_marked_after(full, 14) && "lengths past the sixteen slots give the mark");
+    const crucible::ScalarTail full = tail_of_scalars(scalars_with_lists(kBeforeTwo, three.view()), TensorOverflow{});
+    CRUCIBLE_FATAL_INVARIANT(is_marked_after(full, kBeforeTwo) && "lengths past the slots of the lists give the mark");
     const crucible::ScalarTail value_full =
-        tail_of_scalars(scalars_with_lists(crucible::kTailValueCapacity + 3, two.view()), InputOverflow{});
+        tail_of_scalars(scalars_with_lists(crucible::kTailValueCapacity + 3, two.view()), TensorOverflow{});
     CRUCIBLE_FATAL_INVARIANT(is_marked_after(value_full, crucible::kTailValueCapacity)
                              && "the mark fits after the most data scalars");
 
@@ -932,6 +933,40 @@ void test_tail_holds_the_list_lengths() {
     const ScalarArgs<true> marked = scalars_with_lists(0, long_list.view());
     const ScalarArgs<true> other_marked = scalars_with_lists(0, other_long.view());
     CRUCIBLE_FATAL_INVARIANT(!(marked.lists.word == other_marked.lists.word));
+}
+
+// The tail of an op with a tensor that has no record ends with the count of such
+// tensors, the inputs and the results together.  A result alone gives a tail and
+// changes no slot of the entry.  The count fits after the most value scalars and
+// the mark of the lengths.  Without the count, no reader could tell a record
+// that holds each tensor of its op from one that misses some.
+void test_tail_counts_the_tensors_with_no_record() {
+    using crucible::vessel::gives_tail;
+    using crucible::vessel::tail_of_scalars;
+    const auto left_out_of = [](crucible::ScalarTail const& tail) {
+        CRUCIBLE_FATAL_INVARIANT(!tail.empty() && tail.is_well_formed());
+        const crucible::ScalarTailSlot last =
+            tail.slot(crucible::TailIndex::check(tail.size() - 1).expect("the last slot of a tail"));
+        return last.role == crucible::TailRole::LEFT_OUT ? last.value : int64_t{0};
+    };
+    const ScalarArgs<true> plain = scalars_with_lists(0, {});
+    TensorOverflow results{};
+    results.count_results(9);
+    CRUCIBLE_FATAL_INVARIANT(!gives_tail(plain, TensorOverflow{}) && gives_tail(plain, results));
+    CRUCIBLE_FATAL_INVARIANT(!crucible::vessel::overflows_slots(plain, results));
+    const crucible::ScalarTail alone = tail_of_scalars(plain, results);
+    CRUCIBLE_FATAL_INVARIANT(alone.size() == 1 && left_out_of(alone) == 9);
+
+    TensorOverflow each{};
+    each.fold(vector_meta(1));
+    each.fold(vector_meta(2));
+    each.count_results(1);
+    CRUCIBLE_FATAL_INVARIANT(left_out_of(tail_of_scalars(plain, each)) == 3);
+
+    const ::fixy::FixedArray<uint64_t, 2> two{3, crucible::kMaxTailLength + 1};
+    const crucible::ScalarTail full =
+        tail_of_scalars(scalars_with_lists(crucible::kTailValueCapacity, two.view()), results);
+    CRUCIBLE_FATAL_INVARIANT(full.size() == crucible::kScalarTailCapacity && left_out_of(full) == 9);
 }
 
 // is_structural_scalar finds each row of kStructuralScalars, and no other
@@ -1102,6 +1137,7 @@ int main() {
     test_guard_word_reads_no_data_value();
     test_overflow_keeps_the_first_data_slots();
     test_tail_holds_the_list_lengths();
+    test_tail_counts_the_tensors_with_no_record();
     test_is_structural_scalar_reads_each_row();
     test_name_of_zero_fold_registers();
     ::fixy::check::pass(kTest, "test_vessel_entry_slots: PASS\n");

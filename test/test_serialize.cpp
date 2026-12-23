@@ -125,8 +125,8 @@ build_round_trip_region(::foundation::effects::Alloc alloc, crucible::DagFrame<F
                                           ::fixy::check::run_of(kTest, alloc, frame, crucible::SlotId{i * 10}));
         crucible::TraceEntry::set_scalar_args(frame, holder,
                                               ::fixy::check::run_of(kTest, alloc, frame, static_cast<int64_t>(i * 42)));
-        // The last op has a tail of two data scalars and the lengths of two
-        // lists (crucible/ScalarTail.h).
+        // The last op has a tail of two data scalars, the lengths of two lists,
+        // and the count of its tensors with no record (crucible/ScalarTail.h).
         if (i == NUM_OPS - 1) {
             crucible::TraceEntry::set_scalar_tail(
                 frame, holder,
@@ -135,7 +135,8 @@ build_round_trip_region(::foundation::effects::Alloc alloc, crucible::DagFrame<F
                     crucible::ScalarTailSlot{.value = -7, .position = 5, .tag = crucible::ScalarType2::FLOAT},
                     crucible::ScalarTailSlot{.value = 1 << 20, .position = 9, .tag = crucible::ScalarType2::INT},
                     crucible::ScalarTailSlot{.value = 2, .position = 0, .role = crucible::TailRole::LENGTH},
-                    crucible::ScalarTailSlot{.value = 3, .position = 1, .role = crucible::TailRole::LENGTH}));
+                    crucible::ScalarTailSlot{.value = 3, .position = 1, .role = crucible::TailRole::LENGTH},
+                    crucible::ScalarTailSlot{.value = 5, .role = crucible::TailRole::LEFT_OUT}));
         }
     }
     return crucible::make_region(alloc, frame, ops_run);
@@ -445,7 +446,7 @@ static void check_descriptor_images_agree() {
         // The tail keeps each scalar: its value, its position, its tag and its
         // role.
         CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(loaded_op.scalar_tail(), source_op.scalar_tail()));
-        CRUCIBLE_TEST_ASSERT(kTest, loaded_op.num_tail_scalars() == (i == NUM_OPS - 1 ? 4 : 0));
+        CRUCIBLE_TEST_ASSERT(kTest, loaded_op.num_tail_scalars() == (i == NUM_OPS - 1 ? 5 : 0));
 
         CRUCIBLE_TEST_ASSERT(kTest, *loaded_op.input_trace_indices().get(0).expect(
                                         "a test reads an element at or past the count of its View")
@@ -527,10 +528,11 @@ static void check_descriptor_images_agree() {
         // of its lists.  The tail of the last op holds the lengths of two
         // lists, so the image is 20 bytes longer, and the content hash of the
         // header folds them.  CDAG_VERSION 25 gives the slots of an argument
-        // with no plain value a meaning.  This region has no such slot, so only
-        // the version word and the checksum move the bytes.
-        constexpr size_t EXPECTED_WIRE_BYTES = 1759;
-        constexpr uint64_t EXPECTED_WIRE_HASH = 0x9220626a69051bb3ULL;
+        // with no plain value a meaning, and this region has no such slot.  The
+        // tail of the last op also holds the count of its tensors with no
+        // record, so the image is 10 bytes longer.
+        constexpr size_t EXPECTED_WIRE_BYTES = 1769;
+        constexpr uint64_t EXPECTED_WIRE_HASH = 0xd849bcbbc259fe95ULL;
 
         if (n != EXPECTED_WIRE_BYTES || wire_hash != EXPECTED_WIRE_HASH) {
             ::fixy::report(::fixy::Sink::Err,

@@ -1147,7 +1147,7 @@ struct Recording {
     Storage metas;
     crucible::OpRecordCounts counts{};
     ScalarArgs<MayOverflow> scalars{};
-    [[no_unique_address]] typename input_overflow_of<MayOverflow>::type overflow{};
+    [[no_unique_address]] typename tensor_overflow_of<MayOverflow>::type overflow{};
     // refused when fill_meta refuses a recorded tensor: its rank or an extent
     // is past the bound of a meta, or an enumeration names no crucible
     // enumerator.  append_trace_entry then records nothing.
@@ -1214,7 +1214,8 @@ struct Recording {
     }
 
     // Outputs follow the inputs in one array, which is the order the MetaLog
-    // append and every reader of it expect.
+    // append and every reader of it expect.  An output past Capacity has no
+    // record, and the overflow counts it.
     void add_output(const at::Tensor& tensor) {
         if (tensor.defined() && counts.total() < Capacity) {
             if (!with_frame_slot(metas, slot_at(counts.total()),
@@ -1222,6 +1223,8 @@ struct Recording {
                 each_tensor_description = TensorDescription::refused;
             }
             counts.outputs++;
+        } else if constexpr (MayOverflow) {
+            if (tensor.defined()) overflow.count_results(1);
         }
     }
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
@@ -1245,6 +1248,8 @@ struct Recording {
         if (counts.total() < Capacity) {
             set_slot(counts.total(), scalar_result_meta(dtype));
             counts.outputs++;
+        } else if constexpr (MayOverflow) {
+            overflow.count_results(1);
         }
     }
 };
@@ -1785,15 +1790,15 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
     static constexpr uint32_t kInputBound =
         kRow.tensor_list_mask == 0u ? static_cast<uint32_t>(::fixy::popcount(kRow.tensor_arg_mask)) : MAX_INLINE_METAS;
 
-    static constexpr uint32_t kCapacity =
-        ::fixy::min(MAX_INLINE_METAS, kInputBound + result_meta_bound_v<std::remove_cvref_t<Ret>>);
+    static constexpr uint32_t kResultBound = result_meta_bound_v<std::remove_cvref_t<Ret>>;
+    static constexpr uint32_t kCapacity = ::fixy::min(MAX_INLINE_METAS, kInputBound + kResultBound);
 
     // True when the operator can carry more scalars than the inline slots,
-    // or more input tensors than kCapacity: a list argument has no length
-    // bound at compile time.  Only such an operator folds the overflow
-    // digest of entry_slots.h.
-    static constexpr bool kMayOverflow =
-        scalar_bound_v<Args...> > kInlineScalars || kRow.tensor_list_mask != 0u || kInputBound > kCapacity;
+    // more input tensors than kCapacity, or more results than the slots after
+    // them: a list has no length bound at compile time.  Only such an operator
+    // folds the overflow digest and gives a tail (entry_slots.h).
+    static constexpr bool kMayOverflow = scalar_bound_v<Args...> > kInlineScalars || kRow.tensor_list_mask != 0u
+                                      || kInputBound > kCapacity || kResultBound == MAX_INLINE_METAS;
 
     // append_trace_entry certifies this operator's entries without a runtime
     // check. That is sound only while the ladder accepts the largest entry

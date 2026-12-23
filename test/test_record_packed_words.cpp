@@ -222,7 +222,7 @@ void test_undefined_dtype_keeps_each_field() {
 // field.  The digest folds the rank, each extent and stride, and then the
 // placement word with the storage offset.
 void test_overflow_placement_word() {
-    crucible::vessel::InputOverflow overflow{};
+    crucible::vessel::TensorOverflow overflow{};
     overflow.fold(device_matrix());
     const uint64_t offset_word = uint64_t{5} * crucible::detail::kStorageOffsetMix;
     uint64_t expected = combine_ids(crucible::vessel::kOverflowSeed, 2);
@@ -232,7 +232,7 @@ void test_overflow_placement_word() {
     expected = combine_ids(expected, 1);
     expected = combine_ids(expected, 0x0000300200030106ULL ^ offset_word);
     CRUCIBLE_TEST_ASSERT(kTest, overflow.digest == expected && "the layout of the placement word moved");
-    CRUCIBLE_TEST_ASSERT(kTest, overflow.count == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, overflow.inputs == 1);
     ::fixy::check::pass(kTest, "  test_overflow_placement_word: PASSED\n");
 }
 

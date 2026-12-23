@@ -676,21 +676,21 @@ static void fold_ffi_lists(crucible::vessel::TypedArray<const uint64_t> lengths,
 // The overflow digest of the input records of a caller of
 // crucible_dispatch_op_ex at the positions from first to end, folded as the
 // native recording paths fold the inputs past their records
-// (InputOverflow::fold of entry_slots.h).  The door of the records checked the
+// (TensorOverflow::fold of entry_slots.h).  The door of the records checked the
 // pointer, and the caller gives each position below the count of the records.
 // No value when the decode refuses a record.  An op with more inputs than the
 // kept records is rare, so the fold is cold.  O(end - first).
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[fold-reads-records]: the fold reads the records of a C caller past the kept records")
-[[nodiscard]] CRUCIBLE_COLD static ::fixy::Option<crucible::vessel::InputOverflow>
+[[nodiscard]] CRUCIBLE_COLD static ::fixy::Option<crucible::vessel::TensorOverflow>
 fold_ffi_input_overflow(crucible::vessel::TypedMeta metas, uint32_t first, uint32_t end) noexcept {
-    crucible::vessel::InputOverflow overflow{};
+    crucible::vessel::TensorOverflow overflow{};
     for (uint32_t position = first; position < end; ++position) {
         CRUCIBLE_LET_ELSE(decoded,
                           crucible::vessel::decode_ffi_meta(crucible::vessel::metas_from_typed(metas)[position]),
                           ::fixy::none);
         overflow.fold(std::move(decoded));
     }
-    return ::fixy::Option<crucible::vessel::InputOverflow>::some(overflow);
+    return ::fixy::Option<crucible::vessel::TensorOverflow>::some(overflow);
 }
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
@@ -851,15 +851,16 @@ dispatch_block_fields(CrucibleHandle handle, uint64_t schema_hash, uint16_t num_
         // extract_outputs of crucible_fallback.cpp): each input while there is
         // room, then each output while there is room.  So the kept records are
         // the first records of the caller.  The inputs past them fold into the
-        // overflow digest, and the outputs past them have no record.
+        // overflow digest, and the outputs past them only count.
         const uint16_t kept_inputs = ::fixy::min(num_inputs, kKeptRecords);
         const uint16_t kept_outputs = ::fixy::min(num_outputs, static_cast<uint16_t>(kKeptRecords - kept_inputs));
-        crucible::vessel::InputOverflow overflow{};
+        crucible::vessel::TensorOverflow overflow{};
         if (num_inputs > kept_inputs) [[unlikely]] {
             CRUCIBLE_LET_ELSE(folded_inputs, fold_ffi_input_overflow(metas_typed, kept_inputs, num_inputs),
                               refused_dispatch_result());
             overflow = folded_inputs;
         }
+        overflow.count_results(uint32_t{num_outputs} - uint32_t{kept_outputs});
 
         // The trust ladder of crucible_dispatch_op (dispatch_records).  The
         // fill holds the small values by value.

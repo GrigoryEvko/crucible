@@ -1129,18 +1129,19 @@ private:
         content_hash_state = ::foundation::reflect::combine_ids(content_hash_state,
                                                                 uint64_t{op_record.scalar_kinds.first(tagged).bits()});
         // The tail: the position and the kind byte (the tag and the role) of
-        // each scalar, and the value of a length, which the guard word folds
-        // too.  The value of a data scalar does not fold, as for a data slot,
-        // and the digest slot folds the value of a structural scalar.  Only an
-        // op whose entry overflows or that has two or more lists has a tail,
-        // so an op with no tail folds nothing more.
+        // each scalar, the value of a length, which the guard word folds too,
+        // and the count of the tensors with no record.  The value of a data
+        // scalar does not fold, as for a data slot, and the digest slot folds
+        // the value of a structural scalar.  Only an op whose entry overflows,
+        // that has two or more lists, or with a tensor that has no record has
+        // a tail, so an op with no tail folds nothing more.
         const ::fixy::View<const ScalarTailSlot> tail = op_record.scalar_tail();
         if (tail.size() != 0) [[unlikely]] {
             content_hash_state = ::foundation::reflect::combine_ids(content_hash_state, uint64_t{tail.size()});
             for (const ScalarTailSlot& slot : tail) {
                 content_hash_state = ::foundation::reflect::combine_ids(
                     content_hash_state, (uint64_t{slot.position} << 8) | uint64_t{tail_kind_byte(slot.tag, slot.role)});
-                if (slot.role == TailRole::LENGTH)
+                if (slot.role == TailRole::LENGTH || slot.role == TailRole::LEFT_OUT)
                     content_hash_state =
                         ::foundation::reflect::combine_ids(content_hash_state, ::fixy::bit_cast<uint64_t>(slot.value));
             }

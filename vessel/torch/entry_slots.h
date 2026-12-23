@@ -584,13 +584,21 @@ private:
     }
 };
 
-// The input tensors of an operation past the metadata limit.  Each one folds
-// the fields that the content hash reads of an inline input: the rank, each
-// extent, each stride, the element type, the device, the layout, the negative
-// and conjugate bits and the storage offset.  O(ndim) for each fold.
-struct InputOverflow {
-    uint32_t count = 0;
+// The tensors of an operation past the metadata limit, which have no record.
+// Each input folds the fields that the content hash reads of an inline input:
+// the rank, each extent, each stride, the element type, the device, the layout,
+// the negative and conjugate bits and the storage offset.  O(ndim) for each
+// fold.  A result follows from the operation and its inputs, so it only counts.
+// The tail of the operation holds the count of the two (append_left_out).
+struct TensorOverflow {
+    uint32_t inputs = 0;
+    uint32_t results = 0;
     uint64_t digest = kOverflowSeed;
+
+    void count_results(uint32_t count) noexcept { results = ::fixy::saturating_add(results, count); }
+
+    // The count of the tensors with no record.
+    [[nodiscard]] uint32_t left_out() const noexcept { return ::fixy::saturating_add(inputs, results); }
 
     void fold(crucible::TensorMeta const& meta) noexcept {
         digest = ::foundation::reflect::combine_ids(digest, meta.ndim);
@@ -610,21 +618,21 @@ struct InputOverflow {
         const uint64_t placement = crucible::placement_fields_of(meta).bits();
         const uint64_t offset_word = static_cast<uint64_t>(meta.storage_offset) * crucible::detail::kStorageOffsetMix;
         digest = ::foundation::reflect::combine_ids(digest, placement ^ offset_word);
-        count = ::fixy::saturating_add(count, uint32_t{1});
+        inputs = ::fixy::saturating_add(inputs, uint32_t{1});
     }
 };
 
-// The input overflow of an operation that cannot overflow: no state.
-struct NoInputOverflow {};
+// The tensor overflow of an operation that cannot overflow: no state.
+struct NoTensorOverflow {};
 
 template <bool MayOverflow>
-struct input_overflow_of {
-    using type = InputOverflow;
+struct tensor_overflow_of {
+    using type = TensorOverflow;
 };
 
 template <>
-struct input_overflow_of<false> {
-    using type = NoInputOverflow;
+struct tensor_overflow_of<false> {
+    using type = NoTensorOverflow;
 };
 
 // The meta of a result that is one scalar, such as the value of
@@ -660,8 +668,8 @@ inline void write_scalar_slots(crucible::TraceRing::Entry& entry, ScalarArgs<fal
 // True when the entry of the operation holds the overflow digest
 // (write_scalar_slots).  Only then do the scalars of the tail stay out of the
 // inline slots.
-[[nodiscard]] inline bool overflows_slots(ScalarArgs<true> const& scalars, InputOverflow const& inputs) noexcept {
-    return scalars.count > kInlineScalars || inputs.count != 0;
+[[nodiscard]] inline bool overflows_slots(ScalarArgs<true> const& scalars, TensorOverflow const& tensors) noexcept {
+    return scalars.count > kInlineScalars || tensors.inputs != 0;
 }
 
 // Writes the scalar slots of an entry for an operation that can overflow.
@@ -669,15 +677,15 @@ inline void write_scalar_slots(crucible::TraceRing::Entry& entry, ScalarArgs<fal
 // first scalars stay, and the slot after them holds the overflow digest.
 // O(kInlineScalars).
 inline void write_scalar_slots(crucible::TraceRing::Entry& entry, ScalarArgs<true> const& scalars,
-                               InputOverflow const& inputs) noexcept {
+                               TensorOverflow const& tensors) noexcept {
     copy_stored_scalars(entry, scalars.inline_scalars);
     const uint16_t stored = scalars.inline_scalars.stored;
-    const bool overflows = overflows_slots(scalars, inputs);
+    const bool overflows = overflows_slots(scalars, tensors);
     if (overflows) [[unlikely]] {
         const uint16_t digest_slot = ::fixy::min(stored, static_cast<uint16_t>(kInlineScalars - 1));
         uint64_t digest = ::foundation::reflect::combine_ids(scalars.digest, scalars.count);
-        digest = ::foundation::reflect::combine_ids(digest, inputs.digest);
-        digest = ::foundation::reflect::combine_ids(digest, inputs.count);
+        digest = ::foundation::reflect::combine_ids(digest, tensors.digest);
+        digest = ::foundation::reflect::combine_ids(digest, tensors.inputs);
         entry.scalar_values.set(
             crucible::scalar_slot_at(digest_slot).expect("the digest slot is the last slot or before it").take(),
             static_cast<int64_t>(digest));
@@ -692,12 +700,12 @@ inline void write_scalar_slots(crucible::TraceRing::Entry& entry, ScalarArgs<tru
     }
 }
 
-// True when the operation gives a tail (tail_of_scalars): its entry overflows, or
-// it has two or more lists.  An op with one list has no LENGTH scalar,
-// because the count of its slots gives the length of its list.  Two
-// compares.
-[[nodiscard]] inline bool gives_tail(ScalarArgs<true> const& scalars, InputOverflow const& inputs) noexcept {
-    return overflows_slots(scalars, inputs) || scalars.lists.count >= 2;
+// True when the operation gives a tail (tail_of_scalars): its entry overflows,
+// it has two or more lists, or a result has no record.  An op with one list has
+// no LENGTH scalar, because the count of its slots gives the length of its
+// list.  Three compares.
+[[nodiscard]] inline bool gives_tail(ScalarArgs<true> const& scalars, TensorOverflow const& tensors) noexcept {
+    return overflows_slots(scalars, tensors) || scalars.lists.count >= 2 || tensors.results != 0;
 }
 
 // Appends the lengths of the lists of an op with two or more lists to its
@@ -707,7 +715,7 @@ inline void write_scalar_slots(crucible::TraceRing::Entry& entry, ScalarArgs<tru
 // kTailValueCapacity slots, so the mark always fits.  O(lists).
 inline void append_list_lengths(crucible::ScalarTail& tail, ListShape const& lists) noexcept {
     if (lists.count < 2) return;
-    const bool has_room = lists.holds_each_length() && tail.size() + lists.count <= crucible::kScalarTailCapacity;
+    const bool has_room = lists.holds_each_length() && tail.size() + lists.count <= crucible::kTailListCapacity;
     if (!has_room) {
         const bool is_marked = tail.try_append_slot(
             crucible::ScalarTailSlot{.position = crucible::kSaturatedLengths, .role = crucible::TailRole::LENGTH});
@@ -724,15 +732,27 @@ inline void append_list_lengths(crucible::ScalarTail& tail, ListShape const& lis
     }
 }
 
+// Appends the count of the tensors with no record to the tail of an op that has
+// such a tensor.  The scalars before it take at most kTailListCapacity slots, so
+// it always fits.
+inline void append_left_out(crucible::ScalarTail& tail, TensorOverflow const& tensors) noexcept {
+    const uint32_t left_out = tensors.left_out();
+    if (left_out == 0) return;
+    const bool is_appended = tail.try_append_slot(
+        crucible::ScalarTailSlot{.value = int64_t{left_out}, .role = crucible::TailRole::LEFT_OUT});
+    CRUCIBLE_FATAL_INVARIANT(is_appended);
+}
+
 // The tail of an operation that gives one (gives_tail): the value scalars
 // past the inline slots of an entry that overflows, then the lengths of its
-// lists.  An entry with no overflow keeps each of its scalars inline, and a
-// scalar of its tail is then also in its last slot, so its tail holds only
-// the lengths.  O(lists).
+// lists, then the count of its tensors with no record.  An entry with no
+// overflow keeps each of its scalars inline, and a scalar of its tail is then
+// also in its last slot, so its tail holds no value scalar.  O(lists).
 [[nodiscard]] inline crucible::ScalarTail tail_of_scalars(ScalarArgs<true> const& scalars,
-                                                          InputOverflow const& inputs) noexcept {
-    crucible::ScalarTail tail = overflows_slots(scalars, inputs) ? scalars.tail : crucible::ScalarTail{};
+                                                          TensorOverflow const& tensors) noexcept {
+    crucible::ScalarTail tail = overflows_slots(scalars, tensors) ? scalars.tail : crucible::ScalarTail{};
     append_list_lengths(tail, scalars.lists);
+    append_left_out(tail, tensors);
     return tail;
 }
 
@@ -745,9 +765,9 @@ inline void append_list_lengths(crucible::ScalarTail& tail, ListShape const& lis
 // gives a tail, so it is cold.  O(lists).
 [[gnu::cold]] CRUCIBLE_NOINLINE inline void give_scalar_tail(crucible::OpRecordStack& stack,
                                                              ScalarArgs<true> const& scalars,
-                                                             InputOverflow const& inputs) noexcept {
+                                                             TensorOverflow const& tensors) noexcept {
     stack.note_folded_data_scalars(scalars.folded_data);
-    const crucible::ScalarTail tail = tail_of_scalars(scalars, inputs);
+    const crucible::ScalarTail tail = tail_of_scalars(scalars, tensors);
     if (!tail.empty()) stack.give_live_tail(tail);
 }
 

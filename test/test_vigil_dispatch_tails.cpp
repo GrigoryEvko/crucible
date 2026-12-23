@@ -35,7 +35,7 @@ using namespace crucible;
 namespace test_vigil_dispatch {
 namespace {
 
-using crucible::vessel::InputOverflow;
+using crucible::vessel::TensorOverflow;
 using crucible::vessel::ScalarArgs;
 
 // The op with seven scalars.  Its index is before K, so the alignment passes
@@ -77,7 +77,7 @@ struct FusedScalars {
     crucible::vessel::ListShape lists{};
     if (op == kFusedOp) {
         const ScalarArgs<true> args = fused_args(scalars);
-        crucible::vessel::write_scalar_slots(d.entry, args, InputOverflow{});
+        crucible::vessel::write_scalar_slots(d.entry, args, TensorOverflow{});
         lists = args.lists;
     }
     d.entry.shape_hash = crucible::vessel::compute_shape_hash(crucible::test::records_of(d.metas, d.entry.num_inputs),
@@ -97,7 +97,7 @@ enum class TailGift : uint8_t {
 // does just before the dispatch.
 void give_tail(Vigil& vigil, FusedScalars scalars) {
     const VigilFgCtx fg = vigil.mint_producer_context();
-    crucible::vessel::give_scalar_tail(vigil.op_record_stack(fg), fused_args(scalars), InputOverflow{});
+    crucible::vessel::give_scalar_tail(vigil.op_record_stack(fg), fused_args(scalars), TensorOverflow{});
 }
 
 void record_tailed_ops(Vigil& vigil, uint32_t iteration, uint32_t count, TailGift gift) {
@@ -195,7 +195,7 @@ void test_dispatch_binds_each_scalar_of_a_tail() {
     ::fixy::check::pass(kTest, "  test_dispatch_binds_each_scalar_of_a_tail: PASSED\n");
 }
 
-// A data scalar past the fifteen value scalars of a tail folds its value
+// A data scalar past the kTailValueCapacity scalars of a tail folds its value
 // into the digest, and the Vigil counts it.
 void test_a_data_scalar_past_the_tail_is_counted() {
     Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
@@ -204,7 +204,7 @@ void test_a_data_scalar_past_the_tail_is_counted() {
         args.push(int64_t{index}, ScalarType2::FLOAT, ScalarRole::DATA);
     CRUCIBLE_FATAL_INVARIANT(args.tail.size() == crucible::kTailValueCapacity && args.folded_data == 2);
     const VigilFgCtx fg = vigil.mint_producer_context();
-    crucible::vessel::give_scalar_tail(vigil.op_record_stack(fg), args, InputOverflow{});
+    crucible::vessel::give_scalar_tail(vigil.op_record_stack(fg), args, TensorOverflow{});
     CRUCIBLE_FATAL_INVARIANT(vigil.scalar_tail_overflows(fg) == 2);
     const ScalarTail taken = vigil.op_record_stack(fg).take_live_tail();
     CRUCIBLE_FATAL_INVARIANT(taken.size() == crucible::kTailValueCapacity);

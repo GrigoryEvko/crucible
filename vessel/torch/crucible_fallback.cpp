@@ -204,7 +204,7 @@ using crucible::vessel::argument_position_at;
 using crucible::vessel::ArgumentPosition;
 using crucible::vessel::DataArguments;
 using crucible::vessel::device_slot;
-using crucible::vessel::InputOverflow;
+using crucible::vessel::TensorOverflow;
 using crucible::vessel::is_structural_scalar;
 using crucible::vessel::kMaxSchemaArguments;
 using crucible::vessel::kAfterCrucibleKeyset;
@@ -727,13 +727,25 @@ template <class Brand>
 struct ExtractionResult {
     crucible::OpRecordCounts counts;
     ScalarArgs<true> scalars;
-    // The input tensors past MAX_INLINE_METAS, which the overflow digest of
-    // entry_slots.h folds.
-    InputOverflow overflow;
+    // The tensors past MAX_INLINE_METAS.  The overflow digest of entry_slots.h
+    // folds the inputs, and the results only count.
+    TensorOverflow overflow;
     // False when fill_meta refuses a tensor: its rank or an extent is past the
     // bound of a meta, or an enumeration names no crucible enumerator.  The
     // fallback then records nothing.
     bool is_each_tensor_described = true;
+
+    // The slot of the next result, or none for a result past MAX_INLINE_METAS,
+    // which the overflow counts.
+    [[nodiscard]] ::fixy::Option<uint32_t> next_result() noexcept {
+        const uint32_t position = counts.total();
+        if (position >= MAX_INLINE_METAS) [[unlikely]] {
+            overflow.count_results(1);
+            return ::fixy::none;
+        }
+        ++counts.outputs;
+        return ::fixy::some(position);
+    }
 
     // One defined input tensor: a meta of the slots while they have room, and
     // a fold of the overflow digest after that.
@@ -941,37 +953,33 @@ static void extract_outputs(const torch::jit::Stack& stack, size_t num_returns, 
     };
     if (num_returns == 0 || stack.size() < num_returns) return;
     const auto rets_begin = stack.size() - num_returns;
-    crucible::OpRecordCounts& counts = extracted.counts;
 
     for (size_t i = 0; i < num_returns; i++) {
         const auto& iv = stack[rets_begin + i];
 
         if (iv.isTensor()) {
             const auto& t = iv.toTensor();
-            if (t.defined() && counts.total() < MAX_INLINE_METAS) {
-                fill_slot(counts.total(), t);
-                counts.outputs++;
-            }
+            if (!t.defined()) continue;
+            for (const uint32_t position : extracted.next_result())
+                fill_slot(position, t);
         } else if (iv.isTensorList()) {
             // Proxy-by-value, as on the input side.
             for (const auto ref : iv.toTensorList()) {
                 const at::Tensor t = ref;
-                if (t.defined() && counts.total() < MAX_INLINE_METAS) {
-                    fill_slot(counts.total(), t);
-                    counts.outputs++;
-                }
+                if (!t.defined()) continue;
+                for (const uint32_t position : extracted.next_result())
+                    fill_slot(position, t);
             }
         } else if (iv.isDouble() || iv.isComplexDouble() || iv.isBool() || iv.isInt()) {
             // A scalar result, such as the value of _local_scalar_dense,
             // gets a meta of rank zero, as on the unboxed path.
-            if (counts.total() < MAX_INLINE_METAS) {
+            for (const uint32_t position : extracted.next_result()) {
                 const crucible::ScalarType dtype = iv.isDouble()        ? crucible::ScalarType::Double
                                                  : iv.isComplexDouble() ? crucible::ScalarType::ComplexDouble
                                                  : iv.isBool()          ? crucible::ScalarType::Bool
                                                                         : crucible::ScalarType::Long;
                 const crucible::TensorMeta meta = scalar_result_meta(dtype);
-                with_inline_slot(metas, counts.total(), [&meta](crucible::TensorMeta& slot) noexcept { slot = meta; });
-                counts.outputs++;
+                with_inline_slot(metas, position, [&meta](crucible::TensorMeta& slot) noexcept { slot = meta; });
             }
         }
     }
@@ -1705,18 +1713,19 @@ struct CopiedRegion {
 // holds only the lengths of its lists.  An op whose entry overflows holds its
 // first four scalars inline and its digest in slot 4, and its tail holds each
 // scalar from the position 4 on (ScalarArgs<true> of entry_slots.h).  So a
-// tail with a value scalar names an entry that overflows.  An entry that
-// overflows only by its inputs has more than kReplayMaxInputs inputs, and
-// pod_of refuses it first.
+// tail with a value scalar names an entry that overflows.
 //
-// The copy refuses a tail that can miss a scalar: a tail with
-// kTailValueCapacity value scalars can have left a later scalar out.  It
+// The copy refuses an op with a tensor that has no record (TailRole::LEFT_OUT).
+// An entry that overflows only by its inputs, and whose last slot is thus a
+// digest, is such an op.  The copy refuses a tail that can miss a scalar: a tail
+// with kTailValueCapacity value scalars can have left a later scalar out.  It
 // refuses a gap in the positions, and the saturated mark of the lengths.
 // O(kScalarSlots + kScalarTailCapacity).
 [[nodiscard]] static bool copy_scalars(crucible::TraceEntry const& op, RecordedOpPod& pod) noexcept {
     const ::fixy::View<const crucible::ScalarTailSlot> tail = op.scalar_tail();
     uint32_t values = 0;
     for (crucible::ScalarTailSlot const& slot : tail) {
+        if (slot.role == crucible::TailRole::LEFT_OUT) return false;
         if (slot.role != crucible::TailRole::LENGTH) ++values;
     }
     const uint32_t stored = op.num_scalar_args();

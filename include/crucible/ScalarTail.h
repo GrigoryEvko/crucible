@@ -21,6 +21,10 @@
 //     lists.  The slots flatten each list with no length, and the guard word
 //     folds each length (ListShape of vessel/torch/entry_slots.h), so the
 //     tail keeps the lengths for a reader that splits the slots.
+//   - LEFT_OUT: the count of the tensors of the op that have no record.  An
+//     entry has room for a fixed count of records (MAX_INLINE_METAS of
+//     vessel/torch/entry_slots.h), and an op such as a split into many pieces
+//     has more tensors.  A reader that needs each tensor then refuses the op.
 //
 // The value scalars (DATA and STRUCTURAL) come first, in the order of their
 // positions, each at a position past the four inline slots before the
@@ -30,8 +34,10 @@
 // list, or with no room for its lengths has one LENGTH scalar in their place,
 // at the position kSaturatedLengths with the value zero: the saturated mark.
 // A reader that needs the lengths then refuses the op, and the guard word
-// still folds each length.  The value scalars take at most
-// kTailValueCapacity slots, so the mark always fits.
+// still folds each length.  The LEFT_OUT scalar comes last, at the position 0,
+// and an op with a record for each tensor has none.  The value scalars take at
+// most kTailValueCapacity slots, and the lengths leave one slot free, so the
+// saturated mark and the LEFT_OUT scalar always fit.
 //
 // One tail of an op is one record of the tail ring of the metadata log
 // (crucible/MetaLog.h), 176 bytes:
@@ -59,9 +65,13 @@ namespace crucible {
 // The most scalars that the tail of one op holds.
 inline constexpr uint32_t kScalarTailCapacity = 16;
 
-// The most value scalars (DATA and STRUCTURAL) of a tail.  One slot stays for
-// the saturated mark.
-inline constexpr uint32_t kTailValueCapacity = kScalarTailCapacity - 1;
+// The most scalars of a tail before its LEFT_OUT scalar, which has a slot of
+// its own.
+inline constexpr uint32_t kTailListCapacity = kScalarTailCapacity - 1;
+
+// The most value scalars (DATA and STRUCTURAL) of a tail.  One slot more stays
+// for the saturated mark.
+inline constexpr uint32_t kTailValueCapacity = kTailListCapacity - 1;
 
 // The most lists whose lengths a tail holds, the largest length that it
 // holds, and the position of the saturated mark.  A held length is a value
@@ -79,6 +89,7 @@ enum class TailRole : uint8_t {
     DATA = 0,
     STRUCTURAL = 1,
     LENGTH = 2,
+    LEFT_OUT = 3,
 };
 
 // The kind byte of a scalar of the tail: the tag in its low kTailTagBits bits
@@ -166,6 +177,11 @@ struct ScalarTailSlot {
 class TailOrder {
 public:
     [[nodiscard]] constexpr bool take(ScalarTailSlot const& slot) noexcept {
+        if (has_left_out_) return false;
+        if (slot.role == TailRole::LEFT_OUT) {
+            has_left_out_ = slot.position == 0 && slot.tag == ScalarType2::INT && slot.value > 0;
+            return has_left_out_;
+        }
         if (slot.role == TailRole::LENGTH) return take_length_(slot);
         if (lengths_ != 0 || is_saturated_) return false;
         if (slot.position < next_position_ || values_ == kTailValueCapacity) return false;
@@ -197,6 +213,7 @@ private:
     uint32_t values_ = 0;
     uint32_t lengths_ = 0;
     bool is_saturated_ = false;
+    bool has_left_out_ = false;
 };
 
 // The tail of one op, one record of the tail ring of the metadata log (the
