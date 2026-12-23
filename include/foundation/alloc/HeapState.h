@@ -196,10 +196,12 @@
 //   open, because the scope can still hand out blocks of the heap.  Else it
 //   posts the open envelopes, gives each block of each bin back, drains the
 //   inbox, gives its empty chunks to the chunk source (the empty chunks),
-//   frees holder_ with release order, writes the sentinel front into the cell,
-//   and puts the heap on the orphan stack of its node.  The orphan keeps each
-//   chunk with a live block, its slabs, its spare envelopes and its inbox.  A
-//   remote free into it waits in the inbox for the next claim, which drains
+//   writes the sentinel front into the cell, frees holder_ with release order,
+//   and puts the heap on the orphan stack of its node.  The cell comes first.
+//   From the free of the holder on, a different thread can take the heap, so no
+//   access of the ended thread reaches it through the cell.  The orphan keeps
+//   each chunk with a live block, its slabs, its spare envelopes and its inbox.
+//   A remote free into it waits in the inbox for the next claim, which drains
 //   it.  So the heap table holds at most one heap for each live thread, and
 //   65,534 live threads, not 65,534 threads in the life of the process.
 //

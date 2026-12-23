@@ -85,15 +85,23 @@ struct HeapStateDoor {
         }
     }
 
-    // Empties the heap of the calling thread, gives its empty chunks to the
-    // source, and frees its holder (the life of a heap).  It ends the process
-    // while a HeapScope of the heap is open.  Complexity: linear in the blocks
-    // of the bins and the envelopes of the inbox, and the give-back.
-    static void free_holder(HeapState& heap, ChunkSource& source) noexcept {
+    // Empties the heap of the calling thread and gives its empty chunks to the
+    // source (the life of a heap).  It ends the process while a HeapScope of the
+    // heap is open.  Complexity: linear in the blocks of the bins and the
+    // envelopes of the inbox, and the give-back.
+    static void empty(HeapState& heap, ChunkSource& source) noexcept {
         heap.scope_lends_.refuse_while_lent<&die_detach_in_open_scope>();
         heap.flush_outbox();
         heap.flush_bins();
         give_empty_chunks(heap, source);
+    }
+
+    // Frees the holder of a heap that the calling thread emptied (the life of a
+    // heap).  A different thread can take the heap from then on, so the cell of
+    // the calling thread names its front no more.  A cell that still names it ends
+    // the process.  Complexity: O(1).
+    static void free_holder(HeapState& heap) noexcept {
+        CRUCIBLE_FATAL_INVARIANT(&current_front() != &front_of(heap));
         heap.holder_.release_by_caller();
     }
 
@@ -457,14 +465,15 @@ struct RootDoor {
     }
 
     // The detach of the heap of the calling thread, if it holds one (the
-    // life of a heap).  The cell names the sentinel before the push, so no
-    // access of this thread reaches the heap after a claim of another
-    // thread takes it off the stack.
+    // life of a heap).  The cell names the sentinel before the thread gives the
+    // heap up, so no later access of this thread reaches a heap that a
+    // different thread can hold.
     static void detach(AllocRoot& root) noexcept {
         HeapState& heap = current_heap();
         if (is_sentinel(heap)) return;
-        HeapStateDoor::free_holder(heap, *root.host_source_.get());
+        HeapStateDoor::empty(heap, *root.host_source_.get());
         tls_heap_ = &sentinel_front_;
+        HeapStateDoor::free_holder(heap);
         static_cast<void>(root.live_heaps_.fetch_sub_acq_rel(1));
         root.orphans_.push(root.heap_slots_.get()->view(), os::NumaNodeId{HeapStateDoor::node_of(heap)},
                            HeapSlotVoucher::built_of(HeapStateDoor::owner_entry(heap)));

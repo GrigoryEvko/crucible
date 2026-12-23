@@ -69,6 +69,8 @@ enum class Missing : std::uint8_t {
     go_silent_awake,
     // A thread that keeps the duty over a sleep steps after it.
     step_after_a_sleep,
+    // The cell of a thread that ends names the sentinel before the thread gives its heap up.
+    leave_the_cell_first,
 };
 
 constexpr std::uint32_t kHeaps = 2;
@@ -135,10 +137,14 @@ public:
         return ::fixy::none;
     }
 
-    // A thread uses its heap and ends.
+    // A thread uses its heap and ends, in the order of detach of src/foundation/alloc/Root.cpp:
+    // the cell, the seat, the stack.  So a change of that function needs the same change here.
+    // The thread then makes one more access through its cell, as a handler of a signal can.
     void end_thread() noexcept {
         use_(kHeap);
+        bool const does_cell_name_heap = Rule == Missing::leave_the_cell_first;
         OrphanedHeap ended = heap_(kHeap).seat.retire(read_epoch_());
+        if (does_cell_name_heap) use_(kHeap);
         push_(kHeap);
         if constexpr (Rule == Missing::ask_at_the_end) {
             WatcherWord nobody{};
@@ -591,6 +597,8 @@ int main() {
                    run_silence<Missing::second_read, First::last_step, Second::sleep>);
     expect_failure("a watcher that takes nothing back", kKept,
                    run_silence<Missing::take_back, First::last_step, Second::sleep>);
+    expect_failure("an end that leaves the cell last", kRace,
+                   run_silence<Missing::leave_the_cell_first, First::last_step, Second::end_and_join>);
     expect_failure("an end that asks nobody", kKept,
                    run_silence<Missing::ask_at_the_end, First::last_step, Second::end_and_join>);
     expect_failure("an awake thread that only ends its duty", kKept, run_awake_steps<Missing::go_silent_awake>);
