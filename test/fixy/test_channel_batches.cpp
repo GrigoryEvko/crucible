@@ -12,7 +12,8 @@
 //     of the last producer, each receive gives the items that are left, and
 //     then NoItem::Closed.
 //   - Items that wrap come in two receives: one up to the end of the cells, and
-//     the next one from their start.  The walk starts at each offset.
+//     the next one from their start.  The walk starts at each offset.  A close
+//     with such items in the ring loses none of them.
 //   - Two producers meet a full lane while a body runs.  Each one pushes its
 //     rest after the body returned, and no item is lost.
 //   - Two producers push and close while a body runs.  Each item arrives before
@@ -189,6 +190,28 @@ struct WalkEachOffset {
     }
 };
 
+// Closes the stream with five items in the ring that wrap: two lie before the end of
+// the cells and three from their start.  Each receive after the close gives one part,
+// and the end of the stream comes after the last item.
+struct WalkCloseOverTheWrap {
+    template <class Producer, class Consumer, class... Tag>
+    [[nodiscard]] static bool walk(Producer producer, Consumer& consumer, Tag... tag) noexcept {
+        bool is_right = true;
+        for (Item item = 0; item < 14; ++item)
+            is_right = is_right && producer.try_push(item);
+        for (Item item = 0; item < 14; ++item)
+            is_right = is_right && consumer.try_pop(tag...) == ::fixy::some(item);
+        ::fixy::FixedArray<Item, 5> const last{14, 15, 16, 17, 18};
+        ::fixy::View<Item const> left = last.view();
+        is_right = is_right && producer.try_push_batch(left) == 5;
+        std::move(producer).close();
+        is_right = is_right && holds(receive(consumer, tag...), ::fixy::FixedArray<Item, 2>{14, 15});
+        is_right = is_right && holds(receive(consumer, tag...), ::fixy::FixedArray<Item, 3>{16, 17, 18});
+        is_right = is_right && gives(receive(consumer, tag...), cc::NoItem::Closed);
+        return is_right && gives(receive(consumer, tag...), cc::NoItem::Closed);
+    }
+};
+
 // Runs a walk on the two ends of a wire.
 template <class Walk>
 [[nodiscard]] bool walk_a_wire() noexcept {
@@ -234,6 +257,8 @@ void the_batches_keep_the_order(TestRunnerCtx const& test) {
 void a_run_ends_at_the_end_of_the_cells(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, walk_a_wire<WalkEachOffset>());
     CRUCIBLE_TEST_ASSERT(test, walk_a_merge<WalkEachOffset>());
+    CRUCIBLE_TEST_ASSERT(test, walk_a_wire<WalkCloseOverTheWrap>());
+    CRUCIBLE_TEST_ASSERT(test, walk_a_merge<WalkCloseOverTheWrap>());
     pass(test, "  a_run_ends_at_the_end_of_the_cells: PASSED for each offset of {} cells\n", kCells);
 }
 

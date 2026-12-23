@@ -332,20 +332,27 @@ struct no_producer_proof {};
 // The read of the closed state of the roster is an acquire, and it comes after
 // such a visit.  So the visit after it finds each item that the stream still
 // holds, and Closed comes only after the last item.
-template <class Visit>
+//
+// The two visits are the turns of one loop, because each visit is the whole body
+// of the caller in place: two calls of visit would put that body there two times.
+// The roster is a parameter of the template, so the check file of this header
+// drives the loop at compile time with a script of its answers.
+template <class Roster, class Visit>
     requires ::foundation::linear::HoldsNoLinearValue<Visit>
-[[nodiscard, gnu::always_inline]] inline ::foundation::core::Result<std::size_t, NoItem>
-receive_batch_from_(ProducerRoster const& roster, Visit const& visit) noexcept {
-    std::size_t const count = ::foundation::linear::call_lent(visit);
-    if (count != 0) [[likely]] {
-        return count;
+[[nodiscard, gnu::always_inline]] constexpr ::foundation::core::Result<std::size_t, NoItem>
+receive_batch_from_(Roster const& roster, Visit const& visit) noexcept {
+    bool has_seen_close = false;
+    for (;;) {
+        std::size_t const count = ::foundation::linear::call_lent(visit);
+        if (count != 0) [[likely]] {
+            return count;
+        }
+        if (has_seen_close) return ::foundation::core::err(NoItem::Closed);
+        if (!roster.is_closed()) [[likely]] {
+            return ::foundation::core::err(NoItem::Empty);
+        }
+        has_seen_close = true;
     }
-    if (!roster.is_closed()) [[likely]] {
-        return ::foundation::core::err(NoItem::Empty);
-    }
-    std::size_t const last = ::foundation::linear::call_lent(visit);
-    if (last == 0) return ::foundation::core::err(NoItem::Closed);
-    return last;
 }
 
 // What a form chooses: the ring, the share that a producer handle holds, the
