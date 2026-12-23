@@ -59,6 +59,25 @@ concept fills_moved = requires(Held& block) {
 };
 static_assert(sizeof(Unwritten) == sizeof(Block));
 
+// A frame door of the base gets the run of a block with the key of a frame, and only of
+// a block that it can write.  The bytes of an UnwrittenBytes hold no value, so it gives
+// no run.  A block lends its run to no free frame door.
+template <class Key, class Held>
+concept gives_frame_run = requires(Key const& key, Held&& block) {
+    { frame_run_(key, static_cast<Held&&>(block)) } noexcept -> std::same_as<::foundation::core::View<std::uint8_t>>;
+};
+using ::foundation::core::detail::FrameKey;
+static_assert(gives_frame_run<FrameKey, Block&> && !gives_frame_run<int, Block&>);
+static_assert(!gives_frame_run<FrameKey, Block const&> && !gives_frame_run<FrameKey, Block>);
+static_assert(!gives_frame_run<FrameKey, Unwritten&>);
+template <class Held>
+concept lends_frame_run =
+    requires(FrameKey const& key, Held& block, ::foundation::core::detail::FrameRunTaker<std::uint8_t> lend) {
+        lend_frame_run_(key, block, lend);
+    };
+static_assert(lends_frame_run<::foundation::core::HeapArray<std::uint8_t>> && !lends_frame_run<Block>);
+static_assert(!::foundation::core::LendsFrameRun<Block>);
+
 // The reasons of the mark sendable{} of AlignedBytes and UnwrittenBytes.  If
 // one of them fails, the mark is wrong, and the fix is the type.
 //

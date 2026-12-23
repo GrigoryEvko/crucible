@@ -365,6 +365,15 @@ public:
     view() && = delete("a view of a temporary AlignedBytes points into a block that the full expression gives back");
     void view() const&& =
         delete("a view of a temporary AlignedBytes points into a block that the full expression gives back");
+
+    // The run of the bytes for a frame door of the base: a View that writes them.
+    // The key of a frame keeps each caller outside the base out.  A block states no
+    // lend_frame_run_, so the free door with_mut takes no block (LendsFrameRun of
+    // foundation/core/Array.h): with_mut_windows is the door of a moved block.
+    [[nodiscard]] friend core::View<std::uint8_t> frame_run_(core::detail::FrameKey const& /*key*/,
+                                                             AlignedBytes& block) noexcept {
+        return block.view();
+    }
 };
 
 // A block whose bytes hold no value.  It has no view and no read, so no code
