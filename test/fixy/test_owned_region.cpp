@@ -162,11 +162,13 @@ void test_adopt_and_view(TestRunnerCtx const& test) {
     // Compared as bits rather than as floats, because -Werror=float-equal
     // forbids the direct comparison.  These small integers survive the
     // round trip through float exactly, so the bit compare is sound.
-    for (std::size_t i = 0; i < 64; ++i) {
-        const std::uint32_t got = std::bit_cast<std::uint32_t>(written.cspan()[i]);
-        const std::uint32_t exp = std::bit_cast<std::uint32_t>(static_cast<float>(i));
+    std::size_t place = 0;
+    for (float const element : ::fixy::mint_borrowed(written)) {
+        const std::uint32_t got = std::bit_cast<std::uint32_t>(element);
+        const std::uint32_t exp = std::bit_cast<std::uint32_t>(static_cast<float>(place++));
         CRUCIBLE_TEST_ASSERT(test, got == exp);
     }
+    CRUCIBLE_TEST_ASSERT(test, place == 64);
 }
 
 // The arena door ends the process when the arena gives a run of a count

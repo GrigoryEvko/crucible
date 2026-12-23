@@ -39,11 +39,17 @@ void test_split_into_chunk_math(TestRunnerCtx const& test) {
 
         // The shards are views into one buffer, not copies, which is what
         // reading the seeded indices back at the right offsets shows.
-        CRUCIBLE_TEST_ASSERT(test, s0.cspan()[0] == 0);
-        CRUCIBLE_TEST_ASSERT(test, s0.cspan()[124] == 124);
-        CRUCIBLE_TEST_ASSERT(test, s1.cspan()[0] == 125);
-        CRUCIBLE_TEST_ASSERT(test, s7.cspan()[0] == 875);
-        CRUCIBLE_TEST_ASSERT(test, s7.cspan()[124] == 999);
+        auto const holds_run_from = [](auto const& shard, std::uint64_t first) noexcept {
+            std::uint64_t expected = first;
+            for (std::uint64_t const element : ::fixy::mint_borrowed(shard)) {
+                if (element != expected) return false;
+                ++expected;
+            }
+            return expected == first + 125;
+        };
+        CRUCIBLE_TEST_ASSERT(test, holds_run_from(s0, 0));
+        CRUCIBLE_TEST_ASSERT(test, holds_run_from(s1, 125));
+        CRUCIBLE_TEST_ASSERT(test, holds_run_from(s7, 875));
 
         // Each shard carries its own slice index in its tag.
         static_assert(std::remove_cvref_t<decltype(s3)>::tag_type::index == 3);

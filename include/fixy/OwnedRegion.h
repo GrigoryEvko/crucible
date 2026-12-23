@@ -52,7 +52,6 @@
 #include <concepts>
 #include <cstddef>
 #include <meta>
-#include <span>
 #include <type_traits>
 #include <utility>
 
@@ -344,9 +343,6 @@ public:
         return std::move(perm_);
     }
 
-    [[nodiscard]] constexpr std::span<T const> cspan() const noexcept {
-        return std::span<T const>{this->state_.base, this->state_.count};
-    }
     [[nodiscard]] constexpr std::size_t size() const noexcept { return this->state_.count; }
     [[nodiscard]] constexpr bool empty() const noexcept { return this->state_.count == 0; }
 

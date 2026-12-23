@@ -231,7 +231,7 @@ static_assert(std::is_same_v<decltype(std::declval<OR_int_a_branded>().release()
 
 // The row of OwnedRegion in the lend table of the base (the words of
 // foundation/core/LendTable.h, and the table in its check file).
-//   gives out                      cspan
+//   gives out                      mint_borrowed
 //   doors that end, move or free   none (release takes an rvalue)
 //   mark                           none
 //   step                           flow_kind
@@ -242,13 +242,13 @@ namespace core = ::foundation::core;
 using Region = owned_region_self_test::OR_int_a_branded;
 
 template <class Owner>
-concept GivesSpanOut = requires(Owner const& owner) { owner.cspan(); };
+concept GivesViewOut = requires(Owner const& owner) { ::fixy::mint_borrowed(owner); };
 template <class Owner>
 concept ReleasesAnLvalue = requires(Owner& owner) { owner.release(); };
 template <class Owner>
 concept ReleasesAnRvalue = requires(Owner&& owner) { static_cast<Owner&&>(owner).release(); };
 
-static_assert(!core::GivesBorrowOut<Region> && GivesSpanOut<Region>);
+static_assert(!core::GivesBorrowOut<Region> && GivesViewOut<Region>);
 static_assert(ReleasesAnRvalue<Region> && !ReleasesAnLvalue<Region>);
 static_assert(core::holds_row<Region>(core::LendClass::gives_out, core::StorageMark::bare, core::LendStep::flow_kind,
                                       core::LendRule::agrees));
