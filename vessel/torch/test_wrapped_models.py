@@ -16,13 +16,16 @@ case compares each result with a twin that no session knows.
                and a shallow copy with another number
     saved      pickle and torch.save write a wrapped model, and the loaded
                model runs its own forward
+    swapped    a call of torch.func.functional_call, and a replica of
+               nn.DataParallel, run the weights that the program gives them
     threads    a call on another thread than the one of the session runs
                eagerly, raises no error, and stops no replay of the session.
                The library refuses a session on a second thread, and the model
                of that thread stays as it was
     nested     a forward that calls its own model, and a wrapped model inside
                another wrapped model, raise no error
-    restored   the end of the session gives each model the forward that it had
+    restored   the end of the session gives each model the forward that it had,
+               also when another session on the model began later
 """
 
 from __future__ import annotations
@@ -40,11 +43,12 @@ from typing import Any
 
 import torch
 from torch import nn
+from torch.func import functional_call
 from torch.nn import functional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from crucible_native import CrucibleNative, CrucibleWrongThreadError, ReplayOutcome, attach
+from crucible_native import CrucibleNative, CrucibleWrongThreadError, ReplayOutcome, SessionForward, attach
 
 WIDTH = 8
 CALLS = 120
@@ -277,6 +281,48 @@ def judge_saved(write: Callable[[nn.Module, io.BytesIO], None], read: Callable[[
         return [] if is_right(ctx, loaded(INPUTS[0]), twin, INPUTS[0]) else ["the loaded model gives a wrong result"]
 
 
+def replicate_halved(model: Net) -> nn.Module:
+    """A replica of the model, as nn.DataParallel makes one for a device, with other weights: the half of each."""
+    replica = model._replicate_for_data_parallel()
+    for name, child in model._modules.items():
+        replica._modules[name] = child._replicate_for_data_parallel()
+        for weight, value in child._parameters.items():
+            setattr(replica._modules[name], weight, value.detach() * 0.5)
+    return replica
+
+
+def call_replica(model: Net, source: torch.Tensor) -> torch.Tensor:
+    """Run a replica of the model that has the half of each weight."""
+    return replicate_halved(model)(source)
+
+
+def call_functional(model: Net, source: torch.Tensor) -> torch.Tensor:
+    """Run the model itself with the half of each weight, for this call alone."""
+    return functional_call(model, {name: weight.detach() * 0.5 for name, weight in model.named_parameters()}, (source,))
+
+
+def judge_swapped(call_halved: Callable[[Net, torch.Tensor], torch.Tensor], is_attached: bool = False,
+                  is_patched: bool = False) -> list[str]:
+    """Call a model with its weights and with other weights in turns, and compare each result."""
+    model, twin, halved = Net(1), Net(1), Net(1)
+    halve(halved)
+    if is_patched:
+        for net in (model, twin, halved):
+            net.forward = functools.partial(run_doubled, net)
+    problems = []
+    with attach(model) if is_attached else CrucibleNative() as ctx, torch.no_grad():
+        if not is_attached:
+            ctx.enable_region_replay(model)
+        for call in range(WARM_CALLS):
+            model(INPUTS[call])
+            ctx.flush()
+        for source in INPUTS[WARM_CALLS:2 * WARM_CALLS]:
+            for name, call_model, right in (("other", call_halved, halved), ("own", Net.__call__, twin)):
+                if not is_right(ctx, call_model(model, source), right, source):
+                    problems.append(f"a call with the {name} weights gives a wrong result")
+    return problems
+
+
 def judge_threads(seeds: tuple[int, int], is_grad: bool = False) -> list[str]:
     """Call the models of the seeds in one session, the first one on its thread and the second one on another."""
     models = {seed: Net(seed) for seed in seeds}
@@ -351,6 +397,25 @@ def judge_second_session() -> list[str]:
     return problems
 
 
+def judge_order_of_ends() -> list[str]:
+    """End two session forwards of one model in the order in which they began."""
+    model, twin = Net(1), Net(1)
+    names = set(vars(model))
+    first = SessionForward(model)
+    first.install(lambda *args: first.original(*args))
+    second = SessionForward(model)
+    second.install(lambda *args: second.original(*args))
+    first.remove()
+    copied = copy.deepcopy(model)
+    problems = [] if set(vars(copied)) == names else [f"a copy holds {sorted(set(vars(copied)) - names)}"]
+    second.remove()
+    if set(vars(model)) != names:
+        problems.append(f"the model holds {sorted(set(vars(model)) - names)}")
+    if not torch.equal(model(INPUTS[0]), twin(INPUTS[0])):
+        problems.append("the model gives a wrong result")
+    return problems
+
+
 def judge_nested(make: Callable[[], nn.Module], parts: Callable[[nn.Module], tuple[nn.Module, ...]]) -> list[str]:
     """Wrap the parts of a model, call the model, and compare each result."""
     model, twin = make(), make()
@@ -409,10 +474,14 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "pickle": lambda: judge_saved(write_pickle, pickle.load),
     "pickle of a patched model": lambda: judge_saved(write_pickle, pickle.load, is_patched=True),
     "torch.save": lambda: judge_saved(torch.save, functools.partial(torch.load, weights_only=False)),
+    "weights of functional_call": lambda: judge_swapped(call_functional),
+    "replica of a model": lambda: judge_swapped(call_replica),
+    "replica of an attached model": lambda: judge_swapped(call_replica, is_attached=True),
     "one model on two threads": lambda: judge_threads((1, 1)),
     "two models on two threads": lambda: judge_threads((1, 2)),
     "two threads with grad mode": lambda: judge_threads((1, 1), is_grad=True),
     "session on a second thread": judge_second_session,
+    "sessions that end in the order of their start": judge_order_of_ends,
     "recursion": lambda: judge_nested(lambda: RecursiveNet(1), lambda model: (model,)),
     "model in a model": lambda: judge_nested(lambda: OuterNet(Net(1)), lambda model: (model.inner, model)),
     "restored forwards": judge_restored,

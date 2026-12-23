@@ -893,6 +893,14 @@ class SessionForward:
     __copy__ that takes over the __dict__ as it is keeps the entry, and such a
     copy runs the original.
 
+    nn.DataParallel takes over the __dict__ of the model as it is for each
+    replica, through a method of the model.  So the model has an entry in the
+    place of that method too, which gives the replica the forward of outside a
+    session (replicate).
+
+    One thread of the process holds each live session (crucible_create), so the
+    table of the classes needs no lock.
+
     Attributes:
         model: The model of the session
         original: The forward that the model had before
@@ -905,13 +913,18 @@ class SessionForward:
     # or None.
     _classes: dict[type, tuple[int, Callable[..., Any] | None]] = {}
 
+    # The names of the entries of a session in the __dict__ of a model: the
+    # forward, and the method that nn.DataParallel calls for a replica.
+    _FORWARD = "forward"
+    _REPLICATE = "_replicate_for_data_parallel"
+
     def __init__(self, model: "nn.Module", planned: "list[ReplayPins | None] | None" = None) -> None:
         """Keep the forward that the model has now."""
         self.model = model
         self.planned = planned
         self.original: Callable[..., Any] = model.forward
         self._class = type(model)
-        self._prior: Any = model.__dict__.get("forward")
+        self._prior: Any = model.__dict__.get(self._FORWARD)
         self._entry: Any = None
 
     def install(self, forward: Any) -> None:
@@ -927,27 +940,42 @@ class SessionForward:
 
         run.session_forward = forward.session_forward = self
         self._entry = forward if getattr(model, "__deepcopy__", None) is None else types.MethodType(run, model)
-        model.__dict__["forward"] = self._entry
+        model.__dict__[self._FORWARD] = self._entry
+        model.__dict__[self._REPLICATE] = types.MethodType(self.replicate, model)
 
     def remove(self) -> None:
         """Give the model its forward back.  A forward that the program put over the entry of the session stays."""
         entries = self.model.__dict__
-        if entries.get("forward") is self._entry:
-            del entries["forward"]
-            if self._prior is not None:
-                entries["forward"] = self._prior
+        above = None
+        entry = entries.get(self._FORWARD)
+        while entry is not self._entry and (owner := getattr(entry, "session_forward", None)) is not None:
+            above, entry = owner, owner._prior
+        if entry is self._entry and above is not None:
+            # Another session on the model began later and still runs.
+            above._prior = self._prior
+        elif entry is self._entry:
+            self._set_forward(entries, self._prior)
+        if getattr(entries.get(self._FORWARD), "session_forward", None) is None:
+            entries.pop(self._REPLICATE, None)
         count, reduce_by_program = self._classes.pop(self._class)
         if count > 1:
             self._classes[self._class] = (count - 1, reduce_by_program)
-            return
-        del copyreg.dispatch_table[self._class]
-        if reduce_by_program is not None:
-            copyreg.dispatch_table[self._class] = reduce_by_program
+        elif copyreg.dispatch_table.get(self._class) is self.reduce_model:
+            del copyreg.dispatch_table[self._class]
+            if reduce_by_program is not None:
+                copyreg.dispatch_table[self._class] = reduce_by_program
 
-    @staticmethod
-    def forward_outside(model: "nn.Module") -> Any:
+    @classmethod
+    def _set_forward(cls, entries: dict[str, Any], forward: Any) -> None:
+        """Put forward into the __dict__ of a module, or take the entry away for None."""
+        entries.pop(cls._FORWARD, None)
+        if forward is not None:
+            entries[cls._FORWARD] = forward
+
+    @classmethod
+    def forward_outside(cls, model: "nn.Module") -> Any:
         """The forward in the __dict__ of the model outside each session, or None when the class gives it."""
-        entry = model.__dict__.get("forward")
+        entry = model.__dict__.get(cls._FORWARD)
         while (owner := getattr(entry, "session_forward", None)) is not None:
             entry = owner._prior
         return entry
@@ -955,16 +983,24 @@ class SessionForward:
     @staticmethod
     def reduce_model(model: "nn.Module") -> Any:
         """The parts of the model for a copy and for a pickle (__reduce_ex__), with the forward of outside a session."""
-        reduce_by_program = SessionForward._classes[type(model)][1]
+        reduce_by_program = SessionForward._classes.get(type(model), (0, None))[1]
         parts = model.__reduce_ex__(4) if reduce_by_program is None else reduce_by_program(model)
-        entry, outside = model.__dict__.get("forward"), SessionForward.forward_outside(model)
-        if entry is outside or not isinstance(parts, tuple) or len(parts) < 3:
+        if not isinstance(parts, tuple) or len(parts) < 3 or not isinstance(parts[2], dict):
             return parts
         state = parts[2]
-        if not isinstance(state, dict) or state.get("forward") is not entry:
+        if state.get(SessionForward._FORWARD) is not model.__dict__.get(SessionForward._FORWARD):
             return parts
-        kept = {name: value for name, value in state.items() if name != "forward"}
-        return *parts[:2], kept if outside is None else {**kept, "forward": outside}, *parts[3:]
+        kept = {name: value for name, value in state.items() if name != SessionForward._REPLICATE}
+        SessionForward._set_forward(kept, SessionForward.forward_outside(model))
+        return *parts[:2], kept, *parts[3:]
+
+    @staticmethod
+    def replicate(model: "nn.Module") -> Any:
+        """A replica of the model for nn.DataParallel, with the forward of outside a session."""
+        replica = type(model)._replicate_for_data_parallel(model)
+        replica.__dict__.pop(SessionForward._REPLICATE, None)
+        SessionForward._set_forward(replica.__dict__, SessionForward.forward_outside(model))
+        return replica
 
     def run_copy(self, module: "nn.Module", /, *args: Any, **kwargs: Any) -> Any:
         """Run module, a copy of the model by a __deepcopy__ of its class, with the forward of outside a session.
