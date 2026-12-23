@@ -226,7 +226,7 @@ bool is_same_answer(const TypeSet& one, const TypeSet& other) { return one == ot
 bool is_same_answer(const TargetSet& one, const TargetSet& other) {
     return one.ids == other.ids && one.typed == other.typed && one.names_each == other.names_each
         && one.names_each_writable == other.names_each_writable && one.names_raw_bytes == other.names_raw_bytes
-        && one.names_characters == other.names_characters;
+        && one.names_characters == other.names_characters && one.names_only_unread == other.names_only_unread;
 }
 
 bool is_same_answer(const BorrowRoute& one, const BorrowRoute& other) {
@@ -596,7 +596,7 @@ void add_targets(tree type, TargetSet& set, Visits& visits, int depth, ByteTarge
     }
     tree const object = element_class(type);
     if (is_wide_reading && object != NULL_TREE && RECORD_OR_UNION_TYPE_P(object) && !COMPLETE_TYPE_P(object)) {
-        set.names_each = true;
+        set.names_only_unread = true;  // targets_of() gives the two answers of such a class
     }
     type = readable_class(object, &set.ids);
     if (type == NULL_TREE || !visits.enter(type, bytes == ByteTarget::own_storage) || names_static_storage(type)) {
@@ -675,6 +675,11 @@ const TargetSet& targets_of(tree type) {
         Visits visits;
         unsigned const unread = unread_parts;
         add_targets(type, set, visits, 0, ByteTarget::each_object);
+        // A class that a wide reading cannot read names each object.
+        bool const has_read_target = set.names_each || set.names_each_writable || set.names_raw_bytes
+                                  || set.names_characters || !set.typed.empty();
+        set.names_each = set.names_each || set.names_only_unread;
+        set.names_only_unread = set.names_only_unread && !has_read_target;
         tree const object = element_class(type);
         // A walk again gives no finding: the first walk of the answer gave it.
         if (unread_parts == unread && !is_check_walk && set.ids.empty() && object != NULL_TREE && CLASS_TYPE_P(object)

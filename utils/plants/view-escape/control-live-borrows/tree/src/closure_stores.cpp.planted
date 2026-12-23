@@ -1,0 +1,85 @@
+// The body of a closure stores no borrow of the array that ends, so no read is stale.
+// It keeps a count of its payload, or a View of an array that lives on beside one that it
+// only reads.  A View that an arm keeps is correct when its array outlives the holder, or
+// when the read comes first, and the Option that gave the View can end before both.
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+class Block {
+public:
+    fc::Option<View> view() const& noexcept { return fc::Option<View>::some(items_.view()); }
+    void view() const&& = delete("the items end with the block");
+
+private:
+    Items items_{};
+};
+
+class Keeper {
+public:
+    void keep(Block const& block) noexcept {
+        block.view().match([this](View view) noexcept { view_ = view; }, [] noexcept {});
+    }
+    void keep_a_count(Block const& block) noexcept {
+        block.view().match([this](View view) noexcept { count_ = view.size(); }, [] noexcept {});
+    }
+    unsigned long count() const noexcept { return view_.size() + count_; }
+
+private:
+    View view_{};
+    unsigned long count_ = 0;
+};
+
+template <class Body>
+void run_twice(Body const& body) noexcept {
+    body();
+    body();
+}
+
+unsigned long keep_a_count_of_the_payload() noexcept {
+    Keeper keeper{};
+    Block block{};
+    keeper.keep_a_count(block);
+    block = Block{};
+    return keeper.count();
+}
+
+unsigned long keep_a_view_of_an_array_that_lives_on() noexcept {
+    Items const lives{};
+    View kept{};
+    unsigned long count = 0;
+    Items items{};
+    run_twice([&kept, &items, &lives, &count]() noexcept {
+        count += items.size();
+        kept = lives.view();
+    });
+    items = Items{};
+    return kept.size() + count;
+}
+
+unsigned long end_the_option_and_not_the_array() noexcept {
+    Items const items{};
+    View kept{};
+    {
+        fc::Option<View> const held = fc::Option<View>::some(items.view());
+        held.match([&kept](View view) noexcept { kept = view; }, [] noexcept {});
+    }
+    return kept.size();
+}
+
+unsigned long end_the_block_after_the_read() noexcept {
+    Keeper keeper{};
+    Block block{};
+    keeper.keep(block);
+    unsigned long const count = keeper.count();
+    block = Block{};
+    return count;
+}
+
+}  // namespace planted

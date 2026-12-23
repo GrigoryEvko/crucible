@@ -1,0 +1,70 @@
+// The class State stays incomplete in this unit, so only a guess tells that a Probe borrows
+// the settings.  A member function that stores a View or a Probe itself asks for the mark,
+// and so does an arm of match that stores a View, because the target of a View is known.
+// An arm that stores a Probe asks for none, but the unit counts it as a store: a use of
+// the object after the end of the settings is refused.
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Ref.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct Settings {
+    fc::HeapArray<int> limits{};
+};
+
+using View = fc::View<int const>;
+
+class Probe {
+public:
+    Probe(Probe&& other) noexcept;
+    Probe& operator=(Probe&& other) noexcept;
+    ~Probe();
+
+private:
+    struct State;
+    fc::Option<fc::Box<State>> state_;
+};
+
+Probe load_probe(Settings const& settings) noexcept;
+View first_limits(Settings const& settings) noexcept;
+
+class Owner {
+public:
+    void keep_limits(Settings const& settings) noexcept;
+    void keep_probe(Settings const& settings) noexcept;
+    void keep_limits_in_an_arm(Settings const& settings) noexcept;
+    void keep_probe_in_an_arm(Settings const& settings) noexcept;
+    bool has_probe() const noexcept { return probe_.is_some(); }
+
+private:
+    View limits_{};
+    fc::Option<Probe> probe_{};
+};
+
+void Owner::keep_limits(Settings const& settings) noexcept { limits_ = first_limits(settings); }
+
+void Owner::keep_probe(Settings const& settings) noexcept { probe_ = fc::Option<Probe>::some(load_probe(settings)); }
+
+void Owner::keep_limits_in_an_arm(Settings const& settings) noexcept {
+    fc::Option<int>::some(1).match([this, &settings](int) noexcept { limits_ = first_limits(settings); },
+                                   [] noexcept {});
+}
+
+void Owner::keep_probe_in_an_arm(Settings const& settings) noexcept {
+    fc::Option<int>::some(1).match(
+        [this, &settings](int) noexcept { probe_ = fc::Option<Probe>::some(load_probe(settings)); }, [] noexcept {});
+}
+
+bool read_a_probe_past_its_settings() noexcept {
+    Owner owner{};
+    {
+        Settings const settings{};
+        owner.keep_probe_in_an_arm(settings);
+    }
+    return owner.has_probe();
+}
+
+}  // namespace planted

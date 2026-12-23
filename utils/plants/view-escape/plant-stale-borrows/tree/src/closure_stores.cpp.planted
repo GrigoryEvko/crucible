@@ -1,0 +1,119 @@
+// The body of a closure stores a borrow in an object that it captures, so a read of
+// that object after the end of the borrowed array is stale.  An arm of match keeps its
+// payload in a member of this, in an out argument or through a setter.  A closure keeps
+// a View of a second capture, of a capture by value and of its argument, and it stores
+// through a local.  The call that runs the closure is a match, a function of the unit or
+// a call of the closure itself, also inside a second closure.
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+class Block {
+public:
+    fc::Option<View> view() const& noexcept { return fc::Option<View>::some(items_.view()); }
+    void view() const&& = delete("the items end with the block");
+
+private:
+    Items items_{};
+};
+
+class Keeper {
+public:
+    void keep(Block const& block) noexcept {
+        block.view().match([this](View view) noexcept { view_ = view; }, [] noexcept {});
+    }
+    void set(View view) noexcept { view_ = view; }
+    unsigned long count() const noexcept { return view_.size(); }
+
+private:
+    View view_{};
+};
+
+void keep_in_an_out_argument(View& out, Block const& block) noexcept {
+    block.view().match([&out](View view) noexcept { out = view; }, [] noexcept {});
+}
+
+template <class Body>
+void run_twice(Body const& body) noexcept {
+    body();
+    body();
+}
+
+unsigned long store_in_a_member_of_this() noexcept {
+    Keeper keeper{};
+    Block block{};
+    keeper.keep(block);
+    block = Block{};
+    return keeper.count();
+}
+
+unsigned long store_in_an_out_argument() noexcept {
+    View kept{};
+    Block block{};
+    keep_in_an_out_argument(kept, block);
+    block = Block{};
+    return kept.size();
+}
+
+unsigned long store_through_a_setter() noexcept {
+    Keeper keeper{};
+    Block block{};
+    block.view().match([&keeper](View view) noexcept { keeper.set(view); }, [] noexcept {});
+    block = Block{};
+    return keeper.count();
+}
+
+unsigned long store_of_a_second_capture() noexcept {
+    View kept{};
+    Items items{};
+    run_twice([&kept, &items]() noexcept { kept = items.view(); });
+    items = Items{};
+    return kept.size();
+}
+
+unsigned long store_of_a_capture_by_value() noexcept {
+    View kept{};
+    Items items{};
+    View const view = items.view();
+    auto const keep = [&kept, view]() noexcept { kept = view; };
+    keep();
+    items = Items{};
+    return kept.size();
+}
+
+unsigned long store_of_an_argument_of_each_type() noexcept {
+    View kept{};
+    Items items{};
+    auto const keep = [&kept](auto const& given) noexcept { kept = given.view(); };
+    keep(items);
+    items = Items{};
+    return kept.size();
+}
+
+unsigned long store_in_an_inner_closure() noexcept {
+    View kept{};
+    Items items{};
+    run_twice([&kept, &items]() noexcept { run_twice([&kept, &items]() noexcept { kept = items.view(); }); });
+    items = Items{};
+    return kept.size();
+}
+
+unsigned long store_through_a_local() noexcept {
+    Keeper keeper{};
+    Items items{};
+    run_twice([&keeper, &items]() noexcept {
+        Keeper local{};
+        local.set(items.view());
+        keeper = local;
+    });
+    items = Items{};
+    return keeper.count();
+}
+
+}  // namespace planted

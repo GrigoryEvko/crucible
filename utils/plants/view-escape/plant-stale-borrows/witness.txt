@@ -1234,6 +1234,34 @@ error operator_stores src/operator_stores.cpp:80 | this use reads a borrow of it
 error operator_stores src/operator_stores.cpp:88 | this use reads a borrow of items in kept after an assignment of items
 error operator_stores src/operator_stores.cpp:93 | this function stores a borrow of the local items into the parameter out
 
+# In the unit closure_stores the body of a closure stores a borrow in an object that it
+# captures, and a read of the object after an assignment of the array is stale.  An arm
+# of match keeps its payload in a member of this (53), in an out argument (61) and
+# through a setter (69).  A closure keeps a View of a second capture (77), of a capture
+# by value (87) and of its argument of each type (96), inside a second closure (104), and
+# through a local that a setter fills (116).  The free function with the out argument
+# carries no mark, so it is the kind unmarked-store of the rule lifetime-twin too (38).
+compile closure_stores src/closure_stores.cpp
+flag closure_stores -freflection
+exit closure_stores fail
+finding closure_stores lifetime-twin unmarked-store src/closure_stores.cpp:38:54 | planted::keep_in_an_out_argument() parameter 2 into parameter 1
+finding closure_stores view-escape stale-borrow src/closure_stores.cpp:53:12 | borrow of block in keeper after an assignment of block
+finding closure_stores view-escape stale-borrow src/closure_stores.cpp:61:12 | borrow of block in kept after an assignment of block
+finding closure_stores view-escape stale-borrow src/closure_stores.cpp:69:12 | borrow of block in keeper after an assignment of block
+finding closure_stores view-escape stale-borrow src/closure_stores.cpp:77:12 | borrow of items in kept after an assignment of items
+finding closure_stores view-escape stale-borrow src/closure_stores.cpp:87:12 | borrow of items in kept after an assignment of items
+finding closure_stores view-escape stale-borrow src/closure_stores.cpp:96:12 | borrow of items in kept after an assignment of items
+finding closure_stores view-escape stale-borrow src/closure_stores.cpp:104:12 | borrow of items in kept after an assignment of items
+finding closure_stores view-escape stale-borrow src/closure_stores.cpp:116:12 | borrow of items in keeper after an assignment of items
+error closure_stores src/closure_stores.cpp:53 | this use reads a borrow of block in keeper after an assignment of block
+error closure_stores src/closure_stores.cpp:61 | this use reads a borrow of block in kept after an assignment of block
+error closure_stores src/closure_stores.cpp:69 | this use reads a borrow of block in keeper after an assignment of block
+error closure_stores src/closure_stores.cpp:77 | this use reads a borrow of items in kept after an assignment of items
+error closure_stores src/closure_stores.cpp:87 | this use reads a borrow of items in kept after an assignment of items
+error closure_stores src/closure_stores.cpp:96 | this use reads a borrow of items in kept after an assignment of items
+error closure_stores src/closure_stores.cpp:104 | this use reads a borrow of items in kept after an assignment of items
+error closure_stores src/closure_stores.cpp:116 | this use reads a borrow of items in keeper after an assignment of items
+
 # In the unit siblings a store keeps a borrow of one member of an object in a
 # different member of it, and the first one can end or stay behind, so the store is
 # the kind sibling-borrow.  An assignment can replace the array: an assignment of a

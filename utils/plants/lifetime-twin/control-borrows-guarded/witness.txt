@@ -7,3 +7,11 @@
 compile error src/guarded.cpp mode=error
 flag error -freflection
 exit error pass
+
+# In the unit unread_stores only a class that stays incomplete can hold a borrow of the
+# settings, and an arm of match stores the object, so no store asks for a mark: the arm
+# makes the object, takes it as its payload, or builds an object of a second class around
+# it from a budget.
+compile unread_stores src/unread_stores.cpp mode=error
+flag unread_stores -freflection
+exit unread_stores pass

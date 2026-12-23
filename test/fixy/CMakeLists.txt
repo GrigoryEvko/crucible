@@ -11610,6 +11610,15 @@ fixy_neg_compile_test(neg_compound_assignment_keeps_a_view_of_an_ended_array
   "neg_compound_assignment_keeps_a_view_of_an_ended_array\\.cpp:33:[0-9]+: error: this use reads a borrow of rows in windows after the end of the scope of rows"
   "this call keeps the borrow in the object that the use reads later")
 
+# The body of a closure can store a borrow in an object that it captures: an arm of
+# match in a member of this, and a closure in a View of its caller.
+fixy_neg_compile_test(neg_arm_keeps_a_view_in_a_member_past_its_array
+  "neg_arm_keeps_a_view_in_a_member_past_its_array\\.cpp:33:[0-9]+: error: this use reads a borrow of rows in window after the end of the scope of rows"
+  "this call keeps the borrow in the object that the use reads later")
+fixy_neg_compile_test(neg_closure_keeps_a_view_of_a_capture_past_its_end
+  "neg_closure_keeps_a_view_of_a_capture_past_its_end\\.cpp:21:[0-9]+: error: this use reads a borrow of rows in window after the end of the scope of rows"
+  "this call keeps the borrow in the object that the use reads later")
+
 # A body takes a borrow of the object of one parameter, ends an owner in the object
 # of a second parameter, and then reads the borrow.  The call that gives one object to
 # the two parameters is the finding: the object of a member function as its own

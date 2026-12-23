@@ -30,6 +30,19 @@ error error src/borrows.cpp:20 | quarantine: missing-mark planted::Table::row_of
 error error src/borrows.cpp:24 | quarantine: missing-mark planted::generic_view_of() parameter 1;
 error error src/borrows.cpp:28 | quarantine: missing-mark planted::lvalue_twin() parameter 1;
 error error src/borrows.cpp:31 | quarantine: missing-mark planted::packed_twin() parameter 1;
+# In the unit unread_stores a class stays incomplete, and a maker with no body gives an
+# object that only this class lets hold a borrow.  The body of a member function that
+# stores this object asks for the mark (49), as the store of a View does (47), also in an
+# arm of match (51).  An arm that stores the object asks for none (56).  The unit counts
+# that store too, so the read after the end of the settings is refused (67).
+compile unread_stores src/unread_stores.cpp
+flag unread_stores -freflection
+exit unread_stores fail
+finding unread_stores lifetime-twin unmarked-store src/unread_stores.cpp:47:41 | planted::Owner::keep_limits() parameter 1 into this
+finding unread_stores lifetime-twin unmarked-store src/unread_stores.cpp:49:40 | planted::Owner::keep_probe() parameter 1 into this
+finding unread_stores lifetime-twin unmarked-store src/unread_stores.cpp:51:51 | planted::Owner::keep_limits_in_an_arm() parameter 1 into this
+finding unread_stores view-escape stale-borrow src/unread_stores.cpp:67:12 | borrow of settings in owner after the end of the scope of settings
+error unread_stores src/unread_stores.cpp:67 | this use reads a borrow of settings in owner after the end of the scope of settings
 compile stores src/stores.cpp
 flag stores -freflection
 exit stores pass

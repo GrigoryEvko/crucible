@@ -1,0 +1,73 @@
+// Only the class State can hold a borrow of the settings, and it stays incomplete in this
+// unit.  An arm of match stores the made object, so no line asks for a mark on the
+// settings: the arm makes the object, it takes the object as its payload, and it builds an
+// object of a second class around it from a budget.
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Ref.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+struct Settings {
+    fc::HeapArray<int> limits{};
+};
+
+struct Budget {
+    unsigned long misses = 0;
+};
+
+class Probe {
+public:
+    Probe(Probe&& other) noexcept;
+    Probe& operator=(Probe&& other) noexcept;
+    ~Probe();
+
+private:
+    struct State;
+    fc::Option<fc::Box<State>> state_;
+};
+
+class Watch {
+public:
+    Watch(Probe probe, Budget const& budget) noexcept : probe_{static_cast<Probe&&>(probe)}, misses_{budget.misses} {}
+
+private:
+    Probe probe_;
+    unsigned long misses_ = 0;
+};
+
+Probe load_probe(Settings const& settings) noexcept;
+
+class Owner {
+public:
+    void keep_probe(Settings const& settings) noexcept;
+    void keep_payload(Settings const& settings) noexcept;
+    void keep_watch(Settings const& settings, Budget const& budget) noexcept;
+
+private:
+    fc::Option<Probe> probe_{};
+    fc::Option<Watch> watch_{};
+};
+
+void Owner::keep_probe(Settings const& settings) noexcept {
+    fc::Option<int>::some(1).match(
+        [this, &settings](int) noexcept { probe_ = fc::Option<Probe>::some(load_probe(settings)); }, [] noexcept {});
+}
+
+void Owner::keep_payload(Settings const& settings) noexcept {
+    fc::Option<Probe>::some(load_probe(settings))
+        .match([this](Probe probe) noexcept { probe_ = fc::Option<Probe>::some(static_cast<Probe&&>(probe)); },
+               [] noexcept {});
+}
+
+void Owner::keep_watch(Settings const& settings, Budget const& budget) noexcept {
+    fc::Option<int>::some(1).match(
+        [this, &settings, &budget](int) noexcept {
+            watch_ = fc::Option<Watch>::some(Watch{load_probe(settings), budget});
+        },
+        [] noexcept {});
+}
+
+}  // namespace planted

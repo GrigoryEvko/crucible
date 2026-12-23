@@ -2266,6 +2266,8 @@ bool is_one_byte_type(tree type);
 // or its data bytes is a typed target void.  NAMES_RAW_BYTES and
 // NAMES_CHARACTERS tell that a target of one byte can name the bytes of each
 // object, when no class that states its storage holds the pointer.
+// NAMES_ONLY_UNREAD tells that only a class that a wide reading cannot read gives
+// NAMES_EACH, and that no pointer that the walk read names a target.
 struct TargetSet {
     TypeSet ids;
     std::vector<tree> typed;
@@ -2273,6 +2275,7 @@ struct TargetSet {
     bool names_each_writable = false;
     bool names_raw_bytes = false;
     bool names_characters = false;
+    bool names_only_unread = false;
 };
 
 // How a walk of the held types reads an owner whose run lives outside it (the
