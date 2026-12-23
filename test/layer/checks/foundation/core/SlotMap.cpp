@@ -97,8 +97,8 @@ static_assert(std::is_empty_v<SlotMapLends<int>> && !SlotMapLends<int>::is_lent(
 static_assert(std::is_nothrow_move_constructible_v<HandleMap<int>>
               && std::is_nothrow_move_assignable_v<HandleMap<int>>);
 static_assert(!std::is_copy_constructible_v<HandleMap<int>> && !std::is_copy_assignable_v<HandleMap<int>>);
-static_assert(OwnerState<owner::SlotMapState<int, std::uint32_t>>
-              && OwnerState<owner::SlotMapState<LinearToken, std::uint8_t>>);
+static_assert(OwnerState<owner::SlotMapState<int, std::uint32_t, Alloc>>
+              && OwnerState<owner::SlotMapState<LinearToken, std::uint8_t, Alloc>>);
 
 // A map of a linear value is linear and has no move assignment.  A value
 // whose move can throw and a word of a generation of 64 bits are refused.
@@ -292,7 +292,10 @@ static_assert(slot_index_of_(0x0000000500000003ull) == 3 && slot_generation_of_(
 // A map holds the generation of each slot as its word, and a SlotGeneration
 // is its word.
 static_assert(sizeof(SlotGeneration<std::uint8_t>) == 1 && sizeof(SlotGeneration<std::uint32_t>) == 4);
-static_assert(std::same_as<decltype(owner::SlotMapState<int, std::uint8_t>{}.generations), std::uint8_t*>);
+static_assert(std::same_as<decltype(SlotMapSlots<int, std::uint8_t>{}.generations), std::uint8_t*>);
+
+// The state adds the facts to the slots, and no byte.
+static_assert(sizeof(owner::SlotMapState<int, std::uint8_t, Alloc>) == sizeof(SlotMapSlots<int, std::uint8_t>));
 
 // The generation of a key is a fact of a type: the constructor of a key of a
 // slot takes a LiveGeneration, and it is private.  The word of the empty
@@ -308,14 +311,16 @@ static_assert(LiveGeneration<std::uint32_t>::check(slot_generation_of_(empty_slo
               && LiveGeneration<std::uint16_t>::check(slot_generation_of_(empty_slot_word_)).is_none()
               && LiveGeneration<std::uint8_t>::check(slot_generation_of_(empty_slot_word_)).is_none());
 static_assert(slot_index_of_(empty_slot_word_) == max_of<std::uint32_t>);
-static_assert(slot_map_layout_<std::uint8_t, std::uint8_t>(3).stack_offset == 4);
-static_assert(slot_map_layout_<std::uint8_t, std::uint8_t>(3).generation_offset == 4 + 12);
-static_assert(slot_map_layout_<std::uint8_t, std::uint8_t>(3).bytes == 20);
-static_assert(slot_map_layout_<std::uint64_t, std::uint32_t>(2).bytes == 16 + 8 + 8);
-static_assert(slot_map_layout_<Line, std::uint32_t>(3).generation_offset == 192 + 12);
-static_assert(slot_map_layout_<Line, std::uint32_t>(3).bytes == 256);
-static_assert(slot_map_alignment_<std::uint8_t> == 4 && slot_map_alignment_<std::uint64_t> == 8);
-static_assert(slot_map_alignment_<Line> == 64);
+template <class T, class Generation>
+using StorageOf = typename owner::SlotMapState<T, Generation, Alloc>::facts;
+static_assert(StorageOf<std::uint8_t, std::uint8_t>::offset_of<1>(ElementCount{3}) == 4);
+static_assert(StorageOf<std::uint8_t, std::uint8_t>::offset_of<2>(ElementCount{3}) == 4 + 12);
+static_assert(StorageOf<std::uint8_t, std::uint8_t>::bytes_of(ElementCount{3}).raw() == 20);
+static_assert(StorageOf<std::uint64_t, std::uint32_t>::bytes_of(ElementCount{2}).raw() == 16 + 8 + 8);
+static_assert(StorageOf<Line, std::uint32_t>::offset_of<2>(ElementCount{3}) == 192 + 12);
+static_assert(StorageOf<Line, std::uint32_t>::bytes_of(ElementCount{3}).raw() == 256);
+static_assert(StorageOf<std::uint8_t, std::uint8_t>::alignment == 4);
+static_assert(StorageOf<std::uint64_t, std::uint8_t>::alignment == 8 && StorageOf<Line, std::uint8_t>::alignment == 64);
 
 }  // namespace detail::slot_map_checks
 

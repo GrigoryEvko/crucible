@@ -210,12 +210,12 @@
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/ArenaTag.h>
-#include <foundation/core/Arithmetic.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Bits.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/Generation.h>
@@ -230,6 +230,7 @@
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Report.h>
+#include <foundation/core/Storage.h>
 
 #include <concepts>
 #include <cstddef>
@@ -285,7 +286,10 @@ public:
 template <class T>
 concept SlotMapElement = OwnedElement<T> && std::is_nothrow_move_constructible_v<T>;
 
-template <class T, class Tag, ::foundation::brand::IsBrand Brand, class Generation>
+// Place is the type of the token of the slots (the place of
+// foundation/core/Storage.h).
+template <class T, class Tag, ::foundation::brand::IsBrand Brand, class Generation = std::uint32_t,
+          StoragePlace Place = Alloc>
     requires SlotMapElement<T> && std::is_class_v<Tag> && GenerationWord<Generation>
 class SlotMap;
 
@@ -327,7 +331,7 @@ class SlotKey final {
     SlotWord<Tag, Brand> word_;
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
-    template <class T, class OtherTag, ::foundation::brand::IsBrand OtherBrand, class Generation>
+    template <class T, class OtherTag, ::foundation::brand::IsBrand OtherBrand, class Generation, StoragePlace Place>
         requires SlotMapElement<T> && std::is_class_v<OtherTag> && GenerationWord<Generation>
     friend class SlotMap;
 
@@ -370,7 +374,7 @@ public:
 // get().  A home owner row of utils/rule-table.txt keeps this definition in
 // this header.
 class SlotMapRefDoor final : ::foundation::NoObject<SlotMapRefDoor> {
-    template <class T, class Tag, ::foundation::brand::IsBrand Brand, class Generation>
+    template <class T, class Tag, ::foundation::brand::IsBrand Brand, class Generation, StoragePlace Place>
         requires SlotMapElement<T> && std::is_class_v<Tag> && GenerationWord<Generation>
     friend class SlotMap;
 
@@ -390,44 +394,6 @@ namespace detail {
 
 [[nodiscard]] constexpr std::uint64_t slot_generation_of_(std::uint64_t key) noexcept {
     return key >> slot_index_bits_;
-}
-
-// The places of the three runs of the one allocation of a map: the values
-// from the start, then the stack of the free indexes, then the generations.
-struct SlotMapLayout {
-    std::size_t stack_offset = 0;
-    std::size_t generation_offset = 0;
-    std::size_t bytes = 0;
-};
-
-// The alignment of the allocation of a map of T.
-template <class T>
-inline constexpr std::size_t slot_map_alignment_ =
-    alignof(T) < alignof(std::uint32_t) ? alignof(std::uint32_t) : alignof(T);
-
-// The layout of capacity slots.  A count of bytes that does not fit in
-// size_t ends the process before the allocation, and the strict forms report
-// the operands.  Complexity: O(1).
-template <class T, class Generation>
-[[nodiscard]] constexpr SlotMapLayout slot_map_layout_(std::uint32_t capacity) noexcept {
-    std::size_t const slots = capacity;
-    std::size_t const stack_offset = strict_align_up(strict_mul(slots, sizeof(T)), alignof(std::uint32_t));
-    std::size_t const generation_offset = strict_add(stack_offset, strict_mul(slots, sizeof(std::uint32_t)));
-    std::size_t const used_bytes = strict_add(generation_offset, strict_mul(slots, sizeof(Generation)));
-    // The allocator of an alignment past 16 takes a count of bytes that is a
-    // multiple of the alignment, so the bytes round up to it, as the bytes of
-    // a HeapArray do.
-    std::size_t const bytes = strict_align_up(used_bytes, slot_map_alignment_<T>);
-    return SlotMapLayout{stack_offset, generation_offset, bytes};
-}
-
-// The layout of the one allocation of capacity slots, for the allocation
-// door.  capacity is above zero.  Complexity: O(1).
-template <class T, class Generation>
-[[nodiscard]] constexpr ::foundation::alloc::Layout slot_map_storage_layout_(std::uint32_t capacity) noexcept {
-    return ::foundation::alloc::mint_layout(ByteCount{slot_map_layout_<T, Generation>(capacity).bytes},
-                                            ::foundation::alloc::Alignment{slot_map_alignment_<T>})
-        .expect("the storage of at least one slot of a SlotMap is a layout");
 }
 
 // The fatal exit of a move or of the end of a map while a door of it runs the
@@ -451,33 +417,33 @@ struct NoSlotMapLends final {
 template <class T>
 using SlotMapLends = std::conditional_t<MoveRunsCode<T>, LendCount<std::uint64_t>, NoSlotMapLends>;
 
-namespace owner {
-
-// The fields of a SlotMap.  The values, the stack of the free indexes and the
-// generations are three runs of one allocation, and they are null when the
-// capacity is zero.  The slots below used took a value at least one time, so
-// each one has a generation.  A generation is in the map as its word: raw()
-// of a generation that a door of the map stored.  So a read of it is a read
-// of own data (of_own_word of foundation/core/Generation.h), and the stores
-// of the map have the type of a raw generational table.  No code reads a slot at or past used.  The
-// stack holds free_count indexes.  live is the count of the values.  identity
+// The slots of a SlotMap, which each reader of the map names.  The state of the map
+// below adds the facts of the storage and no field, so a walk, a cursor and a gate of a
+// map in each place read one type.
+//
+// The values, the stack of the free indexes and the generations are three runs of
+// one allocation, and they are null when the capacity is zero.  The slots below used
+// took a value at least one time, so each one has a generation.  A generation is in
+// the map as its word: raw() of a generation that a door of the map stored.  So a read
+// of it is a read of own data (of_own_word of foundation/core/Generation.h), and the
+// stores of the map have the type of a raw generational table.  No code reads a slot
+// at or past used.
+//
+// The stack holds free_count indexes.  live is the count of the values.  identity
 // is the identity of the slots, which each key of them holds, and the
-// identity of no slots when the capacity is zero.  It is a field of the state,
+// identity of no slots when the capacity is zero.  It is a field of the slots,
 // so each change of the slots of a map changes its identity in the same
 // write.  lends counts the doors that run the code of a value.
 //
-// The state states loan_key_mark (foundation/core/LoanKeyTrait.h), so the walk
-// of the keys finds it in each object that holds a map or that points to one:
-// the gate of a walk refuses a body that reaches it (the walks of
-// foundation/core/SlotMap.h).  The mark is on the state and not on SlotMap,
+// The slots state loan_key_mark (foundation/core/LoanKeyTrait.h), so the walk
+// of the keys finds them in each object that holds a map or that points to one:
+// the gate of a walk refuses a body that reaches them (the walks of
+// foundation/core/SlotMap.h).  The mark is on the slots and not on SlotMap,
 // because the rule linear-capture reads a linear class with the mark as a loan
 // key, and a map of a linear value is linear.  A mark on the map would hide a
 // capture of such a map by reference from that rule.
 template <class T, class Generation>
-struct[[= ::foundation::core::loan_key_mark{}]] SlotMapState {
-    using owner_state_mark = OwnerStateMark;
-    using released_element = T;
-
+struct[[= ::foundation::core::loan_key_mark{}]] SlotMapSlots {
     T* values = nullptr;
     std::uint32_t* free_stack = nullptr;
     Generation* generations = nullptr;
@@ -489,38 +455,65 @@ struct[[= ::foundation::core::loan_key_mark{}]] SlotMapState {
     [[no_unique_address]] SlotMapLends<T> lends{};
 
     // Ends the process while a door of the map runs the code of a value.
-    static constexpr void refuse_lent_change_(SlotMapState const& state) noexcept {
-        if (state.lends.is_lent()) [[unlikely]] {
+    static constexpr void refuse_lent_change_(SlotMapSlots const& slots) noexcept {
+        if (slots.lends.is_lent()) [[unlikely]] {
             report_lent_slot_map_change_();
         }
-    }
-
-    [[nodiscard]] static constexpr SlotMapState emptied(SlotMapState const& state) noexcept {
-        refuse_lent_change_(state);
-        return SlotMapState{};
     }
 
     // The door that ends the value in one slot: remove ends the value that it
     // moved out, and the end of the map ends each value that it holds.
     [[= ::foundation::linear::drop_door{}]] static constexpr void end_slot_(T& value) noexcept { value.~T(); }
+};
 
-    // Ends each value in the order of the slots, and gives the allocation
-    // back, with each slot unpoisoned (the spare storage of Heap.h).
-    // Complexity: O(used).
-    static constexpr void release(SlotMapState const& state) noexcept {
-        refuse_lent_change_(state);
-        if (state.values == nullptr) {
-            return;
-        }
+namespace owner {
+
+// The state of a SlotMap: its slots, and the facts of their one block.
+template <class T, class Generation, StoragePlace Place>
+struct SlotMapState : SlotMapSlots<T, Generation> {
+    using owner_state_mark = OwnerStateMark;
+    // The storage of a SlotMap: the values from the start, then the stack of the free
+    // indexes, then the generations.  The take of a mint and the give at the end of a
+    // map read these facts (the facts of foundation/core/Storage.h).
+    using facts = SharedRuns<Place, 1, T, std::uint32_t, Generation>;
+
+    [[nodiscard]] static constexpr SlotMapState emptied(SlotMapState const& state) noexcept {
+        SlotMapState::refuse_lent_change_(state);
+        return SlotMapState{};
+    }
+
+    // The block of a SlotMap (the blocks of an owner of foundation/core/Storage.h).
+    [[nodiscard]] static constexpr HeldBlock<facts> block_of(SlotMapState const& state) noexcept {
+        return HeldBlock<facts>{state.values, ElementCount{state.capacity}, {state.free_stack, state.generations}};
+    }
+    // The state of a block with no value, whose slots have the identity.
+    [[nodiscard]] CRUCIBLE_INLINE static constexpr SlotMapState of_block_(HeldBlock<facts> const& block,
+                                                                          SlotMapIdentity const& identity) noexcept {
+        return SlotMapState{SlotMapSlots<T, Generation>{
+            .values = block.first,
+            .free_stack = block.others.at(index<0>()),
+            .generations = block.others.at(index<1>()),
+            .capacity = saturating_narrow<std::uint32_t>(block.count.raw()),
+            .identity = identity,
+        }};
+    }
+    [[nodiscard]] static constexpr SlotMapState with_block(SlotMapState const& state, HeldBlock<facts> block) noexcept {
+        return of_block_(block, state.identity);
+    }
+
+    // Ends each value in the order of the slots.  Complexity: O(used), and nothing for
+    // a value whose end has no code.
+    static constexpr void end_elements(SlotMapState const& state) noexcept {
         if constexpr (!std::is_trivially_destructible_v<T>) {
             for (std::uint32_t index = 0; index != state.used; ++index) {
                 if (SlotGeneration<Generation>::of_own_word(state.generations[index]).is_live()) {
-                    end_slot_(state.values[index]);
+                    SlotMapState::end_slot_(state.values[index]);
                 }
             }
         }
-        unpoison_slots_(state.values, state.capacity);
-        heap_release_of_<T>(state.values, slot_map_storage_layout_<T, Generation>(state.capacity));
+    }
+    static constexpr void refuse_change(SlotMapState const& state) noexcept {
+        SlotMapState::refuse_lent_change_(state);
     }
 };
 
@@ -593,12 +586,12 @@ public:
 template <class Element, class Generation, class Yield>
 class SlotWalk final {
     using Cursor = SlotCursor<Element, Generation, Yield>;
-    using State = detail::owner::SlotMapState<std::remove_const_t<Element>, Generation>;
+    using State = detail::SlotMapSlots<std::remove_const_t<Element>, Generation>;
 
     State const* state_ = nullptr;
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
-    template <class T, class Tag, ::foundation::brand::IsBrand Brand, class OtherGeneration>
+    template <class T, class Tag, ::foundation::brand::IsBrand Brand, class OtherGeneration, StoragePlace Place>
         requires SlotMapElement<T> && std::is_class_v<Tag> && GenerationWord<OtherGeneration>
     friend class SlotMap;
 
@@ -617,15 +610,16 @@ public:
 };
 
 // The arguments of mint_slot_map: a value of a map, a class that names the
-// domain of the keys, a word of a generation, and the allocation capability.
+// domain of the keys, a word of a generation, and the token of a place of storage
+// (StoragePlace of foundation/core/Storage.h).
 template <class T, class Tag, class Generation, class Marker>
 concept CanMintSlotMap =
-    SlotMapElement<T> && std::is_class_v<Tag> && GenerationWord<Generation> && AllocationCapability<Marker>;
+    SlotMapElement<T> && std::is_class_v<Tag> && GenerationWord<Generation> && StoragePlace<Marker>;
 
 template <class T, class Tag, class Generation = std::uint32_t, class... Refused,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND, class Marker>
     requires(sizeof...(Refused) == 0) && CanMintSlotMap<T, Tag, Generation, Marker>
-[[nodiscard]] SlotMap<T, Tag, ::foundation::brand::undeducible_brand_t<Fresh>, Generation>
+[[nodiscard]] SlotMap<T, Tag, ::foundation::brand::undeducible_brand_t<Fresh>, Generation, Marker>
 mint_slot_map(Marker allocation, Quantity<unit::Element, std::uint32_t> capacity) noexcept;
 
 // The arguments of mint_member_slot_map: the arguments of mint_slot_map, and
@@ -635,19 +629,19 @@ concept CanMintMemberSlotMap = CanMintSlotMap<T, Tag, Generation, Marker> && Are
 
 template <class T, class Tag, class MemberTag, class Generation = std::uint32_t, class... Refused, class Marker>
     requires(sizeof...(Refused) == 0) && CanMintMemberSlotMap<T, Tag, MemberTag, Generation, Marker>
-[[nodiscard]] SlotMap<T, Tag, MemberTag, Generation>
+[[nodiscard]] SlotMap<T, Tag, MemberTag, Generation, Marker>
 mint_member_slot_map(Marker allocation, Quantity<unit::Element, std::uint32_t> capacity) noexcept;
 
-// True when no value of Root reaches the state of a SlotMap of the value T and
+// True when no value of Root reaches the slots of a SlotMap of the value T and
 // the word Generation (the walks): no part of it, by value, through a
-// reference, a pointer, a borrow or a type argument, at each depth, is such a
-// state.  The walk of the keys of foundation/core/KeyWalk.h reads Root, and it
-// finds the state by its loan_key_mark.  The concept takes the types alone, so
+// reference, a pointer, a borrow, a base or a type argument, at each depth, is such
+// slots.  The walk of the keys of foundation/core/KeyWalk.h reads Root, and it
+// finds the slots by their loan_key_mark.  The concept takes the types alone, so
 // the compiler keeps one answer for each root.  Complexity: linear in the
 // distinct types that Root reaches, at compile time only.
 template <class Root, class T, class Generation>
-concept ReachesNoSlotMapOf = !detail::reaches_loan_key_(
-    ^^std::remove_cvref_t<Root>, std::meta::dealias(^^detail::owner::SlotMapState<T, Generation>));
+concept ReachesNoSlotMapOf =
+    !detail::reaches_loan_key_(^^std::remove_cvref_t<Root>, std::meta::dealias(^^detail::SlotMapSlots<T, Generation>));
 
 // The reach gates of a walk of a map of the value T and the word Generation:
 // Root reaches no state of such a map, and no erased object, whose type the
@@ -705,13 +699,13 @@ enum class NoFreeSlot : std::uint8_t {
     "a body of for_each_value could change the map through the value that it gets: walk the keys with "             \
     "for_each_key, and read each value with get"
 
-template <class T, class Tag, ::foundation::brand::IsBrand Brand, class Generation = std::uint32_t>
+template <class T, class Tag, ::foundation::brand::IsBrand Brand, class Generation, StoragePlace Place>
     requires SlotMapElement<T> && std::is_class_v<Tag> && GenerationWord<Generation>
 class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(^^T)>]]
                    [[= ::foundation::lifetime::no_start_over_bytes{}]][[= ::foundation::brand::branded_arena{}]]
                    [[= ::foundation::transfer::by_arguments<0>{}]] SlotMap final
-    : public OwnerCore<detail::owner::SlotMapState<T, Generation>, SlotMap<T, Tag, Brand, Generation>> {
-    using State = detail::owner::SlotMapState<T, Generation>;
+    : public OwnerCore<detail::owner::SlotMapState<T, Generation, Place>, SlotMap<T, Tag, Brand, Generation, Place>> {
+    using State = detail::owner::SlotMapState<T, Generation, Place>;
     using Core = OwnerCore<State, SlotMap>;
 
     // The slots of a mint.  Only the mints call it.
@@ -726,33 +720,26 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     // reaches an inlined insert, and -Wstringop-overflow refuses a write
     // through its null generations that no path takes.  Complexity: one
     // allocation.
-    [[nodiscard]] CRUCIBLE_INLINE static SlotMap build_slots_(std::uint32_t slots) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE static SlotMap build_slots_(Place const& allocation, std::uint32_t slots) noexcept {
+        using Facts = typename State::facts;
         if (slots == 0) {
             return SlotMap{};
         }
-        detail::SlotMapLayout const layout = detail::slot_map_layout_<T, Generation>(slots);
-        unsigned char* const storage =
-            static_cast<unsigned char*>(detail::heap_allocate_(detail::slot_map_storage_layout_<T, Generation>(slots)));
-        State const state{
-            .values = static_cast<T*>(static_cast<void*>(storage)),
-            .free_stack = static_cast<std::uint32_t*>(static_cast<void*>(storage + layout.stack_offset)),
-            .generations = static_cast<Generation*>(static_cast<void*>(storage + layout.generation_offset)),
-            .capacity = slots,
-            .identity = SlotMapIdentity::take_next(),
-        };
-        detail::poison_slots_(state.values, slots);
-        return SlotMap{state};
+        detail::HeldBlock<Facts> const block = detail::take_storage_<Facts>(
+            allocation, Facts::count::check(slots).expect("the slots of a SlotMap are a layout"));
+        detail::poison_slots_(block.first, slots);
+        return SlotMap{State::of_block_(block, SlotMapIdentity::take_next())};
     }
 
     template <class OtherT, class OtherTag, class OtherGeneration, class... Refused, ::foundation::brand::IsBrand Fresh,
               class Marker>
         requires(sizeof...(Refused) == 0) && CanMintSlotMap<OtherT, OtherTag, OtherGeneration, Marker>
-    friend SlotMap<OtherT, OtherTag, ::foundation::brand::undeducible_brand_t<Fresh>, OtherGeneration>
+    friend SlotMap<OtherT, OtherTag, ::foundation::brand::undeducible_brand_t<Fresh>, OtherGeneration, Marker>
     mint_slot_map(Marker allocation, Quantity<unit::Element, std::uint32_t> capacity) noexcept;
 
     template <class OtherT, class OtherTag, class MemberTag, class OtherGeneration, class... Refused, class Marker>
         requires(sizeof...(Refused) == 0) && CanMintMemberSlotMap<OtherT, OtherTag, MemberTag, OtherGeneration, Marker>
-    friend SlotMap<OtherT, OtherTag, MemberTag, OtherGeneration>
+    friend SlotMap<OtherT, OtherTag, MemberTag, OtherGeneration, Marker>
     mint_member_slot_map(Marker allocation, Quantity<unit::Element, std::uint32_t> capacity) noexcept;
 
     // The live generation of the value that word names, or no value when the
@@ -1142,9 +1129,9 @@ public:
 // nothing.  Complexity: one allocation.
 template <class T, class Tag, class Generation, class... Refused, ::foundation::brand::IsBrand Fresh, class Marker>
     requires(sizeof...(Refused) == 0) && CanMintSlotMap<T, Tag, Generation, Marker>
-[[nodiscard]] SlotMap<T, Tag, ::foundation::brand::undeducible_brand_t<Fresh>, Generation>
-mint_slot_map(Marker /*allocation*/, Quantity<unit::Element, std::uint32_t> capacity) noexcept {
-    return SlotMap<T, Tag, Fresh, Generation>::build_slots_(capacity.raw());
+[[nodiscard]] SlotMap<T, Tag, ::foundation::brand::undeducible_brand_t<Fresh>, Generation, Marker>
+mint_slot_map(Marker allocation, Quantity<unit::Element, std::uint32_t> capacity) noexcept {
+    return SlotMap<T, Tag, Fresh, Generation, Marker>::build_slots_(allocation, capacity.raw());
 }
 
 // The empty map of capacity slots, in one allocation (build_slots_), with the
@@ -1154,9 +1141,9 @@ mint_slot_map(Marker /*allocation*/, Quantity<unit::Element, std::uint32_t> capa
 // Complexity: one allocation.
 template <class T, class Tag, class MemberTag, class Generation, class... Refused, class Marker>
     requires(sizeof...(Refused) == 0) && CanMintMemberSlotMap<T, Tag, MemberTag, Generation, Marker>
-[[nodiscard]] SlotMap<T, Tag, MemberTag, Generation>
-mint_member_slot_map(Marker /*allocation*/, Quantity<unit::Element, std::uint32_t> capacity) noexcept {
-    return SlotMap<T, Tag, MemberTag, Generation>::build_slots_(capacity.raw());
+[[nodiscard]] SlotMap<T, Tag, MemberTag, Generation, Marker>
+mint_member_slot_map(Marker allocation, Quantity<unit::Element, std::uint32_t> capacity) noexcept {
+    return SlotMap<T, Tag, MemberTag, Generation, Marker>::build_slots_(allocation, capacity.raw());
 }
 
 }  // namespace foundation::core

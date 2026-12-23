@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = foundation::core::SlotCursor<int, unsigned int, int&>{forge::lvalue<foundation::core::detail::owner::SlotMapState<int, unsigned int> const>()};
+    [[maybe_unused]] auto forged = foundation::core::SlotCursor<int, unsigned int, int&>{forge::lvalue<foundation::core::detail::SlotMapSlots<int, unsigned int> const>()};
     return 0;
 }

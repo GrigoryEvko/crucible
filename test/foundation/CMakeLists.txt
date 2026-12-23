@@ -7653,7 +7653,7 @@ crucible_property_test(test_core_slot_map)
 # its mint takes the allocation capability, a value that moves with no throw
 # and a word of a generation of at most 32 bits.
 foundation_neg_compile_test(neg_core_slot_map_key_of_other_domain
-  "no matching function for call to .foundation::core::SlotMap<int, HandleTag, foundation::core::<lambda\\(\\)>, unsigned int>::get\\(const foundation::core::SlotKey<OtherTag, "
+  "no matching function for call to .foundation::core::SlotMap<int, HandleTag, foundation::core::<lambda\\(\\)>, unsigned int, foundation::core::Alloc>::get\\(const foundation::core::SlotKey<OtherTag, "
   "cannot convert .key. \\(type .const foundation::core::SlotKey<OtherTag, foundation::core::<lambda\\(\\)> >.\\) to type .foundation::core::SlotKey<HandleTag, ")
 # Two maps of one domain from two calls of the mint: each call gives its own
 # brand, so the key of one does not compile against the other.  A caller that
@@ -7675,14 +7675,14 @@ foundation_neg_compile_test(neg_core_slot_map_named_brand
   "no matching function for call to .mint_slot_map<int, HandleTag, uint32_t, HeldBrand>\\(foundation::core::Alloc,"
   "the expression .sizeof \\.\\.\\. \\(Refused \\.\\.\\.\\) == 0 \\[with Refused = \\{HeldBrand\\}\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_slot_map_raw_key
-  "no matching function for call to .foundation::core::SlotMap<int, HandleTag, foundation::core::<lambda\\(\\)>, unsigned int>::get\\(uint64_t\\)."
+  "no matching function for call to .foundation::core::SlotMap<int, HandleTag, foundation::core::<lambda\\(\\)>, unsigned int, foundation::core::Alloc>::get\\(uint64_t\\)."
   "cannot convert .1. \\(type .uint64_t. \\{aka .long unsigned int.\\}\\) to type .foundation::core::SlotKey<HandleTag, ")
 foundation_neg_compile_test(neg_core_slot_map_copied
-  "use of deleted function .foundation::core::SlotMap<T, Tag, Brand, Generation>::SlotMap\\(const foundation::core::SlotMap<T, Tag, Brand, Generation>&\\)"
+  "use of deleted function .foundation::core::SlotMap<T, Tag, Brand, Generation, Place>::SlotMap\\(const foundation::core::SlotMap<T, Tag, Brand, Generation, Place>&\\)"
   "a copy of a SlotMap allocates, and no allocation capability shows at a copy")
 foundation_neg_compile_test(neg_core_slot_map_mint_without_allocation_marker
   "no matching function for call to .mint_slot_map<int, HandleTag>\\(foundation::effects::cap::IO,"
-  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::core::IO\\]")
+  "required for the satisfaction of .StoragePlace<Marker>. \\[with Marker = foundation::core::IO\\]")
 foundation_neg_compile_test(neg_core_slot_map_wide_generation
   "no matching function for call to .mint_slot_map<int, HandleTag, uint64_t>\\(foundation::core::Alloc,"
   "required for the satisfaction of .GenerationWord<Generation>. \\[with Generation = long unsigned int\\]")
@@ -7707,33 +7707,33 @@ foreach(_slot_walk_fixture neg_core_slot_map_key_walk_removes neg_core_slot_map_
                            neg_core_slot_map_key_walk_assigns neg_core_slot_map_key_walk_moves
                            neg_core_slot_map_key_walk_through_holder)
   foundation_neg_compile_test(${_slot_walk_fixture}
-    "use of deleted function .void foundation::core::SlotMap<T, Tag, Brand, Generation>::for_each_key\\(Body&&\\) const &"
+    "use of deleted function .void foundation::core::SlotMap<T, Tag, Brand, Generation, Place>::for_each_key\\(Body&&\\) const &"
     "a body of a walk of a SlotMap reaches a SlotMap of the same value type and generation word")
 endforeach()
 foundation_neg_compile_test(neg_core_slot_map_key_walk_static_map
   "neg_core_slot_map_key_walk_static_map\\.cpp:22:[0-9]+: error: an object with static or thread storage duration reaches a loan key, a keyed owner or an owner of the base"
   "shared_map\\(\\)::map")
 foundation_neg_compile_test(neg_core_slot_map_value_walk_inserts
-  "use of deleted function .void foundation::core::SlotMap<T, Tag, Brand, Generation>::for_each_value\\(Body&&\\) &"
+  "use of deleted function .void foundation::core::SlotMap<T, Tag, Brand, Generation, Place>::for_each_value\\(Body&&\\) &"
   "a body of a walk of a SlotMap reaches a SlotMap of the same value type and generation word")
 foundation_neg_compile_test(neg_core_slot_map_value_walk_keeps_a_borrow
-  "use of deleted function .void foundation::core::SlotMap<T, Tag, Brand, Generation>::for_each_value\\(Body&&\\) &"
+  "use of deleted function .void foundation::core::SlotMap<T, Tag, Brand, Generation, Place>::for_each_value\\(Body&&\\) &"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_slot_map_value_walk_value_reaches_its_map
-  "use of deleted function .void foundation::core::SlotMap<T, Tag, Brand, Generation>::for_each_value\\(Body&&\\) &"
+  "use of deleted function .void foundation::core::SlotMap<T, Tag, Brand, Generation, Place>::for_each_value\\(Body&&\\) &"
   "the value of a SlotMap reaches a SlotMap of the same value type and generation word")
 # insert_with_key runs its build while the slot of the build has no value, so
 # its gate refuses a build that reaches the map.  An insert into a temporary
 # map gives a key of a map that the full expression ends.  A build that holds a
 # linear value would end it with no consume when no slot is free.
 foundation_neg_compile_test(neg_core_slot_map_build_holds_a_linear_value
-  "use of deleted function .void foundation::core::SlotMap<T, Tag, Brand, Generation>::insert_with_key\\(Build&&\\) &"
+  "use of deleted function .void foundation::core::SlotMap<T, Tag, Brand, Generation, Place>::insert_with_key\\(Build&&\\) &"
   "the body holds a linear value by value, and the door calls it with no consume")
 foundation_neg_compile_test(neg_core_slot_map_build_reaches_its_map
-  "use of deleted function .void foundation::core::SlotMap<T, Tag, Brand, Generation>::insert_with_key\\(Build&&\\) &"
+  "use of deleted function .void foundation::core::SlotMap<T, Tag, Brand, Generation, Place>::insert_with_key\\(Build&&\\) &"
   "a build of insert_with_key reaches a SlotMap of the same value type and generation word")
 foundation_neg_compile_test(neg_core_slot_map_build_into_temporary_map
-  "use of deleted function .void foundation::core::SlotMap<T, Tag, Brand, Generation>::insert_with_key\\(Build&&\\) &&"
+  "use of deleted function .void foundation::core::SlotMap<T, Tag, Brand, Generation, Place>::insert_with_key\\(Build&&\\) &&"
   "an insert into a temporary SlotMap gives a key of a map that the full expression ends")
 
 # A SmallList appends its first Inline elements with no allocation, spills to

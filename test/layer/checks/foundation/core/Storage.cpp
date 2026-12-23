@@ -39,7 +39,35 @@ inline constexpr auto kSeven = Bounded::count::constant<7>();
 static_assert(Bounded::layout_of(kSeven).bytes() == Bounded::bytes_of(kSeven.elements()));
 static_assert(Bounded::bytes_of(kSeven.elements()).raw() == 32);
 
+// Some runs of one count: each run starts at its alignment after the run before it, and
+// the bytes round up to the alignment of the block.  Three rows of a byte, a word of 32
+// bits and a word of 16 bits have the bytes 0 to 2, 4 to 15 and 16 to 21.
+using Runs = SharedRuns<Alloc, 1, std::uint8_t, std::uint32_t, std::uint16_t>;
+inline constexpr auto kThreeRows = Runs::count::constant<3>();
+static_assert(Runs::alignment == 4 && std::same_as<Runs::element, std::uint8_t>);
+static_assert(std::same_as<Runs::run<1>, std::uint32_t> && std::same_as<Runs::run<2>, std::uint16_t>);
+static_assert(Runs::offset_of<0>(kThreeRows.elements()) == 0 && Runs::offset_of<1>(kThreeRows.elements()) == 4);
+static_assert(Runs::offset_of<2>(kThreeRows.elements()) == 16 && Runs::offset_of<3>(kThreeRows.elements()) == 22);
+static_assert(Runs::bytes_of(kThreeRows.elements()).raw() == 24);
+static_assert(Runs::layout_of(kThreeRows) == ::foundation::alloc::Layout::of_bytes<24, 4>());
+
+// A wider alignment of the block moves no run, and it rounds the bytes up.
+static_assert(SharedRuns<Alloc, 64, std::uint8_t, std::uint32_t>::alignment == 64);
+static_assert(SharedRuns<Alloc, 64, std::uint8_t, std::uint32_t>::offset_of<1>(ElementCount{3}) == 4);
+static_assert(SharedRuns<Alloc, 64, std::uint8_t, std::uint32_t>::bytes_of(ElementCount{3}).raw() == 64);
+
+// The largest count of rows has a layout, so the take of a count finds no refusal.  A
+// count past it is no count of these rows.
+using OneRow = RunsRow<std::uint8_t, std::uint32_t, std::uint16_t>;
+inline constexpr std::size_t kMostRows = ::foundation::alloc::kMostLayoutObjects<OneRow, Runs::alignment>;
+static_assert(Runs::layout_of(Runs::count::constant<kMostRows>()).bytes().raw() <= ::foundation::alloc::kMaxBlockBytes);
+static_assert(Runs::count::check(kMostRows + 1).is_none());
+
+// Each run counts for the secret of the block.
+static_assert(!Runs::holds_secret);
+
 // Each form is a constant layout or a count of the run time, and not both.
+static_assert(BoundedStorage<Runs> && !ConstantStorage<Runs> && !BoundedStorage<SharedRuns<int, 1, int, int>>);
 static_assert(ConstantStorage<OneObject<Record>> && !BoundedStorage<OneObject<Record>>);
 static_assert(ConstantStorage<ConstantCount<int, 3>> && ConstantStorage<UntypedBytes<8, 8>>);
 static_assert(BoundedStorage<Bounded> && !ConstantStorage<Bounded>);

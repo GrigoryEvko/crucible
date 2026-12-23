@@ -58,7 +58,11 @@ template <class Facts>
         return door::HeldBlock<Facts>{door::take_storage_<Facts>(alloc)};
     } else {
         auto const slots = Facts::count::check(count).expect("the counts of the test are layouts");
-        return door::HeldBlock<Facts>{door::take_storage_<Facts>(alloc, slots), slots.elements()};
+        if constexpr (door::SharedStorage<Facts>) {
+            return door::take_storage_<Facts>(alloc, slots);
+        } else {
+            return door::HeldBlock<Facts>{door::take_storage_<Facts>(alloc, slots), slots.elements()};
+        }
     }
 }
 

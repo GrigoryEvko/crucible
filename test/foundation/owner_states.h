@@ -32,9 +32,10 @@
 //   - The state is the sum of its members: it has no padding, and it keeps no token
 //     and no right of a place.  So the door adds no byte to an owner.
 //   - The state shows the block that it took (keeps_block_ of
-//     foundation/core/Storage.h), at counts on the two sides of a size class.  A
-//     state that builds a pointer from bytes answers this only in a program, so
-//     test_core_storage_owners asks each state again.  A state that visits each of its
+//     foundation/core/Storage.h), at counts on the two sides of a size class, with the
+//     start of each run of a block of some runs.  A constant evaluation answers this
+//     for each state with one block, so a state that builds a pointer from bytes does
+//     not compile here: the door gives each start.  A state that visits each of its
 //     blocks takes them in its own way, and the tests of its owner hold them.
 //
 // Samples
@@ -228,32 +229,41 @@ constexpr void for_each_sample_count(Body const& body) noexcept {
     }
 }
 
-// An object that gives an address in a constant evaluation.  It has no definition, and
-// no code reads it.
-template <class Element>
+// An object that gives an address in a constant evaluation: one for each run of a block,
+// so two runs of one element have two addresses.  It has no definition, and no code
+// reads it.
+template <class Element, std::size_t Run = 0>
 extern Element sample_object;
+
+// A block of the count, whose first element and whose other runs start at the sample
+// objects.
+template <class Facts>
+[[nodiscard]] constexpr door::HeldBlock<Facts> sample_block(std::size_t count) noexcept {
+    using Element = std::conditional_t<std::is_void_v<typename Facts::element>, unsigned char, typename Facts::element>;
+    if constexpr (door::ConstantStorage<Facts>) {
+        return door::HeldBlock<Facts>{std::addressof(sample_object<Element>)};
+    } else if constexpr (door::SharedStorage<Facts>) {
+        return [count]<std::size_t... Others>(std::index_sequence<Others...> /*others*/) noexcept {
+            using Starts = typename Facts::other_starts;
+            return door::HeldBlock<Facts>{
+                std::addressof(sample_object<Element>), ::foundation::core::ElementCount{count},
+                Starts{std::addressof(sample_object<typename Facts::template run<Others + 1>, Others + 1>)...}};
+        }(std::make_index_sequence<Facts::run_count - 1>{});
+    } else {
+        return door::HeldBlock<Facts>{std::addressof(sample_object<Element>), ::foundation::core::ElementCount{count}};
+    }
+}
 
 // True when the state shows each block that it took.
 template <class State>
 [[nodiscard]] consteval bool keeps_each_block() {
     using Facts = typename State::facts;
-    using Element = std::conditional_t<std::is_void_v<typename Facts::element>, unsigned char, typename Facts::element>;
-    if constexpr (door::ConstantStorage<Facts>) {
-        return door::keeps_block_<State>(door::HeldBlock<Facts>{std::addressof(sample_object<Element>)});
-    } else {
-        bool keeps = true;
-        for_each_sample_count([&keeps](std::size_t count) noexcept {
-            keeps = keeps
-                 && door::keeps_block_<State>(door::HeldBlock<Facts>{std::addressof(sample_object<Element>),
-                                                                     ::foundation::core::ElementCount{count}});
-        });
-        return keeps;
-    }
+    bool keeps = true;
+    for_each_sample_count([&keeps](std::size_t count) noexcept {
+        keeps = keeps && door::keeps_block_<State>(sample_block<Facts>(count));
+    });
+    return keeps;
 }
-
-// A state whose law a constant evaluation can answer: it builds no pointer from bytes.
-template <class State>
-concept AnswersAtCompileTime = requires { typename std::bool_constant<(keeps_each_block<State>(), true)>; };
 
 // The facts of a storage state, one static assertion for each.
 template <class State>
@@ -267,7 +277,7 @@ struct StorageStateProof final {
                   "an owner state has padding, or it keeps a token or the right of a place");
 
     [[nodiscard]] static consteval bool keeps_its_law() {
-        if constexpr (door::ShowsOneBlock<State> && AnswersAtCompileTime<State>) {
+        if constexpr (door::ShowsOneBlock<State>) {
             return keeps_each_block<State>();
         } else {
             return true;
@@ -284,7 +294,7 @@ inline constexpr bool state_proof_v = StorageStateProof<State>::holds;
 
 // The states of foundation that name no facts yet.  Each owner that moves onto the
 // facts lowers the count, and no owner raises it.
-inline constexpr std::size_t kSilentStates = 2;
+inline constexpr std::size_t kSilentStates = 1;
 
 [[nodiscard]] consteval std::vector<std::meta::info> storage_states_of(std::vector<std::meta::info> const& members) {
     std::vector<std::meta::info> states;

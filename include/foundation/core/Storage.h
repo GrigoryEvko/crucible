@@ -9,13 +9,16 @@
 //   BoundedCount<T, Align>         the facts of a count of the run time, which a
 //                                  SlotCount of foundation/alloc/Layout.h bounds
 //   UntypedBytes<Bytes, Align>     the facts of storage with no object in it
+//   SharedRuns<Place, Align, Runs...>
+//                                  the facts of some runs of one count in one block
 //   StoragePlace<Place>            the gate of the token of a place (the place)
 //   SameStorage<Facts, Other>      true when the two name one constant layout
 //   PlaceRight<Place>              the proof of one take that its caller holds the
 //                                  token of the place
 //   take_storage_<Facts>(alloc)    the storage of a constant layout
 //   take_storage_<Facts>(alloc, count)
-//                                  the storage of count elements
+//                                  the storage of count elements, or the block of count
+//                                  rows of some runs, with the start of each run
 //   try_take_storage_<Facts>(alloc, count)
 //                                  the same, or the reason of a refusal
 //   take_zeroed_storage_, try_take_zeroed_storage_
@@ -36,7 +39,7 @@
 //   no size class and no front of a heap.  Naming the facts of T completes no T,
 //   so the owner of an object of a declared type can name them in its state.
 //
-//   The four templates above are the only facts.  ConstantStorage and
+//   The five templates above are the only facts.  ConstantStorage and
 //   BoundedStorage ask for the template by its name, so a class that an owner
 //   writes itself is no facts, whatever its members say.  Such a class could give
 //   back other bytes than it took, or deny a secret, with no message.
@@ -110,11 +113,6 @@
 //   reach the same allocator.  The test heap_door_link_guard makes sure that no
 //   program of the tree holds the two forms.
 //
-// Next step
-//   An owner with some runs of one count in one block, such as a SlotMap, needs one
-//   more template of facts, SharedRuns<Align, First, Rest...>.  It comes with the
-//   first owner that needs it.
-//
 // The door is in namespace detail, as the raw door is: code outside the base gets
 // storage only from an owner of the base.
 
@@ -126,6 +124,7 @@
 #include <foundation/alloc/Layout.h>
 #include <foundation/core/AllocTag.h>
 #include <foundation/core/Heap.h>
+#include <foundation/core/Record.h>
 #include <foundation/core/Zeroize.h>
 #include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/Members.h>
@@ -244,6 +243,74 @@ struct UntypedBytes final {
     static constexpr bool holds_secret = false;
 };
 
+// The bytes of one row of some runs, with the padding that one row can need.  A block
+// holds at least one row, so the padding of its runs is not more than that of its
+// rows.  No object of this type lives.
+template <class... Runs>
+struct RunsRow final {
+    unsigned char bytes[((sizeof(Runs) + alignof(Runs) - 1) + ...)]{};
+};
+
+// The type of the run Which.
+template <std::size_t Which, class... Runs>
+using RunAt = Runs...[Which];
+
+// The facts of some runs of one count in one block, such as the values, the free
+// stack and the generations of a SlotMap.  Each run starts at its alignment, after the
+// run before it.  The block starts at the alignment Align, or at the largest alignment
+// of a run.  The element of the facts is that of the first run, which starts the block.
+template <class Place, std::size_t Align, class First, class... Rest>
+struct SharedRuns final {
+    using element = First;
+    using place = Place;
+    static constexpr std::size_t alignment = [] consteval {
+        std::size_t most = Align;
+        for (std::size_t const one : {alignof(First), alignof(Rest)...}) {
+            if (one > most) most = one;
+        }
+        return most;
+    }();
+    // The count of the rows.  It bounds the rows with their padding, so no step of the
+    // offsets below wraps, and a layout holds the bytes.
+    using count = ::foundation::alloc::SlotCount<RunsRow<First, Rest...>, alignment>;
+    // The element of the run Which, the count of the runs, and the starts of the runs
+    // after the first one.
+    template <std::size_t Which>
+    using run = RunAt<Which, First, Rest...>;
+    static constexpr std::size_t run_count = 1 + sizeof...(Rest);
+    using other_starts = Record<Rest*...>;
+
+    // The offset of the run Which from the start of the block.  The offset past the last
+    // run is the end of that run.
+    template <std::size_t Which>
+        requires(Which <= sizeof...(Rest) + 1)
+    [[nodiscard]] static constexpr std::size_t offset_of(ElementCount rows) noexcept {
+        if constexpr (Which == 0) {
+            return 0;
+        } else {
+            std::size_t const end = offset_of<Which - 1>(rows) + rows.raw() * sizeof(run<Which - 1>);
+            if constexpr (Which == sizeof...(Rest) + 1) {
+                return end;
+            } else {
+                constexpr std::size_t step = alignof(run<Which>);
+                return (end + (step - 1)) & ~(step - 1);
+            }
+        }
+    }
+
+    // The bytes of the block, rounded up to its alignment, for the give, and the layout
+    // of a count that its type proves, for the take.
+    [[nodiscard]] static constexpr ByteCount bytes_of(ElementCount rows) noexcept {
+        return ByteCount{(offset_of<sizeof...(Rest) + 1>(rows) + (alignment - 1)) & ~(alignment - 1)};
+    }
+    [[nodiscard]] static constexpr ::foundation::alloc::Layout layout_of(count rows) noexcept {
+        using Bytes = ::foundation::alloc::BlockBytes<alignment>;
+        return ::foundation::alloc::Layout::of_slots(
+            Bytes::check(bytes_of(rows.elements()).raw()).expect("the runs of a bounded count are a layout"));
+    }
+    static constexpr bool holds_secret = HoldsSecret<First> || (HoldsSecret<Rest> || ...);
+};
+
 // True when the type is an instance of one of the templates.  A compare of the
 // template asks for no member, and no specialization outside this header can
 // answer it.  Each concept below keeps its answer for a type, so the query runs one
@@ -262,9 +329,14 @@ template <class Facts>
 concept ConstantStorage =
     is_instance_of_<Facts, ^^OneObject, ^^ConstantCount, ^^UntypedBytes>() && StoragePlace<typename Facts::place>;
 
-// The facts of an owner whose count comes from the run time (the facts).
+// The facts of an owner whose count comes from the run time (the facts): one run of
+// elements, or some runs of one count.
 template <class Facts>
-concept BoundedStorage = is_instance_of_<Facts, ^^BoundedCount>() && StoragePlace<typename Facts::place>;
+concept RunStorage = is_instance_of_<Facts, ^^BoundedCount>() && StoragePlace<typename Facts::place>;
+template <class Facts>
+concept SharedStorage = is_instance_of_<Facts, ^^SharedRuns>() && StoragePlace<typename Facts::place>;
+template <class Facts>
+concept BoundedStorage = RunStorage<Facts> || SharedStorage<Facts>;
 
 // True when a block that the one facts took can go home through the other ones:
 // the two name one layout, and thus one size class.
@@ -412,8 +484,9 @@ take_storage_(PlaceRight<typename Facts::place> const& /*right*/) noexcept {
     }
 }
 
-// Gives the storage of count elements, with the same promises.
-template <BoundedStorage Facts>
+// Gives the storage of count elements, with the same promises.  The take of some runs
+// gives a block and stands after HeldBlock below.
+template <RunStorage Facts>
 [[nodiscard, gnu::always_inline]] inline typename Facts::element*
 take_storage_(PlaceRight<typename Facts::place> const& /*right*/, typename Facts::count count) noexcept {
     static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
@@ -426,7 +499,7 @@ using StorageTake = Result<typename Facts::element*, ::foundation::alloc::AllocE
 
 // The same storage, for an owner that takes a refusal as a value (the fallible doors
 // of foundation/alloc/Layout.h).
-template <BoundedStorage Facts>
+template <RunStorage Facts>
 [[nodiscard, gnu::always_inline]] inline StorageTake<Facts>
 try_take_storage_(PlaceRight<typename Facts::place> const& /*right*/, typename Facts::count count) noexcept {
     static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
@@ -435,7 +508,7 @@ try_take_storage_(PlaceRight<typename Facts::place> const& /*right*/, typename F
 }
 
 // The two takes of count elements whose bytes read zero.
-template <BoundedStorage Facts>
+template <RunStorage Facts>
 [[nodiscard, gnu::always_inline]] inline typename Facts::element*
 take_zeroed_storage_(PlaceRight<typename Facts::place> const& /*right*/, typename Facts::count count) noexcept {
     static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
@@ -443,7 +516,7 @@ take_zeroed_storage_(PlaceRight<typename Facts::place> const& /*right*/, typenam
     [[assume(storage != nullptr)]];
     return as_storage_of_<Facts>(storage);
 }
-template <BoundedStorage Facts>
+template <RunStorage Facts>
 [[nodiscard, gnu::always_inline]] inline StorageTake<Facts>
 try_take_zeroed_storage_(PlaceRight<typename Facts::place> const& /*right*/, typename Facts::count count) noexcept {
     static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
@@ -473,13 +546,54 @@ struct HeldBlock<Facts> final {
 
     [[nodiscard]] constexpr bool operator==(HeldBlock const&) const noexcept = default;
 };
-template <BoundedStorage Facts>
+template <RunStorage Facts>
 struct HeldBlock<Facts> final {
     typename Facts::element* first = nullptr;
     ElementCount count{std::size_t{0}};
 
     [[nodiscard]] constexpr bool operator==(HeldBlock const&) const noexcept = default;
 };
+// A block of some runs also names the start of each run after the first one, so the law
+// of a state holds for each run.
+template <SharedStorage Facts>
+struct HeldBlock<Facts> final {
+    typename Facts::element* first = nullptr;
+    ElementCount count{std::size_t{0}};
+    typename Facts::other_starts others{};
+
+    [[nodiscard]] constexpr bool operator==(HeldBlock const&) const noexcept = default;
+};
+
+// The block of the rows of some runs over storage that the heap gave.  The facts name
+// the element and the offset of a run together, so the one cast of a start stands here.
+// Each start comes from the storage and not from the first run: the bytes of an element
+// can hold the tag of a sum, so no pointer that writes bytes comes from its address.
+template <SharedStorage Facts, std::size_t... Others>
+[[nodiscard, gnu::always_inline]] inline HeldBlock<Facts>
+split_runs_(void* storage, ElementCount rows, std::index_sequence<Others...> /*others*/) noexcept {
+    unsigned char* const bytes = static_cast<unsigned char*>(storage);
+    return HeldBlock<Facts>{as_storage_of_<Facts>(storage), rows,
+                            typename Facts::other_starts{static_cast<typename Facts::template run<Others + 1>*>(
+                                static_cast<void*>(bytes + Facts::template offset_of<Others + 1>(rows)))...}};
+}
+
+// Gives the block of some runs of count rows, and the same block with bytes that read
+// zero.
+template <SharedStorage Facts>
+[[nodiscard, gnu::always_inline]] inline HeldBlock<Facts>
+take_storage_(PlaceRight<typename Facts::place> const& /*right*/, typename Facts::count count) noexcept {
+    static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
+    return split_runs_<Facts>(take_by_call_(Facts::layout_of(count)), count.elements(),
+                              std::make_index_sequence<Facts::run_count - 1>{});
+}
+template <SharedStorage Facts>
+[[nodiscard, gnu::always_inline]] inline HeldBlock<Facts>
+take_zeroed_storage_(PlaceRight<typename Facts::place> const& /*right*/, typename Facts::count count) noexcept {
+    static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
+    void* const storage = heap_allocate_zeroed_(Facts::layout_of(count));
+    [[assume(storage != nullptr)]];
+    return split_runs_<Facts>(storage, count.elements(), std::make_index_sequence<Facts::run_count - 1>{});
+}
 
 // A state that shows its one block, and a state that shows each of some blocks.  A
 // block of other facts than those of the state does not pass.
