@@ -10,7 +10,8 @@
 //            the two ranges in the page for a long one.  A size past eight
 //            chunks runs with a stream threshold of 0, of 2048 and of the
 //            largest count, so the stores past the caches and the plain
-//            stores each run
+//            stores each run.  Four sizes about one and two pages run at each
+//            distance in the page
 //   move     two ranges of one block at each distance in each direction,
 //            from one start to one byte past the end of the range
 //   fill     each alignment of the target at the start and at the end of a
@@ -30,7 +31,8 @@
 // ranges apart and the fills past the caches (ApartForms), on the typed
 // entries of foundation/core/MemoryRuns.h (EntryForms) and on the C symbols
 // (SymbolForms).  The phase doors of ApartForms checks the copy and the equal
-// compare of each constant count, and each count of the shapes of a short run.
+// compare of each constant count, each count of the shapes of a short run, and
+// the overlaps that the copy that loads ahead permits.
 //
 // Each check reads each byte of the target and kGuard bytes on each side of
 // it.  Under AddressSanitizer the guards of each range are poisoned, so a
@@ -118,11 +120,16 @@ inline constexpr unsigned char kGuardByte = 0xA5;
 inline constexpr std::size_t kNoStream = ~std::size_t{0};
 
 // The alignments of a long size, and the distances of the target past the
-// source in the page of 4096 bytes.  A copy runs down below a distance of
-// eight chunks and up from there, so the distances hold eight chunks of 16,
-// 32 and 64 bytes, and the alignments move each of them one byte below.
+// source in the page of 4096 bytes.  A copy takes another way at 0 and at eight
+// chunks (way_of_copy_ of foundation/core/MemoryForms.h).  So the distances hold
+// 0 and eight chunks of 16, 32 and 64 bytes, and the alignments move each of
+// them one byte below.
 inline constexpr ::foundation::core::FixedArray<std::size_t, 6> kLongOffsets{0, 1, 15, 31, 32, 63};
 inline constexpr ::foundation::core::FixedArray<std::size_t, 5> kPageDistances{0, 128, 256, 512, 3000};
+
+// The sizes that run at each distance in the page: on both sides of a page,
+// where the ways of a copy change, one with a rest, and two pages.
+inline constexpr ::foundation::core::FixedArray<std::size_t, 4> kEachDistanceSizes{kPage - 1, kPage, 5000, 2 * kPage};
 
 // The first bytes of a range, before its alignment: beside the start of a
 // page, and in the last 64 bytes of a page.  A masked store and a masked load
@@ -534,28 +541,37 @@ template <class Forms>
             }
         }
     }
+    for (std::size_t const size : kEachDistanceSizes) {
+        if (size < Forms::first_copy) continue;
+        for (std::size_t distance = 0; distance < kPage; ++distance) {
+            check_copy<Forms>(blocks.first, blocks.second, size, distance, 0, kNoStream);
+            ++checks;
+        }
+    }
     check_pattern(blocks.second, kBlockBytes);
     return checks;
 }
 
 // The move phase.
 
-template <class Forms>
-[[gnu::no_sanitize_thread]] void check_move(unsigned char* block, std::size_t size, std::size_t to_first,
-                                            std::size_t from_first) noexcept {
+// A move of size bytes in the moving block, through the body, which gets the two
+// runs.
+template <class Body>
+[[gnu::no_sanitize_thread]] void check_move(Blocks const& blocks, std::size_t size, std::size_t to_first,
+                                            std::size_t from_first, Body const& move) noexcept {
     std::size_t const low = (to_first < from_first ? to_first : from_first) - kGuard;
     std::size_t const high = (to_first < from_first ? from_first : to_first) + size + kGuard;
     for (std::size_t at = low; at < high; ++at) {
-        block[at] = pattern_at(at);
+        blocks.moving[at] = pattern_at(at);
     }
-    ::foundation::os::poison_bytes(block + low, kGuard);
-    ::foundation::os::poison_bytes(block + high - kGuard, kGuard);
-    Forms::move(Runs{.target = block + to_first, .source = block + from_first}, size);
-    ::foundation::os::unpoison_bytes(block + low, kGuard);
-    ::foundation::os::unpoison_bytes(block + high - kGuard, kGuard);
+    ::foundation::os::poison_bytes(blocks.moving + low, kGuard);
+    ::foundation::os::poison_bytes(blocks.moving + high - kGuard, kGuard);
+    move(Runs{.target = blocks.moving + to_first, .source = blocks.moving + from_first});
+    ::foundation::os::unpoison_bytes(blocks.moving + low, kGuard);
+    ::foundation::os::unpoison_bytes(blocks.moving + high - kGuard, kGuard);
     for (std::size_t at = low; at < high; ++at) {
         bool const is_target = at >= to_first && at < to_first + size;
-        if (block[at] != pattern_at(is_target ? from_first + (at - to_first) : at)) {
+        if (blocks.moving[at] != pattern_at(is_target ? from_first + (at - to_first) : at)) {
             refuse("move", size, to_first, from_first, at);
         }
     }
@@ -566,8 +582,9 @@ template <class Forms>
     constexpr std::size_t base = kGuard + 2 * kLongest + 128;
     std::uint64_t checks = 0;
     auto const check_both = [&blocks, &checks](std::size_t size, std::size_t first, std::size_t shift) noexcept {
-        check_move<Forms>(blocks.moving, size, first + shift, first);
-        check_move<Forms>(blocks.moving, size, first, first + shift);
+        auto const move = [size](Runs runs) noexcept { Forms::move(runs, size); };
+        check_move(blocks, size, first + shift, first, move);
+        check_move(blocks, size, first, first + shift, move);
         checks += 2;
     };
     for (std::size_t const offset : kLongOffsets) {
@@ -1053,6 +1070,30 @@ template <class Body>
     return checks;
 }
 
+// The overlaps that the copy that loads ahead permits (copy_up_ahead_ of
+// foundation/core/MemoryForms.h): the target above the source by each count to
+// two blocks of four chunks, and below it by some counts.  No public entry gives
+// the form an overlap.  Two ranges apart keep their bytes also when the loads run
+// less far ahead, so only these overlaps show how far they run.
+[[nodiscard]] std::uint64_t check_ahead_overlaps(Blocks const& blocks) noexcept {
+    constexpr std::size_t lead = 8 * kChunkBytes;
+    ::foundation::core::FixedArray<std::size_t, 6> const below{1, 63, 64, lead, lead + 1, 1000};
+    ::foundation::core::FixedArray<std::size_t, 4> const sizes{kPage, kPage + 1, 5000, 2 * kPage};
+    std::uint64_t checks = 0;
+    for (std::size_t const size : sizes) {
+        auto const move = [size](Runs runs) noexcept { forms::copy_up_ahead_(runs.target, runs.source, size); };
+        for (std::size_t shift = 1; shift <= lead; ++shift) {
+            check_move(blocks, size, kGuard + shift, kGuard, move);
+            ++checks;
+        }
+        for (std::size_t const shift : below) {
+            check_move(blocks, size, kGuard, kGuard + shift, move);
+            ++checks;
+        }
+    }
+    return checks;
+}
+
 // The blocks of the phases, which each run of a program uses one time.
 [[nodiscard]] Blocks blocks_of_program() noexcept {
     alignas(kPage) static constinit unsigned char first[kBlockBytes]{};
@@ -1073,7 +1114,8 @@ template <class Body>
         case MemoryPhase::fence:
             return run_fences<ApartForms>();
         case MemoryPhase::doors:
-            return check_constant_counts(blocks_of_program()) + check_short_runs(blocks_of_program());
+            return check_constant_counts(blocks_of_program()) + check_short_runs(blocks_of_program())
+                 + check_ahead_overlaps(blocks_of_program());
         case MemoryPhase::move:
         case MemoryPhase::compare:
         default:
@@ -1132,7 +1174,7 @@ void check_drawn_call(DrawnCall const& call) noexcept {
     constexpr std::size_t bytes = kLongestDrawn + kFarthestDrawn + 2 * kGuard;
     alignas(kPage) static constinit unsigned char first[bytes]{};
     alignas(kPage) static constinit unsigned char second[bytes]{};
-    Blocks const blocks{.first = first, .second = second};
+    Blocks const blocks{.first = first, .second = second, .moving = first};
     switch (call.phase) {
         case MemoryPhase::copy: {
             for (std::size_t at = 0; at < bytes; ++at) {
@@ -1143,7 +1185,8 @@ void check_drawn_call(DrawnCall const& call) noexcept {
             break;
         }
         case MemoryPhase::move:
-            check_move<Forms>(first, call.size, kGuard + call.first_offset, kGuard + call.second_offset);
+            check_move(blocks, call.size, kGuard + call.first_offset, kGuard + call.second_offset,
+                       [&call](Runs runs) noexcept { Forms::move(runs, call.size); });
             break;
         case MemoryPhase::fill:
             check_fill<Forms>(first, call.size, kGuard + call.first_offset, call.value);

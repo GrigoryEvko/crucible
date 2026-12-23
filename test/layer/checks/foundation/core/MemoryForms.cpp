@@ -38,4 +38,38 @@ static_assert(!kMemoryProfile.checks_shadow && !kMemoryProfile.uses_masked_arms)
 static_assert(!kMemoryProfile.checks_shadow && kMemoryProfile.uses_masked_arms);
 #endif
 
+// The way of a copy of two ranges apart (way_of_copy_).  Each way gives the same
+// bytes, so no test of the bytes sees a wrong one, and this table is the check of
+// the rule.
+inline constexpr std::size_t kBandForCheck = 8 * kMemoryChunkBytes;
+
+// A copy of less than a page runs down below eight chunks in the page, also at
+// the distance 0 and in each page, and up from there.
+static_assert(way_of_copy_(0, 4095) == CopyWay::down && way_of_copy_(8192, 4095) == CopyWay::down);
+static_assert(way_of_copy_(kBandForCheck - 1, 4095) == CopyWay::down);
+static_assert(way_of_copy_(8192 + kBandForCheck - 1, 4095) == CopyWay::down);
+static_assert(way_of_copy_(kBandForCheck, 4095) == CopyWay::up && way_of_copy_(4095, 4095) == CopyWay::up);
+
+#if defined(__x86_64__)
+
+// A copy of a page or more runs up at the distance 0 of each page.
+static_assert(way_of_copy_(0, 4096) == CopyWay::up && way_of_copy_(8192, 4096) == CopyWay::up);
+static_assert(way_of_copy_(0, 65536) == CopyWay::up);
+
+// It loads ahead from 1 byte to eight chunks less 1 byte in each page, and at no
+// other distance.
+static_assert(way_of_copy_(1, 4096) == CopyWay::up_ahead && way_of_copy_(8192 + 1, 4096) == CopyWay::up_ahead);
+static_assert(way_of_copy_(kBandForCheck - 1, 4096) == CopyWay::up_ahead);
+static_assert(way_of_copy_(kBandForCheck, 4096) == CopyWay::up && way_of_copy_(4095, 4096) == CopyWay::up);
+
+// A target below its source has a distance that wraps, and it runs up.
+static_assert(way_of_copy_(~std::uintptr_t{0}, 4096) == CopyWay::up);
+
+#else
+
+// aarch64 has one rule for each size.
+static_assert(way_of_copy_(0, 4096) == CopyWay::down && way_of_copy_(kBandForCheck, 4096) == CopyWay::up);
+
+#endif
+
 }  // namespace foundation::os::detail

@@ -45,10 +45,13 @@ Refusal
 
 Kinds of defect
     The rows stand for these kinds, each in the arms that it names:
-      * An overlap that runs in the wrong direction: the long copy
-      * A store before the last load of an overlap: the copy of four chunks
-      * A store that the form drops: the stream loop, the copy down, the long
-        fill, the copy of a constant count and a short run of words
+      * An overlap that runs in the wrong direction, also in the way that two
+        ranges apart take: the long copy
+      * A store before the last load of an overlap: the copy of four chunks, and
+        the copy that loads ahead, with one block less between the two
+      * A store that the form drops: the stream loop, the copy down, the copy
+        that loads ahead, the long fill, the copy of a constant count and a
+        short run of words
       * A unit that is longer than its run: a short run of small elements
       * A word that a compare drops: the equal compare of a constant count
       * A loop that starts one chunk late: the copy up and the long fill
@@ -68,7 +71,9 @@ Kinds of defect
         units.  The harness runs each of them
       * A defect of the arms of x86-64-v2 only, or of aarch64
       * A defect that keeps each byte, such as a wrong stream threshold or a
-        slow arm.  No check of the harness sees one
+        slow arm.  No check of the harness sees one.  The way of two ranges
+        apart is such a choice, and its table of
+        test/layer/checks/foundation/core/MemoryForms.cpp checks it
       * A store more than 64 bytes outside a range.  It lands behind the
         guards, and only a page with no access can show it
       * A defect of the C symbols, of the start step that sets the stream
@@ -131,13 +136,49 @@ class Mutant:
     planted: str
 
 
+# The loads and the stores of one turn of the copy that loads ahead (copy_up_ahead_).  With the stores first, its loads
+# run one block less ahead.  Two ranges apart then keep their bytes, and an overlap of more than one block does not.
+AHEAD_LOADS = (
+    "        MemoryChunk const ahead_first = load_chunk_(from + offset + lead);\n"
+    "        MemoryChunk const ahead_second = load_chunk_(from + offset + lead + width);\n"
+    "        MemoryChunk const ahead_third = load_chunk_(from + offset + lead + 2 * width);\n"
+    "        MemoryChunk const ahead_fourth = load_chunk_(from + offset + lead + 3 * width);\n"
+)
+FIRST_STORES = (
+    "        store_aligned_chunk_(to + offset, first);\n"
+    "        store_aligned_chunk_(to + offset + width, second);\n"
+    "        store_aligned_chunk_(to + offset + 2 * width, third);\n"
+    "        store_aligned_chunk_(to + offset + 3 * width, fourth);\n"
+)
+
 MUTANTS = (
     Mutant(
         "an overlapping long copy runs in the wrong direction",
         "move",
         "x86-64-v3",
-        ") != 0 : target < source;",
-        ") != 0 : source < target;",
+        "    CopyWay const overlap_way = target < source ? ",
+        "    CopyWay const overlap_way = source < target ? ",
+    ),
+    Mutant(
+        "an overlapping long copy takes the way of two ranges apart",
+        "move",
+        "x86-64-v3",
+        "    copy_in_way_(to, from, size, is_apart ? ",
+        "    copy_in_way_(to, from, size, is_apart || target != source ? ",
+    ),
+    Mutant(
+        "the copy that loads ahead loads one block less ahead of its stores",
+        "doors apart",
+        "x86-64-v3",
+        AHEAD_LOADS + FIRST_STORES,
+        FIRST_STORES + AHEAD_LOADS,
+    ),
+    Mutant(
+        "the copy that loads ahead drops the last of its two blocks",
+        "copy",
+        "x86-64-v3",
+        "    store_aligned_chunk_(to + offset + block, next_first);\n",
+        "    static_cast<void>(next_first);\n",
     ),
     Mutant(
         "a masked fill writes one byte past its range",

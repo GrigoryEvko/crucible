@@ -28,8 +28,8 @@
 //   starts and four chunks at the end where it stops, and a loop of four
 //   chunks with aligned stores covers the bytes between them.  An overlap
 //   runs in the direction that reads each byte before a store covers it, and
-//   two ranges apart run down when the target is less than eight chunks past
-//   the source in its page.
+//   two ranges apart take the way that waits for no older store
+//   (way_of_copy_).
 //
 //   The compare of at most 16 bytes takes the words at the two ends.  On
 //   x86-64 a longer compare takes the mask of the bytes that differ in one
@@ -466,6 +466,75 @@ template <LoopStores Stores>
     store_chunk_(to, head);
 }
 
+// The copy of a page or more up from the start, whose loads run two blocks of
+// four chunks ahead of its stores.  It loads the first chunk and the four chunks
+// at the end first, as copy_up_ does, and then the first two blocks.  Each turn
+// loads the third block, and then stores the first one of the three.  The last
+// two blocks, the four chunks at the end, and the first chunk take the rest.
+//
+// A core compares low bits of the address of a load with those of its older
+// stores (the match of way_of_copy_).  A load here comes before the store of each
+// byte that lies less than two blocks before it.  So a target less than two
+// blocks past the source in these bits gives no load a match.
+//
+// The form copies two ranges apart.  Its loads also give the bytes of the source
+// for these overlaps: each one with the target below the source, and one with
+// the target at most two blocks above the source.  memmove does not use that: an
+// overlap takes copy_up_ or copy_down_.
+[[gnu::always_inline]] inline void copy_up_ahead_(unsigned char* to, unsigned char const* from,
+                                                  std::size_t size) noexcept {
+    constexpr std::size_t width = kMemoryChunkBytes;
+    constexpr std::size_t block = 4 * width;
+    constexpr std::size_t lead = 2 * block;
+    std::size_t const end = size - block;
+    MemoryChunk const head = load_chunk_(from);
+    MemoryChunk const tail_first = load_chunk_(from + end);
+    MemoryChunk const tail_second = load_chunk_(from + end + width);
+    MemoryChunk const tail_third = load_chunk_(from + end + 2 * width);
+    MemoryChunk const tail_fourth = load_chunk_(from + end + 3 * width);
+    std::size_t offset = width - (address_of_(to) & (width - 1));
+    MemoryChunk first = load_chunk_(from + offset);
+    MemoryChunk second = load_chunk_(from + offset + width);
+    MemoryChunk third = load_chunk_(from + offset + 2 * width);
+    MemoryChunk fourth = load_chunk_(from + offset + 3 * width);
+    MemoryChunk next_first = load_chunk_(from + offset + block);
+    MemoryChunk next_second = load_chunk_(from + offset + block + width);
+    MemoryChunk next_third = load_chunk_(from + offset + block + 2 * width);
+    MemoryChunk next_fourth = load_chunk_(from + offset + block + 3 * width);
+    while (offset + lead <= end) {
+        MemoryChunk const ahead_first = load_chunk_(from + offset + lead);
+        MemoryChunk const ahead_second = load_chunk_(from + offset + lead + width);
+        MemoryChunk const ahead_third = load_chunk_(from + offset + lead + 2 * width);
+        MemoryChunk const ahead_fourth = load_chunk_(from + offset + lead + 3 * width);
+        store_aligned_chunk_(to + offset, first);
+        store_aligned_chunk_(to + offset + width, second);
+        store_aligned_chunk_(to + offset + 2 * width, third);
+        store_aligned_chunk_(to + offset + 3 * width, fourth);
+        first = next_first;
+        second = next_second;
+        third = next_third;
+        fourth = next_fourth;
+        next_first = ahead_first;
+        next_second = ahead_second;
+        next_third = ahead_third;
+        next_fourth = ahead_fourth;
+        offset += block;
+    }
+    store_aligned_chunk_(to + offset, first);
+    store_aligned_chunk_(to + offset + width, second);
+    store_aligned_chunk_(to + offset + 2 * width, third);
+    store_aligned_chunk_(to + offset + 3 * width, fourth);
+    store_aligned_chunk_(to + offset + block, next_first);
+    store_aligned_chunk_(to + offset + block + width, next_second);
+    store_aligned_chunk_(to + offset + block + 2 * width, next_third);
+    store_aligned_chunk_(to + offset + block + 3 * width, next_fourth);
+    store_chunk_(to + end, tail_first);
+    store_chunk_(to + end + width, tail_second);
+    store_chunk_(to + end + 2 * width, tail_third);
+    store_chunk_(to + end + 3 * width, tail_fourth);
+    store_chunk_(to, head);
+}
+
 // The copy of more than eight chunks down from the end, as in the memmove of
 // glibc.  The four chunks at the start and the last chunk are loaded first.
 // A loop then copies blocks of four chunks down, from the last address of
@@ -503,15 +572,83 @@ template <LoopStores Stores>
     store_chunk_(to + size - width, last);
 }
 
+// The way of a copy of more than eight chunks: copy_up_, copy_up_ahead_ or
+// copy_down_.
+enum class CopyWay : std::uint8_t {
+    up,
+    up_ahead,
+    down,
+};
+
+// The way of a copy of size bytes of two ranges apart.  distance is the target
+// less the source.  Each way gives the same bytes, so a wrong one costs speed
+// only.
+//
+// Match
+//   A core compares the low bits of the physical address of a load with those of
+//   its older stores.  copy_up_ loads each block after it stores the block before
+//   it.  When the target lies a small distance past the source in these bits,
+//   each load waits for a store that it does not need.  copy_down_ loads each
+//   block below its stores, and copy_up_ahead_ loads two blocks ahead of them, so
+//   neither gets a match at a distance below eight chunks.  Zen 4c compares 16
+//   bits.  A program knows only the low 12, the place in the page, so a copy at a
+//   small distance in the page gets the match in one of 16 pages.
+//
+// Rule
+//   less than a page   down below eight chunks in the page and up from there, as
+//                      in the memmove of glibc
+//   a page or more     up_ahead at 1 byte to eight chunks less 1 byte in the
+//                      page, and up at each other distance
+//   aarch64            the rule of less than a page for each size, because no way
+//                      is measured there
+//
+// Measured on Zen 4c, with 4 KiB at x86-64-v4 where no other size or level stands
+//   - Into a target that no cache holds, each way up is faster than the way down
+//     from one page on.  From page to page it takes 262 ns up and 362 ns down in
+//     pages of 4 KiB.  Below a page the ways are level there.
+//   - Below a page, a warm copy of 257 to 640 bytes takes 5 to 20 percent less
+//     time down at x86-64-v3.
+//   - At the distance 0 the physical distance is a multiple of a page, and each
+//     load of copy_up_ reads ahead of each store, so no load gets a match.
+//   - Warm, up and down are level at the distance 0 over the offsets, and not at
+//     each one: a copy costs 21 ns more when the four chunks at the end where it
+//     stops run over the end of a page.  At x86-64-v3 it takes 81 ns up and 60 ns
+//     down at the offset 40 of the page, and 59 ns up and 81 ns down at 4056.
+//   - Warm at the distance 256 with a match, up_ahead copies 58 bytes in one ns,
+//     up 18 and down 69.  With no match each way copies 69.
+//   - Two blocks move the match of up_ahead to the distances after them, so it
+//     ends at eight chunks.  With a match at the distance 640, up_ahead copies 21
+//     bytes in one ns, up 40 and down 69, and at 1024 they copy 37, 58 and 69.
+//   - Where the source and the target together fill the cache of level 1, at 28 to
+//     36 KiB, a warm up_ahead takes from 12 percent less to 18 percent more time
+//     than down, by the distance.  Below and above that they are level.
+[[nodiscard, gnu::always_inline]] constexpr CopyWay way_of_copy_(std::uintptr_t distance,
+                                                                 [[maybe_unused]] std::size_t size) noexcept {
+    constexpr std::size_t page = 4096;
+    constexpr std::size_t band = 8 * kMemoryChunkBytes;
+    std::uintptr_t const page_distance = distance & (page - 1);
+#if defined(__x86_64__)
+    if (size >= page) return page_distance != 0 && page_distance < band ? CopyWay::up_ahead : CopyWay::up;
+#endif
+    return page_distance < band ? CopyWay::down : CopyWay::up;
+}
+
+// The copy of more than eight chunks in a way, with stores through the caches.
+[[gnu::always_inline]] inline void copy_in_way_(unsigned char* to, unsigned char const* from, std::size_t size,
+                                                CopyWay way) noexcept {
+    if (way == CopyWay::up) {
+        copy_up_<LoopStores::through_caches>(to, from, size);
+    } else if (way == CopyWay::up_ahead) {
+        copy_up_ahead_(to, from, size);
+    } else {
+        copy_down_(to, from, size);
+    }
+}
+
 // The copy of more than eight chunks.  An overlap with the target above the
 // source runs down from the end, and an overlap with the target below the
 // source runs up from the start, so each load reads bytes that no store has
-// covered yet.  Two ranges apart run up, unless the target is less than eight
-// chunks past the source in the page of 4096 bytes, as in the memmove of
-// glibc.  A copy up there would load each block from the page offset of a
-// store of the block before it, and the core waits for each such store,
-// which the match of 12 bits of the two addresses makes it take for a store
-// to the bytes of the load.  A copy down loads each block below the stores.
+// covered yet.  Two ranges apart take the way of way_of_copy_.
 // On x86-64, two ranges apart of at least stream_bytes run up with stores
 // past the caches, as in the memmove of glibc: a store past the caches reads
 // no line of the target, and it leaves the caches to the other data of the
@@ -521,7 +658,6 @@ template <LoopStores Stores>
 // caches and reads no threshold.
 [[gnu::always_inline]] inline void copy_long_(unsigned char* to, unsigned char const* from, std::size_t size,
                                               [[maybe_unused]] std::size_t const& stream_bytes) noexcept {
-    constexpr std::size_t width = kMemoryChunkBytes;
     std::uintptr_t const target = address_of_(to);
     std::uintptr_t const source = address_of_(from);
     bool const is_apart = target - source >= size && source - target >= size;
@@ -531,18 +667,13 @@ template <LoopStores Stores>
         return;
     }
 #endif
-    bool const is_up = is_apart ? ((target - source) & (4096U - 8U * width)) != 0 : target < source;
-    if (is_up) {
-        copy_up_<LoopStores::through_caches>(to, from, size);
-    } else {
-        copy_down_(to, from, size);
-    }
+    CopyWay const overlap_way = target < source ? CopyWay::up : CopyWay::down;
+    copy_in_way_(to, from, size, is_apart ? way_of_copy_(target - source, size) : overlap_way);
 }
 
 // The copy of more than eight chunks of two ranges apart, with the stores of
 // the class.  The caller proves that the ranges share no byte, so the copy
-// tests no overlap.  It runs up, or down when the target is less than eight
-// chunks past the source in its page, as copy_long_ does.
+// tests no overlap.  It takes the way of way_of_copy_, as copy_long_ does.
 template <StoreClass Store>
 [[gnu::always_inline]] inline void copy_apart_long_(unsigned char* to, unsigned char const* from, std::size_t size,
                                                     [[maybe_unused]] std::size_t const& stream_bytes) noexcept {
@@ -558,12 +689,7 @@ template <StoreClass Store>
         }
     }
 #endif
-    std::uintptr_t const distance = address_of_(to) - address_of_(from);
-    if ((distance & (4096U - 8U * kMemoryChunkBytes)) != 0) {
-        copy_up_<LoopStores::through_caches>(to, from, size);
-    } else {
-        copy_down_(to, from, size);
-    }
+    copy_in_way_(to, from, size, way_of_copy_(address_of_(to) - address_of_(from), size));
 }
 
 // The copy of fewer bytes than one chunk: two units of 32 or 16 bytes, one at

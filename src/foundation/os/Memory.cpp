@@ -162,10 +162,10 @@ namespace {
 // code that links before a symbol sets the cost of a short call: a compare of 16
 // bytes takes 2.2 ns inside a page and 2.6 ns over its end.  In the lean build
 // memmove is a second name of memcpy, so it stands where memcpy stands.  A copy
-// that knows the class of its stores holds one loop less than memcpy, so half
-// the alignment is sufficient for it.
+// that stores each long run past the caches holds one loop, so half the
+// alignment is sufficient for it.
 constexpr std::size_t kCopyAlignment = 2048;
-constexpr std::size_t kKnownStoreCopyAlignment = 1024;
+constexpr std::size_t kPastCacheCopyAlignment = 1024;
 constexpr std::size_t kFillAlignment = 1024;
 constexpr std::size_t kCompareAlignment = 2048;
 
@@ -192,20 +192,20 @@ constexpr std::size_t kCompareAlignment = 2048;
     copy_apart_bytes_<StoreClass::by_start_fact>(to, from, size);
 }
 
-[[gnu::aligned(kKnownStoreCopyAlignment)]] void
-copy_apart_through_caches_out_(unsigned char* to, unsigned char const* from, std::size_t size) noexcept {
+[[gnu::aligned(kCopyAlignment)]] void copy_apart_through_caches_out_(unsigned char* to, unsigned char const* from,
+                                                                     std::size_t size) noexcept {
     check_apart_(to, from, size);
     copy_apart_bytes_<StoreClass::through_caches>(to, from, size);
 }
 
-[[gnu::aligned(kKnownStoreCopyAlignment)]] void
-copy_apart_past_caches_out_(unsigned char* to, unsigned char const* from, std::size_t size) noexcept {
+[[gnu::aligned(kPastCacheCopyAlignment)]] void copy_apart_past_caches_out_(unsigned char* to, unsigned char const* from,
+                                                                           std::size_t size) noexcept {
     check_apart_(to, from, size);
     copy_apart_bytes_<StoreClass::past_caches>(to, from, size);
 }
 
-[[gnu::aligned(kKnownStoreCopyAlignment)]] void copy_apart_unfenced_out_(unsigned char* to, unsigned char const* from,
-                                                                         std::size_t size) noexcept {
+[[gnu::aligned(kPastCacheCopyAlignment)]] void copy_apart_unfenced_out_(unsigned char* to, unsigned char const* from,
+                                                                        std::size_t size) noexcept {
     check_apart_(to, from, size);
     if (size > 8 * kMemoryChunkBytes) {
         copy_up_<LoopStores::past_caches_unfenced>(to, from, size);
