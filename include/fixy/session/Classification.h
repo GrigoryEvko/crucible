@@ -158,16 +158,15 @@
 #include <foundation/reflect/ConstevalList.h>
 #include <foundation/reflect/ConstevalText.h>
 #include <foundation/reflect/Hash.h>
+#include <foundation/reflect/Members.h>
 #include <foundation/reflect/TypeComponents.h>
 #include <fixy/session/Classified.h>
 #include <fixy/session/Fold.h>
 #include <fixy/session/Protocol.h>
 #include <fixy/session/Registry.h>
 
-#include <any>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <meta>
 #include <type_traits>
 
@@ -261,14 +260,6 @@ inline constexpr std::meta::info payload_proof_families[] = {
     ^^::foundation::permissions::SharedPermissionPool,
 };
 
-// A type whose static type does not name what it holds.
-inline constexpr std::meta::info payload_type_erasure_families[] = {
-    ^^std::function,
-    ^^std::move_only_function,
-    ^^std::copyable_function,
-    ^^std::function_ref,
-};
-
 [[nodiscard]] consteval bool payload_is_specialization(std::meta::info type) noexcept {
     return std::meta::has_template_arguments(std::meta::dealias(type));
 }
@@ -284,14 +275,34 @@ inline constexpr std::meta::info payload_type_erasure_families[] = {
     return false;
 }
 
-// True for a specialization of a proof family, and of a type-erasure family.
+// True for a specialization of a proof family.
 [[nodiscard]] consteval bool payload_is_proof(std::meta::info type) noexcept {
     return payload_family_is_on(
         type, {payload_proof_families, sizeof(payload_proof_families) / sizeof(payload_proof_families[0])});
 }
-[[nodiscard]] consteval bool payload_erases_its_type(std::meta::info type) noexcept {
-    return payload_family_is_on(type, {payload_type_erasure_families, sizeof(payload_type_erasure_families)
-                                                                          / sizeof(payload_type_erasure_families[0])});
+
+// True for a class of the standard library whose static type does not name what
+// it holds: std::any, or a specialization of one of four function wrappers.
+// The test compares the namespace and the name, so a session unit reads no
+// header of these classes.  A unit whose payload holds one reads the header
+// itself.  The test reads the class behind an alias, and the payload walk calls
+// it for each member and each base that it reaches.
+//
+// The library declares each of the five directly in std.  A library that
+// declares one in an inline namespace of std would hide it from this test, so
+// test/fixy/test_session_ownership_attacks.cpp pins each of the five.
+[[nodiscard]] consteval bool payload_erases_its_type(std::meta::info type) {
+    const std::meta::info bare = std::meta::dealias(type);
+    if (!std::meta::is_class_type(bare)) return false;
+    const bool is_specialization = std::meta::has_template_arguments(bare);
+    const std::meta::info named = is_specialization ? std::meta::template_of(bare) : bare;
+    using ::foundation::reflect::has_identifier_named;
+    const std::meta::info scope = std::meta::parent_of(named);
+    if (!std::meta::is_namespace(scope) || !has_identifier_named(scope, "std")) return false;
+    if (std::meta::parent_of(scope) != ^^::) return false;
+    if (!is_specialization) return has_identifier_named(named, "any");
+    return has_identifier_named(named, "function") || has_identifier_named(named, "move_only_function")
+        || has_identifier_named(named, "copyable_function") || has_identifier_named(named, "function_ref");
 }
 
 // True when one of the `count` types at `types` is `type`.  Complexity:
@@ -512,7 +523,7 @@ struct carrier_reading {
     const std::meta::info type = node.type;
     if (type == std::meta::info{}) return {};
     if (rule.is_found && rule.entry.role == payload_role::hand_off) return {DelegationCarrier::HandOff};
-    if (payload_erases_its_type(type) || type == ^^std::any) return {DelegationCarrier::TypeErasure};
+    if (payload_erases_its_type(type)) return {DelegationCarrier::TypeErasure};
     if (std::meta::is_pointer_type(type)
         && std::meta::is_void_type(std::meta::remove_cv(std::meta::remove_pointer(type)))) {
         return {DelegationCarrier::OpaquePointer};

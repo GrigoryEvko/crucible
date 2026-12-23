@@ -256,6 +256,34 @@ static_assert(refusal_of<std::function_ref<void()>> == Refusal::TypeErasure);
 static_assert(refusal_of<std::any> == Refusal::TypeErasure);
 static_assert(refusal_of<std::tuple<int, std::function<void()>>> == Refusal::TypeErasure);
 
+// The refusal reads the name of the class, so each way to reach the class is
+// pinned: an alias, an alias template, a private member, a base and a pointer.
+// A class of the user with the name of one of the five is no such class.
+namespace erased_names {
+using Job = std::function<void()>;
+template <class Signature>
+using Callback = std::move_only_function<Signature>;
+class HoldsOne {
+    int priority_ = 0;
+    Callback<void()> run_{};
+};
+struct DerivesFromOne : std::any {};
+template <class Value>
+struct function {
+    Value number{};
+};
+struct any {
+    int number = 0;
+};
+}  // namespace erased_names
+static_assert(refusal_of<erased_names::Job> == Refusal::TypeErasure);
+static_assert(refusal_of<erased_names::Callback<void()>> == Refusal::TypeErasure);
+static_assert(refusal_of<erased_names::HoldsOne> == Refusal::TypeErasure);
+static_assert(refusal_of<erased_names::DerivesFromOne> == Refusal::TypeErasure);
+static_assert(refusal_of<erased_names::Job*> == Refusal::TypeErasure);
+static_assert(refusal_of<erased_names::function<int>> == Refusal::None);
+static_assert(refusal_of<erased_names::any> == Refusal::None);
+
 // A lambda is a class whose captures are its members, so the query reads
 // what it captures: a token by copy moves with the lambda, a token by
 // reference stays behind, and an int carries nothing.  A class with state

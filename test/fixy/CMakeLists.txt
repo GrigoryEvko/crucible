@@ -5534,6 +5534,18 @@ fixy_neg_compile_test(neg_session_payload_token_in_optional
 fixy_neg_compile_test(neg_session_payload_type_erased
   "Payload_Refused.: the payload cannot travel on a session channel"
   "holds a type-erasure family")
+# The refusal compares the name of the class.  Each unit includes <functional>
+# itself, and the walk finds the class by its own name, behind an alias of the
+# user and in a member of a class of the user.
+fixy_neg_compile_test(neg_session_payload_function_by_name
+  "Payload_Refused.: .* because it holds a type-erasure family\\..* The refused type: std::function<void\\(\\)>"
+  "payload_perm_delta<std::function<void\\(\\)> >")
+fixy_neg_compile_test(neg_session_payload_function_by_alias
+  "Payload_Refused.: .* because it holds a type-erasure family\\..* The refused type: std::move_only_function<void\\(\\)>"
+  "payload_perm_delta<std::move_only_function<void\\(\\)> >")
+fixy_neg_compile_test(neg_session_payload_function_as_member
+  "Payload_Refused.: .* because it holds a type-erasure family\\..* The refused type: std::move_only_function<void\\(\\)>"
+  "payload_perm_delta<.anonymous.::Job>")
 fixy_neg_compile_test(neg_session_payload_token_in_boxed_pointee
   "Payload_Refused.: the payload cannot travel on a session channel, because it reaches a permission token through a pointer or a reference"
   "payload_perm_delta<std::unique_ptr<.anonymous.::Box<int> > >")
