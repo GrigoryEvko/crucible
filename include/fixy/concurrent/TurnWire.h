@@ -27,7 +27,7 @@
 //   When steady answers become much faster, the start falls slowly, by a part of the distance
 //   for each message.  A trip then takes at most the time that it took before the change.
 //   After steady work of 2000 multiplies on each side that ended at once, a trip took about
-//   2000 ns for the first 1000 messages, and its usual 115 ns after 10000 messages.
+//   2700 ns for the first 1000 messages, and its usual 160 ns after 10000 messages.
 //
 // Poll phase
 //   When the distance passes its limit, the answers come at times that differ too much for
@@ -78,10 +78,12 @@
 // Place of the code
 //   A send of an item of at most 56 bytes stands in its caller, with 57 instructions for 8
 //   bytes and 142 for 56 bytes.  A larger item needs more stores, 271 instructions for 120
-//   bytes, so its send is a check of the turn and a call.  A receive is a check of the turn
-//   and a call too.  In place, its looks take 399 instructions at each site, and 16 sites
-//   would fill most of the first instruction cache.  A side that hears nearly always waits
-//   for a line, so the call hides in that wait.
+//   bytes, so its send is a check of the turn and a call.  With 72 and 120 bytes, a trip with
+//   the call took 4 % less to 6 % more time than a trip with the send in place.  A receive is
+//   a check of the turn and a call too.  In place, its looks take 399 instructions at each
+//   site, and 16 sites would fill most of the first instruction cache.  A side that hears
+//   nearly always waits for a line, so the call hides in that wait.  A trip with the call took
+//   2.5 ns more when no side worked, and 2 to 4 % less with 0 to 39 multiplies of work.
 //
 // Many wires
 //   A thread that goes through many wires in a loop takes them from a WireRow
