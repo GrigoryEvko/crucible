@@ -7,7 +7,7 @@
 # --build-dir DIR --reason TEXT` writes a new row or a higher VALUE.
 format 1
 rule step-cost
-- | fixture | 133.077 | neg_product_class_borrow_without_row | the owner decision of 2026-11-15 on budget limits: the clear of a secret at each typed release reads HoldsSecret, and the span cache takes its lock and its byte budget
+- | fixture | 143.784 | neg_product_class_borrow_without_row | the owner decision of 2026-11-15 on budget limits: the fixture compiles the roster of each product header, and the headers that it reads grew
 - | fixture | 185.131 | neg_sess_checkpoint_operation_limit | The owner decision of 2026-11-15 raises a budget that a correct change passes.  The checkpoint walk counts the same operations in each build, and a loop over eight chains of a hundred sends fits the operation limit in each build.  The fixture walks twelve chains to meet the limit in each build, and its compile meets the limit two times.
 - | fixture | 70.882 | neg_vessel_held_vigil_copy | the owner decision of 2026-11-15 on budget limits: the pool holds its block and its columns in one pair
 - | fixture | 70.95 | neg_vessel_held_vigil_direct_construction | the owner decision of 2026-11-15 on budget limits: the pool holds its block and its columns in one pair
