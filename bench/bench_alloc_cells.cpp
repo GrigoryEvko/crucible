@@ -1,0 +1,780 @@
+// The cells of the allocator: the memory and the work of one piece of work
+// (bench_alloc_cells_table.h).
+//
+//   bench_alloc_cells [--list]
+//                    one line of JSON for each cell: its name, its family, the
+//                    condition of its host, its expected seconds, the most
+//                    memory that it takes and the count of its threads
+//   bench_alloc_cells --cell NAME --counts
+//                    runs one cell in this process and prints one line of JSON.
+//                    It needs no quiet core.  The memory and the mappings repeat
+//                    exactly when setarch -R starts the program.  The faults can
+//                    move by some counts, also with the way in which the kernel
+//                    holds the file of the program in memory
+//
+// Values
+//   A smaller value is better in each field.  Each value but live_peak is the
+//   growth of the process from its base.  The base is a reading that the
+//   program takes after the root of the allocator started, and after the
+//   program made its own table and touched it.  Only the cell of start_root has
+//   its base before the root, and it has no table.  A value that went down since
+//   the base is 0.
+//     peak             the largest resident memory of a reading
+//     mapped_peak      the largest address space of a reading
+//     live_peak        the largest sum of the bytes of the live blocks, which is
+//                      the total in the name of the cell
+//     held_0s          the resident memory after the last give
+//     faults           the page faults that read no disk.  A first run of a page
+//                      of the code can add some
+//     mappings         the largest count of the mappings of a reading
+//   The kernel gives random addresses to the maps of a process.  One page of a
+//   table of the allocator covers 2 GiB of addresses, so the memory and the
+//   faults of a cell can differ by one page from run to run.  When setarch -R
+//   starts the program, the addresses and thus the memory are equal in each run.
+//   The table of the program is four blocks of 1 MiB in each other cell, so each
+//   one starts from the same state of the allocator.  The four blocks touch one
+//   page of its records, so some cells of large slots have one page less than
+//   without the table.
+//   The move onto one node comes before each base.  It touches two pages that
+//   the start of the root also needs: the page of the fork epoch and the page of
+//   the identity counters.  So the memory of start_root is two pages less than
+//   the memory of a first start.
+//
+// Readings
+//   The program reads the process at fixed places of the work: while the blocks
+//   of a round stand and each of their bytes is written, and after the last
+//   give.  A cell of many rounds reads about kReadings of them.  So a peak that
+//   exists only inside one call of the allocator is in no value, and a peak of a
+//   round without a reading is in no value either.
+//   The kernel keeps the largest resident memory itself (VmHWM), but an unmap
+//   adds it up from counters that each CPU holds back.  It can then miss some
+//   MiB for each CPU of the thread.  The largest address space of the kernel
+//   (VmPeak) holds the start of the root, which maps 1 TiB more for a moment
+//   than it keeps.  So no value comes from these two.
+//   Each reading walks the page tables, and it is exact.
+//
+// Memory
+//   The resident memory is the anonymous pages, the private pages of hugetlbfs
+//   and the pages that the host moved to its swap.  A page of a file holds code
+//   of the program, so it is in no value.  The page tables of the kernel are in
+//   no value.
+//   While blocks stand, the program compares each reading with their written
+//   bytes.  Less resident memory than that is not possible, so the program then
+//   ends with an error.  The reading is of the whole process, so the check
+//   misses a gap up to the memory of the base.
+//
+// Host
+//   The mode of the large pages and a limit of the address space change the
+//   values of a cell.  So a cell runs only on a host that gives large pages on
+//   request alone, and in a process with no limit of its address space.
+//
+// Node
+//   The allocator keeps its free memory by node, so a thread that moves to
+//   another node takes new memory there, and the cell has a second result.  So
+//   the program stays on the CPUs of the node where it starts, and it prefers
+//   the memory of that node.  A thread with a memory policy also takes no page
+//   fault of the balancing of the nodes, which the kernel adds to a run of more
+//   than a second.
+//
+// Exit
+//   0 for a cell that ran, kSkipped with a reason for a host that cannot run
+//   the cell, and kUsage for arguments that name no work.
+
+#include <crucible/warden/CpuTopology.h>
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/os/Args.h>
+#include <fixy/os/CpuList.h>
+#include <fixy/os/FileLines.h>
+#include <fixy/os/NumaPlacement.h>
+#include <fixy/os/Pages.h>
+#include <fixy/os/Sched.h>
+#include <foundation/AlignedBytes.h>
+#include <foundation/core/Philox.h>
+#include <foundation/os/PageSource.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+#include "bench_alloc_cells_table.h"
+#include "bench_harness.h"
+
+namespace alloc_cells {
+
+namespace {
+
+namespace eff = ::foundation::effects;
+namespace os = ::foundation::os;
+
+constexpr ::fixy::TestRunnerCtx kCtx{eff::testing::test()};
+
+// The exit code of a cell that the host cannot run.
+constexpr int kSkipped = 77;
+// The exit code of arguments that name no work.
+constexpr int kUsage = 2;
+
+// The alignment of each block that states no other one.
+constexpr std::size_t kNatural = 16;
+
+using Block = ::foundation::AlignedBytes<kNatural>;
+
+// ── Readings of the process ────────────────────────────────────────────
+
+// A text of a file of procfs that does not read ends the bench, because a cell
+// with no reading has no value.
+template <std::size_t Capacity>
+[[nodiscard]] ::fixy::FixedText<Capacity> read_text(os::AbsoluteCText path) noexcept {
+    ::fixy::FixedText<Capacity> text{};
+    static_cast<void>(os::read_file(kCtx.cap().io, kCtx.cap().block, path, text)
+                          .expect("the bench reads the files of its own process"));
+    return text;
+}
+
+// The bytes of a line of KiB of a file of procfs.
+[[nodiscard]] std::uint64_t bytes_of_line(::fixy::TextView text, ::fixy::TextView key) noexcept {
+    return bench::detail::leading_number(bench::detail::value_of_line(text, key))
+               .expect("the kernel gives each line that the bench reads")
+         * kKibibyte;
+}
+
+// The resident memory that the allocator can take (the memory).  Complexity:
+// linear in the mapped pages.
+[[nodiscard]] std::uint64_t read_resident() noexcept {
+    ::fixy::FixedText<2048> const text = read_text<2048>("/proc/self/smaps_rollup");
+    return bytes_of_line(text.view(), "Anonymous:") + bytes_of_line(text.view(), "Private_Hugetlb:")
+         + bytes_of_line(text.view(), "Swap:");
+}
+
+// The count of the mappings of the process.  Complexity: linear in them.
+[[nodiscard]] std::uint64_t count_mappings() noexcept {
+    std::uint64_t count = 0;
+    auto count_line = [&count](::fixy::TextView) noexcept {
+        ++count;
+        return os::Visit::proceed;
+    };
+    ::fixy::os::FileLinesRead const lines =
+        ::fixy::os::for_each_file_line<512>(kCtx.cap().io, kCtx.cap().block, "/proc/self/maps", count_line)
+            .expect("the bench reads its own mappings");
+    // The path of a file can make a line longer than the reader gives.
+    return count + lines.long_lines.raw();
+}
+
+// The page faults of the process that read no disk: the tenth word of
+// /proc/self/stat.  The second word is the name of the program in parentheses.
+// It can hold a blank and a parenthesis, so the count of the words starts after
+// the last parenthesis.
+[[nodiscard]] std::uint64_t read_faults() noexcept {
+    ::fixy::FixedText<1024> const text = read_text<1024>("/proc/self/stat");
+    ::fixy::TextView rest = text.view();
+    while (true) {
+        std::size_t const end = ::fixy::find(rest, ')').value_or(rest.size());
+        if (end == rest.size()) break;
+        rest = crucible::warden::detail::text_suffix(rest, end + 1);
+    }
+    for (int word = 2; word < 10; ++word) {
+        std::size_t const space = ::fixy::find(rest, ' ').expect("the stat of a process has more than ten words");
+        rest = crucible::warden::detail::text_suffix(rest, space + 1);
+    }
+    return bench::detail::leading_number(rest).expect("the tenth word of the stat of a process is a count");
+}
+
+struct Reading final {
+    std::uint64_t resident = 0;
+    std::uint64_t mapped = 0;
+    std::uint64_t mappings = 0;
+    std::uint64_t faults = 0;
+};
+
+[[nodiscard, gnu::noinline]] Reading read_process() noexcept {
+    ::fixy::FixedText<4096> const status = read_text<4096>("/proc/self/status");
+    return Reading{.resident = read_resident(),
+                   .mapped = bytes_of_line(status.view(), "VmSize:"),
+                   .mappings = count_mappings(),
+                   .faults = read_faults()};
+}
+
+// ── Node of a cell ─────────────────────────────────────────────────────
+
+// The CPUs of a node that the process can run on, or the empty set when the host
+// names none.
+[[nodiscard]] ::fixy::AffinityMask read_cpus_of(::fixy::NumaNodeId node) noexcept {
+    os::AbsolutePathText<64> path{"/sys/devices/system/node/node"};
+    path.append_decimal(std::uint64_t{node.raw()}).expect("the number of a node fits its path");
+    path.append(::fixy::TextView{"/cpulist"}).expect("the path of a node fits its text");
+    ::fixy::FixedText<4096> text{};
+    if (os::read_file(kCtx.cap().io, kCtx.cap().block, path.c_text(), text).is_err()) return ::fixy::AffinityMask{};
+    std::size_t const end = ::fixy::find(text.view(), '\n').value_or(text.size());
+    ::fixy::AffinityMask const cpus = bench::cpus_of_bench_host(
+        ::fixy::topology::parse_cpu_list(crucible::warden::detail::text_prefix(text.view(), end)));
+    ::fixy::AffinityMask const allowed =
+        bench::cpus_of_bench_host(crucible::warden::allowed_cpus(::fixy::InitLoadCtx{eff::testing::init()}));
+    return ::fixy::AffinityLattice::meet(allowed, cpus);
+}
+
+// Keeps the process on the node of the calling CPU (the node).  Gives false when
+// the host does not name that node or its CPUs.
+[[nodiscard]] bool stay_on_one_node() noexcept {
+    ::fixy::Option<::fixy::NumaNodeId> found = os::current_node().ok();
+    if (found.is_none()) return false;
+    ::fixy::NumaNodeId const node = std::move(found).expect("the test above found a node");
+    ::fixy::AffinityMask const cpus = read_cpus_of(node);
+    if (cpus.popcount() == 0) return false;
+    static_cast<void>(::fixy::sched::apply_affinity_to_mask(::fixy::InitLoadCtx{eff::testing::init()},
+                                                            bench::detail::affinity_read_key,
+                                                            bench::detail::affinity_set_key, cpus)
+                          .expect("a thread can run on fewer of the CPUs of its process"));
+    ::fixy::numa::set_thread_memory_policy(
+        kCtx, ::fixy::numa::ThreadMemoryPolicy{.kind = ::fixy::numa::ThreadPolicyKind::preferred,
+                                               .nodes = ::fixy::numa_node_set_of(node)})
+        .expect("a thread can prefer the node of its CPUs");
+    return true;
+}
+
+// ── Meter ──────────────────────────────────────────────────────────────
+
+// The values of a cell (the values).
+struct Counts final {
+    std::uint64_t peak = 0;
+    std::uint64_t mapped_peak = 0;
+    std::uint64_t live_peak = 0;
+    std::uint64_t held = 0;
+    std::uint64_t faults = 0;
+    std::uint64_t mappings = 0;
+};
+
+// The takes, the writes and the gives of a cell, the sum of the live bytes, and
+// the largest readings.  The owner is the thread of the cell.
+class Meter final {
+public:
+    // Takes the base.  The program reads two times, so the second reading
+    // touches no page for the first time.
+    void start() noexcept {
+        static_cast<void>(read_process());
+        base_ = read_process();
+        most_ = base_;
+    }
+
+    template <std::size_t Align>
+    [[nodiscard]] ::foundation::UnwrittenBytes<Align> take(::fixy::BlockBytes<Align> bytes) noexcept {
+        add_live_(bytes.raw());
+        return ::foundation::mint_aligned_bytes(kCtx.cap().alloc, bytes);
+    }
+
+    template <std::size_t Align>
+    [[nodiscard]] ::foundation::AlignedBytes<Align> take_zeroed(::fixy::BlockBytes<Align> bytes) noexcept {
+        add_live_(bytes.raw());
+        return ::foundation::mint_aligned_bytes_zeroed(kCtx.cap().alloc, bytes);
+    }
+
+    // The first write of each byte of a block.  The barrier keeps the write also
+    // where nothing reads the block.
+    template <std::size_t Align>
+    [[nodiscard]] ::foundation::AlignedBytes<Align> write(::foundation::UnwrittenBytes<Align> block) noexcept {
+        ::foundation::AlignedBytes<Align> written = std::move(block).fill(std::uint8_t{1});
+        bench::clobber_memory();
+        return written;
+    }
+
+    // The write of each byte of a block whose bytes read zero.
+    template <std::size_t Align>
+    [[nodiscard]] ::foundation::AlignedBytes<Align> write(::foundation::AlignedBytes<Align> block) noexcept {
+        ::fixy::fill(block.view(), std::uint8_t{2});
+        bench::clobber_memory();
+        return block;
+    }
+
+    template <std::size_t Align>
+    void give(::foundation::AlignedBytes<Align> block) noexcept {
+        live_ -= block.size();
+        ::foundation::AlignedBytes<Align> const ended{std::move(block)};
+    }
+
+    // Reads the process while blocks stand.  Each byte of each live block has its
+    // write, so the resident memory holds them all.
+    void read_standing() noexcept {
+        Reading const now = read_process();
+        if (now.resident < live_)
+            ::fixy::fatal("the kernel gives {} resident bytes, and {} written bytes are live", now.resident, live_);
+        keep_most_(now);
+    }
+
+    // Reads the process after the last give, and gives the values.  A cell whose
+    // live bytes are not the total of its name ends the bench.
+    [[nodiscard]] Counts finish(ByteCount total) noexcept {
+        if (live_ != 0 || live_peak_ != total.raw())
+            ::fixy::fatal("a cell of {} bytes had {} live bytes at its peak and {} at its end", total.raw(), live_peak_,
+                          live_);
+        Reading const end = read_process();
+        keep_most_(end);
+        return Counts{.peak = most_.resident - base_.resident,
+                      .mapped_peak = most_.mapped - base_.mapped,
+                      .live_peak = live_peak_,
+                      .held = ::fixy::saturating_sub(end.resident, base_.resident),
+                      .faults = end.faults - base_.faults,
+                      .mappings = most_.mappings - base_.mappings};
+    }
+
+private:
+    void add_live_(std::uint64_t bytes) noexcept {
+        live_ += bytes;
+        live_peak_ = ::fixy::max(live_peak_, live_);
+    }
+
+    void keep_most_(Reading const& now) noexcept {
+        most_.resident = ::fixy::max(most_.resident, now.resident);
+        most_.mapped = ::fixy::max(most_.mapped, now.mapped);
+        most_.mappings = ::fixy::max(most_.mappings, now.mappings);
+    }
+
+    Reading base_{};
+    Reading most_{};
+    std::uint64_t live_ = 0;
+    std::uint64_t live_peak_ = 0;
+};
+
+// ── Work ───────────────────────────────────────────────────────────────
+
+[[nodiscard]] ::fixy::BlockBytes<kNatural> block_bytes(std::size_t bytes) noexcept {
+    return ::fixy::BlockBytes<kNatural>::check(bytes).expect("each size of the table is the size of a block");
+}
+
+// The random words of the pattern mix.  The words are the same in each run.
+class Draws final {
+public:
+    [[nodiscard]] std::uint32_t next() noexcept {
+        constexpr std::uint64_t kKey = 0;
+        ::fixy::Index<4> const place = ::fixy::Index<4>::mask(static_cast<std::size_t>(position_));
+        if (place.raw() == 0) words_ = ::foundation::core::Philox4x32::generate(position_ / 4, kKey);
+        ++position_;
+        return words_.at(place);
+    }
+
+    // A size from 64 bytes to one byte less than 8 MiB.  Each power of two from
+    // 64 bytes to 4 MiB starts the range of as many sizes as the others.
+    [[nodiscard]] std::size_t next_size() noexcept {
+        std::size_t const power = std::size_t{1} << (6 + next() % 17);
+        return power + next() % power;
+    }
+
+private:
+    std::uint64_t position_ = 0;
+    ::foundation::core::Philox4x32::Counter words_{};
+};
+
+// The slots of the blocks that a cell holds, in four rows of 1 MiB.  The rows are
+// blocks of the allocator, and they stand from before the base to the end.  They
+// start the root, and each cell has the same rows, so each cell has the same
+// base.  A table of one block would be a large block, which pays the start of the
+// large blocks before the base and hides it.  The cell of start_root holds no
+// block in a slot, and it has no rows.  The owner is the thread of the cell.
+class Held final {
+public:
+    explicit Held(Pattern pattern) noexcept
+        : rows_{make_row_(pattern), make_row_(pattern), make_row_(pattern), make_row_(pattern)} {}
+
+    // Puts a block into the slot of the position, and gives the block that the
+    // slot held.  The row leaves the table for the exchange, because an array
+    // lends no element that a body writes.
+    [[nodiscard]] ::fixy::Option<Block> exchange(std::size_t position, ::fixy::Option<Block> block) noexcept {
+        RowIndex const index = RowIndex::check(position / kRowSlots).expect("a cell holds at most kMostHeld blocks");
+        Slots slots = rows_.exchange(index, Row{}).expect("each row stands in the table between two exchanges");
+        ::fixy::Option<Block> before = slots.exchange(position % kRowSlots, std::move(block));
+        rows_.set(index, Row::some(std::move(slots)));
+        return before;
+    }
+
+private:
+    using Slots = ::fixy::HeapArray<::fixy::Option<Block>>;
+    using Row = ::fixy::Option<Slots>;
+
+    static constexpr std::size_t kRows = 4;
+    static constexpr std::size_t kRowSlots = kMostHeld / kRows;
+    using RowIndex = ::fixy::Index<kRows>;
+
+    [[nodiscard]] static Row make_row_(Pattern pattern) noexcept {
+        if (pattern == Pattern::start_root) return Row{};
+        return Row::some(::fixy::mint_heap_array_with<::fixy::Option<Block>>(
+            kCtx.cap().alloc,
+            ::fixy::HeapCount<::fixy::Option<Block>>::expect_fits(kRowSlots, "a row of the table of the held blocks"),
+            [](std::size_t) noexcept { return ::fixy::Option<Block>{}; }));
+    }
+
+    ::fixy::FixedArray<Row, kRows> rows_;
+};
+
+// The rounds of a pattern: enough for a steady state, and few for a block of
+// many bytes.
+[[nodiscard]] std::size_t rounds_of(Cell const& cell) noexcept {
+    switch (cell.pattern) {
+        case Pattern::pair:
+        case Pattern::pair_zeroed:
+        case Pattern::pair_aligned_64:
+        case Pattern::pair_aligned_4096:
+        case Pattern::pair_aligned_2097152:
+            return hold_between(4, 4 * kGibibyte / cell.size.raw(), 4096);
+        case Pattern::rolling:
+        case Pattern::mix:
+            return hold_between(128, 8 * kGibibyte / cell.size.raw(), 8192);
+        case Pattern::start_root:
+        case Pattern::fresh:
+            return 1;
+        case Pattern::small_last:
+            return 2;
+        case Pattern::phase:
+            return cell.size.raw() <= kSmallBytes ? 2 : 4;
+        case Pattern::small_first:
+        case Pattern::three_sizes:
+        case Pattern::doubling:
+        case Pattern::survivors:
+            return 4;
+        default:
+            break;
+    }
+    ::fixy::unreachable();
+}
+
+// The least count of the readings of a cell with at least as many rounds.  Such
+// a cell reads less than two times this count.
+constexpr std::size_t kReadings = 64;
+
+// True for the rounds that a cell reads: the first one, and then one after each
+// fixed count of rounds.
+[[nodiscard]] constexpr bool is_read_round(std::size_t round, std::size_t rounds) noexcept {
+    return round % ::fixy::max(std::size_t{1}, rounds / kReadings) == 0;
+}
+
+// The work of one cell.  The owner is the thread of the cell.
+class Runner final {
+public:
+    explicit Runner(Cell const& cell) noexcept : cell_{cell}, held_{cell.pattern} {}
+
+    Runner(Runner const&) = delete("a runner holds the blocks of its cell");
+    Runner(Runner&&) = delete("a runner holds the blocks of its cell");
+    Runner& operator=(Runner const&) = delete("a runner holds the blocks of its cell");
+    Runner& operator=(Runner&&) = delete("a runner holds the blocks of its cell");
+    ~Runner() = default;
+
+    // Runs the pattern of the cell between the two ends of the meter.
+    [[nodiscard]] Counts run() noexcept {
+        meter_.start();
+        run_pattern_();
+        return meter_.finish(cell_.total);
+    }
+
+private:
+    void run_pattern_() noexcept {
+        std::size_t const size = cell_.size.raw();
+        switch (cell_.pattern) {
+            case Pattern::start_root:
+            case Pattern::pair:
+            case Pattern::pair_zeroed:
+                return run_pairs_<kNatural>();
+            case Pattern::pair_aligned_64:
+                return run_pairs_<64>();
+            case Pattern::pair_aligned_4096:
+                return run_pairs_<4096>();
+            case Pattern::pair_aligned_2097152:
+                return run_pairs_<2097152>();
+            case Pattern::fresh:
+            case Pattern::phase:
+                return run_phases_(size);
+            case Pattern::small_first:
+                run_phase_(kSmallBytes, cell_.total.raw());
+                return run_phases_(size);
+            case Pattern::small_last:
+                run_phase_(size, cell_.total.raw());
+                return run_phases_(kSmallBytes);
+            case Pattern::three_sizes:
+                return run_three_sizes_();
+            case Pattern::doubling:
+                return run_doubling_();
+            case Pattern::rolling:
+                return run_rolling_();
+            case Pattern::survivors:
+                return run_survivors_();
+            case Pattern::mix:
+                return run_mix_();
+            default:
+                break;
+        }
+        ::fixy::unreachable();
+    }
+
+    // One written block.
+    [[nodiscard]] Block take_(std::size_t bytes) noexcept { return meter_.write(meter_.take(block_bytes(bytes))); }
+
+    void keep_(std::size_t position, Block block) noexcept {
+        if (held_.exchange(position, ::fixy::Option<Block>::some(std::move(block))).is_some())
+            ::fixy::fatal("a pattern keeps a block only in an empty slot");
+    }
+
+    [[nodiscard]] Block release_(std::size_t position) noexcept {
+        return held_.exchange(position, ::fixy::Option<Block>{}).expect("a pattern gives only a block that it holds");
+    }
+
+    // Takes blocks of the size until the bytes stand from the slot first on,
+    // and gives them back in the order of the takes.
+    void run_phase_(std::size_t size, std::size_t bytes, std::size_t first = 0) noexcept {
+        std::size_t const count = bytes / size;
+        for (std::size_t position = 0; position < count; ++position)
+            keep_(first + position, take_(size));
+        meter_.read_standing();
+        for (std::size_t position = 0; position < count; ++position)
+            meter_.give(release_(first + position));
+    }
+
+    void run_phases_(std::size_t size) noexcept {
+        for (std::size_t round = 0; round < rounds_of(cell_); ++round)
+            run_phase_(size, cell_.total.raw());
+    }
+
+    template <std::size_t Align>
+    void run_pairs_() noexcept {
+        ::fixy::BlockBytes<Align> const bytes =
+            ::fixy::BlockBytes<Align>::check(cell_.size.raw()).expect("each size of the table is the size of a block");
+        bool const is_zeroed = cell_.pattern == Pattern::pair_zeroed;
+        std::size_t const rounds = rounds_of(cell_);
+        for (std::size_t round = 0; round < rounds; ++round) {
+            ::foundation::AlignedBytes<Align> block =
+                is_zeroed ? meter_.write(meter_.take_zeroed(bytes)) : meter_.write(meter_.take(bytes));
+            if (is_read_round(round, rounds)) meter_.read_standing();
+            meter_.give(std::move(block));
+        }
+    }
+
+    void run_three_sizes_() noexcept {
+        for (std::size_t round = 0; round < rounds_of(cell_); ++round) {
+            for (std::size_t scale = 1; scale <= 4; scale *= 2)
+                run_phase_(cell_.size.raw() * scale, cell_.total.raw());
+        }
+    }
+
+    void run_doubling_() noexcept {
+        std::size_t const largest = cell_.total.raw() / 3 * 2;
+        for (std::size_t round = 0; round < rounds_of(cell_); ++round) {
+            Block list = take_(cell_.size.raw());
+            for (std::size_t bytes = cell_.size.raw() * 2; bytes <= largest; bytes *= 2) {
+                Block next = take_(bytes);
+                ::foundation::core::copy(next.view().window(0, list.size()).expect("the new list holds the old one"),
+                                         ::fixy::View<std::uint8_t const>{list.view()})
+                    .expect("the window has the bytes of the old list");
+                meter_.read_standing();
+                meter_.give(std::move(list));
+                list = std::move(next);
+            }
+            meter_.give(std::move(list));
+        }
+    }
+
+    void run_rolling_() noexcept {
+        std::size_t const size = cell_.size.raw();
+        std::size_t const rounds = rounds_of(cell_);
+        // The new block of a step is the last one of the total.
+        std::size_t const standing = cell_.total.raw() / size - 1;
+        for (std::size_t position = 0; position < standing; ++position)
+            keep_(position, take_(size));
+        for (std::size_t round = 0; round < rounds; ++round) {
+            std::size_t const oldest = round % standing;
+            Block next = take_(size);
+            if (is_read_round(round, rounds)) meter_.read_standing();
+            meter_.give(release_(oldest));
+            keep_(oldest, std::move(next));
+        }
+        for (std::size_t position = 0; position < standing; ++position)
+            meter_.give(release_(position));
+    }
+
+    void run_survivors_() noexcept {
+        constexpr std::size_t kStride = 64;
+        std::size_t const count = cell_.total.raw() / kSmallBytes;
+        for (std::size_t position = 0; position < count; ++position)
+            keep_(position, take_(kSmallBytes));
+        meter_.read_standing();
+        // Each 64th block stays, at the front of the table.
+        std::size_t staying = 0;
+        for (std::size_t position = 0; position < count; ++position) {
+            if (position % kStride != 0) {
+                meter_.give(release_(position));
+            } else {
+                if (staying != position) keep_(staying, release_(position));
+                ++staying;
+            }
+        }
+        for (std::size_t round = 0; round < rounds_of(cell_); ++round)
+            run_phase_(cell_.size.raw(), cell_.total.raw() - staying * kSmallBytes, staying);
+        for (std::size_t position = 0; position < staying; ++position)
+            meter_.give(release_(position));
+    }
+
+    // Keeps a block of the next size when the total has room for it, and gives
+    // a drawn block back when not.  The first fill ends with a block of the rest
+    // of the total, so the live bytes reach the total.
+    void run_mix_() noexcept {
+        Draws draws{};
+        std::size_t const total = cell_.total.raw();
+        std::size_t const rounds = rounds_of(cell_);
+        std::size_t count = 0;
+        std::size_t live = 0;
+        auto const keep_next = [this, &count, &live](std::size_t bytes) noexcept {
+            keep_(count, take_(bytes));
+            ++count;
+            live += bytes;
+        };
+        for (std::size_t bytes = draws.next_size(); live + bytes < total; bytes = draws.next_size())
+            keep_next(bytes);
+        keep_next(total - live);
+        meter_.read_standing();
+        for (std::size_t round = 0; round < rounds; ++round) {
+            std::size_t const bytes = draws.next_size();
+            while (live + bytes > total || count == kMostHeld) {
+                std::size_t const drawn = draws.next() % count;
+                Block block = release_(drawn);
+                --count;
+                if (drawn != count) keep_(drawn, release_(count));
+                live -= block.size();
+                meter_.give(std::move(block));
+            }
+            keep_next(bytes);
+            if (is_read_round(round, rounds)) meter_.read_standing();
+        }
+        while (count != 0) {
+            --count;
+            meter_.give(release_(count));
+        }
+    }
+
+    Cell cell_{};
+    Meter meter_{};
+    Held held_;
+};
+
+// ── Record ─────────────────────────────────────────────────────────────
+
+// The most memory that a cell takes, for a tool that runs cells side by side.
+// The factors are rounded up from a run of each cell: a pattern with two sizes
+// keeps the memory of the first one while it takes the second one.
+[[nodiscard]] std::uint64_t memory_of(Cell const& cell) noexcept {
+    std::uint64_t quarters = 5;
+    if (cell.pattern == Pattern::three_sizes) quarters = 14;
+    if (cell.pattern == Pattern::small_first || cell.pattern == Pattern::small_last
+        || cell.pattern == Pattern::survivors || cell.pattern == Pattern::mix)
+        quarters = 9;
+    return cell.total.raw() / 4 * quarters + 128 * kMebibyte;
+}
+
+// The expected seconds of a cell, rounded up from runs with twelve cells side by
+// side: a second, the first write of each page of its memory, and the writes of
+// its rounds.
+[[nodiscard]] std::uint64_t seconds_of(Cell const& cell) noexcept {
+    constexpr std::uint64_t kFirstWrites = 600 * kMebibyte;
+    constexpr std::uint64_t kWrites = kGibibyte;
+    return 1 + memory_of(cell) / kFirstWrites + cell.size.raw() * rounds_of(cell) / kWrites;
+}
+
+// The start of each line of JSON.  Each cell has the plain host.
+void print_head(Cell const& cell) noexcept {
+    CellName const name = name_of(cell);
+    CellName const family = family_of(cell);
+    bench::print("{{\"cell\": \"{}\", \"family\": \"{}\", \"host\": \"plain\", ", name.view(), family.view());
+}
+
+[[nodiscard]] int print_list() noexcept {
+    for (Cell const& cell : kCells) {
+        print_head(cell);
+        bench::print("\"seconds\": {}, \"bytes\": {}, \"threads\": 1}}\n", seconds_of(cell), memory_of(cell));
+    }
+    return 0;
+}
+
+// True when the host gives large pages on request alone: the mode of the host is
+// madvise, and no size has the mode always for itself.
+[[nodiscard]] bool gives_large_pages_on_request() noexcept {
+    bool const is_mode_on_request = ::fixy::pages::read_thp_mode(kCtx).is_ok_and(
+        [](::fixy::pages::ThpMode mode) noexcept { return mode == ::fixy::pages::ThpMode::madvise; });
+    if (!is_mode_on_request) return false;
+    for (std::uint64_t kibibytes = 8; kibibytes <= kGibibyte / kKibibyte; kibibytes *= 2) {
+        os::AbsolutePathText<96> path{"/sys/kernel/mm/transparent_hugepage/hugepages-"};
+        path.append_decimal(kibibytes).expect("the size of a page fits its path");
+        path.append(::fixy::TextView{"kB/enabled"}).expect("the path of a mode fits its text");
+        ::fixy::FixedText<64> mode{};
+        // A kernel has no file for a size that it cannot give.
+        if (os::read_file(kCtx.cap().io, kCtx.cap().block, path.c_text(), mode).is_err()) continue;
+        if (::fixy::find(mode.view(), ::fixy::TextView{"[always]"}).is_some()) return false;
+    }
+    return true;
+}
+
+// True when the process has no soft limit of its address space.
+[[nodiscard]] bool has_free_address_space() noexcept {
+    constexpr ::fixy::TextView kLimit{"Max address space"};
+    ::fixy::FixedText<4096> const limits = read_text<4096>("/proc/self/limits");
+    std::size_t const start = ::fixy::find(limits.view(), kLimit).expect("the kernel gives each limit of a process");
+    ::fixy::TextView const soft = crucible::warden::detail::trim_blanks(
+        crucible::warden::detail::text_suffix(limits.view(), start + kLimit.size()));
+    return ::fixy::starts_with(soft, ::fixy::TextView{"unlimited"});
+}
+
+// The reason that the host cannot run a cell, or no value.
+[[nodiscard]] ::fixy::Option<::fixy::TextView> refusal_of(Cell const& cell) noexcept {
+    using Reason = ::fixy::Option<::fixy::TextView>;
+    ::fixy::FixedText<8192> const memory = read_text<8192>("/proc/meminfo");
+    if (bytes_of_line(memory.view(), "MemAvailable:") < memory_of(cell))
+        return Reason::some("the host has less free memory than the cell takes");
+    if (!gives_large_pages_on_request()) return Reason::some("the host does not give large pages on request only");
+    if (!has_free_address_space()) return Reason::some("the process has a limit of its address space");
+    if (!stay_on_one_node()) return Reason::some("the host does not name the CPUs of the node of the program");
+    return ::fixy::none;
+}
+
+// Runs a cell and prints its record.
+[[nodiscard]] int run_cell(Cell const& cell) noexcept {
+    ::fixy::Option<::fixy::TextView> refusal = refusal_of(cell);
+    if (refusal.is_some()) {
+        ::fixy::report(::fixy::Sink::Err, "the cell does not run: {}\n",
+                       std::move(refusal).expect("the test above found a reason"));
+        return kSkipped;
+    }
+    Counts const counts = Runner{cell}.run();
+    print_head(cell);
+    bench::print("\"memory\": {{\"peak\": {}, \"mapped_peak\": {}, \"live_peak\": {}, \"held_0s\": {}}}, ", counts.peak,
+                 counts.mapped_peak, counts.live_peak, counts.held);
+    bench::print("\"work\": {{\"faults\": {}, \"mappings\": {}}}}}\n", counts.faults, counts.mappings);
+    return 0;
+}
+
+[[nodiscard]] int refuse_arguments(::fixy::TextView reason) noexcept {
+    ::fixy::report(::fixy::Sink::Err,
+                   "{}\nusage: bench_alloc_cells --list, or bench_alloc_cells --cell NAME --counts\n", reason);
+    return kUsage;
+}
+
+[[nodiscard]] int run_bench(::fixy::os::Args const& arguments) noexcept {
+    auto const argument = [&arguments](std::size_t position) noexcept {
+        if (position >= arguments.size()) return ::fixy::TextView{};
+        return arguments.get(position).expect("the position is below the count of the arguments").view();
+    };
+    if (arguments.size() == 1) return print_list();
+    bool has_counts = false;
+    ::fixy::TextView name{};
+    for (std::size_t position = 1; position < arguments.size(); ++position) {
+        if (argument(position) == "--list") return print_list();
+        if (argument(position) == "--counts") {
+            has_counts = true;
+        } else if (argument(position) == "--cell") {
+            name = argument(++position);
+        } else {
+            return refuse_arguments("an argument has no meaning");
+        }
+    }
+    if (!has_counts) return refuse_arguments("a cell runs only with --counts");
+    ::fixy::Option<Cell> cell = cell_named(name);
+    if (cell.is_none()) return refuse_arguments("the table has no cell of this name");
+    return run_cell(std::move(cell).expect("the test above found the cell"));
+}
+
+}  // namespace
+
+}  // namespace alloc_cells
+
+int main() { return alloc_cells::run_bench(::fixy::os::args()); }

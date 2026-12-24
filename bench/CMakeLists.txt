@@ -378,6 +378,17 @@ add_custom_command(TARGET bench_alloc_objects POST_BUILD
   COMMAND "${CMAKE_COMMAND}" "-DNM=${CMAKE_NM}" "-DBINARY=$<TARGET_FILE:bench_alloc_objects>"
           -P "${CMAKE_CURRENT_SOURCE_DIR}/check_no_interposition.cmake"
   VERBATIM)
+# The cells of the allocator: the memory and the work of one piece of work, with
+# one process for each cell (bench_alloc_cells_table.h).  The smoke run is the
+# cell with the most sizes.  It fails when the kernel gives less resident memory
+# than the written bytes of its live blocks.  setarch gives the program the same
+# addresses in each run, so its values are equal.
+crucible_bench(bench_alloc_cells)
+crucible_script_test(NAME bench_alloc_cells_smoke
+  COMMAND setarch -R $<TARGET_FILE:bench_alloc_cells> --cell mix/8MiB/256MiB/1t --counts)
+set_tests_properties(bench_alloc_cells_smoke PROPERTIES
+  TIMEOUT 120
+  LABELS "bench")
 # The free of a block on another thread: an owner allocates a window of
 # blocks, and a second thread frees them, in turns, against mimalloc and
 # jemalloc.  Two cores: the owner and the freeing thread run on one core each.
