@@ -751,6 +751,30 @@ Lower of a budget
     lines.  A preset of `loop nightly` or `loop release` that then measures
     more raises its row with its own reason, because the nightly is no gate.
 
+Write of the cells
+    The rules alloc-memory and alloc-work judge the cells of the allocator in
+    the build of one configuration (CONFIGURATION of
+    assay.guard.engines.buildsys.cell_budgets).  The test alloc_cells_record
+    of that build measures the cells, and the tests of the two rules judge
+    the record.  They require that test as a fixture of ctest, so each run of
+    a rule comes after a measure in the same call.  A round starts with no
+    record, because the gate removes the one of the round before it.  So a
+    round measures again when no object changes, because the kernel and the
+    processor of the host change the values too.  A change that no build of
+    that configuration reads runs no test there, and it measures nothing.
+    The round names each cell whose page faults do not stand, with their
+    count (unsettled_lines()).
+
+    After a round with no problem that built that configuration and measured,
+    the gate runs `guard write --rule RULE --build-dir BUILD` for each of the
+    two rules (Step.write_cells()).  The write adds the row of a new value and
+    lowers the row of a better one.  It never raises a row, and it takes no
+    record with a finding.  The fold puts the changed ledgers into the commit
+    with the falls, and the verdict gives a line with the count of the added
+    and the lowered rows (Verdict.lowered).  A write that fails gives a line
+    with its log and writes no row.  It refuses nothing, because the tests of
+    the round judged the cells.
+
 Run of the base
     A candidate with a focus is the commit of a run of the base (the run of
     the base of assay.loop.land), or of the run alone of one request (the
@@ -895,6 +919,7 @@ from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 
+from assay.core import cells as cell_record
 from assay.core import configuration as build_config
 from assay.core import git, jobserver, paths, proc
 from assay.core import ledger as rule_ledger
@@ -903,6 +928,7 @@ from assay.core import registry as rule_registry
 from assay.core import report as check_report
 from assay.core.exit import ExitCode
 from assay.guard import counts_file
+from assay.guard.engines.buildsys import cell_budgets
 from assay.guard.engines.buildsys.parse_builds import COUNTED_RULES
 from assay.loop import affected, heavy, tiers
 from assay.loop import inputs as guard_inputs
@@ -1371,6 +1397,8 @@ BUILT_FILES = {
 }
 CONFIGURATIONS = configurations(paths.REPO_ROOT)
 BY_NAME = {configuration.name: configuration for configuration in CONFIGURATIONS}
+# The configuration whose build measures the cells of the allocator (the write of the cells).
+CELLS = next(item for item in CONFIGURATIONS if item.configuration_name == cell_budgets.CONFIGURATION)
 VESSEL_CONFIGURATION = vessel_configuration(paths.REPO_ROOT)
 # The errors of a read of the selection that give its widest result (the careful selection).
 READ_ERRORS = (GateError, git.GitError, proc.ToolFailed, OSError, ValueError)
@@ -2253,6 +2281,26 @@ def build_directory(tree: Path, configuration: Configuration) -> Path:
     return tree / configuration.build
 
 
+def unsettled_lines(tree: Path) -> list[str]:
+    """Return the lines of the cells of the allocator whose page faults do not stand in the record of a tree.
+
+    The first line gives their count, and each cell has a line with its counts (the write of the cells).  A tree with
+    no record gives no line.  A record that does not read gives none either, because the tests of the rules refuse it.
+    """
+    try:
+        cells = cell_record.read_record(build_directory(tree, CELLS))
+    except cell_record.CellError:
+        return []
+    moved = cell_record.unsettled(cells) if cells is not None else {}
+    if not moved:
+        return []
+    head = (
+        f"loop land: the page faults of {len(moved)} cells do not stand, so the gate writes no row of them.  The same "
+        f"cell in each round is a defect of the program or of the allocator"
+    )
+    return [head, *(f"loop land:   {name}: {text}" for name, text in moved.items())]
+
+
 def is_fixed_failure(log: Path, status: int, tree: Path) -> bool:
     """Tell if a failed step failed in a way that each run of the same tree repeats (the fixed problems).
 
@@ -2714,6 +2762,7 @@ class Gate:
         remove_untracked(self.tree)
         builds = (*CONFIGURATIONS, *(() if self.vessel is None else (self.vessel,)))
         repair_builds(self.tree, builds)
+        cell_record.record_path(build_directory(self.tree, CELLS)).unlink(missing_ok=True)
         based = proc.environment({git.CHANGE_BASE_VARIABLE: candidate.head})
         environment = {name: value for name, value in based.items() if name != git.CHANGE_BASE_VARIABLE}
         selection = self.plan_of(candidate, based)
@@ -2735,6 +2784,8 @@ class Gate:
             if not outcomes:
                 outcomes = step.run_all(plan, first_plan if others else None, False, is_retry)
                 step.require_problem(outcomes)
+                for line in unsettled_lines(self.tree):
+                    check_report.write_line(line)
             raised: tuple[str, ...] = ()
             if candidate.has_budget_reason and is_budget_round(outcomes):
                 if candidate.focus:
@@ -2773,6 +2824,7 @@ class Gate:
                         lowered = step.lower_budgets() if candidate.lowers else ()
                     elif candidate.lowers:
                         lowered = ("the gate lowers no named row, because the round did not build each configuration",)
+                    lowered += step.write_cells(built)
                     for line in lowered:
                         check_report.write_line(f"loop land: the lower of a budget: {line}")
                     final, ledgers = step.fold()
@@ -3477,16 +3529,18 @@ class Step:
         return file
 
     def fold(self) -> tuple[str, tuple[str, ...]]:
-        """Fold each ledger that the reduce changed in the warm tree into the commit, and give the commit and the ledgers.
+        """Fold each ledger that a write changed in the warm tree into the commit, and give the commit and the ledgers.
 
-        The warm tree moves to the new commit.  With no changed ledger, the result is the commit and no ledger.
+        The first row of a rule makes a file that the commit does not hold, and the fold takes that file too.  The warm
+        tree moves to the new commit.  With no changed ledger, the result is the commit and no ledger.
 
         Raises:
             GateError: If the warm tree is in the work tree of the repository
             git.GitError: If a git command fails
         """
         tree = self.gate.tree
-        ledgers = tuple(sorted(git.work_changes(tree, "HEAD", [LEDGER_PREFIX])))
+        fresh = git.listed_files(tree, git.NEW_FILE_OPTIONS, [LEDGER_PREFIX])
+        ledgers = tuple(sorted({*git.work_changes(tree, "HEAD", [LEDGER_PREFIX]), *fresh}))
         if not ledgers:
             return self.candidate.commit, ()
         files = {name: (tree / name).read_bytes() if (tree / name).is_file() else None for name in ledgers}
@@ -3657,6 +3711,32 @@ class Step:
                 continue
             after = (tree / path).read_bytes() if (tree / path).is_file() else None
             lines += raised_lines(path, (before[rule] or b"").decode("utf-8"), (after or b"").decode("utf-8"))
+        return tuple(lines)
+
+    def write_cells(self, built: Collection[str]) -> tuple[str, ...]:
+        """Write the rows of the new and of the better cells of the allocator, and give a line for each changed ledger.
+
+        `built` holds the configurations that the round built with no problem.  With no build of CELLS, or with no record
+        in it, the gate writes nothing (the write of the cells).  Complexity: one write for each of the two rules.
+        """
+        tree = self.gate.tree
+        build = build_directory(tree, CELLS)
+        if CELLS.name not in built or not cell_record.record_path(build).is_file():
+            return ()
+        lines: list[str] = []
+        with self.leased() as share:
+            for rule in sorted(cell_budgets.RULES):
+                path, log = tree / rule_ledger.shown_path(rule), f"write-{rule}.log"
+                before = ledger_values(path.read_text(encoding="utf-8")) if path.is_file() else {}
+                command = [*self.gate.master("guard"), "write", "--rule", rule, "--build-dir", str(build)]
+                status = self.run_logged(command, log, share, proc.TOOL_S)
+                if status != ExitCode.OK:
+                    lines.append(f"the write of {rule} exits {status} and writes no row, see {self.gate.logs / log}")
+                    continue
+                after = ledger_values(path.read_text(encoding="utf-8")) if path.is_file() else {}
+                lowered = sum(1 for key, value in before.items() if after.get(key, value) != value)
+                if after != before:
+                    lines.append(f"{rule}: {len(after) - len(before)} new rows and {lowered} lower rows")
         return tuple(lines)
 
     def ratchet_rows(self, outcomes: Sequence[Outcome], counted: Sequence[str]) -> tuple[str, ...]:

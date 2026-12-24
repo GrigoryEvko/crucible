@@ -49,7 +49,9 @@ from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
+from assay.core import cells as cell_record
 from assay.core import git, paths, proc, testing
+from assay.core import ledger as rule_ledger
 from assay.core import registry as rule_registry
 from assay.loop import gate, heavy, syntax
 from assay.loop import inputs as guard_inputs
@@ -165,7 +167,8 @@ with open(build / "configures.txt", "a", encoding="utf-8") as handle:
 #     write their count to tokens.txt.  Then write greedy.held, and hold the tokens until the release build writes
 #     tokens.txt.
 # The mode killed-once ends the first run of `test BUILD` with the exit 137 of a kill for lack of memory, and writes
-# killed.txt.  Each later run is clean.
+# killed.txt.  Each later run is clean.  With cells.txt in the build, `test BUILD` writes its text as the record of the
+# cells of the allocator, as the test alloc_cells_record does.
 LOOP_MASTER = """import os
 import pathlib
 import sys
@@ -301,6 +304,8 @@ if mode in ("budget", "budget-plugin"):
     statuses["guard_object_size"] = "fail" if "| 3.1 |" in ledger else "run"
 if mode == "budget-plugin":
     statuses["guard_plugin"] = "fail"
+if (build / "cells.txt").is_file():
+    (build / "alloc-cells.json").write_text((build / "cells.txt").read_text())
 inventory = build / "inventory.txt"
 if inventory.is_file():
     held = pathlib.Path("misc/mint-inventory.md").read_text()
@@ -327,7 +332,8 @@ sys.exit(1 if "fail" in statuses.values() or mode == "late" else 0)
 # word admit and the reason of the mode admit to writes.txt of each of them.  A write with --counts-out DIR writes
 # DIR/CONFIGURATION/RULE.json for each of its build directories.  A write with --written-since FILE writes its rule
 # and whether FILE is there to written.txt of each build, and with a build of the mode ghost it exits 1, as a refusal
-# of a row that the change writes and no build gives.
+# of a row that the change writes and no build gives.  `write` of alloc-memory or alloc-work copies the file
+# alloc-memory.txt or alloc-work.txt of its build to the ledger, and exits 1 for a file with the word fails.
 UTILS_MARK = "@UTILS@"
 # The mark of the planted guard that planted_repository() replaces with BUILD_NAMES, the name of the configuration of
 # each build directory, which names the folder of a counts file of `write --counts-out` (the kept counts).
@@ -374,6 +380,14 @@ if words[0] == "check":
         shown = ["git", "show", "HEAD:utils/ledgers/door-unit.txt"]
         if "| 1 |" in subprocess.run(shown, capture_output=True, text=True, check=False).stdout:
             sys.exit(1)
+if words[0] == "write" and words[2].startswith("alloc-"):
+    planted = pathlib.Path(words[words.index("--build-dir") + 1]) / f"{words[2]}.txt"
+    text = planted.read_text() if planted.is_file() else ""
+    if text == "fails":
+        sys.exit(1)
+    if text:
+        pathlib.Path("utils/ledgers", planted.name).write_text(text)
+    sys.exit(0)
 if words[0] == "write":
     builds = [pathlib.Path(words[index + 1]) for index, word in enumerate(words) if word == "--build-dir"]
     stored = [words[index + 1] for index, word in enumerate(words) if word == "--counts"]
@@ -2523,6 +2537,98 @@ def lower_cases(expect: testing.Expect) -> None:
         expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
 
 
+def cell_write_cases(expect: testing.Expect) -> None:
+    """Hold the write of the cells: a green round folds the new and the lower rows, and a failure refuses nothing."""
+    paths_of = {rule: rule_ledger.shown_path(rule) for rule in ("alloc-memory", "alloc-work")}
+    reason = "the measure of the landing gate"
+    head_rows = "format 1\nrule alloc-memory\n"
+    base = f"{head_rows}- | memory.peak | 8192 | a/1t | {reason}\n- | memory.peak | 4096 | b/1t | {reason}\n"
+    better = f"{base.replace('| 8192 |', '| 4096 |')}- | memory.peak | 64 | c/1t | {reason}\n"
+    first = f"format 1\nrule alloc-work\n- | work.faults | 10 | a/1t | {reason}\n"
+    with tempfile.TemporaryDirectory(prefix="gate-cells-") as work_text:
+        work = Path(work_text)
+        root = work / "repo"
+        head = planted_repository(root, {paths_of["alloc-memory"]: base})
+        commit = commit_change(root, "src/a.cpp", "int a;\n", "Make a cell better")
+        tree = work / "land" / gate.TREE
+        gate.move_tree(root, tree, head)
+        planted = every_gate(work, root, tree)
+        candidate = gate.Candidate(head, commit, ("src/a.cpp",))
+        build = tree / "build-release-v3"
+        faults: dict[str, cell_record.Kinds] = {
+            "a/1t": {cell_record.FAULTS: (9, 9, 9), cell_record.COMPACTED: (0, 0, 0)},
+            "b/1t": {cell_record.FAULTS: (1200, 1190, 1190), cell_record.COMPACTED: (32, 0, 0)},
+        }
+        cell_record.write_record(build, cell_record.Cells("0" * 64, 3, faults))
+        cell_record.record_path(build).rename(build / "cells.txt")
+        (build / "alloc-memory.txt").write_text(better, encoding="utf-8")
+        (build / "alloc-work.txt").write_text(first, encoding="utf-8")
+        verdict, printed = testing.captured(lambda: planted.check(candidate, False))
+        lines = ("alloc-memory: 1 new rows and 1 lower rows", "alloc-work: 1 new rows and 0 lower rows")
+        landed = [git.show(root, verdict.final, path) for path in paths_of.values()] if verdict.final else []
+        holds = (
+            verdict.is_accepted
+            and verdict.lowered == lines
+            and verdict.ledgers == tuple(paths_of.values())
+            and landed == [better.encode(), first.encode()]
+            and git.parent(root, verdict.final) == head
+            and all(f"loop land: the lower of a budget: {line}" in printed for line in lines)
+        )
+        label = f"a green round folds the rows of the cells into the commit and counts them: {verdict.lowered}"
+        expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
+        expect(
+            "the round names only the cell whose page faults do not stand, with its counts",
+            printed.count("the page faults of 1 cells do not stand") == 1
+            and "loop land:   b/1t: 2 of its 2 runs with no compaction beside them give the smallest count of 1,190"
+            in printed
+            and "a/1t: 3" not in printed,
+        )
+        (build / "alloc-memory.txt").write_text(base, encoding="utf-8")
+        (build / "alloc-work.txt").write_text("fails", encoding="utf-8")
+        verdict, printed = testing.captured(lambda: planted.check(candidate, False))
+        holds = (
+            verdict.is_accepted
+            and len(verdict.lowered) == 1
+            and "the write of alloc-work exits 1 and writes no row" in verdict.lowered[0]
+            and verdict.ledgers == ()
+        )
+        label = f"a write with no change gives no line, and a write that fails gives its log: {verdict.lowered}"
+        expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
+        step = gate.Step(planted, candidate, proc.environment())
+        expect("a round with no build of the cells writes nothing", step.write_cells({"default", "tsan"}) == ())
+        (build / "alloc-memory.txt").write_text(better, encoding="utf-8")
+        (build / "alloc-work.txt").write_text(first, encoding="utf-8")
+        (build / "cells.txt").unlink()
+        is_old_there = cell_record.record_path(build).is_file()
+        verdict, printed = testing.captured(lambda: planted.check(candidate, False))
+        holds = is_old_there and verdict.is_accepted and verdict.lowered == () and verdict.ledgers == ()
+        label = f"a round that does not measure writes nothing from the record of an earlier round: {verdict.lowered}"
+        expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
+
+
+def fresh_ledger_cases(expect: testing.Expect) -> None:
+    """Hold the fold of a ledger that the commit does not hold: the new commit holds it, and no other new file."""
+    path, text = rule_ledger.shown_path("alloc-work"), "format 1\nrule alloc-work\n"
+    with tempfile.TemporaryDirectory(prefix="gate-fresh-") as work_text:
+        work = Path(work_text)
+        root = work / "repo"
+        head = planted_repository(root)
+        commit = commit_change(root, "src/a.cpp", "int a;\n", "Add a file")
+        tree = work / "land" / gate.TREE
+        gate.move_tree(root, tree, commit)
+        step = gate.Step(planted_gate(work, root, tree, "clean"), gate.Candidate(head, commit, ("src/a.cpp",)), {})
+        for name in (path, "notes-of-a-tool.txt"):
+            (tree / name).write_text(text, encoding="utf-8")
+        final, ledgers = step.fold()
+        expect(
+            "the fold takes a ledger file that the commit does not hold, and it takes no other new file",
+            ledgers == (path,)
+            and git.show(root, final, path) == text.encode()
+            and git.show(root, final, "notes-of-a-tool.txt") is None
+            and git.parent(root, final) == head,
+        )
+
+
 def host_use_cases(expect: testing.Expect) -> None:
     """Hold the use of the host: the reads of the CPU times, the busy share between two reads, and the verdict."""
     with tempfile.TemporaryDirectory(prefix="gate-host-") as work_text:
@@ -3887,6 +3993,8 @@ def main(argv: list[str]) -> int:
             budget_row_cases,
             row_name_cases,
             lower_cases,
+            cell_write_cases,
+            fresh_ledger_cases,
             host_use_cases,
             changed_tests_cases,
             touched_cases,
