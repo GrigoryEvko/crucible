@@ -178,6 +178,12 @@ enum class TensorDescription : unsigned char {
 // one computation give the same bytes (encode_trace_meta of
 // crucible/TraceLoader.h).
 //
+// The address names one class only while the library of the class stays loaded.
+// When a program unloads a library with node classes of its own and loads another
+// one, a class can stand at the address of an earlier class.  Its nodes then get
+// the hash of the earlier class.  No guard, no content hash and no replay reads
+// TensorMeta::grad_fn_hash.  A reader of it must first close this case.
+//
 // Threads
 //   Each thread reads and fills the table with no lock.  A slot gets its class one
 //   time.  A thread claims an empty slot with an exchange, writes the hash, and
