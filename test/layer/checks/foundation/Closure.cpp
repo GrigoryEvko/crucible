@@ -6,6 +6,7 @@
 #include <foundation/Linear.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/Branded.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Ref.h>
@@ -232,6 +233,26 @@ struct OwnsBoxOfView {
 };
 static_assert(check_closure(^^OwnsBox, owned_thread_policy, "owned thread").is_admitted());
 static_assert(check_closure(^^OwnsBoxOfView, owned_thread_policy, "owned thread").reason() == Refusal::Borrow);
+
+// The escape rule refuses a value that holds a scope brand, also when it holds no
+// borrow.  A door that joins its body in the frame takes the value.  A brand of a
+// named owner is no scope brand, so its index escapes.
+template <class Brand>
+struct HoldsIndex {
+    ::foundation::core::BrandedIndex<Brand> held;
+    void operator()() const noexcept {}
+};
+struct OwnerBrand final {};
+consteval bool refuses_an_index_of_a_call_at_an_escaping_door() {
+    using Scope = CRUCIBLE_SCOPE_BRAND;
+    return check_closure(^^HoldsIndex<Scope>, owned_thread_policy, "owned thread").reason() == Refusal::ScopeBrand
+        && check_closure(^^HoldsIndex<Scope>, raw_escape_policy, "raw").reason() == Refusal::ScopeBrand
+        && check_closure(^^HoldsIndex<Scope>, stage_policy, "stage").is_admitted()
+        && check_closure(^^HoldsIndex<Scope>, fork_policy, "fork").is_admitted()
+        && check_closure(^^HoldsIndex<OwnerBrand>, owned_thread_policy, "owned thread").is_admitted();
+}
+static_assert(refuses_an_index_of_a_call_at_an_escaping_door());
+
 static_assert(check_closure(^^HoldsScalarName, stage_policy, "stage").reason() == Refusal::NotSendable);
 static_assert(check_closure(^^HoldsScalarName, fork_policy, "fork").reason() == Refusal::NotSendable);
 static_assert(check_closure(^^ReadsLimit, owned_thread_policy, "owned thread").reason() == Refusal::Borrow);

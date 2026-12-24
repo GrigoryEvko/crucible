@@ -67,6 +67,9 @@
 //        context of its own thread.
 //     4. A door that escapes refuses each borrow: a borrow field, and an owned
 //        value that holds a borrow (holds_borrow_ of foundation/core/Choice.h).
+//        It also refuses an owned value that holds a scope brand, such as a
+//        BrandedIndex (holds_scope_brand_ of foundation/core/ScopeMint.h).  The
+//        brand tells a fact of one call, and the body runs after that call.
 //     5. An OwnValue field is Sendable.  It is Shareable too when the door
 //        calls one object from many threads.
 //     6. A BorrowConst field is Shareable.
@@ -109,6 +112,7 @@
 #include <foundation/Transfer.h>
 #include <foundation/algebra/lattices/QttSemiring.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/ScopeMint.h>
 #include <foundation/core/Text.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/reflect/StableIdentity.h>
@@ -183,6 +187,7 @@ enum class Refusal : unsigned char {
     NotShareable = 6,
     NotSynchronized = 7,
     NotSendableBeside = 8,
+    ScopeBrand = 9,
 };
 
 // The most fields that closure_facts reads.  A class with more is unreadable.
@@ -395,6 +400,11 @@ private:
                 append_("The door runs the body past the end of the frame of the call, so a borrow dangles.  Move "
                         "the value into the body, or use a door that joins in the frame");
                 return;
+            case Refusal::ScopeBrand:
+                append_("The type names the brand of a call, and the door runs the body past the end of that call.  "
+                        "Capture a value that names no call, such as the raw number of an index, or use a door that "
+                        "joins in the frame");
+                return;
             case Refusal::NotSendable:
                 if (fact.kind == CaptureKind::OwnValue) {
                     append_("The value moves to another thread, and its type is not Sendable.  Capture a value that "
@@ -506,6 +516,7 @@ namespace detail {
         case Refusal::LinearGrade:
         case Refusal::CapturedContext:
         case Refusal::Borrow:
+        case Refusal::ScopeBrand:
         default:
             return std::meta::info{};
     }
@@ -544,6 +555,9 @@ struct FieldRefusal {
     if (policy.crossing == Crossing::Escapes
         && (fact.kind != CaptureKind::OwnValue || ::foundation::core::detail::holds_borrow_(fact.target))) {
         return FieldRefusal{Refusal::Borrow};
+    }
+    if (policy.crossing == Crossing::Escapes && ::foundation::core::detail::holds_scope_brand_(fact.target)) {
+        return FieldRefusal{Refusal::ScopeBrand};
     }
     if (!policy.asks_transfer_facts) return FieldRefusal{};
     // Rules 5 to 9.

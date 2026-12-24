@@ -79,20 +79,8 @@
 
 namespace foundation::core {
 
-namespace detail {
-
-// True when type holds a scope brand at a step of the walk of the gate (scope
-// brand, HoldsScopeBrand of foundation/core/ScopeMint.h with no brand).  The
-// unit keeps the answer of each type that the walk reaches, and the answer of
-// a closure is the union of the answers of its captures (the closure rule of
-// foundation/core/TypeWalk.h).
-[[nodiscard]] consteval bool holds_scope_brand_(std::meta::info type) {
-    return !is_clear_named_root_<HoldsScopeBrand>(type, WalkRegion::first);
-}
-
-}  // namespace detail
-
-// A type that holds no scope brand, so a CallRef can erase it (scope brand).
+// A type that holds no scope brand, so a CallRef can erase it (scope brand,
+// holds_scope_brand_ of foundation/core/ScopeMint.h).
 template <class T>
 concept HoldsNoScopeBrand = !detail::holds_scope_brand_(^^T);
 

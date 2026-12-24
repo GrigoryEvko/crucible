@@ -10677,6 +10677,9 @@ fixy_neg_compile_test(neg_owner_thread_movable_owner
 fixy_neg_compile_test(neg_owned_thread_from_the_foreground
   "no matching function for call to .mint_owned_thread"
   "required for the satisfaction of .CtxStartsThreads<Ctx>.")
+fixy_neg_compile_test(neg_owned_thread_holds_an_index_of_a_call
+  "static assertion failed: mint_owned_thread: the body captures .position. \\(field __position, type const foundation::core::BrandedIndex<"
+  "The type names the brand of a call, and the door runs the body past the end of that call")
 fixy_neg_compile_test(neg_owned_thread_copied
   "use of deleted function .fixy::thread::OwnedThread::OwnedThread.const fixy::thread::OwnedThread&."
   "one thread has one owner of its join.  A copy would join it two times")

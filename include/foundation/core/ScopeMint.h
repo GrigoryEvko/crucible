@@ -51,7 +51,8 @@
 //     its brand, so the walk reads no member of such a class.  A value that a
 //     type erases, such as a function object that captures an index, holds no
 //     brand in its type, and the erase doors refuse a scope brand
-//     (HoldsNoScopeBrand of foundation/core/CallRef.h).
+//     (HoldsNoScopeBrand of foundation/core/CallRef.h, and rule 4 of
+//     foundation/Closure.h for the body of a thread that no frame joins).
 
 #include <foundation/Brand.h>
 #include <foundation/core/TypeParts.h>
@@ -131,6 +132,16 @@ struct HoldsScopeBrand {
         return false;
     }
 };
+
+// True when a value of the type holds a value of a scope brand, of each call
+// (HoldsScopeBrand with no brand).  The doors that hide the type of a value and
+// keep the value past the call ask it: a CallRef and a thread that no frame
+// joins.  The unit keeps the answer of each type that the walk reaches, and the
+// answer of a closure is the union of the answers of its captures (the closure
+// rule of foundation/core/TypeWalk.h).
+[[nodiscard]] consteval bool holds_scope_brand_(std::meta::info type) {
+    return !is_clear_named_root_<HoldsScopeBrand>(type, WalkRegion::first);
+}
 
 // True when a value of the type holds no value of the brand (gate).  A brand
 // is new at each call site, so no kept answer serves it, and the walk runs
