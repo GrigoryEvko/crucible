@@ -218,7 +218,7 @@ The net is the specification and the proof, and plain code runs it. Inside one f
 
 ## Facts of each byte
 
-The compiler derives one record for each type. The record uses the walk engine of `foundation/core/TypeWalk.h` and the axes of `fixy/Axis.h`, so it adds no second walk and no second vocabulary:
+The compiler derives one record for each type. `foundation/core/ByteFacts.h` holds the kind, the source and the movement. The engine of `foundation/core/TypeFold.h` joins the facts of the parts at their places, with the rules of the walk engine of `foundation/core/TypeWalk.h`. Each fact has an axis of `fixy/Axis.h`:
 
 | Fact | Axis | Answer | Reader |
 |---|---|---|---|
