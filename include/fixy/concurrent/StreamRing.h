@@ -66,6 +66,13 @@
 //   when the consumer is as far as the producer, so the hint of the branch favors the
 //   stream.
 //
+// Rate
+//   Single pushes of 8 bytes with single pops or with visits go at 656 M items/s, between two
+//   cores of one L3 group of an EPYC 9754 with 1024 cells.  That is the rate at each place of
+//   the ring in memory.  The SpscRing gives about 210 with pops and 138 with visits there.
+//   Pushes of 16 items with single pops go at 755 against 473, and batches of 16 items at 950
+//   against 693 to 770.
+//
 // Trip
 //   A trip is one item to the other side and one item back (the trip of
 //   fixy/concurrent/SpscRing.h).  The numbers are medians over four pairs of cores in one

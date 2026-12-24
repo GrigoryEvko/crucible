@@ -19,6 +19,11 @@
 //
 //       struct[[= ::fixy::concurrent::item_stream{}]] SampleTag {};
 //
+//   Put this mark on a tag when the consumer only takes the items and nobody waits for an
+//   answer.  It helps a wire that sends small items as fast as its producer can.  A wire
+//   that sends one Box for a batch of work, such as those of the background pipeline, sends
+//   some ten thousand items a second, and no ring limits it.
+//
 //   A wire whose tag states nothing keeps the SpscRing, so no user gets a slower answer in
 //   silence.  A dialog of two threads that speak in turn takes neither ring: the wire of
 //   turns (fixy/concurrent/TurnWire.h) brings each message after one trip of a line.
