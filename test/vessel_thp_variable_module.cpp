@@ -13,6 +13,14 @@
 //   has_same_tensor(object) -> bool
 //       True when read_thp_variable and THPVariable_Unpack give the same
 //       tensor of a tensor object.
+//
+// One more entry is for test_watched_globals.py.  Python code cannot change a
+// dict while an error is set, and a program in C can:
+//
+//   set_item_with_error(dict, key, value, error) -> None
+//       Sets error as the error of the thread, puts value at key into the dict,
+//       and raises the error that the thread then holds.  None means that a
+//       watcher of the dict lost the error.
 
 #include <Python.h>
 
@@ -26,7 +34,7 @@
 #include <cstddef>
 #include <type_traits>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[thp-variable-check]: the check module gives CPython the answers of the copies and of PyTorch")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[thp-variable-check]: the check module gives CPython the answers of the copies and of PyTorch, and changes a dict while an error is set")
 
 static_assert(std::is_standard_layout_v<THPVariable> && std::is_standard_layout_v<crucible::vessel::ThpVariableLayout>,
               "THPVariable of PyTorch has a layout that offsetof cannot read: compare the copy by hand");
@@ -70,17 +78,29 @@ PyObject* has_same_tensor(PyObject* /*module*/, PyObject* object) {
         [] noexcept -> PyObject* { return nullptr; });
 }
 
-std::array<PyMethodDef, 4> methods{{
+PyObject* set_item_with_error(PyObject* /*module*/, PyObject* args) {
+    PyObject* dict = nullptr;
+    PyObject* key = nullptr;
+    PyObject* value = nullptr;
+    PyObject* error = nullptr;
+    if (PyArg_ParseTuple(args, "O!OOO", &PyDict_Type, &dict, &key, &value, &error) == 0) return nullptr;
+    PyErr_SetRaisedException(Py_NewRef(error));
+    static_cast<void>(PyDict_SetItem(dict, key, value));
+    return PyErr_Occurred() == nullptr ? Py_NewRef(Py_None) : nullptr;
+}
+
+std::array<PyMethodDef, 5> methods{{
     {"is_tensor_by_copy", is_tensor_by_copy, METH_O, "The answer of read_thp_variable, or its error."},
     {"is_tensor_by_pytorch", is_tensor_by_pytorch, METH_O, "The answer of THPVariable_Check, or its error."},
     {"has_same_tensor", has_same_tensor, METH_O, "True when the two unpacks read the same tensor."},
+    {"set_item_with_error", set_item_with_error, METH_VARARGS, "Change a dict while an error is set, and raise it."},
     {nullptr, nullptr, 0, nullptr},
 }};
 
 PyModuleDef module_def{
     PyModuleDef_HEAD_INIT,
     "_crucible_thp_variable_check",
-    "The answers of the copies of thp_variable.h and of PyTorch.",
+    "The answers of the copies of thp_variable.h and of PyTorch, and a change of a dict while an error is set.",
     0,
     methods.data(),
     nullptr,

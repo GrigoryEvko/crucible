@@ -591,13 +591,29 @@ static void for_each_item(PyObject* tuple, Body&& body) {
     return has_item(globals, [dict](PyObject* pair) { return item_of(pair, 0) == dict; });
 }
 
+// The error of the program across a call that can raise another one.  CPython
+// can call a watcher and the free of an object while an error is set.  The scope
+// takes this error out of the thread, and its end drops each error that came
+// since then and gives the first one back.
+class PendingError {
+public:
+    PendingError() : error_{PyErr_GetRaisedException()} {}
+    PendingError(PendingError const&) = delete("a scope gives its error back one time");
+    PendingError& operator=(PendingError const&) = delete("a scope gives its error back one time");
+    ~PendingError() { PyErr_SetRaisedException(error_); }
+
+private:
+    PyObject* error_;
+};
+
 // True when an event of dict with key changes nothing that a plan reads: the
 // dict is the globals of a forward of a plan and no pinned dict, and no plan
 // reads the name key in it.  An event with no key, such as a clear, changes
-// each name.  A key that has no hash counts as a name that a plan reads.
-// Linear in the plans, their tuples and one set lookup each.
+// each name.  A key whose hash or whose compare raises counts as a name that a
+// plan reads.  Linear in the plans, their tuples and one set lookup each.
 [[nodiscard]] static bool is_unread_global(PyObject* dict, PyObject* key) {
     if (key == nullptr) return false;
+    const PendingError program{};
     const auto reads = [dict, key](PyObject* pinned) {
         return holds_object(part_of(pinned, PinnedPart::dicts), dict)
             || has_item(part_of(pinned, PinnedPart::globals), [dict, key](PyObject* pair) {
@@ -756,9 +772,8 @@ static int clear_plan(PyObject* self) {
 // that ran the garbage collector.  The error of the thread stays as it is.
 static void free_plan(PyObject* self) {
     PyObject_GC_UnTrack(self);
-    PyObject* const error = PyErr_GetRaisedException();
+    const PendingError program{};
     end_plan(name_of(self));
-    PyErr_SetRaisedException(error);
     Py_TYPE(self)->tp_free(self);
 }
 
@@ -1015,7 +1030,12 @@ public:
     PlanRun& operator=(PlanRun const&) = delete("a run is on the stack of one call");
     ~PlanRun() {
         state.table.end_run(place_);
-        if (!state.table.holds(name_of(plan_))) free_waiting_places();
+        if (!state.table.holds(name_of(plan_))) {
+            // The run can end with an error, and the end of a weight can run
+            // Python code.
+            const PendingError program{};
+            free_waiting_places();
+        }
         Py_DECREF(plan_);
     }
 
