@@ -211,7 +211,7 @@
 //   that the fork left gives a chunk to no heap of the child.  A purge that
 //   the fork stopped leaves its word set in the child, with the fork epoch of
 //   the parent (foundation/os/Fork.h), so the first step of the child takes
-//   its place.  The chunks of the batch of that purge are on no stack, as a
+//   its place.  The chunks that the step of that purge held are on no stack, as a
 //   pop of a thread that the fork left gives a chunk to no heap.
 //
 // Purge
@@ -235,6 +235,17 @@
 //   the range of that extent costs no call.  A purged chunk stays poisoned
 //   for AddressSanitizer until its take.  Each purge takes a ChunkPurgeWriter,
 //   the proof of the one purger of the source that only its owner makes.
+//   A purge keeps the order of the takes of a node: the chunks that a take gives
+//   from the current generation, then from the older one, then from the purged
+//   stack.  So a heap that takes a chunk after a purge gets the chunk that it would
+//   get with no purge.  Three cases change the order, and the source counts each one:
+//     takes_beside_a_step   a take while a step of the purge holds chunks
+//     carried_steps         an older generation that takes more than one step
+//     refused_decommits     a refused decommit, whose chunks go onto the current
+//                           generation
+//   The effect of such a case is that the later blocks of a heap have other
+//   addresses.  No other result changes: no block is lost, no byte of a live block
+//   changes, and the memory that a heap holds stays the same.
 //
 // The thread that reserves a Window owns the reservations: the init of the
 // root, or a test.  The door issues each call through the page source of
@@ -611,9 +622,10 @@ public:
     // generation of each node is empty, the step flips the epoch, so the
     // current generation becomes the older one, and gives flipped.  So no
     // popped chunk leaves both generations and the purged stack.
-    //   A purge changes only which pages are resident and which address a
-    // later take gives.  It changes no value that a caller reads: a dirty
-    // chunk holds no live block, and its take gives a new life in each case.
+    //   A purge changes which pages are resident, and in the three cases of the
+    // comment at the top of this file the order of the takes.  It changes no value
+    // that a caller reads: a dirty chunk holds no live block, and its take gives a
+    // new life in each case.
     // One step runs at a time: the writer proves the one purger of the
     // source.  A second step at the same time still ends the process, as a
     // check of the owner that made the proof.  Complexity: at most
@@ -632,6 +644,19 @@ public:
     // (the back-off of the purge).  One acquire load.
     [[nodiscard]] ::foundation::core::ElementCount refused_decommits() const noexcept {
         return ::foundation::core::ElementCount{std::size_t{refused_decommits_.load_acquire()}};
+    }
+
+    // The steps of the purge that spent their bound and left a rest for a later
+    // step, in the life of the source (the purge).  One acquire load.
+    [[nodiscard]] ::foundation::core::ElementCount carried_steps() const noexcept {
+        return ::foundation::core::ElementCount{std::size_t{carried_steps_.load_acquire()}};
+    }
+
+    // The takes of a dirty chunk that found a step of the purge in progress at their
+    // start, in the life of the source (the purge).  A step that starts in the
+    // middle of a take is not in the count.  One acquire load.
+    [[nodiscard]] ::foundation::core::ElementCount takes_beside_a_step() const noexcept {
+        return ::foundation::core::ElementCount{std::size_t{takes_beside_a_step_.load_acquire()}};
     }
 
 private:
@@ -657,6 +682,10 @@ private:
     // The word of a step of this process: its fork epoch plus one (the fork
     // rule of the dirty chunks).
     [[nodiscard]] static std::uint64_t purge_mark_() noexcept;
+
+    // Counts a take of a dirty chunk that starts while a step of this process runs
+    // (takes_beside_a_step).  Complexity: O(1), one load with no step.
+    void count_take_beside_a_step_() noexcept;
 
     // Stores the word of a step of this process, as a step that runs, for the
     // test door of a purge that a fork stopped (ChunkSourceTestingDoor).
@@ -704,12 +733,28 @@ private:
     // The dirty generation of the parity of the epoch (the purge).
     [[nodiscard]] NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& dirty_generation_(std::uint32_t epoch) noexcept;
 
+    // The chunks of one node that a step purged, as a chain in the order of the
+    // takes (the purge).  Each chunk of it is on no stack until the push.
+    struct PurgedChain final {
+        ::foundation::core::Option<ChunkBuilt> first = ::foundation::core::none;
+        ::foundation::core::Option<ChunkBuilt> last = ::foundation::core::none;
+    };
+
+    // Where a chunk of a batch goes: back onto the older generation, onto the
+    // current one, or into the chain of the purged chunks (the purge).
+    enum class BatchPlace : std::uint8_t {
+        older,
+        current,
+        purged,
+    };
+
     // One batch of the older generation of the node at the epoch, with at
-    // most runs_left runs, each of which it takes from runs_left (the purge).
+    // most runs_left runs, each of which it takes from runs_left (the purge).  The
+    // purged chunks go to the end of the chain.
     [[nodiscard]] BatchEnd purge_batch_(NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& older,
                                         NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& current,
                                         ::foundation::os::NumaNodeId node, std::uint32_t epoch, PurgeCensus& census,
-                                        std::size_t& runs_left) noexcept;
+                                        std::size_t& runs_left, PurgedChain& chain) noexcept;
 
     // The pages of a range of the window given back, which starts at the offset
     // from the first byte of the chunk and stays in its extent: one madvise of a
@@ -781,6 +826,10 @@ private:
     // The decommits of runs that the kernel refused in the life of the
     // source.  The purger is the one writer.
     ::foundation::core::Atomic<std::uint64_t> refused_decommits_{0};
+    // The steps that left a rest, whose one writer is the purger, and the takes that
+    // found a step in progress, which each taker counts (the purge).
+    ::foundation::core::Atomic<std::uint64_t> carried_steps_{0};
+    ::foundation::core::Atomic<std::uint64_t> takes_beside_a_step_{0};
 };
 
 namespace detail {

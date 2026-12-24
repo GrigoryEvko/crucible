@@ -19,7 +19,8 @@
 //     end where one step with no bound ends, also while the kernel refuses.
 //   - A step that stops in the first area of the first chunk goes on from there.
 //   - The same Philox order of takes and releases gives the same addresses with
-//     steps in the middle and with none, and each live block keeps its bytes.
+//     steps and flips of the purge in the middle and with none, and each live block
+//     keeps its bytes.
 //   - A heap runs one step of its own for each flip of the purge epoch, from its
 //     next tick on, and none with no flip.  The end of a task starts the step too.
 //
@@ -186,6 +187,10 @@ private:
     core::FixedArray<std::byte, kEntryBytes * alloc::kPagesPerChunk> entries_{};
 };
 
+// The slow paths of a whole step of a heap of a test: a tick, and a slice for each
+// of at most 64 runs.
+constexpr std::uint64_t kStepSlowPaths = alloc::kHeapTickPeriod + 64 * alloc::kPageSliceGap;
+
 // The heap of the calling thread, with the raw doors of the engine.
 class TestHeap final {
 public:
@@ -235,6 +240,14 @@ public:
     // Runs slow paths until the last tick is some slow paths ago.
     void run_to_the_next_tick() noexcept {
         run_slow_paths(alloc::kHeapTickPeriod - heap_.ticks().word() % alloc::kHeapTickPeriod);
+    }
+    // Lets the step of the last flip end, and runs to the next tick.  A flip starts a
+    // step of the heap itself.  A test that counts steps settles first, so no step of
+    // the heap falls between the steps of the test.  A heap that a thread adopts can
+    // have any phase, and its last step can be older than the last flip.
+    void settle() noexcept {
+        run_slow_paths(kStepSlowPaths);
+        run_to_the_next_tick();
     }
 
     // The flush of the outbox at a task boundary.
@@ -379,6 +392,7 @@ void free_pages_of_each_class_go_back(TestRunnerCtx const& test) {
         for (std::uint32_t value = 1; value <= alloc::kSizeClassCount; ++value) {
             alloc::SizeClass const size_class = class_of(value);
             std::size_t const count = blocks_of(size_class);
+            heap.settle();
             take_and_mark(heap, notes, size_class, count, kLiveStep);
             release_marked(heap, notes, size_class, count, kLiveStep, false);
             heap.step();
@@ -413,6 +427,7 @@ void live_page_between_free_ones_stays(TestRunnerCtx const& test) {
         constexpr std::size_t kLiveStep = 2;
         alloc::SizeClass const page_class = page_class_of_test();
         std::size_t const count = blocks_of(page_class);
+        heap.settle();
         take_and_mark(heap, notes, page_class, count, kLiveStep);
         release_marked(heap, notes, page_class, count, kLiveStep, false);
         for (std::size_t steps = 0; steps < 4; ++steps)
@@ -443,6 +458,10 @@ void used_page_waits_one_more_step(TestRunnerCtx const& test) {
     run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
         TestRunnerCtx const inner = test_ctx();
         for (alloc::SizeClass const size_class : class_of_each_kind()) {
+            heap.settle();
+            // The slab of the slow paths goes empty here and not between two rounds,
+            // so each round takes the same slab.
+            heap.flush();
             take_write_and_release(heap, notes, size_class, kFewestBlocks);
             heap.step();
             // The same blocks again, between the two steps.
@@ -510,6 +529,7 @@ void full_slab_forgets_its_pages(TestRunnerCtx const& test) {
         core::FixedArray<alloc::SizeClass, 2> const classes{page_class_of_test(), class_of(alloc::kLastMediumClass)};
         for (alloc::SizeClass const size_class : classes) {
             for (WayBack const way : core::FixedArray<WayBack, 2>{WayBack::own_thread, WayBack::other_thread}) {
+                heap.settle();
                 heap.flush();
                 fill_and_empty_a_slab(heap, notes, size_class, way);
                 alloc::AddressWord const first = notes.blocks.at(block_at(0));
@@ -557,10 +577,6 @@ public:
     }
 };
 
-// The slow paths of a whole step of a heap of a test: a tick, and a slice for each
-// of at most 64 runs.
-constexpr std::uint64_t kStepSlowPaths = alloc::kHeapTickPeriod + 64 * alloc::kPageSliceGap;
-
 // The heap runs its own steps: one for each flip, at the next tick, and none with
 // no flip.  A heap that claimed after a flip starts a step at its first tick, so
 // the test lets that step end first.
@@ -595,8 +611,7 @@ void end_of_a_task_starts_a_step(TestRunnerCtx const& test) {
     run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
         TestRunnerCtx const inner = test_ctx();
         for (alloc::SizeClass const size_class : class_of_each_kind()) {
-            heap.run_slow_paths(kStepSlowPaths);
-            heap.run_to_the_next_tick();
+            heap.settle();
             take_write_and_release(heap, notes, size_class, kFewestBlocks);
             TestHeap::end_task();
             TestPurger::flip();
@@ -653,6 +668,7 @@ void refused_page_goes_back_later(TestRunnerCtx const& test) {
     run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
         TestRunnerCtx const inner = test_ctx();
         for (alloc::SizeClass const size_class : class_of_each_kind()) {
+            heap.settle();
             take_write_and_release(heap, notes, size_class, kFewestBlocks);
             heap.step();
             refuse_host_decommits();
@@ -676,6 +692,7 @@ void slices_of_a_step_give_one_run_each(TestRunnerCtx const& test) {
         constexpr std::size_t kLiveStep = 2;
         alloc::SizeClass const page_class = page_class_of_test();
         std::size_t const count = blocks_of(page_class);
+        heap.settle();
         take_and_mark(heap, notes, page_class, count, kLiveStep);
         release_marked(heap, notes, page_class, count, kLiveStep, false);
         heap.step();
@@ -729,10 +746,17 @@ void release_held(TestHeap& heap, Notes& notes, std::size_t position, std::size_
     notes.stamps.set(freed, moved_stamp);
 }
 
+// The turns from one slice of the test to the next, and from one flip to the next.
+// Zero is never.
+struct SequenceSteps final {
+    std::size_t turns_per_slice = 0;
+    std::size_t turns_per_flip = 0;
+};
+
 // The hash of the class, the ordinal of the chunk and the offset in the chunk of
-// each block of the order.  A slice of a page step runs after each turns_per_slice
-// turns, or never for zero.
-[[nodiscard]] std::uint64_t run_sequence(TestHeap& heap, Notes& notes, std::size_t turns_per_slice) noexcept {
+// each block of the order.  Each tenth turn ends a task, where the heap reads the
+// epoch, so a flip lets the heap run its own steps too.
+[[nodiscard]] std::uint64_t run_sequence(TestHeap& heap, Notes& notes, SequenceSteps steps) noexcept {
     constexpr alloc::PageSliceBound kSlice{.map_entries = 64, .chunks = 2, .runs = 3};
     TraceHash hash{};
     alloc::PageCursor cursor{};
@@ -757,7 +781,9 @@ void release_held(TestHeap& heap, Notes& notes, std::size_t position, std::size_
             release_held(heap, notes, (word >> 8) % held, held - 1);
             --held;
         }
-        if (turns_per_slice != 0 && turn % turns_per_slice == 0) cursor = heap.step_slice(cursor, kSlice);
+        if (steps.turns_per_slice != 0 && turn % steps.turns_per_slice == 0) cursor = heap.step_slice(cursor, kSlice);
+        if (steps.turns_per_flip != 0 && turn % steps.turns_per_flip == 0) TestPurger::flip();
+        if (turn % 10 == 0) TestHeap::end_task();
     }
     for (; held != 0; --held)
         release_held(heap, notes, held - 1, held - 1);
@@ -766,16 +792,18 @@ void release_held(TestHeap& heap, Notes& notes, std::size_t position, std::size_
 }
 
 void steps_change_no_address(TestRunnerCtx const& test) {
-    auto const hash_with = [](std::size_t turns_per_slice) noexcept {
+    auto const hash_with = [](SequenceSteps steps) noexcept {
         core::Atomic<std::uint64_t> hash{0};
-        run_with_notes([&hash, turns_per_slice](TestHeap& heap, Notes& notes) noexcept {
-            hash.store_release(run_sequence(heap, notes, turns_per_slice));
+        run_with_notes([&hash, steps](TestHeap& heap, Notes& notes) noexcept {
+            hash.store_release(run_sequence(heap, notes, steps));
         });
         return hash.load_acquire();
     };
-    std::uint64_t const with_none = hash_with(0);
-    CRUCIBLE_TEST_ASSERT(test, hash_with(97) == with_none);
-    CRUCIBLE_TEST_ASSERT(test, hash_with(1) == with_none);
+    std::uint64_t const with_none = hash_with(SequenceSteps{});
+    CRUCIBLE_TEST_ASSERT(test, hash_with(SequenceSteps{.turns_per_slice = 97}) == with_none);
+    CRUCIBLE_TEST_ASSERT(test, hash_with(SequenceSteps{.turns_per_slice = 1}) == with_none);
+    CRUCIBLE_TEST_ASSERT(test, hash_with(SequenceSteps{.turns_per_flip = 50}) == with_none);
+    CRUCIBLE_TEST_ASSERT(test, hash_with(SequenceSteps{.turns_per_slice = 7, .turns_per_flip = 11}) == with_none);
     pass(test, "  steps_change_no_address: PASSED\n");
 }
 

@@ -14,6 +14,8 @@
 //     each chunk comes back from the purged stack.
 //   - One step gives back at most kPurgeRunsPerStep runs and carries the
 //     rest, and the step that empties the older generation flips.
+//   - A purge of more than one batch in one step keeps the order in which the
+//     takes give the chunks.
 //   - A refused decommit keeps each chunk of its run dirty, the census counts
 //     it, and the next purge gives the chunks back once the kernel takes them.
 //   - Each refusal doubles the flips that a chunk waits before the next try,
@@ -270,7 +272,51 @@ void step_bounds_its_runs(TestRunnerCtx const& test) {
         ++taken;
     }
     CRUCIBLE_TEST_ASSERT(test, taken == runs);
+    // Two of the four steps left a rest, and no take ran beside a step.
+    CRUCIBLE_TEST_ASSERT(test, source.carried_steps().raw() == 2 && source.takes_beside_a_step().raw() == 0);
     pass(test, "  step_bounds_its_runs: PASSED\n");
+}
+
+// The takes give the last released chunk first, as they do with no purge.  Ten
+// groups of ten adjacent chunks go dirty in a mixed order, more than one batch, and
+// each group is one run or two, so one step purges them.  Five younger chunks go
+// dirty after the first flip, and the takes give them before the purged ones.
+void purge_keeps_the_order_of_the_takes(TestRunnerCtx const& test) {
+    constexpr std::uint32_t kGroup = 10;
+    constexpr std::uint32_t kOld = kGroup * kGroup;
+    constexpr std::uint32_t kYoung = 5;
+    static_assert(kOld > alloc::kPurgeBatch);
+    alloc::ChunkSource source{reserve_test_window()};
+    core::FixedList<alloc::OwnedChunk, kOld + kYoung> chunks{};
+    for (std::uint32_t index = 0; index < kOld + kYoung; ++index) {
+        static_cast<void>(
+            chunks.append(start_next_chunk(source, alloc::HeapId{3})).expect("the list holds each chunk of the test"));
+    }
+    core::FixedList<std::uint32_t, kOld + kYoung> released{};
+    auto const release = [&source, &chunks, &released](std::uint32_t index) noexcept {
+        alloc::OwnedChunk const chunk = *chunks.get(index).expect("a chunk of the test");
+        source.release_chunk(chunk, kNodeZero).expect("a new chunk holds no slab");
+        static_cast<void>(released.append(chunk.chunk().raw()).expect("the list holds each chunk of the test"));
+    };
+    for (std::uint32_t group = 0; group < kGroup; ++group) {
+        // Seven has no common factor with ten, so each group comes one time.
+        std::uint32_t const first = (group * 7 + 3) % kGroup * kGroup;
+        for (std::uint32_t index = 0; index < kGroup; ++index)
+            release(first + index);
+    }
+    CRUCIBLE_TEST_ASSERT(test, TestPurger::purge(source).purged_chunks.raw() == 0);
+    for (std::uint32_t index = kOld; index < kOld + kYoung; ++index)
+        release(index);
+    alloc::PurgeStep const purge = TestPurger::step(source);
+    CRUCIBLE_TEST_ASSERT(test, purge.progress == alloc::PurgeProgress::flipped);
+    CRUCIBLE_TEST_ASSERT(test, purge.census.purged_chunks.raw() == kOld);
+    for (std::size_t left = released.size(); left > 0; --left) {
+        alloc::OwnedChunk const taken =
+            source.take_dirty_chunk(kNodeZero, owner_of_test()).expect("the stacks hold each released chunk");
+        CRUCIBLE_TEST_ASSERT(test, taken.chunk().raw() == *released.get(left - 1).expect("a released chunk"));
+    }
+    CRUCIBLE_TEST_ASSERT(test, source.take_dirty_chunk(kNodeZero, owner_of_test()).is_none());
+    pass(test, "  purge_keeps_the_order_of_the_takes: PASSED\n");
 }
 
 void refused_decommit_keeps_the_chunks_dirty(TestRunnerCtx const& test) {
@@ -349,7 +395,13 @@ void child_takes_the_place_of_a_stopped_purge(TestRunnerCtx const& test) {
             static_cast<void>(TestPurger::step(source));
         },
         "two purges ran on one chunk source at one time");
+    CRUCIBLE_TEST_ASSERT(test, source.takes_beside_a_step().raw() == 0);
     ::fixy::pages::mark_purge_running(test, source);
+    // A take beside the step counts itself, and it still gives the chunk.
+    alloc::OwnedChunk const beside =
+        source.take_dirty_chunk(kNodeZero, owner_of_test()).expect("the stack holds the released chunk");
+    CRUCIBLE_TEST_ASSERT(test, source.takes_beside_a_step().raw() == 1);
+    source.release_chunk(beside, kNodeZero).expect("a chunk with no slab");
     expect_dies(
         test,
         [&source] noexcept {
@@ -453,6 +505,7 @@ int main() {
     runs_at_each_end_of_an_extent(test);
     node_with_many_chunks_purges_each(test);
     step_bounds_its_runs(test);
+    purge_keeps_the_order_of_the_takes(test);
     refused_decommit_keeps_the_chunks_dirty(test);
     refused_decommit_backs_off(test);
     child_takes_the_place_of_a_stopped_purge(test);

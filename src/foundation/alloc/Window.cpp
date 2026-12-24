@@ -492,7 +492,15 @@ core::Option<OwnedChunk> ChunkSource::take_from_other_(NodeStacks<ChunkMeta, Chu
         restart_chunk_(std::move(popped).expect("the test above found a chunk"), kind, owner));
 }
 
+void ChunkSource::count_take_beside_a_step_() noexcept {
+    std::uint64_t const word = purging_.load_acquire();
+    // A word of another fork epoch is a step that a fork stopped, and no step of
+    // this process.
+    if (word != 0 && word == purge_mark_()) static_cast<void>(takes_beside_a_step_.fetch_add_acq_rel(1));
+}
+
 core::Option<OwnedChunk> ChunkSource::take_dirty_chunk(os::NumaNodeId node, ChunkOwner owner) noexcept {
+    count_take_beside_a_step_();
     std::uint32_t const epoch = dirty_epoch_.load_acquire();
     core::Option<OwnedChunk> current = take_from_(dirty_generation_(epoch), StackKind::dirty, node, owner);
     if (current.is_some()) return current;
@@ -542,14 +550,24 @@ bool ChunkSource::decommit_range_(ChunkIndex chunk, core::ByteCount offset, core
 ChunkSource::BatchEnd ChunkSource::purge_batch_(NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& older,
                                                 NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& current,
                                                 os::NumaNodeId node, std::uint32_t epoch, PurgeCensus& census,
-                                                std::size_t& runs_left) noexcept {
+                                                std::size_t& runs_left, PurgedChain& chain) noexcept {
+    using Position = core::Index<kPurgeBatch>;
     ChunkView const view = chunk_records_.view();
-    // The batch keeps its chunks in the order of their index as it fills.
-    core::FixedList<ChunkBuilt, kPurgeBatch> batch{};
-    while (batch.size() < kPurgeBatch) {
-        core::Option<ChunkBuilt> popped = older.pop(view, node);
-        if (popped.is_none()) break;
-        ChunkBuilt const chunk = std::move(popped).expect("the test above found a chunk");
+    // The chunks of the batch in the order of their pops, which is the order of the
+    // takes, and the place where each one goes at the end.
+    core::FixedList<ChunkBuilt, kPurgeBatch> popped{};
+    core::FixedArray<BatchPlace, kPurgeBatch> places{};
+    auto const chunk_at = [&popped](Position position) noexcept -> ChunkBuilt {
+        return *popped.get(position.raw()).expect("a position of the batch holds a chunk");
+    };
+    // The positions of the chunks to give back, in the order of the index of their
+    // chunks as the batch fills.
+    core::FixedList<Position, kPurgeBatch> batch{};
+    while (popped.size() < kPurgeBatch) {
+        core::Option<ChunkBuilt> top = older.pop(view, node);
+        if (top.is_none()) break;
+        ChunkBuilt const chunk = std::move(top).expect("the test above found a chunk");
+        Position const position = popped.append(chunk).expect("the loop above stops at a full batch");
         // A chunk whose decommit the kernel refused waits out its back-off
         // on the current generation, with no call.  The flips since its stamp
         // wrap with the epoch.
@@ -558,26 +576,27 @@ ChunkSource::BatchEnd ChunkSource::purge_batch_(NodeStacks<ChunkMeta, ChunkRecor
             core::wrapping_narrow<std::uint32_t>(static_cast<std::uint64_t>(meta->decay_stamp()));
         if (epoch - stamp < backoff_flips(meta->purge_refusals())) {
             census.deferred_chunks = core::ElementCount{census.deferred_chunks.raw() + 1};
-            current.push(view, node, chunk);
+            places.set(position, BatchPlace::current);
             continue;
         }
-        std::size_t position = 0;
-        while (position < batch.size()
-               && batch.get(position).expect("a position below the size holds a chunk")->index().raw()
+        std::size_t rank = 0;
+        while (rank < batch.size()
+               && chunk_at(*batch.get(rank).expect("a rank below the size holds a position")).index().raw()
                       < chunk.index().raw()) {
-            ++position;
+            ++rank;
         }
-        batch.insert(core::Index<kPurgeBatch>::check(position).expect("a position of a batch that is not full"), chunk)
+        batch.insert(Position::check(rank).expect("a rank of a batch that is not full"), position)
             .expect("the loop above stops at a full batch");
     }
     std::size_t const count = batch.size();
+    auto const index_at = [&batch, &chunk_at](std::size_t rank) noexcept {
+        return chunk_at(*batch.get(rank).expect("a rank below the count holds a position")).index().raw();
+    };
     std::size_t start = 0;
     while (start < count && runs_left > 0) {
-        std::uint32_t const first = batch.get(start).expect("a start below the count holds a chunk")->index().raw();
+        std::uint32_t const first = index_at(start);
         std::size_t length = 1;
-        while (start + length < count
-               && batch.get(start + length).expect("a position below the count holds a chunk")->index().raw()
-                      == first + length) {
+        while (start + length < count && index_at(start + length) == first + length) {
             ++length;
         }
         --runs_left;
@@ -591,32 +610,48 @@ ChunkSource::BatchEnd ChunkSource::purge_batch_(NodeStacks<ChunkMeta, ChunkRecor
             census.refused_chunks = core::ElementCount{census.refused_chunks.raw() + length};
             static_cast<void>(refused_decommits_.fetch_add_acq_rel(1));
         }
-        for (std::size_t index = start; index < start + length; ++index) {
-            ChunkBuilt const chunk = *batch.get(index).expect("a position below the count holds a chunk");
+        for (std::size_t rank = start; rank < start + length; ++rank) {
+            Position const position = *batch.get(rank).expect("a rank below the count holds a position");
+            ChunkBuilt const chunk = chunk_at(position);
             auto const meta = view.at(chunk);
+            places.set(position, is_returned ? BatchPlace::purged : BatchPlace::current);
             if (is_returned) {
                 meta->set_purge_refusals(PurgeRefusals{});
                 resume_record_lease<ChunkDirty>(detail::RecordLeaseKey{}, view, chunk)
                     .to<ChunkPurged>(pages_proof_(ChunkIndex{chunk.index().raw()}))
                     .park(detail::RecordLeaseKey{});
-                purged_chunks_.push(view, node, chunk);
             } else {
                 // The refusal stamps the epoch, so the back-off counts its
                 // flips from now.
                 meta->set_decay_stamp(DecayStamp{std::uint64_t{epoch}});
                 meta->set_purge_refusals(refused_once_more(meta->purge_refusals()));
-                current.push(view, node, chunk);
             }
         }
         start += length;
     }
-    // The chunks that the bound did not reach go back onto the older
-    // generation, so a later step takes them.
-    for (std::size_t index = start; index < count; ++index) {
-        older.push(view, node, *batch.get(index).expect("a position below the count holds a chunk"));
+    // Each chunk goes to its place in the order of the takes.  A chain keeps the
+    // order of its links, and a stack gives the last push first, so the pushes run
+    // from the last pop to the first one.  A chunk that the bound did not reach has
+    // the place older, so a later step takes it.
+    std::size_t const popped_count = popped.size();
+    for (std::size_t raw = 0; raw < popped_count; ++raw) {
+        Position const position = Position::check(raw).expect("a position below the count of the pops");
+        if (places.at(position) != BatchPlace::purged) continue;
+        ChunkBuilt const chunk = chunk_at(position);
+        for (ChunkBuilt const before : chain.last) {
+            NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>::link_next(view, before, chunk);
+        }
+        if (chain.first.is_none()) chain.first = core::Option<ChunkBuilt>::some(chunk);
+        chain.last = core::Option<ChunkBuilt>::some(chunk);
+    }
+    for (std::size_t left = popped_count; left > 0; --left) {
+        Position const position = Position::check(left - 1).expect("a position below the count of the pops");
+        BatchPlace const place = places.at(position);
+        if (place == BatchPlace::purged) continue;
+        (place == BatchPlace::older ? older : current).push(view, node, chunk_at(position));
     }
     if (start < count) return BatchEnd::bound_spent;
-    return count == kPurgeBatch ? BatchEnd::full : BatchEnd::emptied;
+    return popped_count == kPurgeBatch ? BatchEnd::full : BatchEnd::emptied;
 }
 
 std::uint64_t ChunkSource::purge_mark_() noexcept { return os::current_fork_epoch().raw() + 1; }
@@ -643,11 +678,19 @@ PurgeStep ChunkSource::purge_step_() noexcept {
     for (auto const index : core::IndexRange<os::kMaxNumaNodes>{}) {
         os::NumaNodeId const node{index};
         BatchEnd end = BatchEnd::full;
+        PurgedChain chain{};
         while (end == BatchEnd::full) {
             // A spent bound before the next batch carries the rest, also when
             // the generation of the node happens to be empty.
             end = runs_left == 0 ? BatchEnd::bound_spent
-                                 : purge_batch_(older, current, node, epoch, step.census, runs_left);
+                                 : purge_batch_(older, current, node, epoch, step.census, runs_left, chain);
+        }
+        // One push for the node, so its chunks keep the order of the takes over all
+        // of its batches.
+        if (chain.first.is_some()) {
+            purged_chunks_.push_chain(chunk_records_.view(), node,
+                                      std::move(chain.first).expect("the test above found a chunk"),
+                                      std::move(chain.last).expect("the first chunk of a chain set both"));
         }
         if (end == BatchEnd::bound_spent) {
             is_carried = true;
@@ -657,6 +700,8 @@ PurgeStep ChunkSource::purge_step_() noexcept {
     if (!is_carried) {
         static_cast<void>(dirty_epoch_.fetch_add_acq_rel(1));
         step.progress = PurgeProgress::flipped;
+    } else {
+        static_cast<void>(carried_steps_.fetch_add_acq_rel(1));
     }
     purging_.store_release(0);
     return step;
