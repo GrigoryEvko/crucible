@@ -67,25 +67,24 @@
 //   stream.
 //
 // Rate
-//   Single pushes of 8 bytes with single pops or with visits go at 656 M items/s, between two
+//   Single pushes of 8 bytes with single pops or with visits go at 650 M items/s, between two
 //   cores of one L3 group of an EPYC 9754 with 1024 cells.  That is the rate at each place of
-//   the ring in memory.  The SpscRing gives about 210 with pops and 138 with visits there.
-//   Pushes of 16 items with single pops go at 755 against 473, and batches of 16 items at 950
-//   against 693 to 770.
+//   the ring in memory.  The SpscRing gives about 215 with pops and 148 with visits there.
+//   Pushes of 16 items with single pops go at 752 against 453, and batches of 16 items at 965
+//   against 590 to 750.  Pushes of 64 items with visits go at 1950 to 1980.
 //
 // Trip
 //   A trip is one item to the other side and one item back (the trip of
 //   fixy/concurrent/SpscRing.h).  The numbers are medians over four pairs of cores in one
 //   L3 group of an EPYC 9754, with items of 8 bytes, 1024 cells and answers of changing
 //   length.  They stand against the same trip over two SpscRings:
-//     - The work of the answer starts from the item: 234 ns against 236 ns with a pause
-//       after each empty pop, and 252 ns against 283 ns with no pause.
-//     - The work does not need the item, so the core does it ahead: 185 ns against 166 ns
-//       with a pause, and 250 ns against 244 ns with no pause.
-//   With no work at all and a pause, a trip took 172 ns against 116 ns.  A pause takes about
-//   29 ns, so that row shows the place of the pauses.  So a wire takes this ring only when
-//   its tag states a stream (the traffic of fixy/concurrent/WireRing.h), and a dialog that
-//   speaks in turn has the wire of fixy/concurrent/TurnWire.h.
+//     - The work of the answer starts from the item: 236 ns against 235 ns with a pause
+//       after each empty pop, and 248 ns against 251 ns with no pause.
+//     - The work does not need the item, so the core does it ahead: 189 ns against 169 ns
+//       with a pause, and 247 ns against 213 ns with no pause.
+//   With no work at all, a trip takes longer over this ring too.  So a wire takes this ring
+//   only when its tag states a stream (the traffic of fixy/concurrent/WireRing.h), and a
+//   dialog that speaks in turn has the wire of fixy/concurrent/TurnWire.h.
 //
 // Lines ahead
 //   A consumer that pops single items does not ask for many lines at one time.  So
