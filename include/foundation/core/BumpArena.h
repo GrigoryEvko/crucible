@@ -119,8 +119,9 @@
 //       parameter that names the other.  An object of an arena keeps no such
 //       Ref (objects of an arena), so no link goes from one arena to the other.
 //     - The scope brand of with_bump_arena.  The arena lives in the frame of
-//       the door, the result of the body holds no borrow and names no brand
-//       of the scope, and the body stores no borrow outside the scope.
+//       the door, the result of the body holds no borrow but a loan of an
+//       outer call and names no brand of the scope, and the body stores no
+//       borrow outside the scope.
 //   make, array and build_array take the arena by a parameter that
 //   CRUCIBLE_LIFETIMEBOUND marks.  So the rule view-escape refuses a return of a Ref or a run of a
 //   local arena.  erase_brand of foundation/core/Ref.h refuses the scope
@@ -1113,12 +1114,14 @@ using bump_scope_result_t = ::foundation::linear::lent_result_t<Body&&, BumpAren
 
 }  // namespace detail
 
-// A result of the body of with_bump_arena: void, or a value that holds no
-// borrow and no value of the brand of the scope (LeavesScope of
-// foundation/core/ScopeMint.h).  The arena ends at the end of the scope, so a
-// borrow of it would dangle.
+// A result of the body of with_bump_arena: void, or a value that borrows only
+// from calls (BorrowsOnlyFromCalls of foundation/core/Choice.h) and holds no
+// value of the brand of the scope (LeavesScope of foundation/core/ScopeMint.h).
+// The arena ends at the end of the scope, so a borrow of it would dangle.  A loan
+// of the arena of an outer scope stays good, because no value that names a call
+// leaves the door of that call.
 template <class Given, class Brand>
-concept BumpScopeResult = std::is_void_v<Given> || (HoldsNoBorrow<Given> && LeavesScope<Given, Brand>);
+concept BumpScopeResult = std::is_void_v<Given> || (BorrowsOnlyFromCalls<Given> && LeavesScope<Given, Brand>);
 
 // The body of with_bump_arena: it takes the arena of the scope by reference
 // with no throw, it holds no linear value by value, because the door calls it
@@ -1165,7 +1168,7 @@ template <class... Refused, class Marker, class Body, ::foundation::brand::IsBra
 void with_bump_arena(Marker allocation, ArenaBlockSize block_size, Body&& body) =
     delete("a body of with_bump_arena takes the arena with no throw, and the end of the scope of with_bump_arena "
            "ends the arena, so the result of the body holds no reference and no address, and it names no brand of "
-           "the arena: give a plain value");
+           "the arena: give a plain value, or a Ref of the arena of an outer scope");
 
 // A body that holds a linear value by value binds to this overload, so the
 // refusal gives its reason.  The overload tests no call, as the twin of

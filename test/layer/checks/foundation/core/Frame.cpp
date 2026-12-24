@@ -2,16 +2,24 @@
 
 #include <foundation/core/Frame.h>
 
+#include <foundation/Brand.h>
+#include <foundation/Closure.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Branded.h>
+#include <foundation/core/BumpArena.h>
 #include <foundation/core/CallRef.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Grow.h>
+#include <foundation/core/Link.h>
 #include <foundation/core/List.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/ScopeMint.h>
 #include <foundation/core/Text.h>
 #include <foundation/core/Verbs.h>
+#include <foundation/effects/Effect.h>
+#include <foundation/permissions/SharedPermission.h>
 
 #include <cstddef>
 #include <type_traits>
@@ -103,6 +111,94 @@ static_assert(!FrameResult<int&, CheckBrand> && !FrameResult<int*, CheckBrand>);
 static_assert(!FrameResult<RefMut<int, CheckBrand>, CheckBrand> && !FrameResult<ViewMut<int, CheckBrand>, CheckBrand>);
 static_assert(!FrameResult<Option<Ref<int, CheckBrand>>, CheckBrand> && !FrameResult<View<int>, CheckBrand>);
 static_assert(!FrameResult<Proof<CheckBrand>, CheckBrand> && !FrameResult<CheckBrand, CheckBrand>);
+
+// A loan of an outer call leaves the frame of an inner call: a Ref, a Link or a run
+// whose owner has the brand of the outer call, also in an Option or a Record.  A
+// loan of the inner call does not.  A borrow that is no loan of a call does not
+// either: a View, a pointer, a unique borrow, and a Ref with the erased brand or with
+// the fresh brand of an object.  A brand that only names the outer call in an
+// argument makes no loan of it: the brand of an object that states the call, and the
+// brand of an element of a branded view.
+consteval bool gives_only_a_loan_of_an_outer_call() {
+    using Outer = CRUCIBLE_SCOPE_BRAND;
+    using Inner = CRUCIBLE_SCOPE_BRAND;
+    using Object = CRUCIBLE_FRESH_BRAND;
+    bool const gives_outer = FrameResult<Ref<int, Outer>, Inner> && FrameResult<ArenaRun<int, Outer>, Inner>
+                          && FrameResult<Link<int, Outer>, Inner> && FrameResult<Option<Ref<int, Outer>>, Inner>
+                          && FrameResult<Record<int, Ref<int const, Outer>>, Inner>;
+    bool const gives_inner = FrameResult<Ref<int, Inner>, Inner> || FrameResult<Option<Ref<int, Inner>>, Inner>
+                          || FrameResult<Record<Ref<int, Outer>, Ref<int, Inner>>, Inner>;
+    using Erased = ::foundation::brand::DefaultBrand;
+    bool const gives_no_loan = FrameResult<Ref<int, Erased>, Inner> || FrameResult<Ref<int, Object>, Inner>
+                            || FrameResult<View<int>, Inner> || FrameResult<int*, Inner>
+                            || FrameResult<Ref<int, Outer>&, Inner>
+                            || FrameResult<Record<Ref<int, Outer>, View<int>>, Inner>
+                            || FrameResult<RefMut<int, Outer>, Inner> || FrameResult<ViewMut<int, Outer>, Inner>;
+    bool const gives_a_named_call =
+        FrameResult<Ref<int, BrandedElement<Outer>>, Inner> || FrameResult<Ref<int, ScopedObjectBrand<Outer>>, Inner>;
+    return gives_outer && !gives_inner && !gives_no_loan && !gives_a_named_call;
+}
+static_assert(gives_only_a_loan_of_an_outer_call());
+
+// A guard of a share holds a Ref of the state of its pool, and the pool can be a
+// local object of the inner call.  So a guard on the brand of the outer call holds
+// no loan of that call.
+struct ShareTag final {
+    using permission_row = ::foundation::effects::Row<>;
+};
+consteval bool keeps_a_guard_beside_its_pool() {
+    using Outer = CRUCIBLE_SCOPE_BRAND;
+    return !BorrowsOnlyFromCalls<::foundation::permissions::SharedPermissionGuard<ShareTag, Outer>>;
+}
+static_assert(keeps_a_guard_beside_its_pool());
+
+// No value that names a call leaves the door of that call.  FrameResult reads no
+// order of the calls because of this rule.  The type of such a value names the call,
+// and only code inside the call can name that type.  So the value has two ways out:
+// a result, which takes its type from the body, and a place whose type hides the
+// type of its content.  Each of these holds the rule:
+//
+//   Result of a door            LeavesScope of foundation/core/ScopeMint.h
+//   Object of an arena          ArenaKeeps of foundation/core/BumpArena.h
+//   Erased call                 HoldsNoScopeBrand of foundation/core/CallRef.h
+//   Thread that no frame joins  rule 4 of foundation/Closure.h
+//   Static or thread storage    the rule brand-escape of the quarantine plugin
+//                               (neg_branded_scope_static_local,
+//                               neg_heap_scope_block_in_static)
+//
+// Three more gates stand beside the rule, and they do not hold it:
+//
+//   StoresNoBorrowOutside       A captured place of the caller names the type of its
+//                               content, so it takes no value of the call.  The gate
+//                               refuses a borrow that names no call, such as a View.
+//   Sendable, SendableBeside    The door joins the thread before the call ends, so
+//                               the thread can hold a value of the call.
+//   SendableOwned               It refuses each borrow.  The door that asks it
+//                               names the type of the value.
+//
+// A door that keeps a value and hides its type holds the rule too.  Write its gate
+// into this list and into the function below.
+template <class Held>
+struct HoldsOne final {
+    Held held;
+    void operator()() const noexcept {}
+};
+struct[[= ::foundation::brand::arena_family_brand{}]] ListFamily final {};
+template <class Held, class Brand>
+consteval bool leaves_its_call() {
+    using Body = HoldsOne<Held>;
+    constexpr ::foundation::closure::DoorPolicy escapes{::foundation::closure::Crossing::Escapes,
+                                                        ::foundation::closure::QttGrade::One};
+    return LeavesScope<Held, Brand> || LeavesScope<Body, Brand> || ArenaKeeps<Held, ListFamily>
+        || ArenaKeeps<Body, ListFamily> || HoldsNoScopeBrand<Body>
+        || ::foundation::closure::check_closure(^^Body, escapes, "escapes").is_admitted();
+}
+consteval bool keeps_each_value_of_a_call_inside_it() {
+    using Scope = CRUCIBLE_SCOPE_BRAND;
+    return !leaves_its_call<Ref<int, Scope>, Scope>() && !leaves_its_call<ArenaRun<int, Scope>, Scope>()
+        && !leaves_its_call<BrandedIndex<Scope>, Scope>() && !leaves_its_call<Ref<int, BrandedElement<Scope>>, Scope>();
+}
+static_assert(keeps_each_value_of_a_call_inside_it());
 
 // ── The frame door of an owner ────────────────────────────────────────
 

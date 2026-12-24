@@ -439,6 +439,14 @@ struct MarkedBrandTest final {
     return is_marked_brand_(type, ^^::foundation::brand::scope_brand);
 }
 
+// True for the scope brand of a call itself: the closure of CRUCIBLE_SCOPE_BRAND.
+// A specialization that names one in an argument, such as RowViewBrand or
+// BrandedElement, is a scope brand and not the brand of a call.  It tells a fact
+// that the call proved, and it tells no life of an object.
+[[nodiscard]] consteval bool is_call_brand_(std::meta::info type) {
+    return is_scope_brand_(type) && !std::meta::has_template_arguments(std::meta::remove_cv(type));
+}
+
 // True for a fresh brand (is_marked_brand_).
 [[nodiscard]] consteval bool is_fresh_brand_(std::meta::info type) {
     return is_marked_brand_(type, ^^::foundation::brand::fresh_brand);

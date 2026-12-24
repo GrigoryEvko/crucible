@@ -75,10 +75,10 @@
 //
 // A body of the first form that gives void gives the owner back alone.  A
 // body that gives a value gives a Record of the value and the owner.  The
-// value holds no borrow and names no brand of the frame (FrameResult of
-// foundation/core/Choice.h), so no unique borrow leaves its frame through
-// the return.  The bodies and the arms of the other two forms give their
-// result, under the same rule.
+// value holds no borrow but a loan of an outer call, and it names no brand of the
+// frame (FrameResult of foundation/core/Choice.h), so no unique borrow leaves its
+// frame through the return.  The bodies and the arms of the other two forms give
+// their result, under the same rule.
 //
 // Two forms of an owner
 //   A move of an owner on the heap takes a pointer and a count, so its frame

@@ -5264,6 +5264,21 @@ foundation_neg_compile_test(neg_core_bump_arena_ref_of_dead_arena
 foundation_neg_compile_test(neg_core_bump_arena_scope_gives_ref
   "use of deleted function .void foundation::core::with_bump_arena\\(Marker, ArenaBlockSize, Body&&\\)"
   "the end of the scope of with_bump_arena ends the arena, so the result of the body holds no reference")
+# A loan of an outer call leaves the scope of an arena and the frame of an owner.  A
+# loan of the inner call, a Ref of a local object and a Ref of an element of a local
+# array do not, also when they name the outer call in a brand_type or in an argument.
+foundation_neg_compile_test(neg_core_bump_arena_scope_gives_both_loans
+  "use of deleted function .void foundation::core::with_bump_arena\\(Marker, ArenaBlockSize, Body&&\\)"
+  "it names no brand of the arena: give a plain value, or a Ref of the arena of an outer scope")
+foundation_neg_compile_test(neg_core_bump_arena_scope_gives_an_element_of_a_local
+  "use of deleted function .void foundation::core::with_bump_arena\\(Marker, ArenaBlockSize, Body&&\\)"
+  "it names no brand of the arena: give a plain value, or a Ref of the arena of an outer scope")
+foundation_neg_compile_test(neg_core_keyed_frame_gives_a_ref_of_a_local
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_mut\\(Body&&\\) &"
+  "the result of a frame door leaves the frame, so it holds no reference and no address")
+foundation_neg_compile_test(neg_core_keyed_frame_gives_an_element_of_a_local
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_mut\\(Body&&\\) &"
+  "the result of a frame door leaves the frame, so it holds no reference and no address")
 # The block size of an arena is above zero by its type: a constant of zero
 # bytes and a size of run time do not convert to ArenaBlockSize.
 foundation_neg_compile_test(neg_core_arena_block_size_zero

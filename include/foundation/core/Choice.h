@@ -1478,16 +1478,25 @@ template <class Arm, class Payload>
 }
 
 // The predicate "a value of the type holds a borrow" on the walk engine of
-// foundation/core/TypeWalk.h.  Three gates of the base ask it, each with a
+// foundation/core/TypeWalk.h.  Four gates of the base ask it, each with a
 // rule of its own for what a borrow is.  The region of a node is the rule, and
 // each part stays in the region of its parent.
 //
-//   in_result  a value that leaves a call (HoldsNoBorrow)
-//   in_bytes   a value whose bytes name no object outside them (holds_address_)
-//   in_arena   an object that an arena keeps (ArenaKeeps of
-//              foundation/core/BumpArena.h)
+//   in_result      a value that leaves a call (HoldsNoBorrow)
+//   in_bytes       a value whose bytes name no object outside them
+//                  (holds_address_)
+//   in_arena       an object that an arena keeps (ArenaKeeps of
+//                  foundation/core/BumpArena.h)
+//   in_outer_call  a value that leaves a call and can hold a loan of an outer
+//                  call (BorrowsOnlyFromCalls)
 //
-// What each rule does with a node.  "Its parts" is each base and each member.
+// in_outer_call is the rule of in_result with one difference.  A class that
+// states a refers mark passes when the brand of its owner (owner_brand of
+// foundation/core/TypeParts.h) is the brand of a call (is_call_brand_ of that
+// header).
+//
+// What each other rule does with a node.  "Its parts" is each base and each
+// member.
 //
 //   Node                              in_result           in_bytes      in_arena
 //   Reference member                  hit                 hit           hit
@@ -1558,6 +1567,7 @@ struct HoldsBorrow {
     static constexpr WalkRegion in_result = WalkRegion::first;
     static constexpr WalkRegion in_bytes = WalkRegion::second;
     static constexpr WalkRegion in_arena = WalkRegion::third;
+    static constexpr WalkRegion in_outer_call = WalkRegion::fourth;
 
     std::meta::info keeper{};
     std::meta::info cut{};
@@ -1680,8 +1690,12 @@ struct HoldsBorrow {
         if (is_sum_(type)) return lists_payloads_(walk, node);
         if (is_closure_class_(type)) return lists_held_(walk, node);
         TypeParts const parts = walk.open(node);
-        if (parts.is_borrow) return true;
-        if (node.region == in_result && parts.is_storage_owner) return lists_owned_(walk, parts, in_result);
+        if (parts.is_borrow) {
+            bool const is_loan_of_a_call =
+                parts.owner_brand != std::meta::info{} && is_call_brand_(std::meta::dealias(parts.owner_brand));
+            return node.region != in_outer_call || !is_loan_of_a_call;
+        }
+        if (node.region != in_bytes && parts.is_storage_owner) return lists_owned_(walk, parts, node.region);
         // An owner that holds its value in its own raw words, such as a Lazy,
         // has no member of the type of the value, so in_bytes reads its type
         // arguments too.
@@ -1960,6 +1974,27 @@ template <class Given>
 concept HoldsNoBorrow =
     std::is_arithmetic_v<Given> || std::is_enum_v<Given> || std::is_void_v<Given> || !detail::holds_borrow_(^^Given);
 
+// A value whose each borrow is a loan of a call: a Ref, a Link or an ArenaRun
+// whose owner has the brand of a call (HoldsBorrow in in_outer_call).  A value
+// with no borrow passes with no second walk.  A reference, an address, a View and
+// a Ref with the erased brand or with the fresh brand of an object are no such
+// loan.  A Ref whose brand only names a call in an argument, such as
+// ScopedObjectBrand and BrandedElement, is none either.  A value that holds one of
+// them does not pass.
+//
+// The concept reads no order of the calls, because of one rule: no value that
+// names a call leaves the door of that call.  So each call that a value names is
+// still open while a program holds the value.  At the end of a call, LeavesScope
+// of foundation/core/ScopeMint.h refuses a value that names that call.  Each
+// other call that the value names is still open, so it encloses the call that
+// ends, and its loan stays good.  The check file of foundation/core/Frame.h lists
+// each place that holds the rule.
+template <class Given>
+concept BorrowsOnlyFromCalls =
+    HoldsNoBorrow<Given>
+    || (!std::is_reference_v<Given>
+        && detail::is_clear_named_root_<detail::HoldsBorrow>(^^Given, detail::HoldsBorrow::in_outer_call));
+
 // A result of a door that borrows no part of an object that the door ends,
 // such as the payload of an rvalue match and its arms (the ends).  A borrow of
 // such a part would dangle.  A result that holds no borrow passes with no
@@ -2059,15 +2094,17 @@ concept StoresNoBorrowOfPart = !detail::stores_borrow_of_part_(
     std::is_lvalue_reference_v<Body> ? detail::BodyForm::named : detail::BodyForm::unnamed, ^^detail::EndList<Ends...>);
 
 // A result of the body of a frame door (foundation/core/Frame.h): void, or a
-// value that holds no borrow, holds no value of the brand of the frame
-// (LeavesScope of foundation/core/ScopeMint.h) and fits a Record.  The door
-// gives the value and the owner back in one Record, so the value leaves the
-// frame.  A unique borrow or a Ref of the frame in it would outlive the frame,
-// and so would a brand that proves something about the frame.  A const value
-// goes into the Record with no const.
+// value that borrows only from calls (BorrowsOnlyFromCalls), holds no value of
+// the brand of the frame (LeavesScope of foundation/core/ScopeMint.h) and fits a
+// Record.  The door gives the value and the owner back in one Record, so the
+// value leaves the frame.  A unique borrow or a Ref of the frame in it would
+// outlive the frame, and so would a brand that proves something about the frame.
+// A loan of an outer call stays good, because no value that names a call leaves
+// the door of that call.  A const value goes into the Record with no const.
 template <class Given, class Brand>
-concept FrameResult = std::is_void_v<Given>
-                   || (HoldsNoBorrow<Given> && LeavesScope<Given, Brand> && RecordElement<std::remove_cv_t<Given>>);
+concept FrameResult =
+    std::is_void_v<Given>
+    || (BorrowsOnlyFromCalls<Given> && LeavesScope<Given, Brand> && RecordElement<std::remove_cv_t<Given>>);
 
 namespace detail {
 

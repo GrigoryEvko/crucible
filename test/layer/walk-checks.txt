@@ -165,6 +165,7 @@ foundation/core/CaptureStore.cpp | 2.4 | ::foundation::transfer::door_probe_cont
 foundation/core/Choice.cpp | 11.3 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/ClassFamily.cpp | 0.3 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Columns.cpp | 1.7 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/Frame.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/HandoffSlot.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Immortal.cpp | 0.0 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/KeyWalk.cpp | 2.4 | ::foundation::transfer::door_probe_contexts, unknown

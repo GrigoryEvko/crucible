@@ -11,8 +11,10 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/Branded.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Keyed.h>
 #include <foundation/core/Link.h>
 #include <foundation/core/Quantity.h>
+#include <foundation/core/Record.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/SmallList.h>
@@ -181,6 +183,52 @@ void test_array_fills_each_element() {
         for (Pair const& element : pairs.view()) {
             CRUCIBLE_FATAL_INVARIANT(element.key == 2 && element.count == 0);
         }
+    });
+}
+
+// A loan of an outer call leaves an inner call, because the outer call is still
+// open.  The inner call is the scope of a second arena, the frame of an array, and
+// the frame of an Option whose body captures nothing: there the loan comes from the
+// value that the door lends.
+void test_loan_of_an_outer_scope_leaves_an_inner_call() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    ::foundation::core::with_bump_arena(alloc, Bytes{4096}, [alloc](auto& outer) noexcept {
+        auto const loan = outer.template make<std::uint32_t>(alloc, 7U);
+        using Loan = std::remove_const_t<decltype(loan)>;
+
+        // The inner scope adds a number of its own arena to the object of the loan.
+        Loan const given = ::foundation::core::with_bump_arena(alloc, Bytes{4096}, [loan, alloc](auto& inner) noexcept {
+            *loan += *inner.template make<std::uint32_t>(alloc, 5U);
+            return loan;
+        });
+        CRUCIBLE_FATAL_INVARIANT(::foundation::core::same_object(given, loan) && *loan == 12);
+        *loan = 7;
+
+        // A run in an Option and a Ref in a Record leave too.
+        auto const count_kept_run = [alloc]<class Brand>(ArenaRun<std::uint32_t, Brand> run) noexcept {
+            ArenaRun<std::uint32_t const, Brand> const numbers = run;
+            auto kept = ::foundation::core::with_bump_arena(
+                alloc, Bytes{4096}, [numbers](auto&) noexcept { return ::foundation::core::some(numbers); });
+            return std::move(kept).expect("the scope gives the run").size();
+        };
+        CRUCIBLE_FATAL_INVARIANT(count_kept_run(outer.template array<std::uint32_t>(alloc, 4, 11)) == 4);
+        auto const [count, beside] = ::foundation::core::with_bump_arena(
+            alloc, Bytes{4096}, [loan](auto&) noexcept { return ::foundation::core::Record{std::uint32_t{3}, loan}; });
+        CRUCIBLE_FATAL_INVARIANT(count == 3 && *beside == 7);
+
+        auto holder = ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<int, 4>);
+        Loan const from_frame = holder.with_mut([loan](auto run) noexcept {
+            for (int& element : run) {
+                element = 1;
+            }
+            return loan;
+        });
+        CRUCIBLE_FATAL_INVARIANT(::foundation::core::same_object(from_frame, loan));
+
+        auto held = ::foundation::core::Option<Loan>::some(loan);
+        Loan const from_value =
+            held.with_mut([](auto lent) noexcept { return Loan{*lent}; }, [loan]() noexcept { return loan; });
+        CRUCIBLE_FATAL_INVARIANT(::foundation::core::same_object(from_value, loan));
     });
 }
 
@@ -848,6 +896,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPl
     test_make_builds_the_object();
     test_ref_of_an_object_of_a_scope_has_the_brand_of_its_arena();
     test_array_fills_each_element();
+    test_loan_of_an_outer_scope_leaves_an_inner_call();
     test_window_keeps_the_run();
     test_empty_array_takes_no_bytes();
     test_build_array_builds_each_element();
