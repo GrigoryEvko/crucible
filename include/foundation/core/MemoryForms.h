@@ -14,6 +14,9 @@
 //   compare_bytes_(left, right, size) the difference of the first two
 //                                     different bytes as unsigned char, as an
 //                                     int, or 0 for equal ranges
+//   copy_by_builtin_<Relation>(to, from, size)
+//   fill_by_builtin_(to, value, size) the builtin of GCC, for a typed entry in
+//                                     its caller
 //
 // Size classes
 //   A class of at most 16 bytes takes two words of 8, 4 or 2 bytes, one at
@@ -58,9 +61,9 @@
 // width.  GCC gives a template the canonical type of a type argument, which
 // drops the alignment of 1 and may_alias of a typedef.  A helper over a type
 // argument then gives an aligned move, which faults at an address that is
-// no multiple of the width.  No form copies an aggregate or calls a builtin
-// of the copy, so GCC cannot turn a form into a call of the C symbol that it
-// implements.  The unit of the symbols also compiles with -ffreestanding and
+// no multiple of the width.  No form of a C symbol copies an aggregate or calls
+// a builtin of the copy, so GCC cannot turn a form into a call of the C symbol
+// that it implements.  The unit of the symbols also compiles with -ffreestanding and
 // -fno-tree-loop-distribute-patterns (CMakeLists.txt), so no loop becomes
 // such a call either.
 //
@@ -1144,6 +1147,48 @@ template <StoreClass Store = StoreClass::by_start_fact>
         fill_long_<Store == StoreClass::past_caches ? LoopStores::past_caches : LoopStores::through_caches>(to, chunk,
                                                                                                             size);
     }
+}
+
+// The builtins of a typed entry
+//
+// GCC knows each builtin: it gives its target back, it writes only its target,
+// and it keeps no address.  So the caller of a builtin saves fewer registers than
+// the caller of a body that GCC does not know.  GCC can also learn the count of a
+// run after it inlines a door, such as the count of a window of a fixed extent.
+// It then expands the builtin into units in line: up to 16 chunks for a copy of
+// two runs apart and for a fill, and up to 256 bytes for a copy of two runs that
+// can overlap.  Each other builtin is a call of the C symbol.  The symbol memmove
+// runs copy_bytes_ and the symbol memset runs fill_bytes_, so a copy of two runs
+// that can overlap and a fill through the caches always take the builtin.  No form
+// of a C symbol calls these functions.
+
+// The most bytes of a run of a known count that takes the builtin although a body
+// exists for its facts: a copy of two runs apart, and a fill past the caches.  A
+// run past the caches of more than eight chunks keeps the stores of its class.
+template <StoreClass Store>
+inline constexpr std::size_t kKnownRunBytes = (Store == StoreClass::past_caches ? 8 : 16) * kMemoryChunkBytes;
+
+// The most bytes of a constant count whose copy takes its pieces in line
+// (CopyPiece): eight chunks, and at most 256 bytes for two runs that can
+// overlap, as the builtin.  The copy of such runs loads each piece before the
+// first store, so a longer one would fill the registers of its caller.
+template <RunRelation Relation>
+inline constexpr std::size_t kConstantRunBytes =
+    Relation == RunRelation::may_overlap && 8 * kMemoryChunkBytes > 256 ? 256 : 8 * kMemoryChunkBytes;
+
+// The copy of size bytes with the builtin of the relation of its two runs.
+template <RunRelation Relation>
+[[gnu::always_inline]] inline void copy_by_builtin_(unsigned char* to, unsigned char const* from,
+                                                    std::size_t size) noexcept {
+    if constexpr (Relation == RunRelation::apart) {
+        __builtin_memcpy(to, from, size);
+    } else {
+        __builtin_memmove(to, from, size);
+    }
+}
+
+[[gnu::always_inline]] inline void fill_by_builtin_(unsigned char* to, unsigned char value, std::size_t size) noexcept {
+    __builtin_memset(to, value, size);
 }
 
 // The difference of two bytes as unsigned char.

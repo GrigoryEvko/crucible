@@ -33,9 +33,9 @@
 //                 door gives as apart overlap (MemoryProfile of
 //                 foundation/core/MemoryForms.h)
 //   StoreClass    the stores of a long copy or fill
-//   may_overlap with past_caches does not compile: a store past the caches
-//   can go behind a load of the same copy.  The floor derives the direction
-//   of a copy, so a door gives none.
+//   may_overlap takes the class of the start fact only: a store past the
+//   caches can go behind a load of the same copy.  The floor derives the
+//   direction of a copy, so a door gives none.
 //
 // Object
 //   Each entry reads the size that GCC knows of the object of each run at its
@@ -55,9 +55,19 @@
 //   A constant count of at most eight chunks takes its pieces in line, each byte
 //   in one piece (CopyPiece of foundation/core/MemoryForms.h).  So a reader that
 //   takes the same pieces right after the copy waits for no store.  Two runs
-//   apart store each piece before they load the next one, and two runs that can
-//   overlap load each piece before the first store.  Each other call is a call of
-//   a body of foundation/core/MemoryBodies.h.  Complexity: linear in the bytes.
+//   apart store each piece before they load the next one.  Two runs that can
+//   overlap load each piece before the first store, up to 256 bytes
+//   (kConstantRunBytes).
+//
+//   A copy of two runs that can overlap and a fill through the caches take the
+//   builtin of GCC, which stands in line for a small count that GCC knows, also
+//   when it knows the count only after it inlines a door (the builtins of a typed
+//   entry in foundation/core/MemoryForms.h).  A copy of two runs apart takes the
+//   builtin for such a count (is_known_count_ of foundation/core/MemoryCalls.h,
+//   which keeps both arms).  The builtin overlaps two moves at some counts, such
+//   as 28 and 56 bytes, and a reader then waits.  A door with the count in its
+//   type calls copy_fixed for this reason.  Each other call is a call of a body
+//   that foundation/core/MemoryCalls.h declares.  Complexity: linear in the bytes.
 //
 //   copy_short always stands in line, for a run of at most 128 bytes whose
 //   count GCC does not know, such as a push of some items into a ring.  An
@@ -69,6 +79,7 @@
 
 #include <foundation/core/CopyElement.h>
 #include <foundation/core/MemoryBodies.h>
+#include <foundation/core/MemoryCalls.h>
 #include <foundation/core/MemoryFacts.h>
 #include <foundation/core/MemoryForms.h>
 
@@ -247,24 +258,26 @@ template <std::size_t Bytes, RunRelation Relation, core::detail::ByteCopyElement
         detail::check_source_(from, Bytes);
         if constexpr (Bytes == 0) {
             return;
-        } else if constexpr (Bytes <= 8 * detail::kMemoryChunkBytes) {
+        } else if constexpr (Bytes <= detail::kConstantRunBytes<Relation>) {
             detail::check_relation_<Relation>(detail::bytes_of_run_(to), detail::bytes_of_run_(from), Bytes);
             if constexpr (Relation == RunRelation::apart) {
                 detail::copy_apart_constant_<Bytes>(detail::bytes_of_run_(to), detail::bytes_of_run_(from));
             } else {
                 detail::copy_constant_<Bytes>(detail::bytes_of_run_(to), detail::bytes_of_run_(from));
             }
-        } else if constexpr (Relation == RunRelation::apart) {
-            detail::copy_apart_by_fact_out_(detail::bytes_of_run_(to), detail::bytes_of_run_(from), Bytes);
+        } else if constexpr (Relation == RunRelation::may_overlap
+                             || Bytes <= detail::kKnownRunBytes<StoreClass::by_start_fact>) {
+            detail::check_relation_<Relation>(detail::bytes_of_run_(to), detail::bytes_of_run_(from), Bytes);
+            detail::copy_by_builtin_<Relation>(detail::bytes_of_run_(to), detail::bytes_of_run_(from), Bytes);
         } else {
-            detail::move_bytes_out_(detail::bytes_of_run_(to), detail::bytes_of_run_(from), Bytes);
+            detail::copy_apart_by_fact_out_(detail::bytes_of_run_(to), detail::bytes_of_run_(from), Bytes);
         }
     }
 }
 
 // Copies count elements.
 template <RunRelation Relation, StoreClass Store = StoreClass::by_start_fact, core::detail::ByteCopyElement T>
-    requires(Relation == RunRelation::apart || Store != StoreClass::past_caches)
+    requires(Relation == RunRelation::apart || Store == StoreClass::by_start_fact)
 [[gnu::always_inline]] constexpr void copy_run(T* to, T const* from, std::size_t count) noexcept {
     if consteval {
         detail::copy_elements_<Relation>(to, from, count);
@@ -275,7 +288,10 @@ template <RunRelation Relation, StoreClass Store = StoreClass::by_start_fact, co
         detail::check_target_(to, size);
         detail::check_source_(from, size);
         if constexpr (Relation == RunRelation::may_overlap) {
-            detail::move_bytes_out_(target, source, size);
+            detail::copy_by_builtin_<Relation>(target, source, size);
+        } else if (detail::is_known_count_(size) && size <= detail::kKnownRunBytes<Store>) {
+            detail::check_relation_<Relation>(target, source, size);
+            detail::copy_by_builtin_<Relation>(target, source, size);
         } else if constexpr (Store == StoreClass::by_start_fact) {
             detail::copy_apart_by_fact_out_(target, source, size);
         } else if constexpr (Store == StoreClass::through_caches) {
@@ -325,10 +341,11 @@ template <StoreClass Store = StoreClass::by_start_fact, ByteRunElement T>
     } else {
         detail::check_target_(to, count);
         unsigned char const byte = __builtin_bit_cast(unsigned char, value);
-        if constexpr (Store == StoreClass::past_caches) {
-            detail::fill_past_caches_out_(detail::bytes_of_run_(to), byte, count);
+        if (Store != StoreClass::past_caches
+            || (detail::is_known_count_(count) && count <= detail::kKnownRunBytes<Store>)) {
+            detail::fill_by_builtin_(detail::bytes_of_run_(to), byte, count);
         } else {
-            detail::fill_bytes_out_(detail::bytes_of_run_(to), byte, count);
+            detail::fill_past_caches_out_(detail::bytes_of_run_(to), byte, count);
         }
     }
 }

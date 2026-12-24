@@ -22,6 +22,7 @@
 #include <foundation/core/Algorithms.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/MemoryBodies.h>
+#include <foundation/core/MemoryRuns.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Text.h>
 
@@ -79,13 +80,19 @@ enum class NameTest : std::uint8_t {
     by_equality
 };
 
+// The doors that write zero to a count of bytes and ask GCC for the count.
+enum class ZeroDoor : std::uint8_t {
+    clear_kept,
+    fill_past_caches,
+};
+
 // The names of the static objects of the probes.
 template <NameTest Test, std::size_t Number>
 struct NameProbe;
 template <std::size_t Number>
 struct ViewProbe;
-template <std::size_t Number>
-struct ClearProbe;
+template <ZeroDoor Door, std::size_t Number>
+struct ZeroProbe;
 
 // The value of a name, or no value when the list does not hold it.
 template <NameTest Test, std::size_t Number>
@@ -168,24 +175,31 @@ using MarkedWords = FixedArray<std::uint64_t, 8>;
     return MarkedWords{kMark, kMark, kMark, kMark, kMark, kMark, kMark, kMark};
 }
 
-struct ClearPlan {
+struct ZeroPlan {
     std::uint64_t rounds = 0;
     std::uint64_t count = 0;
 };
 
-[[gnu::always_inline]] inline void clear_planned(MarkedWords& words, ClearPlan plan) noexcept {
-    ::foundation::os::clear_kept(static_cast<void*>(__builtin_addressof(words)), plan.count);
+template <ZeroDoor Door>
+[[gnu::always_inline]] inline void write_zeros(MarkedWords& words, ZeroPlan plan) noexcept {
+    if constexpr (Door == ZeroDoor::clear_kept) {
+        ::foundation::os::clear_kept(static_cast<void*>(__builtin_addressof(words)), plan.count);
+    } else {
+        ::foundation::os::fill_run<::foundation::os::StoreClass::past_caches>(
+            static_cast<unsigned char*>(static_cast<void*>(__builtin_addressof(words))), static_cast<unsigned char>(0),
+            plan.count);
+    }
 }
 
-// The count of the marks that stay after a clear at each semicolon of the list.
-template <std::size_t Number>
-[[nodiscard]] inline std::size_t count_marks_after(TextView names, ClearPlan plan) noexcept {
+// The count of the marks that stay after the zeros at each semicolon of the list.
+template <ZeroDoor Door, std::size_t Number>
+[[nodiscard]] inline std::size_t count_marks_after(TextView names, ZeroPlan plan) noexcept {
     std::size_t marks = 0;
     for (char const letter : names) {
         if (letter != ';') continue;
         for (std::uint64_t round = 0; round != plan.rounds; ++round) {
             MarkedWords words = read_marks();
-            clear_planned(words, plan);
+            write_zeros<Door>(words, plan);
             for (std::uint64_t const word : words) {
                 if (word == kMark) ++marks;
             }
@@ -194,16 +208,18 @@ template <std::size_t Number>
     return marks;
 }
 
-template <std::size_t Number>
-[[nodiscard]] inline std::size_t count_marks(ClearPlan plan) noexcept {
-    return count_marks_after<Number>(start_names<ClearProbe<Number>>(), plan);
+template <ZeroDoor Door, std::size_t Number>
+[[nodiscard]] inline std::size_t count_marks(ZeroPlan plan) noexcept {
+    return count_marks_after<Door, Number>(start_names<ZeroProbe<Door, Number>>(), plan);
 }
 
-// The list has four semicolons.  A clear of 24 bytes leaves five of the eight
-// words, and a clear that is gone leaves each word.
-void test_clear_keeps_its_stores() {
-    CRUCIBLE_TEST_ASSERT(kTest, count_marks<0>(ClearPlan{.rounds = 2, .count = 24}) == 4 * 2 * 5);
-    CRUCIBLE_TEST_ASSERT(kTest, count_marks<1>(ClearPlan{.rounds = 1, .count = 64}) == 0);
+// The list has four semicolons.  Zeros in 24 bytes leave five of the eight words,
+// and a write that is gone leaves each word.
+template <ZeroDoor Door>
+void test_zeros_are_written() {
+    CRUCIBLE_TEST_ASSERT(kTest, count_marks<Door, 0>(ZeroPlan{.rounds = 2, .count = 24}) == 4 * 2 * 5);
+    CRUCIBLE_TEST_ASSERT(kTest, count_marks<Door, 1>(ZeroPlan{.rounds = 1, .count = 64}) == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, count_marks<Door, 2>(ZeroPlan{.rounds = 3, .count = 64}) == 0);
 }
 
 }  // namespace
@@ -212,7 +228,8 @@ int main() {
     test_name_is_found<NameTest::by_prefix>();
     test_name_is_found<NameTest::by_equality>();
     test_view_is_equal();
-    test_clear_keeps_its_stores();
+    test_zeros_are_written<ZeroDoor::clear_kept>();
+    test_zeros_are_written<ZeroDoor::fill_past_caches>();
     ::fixy::check::pass(kTest, "test_core_known_count: all tests passed\n");
     return 0;
 }

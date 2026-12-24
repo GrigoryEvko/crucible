@@ -31,8 +31,9 @@
 // ranges apart and the fills past the caches (ApartForms), on the typed
 // entries of foundation/core/MemoryRuns.h (EntryForms) and on the C symbols
 // (SymbolForms).  The phase doors of ApartForms checks the copy and the equal
-// compare of each constant count, each count of the shapes of a short run, and
-// the overlaps that the copy that loads ahead permits.
+// compare of each constant count, a copy_run and a fill_run of each count that
+// GCC knows, each count of the shapes of a short run, and the overlaps that the
+// copy that loads ahead permits.
 //
 // Each check reads each byte of the target and kGuard bytes on each side of
 // it.  Under AddressSanitizer the guards of each range are poisoned, so a
@@ -942,8 +943,8 @@ template <class Forms>
 // The constant counts: each count to 80, and the counts beside an edge of a
 // class at a chunk of 16, 32 or 64 bytes.
 inline constexpr std::size_t kEachConstantTo = 80;
-inline constexpr ::foundation::core::FixedArray<std::size_t, 13> kConstantEdges{96,  97,  127, 128, 129, 191, 192,
-                                                                                255, 256, 257, 384, 511, 512};
+inline constexpr ::foundation::core::FixedArray<std::size_t, 16> kConstantEdges{
+    96, 97, 127, 128, 129, 191, 192, 255, 256, 257, 384, 511, 512, 513, 1024, 1025};
 
 inline constexpr std::size_t kConstantCounts = kEachConstantTo + kConstantEdges.size();
 
@@ -954,32 +955,69 @@ inline constexpr std::size_t kConstantCounts = kEachConstantTo + kConstantEdges.
                                  .expect("a place past the edges names no count"));
 }
 
-// The road of a copy of a constant count of at most eight chunks: the form of two
-// runs that can overlap, and copy_fixed of two runs apart, which has its own form.
+// True for a count that has a form: at most eight chunks.
+[[nodiscard]] constexpr bool has_constant_form(std::size_t size) noexcept { return size <= 8 * kChunkBytes; }
+
+// True for a count of the short list: each count to 33, and each edge.  It keeps the
+// compile of the harness small, for the roads whose bytes another check holds too:
+//   - A copy and a fill of a run whose count GCC knows take the builtin of GCC, so the
+//     harness tests where the entry stops to take it and not each count of the builtin.
+//   - A copy of two runs apart has the pieces of the form of two runs that can overlap,
+//     which takes each count.
+[[nodiscard]] constexpr bool is_listed_count(std::size_t size) noexcept { return size <= 33 || size > kEachConstantTo; }
+
+// The road of a copy of a constant count.  The first one takes each count that has a
+// form, and the other ones take the short list:
+//   form          the form of two runs that can overlap
+//   apart_fixed   copy_fixed of two runs apart, which has a form of its own
+//   apart_run     copy_run of two runs apart, with a count that GCC knows
+//   overlap_run   the same call for two runs that can overlap
 enum class ConstantRoad : std::uint8_t {
     form,
     apart_fixed,
+    apart_run,
+    overlap_run,
 };
 
-// The copy of size bytes through a road of that constant count.  A size of no
-// form copies nothing, which the check of the bytes refuses.  Only this function
-// and the next one hold a body for each count, so the loops of the check compile
+[[nodiscard]] constexpr bool has_road(ConstantRoad road, std::size_t size) noexcept {
+    return road == ConstantRoad::form ? has_constant_form(size) : is_listed_count(size);
+}
+
+// The copy of size bytes through a road of that constant count.  A size with no such
+// road copies nothing, which the check of the bytes refuses.  Only this function
+// and the next two hold a body for each count, so the loops of the check compile
 // one time.
 template <ConstantRoad Road>
 [[gnu::noinline]] void copy_constant_count(Runs runs, std::size_t size) noexcept {
+    using ::foundation::os::RunRelation;
     auto const copy_when = [runs, size]<std::size_t Bytes>(std::integral_constant<std::size_t, Bytes>) noexcept {
-        if constexpr (Bytes > 8 * kChunkBytes) {
+        if constexpr (!has_road(Road, Bytes)) {
             return;
         } else if constexpr (Road == ConstantRoad::apart_fixed) {
-            if (size == Bytes) {
-                ::foundation::os::copy_fixed<Bytes, ::foundation::os::RunRelation::apart>(runs.target, runs.source);
-            }
+            if (size == Bytes) ::foundation::os::copy_fixed<Bytes, RunRelation::apart>(runs.target, runs.source);
+        } else if constexpr (Road == ConstantRoad::apart_run) {
+            if (size == Bytes) ::foundation::os::copy_run<RunRelation::apart>(runs.target, runs.source, Bytes);
+        } else if constexpr (Road == ConstantRoad::overlap_run) {
+            if (size == Bytes) ::foundation::os::copy_run<RunRelation::may_overlap>(runs.target, runs.source, Bytes);
         } else {
             if (size == Bytes) forms::copy_constant_<Bytes>(runs.target, runs.source);
         }
     };
     [&copy_when]<std::size_t... Place>(std::index_sequence<Place...>) noexcept {
         (copy_when(std::integral_constant<std::size_t, constant_count_at(Place)>{}), ...);
+    }(std::make_index_sequence<kConstantCounts>{});
+}
+
+// The fill of size bytes of the target through fill_run with a count that GCC knows.
+template <::foundation::os::StoreClass Store>
+[[gnu::noinline]] void fill_constant_count(Runs runs, unsigned char value, std::size_t size) noexcept {
+    auto const fill_when = [runs, value, size]<std::size_t Bytes>(std::integral_constant<std::size_t, Bytes>) noexcept {
+        if constexpr (is_listed_count(Bytes)) {
+            if (size == Bytes) ::foundation::os::fill_run<Store>(runs.target, value, Bytes);
+        }
+    };
+    [&fill_when]<std::size_t... Place>(std::index_sequence<Place...>) noexcept {
+        (fill_when(std::integral_constant<std::size_t, constant_count_at(Place)>{}), ...);
     }(std::make_index_sequence<kConstantCounts>{});
 }
 
@@ -1020,7 +1058,7 @@ template <ConstantRoad Road>
             ++checks;
         }
     }
-    if constexpr (Road == ConstantRoad::apart_fixed) return checks;
+    if constexpr (Road == ConstantRoad::apart_fixed || Road == ConstantRoad::apart_run) return checks;
     ::foundation::core::FixedArray<std::size_t, 8> const shifts{0, 1, 3, 8, 16, 33, size / 2, size - 1};
     std::size_t const end = 2 * (kGuard + size) + 64;
     for (std::size_t const shift : shifts) {
@@ -1036,6 +1074,28 @@ template <ConstantRoad Road>
                 if (blocks.moving[at] != pattern_at(is_target ? from_first + (at - to_first) : at)) {
                     refuse("move of a constant count", size, to_first, from_first, at);
                 }
+            }
+            ++checks;
+        }
+    }
+    return checks;
+}
+
+// The fill of a constant count at each of kDoorOffsets, with two values.
+template <::foundation::os::StoreClass Store>
+[[nodiscard, gnu::no_sanitize_thread]] std::uint64_t check_constant_fill(Blocks const& blocks,
+                                                                         std::size_t size) noexcept {
+    std::uint64_t checks = 0;
+    for (std::size_t const offset : kDoorOffsets) {
+        for (unsigned char const value : ::foundation::core::FixedArray<unsigned char, 2>{0x00, 0x5A}) {
+            Runs const runs{.target = blocks.first + kGuard + offset};
+            for (std::size_t at = 0; at < size; ++at)
+                runs.target[at] = static_cast<unsigned char>(value ^ 0xFFU);
+            set_guards(runs.target, size);
+            fill_constant_count<Store>(runs, value, size);
+            check_guards("fill of a constant count", runs.target, size, offset, 0);
+            for (std::size_t at = 0; at < size; ++at) {
+                if (runs.target[at] != value) refuse("fill of a constant count", size, offset, 0, at);
             }
             ++checks;
         }
@@ -1073,9 +1133,13 @@ template <ConstantRoad Road>
     std::uint64_t checks = 0;
     for (std::size_t place = 0; place < kConstantCounts; ++place) {
         std::size_t const size = constant_count_at(place);
-        if (size <= 8 * kChunkBytes) {
-            checks += check_constant_copy<ConstantRoad::form>(blocks, size);
+        if (has_constant_form(size)) checks += check_constant_copy<ConstantRoad::form>(blocks, size);
+        if (is_listed_count(size)) {
             checks += check_constant_copy<ConstantRoad::apart_fixed>(blocks, size);
+            checks += check_constant_copy<ConstantRoad::apart_run>(blocks, size);
+            checks += check_constant_copy<ConstantRoad::overlap_run>(blocks, size);
+            checks += check_constant_fill<::foundation::os::StoreClass::by_start_fact>(blocks, size);
+            checks += check_constant_fill<::foundation::os::StoreClass::past_caches>(blocks, size);
         }
         if (size <= forms::kEqualConstantBytes) checks += check_constant_equal(blocks, size);
     }
