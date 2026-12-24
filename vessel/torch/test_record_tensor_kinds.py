@@ -18,16 +18,19 @@ The zoo, one child process for each kind, so an abort ends only the child:
                tensor has the keys of a normal tensor and no version counter,
                so a read of its version raises an error of c10
     refused    nested, jagged, fake with and without a shape environment, a
-               view of a symbolic fake tensor, meta, sparse COO and CSR,
-               quantized, MKLDNN, functional, a subclass with
-               __torch_dispatch__ over a real storage, a wrapper subclass, a
-               wrapper subclass whose Python sizes raise, one whose Python
-               sizes differ from the sizes that it stores, vmap and grad of
-               torch.func, and a copy-on-write tensor.  The record counts each
-               refusal under the kind, and the ops give the eager result.  A
-               tensor with the Python key routes its ops through Python below
+               view of a symbolic fake tensor, a fake tensor of C++, one that
+               another thread made, a view that a Meta kernel makes of it,
+               meta, sparse COO and CSR, quantized, MKLDNN, functional, a
+               subclass with __torch_dispatch__ over a real storage, a wrapper
+               subclass, a wrapper subclass whose Python sizes raise, one whose
+               Python sizes differ from the sizes that it stores, vmap and grad
+               of torch.func, and a copy-on-write tensor.  The record counts
+               each refusal under the kind, and the ops give the eager result.
+               A tensor with the Python key routes its ops through Python below
                the recorder, so a replay that calls the kernels of ATen would
                skip that code, and the record refuses each such tensor
+    threads    a task that TorchScript runs on another thread takes the state of
+               its caller, and the record takes no op of it
     policies   a subclass with no __torch_dispatch__ and with a size, a stride
                or a device policy.  The program catches the RuntimeError that
                eager PyTorch gives it, and the session goes on
@@ -96,11 +99,13 @@ with CrucibleNative() as ctx:
         if ctx.is_compiled() and len(results) >= 4:
             break
     is_compiled = ctx.is_compiled()
+    region_ops = ctx.active_num_ops()
 refusals = {{name: count for name, count in ctx.tensor_refusals().items() if count != 0}}
 is_each_result_eager = all(is_same(result, eager) for result in results)
 del results
 gc.collect()
 print(f"compiled: {{is_compiled}}", flush=True)
+print(f"region ops: {{region_ops}}", flush=True)
 print(f"each result is eager: {{is_each_result_eager}}", flush=True)
 print("refusals: " + json.dumps(refusals), flush=True)
 print("the child ended", flush=True)
@@ -139,6 +144,8 @@ class Case:
             session refuses no tensor
         must_replay: True when the session must replay a region of the ops
         iterations: The most iterations of the session
+        has_no_region: True when the record must hold no op of the body, also none inside a kernel, so the session has no
+            region
     """
 
     setup: str
@@ -146,10 +153,48 @@ class Case:
     refused_kind: str | None
     must_replay: bool = False
     iterations: int = 3
+    has_no_region: bool = False
 
 
 MLP = "model = nn.Sequential(nn.Linear(64, 64), nn.ReLU(), nn.Linear(64, 8)).eval()\ninputs = torch.randn(16, 64)"
 FAKE = "from torch._subclasses.fake_tensor import FakeTensorMode"
+# A fake tensor of C++ is no Python subclass.  It has the key Fake beside the key of its fake device, such as CPU.
+CPP_FAKE = """from torch._subclasses.fake_tensor import CppFakeTensorMode
+mode = CppFakeTensorMode()
+with mode:
+    fake = torch.ones(4, 4)
+"""
+# The same mode and tensor, made on another thread than the one of the session.
+CPP_FAKE_OF_A_THREAD = """import threading
+from torch._subclasses.fake_tensor import CppFakeTensorMode
+
+def make():
+    global mode, fake
+    mode = CppFakeTensorMode()
+    with mode:
+        fake = torch.ones(4, 4)
+
+maker = threading.Thread(target=make)
+maker.start()
+maker.join()
+"""
+# Ops that TorchScript runs in a task on another thread, which takes the thread state of the caller: the mode of a fake
+# tensor, the keys of the dispatcher and the state of the recorder.  The Vigil has one producer thread, so the record
+# takes no op of the task and counts no refusal.
+FORKED = """
+import warnings
+warnings.simplefilter('ignore')
+from torch.jit import _fork, _wait
+from torch.jit._script import script
+
+@script
+def double(values: torch.Tensor) -> torch.Tensor:
+    return (values * 2.0).relu()
+
+@script
+def double_in_a_task(values: torch.Tensor) -> torch.Tensor:
+    return _wait(_fork(double, values))
+"""
 SYMBOLIC = FAKE + """
 from torch.fx.experimental.symbolic_shapes import DimDynamic, ShapeEnv, StatelessSymbolicContext
 mode = FakeTensorMode(shape_env=ShapeEnv())
@@ -194,6 +239,15 @@ CASES: dict[str, Case] = {
                    "    return torch.cat((nested * 2.0).relu().unbind())", "PythonSubclass"),
     "fake": Case(FAKE + "\nmode = FakeTensorMode()",
                  "    with mode:\n        return tuple(((torch.randn(4, 4) * 2.0).relu()).shape)", "PythonSubclass"),
+    "cpp_fake": Case(CPP_FAKE, "    with mode:\n        return tuple((fake * 2.0).relu().shape)", "Fake"),
+    # The Meta kernel of cumsum expands a view of its input.  The view has the key of the CPU and no key Fake.
+    "cpp_fake_view_in_a_kernel": Case(CPP_FAKE, "    with mode:\n        return tuple(fake.cumsum(0).shape)", "Meta",
+                                      iterations=16, has_no_region=True),
+    "cpp_fake_of_another_thread": Case(CPP_FAKE_OF_A_THREAD,
+                                       "    with mode:\n        return tuple((fake * 2.0).relu().shape)", "Fake",
+                                       iterations=16, has_no_region=True),
+    "cpp_fake_in_a_task": Case(CPP_FAKE + FORKED, "    with mode:\n        return tuple(double_in_a_task(fake).shape)",
+                               None, iterations=16, has_no_region=True),
     "symbolic": Case(SYMBOLIC, "    with mode:\n        return str((fake * 2.0).relu().shape[0]).startswith('s')",
                      "PythonSubclass"),
     "symbolic_view": Case(SYMBOLIC, "    with mode:\n        return tuple((fake[0] * 2.0).shape)[0] == 4",
@@ -276,6 +330,9 @@ def problems_of(name: str, case: Case) -> list[str]:
         problems.append(f"{name}: a result differs from the eager result")
     if case.must_replay and fact_of(child.stdout, "compiled: ") != "True":
         problems.append(f"{name}: the session does not replay")
+    if case.has_no_region and fact_of(child.stdout, "region ops: ") != "0":
+        problems.append(f"{name}: the record holds an op of the body: the region has "
+                        f"{fact_of(child.stdout, 'region ops: ')} ops")
     refusals: dict[str, int] = json.loads(fact_of(child.stdout, "refusals: ") or "{}")
     if case.refused_kind is None and refusals:
         problems.append(f"{name}: the record refuses a tensor of a supported kind: {refusals}")

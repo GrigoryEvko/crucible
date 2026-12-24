@@ -208,9 +208,14 @@ inline constexpr c10::DispatchKeySet kInferenceAbsentKeys = c10::autograd_dispat
 
 // The kind of the storage of a dense tensor: Dense when the record path can
 // read its data address and its size with no throw and no change, and else the
-// reason.  The reads are flags of the c10::StorageImpl.  sym_nbytes gives its
-// size by value, and flatten puts the copy and its release in line, so a tensor
-// with a plain size pays no call.
+// reason.  The reads are flags and the device of the c10::StorageImpl.
+// sym_nbytes gives its size by value, and flatten puts the copy and its release
+// in line, so a tensor with a plain size pays no call.
+//
+// The device of the storage can differ from the keys of the tensor.  A Meta
+// kernel that makes a view of a fake tensor of C++ gives the view the key of the
+// CPU with no key Fake, over a storage of the meta device.  Such a storage has no
+// data, so the storage tells the kind.
 [[nodiscard]] CRUCIBLE_FLATTEN CRUCIBLE_INLINE TensorKind kind_of_storage(c10::TensorImpl const& impl) noexcept {
     if (!impl.unsafe_storage()) [[unlikely]]
         return TensorKind::NoStorage;
@@ -221,12 +226,14 @@ inline constexpr c10::DispatchKeySet kInferenceAbsentKeys = c10::autograd_dispat
         return TensorKind::CopyOnWrite;
     if (storage.sym_nbytes().is_heap_allocated()) [[unlikely]]
         return TensorKind::SymbolicStorage;
+    if (storage.device_type() == c10::DeviceType::Meta) [[unlikely]]
+        return TensorKind::Meta;
     return TensorKind::Dense;
 }
 
 // The kind of a tensor, from flags only: one load of the key set, two bits of
-// the TensorImpl and four flags of its storage.  No read calls a virtual
-// function of a subclass or Python.  A null impl is no tensor.
+// the TensorImpl, and four flags and the device of its storage.  No read calls a
+// virtual function of a subclass or Python.  A null impl is no tensor.
 [[nodiscard]] CRUCIBLE_INLINE TensorKind classify_tensor(c10::TensorImpl const& impl) noexcept {
     const c10::DispatchKeySet keys = impl.key_set();
     if ((keys - kDenseFunctionalityKeys).highestFunctionalityKey() != c10::DispatchKey::Undefined) [[unlikely]]

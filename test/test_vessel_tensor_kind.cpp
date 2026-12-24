@@ -11,8 +11,9 @@
 // The other kinds that C++ can make classify as their refusal: an inference
 // tensor is DenseInference, a wrapped number is WrappedNumber, and a meta, a
 // sparse, a compressed sparse, a quantized, a nested, a zero and a
-// copy-on-write tensor are each refused with their own kind.  The mint gives
-// a proof only for a supported kind.
+// copy-on-write tensor are each refused with their own kind.  A tensor with the
+// key of the CPU over a storage of the meta device is refused as Meta.  The mint
+// gives a proof only for a supported kind.
 
 #include "../vessel/torch/tensor_kind.h"
 
@@ -110,6 +111,17 @@ void test_each_other_kind_is_refused() {
     CRUCIBLE_TEST_ASSERT(kTest, is_refused_as(source, TensorKind::CopyOnWrite));
 }
 
+// A view that a Meta kernel makes of a fake tensor of C++ has the key of the CPU
+// and no key Fake, over the storage of the fake tensor, which has no data.  The
+// constructor of a TensorImpl from a storage and a key set gives such a tensor.
+void test_a_host_key_over_a_meta_storage_is_refused() {
+    const at::Tensor meta = at::empty({3}, at::device(at::kMeta));
+    CRUCIBLE_TEST_ASSERT(kTest, is_refused_as(at::detail::make_tensor<c10::TensorImpl>(
+                                                  c10::Storage(meta.storage()),
+                                                  c10::DispatchKeySet(c10::DispatchKey::CPU), meta.dtype()),
+                                              TensorKind::Meta));
+}
+
 void test_a_rank_past_the_limit_is_refused() {
     const at::Tensor ranked = at::zeros({1, 1, 1, 1, 1, 1, 1, 1});
     CRUCIBLE_TEST_ASSERT(kTest, kind_of(ranked) == TensorKind::Dense);
@@ -140,6 +152,7 @@ int main() {
     test_each_plain_tensor_is_dense();
     test_inference_and_wrapped_number_are_supported();
     test_each_other_kind_is_refused();
+    test_a_host_key_over_a_meta_storage_is_refused();
     test_a_rank_past_the_limit_is_refused();
     test_the_proof_reads_the_plain_fields();
     ::fixy::report(::fixy::Sink::Out, "test_vessel_tensor_kind: PASSED\n");
