@@ -25,6 +25,8 @@
 //     entry has room for a fixed count of records (MAX_INLINE_METAS of
 //     vessel/torch/entry_slots.h), and an op such as a split into many pieces
 //     has more tensors.  A reader that needs each tensor then refuses the op.
+//     The plan of a region keeps each slot born before the op alive until it,
+//     because the op can read a storage that its records do not name.
 //
 // The value scalars (DATA and STRUCTURAL) come first, in the order of their
 // positions, each at a position past the four inline slots before the
@@ -273,6 +275,14 @@ public:
     [[nodiscard]] constexpr int64_t value(TailIndex index) const noexcept {
         CRUCIBLE_PRE(index.raw() < count_);
         return values_.at(index);
+    }
+
+    // True when a tensor of the op has no record.  The LEFT_OUT scalar comes
+    // last, so only the last scalar tells it.  O(1).
+    [[nodiscard]] constexpr bool has_left_out_tensor() const noexcept {
+        if (count_ == 0) return false;
+        const TailIndex last = TailIndex::check(count_ - 1u).expect("a tail holds at most kScalarTailCapacity scalars");
+        return slot(last).role == TailRole::LEFT_OUT;
     }
 
     // The count of the data scalars of the tail: the scalars that the follow

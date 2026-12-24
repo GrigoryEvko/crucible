@@ -91,11 +91,13 @@ struct WorkOf {
     ::fixy::FixedColumns<CAPACITY, TraceRing::Entry, MetaIndex, crucible::ScopeHash, crucible::CallsiteHash,
                          crucible::OpDepth, crucible::OpTail>
         ops{};
+    // The tails of the ops of the work, which the column of the tails names.
+    ::fixy::FixedList<crucible::ScalarTail, 1> tails{};
 
     // An op of the depth that reads the inputs and writes the outputs.  Its
     // records go to the log, the inputs first.
     void push_op(crucible::test::RigLog& log, uint32_t op, ::fixy::View<const TensorMeta> inputs,
-                 ::fixy::View<const TensorMeta> outputs, crucible::OpDepth depth = {}) {
+                 ::fixy::View<const TensorMeta> outputs, crucible::OpDepth depth = {}, crucible::OpTail tail = {}) {
         ::fixy::FixedArray<TensorMeta, RECORDS> records{};
         std::size_t filled = 0;
         for (const TensorMeta& meta : inputs) {
@@ -118,8 +120,20 @@ struct WorkOf {
         entry.num_outputs = static_cast<uint16_t>(outputs.size());
         // A work of the test holds at most CAPACITY ops.
         CRUCIBLE_TEST_ASSERT(
-            kTest, ops.append(entry, index, crucible::ScopeHash{}, crucible::CallsiteHash{}, depth, crucible::OpTail{})
-                       .is_ok());
+            kTest,
+            ops.append(entry, index, crucible::ScopeHash{}, crucible::CallsiteHash{}, depth, std::move(tail)).is_ok());
+    }
+
+    // An op that reads the tensor input and writes the tensor output, with a
+    // tail of the one scalar last.
+    void push_unary_with_tail(crucible::test::RigLog& log, uint32_t op, const TensorMeta& input,
+                              const TensorMeta& output, crucible::ScalarTailSlot const& last) {
+        const uint32_t place = ::fixy::narrow<uint32_t>(tails.size()).expect("a work of the test holds one tail");
+        crucible::ScalarTail tail{};
+        CRUCIBLE_TEST_ASSERT(kTest, tail.try_append_slot(last) && tails.append(tail).is_ok());
+        const ::fixy::FixedArray<TensorMeta, 1> inputs{input};
+        const ::fixy::FixedArray<TensorMeta, 1> outputs{output};
+        push_op(log, op, inputs.view(), outputs.view(), {}, crucible::OpTail::at(place));
     }
 
     // An op of the schema with no tensor, at the depth.  The opaque op of an
@@ -154,22 +168,22 @@ struct WorkOf {
     template <class Stopped>
     [[nodiscard]] BuiltRegion build(Stopped& stopped, crucible::MetaLogConsumerView meta_log, uint32_t& edges) const {
         crucible::FoldableNumericsHash const numerics = stopped.numerics();
-        return stopped.with_trace_build_state([this, meta_log, numerics,
-                                               &edges](BackgroundThread::TraceBuildState& state) noexcept {
-            crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
-            ::fixy::Option<BuiltRegion> region{};
-            scratch.arena.with_epoch<crucible::TraceGraphPlan>([this, &state, meta_log, numerics, &edges,
-                                                                &region](crucible::TraceScratch::Epoch& epoch,
-                                                                         crucible::TraceGraphSlot graph_slot) noexcept {
-                auto result =
-                    BackgroundThread::build_trace_from(state, meta_log, ::foundation::effects::testing::test().alloc,
-                                                       epoch, std::move(graph_slot), ops.view(), {}, numerics);
-                auto built = std::move(result).expect("a work with the metadata of each op builds");
-                edges = built.graph->num_edges;
-                region = ::fixy::Option<BuiltRegion>::some(BuiltRegion{std::move(built.region)});
+        return stopped.with_trace_build_state(
+            [this, meta_log, numerics, &edges](BackgroundThread::TraceBuildState& state) noexcept {
+                crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
+                ::fixy::Option<BuiltRegion> region{};
+                scratch.arena.with_epoch<crucible::TraceGraphPlan>(
+                    [this, &state, meta_log, numerics, &edges, &region](crucible::TraceScratch::Epoch& epoch,
+                                                                        crucible::TraceGraphSlot graph_slot) noexcept {
+                        auto result = BackgroundThread::build_trace_from(
+                            state, meta_log, ::foundation::effects::testing::test().alloc, epoch, std::move(graph_slot),
+                            ops.view(), tails.view(), numerics);
+                        auto built = std::move(result).expect("a work with the metadata of each op builds");
+                        edges = built.graph->num_edges;
+                        region = ::fixy::Option<BuiltRegion>::some(BuiltRegion{std::move(built.region)});
+                    });
+                return std::move(region).expect("the epoch built the region");
             });
-            return std::move(region).expect("the epoch built the region");
-        });
     }
 };
 
@@ -603,6 +617,38 @@ void test_opaque_op_holds_each_slot_born_before_it() {
     ::fixy::check::pass(kTest, "  test_opaque_op_holds_each_slot_born_before_it: PASSED\n");
 }
 
+// The barrier of an op with a tensor that has no record.  Op 0 writes X, op 1
+// reads X and writes Y, op 2 reads Y and writes Z, and op 3 reads Z.  The tail
+// of op 2 says that one of its tensors has no record, as a concatenation of
+// more tensors than an entry holds.  That tensor can be X, so X lives until op
+// 2, and not only until its last recorded read at op 1.  With a tail that
+// holds the length of a list in its place, X dies at op 1.
+void test_op_with_a_tensor_left_out_holds_each_slot_born_before_it() {
+    const auto build = [](Rig& rig, crucible::ScalarTailSlot const& last) {
+        rig.work.push_source(rig.log, 0, vector_at(kX));
+        rig.work.push_unary(rig.log, 1, vector_at(kX), vector_at(kY));
+        rig.work.push_unary_with_tail(rig.log, 2, vector_at(kY), vector_at(kZ), last);
+        rig.work.push_unary(rig.log, 3, vector_at(kZ), vector_at(kW));
+        return rig.build();
+    };
+    Rig left_out_rig;
+    Rig complete_rig;
+    const BuiltRegion left_out =
+        build(left_out_rig, crucible::ScalarTailSlot{.value = 1, .role = crucible::TailRole::LEFT_OUT});
+    const BuiltRegion complete = build(complete_rig, crucible::ScalarTailSlot{.position = crucible::kSaturatedLengths,
+                                                                              .role = crucible::TailRole::LENGTH});
+
+    CRUCIBLE_TEST_ASSERT(kTest, slot_of(left_out, output_slot(left_out, 0, 0)).death_op == crucible::OpIndex{2}
+                                    && "a slot born before the op lives until it");
+    CRUCIBLE_TEST_ASSERT(kTest, slot_of(left_out, output_slot(left_out, 1, 0)).death_op == crucible::OpIndex{2});
+    CRUCIBLE_TEST_ASSERT(kTest, slot_of(left_out, output_slot(left_out, 2, 0)).birth_op == crucible::OpIndex{2}
+                                    && slot_of(left_out, output_slot(left_out, 2, 0)).death_op == crucible::OpIndex{3}
+                                    && "a slot born at the op keeps its life");
+    CRUCIBLE_TEST_ASSERT(kTest, slot_of(complete, output_slot(complete, 0, 0)).death_op == crucible::OpIndex{1}
+                                    && "with a record for each tensor, a slot dies at its last read");
+    ::fixy::check::pass(kTest, "  test_op_with_a_tensor_left_out_holds_each_slot_born_before_it: PASSED\n");
+}
+
 // A work that reads more external storages than two times its outputs.  Each
 // of the ops 0 to 65 reads 63 external storages of its own and writes one
 // result, so the ops read 4,158 external storages.  Op 66 reads the first and
@@ -683,6 +729,7 @@ int main() {
     test_unknown_storage_of_another_period_is_a_new_input();
     test_each_storage_of_a_work_with_few_outputs_has_one_slot();
     test_opaque_op_holds_each_slot_born_before_it();
+    test_op_with_a_tensor_left_out_holds_each_slot_born_before_it();
     ::fixy::check::pass(kTest, "test_build_address_reuse: ALL PASSED\n");
     return 0;
 }

@@ -466,9 +466,11 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
     // numerics of the stream at the cut of the work (BgBuildWork::numerics).
     ContentHashFold content_fold{numerics};
 
-    // The last opaque op of the trace (kOpaqueOpSchema of TraceRing.h), for
-    // the barrier of the plan below.
-    OpIndex last_opaque_op = OpIndex::none();
+    // The last op of the trace whose reads are not all in the trace, for the
+    // barrier of the plan below: an opaque op (kOpaqueOpSchema of
+    // crucible/Types.h), or an op with a tensor that has no record
+    // (TailRole::LEFT_OUT of crucible/ScalarTail.h).
+    OpIndex last_hidden_read = OpIndex::none();
 
     for (const auto index : trace_data.indices()) {
         const uint32_t i = ::fixy::narrow<uint32_t>(index.raw()).expect("a branded index fits in 32 bits");
@@ -476,7 +478,7 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
         MetaIndex ms = meta_data.at(index);
         const auto op = op_data.element(index);
         TraceEntry& te = *op;
-        if (re.schema_hash == kOpaqueOpSchema) last_opaque_op = OpIndex{i};
+        if (re.schema_hash == kOpaqueOpSchema) last_hidden_read = OpIndex{i};
 
         te.schema_hash = re.schema_hash;
         te.shape_hash = re.shape_hash;
@@ -512,6 +514,7 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
         // scan counted each slot of each tail, so each window fits.
         for (const uint32_t tail_index : tail_data.at(index).index()) {
             const ScalarTail& tail = *tails.get(tail_index).expect("the column names a tail of the ops");
+            if (tail.has_left_out_tensor()) last_hidden_read = OpIndex{i};
             auto tail_run =
                 tail_frame_run
                     .window(::fixy::RunStart{::fixy::ElementCount{tail_cursor}}, ::fixy::ElementCount{tail.size()})
@@ -800,22 +803,22 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
     ::fixy::ArenaRun<TensorSlot, DagArena> tensor_slots_run = tensor_slots_frame_run.weaken();
     const ::fixy::View<TensorSlot> tensor_slots = tensor_slots_run.view();
     //
-    // The barrier of an opaque op: PyTorch computed the op, and its reads are
-    // not in the trace.  It can read each tensor that exists when it runs, so
-    // each slot born before an opaque op at index c lives at least until c.
-    // The largest c after the birth of a slot is the last opaque op when that
-    // op comes after the birth, so one compare for each slot covers each
-    // opaque op of the trace.  O(slots).
+    // The barrier of an op whose reads are not all in the trace: an opaque op,
+    // or an op with a tensor that has no record.  It can read each tensor that
+    // exists when it runs, so each slot born before such an op at index c lives
+    // at least until c.  The largest c after the birth of a slot is the last
+    // such op when that op comes after the birth, so one compare for each slot
+    // covers each such op of the trace.  O(slots).
     uint32_t slot_idx = 0;
     for (const auto [info, slot] :
          built_slots.walk().try_zip(tensor_slots.walk()).expect("the run of the slots holds each slot of the build")) {
         const OpIndex birth = info->is_external ? OpIndex{0} : info->birth_op;
         const bool is_held_by_the_barrier =
-            last_opaque_op.is_valid() && birth < last_opaque_op && info->death_op < last_opaque_op;
+            last_hidden_read.is_valid() && birth < last_hidden_read && info->death_op < last_hidden_read;
         *slot = TensorSlot{.offset_bytes = 0,
                            .nbytes = info->nbytes,
                            .birth_op = birth,
-                           .death_op = is_held_by_the_barrier ? last_opaque_op : info->death_op,
+                           .death_op = is_held_by_the_barrier ? last_hidden_read : info->death_op,
                            .dtype = info->dtype,
                            .device_type = info->device_type,
                            .device_idx = info->device_idx,
