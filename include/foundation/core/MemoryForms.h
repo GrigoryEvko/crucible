@@ -870,14 +870,22 @@ store_piece_(unsigned char* to, typename MemoryUnit<copy_piece_at_(Bytes, Place)
     store_unit_<piece.width>(to + piece.offset, value);
 }
 
+// The stores of the pieces at Places, whose loads are done.  A function holds the
+// values and no generic lambda.  GCC counts the generic parameters of a unit and gives
+// the count in its messages, so a lambda here would change the message of each later
+// one in each unit that includes this header.
+template <std::size_t Bytes, std::size_t... Places, class... Held>
+[[gnu::always_inline]] inline void store_pieces_(unsigned char* to, CopyPlaces<Places...>,
+                                                 Held const... held) noexcept {
+    (store_piece_<Bytes, Places>(to, held), ...);
+}
+
 // The copy of the pieces at Places: with each load before the first store, and
 // with each load right before its store.
 template <std::size_t Bytes, std::size_t... Places>
 [[gnu::always_inline]] inline void copy_held_pieces_(unsigned char* to, unsigned char const* from,
                                                      CopyPlaces<Places...>) noexcept {
-    [to] [[gnu::always_inline]] (auto const... held) noexcept {
-        (store_piece_<Bytes, Places>(to, held), ...);
-    }(load_piece_<Bytes, Places>(from)...);
+    store_pieces_<Bytes>(to, CopyPlaces<Places...>{}, load_piece_<Bytes, Places>(from)...);
 }
 template <std::size_t Bytes, std::size_t... Places>
 [[gnu::always_inline]] inline void copy_pieces_in_turn_(unsigned char* to, unsigned char const* from,
