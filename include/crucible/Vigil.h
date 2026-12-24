@@ -566,13 +566,12 @@ public:
     //
     // A region that goes on past the exit is an iteration of the step marks,
     // and it replays on.  With no step mark it holds a forward and the ops after
-    // it, as a store of an earlier session can give one.  It goes to the cache,
-    // and the Vigil records, so the pipeline publishes the region of the
-    // forward alone.
+    // it, as a store of an earlier session can give one, or the model now runs
+    // less ops.  It goes to the cache, the model has no region, and the Vigil
+    // records.  So the pipeline publishes the region of the forward alone.
     //
     // A watched forward that read other storages than its region is a divergence
-    // (start_output_watch).  Its region goes to the cache, the model has no
-    // region, and the Vigil records.
+    // (start_output_watch).  Its region goes the same way.
     void mark_forward_exit(VigilFgCtx const& fg, IterationDetector::ModelNumber model, ForwardExit exit) noexcept;
 
     // Marks the end of the step of an optimizer: the next op that the front

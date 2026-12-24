@@ -494,6 +494,23 @@ void test_a_model_that_changes_gets_a_new_region() {
     ::fixy::check::pass(kTest, "  test_a_model_that_changes_gets_a_new_region: PASSED\n");
 }
 
+// A model that now returns before its last ops matches the head of its region,
+// and no op diverges.  The region leaves the model at the exit, so the pipeline
+// gets the shorter forward, and its region replays.
+void test_a_model_that_returns_early_gets_a_new_region() {
+    constexpr uint32_t SHORT = NUM_OPS - 2;
+    Program program{};
+    for (uint32_t call = 0; call < 6; ++call)
+        (void)program.run_model(0, 1, NUM_OPS);
+    CRUCIBLE_TEST_ASSERT(kTest, program.region_ops() == NUM_OPS && program.has_region(0));
+    uint32_t replayed = 0;
+    for (uint32_t call = 0; call < 6; ++call)
+        replayed = program.run_model(0, 1, SHORT);
+    CRUCIBLE_TEST_ASSERT(kTest, replayed == SHORT && program.region_ops() == SHORT);
+    CRUCIBLE_TEST_ASSERT(kTest, program.vigil.diverged_count() == 0);
+    ::fixy::check::pass(kTest, "  test_a_model_that_returns_early_gets_a_new_region: PASSED\n");
+}
+
 // The guard of an op holds no storage, so a forward that reads other tensors
 // matches each op of the region.  A watched forward compares the storages.  A
 // second buffer in the place of the first one, and the result of another op,

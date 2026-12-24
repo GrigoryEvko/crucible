@@ -191,6 +191,7 @@ int main() {
     test_a_model_that_changes_gets_a_new_region();
     test_a_watched_forward_compares_its_reads();
     test_one_storage_in_two_slots_is_no_divergence();
+    test_a_model_that_returns_early_gets_a_new_region();
     test_many_models_in_turns_replay();
     test_a_teacher_leaves_its_iteration_whole();
     test_a_branch_switches_to_a_region_of_many_slots();

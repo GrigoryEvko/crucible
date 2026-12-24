@@ -119,7 +119,7 @@ void Vigil::mark_forward_exit(VigilFgCtx const& fg, IterationDetector::ModelNumb
         if (is_whole || exit == ForwardExit::raised) {
             replay_.pause();
         } else {
-            if (has_other_reads) end_region_of_running_model_();
+            end_region_of_running_model_();
             region_cache_.insert(held_regions_, replay_.context().active_lease());
             if (has_other_reads)
                 replay_.stop_on_divergence();
