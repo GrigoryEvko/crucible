@@ -135,6 +135,40 @@ void check_fills_of() {
     });
 }
 
+// Elements that are no integer: one of the size and the alignment of a word, one
+// of the size of a word with a smaller alignment, and one of two words.
+struct alignas(8) AlignedPlace final {
+    std::uint32_t row = 0;
+    std::uint32_t column = 0;
+    [[nodiscard]] friend constexpr bool operator==(AlignedPlace const&, AlignedPlace const&) noexcept = default;
+};
+struct Place final {
+    std::uint32_t row = 0;
+    std::uint32_t column = 0;
+    [[nodiscard]] friend constexpr bool operator==(Place const&, Place const&) noexcept = default;
+};
+struct Span final {
+    std::uint64_t first = 0;
+    std::uint64_t last = 0;
+    [[nodiscard]] friend constexpr bool operator==(Span const&, Span const&) noexcept = default;
+};
+
+// The fill of such an element, for a value that only the run knows, a known zero
+// and a known value.
+template <class T>
+void check_fills_of_class() {
+    static constexpr T mixed{0x01020304U, 0x05060708U};
+    for (std::size_t const count : FixedArray<std::size_t, 8>{0, 1, 2, 7, 8, 17, 129, 290}) {
+        T const hidden = hide_value(mixed);
+        check_fill_of_window<T>(
+            count, hidden, [hidden](auto window) noexcept { ::foundation::core::fill(std::move(window), hidden); });
+        check_fill_of_window<T>(count, T{},
+                                [](auto window) noexcept { ::foundation::core::fill(std::move(window), T{}); });
+        check_fill_of_window<T>(count, mixed,
+                                [](auto window) noexcept { ::foundation::core::fill(std::move(window), mixed); });
+    }
+}
+
 // A fill of bytes gives the same bytes with each store fact, for a short run and
 // for one of 1 MiB.
 template <class Fact>
@@ -155,6 +189,9 @@ void test_fill_takes_each_road() {
     check_fills_of<std::uint16_t>();
     check_fills_of<std::uint32_t>();
     check_fills_of<std::uint64_t>();
+    check_fills_of_class<AlignedPlace>();
+    check_fills_of_class<Place>();
+    check_fills_of_class<Span>();
     using Count = ::foundation::core::HeapCount<unsigned char>;
     check_byte_fill_with_fact(Count::constant<9>(), ::foundation::core::through_caches);
     check_byte_fill_with_fact(Count::constant<9>(), ::foundation::core::past_caches);

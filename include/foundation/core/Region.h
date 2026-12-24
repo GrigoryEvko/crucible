@@ -3618,7 +3618,7 @@ concept FillStores = ByteFillElement<T> || Store == ::foundation::os::StoreClass
 inline namespace CRUCIBLE_SIMD_TARGET {
 
 // The loop of a fill of a wider element, in the caller and as one body for each
-// type.  Complexity: O(count).
+// type that is no WordRunElement.  Complexity: O(count).
 template <class T>
 CRUCIBLE_INLINE constexpr void fill_elements_(T* first, std::size_t count, T const& value) noexcept {
     for (std::size_t position = 0; position != count; ++position)
@@ -3635,8 +3635,7 @@ template <class T>
 template <class T>
 [[nodiscard]] CRUCIBLE_INLINE bool is_known_byte_value_(T const& value) noexcept {
     if constexpr (sizeof(T) == 2 || sizeof(T) == 4 || sizeof(T) == 8) {
-        using Word = std::conditional_t<sizeof(T) == 2, std::uint16_t,
-                                        std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>>;
+        using Word = typename ::foundation::os::detail::WordOfWidth<sizeof(T)>::type;
         Word const image = __builtin_bit_cast(Word, value);
         std::uint64_t const each_byte = (image & 0xFFU) * (std::uint64_t{static_cast<Word>(~Word{0})} / 0xFFU);
         return ::foundation::os::detail::is_known_bits_(image) && image == each_byte;
@@ -3659,9 +3658,10 @@ inline namespace CRUCIBLE_SIMD_TARGET {
 // A fill of at most sixteen chunks whose count GCC knows stands in line in the
 // caller, and so does the call of memset for a longer fill of bytes or of a
 // value whose bytes GCC knows to be one byte, such as a zero.  Each other fill is
-// one call of a body for its type, because its loop would put about a hundred
-// instructions into each caller.  An empty View writes nothing.  Complexity:
-// O(dst.size()).
+// one call, because its loop would put about a hundred instructions into each
+// caller.  An element of 2, 4 or 8 bytes with the alignment of its size takes the
+// fill of words of the memory floor, and each other element takes a body for its
+// type.  An empty View writes nothing.  Complexity: O(dst.size()).
 template <class T, std::size_t Extent, ::foundation::os::StoreClass Store = ::foundation::os::StoreClass::by_start_fact>
     requires FillElement<T> && detail::FillStores<T, Store>
 CRUCIBLE_INLINE constexpr void fill(View<T, Extent> dst, std::type_identity_t<T> const& value,
@@ -3681,6 +3681,8 @@ CRUCIBLE_INLINE constexpr void fill(View<T, Extent> dst, std::type_identity_t<T>
             unsigned char const byte =
                 __builtin_bit_cast(::foundation::os::detail::ByteImage<sizeof(T)>, value).bytes[0];
             ::foundation::os::fill_run(::foundation::os::detail::bytes_of_run_(first), byte, size);
+        } else if constexpr (::foundation::os::WordRunElement<T>) {
+            ::foundation::os::fill_word_run(first, value, count);
         } else {
             detail::fill_elements_out_(first, count, value);
         }

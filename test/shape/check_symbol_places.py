@@ -51,7 +51,7 @@ PLACED = (
     *("memcpy", "memmove", "memset", "memcmp"),
     *("copy_apart_by_fact_out_", "copy_apart_through_caches_out_", "copy_apart_past_caches_out_"),
     *("copy_apart_unfenced_out_", "move_bytes_out_", "compare_bytes_out_", "equate_bytes_out_"),
-    *("fill_bytes_out_", "fill_past_caches_out_", "fill_unfenced_out_"),
+    *("fill_bytes_out_", "fill_past_caches_out_", "fill_unfenced_out_", "fill_words_out_"),
 )
 PAGE_BYTES = 4096
 # The copies whose blocks have a place.  memmove is a second name of memcpy, so the disassembly names memcpy only.
@@ -121,18 +121,21 @@ def check_level(build: Path, level: str) -> list[str]:
         functions = [symbol for symbol in member.symbols() if symbol.is_defined and symbol.is_function]
         problems = check_blocks(obj, level) if level == BLOCK_LEVEL else []
     for name in PLACED:
-        symbol = next((symbol for symbol in functions if is_symbol_of(symbol.name, name)), None)
-        if symbol is None or symbol.size == 0:
+        # The fill of words has a body for each width of a word, so one name can have more than one symbol.
+        bodies = [symbol for symbol in functions if is_symbol_of(symbol.name, name) and symbol.size != 0]
+        if not bodies:
             problems.append(f"{level}: the object holds no body of {name}")
-            continue
-        alignment = sections[symbol.section].alignment
-        if symbol.value != 0:
-            problems.append(f"{level}: {name} starts at the byte {symbol.value} of its section, and not at its start")
-        elif not is_in_one_page(alignment, symbol.size):
-            problems.append(
-                f"{level}: {name} has {symbol.size} bytes at an alignment of {alignment}, so it can run over the end "
-                f"of a page.  Give it an alignment of the next power of two in {SOURCE}"
-            )
+        for symbol in bodies:
+            alignment = sections[symbol.section].alignment
+            if symbol.value != 0:
+                problems.append(
+                    f"{level}: {symbol.name} starts at the byte {symbol.value} of its section, and not at its start"
+                )
+            elif not is_in_one_page(alignment, symbol.size):
+                problems.append(
+                    f"{level}: {symbol.name} has {symbol.size} bytes at an alignment of {alignment}, so it can run "
+                    f"over the end of a page.  Give it an alignment of the next power of two in {SOURCE}"
+                )
     return problems
 
 

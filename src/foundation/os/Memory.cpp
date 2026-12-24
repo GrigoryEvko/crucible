@@ -270,6 +270,24 @@ move_bytes_out_(unsigned char* to, unsigned char const* from, std::size_t size) 
     }
 }
 
+[[gnu::aligned(kFillAlignment)]] void fill_words_out_(unsigned char* to, std::size_t count,
+                                                      std::uint16_t word) noexcept {
+    check_write_range_(to, count * sizeof(word));
+    fill_words_(to, count, word);
+}
+
+[[gnu::aligned(kFillAlignment)]] void fill_words_out_(unsigned char* to, std::size_t count,
+                                                      std::uint32_t word) noexcept {
+    check_write_range_(to, count * sizeof(word));
+    fill_words_(to, count, word);
+}
+
+[[gnu::aligned(kFillAlignment)]] void fill_words_out_(unsigned char* to, std::size_t count,
+                                                      std::uint64_t word) noexcept {
+    check_write_range_(to, count * sizeof(word));
+    fill_words_(to, count, word);
+}
+
 [[gnu::aligned(kCompareAlignment)]] int compare_bytes_out_(unsigned char const* left, unsigned char const* right,
                                                            std::size_t size) noexcept {
     check_read_range_(left, size);

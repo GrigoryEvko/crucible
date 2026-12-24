@@ -5,9 +5,9 @@
 // each probe below.  A probe is one call of one door.  A copy and a fill of a
 // small fixed extent stand in line, so their probes hold no call.  Each other copy
 // is one call of the function that its facts name: memmove for two runs that can
-// overlap, and a body of foundation/core/MemoryBodies.h for two runs apart.  Each
-// other fill is one call too: memset, a body of that header, or the loop of a
-// wider element in a function of its own.
+// overlap, and a body of foundation/core/MemoryCalls.h for two runs apart.  Each
+// other fill is one call too: memset, a body of that header, or the loop of an
+// element that is no word in a function of its own.
 //
 // Each probe takes its runs and its holders as parameters, so the optimizer
 // cannot fold them into the code.  Each probe is [[gnu::used]] and
@@ -139,6 +139,19 @@ using HeapTarget = Keyed<FixedHeapArray<std::uint64_t, 512>, TargetBrand>;
 }
 
 [[gnu::used, gnu::noinline]] static void fill_words(View<std::uint64_t> target, std::uint64_t value) noexcept {
+    fill(target, value);
+}
+
+[[gnu::used, gnu::noinline]] static void fill_half_words(View<std::uint32_t> target, std::uint32_t value) noexcept {
+    fill(target, value);
+}
+
+// An element of two words is no word, so its fill is the loop of its type.
+struct WordPair final {
+    std::uint64_t first = 0;
+    std::uint64_t second = 0;
+};
+[[gnu::used, gnu::noinline]] static void fill_pairs(View<WordPair> target, WordPair value) noexcept {
     fill(target, value);
 }
 

@@ -65,7 +65,9 @@ DOORS = (
     Door("fill_bytes_past_caches", 5, BODIES + "fill_past_caches_out_"),
     Door("fill_small_words", 8),
     Door("fill_words_with_zero", 4, "memset"),
-    Door("fill_words", 2, "::fill_elements_out_<"),
+    Door("fill_words", 2, BODIES + "fill_words_out_"),
+    Door("fill_half_words", 2, BODIES + "fill_words_out_"),
+    Door("fill_pairs", 2, "::fill_elements_out_<"),
 )
 
 

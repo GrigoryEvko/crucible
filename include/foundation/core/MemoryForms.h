@@ -11,6 +11,7 @@
 //   copy_bytes_(to, from, size)       the size bytes of from in to, also when
 //                                     the two ranges overlap
 //   fill_bytes_(to, value, size)      value in each of the size bytes of to
+//   fill_words_(to, count, word)      word in each of the count words of to
 //   compare_bytes_(left, right, size) the difference of the first two
 //                                     different bytes as unsigned char, as an
 //                                     int, or 0 for equal ranges
@@ -990,12 +991,13 @@ template <std::size_t Most, std::size_t Least>
     }
 }
 
-// A chunk with the value in each byte, through one broadcast of the byte and
+// A chunk with the value in each byte or in each word, through one broadcast and
 // no multiply.
-[[nodiscard, gnu::always_inline]] inline MemoryChunk spread_chunk_(unsigned char value) noexcept {
-    typedef unsigned char Bytes __attribute__((vector_size(kMemoryChunkBytes)));
-    Bytes const bytes = Bytes{} + value;
-    return __builtin_bit_cast(MemoryChunk, bytes);
+template <class Value>
+[[nodiscard, gnu::always_inline]] inline MemoryChunk spread_chunk_(Value value) noexcept {
+    typedef Value Values __attribute__((vector_size(kMemoryChunkBytes)));
+    Values const values = Values{} + value;
+    return __builtin_bit_cast(MemoryChunk, values);
 }
 
 // The low Width bytes of a chunk, as a unit of Width bytes.  A unit of 16 or
@@ -1112,15 +1114,14 @@ template <LoopStores Stores>
     store_chunk_(to + size - width, chunk);
 }
 
-// The classes of the fill come in the order of the memset of glibc: the
-// broadcast of the byte comes first, a fill of one to two chunks tests two
-// counts and takes no jump, a shorter fill jumps to fill_less_than_chunk_,
-// and a longer fill jumps to four, eight or more chunks.  A fill of more than
-// eight chunks takes the stores of the class Store.
-template <StoreClass Store = StoreClass::by_start_fact>
-[[gnu::always_inline]] inline void fill_bytes_(unsigned char* to, unsigned char value, std::size_t size) noexcept {
+// The fill with a chunk that holds the value.  The classes come in the order of
+// the memset of glibc: a fill of one to two chunks tests two counts and takes no
+// jump, a shorter fill jumps to fill_less_than_chunk_, and a longer fill jumps to
+// four, eight or more chunks.  A fill of more than eight chunks takes the stores
+// of the class Store.
+template <StoreClass Store>
+[[gnu::always_inline]] inline void fill_with_chunk_(unsigned char* to, MemoryChunk chunk, std::size_t size) noexcept {
     constexpr std::size_t width = kMemoryChunkBytes;
-    MemoryChunk const chunk = spread_chunk_(value);
     if (size < width) {
         fill_less_than_chunk_(to, chunk, size);
     } else if (size <= 2 * width) [[likely]] {
@@ -1147,6 +1148,21 @@ template <StoreClass Store = StoreClass::by_start_fact>
         fill_long_<Store == StoreClass::past_caches ? LoopStores::past_caches : LoopStores::through_caches>(to, chunk,
                                                                                                             size);
     }
+}
+
+// The fill of bytes.
+template <StoreClass Store = StoreClass::by_start_fact>
+[[gnu::always_inline]] inline void fill_bytes_(unsigned char* to, unsigned char value, std::size_t size) noexcept {
+    fill_with_chunk_<Store>(to, spread_chunk_(value), size);
+}
+
+// The fill of count words of 2, 4 or 8 bytes.  The target is a multiple of the
+// width of a word.  Each store of the classes then starts a whole number of words
+// after the first word, so each word of the chunk lands on a word of the run.
+template <class Word>
+    requires(sizeof(Word) == 2 || sizeof(Word) == 4 || sizeof(Word) == 8)
+[[gnu::always_inline]] inline void fill_words_(unsigned char* to, std::size_t count, Word word) noexcept {
+    fill_with_chunk_<StoreClass::by_start_fact>(to, spread_chunk_(word), count * sizeof(Word));
 }
 
 // The builtins of a typed entry

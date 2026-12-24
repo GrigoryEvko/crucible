@@ -85,6 +85,8 @@ static_assert(build_fixed_array<Color, 2>([](auto run) noexcept {
                   fill_run<StoreClass::past_caches>(foreign_first(run), Color::green, 2);
               })
               == FixedArray<Color, 2>{Color::green, Color::green});
+static_assert(build_fixed_array<int, 3>([](auto run) noexcept { fill_word_run(foreign_first(run), 7, 2); })
+              == FixedArray<int, 3>{7, 7, 0});
 
 // The compare reads the bytes in the order of their addresses, so the low byte
 // of a word comes first.
@@ -128,6 +130,24 @@ static_assert(ByteCopyElement<int> && CompareElement<int> && !ByteRunElement<int
 static_assert(ByteCopyElement<int*> && !CompareElement<int*> && !ByteRunElement<int*>);
 static_assert(ByteCopyElement<Color> && CompareElement<Color> && ByteRunElement<Color>);
 static_assert(ByteCopyElement<float> && CompareElement<float> && !ByteRunElement<float>);
+
+// A fill of words takes an element with the size and the alignment of one word.  A
+// pair of words has the size of a wider word and not its alignment.
+struct PairOfWords final {
+    std::uint32_t first = 0;
+    std::uint32_t second = 0;
+};
+struct alignas(8) AlignedPairOfWords final {
+    std::uint32_t first = 0;
+    std::uint32_t second = 0;
+};
+struct TwoWords final {
+    std::uint64_t first = 0;
+    std::uint64_t second = 0;
+};
+static_assert(WordRunElement<std::uint16_t> && WordRunElement<float> && WordRunElement<double>);
+static_assert(WordRunElement<AlignedPairOfWords> && !WordRunElement<PairOfWords> && !WordRunElement<TwoWords>);
+static_assert(!WordRunElement<std::uint8_t> && !WordRunElement<Color>);
 
 // Only the end of a batch makes the proof of its fence, and a batch stays in
 // its scope.  A holder copies the proof, and no bit copy makes one.

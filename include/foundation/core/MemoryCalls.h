@@ -54,6 +54,12 @@ namespace foundation::os::detail {
 [[gnu::visibility("hidden")]] void fill_bytes_out_(unsigned char* to, unsigned char value, std::size_t size) noexcept;
 [[gnu::visibility("hidden")]] void fill_past_caches_out_(unsigned char* to, unsigned char value,
                                                          std::size_t size) noexcept;
+// The fill of count words, one body for each width of a word.  The target is a
+// multiple of the width.  The order of the arguments is the order of a loop over
+// the elements, so a caller moves no value and computes no size for the call.
+[[gnu::visibility("hidden")]] void fill_words_out_(unsigned char* to, std::size_t count, std::uint16_t word) noexcept;
+[[gnu::visibility("hidden")]] void fill_words_out_(unsigned char* to, std::size_t count, std::uint32_t word) noexcept;
+[[gnu::visibility("hidden")]] void fill_words_out_(unsigned char* to, std::size_t count, std::uint64_t word) noexcept;
 // The copy and the fill past the caches with no fence.  The caller fences the
 // stores before a later store that another thread reads.
 [[gnu::visibility("hidden")]] void copy_apart_unfenced_out_(unsigned char* to, unsigned char const* from,

@@ -9,6 +9,8 @@
 //   copy_short<Most, Relation>(to, from, n)  n elements, at most Most, with no
 //                                            call and no loop
 //   fill_run<Store>(to, value, n)            value in n elements of one byte
+//   fill_word_run(to, value, n)              value in n elements of 2, 4 or 8
+//                                            bytes
 //   equal_fixed<Bytes>(left, right)          true when a constant count of
 //                                            bytes is the same
 //   equal_run(left, right, n)                true when the bytes of n elements
@@ -114,6 +116,15 @@ concept ByteRunElement = sizeof(T) == 1 && core::detail::ByteCopyElement<T>;
 // The widths of a word of a byte run.
 template <std::size_t Width>
 concept WordWidth = Width == 1 || Width == 2 || Width == 4 || Width == 8;
+
+// An element that a fill writes as one word: 2, 4 or 8 bytes with the alignment of
+// the word.  A byte copy has no padding byte, so each bit of the word is a bit of the
+// value.  An element with a smaller alignment, such as a pair of words of 4 bytes, can
+// start beside a multiple of its size, and the aligned stores of the fill would put
+// its halves at the wrong places.
+template <class T>
+concept WordRunElement =
+    WordWidth<sizeof(T)> && sizeof(T) != 1 && alignof(T) == sizeof(T) && core::detail::ByteCopyElement<T>;
 
 namespace detail {
 
@@ -366,6 +377,21 @@ template <StoreClass Store = StoreClass::by_start_fact, ByteRunElement T>
         } else {
             detail::fill_past_caches_out_(detail::bytes_of_run_(to), byte, count);
         }
+    }
+}
+
+// Writes value into count elements of one word, with one call of the body of its
+// width.  The body has the size classes of the fill of bytes, so a run of some
+// elements takes one store or two and no loop.
+template <WordRunElement T>
+[[gnu::always_inline]] constexpr void fill_word_run(T* to, T value, std::size_t count) noexcept {
+    if consteval {
+        for (std::size_t index = 0; index < count; ++index)
+            to[index] = value;
+    } else {
+        using Word = typename detail::WordOfWidth<sizeof(T)>::type;
+        detail::check_target_(to, count * sizeof(T));
+        detail::fill_words_out_(detail::bytes_of_run_(to), count, __builtin_bit_cast(Word, value));
     }
 }
 

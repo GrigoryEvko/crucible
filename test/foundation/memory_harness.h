@@ -32,8 +32,8 @@
 // entries of foundation/core/MemoryRuns.h (EntryForms) and on the C symbols
 // (SymbolForms).  The phase doors of ApartForms checks the copy and the equal
 // compare of each constant count, a copy_run and a fill_run of each count that
-// GCC knows, each count of the shapes of a short run, and the overlaps that the
-// copy that loads ahead permits.
+// GCC knows, each count of the shapes of a short run, the overlaps that the copy
+// that loads ahead permits, and the fill of words of 2, 4 and 8 bytes.
 //
 // Each check reads each byte of the target and kGuard bytes on each side of
 // it.  Under AddressSanitizer the guards of each range are poisoned, so a
@@ -57,6 +57,7 @@
 #include <foundation/Quarantine.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/MemoryForms.h>
 #include <foundation/core/MemoryRuns.h>
 #include <foundation/core/Quantity.h>
@@ -1103,6 +1104,39 @@ template <::foundation::os::StoreClass Store>
     return checks;
 }
 
+// The fill of words of one width: each count to kEachConstantTo words, and the counts
+// beside an edge of a class, at each place of a word in a line.  The word holds a
+// different value in each byte, so a store at a wrong place in a word shows.  The
+// place at the end of a page takes the arm without the masked store.
+template <class Word>
+[[nodiscard, gnu::no_sanitize_thread]] std::uint64_t check_word_fills(Blocks const& blocks) noexcept {
+    constexpr std::size_t width = sizeof(Word);
+    constexpr Word word = ::foundation::core::wrapping_narrow<Word>(std::uint64_t{0xF1E2D3C4B5A69788});
+    std::uint64_t checks = 0;
+    for (std::size_t place = 0; place < kConstantCounts; ++place) {
+        std::size_t const count = constant_count_at(place) - 1;
+        std::size_t const size = count * width;
+        for (std::size_t const page_place : kPagePlaces) {
+            for (std::size_t offset = 0; offset < kAlignments; offset += width) {
+                Runs const runs{.target = blocks.first + page_place + offset};
+                for (std::size_t at = 0; at < size; ++at)
+                    runs.target[at] = kGuardByte;
+                set_guards(runs.target, size);
+                poison_guards(runs.target, size);
+                forms::fill_words_(runs.target, count, word);
+                unpoison_guards(runs.target, size);
+                check_guards("fill of words", runs.target, size, offset, width);
+                for (std::size_t at = 0; at < size; ++at) {
+                    auto const expected = static_cast<unsigned char>((std::uint64_t{word} >> (at % width * 8)) & 0xFFU);
+                    if (runs.target[at] != expected) refuse("fill of words", size, offset, width, at);
+                }
+                ++checks;
+            }
+        }
+    }
+    return checks;
+}
+
 // The equal compare of a constant count, of two ranges with no byte that differs
 // and with each one.
 [[nodiscard, gnu::no_sanitize_thread]] std::uint64_t check_constant_equal(Blocks const& blocks,
@@ -1286,7 +1320,9 @@ template <class Body>
             return run_fences<ApartForms>();
         case MemoryPhase::doors:
             return check_constant_counts(blocks_of_program()) + check_short_runs(blocks_of_program())
-                 + check_ahead_overlaps(blocks_of_program());
+                 + check_ahead_overlaps(blocks_of_program()) + check_word_fills<std::uint16_t>(blocks_of_program())
+                 + check_word_fills<std::uint32_t>(blocks_of_program())
+                 + check_word_fills<std::uint64_t>(blocks_of_program());
         case MemoryPhase::move:
         case MemoryPhase::compare:
         case MemoryPhase::places:
