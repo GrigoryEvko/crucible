@@ -68,11 +68,11 @@
 //
 // Lines ahead
 //   A consumer that pops single items does not ask for many lines at one time.  So
-//   its refill asks the cache for the line that lies 8 lines ahead.  It asks only for
-//   a line that a look has seen full, because a hint for a line that the producer
-//   still fills takes that line away from it.  A visit and a batch ask for no line:
-//   the core holds many of their lines at one time already.  A ring of fewer than 32
-//   lines asks for none.
+//   its refill asks the cache for the line that lies 8 lines ahead, or 4 lines in a
+//   ring of 16 to 31 lines.  It asks only for a line that a look has seen full, because
+//   a hint for a line that the producer still fills takes that line away from it.  A
+//   visit and a batch ask for no line: the core holds many of their lines at one time
+//   already.  A ring of fewer than 16 lines asks for none.
 //
 // Visit in place
 //   A visit lends the oldest items to a body in their cells, with no copy, and
@@ -165,7 +165,7 @@ private:
     static constexpr std::uint64_t visit_lines_ = quarter_ / line_items_;
     // The lines between the line of a refill and the line that it asks for, or
     // zero in a ring of few lines (the lines ahead).
-    static constexpr std::uint64_t ahead_ = line_count_ >= 32 ? 8 : 0;
+    static constexpr std::uint64_t ahead_ = line_count_ >= 32 ? 8 : line_count_ >= 16 ? 4 : 0;
 
 public:
     // The items of one line, the most that one body of a visit gets.
