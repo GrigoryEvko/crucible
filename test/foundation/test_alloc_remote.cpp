@@ -18,6 +18,8 @@
 //     envelope of a class past the last waiting class goes home at the sort.
 //   - The words of an envelope depend on its class, and a full envelope posts
 //     with no flush.  A class above 32 KiB posts each block at once.
+//   - A slow path takes at most kSlowPathEnvelopes from its inbox, and the next one
+//     goes on.
 //   - A free stays in the outbox of its heap until flush_outbox, and then
 //     the owner holds it.
 //   - A thread that only frees the blocks of an owner gets its empty
@@ -436,6 +438,46 @@ void full_envelopes_of_a_class_post_with_no_flush(TestRunnerCtx const& test) {
     });
     CRUCIBLE_TEST_ASSERT(test, is_sound);
     pass(test, "  full_envelopes_of_a_class_post_with_no_flush: PASSED\n");
+}
+
+// The class of the test of the budget of a drain, the envelopes that it posts, and the
+// blocks that fill them.  An envelope of this class goes home at its sort, because the
+// class waits for no refill.  So the taken slots show how many envelopes a slow path took.
+constexpr alloc::SizeClass kHomeClass = alloc::SizeClass::constant<24>();
+constexpr std::size_t kWordsOfHomeClass = alloc::envelope_words_of(kHomeClass).raw();
+constexpr std::size_t kPostedEnvelopes = 3 * alloc::kSlowPathEnvelopes.raw();
+constexpr std::size_t kPostedBlocks = kPostedEnvelopes * kWordsOfHomeClass;
+static_assert(kPostedBlocks <= kBlocks && !alloc::is_waiting_class(kHomeClass));
+
+void slow_path_takes_some_envelopes(TestRunnerCtx const& test) {
+    bool const is_bounded = on_other_thread([] noexcept {
+        core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
+        [[maybe_unused]] auto [is_taken_in_steps, scratch] =
+            core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
+                alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
+                take_blocks(heap, kHomeClass, kPostedBlocks, blocks);
+                std::size_t left = heap.census().taken_slots().raw();
+                bool const is_freed = on_other_thread([&blocks] noexcept {
+                    for (std::size_t position = 0; position < kPostedBlocks; ++position)
+                        release_any_raw(alloc::current_heap(), kHomeClass, blocks.words.at(block_at(position)));
+                    alloc::current_heap().flush_outbox();
+                    return true;
+                });
+                // The first take of a class is one slow path: the refill of an empty bin.
+                for (std::size_t slow_path = 0; slow_path < 3; ++slow_path) {
+                    alloc::SizeClass const other = class_of(30 + slow_path);
+                    release_raw(heap, other, allocate_raw(heap, other));
+                    alloc::HeapCensus const census = heap.census();
+                    std::size_t const now = census.taken_slots().raw() - census.binned_blocks().raw();
+                    if (left - now != alloc::kSlowPathEnvelopes.raw() * kWordsOfHomeClass) return false;
+                    left = now;
+                }
+                return is_freed && holds_each_block(heap);
+            });
+        return is_taken_in_steps;
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_bounded);
+    pass(test, "  slow_path_takes_some_envelopes: PASSED\n");
 }
 
 // The steps of the test of the outbox, which the two threads take in turn.
@@ -1134,6 +1176,7 @@ int main() {
     refill_of_another_class_leaves_the_words(test);
     words_past_half_a_bin_go_home(test);
     full_envelopes_of_a_class_post_with_no_flush(test);
+    slow_path_takes_some_envelopes(test);
     flush_outbox_posts_each_open_envelope(test);
     one_way_frees_reuse_their_envelopes(test);
     second_remote_free_dies_at_the_drain(test);

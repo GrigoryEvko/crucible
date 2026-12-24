@@ -19,6 +19,8 @@
 //   OutboxSlot         an open envelope of the outbox of a freeing heap: the
 //                      cursor and the end of its words, its key and its link
 //   outbox_slot_of     the slot of (owner, class): (owner * 21 + class) & 63
+//   EnvelopeBudget     the envelopes that one drain of an inbox takes at most:
+//                      some of them, or all (the budget of a drain)
 //
 // Envelope
 //   A free of a block of another heap writes the address into the open
@@ -34,7 +36,7 @@
 //   gets its envelopes back, and the envelopes of a process stay bounded by
 //   the posts in flight and by the envelopes that wait for a refill (the
 //   waiting envelopes of foundation/alloc/HeapState.h).  A heap with no spare
-//   takes the returned envelopes of its inbox, and then it gives each waiting
+//   takes the returned envelopes of its inbox, and then it gives one waiting
 //   envelope home, before it takes a fresh one of the table.  An envelope lives in
 //   the envelope table of the root, so no block of a heap holds one, and a
 //   write after a free cannot change an envelope.
@@ -75,6 +77,12 @@
 //   link names the envelope for its post.  A slot with the key none holds no
 //   envelope: each slot of a new heap and of the sentinel, so the first remote
 //   free of a slot takes the cold post.
+//
+// Budget of a drain
+//   Many envelopes can wait for an owner that slept.  A slow path of a running
+//   thread takes at most kSlowPathEnvelopes of them, and the next slow path goes
+//   on.  The flush of all bins, the end of a thread and the claim of an orphan
+//   take all.  The tick takes all too, so a tick after a long sleep has no bound.
 //
 // This header is in the layer F0_primitives of utils/rule-table.txt, so
 // foundation/alloc/HeapState.h can hold the outbox and the inbox.
@@ -119,6 +127,41 @@ using SpareEnvelopes = ::foundation::core::CountOf<SpareEnvelopeTag, std::uint32
 inline constexpr EnvelopeWords kEnvelopeBlocks{std::uint16_t{61}};
 inline constexpr OutboxSlots kOutboxSlots{std::uint32_t{64}};
 inline constexpr SpareEnvelopes kKeptEnvelopes{std::uint32_t{16}};
+
+// The domain of the envelopes that a drain takes.
+struct DrainedEnvelopeTag final {};
+
+// A count of the envelopes that a drain takes.
+using DrainedEnvelopes = ::foundation::core::CountOf<DrainedEnvelopeTag, std::uint32_t>;
+
+// The envelopes that one slow path of a running thread takes (the budget of a
+// drain).  A refill gives at most 64 blocks, and an envelope can carry one word.  So
+// with 128 envelopes the next refills find their blocks in the lists of their
+// classes, and an inbox gets shorter also when each envelope carries one word.
+inline constexpr DrainedEnvelopes kSlowPathEnvelopes{std::uint32_t{128}};
+
+// The envelopes that one drain takes at most: some, or all (the budget of a
+// drain).
+class EnvelopeBudget final {
+public:
+    // At most count envelopes, for a slow path of a running thread.
+    constexpr explicit EnvelopeBudget(DrainedEnvelopes count) noexcept : left_{count.raw()} {}
+    // Each envelope that is there.  No inbox holds 2^64 of them.
+    [[nodiscard]] static constexpr EnvelopeBudget all() noexcept { return EnvelopeBudget{~std::uint64_t{0}}; }
+
+    // Counts one more envelope, or gives false when the budget is spent.
+    // Complexity: O(1).
+    [[nodiscard]] constexpr bool try_spend() noexcept {
+        if (left_ == 0) return false;
+        --left_;
+        return true;
+    }
+
+private:
+    constexpr explicit EnvelopeBudget(std::uint64_t left) noexcept : left_{left} {}
+
+    std::uint64_t left_ = 0;
+};
 
 // The bytes of the slots that the words of one envelope name at most, for a class
 // whose slot is no larger (the envelope).  This one line chooses between memory

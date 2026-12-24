@@ -88,6 +88,18 @@ namespace outbox_slot_check {
 static_assert(outbox_slot_check::gives_each_first_owner(2, 40));
 static_assert(outbox_slot_check::gives_each_first_owner(4, 61));
 
+// A budget gives the envelopes that it names and no more, and the budget of all
+// does not end after many envelopes.
+static_assert([] consteval {
+    EnvelopeBudget some{DrainedEnvelopes{std::uint32_t{3}}};
+    bool const gives_three = some.try_spend() && some.try_spend() && some.try_spend();
+    EnvelopeBudget none{DrainedEnvelopes{std::uint32_t{0}}};
+    EnvelopeBudget all = EnvelopeBudget::all();
+    for (std::uint32_t taken = 0; taken < 1000; ++taken)
+        if (!all.try_spend()) return false;
+    return gives_three && !some.try_spend() && !none.try_spend();
+}());
+
 // The key holds the owner entry and the class, and no key of a heap is none.
 static_assert(owner_of_key(envelope_key_of(ChunkOwner{std::uint16_t{0x1234}}, SizeClass::constant<7>()))
               == ChunkOwner{std::uint16_t{0x1234}});

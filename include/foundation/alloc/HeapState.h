@@ -79,9 +79,11 @@
 //   goes home at once: its words would keep up to 64 KiB from the slabs.
 //
 //   The words of a waiting envelope are taken slots of their slabs.  The tick,
-//   the flush of all bins, the end of the thread and a post that finds no spare
-//   envelope give each waiting envelope back to the slabs.  So a block waits
-//   for at most kHeapTickPeriod slow paths of its owner.
+//   the flush of all bins and the end of the thread give each waiting envelope
+//   back to the slabs, and a post that finds no spare envelope gives one back.  So
+//   a sorted block waits for at most kHeapTickPeriod slow paths of its owner.  A
+//   slow path sorts at most kSlowPathEnvelopes, and the tick has no bound (the
+//   budget of a drain of foundation/alloc/Envelope.h).
 //
 //   The give-back checks each word, and it ends the process at a second
 //   release.  The words that a refill puts into the bin have no check before
@@ -752,22 +754,30 @@ private:
     // one, fills the empty bin of the class, and the result counts its words
     // there.  Each other envelope of a waiting class goes to the front of the
     // list of its class, and the words of each envelope of a larger class go
-    // home.  It stops at a missing link of the inbox and returns.  Complexity:
-    // O(1) for each envelope of a list, and O(n) for n words of the others.
+    // home.  It stops at a missing link of the inbox, and at the end of the
+    // budget.  The rest stays in the inbox for the next call.  Complexity: O(1)
+    // for each envelope of a list, and O(n) for n words of the others, within the
+    // budget.
     [[nodiscard, gnu::noinline]] ::foundation::core::ElementCount
-    sort_inbox_(::foundation::core::Option<SizeClass> wanted) noexcept;
+    sort_inbox_(::foundation::core::Option<SizeClass> wanted, EnvelopeBudget budget) noexcept;
 
-    // The same when the inbox has a linked envelope, else zero with two loads
-    // and no call.  The flush and a refill with no waiting envelope call it
-    // each time.
+    // The same for a slow path of a running thread, with the budget
+    // kSlowPathEnvelopes, when the inbox has a linked envelope.  Else it gives
+    // zero with two loads and no call.  The flush and a refill with no waiting
+    // envelope call it each time.
     [[nodiscard, gnu::always_inline]] ::foundation::core::ElementCount
     sort_linked_inbox_(::foundation::core::Option<SizeClass> wanted) noexcept {
         HeapInboxConsumer consumer{};
         if (!inbox_.queue_.has_linked_node(consumer)) [[likely]] {
             return ::foundation::core::ElementCount{std::size_t{0}};
         }
-        return sort_inbox_(wanted);
+        return sort_inbox_(wanted, EnvelopeBudget{kSlowPathEnvelopes});
     }
+
+    // Gives the words of one waiting envelope home, when there is one, so the
+    // heap has a spare envelope (Remote.cpp).  Complexity: O(kLastWaitingClass),
+    // and O(n) for the n words of one envelope.
+    [[gnu::cold]] void give_back_one_waiting_() noexcept;
 
     // Sorts one taken envelope (the sort).  FILLED counts the words in the bin
     // of the class wanted.

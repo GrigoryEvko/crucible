@@ -25,8 +25,10 @@
 //   the front of the list of its class (the waiting envelopes of
 //   foundation/alloc/HeapState.h), and the words of each envelope of a larger
 //   class go home.  The sort stops at a missing link and returns, so it never
-//   waits for a producer.  A refill whose list holds an envelope takes from the
-//   list and leaves the inbox for a later slow path.
+//   waits for a producer.  It also stops at the end of its budget (the budget of a
+//   drain of foundation/alloc/Envelope.h), and a later slow path goes on.  A
+//   refill whose list holds an envelope takes from the list and leaves the inbox
+//   for a later slow path.
 //
 // Words of an envelope
 //   The words that fill the empty bin of a refill go into it from its end down.
@@ -153,11 +155,11 @@ struct RemoteDoor {
 
     // A spare envelope of the heap, else a returned one of its inbox, else a
     // waiting one after its words went home, else a fresh one of the envelope
-    // table.  Complexity: O(1) with a spare, else the sort of the inbox and the
-    // give-back of the waiting envelopes.
+    // table.  Complexity: O(1) with a spare, else the sort of some envelopes and
+    // the give-back of one.
     [[nodiscard]] static EnvelopeBuilt take_spare(HeapState& heap) noexcept {
         if (heap.spare_head_.link().is_none()) static_cast<void>(heap.sort_linked_inbox_(core::none));
-        if (heap.spare_head_.link().is_none()) heap.give_back_all_waiting_();
+        if (heap.spare_head_.link().is_none()) heap.give_back_one_waiting_();
         SpareHead const head = heap.spare_head_;
         core::Option<EnvelopeBuilt> top = head.link().built();
         if (top.is_none()) return claim_envelope_();
@@ -352,11 +354,12 @@ void HeapState::sort_envelope_(EnvelopeLease lease, core::Option<SizeClass> want
     give_back_envelope_(static_cast<EnvelopeLease&&>(lease));
 }
 
-core::ElementCount HeapState::sort_inbox_(core::Option<SizeClass> wanted) noexcept {
+core::ElementCount HeapState::sort_inbox_(core::Option<SizeClass> wanted, EnvelopeBudget budget) noexcept {
     std::size_t filled = 0;
     HeapInboxConsumer consumer{};
     bool is_taken = true;
     while (is_taken) {
+        if (!budget.try_spend()) break;
         is_taken = inbox_.queue_.take(consumer).match(
             [this, wanted, &filled](EnvelopeLease lease) noexcept {
                 sort_envelope_(static_cast<EnvelopeLease&&>(lease), wanted, filled);
@@ -391,8 +394,17 @@ void HeapState::give_back_list_(EnvelopeLink& front) noexcept {
     }
 }
 
+void HeapState::give_back_one_waiting_() noexcept {
+    for (EnvelopeLink& front : waiting_) {
+        if (front.is_none()) continue;
+        detail::RemoteDoor::take_first(
+            front, [this](EnvelopeLease lease) noexcept { give_back_envelope_(static_cast<EnvelopeLease&&>(lease)); });
+        return;
+    }
+}
+
 void HeapState::give_back_all_waiting_() noexcept {
-    static_cast<void>(sort_linked_inbox_(core::none));
+    static_cast<void>(sort_inbox_(core::none, EnvelopeBudget::all()));
     for (EnvelopeLink& front : waiting_)
         give_back_list_(front);
 }
