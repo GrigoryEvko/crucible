@@ -153,15 +153,31 @@ enum class TensorDescription : unsigned char {
     return false;
 }
 
+// The meta of a wrapped number, after fill_zeroed_meta wrote it: no data
+// address and no storage generation.  Gives false for a wrapped number of no
+// tag of a scalar slot (is_slot_wrapped_number), whose meta it clears.  Out of
+// line, so fill_meta of each other tensor keeps one test of a bit.
+[[nodiscard]] CRUCIBLE_COLD inline bool describe_wrapped_number(crucible::TensorMeta& meta) noexcept {
+    const bool has_slot_tag = meta.dtype == crucible::ScalarType::Double || meta.dtype == crucible::ScalarType::Long
+                           || meta.dtype == crucible::ScalarType::Bool;
+    if (!has_slot_tag) return refuse_tensor_meta(meta);
+    meta.data_ptr = {};
+    meta.storage_generation = {};
+    return true;
+}
+
 // The body of fill_meta, for a meta that holds zero in each byte: it writes
 // the fields of a tensor of a supported kind, and gives false for a tensor
 // that a meta cannot describe.  It reads the tensor through the functions of
 // the region below, so it names no type of PyTorch, and its body follows the
 // region.  It runs one time for each tensor of a recorded op, so it is
 // flat: each unit puts the same calls inline, and the copy that the link keeps
-// does not depend on the other code of its unit.  Linear in the rank.
-[[nodiscard]] CRUCIBLE_FLATTEN inline bool fill_zeroed_meta(crucible::TensorMeta& meta,
-                                                            SupportedTensor const& tensor) noexcept;
+// does not depend on the other code of its unit.  The proof comes by value, so
+// it passes in two registers, and no caller writes it to its frame.  noclone
+// keeps GCC from a private clone with other parameters in each unit, so each
+// kernel of the library calls one copy.  Linear in the rank.
+[[nodiscard, gnu::noclone]] CRUCIBLE_FLATTEN inline bool fill_zeroed_meta(crucible::TensorMeta& meta,
+                                                                          SupportedTensor tensor) noexcept;
 
 // =====================================================================
 // The classes of the autograd nodes
@@ -449,18 +465,6 @@ struct AutogradFacts {
     return type == c10::ScalarType::Double || type == c10::ScalarType::Long || type == c10::ScalarType::Bool;
 }
 
-// The meta of a wrapped number, after fill_zeroed_meta wrote it: no data
-// address and no storage generation.  Gives false for a wrapped number of no
-// tag of a scalar slot, whose meta it clears.  Out of line, so fill_meta of
-// each other tensor keeps one test of a bit.
-[[nodiscard]] CRUCIBLE_COLD inline bool describe_wrapped_number(crucible::TensorMeta& meta,
-                                                                SupportedTensor const& tensor) noexcept {
-    if (!is_slot_wrapped_number(tensor)) return refuse_tensor_meta(meta);
-    meta.data_ptr = {};
-    meta.storage_generation = {};
-    return true;
-}
-
 // The answer of fill_meta for a tensor of a kind that the record path does
 // not read: one count under the kind, then the zero meta and false.
 [[nodiscard]] CRUCIBLE_COLD inline bool refuse_tensor_kind(crucible::TensorMeta& meta, TensorKind kind) noexcept {
@@ -485,9 +489,10 @@ struct AutogradFacts {
     meta = {};  // zero-init (InitSafe -- NSDMI defaults)
     return mint_supported_tensor(tensor).match(
         [&meta](SupportedTensor supported) noexcept {
-            const bool is_described = fill_zeroed_meta(meta, supported);
-            if (supported.is_wrapped_number()) [[unlikely]]
-                return describe_wrapped_number(meta, supported) && is_described;
+            const bool is_wrapped_number = supported.is_wrapped_number();
+            const bool is_described = fill_zeroed_meta(meta, std::move(supported));
+            if (is_wrapped_number) [[unlikely]]
+                return describe_wrapped_number(meta) && is_described;
             return is_described;
         },
         [&meta](TensorKind kind) noexcept { return refuse_tensor_kind(meta, kind); });
@@ -545,14 +550,14 @@ CRUCIBLE_COLD void push_wrapped_number(ScalarArgs<MayOverflow>& scalars, TensorD
                                                                              TensorDescription& description) noexcept {
     crucible::TensorMeta meta{};
     const bool is_described = mint_supported_tensor(tensor).match(
-        [&meta](SupportedTensor supported) noexcept { return fill_zeroed_meta(meta, supported); },
+        [&meta](SupportedTensor supported) noexcept { return fill_zeroed_meta(meta, std::move(supported)); },
         [&meta](TensorKind kind) noexcept { return refuse_tensor_kind(meta, kind); });
     if (!is_described) description = TensorDescription::refused;
     return meta;
 }
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
-[[nodiscard]] inline bool fill_zeroed_meta(crucible::TensorMeta& meta, SupportedTensor const& tensor) noexcept {
+[[nodiscard]] inline bool fill_zeroed_meta(crucible::TensorMeta& meta, SupportedTensor tensor) noexcept {
     if (!tensor.is_defined()) return true;
 
     // -- Core fields --------------------------------------------------
@@ -576,39 +581,12 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
             return crucible::vessel::metas_are_well_formed(ceiling_records.view());
         }(),
         "the trust ladder takes each rank that fill_meta keeps, and the unboxed path relies on it");
-    // The mint refuses a rank past kMaxTensorNDim (TensorKind::RankPastLimit),
-    // so the rank is a lane count from 0 to 8, and each lane index below it is
-    // below 8.
-    const uint8_t ndim = tensor.rank();
-
-    // The lanes of the shape, each zero until the loops below write it.  A
-    // supported tensor is strided, so each lane below the rank has a size and
-    // a stride.
-    ::fixy::FixedArray<::crucible::TensorDim, kNDimCeiling> size_lanes = ::crucible::zero_tensor_dims();
-    ::fixy::FixedArray<::crucible::TensorDim, kNDimCeiling> stride_lanes = ::crucible::zero_tensor_dims();
-    uint8_t lane = 0;
-    for (const int64_t size : tensor.sizes()) {
-        if (size > ::crucible::kMaxTensorDimExtent) [[unlikely]]
-            return refuse_tensor_meta(meta);
-        size_lanes.set(::crucible::TensorDimArray::LaneIndex::check(lane).expect("the rank is at most kMaxTensorNDim"),
-                       ::crucible::tensor_dim(size));
-        ++lane;
-    }
-    lane = 0;
-    for (const int64_t stride : tensor.strides()) {
-        if (stride > ::crucible::kMaxTensorDimExtent) [[unlikely]]
-            return refuse_tensor_meta(meta);
-        stride_lanes.set(
-            ::crucible::TensorDimArray::LaneIndex::check(lane).expect("the rank is at most kMaxTensorNDim"),
-            ::crucible::tensor_dim(stride));
-        ++lane;
-    }
+    // A supported tensor is strided, so each dimension has a size and a stride.
+    // The lanes go straight into the zero meta.
+    if (!meta.fill_shape(::crucible::UncheckedSizes{tensor.sizes()}, ::crucible::UncheckedStrides{tensor.strides()}))
+        [[unlikely]]
+        return refuse_tensor_meta(meta);
     meta.data_ptr = data_ptr_of(tensor);
-    meta.set_shape(
-        ::crucible::mint_tensor_shape(
-            ::crucible::TensorSizes{size_lanes.view().window(0, ndim).expect("the rank is at most kMaxTensorNDim")},
-            ::crucible::TensorStrides{stride_lanes.view().window(0, ndim).expect("the rank is at most kMaxTensorNDim")})
-            .expect("the two counts are the rank, which is at most kMaxTensorNDim"));
 
     // A dtype c10 names and Crucible does not, such as a narrow integer width
     // or a newer FP8 variant, gives no value, and so does a device that

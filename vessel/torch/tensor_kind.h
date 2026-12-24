@@ -84,7 +84,11 @@ namespace crucible::vessel {
 
 // The kind of a tensor at the entry of the record path.  The first four kinds
 // are supported.  Each other kind names the reason of a refusal.
-enum class TensorKind : uint8_t {
+//
+// The kind has 64 bits, so a SupportedTensor is two whole words with no
+// padding.  Each of them passes in a register.  A kind of one byte goes through
+// the frame, and the load of its word waits for the store of the byte.
+enum class TensorKind : uint64_t {
     // No tensor: an absent optional tensor.  A record holds no meta for it.
     Undefined,
     // A strided tensor with a storage of its own and concrete sizes.

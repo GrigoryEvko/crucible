@@ -127,6 +127,12 @@ private:
     // The write of one lane.
     constexpr void set_lane_(std::size_t index, TensorDim dim) noexcept { lanes_.set(lane_of_(index), dim.value()); }
 
+    // The write of the first lanes from a run of a front end, each into its
+    // place.  False at the first lane past the bound, and the lanes before it
+    // then hold the run.  Only TensorMeta::fill_shape calls it, after its test
+    // that the run has at most kMaxTensorNDim lanes.  Linear in the run.
+    [[nodiscard]] constexpr bool fill_lanes_(::fixy::View<int64_t const> run) noexcept;
+
     // The write of each lane from a block that decode_tensor_shape checked:
     // each lane is at most kMaxTensorDimExtent.  Only the constructor of
     // TensorShape from checked fields calls it.  O(1), one copy of the block.
@@ -185,6 +191,17 @@ public:
 [[nodiscard]] inline constexpr TensorDim tensor_dim(int64_t value) noexcept {
     CRUCIBLE_PRE(value <= kMaxTensorDimExtent);
     return ::fixy::mint_refined<::fixy::bounded_above<kMaxTensorDimExtent>>(value);
+}
+
+constexpr bool TensorDimArray::fill_lanes_(::fixy::View<int64_t const> run) noexcept {
+    std::size_t index = 0;
+    for (const int64_t extent : run) {
+        if (extent > kMaxTensorDimExtent) [[unlikely]]
+            return false;
+        set_lane_(index, tensor_dim(extent));
+        ++index;
+    }
+    return true;
 }
 
 [[nodiscard]] inline constexpr int64_t raw_tensor_dim(TensorDim dim) noexcept { return dim.value(); }
@@ -250,12 +267,13 @@ using ValidNDim = ::fixy::Refined<::fixy::bounded_above<kMaxTensorNDim>, uint8_t
 
 // The rank of a tensor descriptor: the count of its dimensions, at most
 // kMaxTensorNDim.  A TensorShape holds a rank, and TensorMeta::set_shape
-// writes the rank of the descriptor from it, so the rank agrees with the
-// lanes.  No door makes a rank from a byte outside TensorShape.  A copy of the
-// rank of another descriptor would put that rank beside lanes that it does not
-// match, so the copy constructor and the copy assignment are private, and
-// each is trivial.  no_start_over_bytes refuses decode of the Protocol family
-// and a lifetime start over bytes, which would make a rank from a byte.
+// writes the rank of the descriptor from it.  TensorMeta::fill_shape writes the
+// rank with the lanes that it counts.  So the rank agrees with the lanes, and
+// no other door makes a rank from a byte.  A copy of the rank of another
+// descriptor would put that rank beside lanes that it does not match, so the
+// copy constructor and the copy assignment are private, and each is trivial.
+// no_start_over_bytes refuses decode of the Protocol family and a lifetime
+// start over bytes, which would make a rank from a byte.
 //
 // The conversion to uint8_t gives the rank to a reader that takes a byte.
 class[[= ::fixy::derive_protocol{}]][[= ::foundation::lifetime::no_start_over_bytes{}]] TensorRank {
@@ -291,6 +309,17 @@ struct TensorStrides {
     ::fixy::View<TensorDim const> lanes{};
 };
 
+// The sizes and the strides of a tensor as a front end states them: one lane
+// for each dimension, and no lane is checked.  TensorMeta::fill_shape checks
+// them.  Each has its own type, so a call cannot give the strides in the place
+// of the sizes.
+struct UncheckedSizes {
+    ::fixy::View<int64_t const> lanes{};
+};
+struct UncheckedStrides {
+    ::fixy::View<int64_t const> lanes{};
+};
+
 // The lanes of mint_tensor_shape: the sizes, and then the strides.  Each has
 // its own type, so a call cannot give the strides in the place of the sizes.
 template <class Sizes, class Strides>
@@ -299,10 +328,12 @@ concept TensorShapeLanes = std::is_same_v<Sizes, TensorSizes> && std::is_same_v<
 // The shape of one tensor: its rank, and the size and the stride of each
 // dimension.  Each lane past the rank holds zero.  Two doors make a shape:
 // mint_tensor_shape from the lanes below the rank, and decode_tensor_shape
-// from the fields of a writer outside the process.  TensorMeta::set_shape is
-// the one door that writes a shape into a descriptor.  So each descriptor
-// holds the two claims of its shape: the rank is at most kMaxTensorNDim, and
-// each lane past the rank is zero.
+// from the fields of a writer outside the process.  TensorMeta::set_shape
+// writes a shape into a descriptor, and TensorMeta::fill_shape writes the
+// checked lanes of a front end with no TensorShape on the way.  No other door
+// writes a lane or a rank.  So each descriptor holds the two claims of its
+// shape: the rank is at most kMaxTensorNDim, and each lane past the rank is
+// zero.
 class TensorShape {
 public:
     [[nodiscard]] constexpr uint8_t ndim() const noexcept { return rank_.count(); }
@@ -441,9 +472,9 @@ struct[[= ::fixy::derive_protocol{}]][[= ::foundation::lifetime::no_start_over_b
     // (fixy/session/Classification.h).
     using session_payload_is_data = void;
 
-    // set_shape writes sizes, strides and ndim together.  Each of the three
-    // is public, so the descriptor stays standard-layout, and each type
-    // refuses a write from outside.
+    // set_shape and fill_shape write sizes, strides and ndim together.  Each of
+    // the three is public, so the descriptor stays standard-layout, and each
+    // type refuses a write from outside.
     TensorDimArray sizes{};
     TensorDimArray strides{};
     // The key of the address of the data, or no value for a tensor with no
@@ -485,13 +516,39 @@ struct[[= ::fixy::derive_protocol{}]][[= ::foundation::lifetime::no_start_over_b
     // byte sets, and zero in each reserved bit.
     constexpr void set_flags(uint8_t bits) noexcept { flags = TensorFlags{bits}; }
 
-    // The one writer of the rank and of the lanes.  Each lane past the rank
-    // of the shape holds zero, so each lane past the rank of the descriptor
-    // holds zero.
+    // The two writers of the rank and of the lanes are set_shape and
+    // fill_shape.
+    //
+    // Each lane past the rank of the shape holds zero, so each lane past the
+    // rank of the descriptor holds zero.
     constexpr void set_shape(TensorShape const& shape) noexcept {
         ndim = shape.rank_;
         sizes = shape.sizes_;
         strides = shape.strides_;
+    }
+
+    // Writes the shape of a tensor of a front end into a descriptor of rank 0.
+    // Each lane of such a descriptor holds zero, so each lane past the rank
+    // stays zero.  False when the two counts differ or pass kMaxTensorNDim, or
+    // when a lane passes kMaxTensorDimExtent.  The descriptor then keeps the
+    // rank 0 and zero in each lane.
+    //
+    // Each lane goes from the front end into its place, one word after the
+    // other.  A TensorShape on the way would hold the lanes one time more, and
+    // the copy of its 64 bytes would wait for the stores of its lanes.  Linear
+    // in the rank.
+    [[nodiscard]] constexpr bool fill_shape(UncheckedSizes given_sizes, UncheckedStrides given_strides) noexcept {
+        CRUCIBLE_PRE(ndim.count() == 0);
+        const std::size_t rank = given_sizes.lanes.size();
+        if (rank != given_strides.lanes.size() || rank > kMaxTensorNDim) [[unlikely]]
+            return false;
+        if (!sizes.fill_lanes_(given_sizes.lanes) || !strides.fill_lanes_(given_strides.lanes)) [[unlikely]] {
+            sizes = TensorDimArray{};
+            strides = TensorDimArray{};
+            return false;
+        }
+        ndim = TensorRank{::fixy::mint_refined<::fixy::bounded_above<kMaxTensorNDim>>(static_cast<uint8_t>(rank))};
+        return true;
     }
 
     // Two descriptors are equal when each field holds the same value, a

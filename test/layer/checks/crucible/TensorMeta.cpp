@@ -55,8 +55,8 @@ static_assert([] {
 }());
 
 // The rank and the lanes take no write and no copy from outside TensorMeta and
-// TensorShape, so set_shape writes them together.  Each private copy is
-// trivial, so the descriptor stays trivially copyable.
+// TensorShape, so set_shape and fill_shape write them together.  Each private
+// copy is trivial, so the descriptor stays trivially copyable.
 static_assert(sizeof(TensorRank) == 1);
 static_assert(std::is_trivially_copyable_v<TensorRank> && std::is_standard_layout_v<TensorRank>);
 static_assert(!std::is_copy_constructible_v<TensorRank> && !std::is_copy_assignable_v<TensorRank>);

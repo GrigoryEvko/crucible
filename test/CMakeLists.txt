@@ -3065,7 +3065,8 @@ crucible_neg_compile_test(neg_tensor_dim_const_slot_write
 
 # The rank and the lanes of a descriptor agree: each lane past the rank holds
 # zero.  TensorMeta::set_shape writes the three together from a TensorShape,
-# and each other road to one of them is shut.  The copy constructor and the
+# TensorMeta::fill_shape writes them from the lanes of a front end, and each
+# other road to one of them is shut.  The copy constructor and the
 # copy assignment of TensorDimArray and of TensorRank are private, so no
 # designated or brace initializer and no assignment takes a part of another
 # descriptor, and no door makes a rank from a byte.

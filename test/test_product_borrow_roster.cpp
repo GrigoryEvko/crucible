@@ -113,7 +113,7 @@ struct RosterRow {
     ::fixy::TextView reason{};
 };
 
-constexpr std::size_t kRosterRows = 93;
+constexpr std::size_t kRosterRows = 95;
 
 using enum BorrowForm;
 
@@ -269,6 +269,10 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
     // Call values.
     RosterRow{"crucible::TensorSizes", forms_of(call_value), "A view of the size lanes of a shape, for one read."},
     RosterRow{"crucible::TensorStrides", forms_of(call_value), "A view of the stride lanes of a shape, for one read."},
+    RosterRow{"crucible::UncheckedSizes", forms_of(call_value),
+              "The argument of one fill of a descriptor: a view of the sizes of a tensor of the front end."},
+    RosterRow{"crucible::UncheckedStrides", forms_of(call_value),
+              "The argument of one fill of a descriptor: a view of the strides of a tensor of the front end."},
     RosterRow{"crucible::detail::TraceName", forms_of(call_value),
               "A name of the name table of a trace image, which borrows the bytes of the image for the load."},
     RosterRow{"crucible::MetaRun", forms_of(call_value),

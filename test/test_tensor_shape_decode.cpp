@@ -2,6 +2,8 @@
 // process.  The door checks the two blocks of lanes in one vector compare.
 // Each case compares its answer with the scalar predicate of the claims, bit
 // for bit, and an admitted shape holds the rank and each lane of its fields.
+// fill_shape of TensorMeta, the door of the lanes of a front end, gives the
+// answer of the same predicate and the descriptor of the same shape.
 // The build of each level of the gate runs the vector arm of that level.
 // The sweep draws its fields from Philox4x32-10, so each run and each host
 // draws the same fields.
@@ -75,6 +77,30 @@ constexpr ::fixy::FixedArray<std::int64_t, 7> kLaneValues{
     return is_shape_right && is_meta_decoded == is_held;
 }
 
+// The lanes of the block below the rank, which is at most kMaxTensorNDim.
+[[nodiscard]] ::fixy::View<std::int64_t const> lanes_below(Lanes const& lanes, std::uint8_t ndim) noexcept {
+    return lanes.view().window(0, ndim).expect("the rank is at most kMaxTensorNDim");
+}
+
+// True when fill_shape of the lanes below the rank gives true exactly when each
+// of them is at most the bound, and the descriptor then equals the one that
+// set_shape writes from the decoded shape.  A refused fill leaves a new
+// descriptor.  The rank of the fields is at most kMaxTensorNDim.
+[[nodiscard]] bool fill_agrees_with_claims(UncheckedTensorMeta fields) noexcept {
+    for (const ::crucible::TensorDimArray::LaneIndex lane : Lanes::indices()) {
+        if (lane.raw() < fields.ndim) continue;
+        fields.sizes.set(lane, 0);
+        fields.strides.set(lane, 0);
+    }
+    ::crucible::TensorMeta filled{};
+    const bool is_filled = filled.fill_shape(::crucible::UncheckedSizes{lanes_below(fields.sizes, fields.ndim)},
+                                             ::crucible::UncheckedStrides{lanes_below(fields.strides, fields.ndim)});
+    ::crucible::TensorMeta expected{};
+    const ::fixy::Option<TensorShape> decoded = ::crucible::decode_tensor_shape(fields);
+    decoded.match([&expected](TensorShape const& shape) noexcept { expected.set_shape(shape); }, [] noexcept {});
+    return is_filled == holds_shape_claims(fields) && filled == expected;
+}
+
 // The fields of rank ndim, with value in the lane of the block and zero in
 // each other lane.
 [[nodiscard]] UncheckedTensorMeta fields_with(std::uint8_t ndim, DimBlock block,
@@ -99,6 +125,7 @@ void each_lane_agrees(::fixy::TestRunnerCtx const& test) noexcept {
                     const bool is_expected = lane.raw() < ndim ? value <= kMaxTensorDimExtent : value == 0;
                     CRUCIBLE_TEST_ASSERT(test, agrees_with_claims(fields));
                     CRUCIBLE_TEST_ASSERT(test, ::crucible::decode_tensor_shape(fields).is_some() == is_expected);
+                    CRUCIBLE_TEST_ASSERT(test, fill_agrees_with_claims(fields));
                 }
             }
         }
@@ -123,6 +150,43 @@ void each_rank_past_the_bound_is_refused(::fixy::TestRunnerCtx const& test) noex
         CRUCIBLE_TEST_ASSERT(test, agrees_with_claims(bound_lanes));
     }
     pass(test, "  each_rank_past_the_bound_is_refused: PASSED\n");
+}
+
+// fill_shape refuses a count of the sizes that differs from the count of the
+// strides, and a count past kMaxTensorNDim.  The descriptor stays new.
+void each_wrong_count_leaves_the_descriptor(::fixy::TestRunnerCtx const& test) noexcept {
+    constexpr ::fixy::FixedArray<std::int64_t, kMaxTensorNDim + 1> ones{1, 1, 1, 1, 1, 1, 1, 1, 1};
+    for (std::size_t sizes = 0; sizes <= ones.size(); ++sizes) {
+        for (std::size_t strides = 0; strides <= ones.size(); ++strides) {
+            ::crucible::TensorMeta meta{};
+            const bool is_filled = meta.fill_shape(
+                ::crucible::UncheckedSizes{ones.view().window(0, sizes).expect("the count is at most that of ones")},
+                ::crucible::UncheckedStrides{
+                    ones.view().window(0, strides).expect("the count is at most that of ones")});
+            CRUCIBLE_TEST_ASSERT(test, is_filled == (sizes == strides && sizes <= kMaxTensorNDim));
+            CRUCIBLE_TEST_ASSERT(test, meta.ndim == (is_filled ? sizes : 0));
+            CRUCIBLE_TEST_ASSERT(test, is_filled || meta == ::crucible::TensorMeta{});
+        }
+    }
+    pass(test, "  each_wrong_count_leaves_the_descriptor: PASSED\n");
+}
+
+// A fill over a descriptor with a rank can leave a lane of the first shape past
+// the second rank, so the door ends the process.
+void a_fill_over_a_shape_ends_the_process(::fixy::TestRunnerCtx const& test) noexcept {
+    ::fixy::check::expect_dies(
+        test,
+        [] noexcept {
+            constexpr ::fixy::FixedArray<std::int64_t, 2> ones{1, 1};
+            const ::crucible::UncheckedSizes sizes{ones.view()};
+            const ::crucible::UncheckedStrides strides{ones.view()};
+            ::crucible::TensorMeta meta{};
+            if (meta.fill_shape(sizes, strides) && meta.fill_shape(sizes, strides)) {
+                ::fixy::fatal("a descriptor took a second shape in place");
+            }
+        },
+        ::fixy::TextView{"foundation: contract violation: ndim.count() == 0"});
+    pass(test, "  a_fill_over_a_shape_ends_the_process: PASSED\n");
 }
 
 // The Philox key of the sweep.
@@ -188,6 +252,7 @@ void sweep_agrees(::fixy::TestRunnerCtx const& test) noexcept {
     for (std::uint64_t trial = 0; trial < kSweepTrials; ++trial) {
         UncheckedTensorMeta const fields = sweep_fields(trial);
         CRUCIBLE_TEST_ASSERT(test, agrees_with_claims(fields));
+        if (fields.ndim <= kMaxTensorNDim) CRUCIBLE_TEST_ASSERT(test, fill_agrees_with_claims(fields));
         if (holds_shape_claims(fields)) {
             ++admitted;
         } else {
@@ -205,6 +270,8 @@ int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
     each_lane_agrees(test);
     each_rank_past_the_bound_is_refused(test);
+    each_wrong_count_leaves_the_descriptor(test);
+    a_fill_over_a_shape_ends_the_process(test);
     sweep_agrees(test);
     pass(test, "test_tensor_shape_decode: all tests passed\n");
     return 0;
