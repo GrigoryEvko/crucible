@@ -206,8 +206,10 @@ inline constexpr c10::DispatchKeySet kInferenceAbsentKeys = c10::autograd_dispat
 
 // The kind of the storage of a dense tensor: Dense when the record path can
 // read its data address and its size with no throw and no change, and else the
-// reason.  The reads are flags of the c10::StorageImpl.
-[[nodiscard]] CRUCIBLE_INLINE TensorKind kind_of_storage(c10::TensorImpl const& impl) noexcept {
+// reason.  The reads are flags of the c10::StorageImpl.  sym_nbytes gives its
+// size by value, and flatten puts the copy and its release in line, so a tensor
+// with a plain size pays no call.
+[[nodiscard]] CRUCIBLE_FLATTEN CRUCIBLE_INLINE TensorKind kind_of_storage(c10::TensorImpl const& impl) noexcept {
     if (!impl.unsafe_storage()) [[unlikely]]
         return TensorKind::NoStorage;
     c10::StorageImpl const& storage = *impl.unsafe_storage().unsafeGetStorageImpl();
