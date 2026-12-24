@@ -58,6 +58,10 @@ PLACES = 256
 # The models that a session wraps one after the other, and the calls of each one.
 SERIAL_MODELS = 600
 SERIAL_CALLS = 8
+# The sessions of judge_repeats, their models, and the most rounds up to the last plan.
+REPEATS = 36
+REPEAT_MODELS = 17
+REPEAT_ROUNDS = 32
 INPUTS = [torch.randn(4, WIDTH, generator=torch.Generator().manual_seed(700 + call)) for call in range(CALLS)]
 
 
@@ -215,6 +219,33 @@ def judge_turns(depths: tuple[int, ...]) -> list[str]:
             problems.append(f"{replays} replays in {len(models) * CALLS // 2} calls")
         if ctx.follow_counts["follow_divergences"] != 0:
             problems.append("a follow diverges")
+    return problems
+
+
+def judge_repeats() -> list[str]:
+    """Open many sessions with more models in turns than the region cache holds, and look for a model with no plan.
+
+    The background pipeline runs beside the calls, so the sessions differ in
+    their timing.  A model that waits for a place in the region cache behind
+    models that come no more shows only in a few of them.
+    """
+    problems = []
+    for session in range(REPEATS):
+        models = [Net(seed, 2 + seed) for seed in range(REPEAT_MODELS)]
+        with CrucibleNative() as ctx, torch.no_grad():
+            plans = count_plans(ctx)
+            for model in models:
+                ctx.enable_region_replay(model)
+            for call in range(REPEAT_ROUNDS):
+                for model in models:
+                    model(INPUTS[call % CALLS])
+                    ctx.flush()
+                if count_plans(ctx) == plans + REPEAT_MODELS:
+                    break
+            else:
+                problems.append(f"session {session} gives {count_plans(ctx) - plans} plans in {REPEAT_ROUNDS} rounds")
+        del models, model
+        gc.collect()
     return problems
 
 
@@ -571,6 +602,7 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "9 models in turns": lambda: judge_turns(tuple(range(2, 11))),
     "17 models in turns": lambda: judge_turns(tuple(range(2, 19))),
     "24 models in turns": lambda: judge_turns(tuple(range(2, 26))),
+    "17 models in turns, in many sessions": judge_repeats,
     "write to one of two models": judge_write,
     "change that some of 20 models read": judge_readers,
     "two results of one op, read in two orders": lambda: judge_programs(scale_by_std, scale_by_mean),
