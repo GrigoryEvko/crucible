@@ -100,6 +100,33 @@ void test_period_past_the_bound_gives_no_boundary() {
     CRUCIBLE_TEST_ASSERT(kTest, boundaries_of_long_body(IterationDetector::MAX_PERIOD + 1) == 0);
 }
 
+// Runs some equal forwards of length ops, and gives how many of their exits
+// report an iteration.
+uint32_t iterations_of_forwards(IterationDetector& detector, uint32_t length, uint32_t forwards) {
+    IterationDetector::ForwardEnd end{};
+    end.length = length;
+    end.is_whole = true;
+    uint32_t iterations = 0;
+    for (uint32_t forward = 0; forward < forwards; ++forward) {
+        detector.note_mark(IterationDetector::MarkKind::forward_entry, detector.pos_, detector.pos_);
+        for (uint64_t op = 0; op < length; ++op)
+            (void)detector.check(kAlloc, SchemaHash{0x9000000 + op});
+        iterations += detector.end_forward(end) ? 1u : 0u;
+    }
+    return iterations;
+}
+
+void test_a_forward_past_the_bound_gives_no_iteration() {
+    // The build of a region has room for MAX_PERIOD ops.  A forward one op
+    // longer gives no iteration, and neither does one that is longer than the
+    // history.  The next forwards that fit give iterations again.
+    IterationDetector d;
+    CRUCIBLE_TEST_ASSERT(kTest, iterations_of_forwards(d, IterationDetector::MAX_PERIOD, 3) == 2);
+    CRUCIBLE_TEST_ASSERT(kTest, iterations_of_forwards(d, IterationDetector::MAX_PERIOD + 1, 3) == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, iterations_of_forwards(d, IterationDetector::HISTORY_MAX_CAPACITY + 1, 2) == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, iterations_of_forwards(d, 8, 3) == 2);
+}
+
 void test_oldest_claimable_holds_each_iteration() {
     // Each iteration that a boundary reports starts at or after each value
     // that oldest_claimable gave before the boundary, and the value never
@@ -137,6 +164,7 @@ int main() {
     test_prefix_that_never_recurs();
     test_history_is_bounded();
     test_period_past_the_bound_gives_no_boundary();
+    test_a_forward_past_the_bound_gives_no_iteration();
     test_oldest_claimable_holds_each_iteration();
     return 0;
 }

@@ -955,6 +955,18 @@ void test_exits_compare_forwards_of_one_model() {
     };
     CRUCIBLE_TEST_ASSERT(kTest, run_model(ModelNumber{0}) == 0 && run_model(ModelNumber{1}) == 0);
     CRUCIBLE_TEST_ASSERT(kTest, run_model(ModelNumber{0}) == kMlpOps && run_model(ModelNumber{1}) == kMlpOps);
+
+    // More models than the held forwards take turns.  The second forward of
+    // each one is an iteration, and one with another op is none.
+    constexpr uint8_t kModels = 3 * IterationDetector::FORWARDS_HELD;
+    for (uint8_t model = 2; model < kModels; ++model)
+        CRUCIBLE_TEST_ASSERT(kTest, run_model(ModelNumber{model}) == 0);
+    for (uint8_t model = 2; model < kModels; ++model)
+        CRUCIBLE_TEST_ASSERT(kTest, run_model(ModelNumber{model}) == kMlpOps);
+    const auto shorter = first.view().window(0, kMlpOps - 1).expect("the ops before the last one");
+    for (uint8_t model = 2; model < kModels; ++model)
+        CRUCIBLE_TEST_ASSERT(
+            kTest, models.run_forward(shorter, ForwardExit::Whole, ForwardEntry::Given, ModelNumber{model}) == 0);
     ::fixy::check::pass(kTest, "  test_exits_compare_forwards:     PASSED\n");
 }
 

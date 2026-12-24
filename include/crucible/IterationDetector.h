@@ -94,10 +94,11 @@ namespace crucible {
 //   the program runs between two forwards, such as a loss, are part of no
 //   iteration.  The caller gives them to no check() (is_between_forwards), so
 //   the history holds the forwards alone.  At an exit the detector compares
-//   the forward with the newest FORWARDS_HELD forwards of the same model, and
-//   an equal one proves the iteration.  So two models that take turns, and
-//   two sizes that take turns, each get an iteration.  A forward of fewer
-//   than K ops is one too, because its entry and its exit name its place.
+//   the forward with the newest FORWARDS_HELD forwards, and with the
+//   fingerprint of the newest forward of its model.  An equal one of the same
+//   model proves the iteration.  So two sizes that take turns get an iteration
+//   each, and so does each model, however many models take turns.  A forward of
+//   fewer than K ops is one too, because its entry and its exit name its place.
 //
 //   A forward with no exit, such as one whose iteration goes on through a
 //   backward, ends that mode: the detector then takes the forward marks as
@@ -345,6 +346,13 @@ struct IterationDetector {
             ::fixy::FixedArray<uint8_t, 3> pad{};
         };
 
+        // The fingerprint of the keys of a forward, and their count.
+        struct Print {
+            uint64_t fingerprint = 0;
+            uint32_t length = 0;
+            uint32_t pad = 0;
+        };
+
         // Adds a forward after the newest one, in the place of the oldest one
         // when the track is full.  O(1).
         void add(Forward const& forward) noexcept {
@@ -362,10 +370,26 @@ struct IterationDetector {
 
         [[nodiscard]] uint32_t count() const noexcept { return count_; }
 
+        // Keeps the print of the newest forward of a model, and tells whether
+        // the forward of the model before it had the same one.  O(1).
+        [[nodiscard]] bool exchange_print(ModelNumber model, Print const& newest) noexcept {
+            const Print before = newest_prints_.exchange(place_of_(model), newest);
+            return before.length == newest.length && before.fingerprint == newest.fingerprint;
+        }
+
         void clear() noexcept { *this = ForwardTrack{}; }
 
     private:
         using Slot = ::fixy::Index<FORWARDS_HELD>;
+
+        [[nodiscard]] static ::fixy::Index<256> place_of_(ModelNumber model) noexcept {
+            return ::fixy::Index<256>::check(::fixy::bit_cast<uint8_t>(model)).expect("a byte is below 256");
+        }
+
+        // The print of the newest forward of each model, with the length 0 for
+        // a model with no forward.  It has no limit of the ops between two
+        // forwards of a model, and it holds no key of the history.
+        ::fixy::FixedArray<Print, 256> newest_prints_{};
         ::fixy::FixedArray<Forward, FORWARDS_HELD> forwards_{};
         uint32_t count_ = 0;
         uint32_t next_ = 0;
@@ -529,6 +553,11 @@ struct IterationDetector {
     // and no later forward compares with it.  After the exit the program is
     // between two forwards until the next entry.
     //
+    // When more than FORWARDS_HELD models take turns, the history no longer
+    // holds the last forward of the model, and its fingerprint alone answers.
+    // Two different forwards with one fingerprint are almost surely never seen,
+    // and they cause no wrong region: the region gets the ops of this forward.
+    //
     // Complexity: O(FORWARDS_HELD) fingerprint compares, and a compare of the
     // keys only for a forward whose fingerprint is equal, which is almost
     // surely the equal forward.  So forwards that differ in the last op alone
@@ -548,7 +577,10 @@ struct IterationDetector {
             || end.length > MAX_PERIOD)
             return false;
         const ForwardTrack::Forward ended{.begin = begin, .length = end.length, .model = end.model, .pad = {}};
-        const bool is_repeated = has_real_op_since_(begin) && equals_held_forward_(ended);
+        const bool is_newest_again = forwards_.exchange_print(
+            end.model, ForwardTrack::Print{
+                           .fingerprint = history_.fingerprint_of(begin, end.length), .length = end.length, .pad = 0});
+        const bool is_repeated = has_real_op_since_(begin) && (is_newest_again || equals_held_forward_(ended));
         forwards_.add(ended);
         trim_(forwards_.at_age(forwards_.count() - 1).begin);
         if (!is_repeated) return false;
@@ -786,6 +818,12 @@ private:
         // the read is in line in each unit, as the exchange of the table is.
         [[nodiscard]] CRUCIBLE_INLINE uint64_t window_fingerprint(uint64_t start) const noexcept {
             return prefix_poly_before(start + K) - prefix_poly_before(start) * power_of_base_(K);
+        }
+
+        // The fingerprint of the keys [begin, begin+length), which does not
+        // depend on their place in the history.
+        [[nodiscard]] CRUCIBLE_INLINE uint64_t fingerprint_of(uint64_t begin, uint64_t length) const noexcept {
+            return prefix_poly_before(begin + length) - prefix_poly_before(begin) * power_of_base_(length);
         }
 
         [[nodiscard]] uint64_t window_sum(uint64_t begin, uint64_t end) const noexcept {
