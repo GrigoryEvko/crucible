@@ -66,6 +66,7 @@
 #include <foundation/core/Scalar.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <type_traits>
 
 namespace foundation::core {
