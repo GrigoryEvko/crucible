@@ -55,12 +55,8 @@ struct BuildScratchOfBench {
     // wraps.
     static void clear_map(State& state) noexcept { state.scratch_map_.fill(BackgroundThread::PtrSlot{}); }
     [[nodiscard]] static uint8_t& map_generation(State& state) noexcept { return state.map_gen_; }
-    // The growth of the scratch buffers that the build makes after its scan.
-    // The counts pass through as the build gives them.
-    template <class... Counts>
-    static void ensure_buffers(State& state, ::foundation::effects::Alloc alloc, Counts... counts) {
-        state.ensure_scratch_buffers(alloc, counts...);
-    }
+    // The start of the map that a build makes before its first op.
+    static void start_map(State& state, ::foundation::effects::Alloc alloc) noexcept { state.start_map(alloc); }
 };
 
 }  // namespace crucible
@@ -578,8 +574,7 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
             const ::fixy::View<OpIndex const> producer_run = producer_arena_run.view();
             // A plain View of an arena run: the View carries no brand of its arena.
             const ::fixy::View<SlotId const> slot_run = slot_arena_run.view();
-            BuildScratchOfBench::ensure_buffers(state, A,
-                                                ::fixy::Quantity<::fixy::unit::Element, uint32_t>{total_outputs});
+            BuildScratchOfBench::start_map(state, A);
             const uint32_t slot_cap = total_inputs + total_outputs;
             build_scratch.arena.with_epoch([slot_cap](TraceScratch::Epoch& epoch) noexcept {
                 const auto slot_infos = epoch.array(A, slot_cap, BackgroundThread::SlotInfo{})

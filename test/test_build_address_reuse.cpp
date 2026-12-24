@@ -84,9 +84,10 @@ constexpr crucible::StorageGeneration kUnknownInSecondPeriod =
     return meta;
 }
 
-// The rows of one work of at most CAPACITY ops, for build_trace_from.
-struct Work {
-    static constexpr uint32_t CAPACITY = 8;
+// The rows of one work of at most CAPACITY ops, for build_trace_from.  Each op
+// holds at most RECORDS tensors.
+template <uint32_t CAPACITY, uint32_t RECORDS>
+struct WorkOf {
     ::fixy::FixedColumns<CAPACITY, TraceRing::Entry, MetaIndex, crucible::ScopeHash, crucible::CallsiteHash,
                          crucible::OpDepth, crucible::OpTail>
         ops{};
@@ -95,14 +96,16 @@ struct Work {
     // records go to the log, the inputs first.
     void push_op(crucible::test::RigLog& log, uint32_t op, ::fixy::View<const TensorMeta> inputs,
                  ::fixy::View<const TensorMeta> outputs, crucible::OpDepth depth = {}) {
-        ::fixy::FixedArray<TensorMeta, 4> records{};
+        ::fixy::FixedArray<TensorMeta, RECORDS> records{};
         std::size_t filled = 0;
         for (const TensorMeta& meta : inputs) {
-            records.set(::fixy::Index<4>::check(filled).expect("an op of the test holds at most four tensors"), meta);
+            records.set(::fixy::Index<RECORDS>::check(filled).expect("an op of the test holds at most RECORDS tensors"),
+                        meta);
             ++filled;
         }
         for (const TensorMeta& meta : outputs) {
-            records.set(::fixy::Index<4>::check(filled).expect("an op of the test holds at most four tensors"), meta);
+            records.set(::fixy::Index<RECORDS>::check(filled).expect("an op of the test holds at most RECORDS tensors"),
+                        meta);
             ++filled;
         }
         const MetaIndex index = log.append_metas(
@@ -145,43 +148,49 @@ struct Work {
         push_op(log, op, inputs.view(), outputs.view(), depth);
     }
 
-    // The region of the work.  The bodies of the frame and of the epoch capture
-    // the view of the log, and not the thread.
+    // The region of the work, and the count of the edges of its graph in
+    // edges.  The bodies of the frame and of the epoch capture the view of the
+    // log, and not the thread.
     template <class Stopped>
-    [[nodiscard]] BuiltRegion build(Stopped& stopped, crucible::MetaLogConsumerView meta_log) const {
+    [[nodiscard]] BuiltRegion build(Stopped& stopped, crucible::MetaLogConsumerView meta_log, uint32_t& edges) const {
         crucible::FoldableNumericsHash const numerics = stopped.numerics();
-        return stopped.with_trace_build_state([this, meta_log,
-                                               numerics](BackgroundThread::TraceBuildState& state) noexcept {
+        return stopped.with_trace_build_state([this, meta_log, numerics,
+                                               &edges](BackgroundThread::TraceBuildState& state) noexcept {
             crucible::TraceScratch scratch{Bytes{size_t{1} << 16}};
             ::fixy::Option<BuiltRegion> region{};
-            scratch.arena.with_epoch<crucible::TraceGraphPlan>([this, &state, meta_log, numerics,
+            scratch.arena.with_epoch<crucible::TraceGraphPlan>([this, &state, meta_log, numerics, &edges,
                                                                 &region](crucible::TraceScratch::Epoch& epoch,
                                                                          crucible::TraceGraphSlot graph_slot) noexcept {
-                auto built =
+                auto result =
                     BackgroundThread::build_trace_from(state, meta_log, ::foundation::effects::testing::test().alloc,
                                                        epoch, std::move(graph_slot), ops.view(), {}, numerics);
-                region = ::fixy::Option<BuiltRegion>::some(
-                    BuiltRegion{std::move(built).expect("a work with the metadata of each op builds").region});
+                auto built = std::move(result).expect("a work with the metadata of each op builds");
+                edges = built.graph->num_edges;
+                region = ::fixy::Option<BuiltRegion>::some(BuiltRegion{std::move(built.region)});
             });
             return std::move(region).expect("the epoch built the region");
         });
     }
 };
 
-// The offsets of the three addresses of the tensors.
+// The offsets of the four addresses of the tensors.
 constexpr uint32_t kX = 0;
 constexpr uint32_t kY = 1024;
 constexpr uint32_t kZ = 2048;
+constexpr uint32_t kW = 3072;
 
 // The ring and the log of a thread, and the work of one build.
-struct Rig {
+template <class Work>
+struct RigOf {
     crucible::test::RigLog log{};
     crucible::test::RigRing ring{};
     Work work;
+    // The count of the edges of the graph of the last build.
+    uint32_t edges = 0;
 
-    Rig() = default;
-    Rig(const Rig&) = delete("the thread of a build holds Refs to the sides of the ring and of the log");
-    Rig& operator=(const Rig&) = delete("the thread of a build holds Refs to the sides of the ring and of the log");
+    RigOf() = default;
+    RigOf(const RigOf&) = delete("the thread of a build holds Refs to the sides of the ring and of the log");
+    RigOf& operator=(const RigOf&) = delete("the thread of a build holds Refs to the sides of the ring and of the log");
 
     // The region of the work, which a thread that runs no pipeline builds with
     // the numerics of a thread that never started.
@@ -202,11 +211,13 @@ private:
             ::foundation::effects::testing::test().alloc, ring.side(), log.side(), {},
             [this, &prepare, &region](BackgroundThread const& /*bt*/, auto stopped) noexcept {
                 prepare(stopped);
-                region = ::fixy::Option<BuiltRegion>::some(work.build(stopped, log.view()));
+                region = ::fixy::Option<BuiltRegion>::some(work.build(stopped, log.view(), edges));
             });
         return std::move(region).expect("the frame built the region");
     }
 };
+
+using Rig = RigOf<WorkOf<8, 4>>;
 
 [[nodiscard]] crucible::SlotId input_slot(const BuiltRegion& region, uint32_t op, uint32_t input) {
     return *region.ops()
@@ -377,7 +388,6 @@ void test_return_of_the_nest_keeps_the_slot() {
 // slot of the region and takes bytes of the pool.  A parameter W that a
 // nested op meets first and that its parent reads and returns stays external.
 void test_result_of_a_nest_is_internal() {
-    constexpr uint32_t kW = 3072;
     Rig mlp;
     const ::fixy::FixedArray<TensorMeta, 2> copy_inputs{vector_at(kY), vector_at(kZ)};
     const ::fixy::FixedArray<TensorMeta, 2> addmm_inputs{vector_at(kZ), vector_at(kX)};
@@ -593,6 +603,66 @@ void test_opaque_op_holds_each_slot_born_before_it() {
     ::fixy::check::pass(kTest, "  test_opaque_op_holds_each_slot_born_before_it: PASSED\n");
 }
 
+// A work that reads more external storages than two times its outputs.  Each
+// of the ops 0 to 65 reads 63 external storages of its own and writes one
+// result, so the ops read 4,158 external storages.  Op 66 reads the first and
+// the last of the results, and op 67 reads the first and the last of the
+// external storages.  Each storage has one slot, and each read of it finds the
+// slot and the op that wrote it.
+void test_each_storage_of_a_work_with_few_outputs_has_one_slot() {
+    constexpr uint32_t kReads = 63;
+    constexpr uint32_t kReaders = 66;
+    constexpr uint32_t kExternals = kReads * kReaders;
+    constexpr uint32_t kStride = 1024;
+    const auto external_at = [](uint32_t place) { return vector_at(kStride * place); };
+    const auto result_at = [](uint32_t op) { return vector_at(kStride * (kExternals + op)); };
+
+    RigOf<WorkOf<kReaders + 2, kReads + 1>> rig;
+    ::fixy::FixedArray<TensorMeta, kReads> reads{};
+    for (uint32_t op = 0; op < kReaders; ++op) {
+        for (const ::fixy::Index<kReads> read : ::fixy::IndexRange<kReads>{}) {
+            const uint32_t place = op * kReads + ::fixy::narrow<uint32_t>(read.raw()).expect("a read of an op");
+            reads.set(read, external_at(place));
+        }
+        const ::fixy::FixedArray<TensorMeta, 1> result{result_at(op)};
+        rig.work.push_op(rig.log, op, reads.view(), result.view());
+    }
+    const ::fixy::FixedArray<TensorMeta, 2> results{result_at(0), result_at(kReaders - 1)};
+    const ::fixy::FixedArray<TensorMeta, 2> externals{external_at(0), external_at(kExternals - 1)};
+    const ::fixy::FixedArray<TensorMeta, 1> joined{result_at(kReaders)};
+    const ::fixy::FixedArray<TensorMeta, 1> reread{result_at(kReaders + 1)};
+    rig.work.push_op(rig.log, kReaders, results.view(), joined.view());
+    rig.work.push_op(rig.log, kReaders + 1, externals.view(), reread.view());
+    const BuiltRegion region = rig.build();
+
+    CRUCIBLE_TEST_ASSERT(kTest, region.slots().size() == kExternals + kReaders + 2 && "each storage has one slot");
+    CRUCIBLE_TEST_ASSERT(kTest, rig.edges == 2 && "op 66 reads two results, and no other op reads a result");
+    for (uint32_t op = 0; op < kReaders; ++op) {
+        for (uint32_t read = 0; read < kReads; ++read) {
+            const crucible::TensorSlot& slot = slot_of(region, input_slot(region, op, read));
+            const bool is_read_again = (op == 0 && read == 0) || (op == kReaders - 1 && read == kReads - 1);
+            CRUCIBLE_TEST_ASSERT(kTest, !producer(region, op, read).is_valid() && slot.is_external
+                                            && slot.birth_op == crucible::OpIndex{0}
+                                            && slot.death_op == crucible::OpIndex{is_read_again ? kReaders + 1 : op});
+        }
+        const crucible::TensorSlot& made = slot_of(region, output_slot(region, op, 0));
+        const bool is_joined = op == 0 || op == kReaders - 1;
+        CRUCIBLE_TEST_ASSERT(kTest, !made.is_external && made.birth_op == crucible::OpIndex{op}
+                                        && made.death_op == crucible::OpIndex{is_joined ? kReaders : op});
+    }
+    for (uint32_t read = 0; read < 2; ++read) {
+        const uint32_t writer = read == 0 ? 0 : kReaders - 1;
+        CRUCIBLE_TEST_ASSERT(kTest, producer(region, kReaders, read) == crucible::OpIndex{writer}
+                                        && input_slot(region, kReaders, read) == output_slot(region, writer, 0)
+                                        && "the read of a result finds the op that wrote it");
+        CRUCIBLE_TEST_ASSERT(kTest, !producer(region, kReaders + 1, read).is_valid()
+                                        && input_slot(region, kReaders + 1, read)
+                                               == input_slot(region, writer, read == 0 ? 0 : kReads - 1)
+                                        && "a second read of an external storage finds its slot");
+    }
+    ::fixy::check::pass(kTest, "  test_each_storage_of_a_work_with_few_outputs_has_one_slot: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
@@ -611,6 +681,7 @@ int main() {
     test_new_storage_at_a_dead_address_is_a_new_input();
     test_output_with_the_same_generation_keeps_the_slot();
     test_unknown_storage_of_another_period_is_a_new_input();
+    test_each_storage_of_a_work_with_few_outputs_has_one_slot();
     test_opaque_op_holds_each_slot_born_before_it();
     ::fixy::check::pass(kTest, "test_build_address_reuse: ALL PASSED\n");
     return 0;

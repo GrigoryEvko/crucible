@@ -2450,9 +2450,13 @@ public:
         BackgroundThread& owner_;
     };
 
-    static constexpr uint32_t MIN_PTR_MAP_CAP = 4096;
-    // std::bit_ceil is undefined at 2^31, so the cap stops one power below.
-    static constexpr uint32_t MAX_PTR_MAP_CAP = uint32_t{1} << 30;
+    // The bounds of the capacity of the pointer map.  The map doubles when half
+    // of its slots hold an entry, so an insert always finds an empty slot.
+    // Each entry comes from one metadata record of the work, and the records of
+    // a work are a run of the metadata log, at most MetaLog::MAX_CAPACITY
+    // records.  So the map never needs more than MAX_PTR_MAP_CAP slots.
+    static constexpr uint32_t MIN_PTR_MAP_CAP = 1024;
+    static constexpr uint32_t MAX_PTR_MAP_CAP = 2 * MetaLog::MAX_CAPACITY;
 
     // Open-addressing map from the storage of a tensor to the last op that
     // wrote it, the output port of that op, the slot of the storage and the
@@ -2504,10 +2508,10 @@ public:
     // it in place.
     using PtrSlotPosition = ::fixy::Option<uint64_t>;
 
-    // old_op, old_port and old_slot carry the displaced entry and are
-    // meaningful only when was_alias is true.
+    // slot is the probe key of the entry.  old_op, old_port and old_slot carry
+    // the displaced entry and are meaningful only when was_alias is true.
     struct InsertResult {
-        PtrSlotPosition slot{};
+        uint64_t slot = 0;
         bool was_alias = false;
         OpIndex old_op;
         uint8_t old_port = 0;
@@ -2538,12 +2542,22 @@ public:
 
         TraceBuildState() noexcept = default;
 
-        // build_trace_ calls this after its scan of the trace, which supplies
-        // exact counts: total_outputs is the count of the outputs of the ops
-        // of the trace.  The map and the cap of the slots grow and never
-        // shrink, so the cost amortizes across iterations.
-        void ensure_scratch_buffers(::foundation::effects::Alloc a,
-                                    ::fixy::Quantity<::fixy::unit::Element, uint32_t> total_outputs);
+        // Empties the map for the next build.  O(1), and the slots of the map
+        // one time in 255 builds.
+        void start_map(::foundation::effects::Alloc a) noexcept;
+
+        // Puts a storage that the map does not hold into it
+        // (ptr_map_insert), and doubles the map first when half of its slots
+        // hold an entry.  A probe key of an entry holds until the next call.
+        // O(1) amortized.
+        [[nodiscard]] InsertResult insert_storage(::foundation::effects::Alloc a, PtrMapKey key, OpIndex op_index,
+                                                  uint8_t port, SlotId slot_id) noexcept;
+
+        // Doubles the slots of the map, or gives it its first ones, and puts
+        // each entry of the running build into the new slots.  The map never
+        // shrinks, so a loop of equal builds grows it only in its first build.
+        // Linear in the slots.
+        void grow_map(::foundation::effects::Alloc a) noexcept;
 
         // The brand of the map.
         struct ScratchMapBrand final {};
@@ -2557,10 +2571,9 @@ public:
         // that reaches the map, so no body of a slot replaces the map under
         // it.
         ::foundation::core::Keyed<::foundation::core::MaskedArray<PtrSlot>, ScratchMapBrand> scratch_map_{};
+        // The storages that the running build put into the map.
+        uint32_t map_entries_ = 0;
         uint8_t map_gen_ = 0;
-
-        // Zero means not yet allocated.
-        ::fixy::Monotonic<uint32_t> map_cap_ = ::fixy::mint_monotonic<uint32_t>(0);
     };
 
 private:
@@ -2624,16 +2637,20 @@ public:
     // The probes of the map start at the hash of the key, and the mask of
     // the map wraps each probe.  A full round of probes visits each slot.
     // The element door of each probe claims an empty slot or updates the
-    // slot of the key in place.
+    // slot of the key in place.  A map with no slot for the key ends the
+    // process: a lost entry gives a wrong graph and a wrong memory plan.  The
+    // build inserts through insert_storage, which keeps half of the slots
+    // empty.
     [[nodiscard]] static InsertResult ptr_map_insert(ScratchMap& map, uint8_t gen, PtrMapKey key, OpIndex op_index,
                                                      uint8_t port, SlotId slot_id) {
         // The probe that places the key writes the result, and the walk
-        // stops there.  A full table gives the result of no slot.
-        InsertResult result{.slot = {}, .was_alias = false, .old_op = {}, .old_port = 0, .old_slot = {}};
+        // stops there.
+        InsertResult result{};
         const uint64_t bucket_idx = hash_ptr(key);
-        for (uint64_t probe = 0; probe < map.size(); probe++) {
+        bool is_placed = false;
+        for (uint64_t probe = 0; probe < map.size() && !is_placed; probe++) {
             const uint64_t position = bucket_idx + probe;
-            const bool is_placed = map.with_masked(position, [&](PtrSlot& slot) noexcept {
+            is_placed = map.with_masked(position, [&](PtrSlot& slot) noexcept {
                 if (slot.gen != gen) {
                     // A stale generation means the slot is empty.  Claim it.
                     slot.key = key;
@@ -2642,11 +2659,11 @@ public:
                     slot.slot_id = slot_id;
                     slot.reader = OpIndex{};
                     slot.gen = gen;
-                    result.slot = ::fixy::some(position);
+                    result.slot = position;
                     return true;
                 }
                 if (slot.key != key) return false;
-                result = InsertResult{.slot = ::fixy::some(position),
+                result = InsertResult{.slot = position,
                                       .was_alias = (slot.op_index != op_index),
                                       .old_op = slot.op_index,
                                       .old_port = slot.port,
@@ -2657,8 +2674,8 @@ public:
                 // storage, so it shares the slot.
                 return true;
             });
-            if (is_placed) break;
         }
+        CRUCIBLE_FATAL_INVARIANT(is_placed);
         return result;
     }
 

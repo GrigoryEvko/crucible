@@ -103,25 +103,43 @@ consteval ::fixy::ByteCount TraceScratch::Arena::epoch_budget() noexcept {
 TraceScratch::TraceScratch(::fixy::ArenaBlockSize first_step) noexcept
     : arena{::fixy::mint_epoch_arena<Arena>(first_step)} {}
 
-void BackgroundThread::TraceBuildState::ensure_scratch_buffers(
-    ::foundation::effects::Alloc a, ::fixy::Quantity<::fixy::unit::Element, uint32_t> total_outputs) {
-    const uint32_t outputs = total_outputs.raw();
-    // Power-of-two capacity at a load factor below one half.  The unique
-    // pointer count is the output count plus a small external fraction.
-    uint32_t raw_map_size = ::fixy::max(
-        MIN_PTR_MAP_CAP, ::fixy::saturating_mul(::fixy::saturating_add(outputs, uint32_t{256}), uint32_t{2}));
-    uint32_t needed_map =
-        (raw_map_size >= MAX_PTR_MAP_CAP)
-            ? MAX_PTR_MAP_CAP
-            : ::fixy::bit_ceil(raw_map_size).expect("a size below MAX_PTR_MAP_CAP has a power of two in 32 bits");
-
-    if (needed_map > map_cap_.get()) {
-        map_cap_.advance(needed_map);
-        scratch_map_.replace(::fixy::mint_masked_array<PtrSlot>(
-            a, ::fixy::MaskedCount::check(map_cap_.get()).expect("the capacity of the pointer map is a power of two")));
-        // Each fresh slot holds generation zero, so generation zero is unused.
-        map_gen_ = 0;
+void BackgroundThread::TraceBuildState::start_map(::foundation::effects::Alloc a) noexcept {
+    if (scratch_map_.size() == 0) [[unlikely]]
+        grow_map(a);
+    map_entries_ = 0;
+    // Each fresh slot holds the generation zero, so no build has it.
+    ++map_gen_;
+    if (map_gen_ == 0) [[unlikely]] {
+        // Generation wrapped, so stale slots would read as current.
+        scratch_map_.fill(PtrSlot{});
+        map_gen_ = 1;
     }
+}
+
+CRUCIBLE_COLD void BackgroundThread::TraceBuildState::grow_map(::foundation::effects::Alloc a) noexcept {
+    const uint64_t slots = ::fixy::max(uint64_t{MIN_PTR_MAP_CAP}, uint64_t{scratch_map_.size()} * 2);
+    CRUCIBLE_FATAL_INVARIANT(slots <= MAX_PTR_MAP_CAP);
+    decltype(scratch_map_) grown{};
+    grown.replace(::fixy::mint_masked_array<PtrSlot>(
+        a, ::fixy::MaskedCount::check(slots).expect("two times a power of two is a power of two")));
+    for (uint64_t position = 0; position < scratch_map_.size(); ++position) {
+        const PtrSlot held = scratch_map_.read_masked(position);
+        if (held.gen != map_gen_) continue;
+        uint64_t probe = hash_ptr(held.key);
+        while (grown.read_masked(probe).gen == map_gen_)
+            ++probe;
+        grown.write_masked(probe, held);
+    }
+    scratch_map_.replace(grown.take());
+}
+
+CRUCIBLE_INLINE BackgroundThread::InsertResult
+BackgroundThread::TraceBuildState::insert_storage(::foundation::effects::Alloc a, PtrMapKey key, OpIndex op_index,
+                                                  uint8_t port, SlotId slot_id) noexcept {
+    if (uint64_t{map_entries_} * 2 >= scratch_map_.size()) [[unlikely]]
+        grow_map(a);
+    ++map_entries_;
+    return ptr_map_insert(scratch_map_, map_gen_, key, op_index, port, slot_id);
 }
 
 BackgroundThread::TraceBuild BackgroundThread::build_trace_(TraceBuildState& state, MetaLogConsumerView meta_log,
@@ -240,8 +258,6 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
             total_tail_scalars += tails.get(tail).expect("the column names a tail of the ops")->size();
         }
     }
-
-    state.ensure_scratch_buffers(a, ::fixy::Quantity<::fixy::unit::Element, uint32_t>{total_outputs});
 
     // The ops keep their tensor metadata in a run of the region, beside
     // their other runs.  A published region lives as long as its memory.
@@ -411,12 +427,7 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
                                                                                 producer_frame_run, slot_frame_run),
                       refuse_fill(BuildRefusal::RunCountMismatch));
 
-    state.map_gen_++;
-    if (state.map_gen_ == 0) [[unlikely]] {
-        // Generation wrapped, so stale slots would read as current.
-        state.scratch_map_.fill(PtrSlot{});
-        state.map_gen_ = 1;
-    }
+    state.start_map(a);
 
     // The slots of the build are a run of the scratch arena, which ends with
     // its epoch.  The run of the slots is exactly the slot_cap slots of this
@@ -650,14 +661,9 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
                     slot_info->device_type = input_meta.device_type;
                     slot_info->device_idx = input_meta.device_idx;
                     slot_info->layout = input_meta.layout;
-                    const InsertResult inserted =
-                        ptr_map_insert(state.scratch_map_, local_gen, input_key, OpIndex{}, 0, new_slot);
-                    inserted.slot.match(
-                        [&state, i](uint64_t claimed) noexcept {
-                            state.scratch_map_.with_masked(claimed,
-                                                           [i](PtrSlot& slot) noexcept { slot.reader = OpIndex{i}; });
-                        },
-                        [] noexcept {});
+                    const InsertResult inserted = state.insert_storage(a, input_key, OpIndex{}, 0, new_slot);
+                    state.scratch_map_.with_masked(inserted.slot,
+                                                   [i](PtrSlot& slot) noexcept { slot.reader = OpIndex{i}; });
                 }
             }
         }
@@ -771,8 +777,8 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
                     });
                 },
                 [&] noexcept {
-                    static_cast<void>(ptr_map_insert(state.scratch_map_, local_gen, output_key, OpIndex{i},
-                                                     static_cast<uint8_t>(j), output_slot));
+                    static_cast<void>(
+                        state.insert_storage(a, output_key, OpIndex{i}, static_cast<uint8_t>(j), output_slot));
                 });
         }
 
