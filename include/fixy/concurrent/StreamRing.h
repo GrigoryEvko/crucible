@@ -59,6 +59,13 @@
 //   predicts the branch.  In a loop of whole lines, an address from the loaded count
 //   made each line wait for the one before it, for 5 times the time.
 //
+// Empty edge
+//   A side of a dialog waits for one item, takes it, and finds the ring empty again.  So
+//   its pops refill inside one line, and not at the end of a line.  That refill keeps the
+//   line, and it takes the position apart as little as it can.  A stream comes there only
+//   when the consumer is as far as the producer, so the hint of the branch favors the
+//   stream.
+//
 // Lines ahead
 //   A consumer that pops single items does not ask for many lines at one time.  So
 //   its refill asks the cache for the line that lies 8 lines ahead.  It asks only for
@@ -425,7 +432,7 @@ private:
         [[nodiscard, gnu::always_inline]] std::uint64_t count() const noexcept { return base + slot; }
         // Goes on to the next line when this one is done.
         [[gnu::always_inline]] void go_on() noexcept {
-            if (slot == line_items_) {
+            if (slot == line_items_) [[likely]] {
                 line = line.next();
                 base += line_items_;
                 slot = 0;
@@ -464,9 +471,11 @@ private:
         tail_.store_release(prove_tail_writer_(), tail);
     }
     // Publishes the tail of a position whose span is done, one time.  A consumer that
-    // spins on an empty ring then stores nothing.
+    // spins on an empty ring then stores nothing.  In a stream of pops each line has a
+    // tail to publish.  The hint keeps that store in the row of the hot code: a jump out and
+    // back for each line made the pops of an EPYC 9754 take 1.3 times as long.
     [[gnu::always_inline]] void publish_once_(ConsumerPosition& own, std::uint64_t tail) noexcept {
-        if ((own.base_and_flags_ & ConsumerPosition::is_published_) == 0) {
+        if ((own.base_and_flags_ & ConsumerPosition::is_published_) == 0) [[likely]] {
             publish_(tail);
             own.base_and_flags_ |= ConsumerPosition::is_published_;
         }
@@ -475,8 +484,7 @@ private:
     // tail.  The slot of spot is at least one.
     [[gnu::always_inline]] void settle_(ConsumerPosition& own, Spot spot) noexcept {
         own.span_ = Span::over(spot.line, spot.slot, spot.slot);
-        own.base_and_flags_ =
-            spot.base << 3 | (own.base_and_flags_ & ConsumerPosition::kept_flags_) | ConsumerPosition::is_published_;
+        own.base_and_flags_ = spot.base << 3 | kept_flags_of_(own) | ConsumerPosition::is_published_;
         publish_(spot.count());
     }
 
@@ -505,7 +513,7 @@ private:
         }
         LinePlace line = own.span_.line();
         std::uint64_t slot = own.span_.slot();
-        if (slot == line_items_) {
+        if (slot == line_items_) [[likely]] {
             line = line.next();
             slot = 0;
         }
@@ -520,57 +528,78 @@ private:
 
     // A new span for the consumer whose span is done, or false when the ring is empty.
     [[nodiscard, gnu::always_inline]] bool refill_consumer_(ConsumerPosition& own) noexcept {
-        Spot spot = spot_(own);
-        spot.go_on();
+        if (!own.span_.is_at_line_end()) [[unlikely]]
+            return refill_in_line_(own);
+        LinePlace const line = own.span_.line().next();
+        std::uint64_t const base = (own.base_and_flags_ >> 3) + line_items_;
         // A line that is done gives its room to the producer.
-        if (spot.slot == 0) publish_once_(own, spot.base);
+        publish_once_(own, base);
         // One count for all lines changes at each push, and each look takes its line
         // from the producer.  So a consumer that knows an item takes it, and does not
         // look for a full line.
-        std::uint64_t const count =
-            count_for_(own, spot.line, is_count_in_line_ ? spot.base + line_items_ : spot.count() + 1);
-        std::uint64_t const flags = own.base_and_flags_ & ConsumerPosition::kept_flags_;
+        std::uint64_t const count = count_for_(own, line, is_count_in_line_ ? base + line_items_ : base + 1);
         // A full line: the end of the span is a constant, and the loaded count decides
         // only a branch (the overlap).
-        if (count >= spot.base + line_items_) [[likely]] {
-            own.span_ = Span::over(spot.line, spot.slot, line_items_);
-            own.base_and_flags_ = spot.base << 3 | (spot.slot == 0 ? ask_ahead_(own, spot, flags) : flags);
+        if (count >= base + line_items_) [[likely]] {
+            own.span_ = Span::over(line, 0, line_items_);
+            own.base_and_flags_ = base << 3 | ask_ahead_(own, line, base);
             return true;
         }
-        if (count <= spot.count()) {
-            publish_once_(own, spot.count());
+        if (count <= base) return false;
+        own.span_ = Span::over(line, 0, count - base);
+        own.base_and_flags_ = base << 3 | kept_flags_of_(own);
+        return true;
+    }
+
+    // More slots of the same line for a consumer that took each item that it knew there
+    // (the empty edge), or false when the ring is empty.
+    [[nodiscard, gnu::always_inline]] bool refill_in_line_(ConsumerPosition& own) noexcept {
+        Spot const spot = spot_(own);
+        std::uint64_t const tail = spot.count();
+        std::uint64_t const count = count_for_(own, spot.line, tail + 1);
+        if (count <= tail) {
+            publish_once_(own, tail);
             return false;
         }
-        own.span_ = Span::over(spot.line, spot.slot, count - spot.base);
-        own.base_and_flags_ = spot.base << 3 | flags;
+        std::uint64_t const waiting = count - tail;
+        std::uint64_t const left = line_items_ - spot.slot;
+        own.span_.grow(waiting < left ? waiting : left);
+        own.base_and_flags_ &= ~ConsumerPosition::is_published_;
         return true;
+    }
+
+    // The flags that stay when the tail of the position moves.  A refill reads them after
+    // its look, so they take no register before it.
+    [[nodiscard, gnu::always_inline]] static std::uint64_t kept_flags_of_(ConsumerPosition const& own) noexcept {
+        return own.base_and_flags_ & ConsumerPosition::kept_flags_;
     }
 
     // Asks the cache for the line that lies ahead_ lines later, when a look has seen it
     // full (the lines ahead).  It gives the flags of the position.
-    [[nodiscard, gnu::always_inline]] std::uint64_t ask_ahead_(ConsumerPosition const& own, Spot const& spot,
-                                                               std::uint64_t flags) const noexcept {
+    [[nodiscard, gnu::always_inline]] std::uint64_t ask_ahead_(ConsumerPosition const& own, LinePlace line,
+                                                               std::uint64_t base) const noexcept {
+        std::uint64_t flags = kept_flags_of_(own);
         if constexpr (ahead_ != 0) {
             static_assert(3 * ahead_ < line_count_, "StreamRing: a look ahead stays below one lap");
             bool is_far_line_full = false;
             if constexpr (is_count_in_line_) {
-                if (spot.line.template is_each<ahead_>()) {
-                    std::uint64_t const far_end = spot.base + (2 * ahead_ + 1) * line_items_;
-                    if (lines_.published_count(spot.line.after(2 * ahead_)) >= far_end) [[likely]] {
+                if (line.template is_each<ahead_>()) [[unlikely]] {
+                    std::uint64_t const far_end = base + (2 * ahead_ + 1) * line_items_;
+                    if (lines_.published_count(line.after(2 * ahead_)) >= far_end) [[likely]] {
                         flags |= ConsumerPosition::may_ask_;
                     } else {
                         flags &= ~ConsumerPosition::may_ask_;
                     }
                     // The line of the next look.  A look at a line that is not in the
                     // cache holds back each instruction after it.
-                    lines_.prefetch(spot.line.after(3 * ahead_));
+                    lines_.prefetch(line.after(3 * ahead_));
                 }
-                static_cast<void>(own);
                 is_far_line_full = (flags & ConsumerPosition::may_ask_) != 0;
             } else {
-                is_far_line_full = own.seen_.count >= spot.base + (ahead_ + 1) * line_items_;
+                is_far_line_full = own.seen_.count >= base + (ahead_ + 1) * line_items_;
             }
-            if (is_far_line_full) lines_.prefetch(spot.line.after(ahead_));
+            if (is_far_line_full) [[likely]]
+                lines_.prefetch(line.after(ahead_));
         }
         return flags;
     }

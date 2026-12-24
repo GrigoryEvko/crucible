@@ -1,11 +1,13 @@
-// The probes of the empty pop and of the full push of the SPSC ring.
+// The probes of the empty pop of the two rings of a wire, and of the full push of the SPSC
+// ring.
 //
 // test/shape/check_spsc_pop.py compiles this unit with its own command of
-// the compile database, and it reads the loops of the two probes below.
+// the compile database, and it reads the loops of the probes below.
 // wait_for_item spins on try_pop_proven until the ring gives an item, as a
 // consumer that waits does.  Its empty pop reloads the head in line (the
 // reloads of fixy/concurrent/SpscRing.h), so its loop stays in the hot part
-// and holds no call.  wait_for_room spins on try_push_proven until the ring
+// and holds no call.  wait_for_streamed_item is the same loop on a StreamRing.
+// wait_for_room spins on try_push_proven until the ring
 // has room.  Its full push reloads the tail in a cold call, so it is the
 // control: the check must see that call.
 //
@@ -15,6 +17,7 @@
 // stays in this unit.
 
 #include <fixy/concurrent/SpscRing.h>
+#include <fixy/concurrent/StreamRing.h>
 
 #include <foundation/Platform.h>
 #include <foundation/SoleWriterProof.h>
@@ -36,11 +39,30 @@ struct SpinOwner final {
 };
 
 using SpinRing = ::fixy::concurrent::SpscRing<std::uint64_t, 64, SpinOwner>;
+using SpinStream = ::fixy::concurrent::StreamRing<std::uint64_t, 1024, SpinOwner>;
 
 // A consumer that waits for an item: each empty pop runs the reload of the
 // head, and the loop goes on after a spin hint.
 [[gnu::used, gnu::noinline]] static std::uint64_t wait_for_item(SpinRing& ring,
                                                                 SpinRing::ConsumerPosition& own) noexcept {
+    for (;;) {
+        std::uint64_t found = 0;
+        bool const is_found = ring.try_pop_proven(SpinOwner::consumer(), own)
+                                  .match(
+                                      [&found](std::uint64_t item) noexcept {
+                                          found = item;
+                                          return true;
+                                      },
+                                      []() noexcept { return false; });
+        if (is_found) return found;
+        CRUCIBLE_SPIN_PAUSE;
+    }
+}
+
+// The same consumer on the ring over lines of items.  Its empty pop looks at the count of
+// the line in line (the empty edge of fixy/concurrent/StreamRing.h).
+[[gnu::used, gnu::noinline]] static std::uint64_t wait_for_streamed_item(SpinStream& ring,
+                                                                         SpinStream::ConsumerPosition& own) noexcept {
     for (;;) {
         std::uint64_t found = 0;
         bool const is_found = ring.try_pop_proven(SpinOwner::consumer(), own)

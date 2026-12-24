@@ -3,10 +3,11 @@
 usage: check_spsc_pop.py BUILD_DIR SOURCE_ROOT
 
 Probe
-    test/shape/spsc_pop.cpp holds two functions.  wait_for_item spins on
+    test/shape/spsc_pop.cpp holds three functions.  wait_for_item spins on
     try_pop_proven of fixy/concurrent/SpscRing.h until the ring gives an
-    item, as a consumer that waits does.  wait_for_room spins on
-    try_push_proven until the ring has room.
+    item, as a consumer that waits does.  wait_for_streamed_item does the same
+    on fixy/concurrent/StreamRing.h.  wait_for_room spins on try_push_proven
+    of the first ring until the ring has room.
 
 Compile
     The probe compiles with its own command of the compile database of the
@@ -22,11 +23,11 @@ Steady loop
     line has a steady loop, and that loop holds no call.
 
 Verdict
-    wait_for_item must have at least one steady loop, and no steady loop of it
-    may hold a call or a jump to another function.  wait_for_room must call
-    the cold reload of the tail (TAIL_RELOAD), in its hot part or in its cold
+    Each function of POP_FORMS must have at least one steady loop, and no steady
+    loop of it may hold a call or a jump to another function.  wait_for_room must
+    call the cold reload of the tail (TAIL_RELOAD), in its hot part or in its cold
     part.  That control shows that the check reads the calls of the object,
-    and that a full push keeps its cold reload.  Exit 0 when both hold.  Exit 1
+    and that a full push keeps its cold reload.  Exit 0 when each holds.  Exit 1
     when one does not hold, the probe does not compile or the build is below
     -O2, and 2 on a usage error.  Complexity: one compile, one disassembly, and
     a walk linear in the edges of each loop and in the calls of the control.
@@ -39,7 +40,7 @@ import sys
 from pathlib import Path
 
 PROBE_UNIT = "test/shape/spsc_pop.cpp"
-POP_FORM = "crucible::shape::wait_for_item"
+POP_FORMS = ("crucible::shape::wait_for_item", "crucible::shape::wait_for_streamed_item")
 PUSH_CONTROL = "crucible::shape::wait_for_room"
 TAIL_RELOAD = "load_tail_"
 
@@ -75,24 +76,24 @@ def callees_of(code) -> list[str]:
 
 
 def verdict(codes: dict) -> list[str]:
-    """Return the problems of the two probes (the verdict)."""
-    pop = code_of(codes, POP_FORM)
+    """Return the problems of the probes (the verdict)."""
+    problems: list[str] = []
+    for name in POP_FORMS:
+        pop = code_of(codes, name)
+        if pop is None:
+            problems.append(f"the object of {PROBE_UNIT} holds no single function named {name}")
+            continue
+        loops, calls = loop_calls(pop[1])
+        if loops == 0:
+            problems.append(
+                f"{name} has no steady loop: the empty pop goes through the cold part, so its look at the producer is "
+                "not in line"
+            )
+        problems += [f"{name}: the steady loop of the empty pop holds {item}" for item in calls]
     push = code_of(codes, PUSH_CONTROL)
-    problems = [
-        f"the object of {PROBE_UNIT} holds no single function named {part}"
-        for part, found in ((POP_FORM, pop), (PUSH_CONTROL, push))
-        if found is None
-    ]
-    if pop is None or push is None:
-        return problems
-    loops, calls = loop_calls(pop[1])
-    if loops == 0:
-        problems.append(
-            f"{POP_FORM} has no steady loop: the empty pop goes through the cold part, so the reload of the head is "
-            "not in line"
-        )
-    problems += [f"{POP_FORM}: the steady loop of the empty pop holds {item}" for item in calls]
-    if not any(TAIL_RELOAD in callee for callee in callees_of(push[1])):
+    if push is None:
+        problems.append(f"the object of {PROBE_UNIT} holds no single function named {PUSH_CONTROL}")
+    elif not any(TAIL_RELOAD in callee for callee in callees_of(push[1])):
         problems.append(
             f"{PUSH_CONTROL} holds no call of {TAIL_RELOAD}, so the control does not show that the check sees a call"
         )
@@ -100,7 +101,7 @@ def verdict(codes: dict) -> list[str]:
 
 
 def main(arguments: list[str]) -> int:
-    """Compile the probe, read its two functions, and print the verdict."""
+    """Compile the probe, read its functions, and print the verdict."""
     parser = argparse.ArgumentParser(prog="check_spsc_pop.py")
     parser.add_argument("build", type=Path)
     parser.add_argument("root", type=Path)
@@ -123,12 +124,11 @@ def main(arguments: list[str]) -> int:
         print(f"check_spsc_pop: {problem}")
     if problems:
         return 1
-    pop = code_of(codes, POP_FORM)
-    loops, _ = loop_calls(pop[1]) if pop is not None else (0, [])
-    print(
-        f"check_spsc_pop: {POP_FORM} has {loops} steady loop(s) with no call.  The control {PUSH_CONTROL} calls "
-        f"{TAIL_RELOAD}."
-    )
+    for name in POP_FORMS:
+        pop = code_of(codes, name)
+        loops, _ = loop_calls(pop[1]) if pop is not None else (0, [])
+        print(f"check_spsc_pop: {name} has {loops} steady loop(s) with no call.")
+    print(f"check_spsc_pop: the control {PUSH_CONTROL} calls {TAIL_RELOAD}.")
     return 0
 
 

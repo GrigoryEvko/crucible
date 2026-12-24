@@ -26,7 +26,20 @@
 // Order of the lines
 //   The next line of the ring lies at the address before.  On an EPYC 9754, a
 //   stream over 74 to 293 lines in that order took 0.40 to 0.62 of the time of a
-//   stream over lines in a row.  The reason is not known.
+//   stream over lines in a row.  The likely cause, which no measure proves: a store
+//   makes a prefetcher of the producer fetch the line after it as a shared copy.
+//   With lines in a row, that is the next line to write, and its store then needs a
+//   second trip to own the line.  In this order it is the line that the producer
+//   wrote last.  The counters agree: a line took 0.02 changes from shared to
+//   exclusive in this order, 0.21 in a row and 0.89 in a random order.  The order
+//   has no measure on a core other than Zen 4.
+//
+// Count of the lines
+//   On the same EPYC 9754, a stream of whole lines took 3.7 to 4.5 ns for a line in a
+//   ring of up to 256 lines (16 KB), and 10 to 13 ns from 384 lines on.  The likely
+//   cause, which no measure proves, is the same shared copy: a line took 1.00 changes
+//   to exclusive with 1024 lines and 0.01 with 148.  So give a stream of batches a
+//   capacity of at most 256 lines, when that holds a burst of the producer.
 //
 // Places
 //   A LinePlace is the place of a line, and a CellPlace is the place of an item,
@@ -157,6 +170,10 @@ public:
 
 private:
     static constexpr std::uint64_t line_bytes_ = sizeof(Line);
+    // True when the copy of a part of a line always stands in line (store_few of
+    // foundation/core/RingCells.h): the items of a line take at most two lines of the
+    // cache.
+    static constexpr bool is_short_line_ = line_items * sizeof(T) <= 2 * detail::stream_line_bytes;
     static_assert(Lines * line_bytes_ < std::uint64_t{1} << 32,
                   "StreamLines: a place is a count of bytes in 32 bits, so the lines of one ring take less than 4 GB");
 
@@ -165,8 +182,8 @@ public:
 
     // The place of one item (the places).
     class CellPlace final {
-        std::uint32_t bytes_ = 0;
-        constexpr explicit CellPlace(std::uint32_t bytes) noexcept : bytes_{bytes} {}
+        std::uint64_t bytes_ = 0;
+        constexpr explicit CellPlace(std::uint64_t bytes) noexcept : bytes_{bytes} {}
         friend class StreamLines;
 
     public:
@@ -175,8 +192,8 @@ public:
 
     // The place of one line (the places).
     class LinePlace final {
-        std::uint32_t bytes_ = 0;
-        constexpr explicit LinePlace(std::uint64_t bytes) noexcept : bytes_{static_cast<std::uint32_t>(bytes)} {}
+        std::uint64_t bytes_ = 0;
+        constexpr explicit LinePlace(std::uint64_t bytes) noexcept : bytes_{bytes} {}
         friend class StreamLines;
 
     public:
@@ -187,7 +204,10 @@ public:
         [[nodiscard, gnu::always_inline]] constexpr LinePlace after(std::uint64_t steps) const noexcept {
             CRUCIBLE_PRE(steps < Lines);
             std::uint64_t const bytes = steps * line_bytes_;
-            return LinePlace{bytes_ >= bytes ? bytes_ - bytes : bytes_ + (Lines - steps) * line_bytes_};
+            // The walk goes around the end of the lines one time in a lap.
+            if (bytes_ >= bytes) [[likely]]
+                return LinePlace{bytes_ - bytes};
+            return LinePlace{bytes_ + (Lines - steps) * line_bytes_};
         }
         // The next line of the ring.
         [[nodiscard, gnu::always_inline]] constexpr LinePlace next() const noexcept { return after(1); }
@@ -211,9 +231,11 @@ public:
         constexpr explicit Span(std::uint64_t word) noexcept : word_{word} {}
         friend class StreamLines;
 
-        [[nodiscard, gnu::always_inline]] constexpr std::uint32_t end_() const noexcept {
-            return static_cast<std::uint32_t>(word_ >> 32);
+        // The two halves of the word: the place of the cursor and the place of the end.
+        [[nodiscard, gnu::always_inline]] constexpr std::uint64_t cursor_() const noexcept {
+            return static_cast<std::uint32_t>(word_);
         }
+        [[nodiscard, gnu::always_inline]] constexpr std::uint64_t end_() const noexcept { return word_ >> 32; }
 
     public:
         // A span over no line, for a side that holds none yet.
@@ -235,16 +257,23 @@ public:
         }
 
         // True when the side used each slot of the span.
-        [[nodiscard, gnu::always_inline]] constexpr bool is_done() const noexcept {
-            return static_cast<std::uint32_t>(word_) == end_();
-        }
+        [[nodiscard, gnu::always_inline]] constexpr bool is_done() const noexcept { return cursor_() == end_(); }
         // The cell of the cursor.  The span is not done.
-        [[nodiscard, gnu::always_inline]] constexpr CellPlace cell() const noexcept {
-            return CellPlace{static_cast<std::uint32_t>(word_)};
-        }
+        [[nodiscard, gnu::always_inline]] constexpr CellPlace cell() const noexcept { return CellPlace{cursor_()}; }
         // Goes on to the next slot.  The span is not done, so the add stays in the
         // low half of the word.
         [[gnu::always_inline]] constexpr void step() noexcept { word_ += sizeof(T); }
+
+        // True when a done span ends with the last slot of its line.
+        [[nodiscard, gnu::always_inline]] constexpr bool is_at_line_end() const noexcept {
+            return (cursor_() - 1) % line_bytes_ == line_items * sizeof(T) - 1;
+        }
+        // Gives a done span count slots more.  They lie in its line, so the add stays in
+        // the high half of the word.
+        [[gnu::always_inline]] constexpr void grow(std::uint64_t count) noexcept {
+            CRUCIBLE_PRE(count <= line_items - slot());
+            word_ += count * sizeof(T) << 32;
+        }
 
         // The line of the span.
         [[nodiscard, gnu::always_inline]] constexpr LinePlace line() const noexcept {
@@ -252,7 +281,7 @@ public:
         }
         // The slot of the cursor in that line, from zero to line_items.
         [[nodiscard, gnu::always_inline]] constexpr std::uint64_t slot() const noexcept {
-            return (static_cast<std::uint32_t>(word_) - line().bytes_) / sizeof(T);
+            return (cursor_() - line().bytes_) / sizeof(T);
         }
     };
 
@@ -266,7 +295,7 @@ public:
 
     // Writes one item.
     [[gnu::always_inline]] void store_item(CellPlace cell, T const& value) noexcept {
-        __builtin_memcpy(bytes_of_lines_() + cell.bytes_, __builtin_addressof(value), sizeof(T));
+        detail::store_cell_(static_cast<T*>(static_cast<void*>(bytes_of_lines_() + cell.bytes_)), value);
     }
 
     // Reads one item.
@@ -279,8 +308,12 @@ public:
     // Writes items into one line from slot on.  They end at the end of the line or
     // before it.  Complexity: linear in the items, which are at most line_items.
     [[gnu::always_inline]] void store_part(LinePlace line, SlotIndex slot, View<T const> items) noexcept {
-        CRUCIBLE_PRE(items.size() <= line_items - slot.raw());
-        at_(line).cells.store_run(slot, items);
+        if constexpr (is_short_line_) {
+            at_(line).cells.store_few(slot, items);
+        } else {
+            CRUCIBLE_PRE(items.size() <= line_items - slot.raw());
+            at_(line).cells.store_run(slot, items);
+        }
     }
 
     // Writes each item of one line, with a copy of a constant size.
@@ -291,8 +324,12 @@ public:
     // Reads the items of one line from slot on into out.  They end at the end of
     // the line or before it.  Complexity: linear in the items.
     [[gnu::always_inline]] void load_part(LinePlace line, SlotIndex slot, View<T> out) const noexcept {
-        CRUCIBLE_PRE(out.size() <= line_items - slot.raw());
-        at_(line).cells.load_run(slot, out);
+        if constexpr (is_short_line_) {
+            at_(line).cells.load_few(slot, out);
+        } else {
+            CRUCIBLE_PRE(out.size() <= line_items - slot.raw());
+            at_(line).cells.load_run(slot, out);
+        }
     }
 
     // Reads each item of one line, with a copy of a constant size.
@@ -326,7 +363,7 @@ public:
     // Publishes count, the items of the ring up to and with the item of cell.
     [[gnu::always_inline]] void publish(CellPlace cell, std::uint64_t count) noexcept {
         if constexpr (Where == CountPlace::in_the_line) {
-            lines_[cell.bytes_ / line_bytes_].count.store_release(count);
+            at_(LinePlace{cell.bytes_ / line_bytes_ * line_bytes_}).count.store_release(count);
         } else {
             home_.count.store_release(count);
         }
@@ -334,7 +371,11 @@ public:
 
     // Publishes count, the items of the ring up to and with some item of line.
     [[gnu::always_inline]] void publish(LinePlace line, std::uint64_t count) noexcept {
-        publish(CellPlace{line.bytes_}, count);
+        if constexpr (Where == CountPlace::in_the_line) {
+            at_(line).count.store_release(count);
+        } else {
+            home_.count.store_release(count);
+        }
     }
 
     // The published count that line can tell: the items up to the last one of line
@@ -348,9 +389,13 @@ public:
     }
 
 private:
-    [[nodiscard, gnu::always_inline]] Line& at_(LinePlace line) noexcept { return lines_[line.bytes_ / line_bytes_]; }
+    // The line of a place, one add away.  An index of the line would divide the place
+    // and multiply it again, and the address then takes a register of its own.
+    [[nodiscard, gnu::always_inline]] Line& at_(LinePlace line) noexcept {
+        return *static_cast<Line*>(static_cast<void*>(bytes_of_lines_() + line.bytes_));
+    }
     [[nodiscard, gnu::always_inline]] Line const& at_(LinePlace line) const noexcept {
-        return lines_[line.bytes_ / line_bytes_];
+        return *static_cast<Line const*>(static_cast<void const*>(bytes_of_lines_() + line.bytes_));
     }
 
     // The bytes of the lines.  An item is a copy of bytes (RingCellValue), so the

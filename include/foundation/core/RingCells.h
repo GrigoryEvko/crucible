@@ -56,6 +56,7 @@
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/Bits.h>
 #include <foundation/core/CopyElement.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/FreshCopy.h>
@@ -159,6 +160,20 @@ class[[= ::foundation::transfer::handoff_cell{}]] RingCells : ::foundation::Pinn
                                             : 128 / sizeof(T) < Capacity ? 128 / sizeof(T)
                                                                          : Capacity;
 
+    // Copies count items, fewer than two times Part, with two copies of the largest power
+    // of two that count holds.  The two overlap when count is less than two of them, and
+    // each has a constant size.  A batch copies items that lie in memory, so wide copies
+    // wait for no store.
+    template <std::size_t Part>
+    [[gnu::always_inline]] static void copy_few_(T* to, T const* from, std::size_t count) noexcept {
+        if (count < Part) {
+            if constexpr (Part > 1) copy_few_<Part / 2>(to, from, count);
+            return;
+        }
+        __builtin_memcpy(to, from, Part * sizeof(T));
+        __builtin_memcpy(to + (count - Part), from + (count - Part), Part * sizeof(T));
+    }
+
     // The count of the cells from first to the end of the cells.
     [[nodiscard]] static constexpr std::size_t room_to_end_(Index<Capacity> first) noexcept {
         return Capacity - first.raw();
@@ -217,6 +232,22 @@ public:
         if (tail > 0) [[unlikely]] {
             __builtin_memcpy(target + head, &cells_[0], tail * sizeof(T));
         }
+    }
+
+    // Writes the items into the cells from first on, and reads such a run.  The run ends at
+    // the end of the cells or before it, and the cells hold at most two lines of items.  So
+    // the copy always stands in line, with no wrap and no call.
+    [[gnu::always_inline]] void store_few(Index<Capacity> first, View<T const> items) noexcept
+        requires(short_run_ == Capacity)
+    {
+        CRUCIBLE_PRE(items.size() <= room_to_end_(first));
+        copy_few_<bit_floor(Capacity)>(&cells_[first.raw()], first_of_(detail::BaseLayerRead{}, items), items.size());
+    }
+    [[gnu::always_inline]] void load_few(Index<Capacity> first, View<T> out) const noexcept
+        requires(short_run_ == Capacity)
+    {
+        CRUCIBLE_PRE(out.size() <= room_to_end_(first));
+        copy_few_<bit_floor(Capacity)>(first_of_(detail::BaseLayerRead{}, out), &cells_[first.raw()], out.size());
     }
 
     // Writes each cell from items.  The type of items holds the count, so the size
