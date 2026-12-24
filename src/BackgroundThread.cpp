@@ -1568,8 +1568,8 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
             // the host holds no dirty chunk.  A park with no deadline would
             // need a wake when the first chunk turns dirty, a futex wake on a
             // path of a free, which can run on the record thread, whose one
-            // system call is the drain wake.  One timeout in each 10 s of idle
-            // time costs less.  A failed read of the clock parks with no
+            // system call is the drain wake.  One timeout in each decay time of an
+            // idle process costs less.  A failed read of the clock parks with no
             // deadline, and the next message wakes the stage.  The stage parks
             // with the end of its input in hand, so the park stays outside an
             // arm, which holds no linear value.

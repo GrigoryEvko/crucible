@@ -186,8 +186,9 @@
 //   The tick also gives back the blocks that a bin held for no use.  A class
 //   whose bin had no refill and no flush in the period of the tick is idle:
 //   its bin never ran empty or full, so its blocks sat between the two.  The
-//   tick gives the older half of each idle bin back to its slabs, so a class
-//   that a thread stops to use holds half as many blocks after each period.
+//   tick gives the older half of each idle bin back to its slabs, and the half is
+//   rounded up.  So a class that a thread stops to use holds half as many blocks
+//   after each period, and none after eight.
 //   The slow paths record the active classes in active_classes_, and the
 //   fast paths record nothing, so they do not change.
 //
@@ -328,9 +329,12 @@ inline constexpr bool kWordsPassTheBitmap = false;
 #endif
 
 // The most work of one slice of a page step on a running thread, and the slow
-// paths from one slice to the next (the page steps).
+// paths from one slice to the next (the page steps).  One slice gives back one run of
+// pages, and a heap with many live objects has runs of some pages.  With this gap, a
+// thread of 27,000 slow paths a second gives about 130 MiB of such runs back in a
+// second.
 inline constexpr PageSliceBound kPageSlice{.map_entries = 512, .chunks = 1, .runs = 1};
-inline constexpr std::uint64_t kPageSliceGap = 16;
+inline constexpr std::uint64_t kPageSliceGap = 4;
 
 // The waiting envelopes that one slice of the drain of a tick gives home, the slow
 // paths from one slice to the next, and the value of the cursor of a drain when no

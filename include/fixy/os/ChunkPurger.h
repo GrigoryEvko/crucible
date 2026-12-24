@@ -88,8 +88,14 @@
 
 namespace fixy::pages {
 
-// The decay time of the purger of the process: 10 s.
-inline constexpr ::foundation::os::Nanoseconds kHostChunkDecay{std::uint64_t{10000000000}};
+// The decay time of the purger of the process: 2 s.  A free page can wait three
+// decay times: up to one for the first flip, one more in its heap, and one in a
+// chunk that the heap gave up in between.  After a free of many objects, the small
+// work of the thread holds some of their chunks for a few seconds more.  So 2 s is the
+// longest time with which a program is down to its live memory 10 s after the free, in
+// each phase of the period.  A page that the program takes again within one decay time
+// never goes back.
+inline constexpr ::foundation::os::Nanoseconds kHostChunkDecay{std::uint64_t{2000000000}};
 
 // A reading of CLOCK_MONOTONIC in nanoseconds.
 using MonotonicReading = ::fixy::MonotonicClockBytes<std::uint64_t>;

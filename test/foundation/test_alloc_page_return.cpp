@@ -31,6 +31,8 @@
 //     no slab holds.
 //   - Flips, steps and ticks inside an open HeapScope leave the heap with its thread
 //     and each live block of the scope as it was.
+//   - After a phase of many blocks ends in a random order, three flips give each page of
+//     it back, also the pages of a chunk that the heap gives up between two flips.
 //
 // The test reads the frames of a page in /proc/self/pagemap: a page has a frame
 // when it is present or in the swap.  It looks only at pages that its blocks used,
@@ -1088,6 +1090,45 @@ struct SequenceSteps final {
     return hash.value;
 }
 
+// The classes of the blocks of the phase below, from the second one on, so the slow paths
+// of the test use pages of their own.  The ticks between two flips empty each idle bin,
+// which takes at most eight, and give the steps of the heap their slices.
+constexpr std::uint32_t kPhaseClasses = 32;
+constexpr std::uint64_t kPhaseTicks = 10;
+// The pages of the blocks that the slow paths of the test use.
+constexpr std::size_t kSlowPathPages = 3;
+
+// A phase takes blocks of many classes and ends them in a random order, and the thread
+// goes on with small work.  The blocks in the idle bins hold most chunks of the phase at
+// the first flip.  The ticks empty those bins, so the heap gives the chunks up between two
+// flips.  After three flips no page of the phase has a frame.  The test turns the flips
+// itself and reads no clock, so it holds the count of the flips and not the seconds.
+void ended_phase_goes_back_in_three_flips(TestRunnerCtx const& test) {
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        heap.settle();
+        notes.uses.count = 0;
+        for (std::size_t index = 0; index < kMostBlocks; ++index) {
+            alloc::SizeClass const size_class = class_of(2 + draw_of(index) % kPhaseClasses);
+            alloc::AddressWord const block = heap.take(size_class);
+            heap.write(size_class, block, stamp_of(index));
+            notes.blocks.set(block_at(index), block);
+            notes.classes.set(block_at(index), size_class.number);
+            notes.stamps.set(block_at(index), stamp_of(index));
+            notes.uses.mark(TestHeap::offset_of(block), alloc::slot_bytes(size_class).raw(), false);
+        }
+        for (std::size_t held = kMostBlocks; held != 0; --held)
+            release_held(heap, notes, draw_of(kMostBlocks + held) % held, held - 1);
+        heap.run_slow_paths(alloc::kHeapTickPeriod);
+        for (int flip = 0; flip < 3; ++flip) {
+            TestPurger::flip();
+            heap.run_slow_paths(kPhaseTicks * alloc::kHeapTickPeriod);
+        }
+        CRUCIBLE_TEST_ASSERT(test_ctx(), count_used_frames(notes.uses) <= kSlowPathPages);
+        static_cast<void>(heap.census());
+    });
+    pass(test, "  ended_phase_goes_back_in_three_flips: PASSED\n");
+}
+
 void steps_change_no_address(TestRunnerCtx const& test) {
     auto const hash_with = [](SequenceSteps steps) noexcept {
         core::Atomic<std::uint64_t> hash{0};
@@ -1126,6 +1167,7 @@ int main() {
     tick_gives_the_surplus_chunks_back(test);
     frames_of_the_last_owner_go_back(test);
     open_scope_keeps_its_heap_over_a_step(test);
+    ended_phase_goes_back_in_three_flips(test);
     pass(test, "test_alloc_page_return: PASSED\n");
     return 0;
 }

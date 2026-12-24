@@ -164,8 +164,12 @@
 //
 //   With a purger, a chunk that a heap gave up goes back after one to two decay
 //   times.  A free page of a heap can go from the second flip after its last use
-//   on.  The slices of a page step come with the slow paths of the heap, so the
-//   last page of a large heap goes later.  This memory stays:
+//   on.  When its heap gives its chunk up between the two flips, the page goes at the
+//   third one, because the source keeps one age for a whole chunk.  The slices of a
+//   page step come with the slow paths of the heap, so the last page of a large heap
+//   goes later.  This memory stays:
+//     - Each free span, the memory of a block of more than 2 MiB.  The stacks of
+//       foundation/alloc/Spans.h keep it for the next block of its class.
 //     - The free pages and the bins of a thread that sleeps, also in foreign
 //       code.  It runs no tick and no page step.
 //     - The free pages of a thread that computes with no slow path and no task

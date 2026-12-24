@@ -183,7 +183,9 @@ void HeapState::shrink_idle_bins_() noexcept {
         auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);
         std::size_t const count =
             core::narrow<std::size_t>(empty_end - top).expect("the top of a bin stack lies at or below its empty end");
-        std::size_t const given = count / 2;
+        // Half of the blocks, rounded up.  So the last block of an idle bin goes back
+        // too, and it does not hold its chunk for ever.
+        std::size_t const given = count - count / 2;
         if (given == 0) continue;
         // The older half lies next to empty_end, and it goes back.  The newer
         // half moves up to end at empty_end.  The run moves up, so the copy
