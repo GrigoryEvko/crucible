@@ -8,7 +8,8 @@
 //
 // Forms
 //     wire    One linear producer token and one linear consumer token, over
-//             the SPSC ring of fixy/concurrent/SpscRing.h.  In the net of a
+//             the ring of fixy/concurrent/WireRing.h.  The size of the item and
+//             the capacity pick the layout of that ring.  In the net of a
 //             program the channel is a plain wire.  The producer handle is
 //             linear (foundation/Linear.h), and its doors are release(),
 //             which gives the token back, and close(), which ends the stream.
@@ -108,9 +109,11 @@
 //         the items.  The count of the calls and the length of a View follow
 //         the layout of the cells, so a body relies on neither of them.
 //       - A receive lends items of one lane of a merge, and in all at most
-//         visit_bound of its SPSC ring, a quarter of the cells and at most 256.
+//         visit_bound of its ring, a quarter of the cells and at most 256.
 //         It can stop at the end of the cells, and the next receive then gives
 //         the rest.
+//       - A wire of small items gives one View for each line of its ring, so a
+//         View has at most 7 items of 8 bytes.
 //       - The producer sees the cells of a View as free only after the body
 //         returned.  So the producer of a full ring waits at most for the
 //         bodies of one receive.
@@ -208,6 +211,7 @@
 #include <fixy/concurrent/MergeRing.h>
 #include <fixy/concurrent/MpmcRing.h>
 #include <fixy/concurrent/SpscRing.h>
+#include <fixy/concurrent/WireRing.h>
 #include <fixy/concurrent/WorkingSet.h>
 
 #include <foundation/Brand.h>
@@ -371,13 +375,14 @@ struct channel_form_parts;
 
 template <RingValue T, std::size_t Capacity, typename ProducerTag, typename Brand, typename Owner>
 struct channel_form_parts<ChannelForm::wire, T, Capacity, LaneCount{1}, ProducerTag, Brand, Owner> {
-    using ring_type = SpscRing<T, Capacity, Owner>;
+    // The size of the item picks the layout of the ring (fixy/concurrent/WireRing.h).
+    using ring_type = WireRing<T, Capacity, Owner>;
     // The producer handle holds the linear token, and the claim of the
     // producer role keeps one live producer handle.
     using producer_share = ::foundation::permissions::Permission<ProducerTag, Brand>;
     using producer_pool = no_producer_pool;
     // The position of the producer lives in its end (the positions of
-    // fixy/concurrent/SpscRing.h).
+    // fixy/concurrent/SpscRing.h and of fixy/concurrent/StreamRing.h).
     using lane = typename ring_type::ProducerPosition;
     using lane_proof = no_lane;
     using consumer_position = typename ring_type::ConsumerPosition;
@@ -405,11 +410,19 @@ struct channel_form_parts<ChannelForm::wire, T, Capacity, LaneCount{1}, Producer
         "recombined access to a wire channel while its producer handle lives."};
 
     // The position of a producer end and of a consumer end that open.
-    [[nodiscard]] static lane open_producer(ring_type const& ring, producer_proof const& proof) noexcept {
+    [[nodiscard]] static lane open_producer(ring_type& ring, producer_proof const& proof) noexcept {
         return ring.open_producer(proof);
     }
     [[nodiscard]] static consumer_position open_consumer(ring_type const& ring, consumer_proof const& proof) noexcept {
         return ring.open_consumer(proof);
+    }
+
+    // The end of the position of a consumer end, before the end gives its role
+    // back.  The ring then shows each pop of the position, so the next consumer
+    // starts after them.
+    [[gnu::always_inline]] static void end_consumer(ring_type& ring, consumer_proof const& proof,
+                                                    consumer_position&& own) noexcept {
+        ring.end_consumer_proven(proof, std::move(own));
     }
 
     // The push of the one producer of the ring, with its proof.
@@ -501,6 +514,7 @@ struct channel_form_parts<ChannelForm::wire, T, Capacity, LaneCount{1}, Producer
                                 },
                                 [] noexcept { return false; });
         }
+        ring.end_consumer_proven(proof, std::move(own));
     }
 
     // The end of the token of a producer handle: the linear token ends here.
@@ -548,6 +562,8 @@ struct channel_form_parts<ChannelForm::merge, T, Capacity, Lanes, ProducerTag, B
                                                          consumer_proof const& /*proof*/) noexcept {
         return {};
     }
+    static void end_consumer(ring_type& /*ring*/, consumer_proof const& /*proof*/,
+                             consumer_position&& /*own*/) noexcept {}
 
     // The push of one of the producers: the push of the SPSC ring of the lane
     // of its lease.
@@ -808,6 +824,8 @@ struct channel_form_parts<ChannelForm::lanes, T, Capacity, Lanes, ProducerTag, B
                                                          consumer_proof const& /*proof*/) noexcept {
         return {};
     }
+    static void end_consumer(ring_type& /*ring*/, consumer_proof const& /*proof*/,
+                             consumer_position&& /*own*/) noexcept {}
 
     // The push of the one producer of a lane, with the proof and the position
     // of the lane.
@@ -1591,8 +1609,9 @@ public:
     // The form, which the net of a program reads: a wire, a merge agent on
     // the producer side, a fixed join of lanes, or a merge agent on each side.
     static constexpr ChannelForm channel_form = Form;
-    // The items that the channel holds at most: the capacity of the ring, or
-    // of each lane times the count of the lanes.
+    // The items that the channel always has room for: the capacity of the ring,
+    // or of each lane times the count of the lanes.  A wire can hold some items
+    // more (most_items of fixy/concurrent/WireRing.h).
     static constexpr std::size_t channel_capacity = ring_type::channel_capacity;
     static constexpr LaneCount lane_count = detail::lane_count_of_v<Lanes...>;
     using row_discipline = typename parts::channel_discipline;
@@ -2016,6 +2035,16 @@ public:
             }
         }
 
+        // Ends the position, and then gives the role of the consumer back.  The
+        // release of the claim orders the last publish of the position before the
+        // open of the next consumer.
+        [[gnu::always_inline]] void give_role_back_() noexcept
+            requires(!is_consumer_pooled)
+        {
+            parts::end_consumer(ch_->side_.ring_, PermissionedChannel::prove_consumer_(), std::move(position_));
+            ch_->consumer_claim_.release();
+        }
+
         // The bodies of the pops of detail::consumer_pops.  The pack holds
         // the tag of Nondet for a merge and a pool and no value for a wire or
         // a lanes channel.  The handle of a wire holds the linear consumer
@@ -2099,7 +2128,7 @@ public:
         // share gives the share back to the pool.
         ~ConsumerEnd() {
             if constexpr (!is_consumer_pooled) {
-                if (ch_.is_bound()) ch_->consumer_claim_.release();
+                if (ch_.is_bound()) give_role_back_();
             }
         }
 
@@ -2110,7 +2139,7 @@ public:
         [[nodiscard]] ::foundation::permissions::Permission<consumer_tag, Brand> release() && noexcept
             requires(!is_consumer_pooled)
         {
-            ch_->consumer_claim_.release();
+            give_role_back_();
             ch_.unbind();
             return std::move(perm_);
         }

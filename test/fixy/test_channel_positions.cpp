@@ -11,7 +11,7 @@
 //     with an early return out of its frame, on a ring that is empty, partly
 //     full and full.
 //   - The producer of a wire ends after single pushes and after a batch push that
-//     met a full ring.  The next producer finds exactly the free cells.
+//     met a full ring.  The next producer finds the free cells.
 //   - The consumer of a merge ends in the middle of a walk, while its lane holds
 //     pops that it did not publish.  The next consumer goes on after them, and it
 //     publishes them with its own pops.
@@ -51,7 +51,9 @@ inline constexpr std::size_t kCells = 16;
 inline constexpr std::uint64_t kTurns = 400;
 
 // The items that the producers of a case pushed and that its consumers got, and
-// whether each item came at its place.
+// whether each item came at its place.  A push succeeds while fewer than Cells items
+// wait, and no more than Most items wait at one time.
+template <std::size_t Cells, std::size_t Most = Cells>
 struct Stream {
     Item pushed = 0;
     Item taken = 0;
@@ -70,21 +72,23 @@ struct Stream {
     template <class Producer>
     void push_some(Producer& producer, std::uint64_t count) noexcept {
         for (std::uint64_t step = 0; step < count; ++step) {
-            bool const has_room = pushed - taken < kCells;
-            is_right = is_right && producer.try_push(pushed) == has_room;
-            if (has_room) ++pushed;
+            std::uint64_t const waiting = pushed - taken;
+            bool const is_pushed = producer.try_push(pushed);
+            is_right = is_right && (is_pushed ? waiting < Most : waiting >= Cells);
+            if (is_pushed) ++pushed;
         }
     }
     // Pushes the next count items as one batch, with the same check.
     template <class Producer>
     void push_run(Producer& producer, std::uint64_t count) noexcept {
-        ::fixy::FixedArray<Item, kCells> batch{};
-        for (::fixy::Index<kCells> const at : batch.indices())
+        ::fixy::FixedArray<Item, Cells> batch{};
+        for (auto const at : batch.indices())
             batch.set(at, pushed + at.raw());
         ::fixy::View<Item const> rest = batch.view().prefix_up_to(count);
-        std::uint64_t const room = kCells - (pushed - taken);
+        std::uint64_t const waiting = pushed - taken;
+        std::uint64_t const room = waiting < Cells ? Cells - waiting : 0;
         std::size_t const given = producer.try_push_batch(rest);
-        is_right = is_right && given == ::fixy::min(room, count);
+        is_right = is_right && given <= count && given >= ::fixy::min(room, count) && waiting + given <= Most;
         pushed += given;
     }
 };
@@ -99,8 +103,8 @@ enum class Leave : std::uint8_t {
 
 // The work of one consumer: some receives, and then the end of the handle on the
 // path that leave names.  Each path gives the token back.
-template <class Consumer, class... Tag>
-[[nodiscard]] auto take_and_leave(Consumer consumer, Stream& stream, Leave leave, std::uint64_t count,
+template <class Consumer, std::size_t Cells, std::size_t Most, class... Tag>
+[[nodiscard]] auto take_and_leave(Consumer consumer, Stream<Cells, Most>& stream, Leave leave, std::uint64_t count,
                                   Tag... tag) noexcept {
     if (leave == Leave::with_no_receive) return std::move(consumer).release();
     for (std::uint64_t step = 0; step < count; ++step) {
@@ -138,13 +142,14 @@ template <class Consumer, class... Tag>
     }
 }
 
+template <std::size_t Cells>
 void each_consumer_of_a_wire_goes_on(TestRunnerCtx const& test) {
     auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::wire, WireTag>>();
-    using Wire = cc::channel_t<Item, kCells, decltype(root)>;
+    using Wire = cc::channel_t<Item, Cells, decltype(root)>;
     auto [producer_token, consumer_token] =
         perm::mint_permission_split<typename Wire::producer_tag, typename Wire::consumer_tag>(std::move(root));
     Wire channel{};
-    Stream stream{};
+    Stream<Cells, Wire::ring_type::most_items> stream{};
     cc::with_producer(channel, std::move(producer_token),
                       [&channel, &stream, token = std::move(consumer_token)](auto producer) mutable noexcept {
                           for (std::uint64_t turn = 0; turn < kTurns; ++turn) {
@@ -158,17 +163,18 @@ void each_consumer_of_a_wire_goes_on(TestRunnerCtx const& test) {
                           ::foundation::linear::drop(std::move(token));
                       });
     CRUCIBLE_TEST_ASSERT(test, stream.is_right);
-    CRUCIBLE_TEST_ASSERT(test, stream.taken > 8 * kCells);
-    pass(test, "  each_consumer_of_a_wire_goes_on: PASSED for {} items\n", stream.taken);
+    CRUCIBLE_TEST_ASSERT(test, stream.taken > 8 * Cells);
+    pass(test, "  each_consumer_of_a_wire_goes_on: PASSED for {} items over {} cells\n", stream.taken, Cells);
 }
 
+template <std::size_t Cells>
 void each_producer_of_a_wire_goes_on(TestRunnerCtx const& test) {
     auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::wire, WireTag>>();
-    using Wire = cc::channel_t<Item, kCells, decltype(root)>;
+    using Wire = cc::channel_t<Item, Cells, decltype(root)>;
     auto [producer_token, consumer_token] =
         perm::mint_permission_split<typename Wire::producer_tag, typename Wire::consumer_tag>(std::move(root));
     Wire channel{};
-    Stream stream{};
+    Stream<Cells, Wire::ring_type::most_items> stream{};
     cc::with_consumer(
         channel, std::move(consumer_token),
         [&channel, &stream, token = std::move(producer_token)](auto consumer) mutable noexcept {
@@ -177,7 +183,7 @@ void each_producer_of_a_wire_goes_on(TestRunnerCtx const& test) {
                     if (turn % 2 == 0) {
                         stream.push_some(producer, turn * 7 % 19);
                     } else {
-                        stream.push_run(producer, turn * 7 % kCells);
+                        stream.push_run(producer, turn * 7 % Cells);
                     }
                     return std::move(producer).release();
                 });
@@ -188,8 +194,8 @@ void each_producer_of_a_wire_goes_on(TestRunnerCtx const& test) {
             ::foundation::linear::drop(std::move(token));
         });
     CRUCIBLE_TEST_ASSERT(test, stream.is_right);
-    CRUCIBLE_TEST_ASSERT(test, stream.taken > 8 * kCells);
-    pass(test, "  each_producer_of_a_wire_goes_on: PASSED for {} items\n", stream.taken);
+    CRUCIBLE_TEST_ASSERT(test, stream.taken > 8 * Cells);
+    pass(test, "  each_producer_of_a_wire_goes_on: PASSED for {} items over {} cells\n", stream.taken, Cells);
 }
 
 void each_consumer_of_a_merge_goes_on(TestRunnerCtx const& test) {
@@ -201,7 +207,7 @@ void each_consumer_of_a_merge_goes_on(TestRunnerCtx const& test) {
     auto [producer_root, consumer_token] =
         perm::mint_permission_split<typename Merge::producer_tag, typename Merge::consumer_tag>(std::move(root));
     Merge channel{std::move(producer_root)};
-    Stream stream{};
+    Stream<kCells> stream{};
     // The producer sees a cell as free only after the publish of its tail, so its
     // pushes can meet a full lane before the ring of the stream is full.
     std::uint64_t refused = 0;
@@ -243,7 +249,7 @@ void each_producer_of_a_lane_goes_on(TestRunnerCtx const& test) {
     auto [producer_root, consumer_token] =
         perm::mint_permission_split<typename Merge::producer_tag, typename Merge::consumer_tag>(std::move(root));
     Merge channel{std::move(producer_root)};
-    Stream stream{};
+    Stream<kCells> stream{};
     cc::with_consumer(channel, std::move(consumer_token), [&channel, &stream](auto consumer) noexcept {
         for (std::uint64_t turn = 0; turn < kTurns; ++turn) {
             bool const has_run = cc::with_producer(channel, kNondet, [&stream, turn](auto producer) noexcept {
@@ -273,8 +279,12 @@ void each_producer_of_a_lane_goes_on(TestRunnerCtx const& test) {
 
 int main() {
     TestRunnerCtx const test{eff::testing::test()};
-    each_consumer_of_a_wire_goes_on(test);
-    each_producer_of_a_wire_goes_on(test);
+    // A wire of 16 cells and one of 64 have two different rings (fixy/concurrent/WireRing.h).
+    static_assert(!cc::takes_stream_ring<Item, kCells> && cc::takes_stream_ring<Item, 64>);
+    each_consumer_of_a_wire_goes_on<kCells>(test);
+    each_consumer_of_a_wire_goes_on<64>(test);
+    each_producer_of_a_wire_goes_on<kCells>(test);
+    each_producer_of_a_wire_goes_on<64>(test);
     each_consumer_of_a_merge_goes_on(test);
     each_producer_of_a_lane_goes_on(test);
     pass(test, "test_channel_positions: PASSED\n");
