@@ -1,0 +1,699 @@
+#pragma once
+
+// A ring of one producer and one consumer over lines of items, for a stream of
+// small items between two cores.  It has the doors of SpscRing
+// (fixy/concurrent/SpscRing.h), and the same proofs name its two sides.
+//
+//   ring.open_producer(proof), ring.open_consumer(proof)
+//   ring.try_push_proven(proof, own, item)
+//   ring.try_push_batch_proven(proof, own, items)
+//   ring.try_pop_proven(proof, own)
+//   ring.try_pop_batch_proven(proof, own, out)
+//   ring.try_visit_proven(proof, own, body)
+//   ring.end_consumer_proven(proof, own)
+//
+// Lines
+//   The items lie in lines (foundation/core/StreamLines.h).  Each side holds a
+//   cursor in one line and knows how many slots it can use there.  A push and a
+//   pop test that count, move one item and step the cursor.  The refill runs one
+//   time for each line: it goes on to the next line and looks at the other side.
+//
+// Place of the count
+//   An item of at most 8 bytes leaves room for the count of the items in its
+//   line, so one line carries both to the other core.  A larger item fills its
+//   line better alone, so the count then has a line of its own.  The size of the
+//   item picks the place (stream_count_place).
+//
+// Positions
+//   The position of a side lives in the end that holds the side, as in SpscRing.
+//   A session moves it at each step, so it is small.  The producer holds the span
+//   of its cursor and the count of its items.  The consumer holds its span, and
+//   the count of the items before its line with three flags in one word.  With a
+//   count in its own line, the consumer also holds a copy of that count.  The line
+//   of a side follows from its span.  So a side that finished a line stays at the
+//   end of it, and it goes on when it needs the next one.
+//   A position opens from the ring, for the holder of the proof of the side.  The
+//   end of a consumer publishes its tail (end_consumer_proven).  The next consumer
+//   starts there.
+//   The type of a position names the owner of its ring.  Two rings of one owner
+//   class, one item type and one capacity have one position type, so only the holder
+//   pairs a position with its ring.  The end of a channel holds both together.
+//
+// Lazy tail
+//   The consumer publishes its tail when it goes on to the next line, when it finds
+//   the ring empty, after each visit and each batch, and at its end.  The position
+//   knows whether its tail is published.  The consumer does not read the tail back
+//   from the ring: such a load for each line halved the rate of its single pops.
+//
+// Room
+//   The storage holds one line more than the capacity, and the producer can use it.
+//   The pops that no publish showed are at most the items of one line.  So a
+//   refused push means that at least Capacity items wait, and a push succeeds
+//   whenever fewer than Capacity items wait.  No consumer can hold the room that the
+//   producer needs, whatever the consumer waits for.
+//
+// Overlap
+//   Each line comes from the other core, and a consumer is as fast as the count of
+//   the lines that come at the same time.  So no address and no count of the common
+//   path comes from a loaded count.  The loaded count decides a branch, and the core
+//   predicts the branch.  In a loop of whole lines, an address from the loaded count
+//   made each line wait for the one before it, for 5 times the time.
+//
+// Lines ahead
+//   A consumer that pops single items does not ask for many lines at one time.  So
+//   its refill asks the cache for the line that lies 8 lines ahead.  It asks only for
+//   a line that a look has seen full, because a hint for a line that the producer
+//   still fills takes that line away from it.  A visit and a batch ask for no line:
+//   the core holds many of their lines at one time already.  A ring of fewer than 32
+//   lines asks for none.
+//
+// Visit in place
+//   A visit lends the oldest items to a body in their cells, with no copy, and
+//   publishes the tail after the last body.  It calls the body one time for each
+//   line.  So a body gets the items of at most one line at one time: 7 items of 8
+//   bytes, or 4 of 16 bytes.  A visit takes at most visit_bound items, about a
+//   quarter of the cells and at most 256, so the producer of a full ring waits at
+//   most for the bodies over that count.
+//
+// Orders
+//   The publish of the count is a release store, and each look at it is an acquire
+//   load.  The same holds for the tail, in the other direction.  The producer
+//   publishes its lines in order, so the count of one line shows that each line
+//   before it is full.
+//
+// Counts
+//   The count of a ring starts at the items of one line and not at zero, so the
+//   line before the first one has a count too.
+
+#include <fixy/Mutation.h>
+#include <fixy/concurrent/RingValue.h>
+#include <fixy/concurrent/SpscRing.h>
+
+#include <foundation/Pinned.h>
+#include <foundation/Platform.h>
+#include <foundation/SoleWriterProof.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Atomic.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Region.h>
+#include <foundation/core/RingCells.h>
+#include <foundation/core/StreamLines.h>
+#include <foundation/effects/Effect.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+
+namespace fixy::concurrent {
+
+// The place of the count for an item of type T (the place of the count).
+template <class T>
+inline constexpr ::foundation::core::CountPlace stream_count_place =
+    sizeof(T) <= 8 ? ::foundation::core::CountPlace::in_the_line : ::foundation::core::CountPlace::in_its_own_line;
+
+namespace detail {
+
+// The copy of a count in its own line, which the position of a consumer holds.
+struct SeenCount final {
+    std::uint64_t count = 0;
+};
+struct NoSeenCount final {};
+
+}  // namespace detail
+
+// Capacity is at least one item and at most 2^32 items, as for SpscRing.  Owner is
+// a class, the one maker of the proofs of the two sides.
+template <RingValue T, std::size_t Capacity, class Owner, ::foundation::core::CountPlace Where = stream_count_place<T>>
+    requires ::fixy::WideStepBound<Capacity> && std::is_class_v<Owner> && ::foundation::core::StreamLineValue<T, Where>
+class StreamRing : public ::foundation::Pinned<StreamRing<T, Capacity, Owner, Where>> {
+public:
+    using value_type = T;
+    static constexpr std::size_t channel_capacity = Capacity;
+    using row_discipline = ::fixy::row_discipline::spsc_ring;
+    using row_payload = T;
+    using owner_type = Owner;
+    using producer_proof = ::fixy::SoleWriterProof<Owner, SpscProducerRole>;
+    using consumer_proof = ::fixy::SoleWriterProof<Owner, SpscConsumerRole>;
+    static constexpr ::foundation::core::CountPlace count_place = Where;
+
+private:
+    static constexpr bool is_count_in_line_ = Where == ::foundation::core::CountPlace::in_the_line;
+    static constexpr std::uint64_t line_items_ = ::foundation::core::stream_line_items<T, Where>;
+    // The items that the storage can hold (the room).
+    static constexpr std::uint64_t room_ = Capacity + line_items_;
+    static constexpr std::size_t line_count_ = (room_ + line_items_ - 1) / line_items_;
+
+    using Lines = ::foundation::core::StreamLines<T, line_count_, Where>;
+    using LinePlace = typename Lines::LinePlace;
+    using SlotIndex = typename Lines::SlotIndex;
+    using Span = typename Lines::Span;
+    using Head = ::fixy::WideMonotonic<Capacity>;
+
+    static constexpr std::uint64_t quarter_ = Capacity / 4 == 0 ? 1 : Capacity / 4 > 256 ? 256 : Capacity / 4;
+    static constexpr std::uint64_t visit_lines_ = quarter_ / line_items_;
+    // The lines between the line of a refill and the line that it asks for, or
+    // zero in a ring of few lines (the lines ahead).
+    static constexpr std::uint64_t ahead_ = line_count_ >= 32 ? 8 : 0;
+
+public:
+    // The items of one line, the most that one body of a visit gets.
+    static constexpr std::size_t line_items = line_items_;
+    // The most items that one visit in place lends (the visit in place).
+    static constexpr std::size_t visit_bound = visit_lines_ == 0 ? quarter_ : visit_lines_ * line_items_;
+
+    // The position of the one producer (the positions).
+    class [[nodiscard]][[= ::foundation::transfer::not_shareable{}]] ProducerPosition final {
+        Span span_{};
+        Head head_ = ::fixy::mint_wide_monotonic<Capacity>();
+
+        ProducerPosition(Span span, std::uint64_t head) noexcept
+            : span_{span}, head_{::fixy::mint_wide_monotonic<Capacity>(::fixy::WideStart::check_below_limit(head))} {}
+        friend class StreamRing;
+
+    public:
+        ProducerPosition(ProducerPosition const&) = delete("a ring has one producer, and a copy of its position is a "
+                                                           "second");
+        ProducerPosition&
+        operator=(ProducerPosition const&) = delete("a ring has one producer, and a copy of its position is a second");
+        // A send of a session moves the position before it pushes, and the send
+        // before stored each of the two words by itself.  So the move loads them
+        // one by one (take_word_alone of fixy/concurrent/SpscRing.h).
+        ProducerPosition(ProducerPosition&& from) noexcept
+            : span_{Span::of_word(detail::take_word_alone(from.span_.word()))}, head_{from.head_} {}
+        ProducerPosition& operator=(ProducerPosition&&) = delete("a position belongs to one ring for its life");
+        ~ProducerPosition() = default;
+    };
+
+    // The position of the one consumer (the positions).
+    class [[nodiscard]][[= ::foundation::transfer::not_shareable{}]] ConsumerPosition final {
+        // The last look ahead saw full lines, so a refill can ask for them.
+        static constexpr std::uint64_t may_ask_ = 1;
+        // The last visit took as many items as a visit can.
+        static constexpr std::uint64_t used_bound_ = 2;
+        // The tail of this position is published (the lazy tail).
+        static constexpr std::uint64_t is_published_ = 4;
+        static constexpr std::uint64_t kept_flags_ = may_ask_ | used_bound_;
+
+        Span span_{};
+        // Eight times the count of the items before the line of the span, and the
+        // three flags.
+        std::uint64_t base_and_flags_ = 0;
+        [[no_unique_address]] std::conditional_t<is_count_in_line_, detail::NoSeenCount, detail::SeenCount> seen_{};
+
+        ConsumerPosition(Span span, std::uint64_t base, std::uint64_t tail) noexcept
+            : span_{span}, base_and_flags_{base << 3 | is_published_} {
+            if constexpr (!is_count_in_line_) {
+                seen_.count = tail;
+            } else {
+                static_cast<void>(tail);
+            }
+        }
+        friend class StreamRing;
+
+    public:
+        ConsumerPosition(ConsumerPosition const&) = delete("a ring has one consumer, and a copy of its position is a "
+                                                           "second");
+        ConsumerPosition&
+        operator=(ConsumerPosition const&) = delete("a ring has one consumer, and a copy of its position is a second");
+        // A step of a session pops before it moves the position, so its words are in
+        // registers at the move (fixy/concurrent/SpscRing.h).
+        ConsumerPosition(ConsumerPosition&&) noexcept = default;
+        ConsumerPosition& operator=(ConsumerPosition&&) = delete("a position belongs to one ring for its life");
+        ~ConsumerPosition() = default;
+    };
+
+    StreamRing() noexcept = default;
+
+    // The position of a producer that opens.  The producer before it published each
+    // of its pushes, so the count of the lines is the count of the new one.  The
+    // claim of the role orders the two.  The acquire load of the tail orders the
+    // reads of the consumer before the pushes into the cells that it freed.
+    // Complexity: linear in the lines with a count in each line.
+    [[nodiscard]] ProducerPosition open_producer(producer_proof const& /*proof*/) noexcept {
+        std::uint64_t const tail = tail_.load_acquire();
+        cached_tail_.store(tail);
+        std::uint64_t const head = count_from_(tail);
+        Spot const spot = spot_of_(head);
+        return ProducerPosition{Span::over(spot.line, spot.slot, spot.slot), head};
+    }
+
+    // The position of a consumer that opens.  The consumer before it published its
+    // tail at its end, and the claim of the role orders the two.
+    [[nodiscard]] ConsumerPosition open_consumer(consumer_proof const& /*proof*/) const noexcept {
+        std::uint64_t const tail = tail_.load_owned(prove_tail_writer_());
+        Spot const spot = spot_of_(tail);
+        return ConsumerPosition{Span::over(spot.line, spot.slot, spot.slot), spot.base, tail};
+    }
+
+    // The end of the consumer that the proof names: it publishes the pops that no
+    // publish showed yet (the lazy tail).
+    void end_consumer_proven(consumer_proof const& /*proof*/, ConsumerPosition&& own) noexcept {
+        publish_(spot_(own).count());
+    }
+
+    // The push of the one producer that the proof names.  A push stores the item and
+    // then publishes the count with release order.  The position steps before the
+    // store of the item, because the compiler cannot know that the cell and the
+    // position are two places.
+    [[nodiscard]] CRUCIBLE_HOT bool try_push_proven(producer_proof const& /*proof*/, ProducerPosition& own,
+                                                    T const& item) noexcept {
+        if (own.span_.is_done()) {
+            if (!refill_producer_(own)) return false;
+        }
+        auto const cell = own.span_.cell();
+        std::uint64_t const count = own.head_.get() + 1;
+        own.span_.step();
+        own.head_.bump();
+        lines_.store_item(cell, item);
+        lines_.publish(cell, count);
+        return true;
+    }
+
+    // The oldest item, or no value when the ring is empty, for the one consumer that
+    // the proof names.
+    [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Option<T> try_pop_proven(consumer_proof const& /*proof*/,
+                                                                            ConsumerPosition& own) noexcept {
+        if (own.span_.is_done()) {
+            if (!refill_consumer_(own)) return ::foundation::core::none;
+        }
+        T const result = lines_.load_item(own.span_.cell());
+        own.span_.step();
+        return ::foundation::core::Option<T>::some(result);
+    }
+
+    // The batch push of the one producer that the proof names: the first items that
+    // the ring has room for.  It gives their count.  It reads the tail again only when
+    // its copy shows less room than the batch asks.  A count in the line goes out with
+    // each line, and a count in its own line goes out one time, after the last item.
+    // Complexity: linear in the items.
+    [[nodiscard, gnu::hot]] std::size_t try_push_batch_proven(producer_proof const& /*proof*/, ProducerPosition& own,
+                                                              ::foundation::core::View<T const> items) noexcept {
+        std::uint64_t const head = own.head_.get();
+        std::uint64_t free = room_ - (head - cached_tail_.load());
+        if (free < items.size()) [[unlikely]] {
+            free = room_ - (head - load_tail_());
+        }
+        std::size_t const wanted = items.size() < Capacity ? items.size() : Capacity;
+        std::size_t const count = free < wanted ? free : wanted;
+        if (count == 0) [[unlikely]]
+            return 0;
+
+        LinePlace line = own.span_.line();
+        std::uint64_t slot = own.span_.slot();
+        std::size_t done = 0;
+        auto const publish_line = [&] [[gnu::always_inline]] () noexcept {
+            if constexpr (is_count_in_line_) lines_.publish(line, head + done);
+        };
+        if (slot != line_items_) {
+            std::size_t const part = min_(line_items_ - slot, count);
+            lines_.store_part(line, slot_(slot), items.prefix_up_to(part));
+            done = part;
+            slot += part;
+            publish_line();
+        }
+        while (count - done >= line_items) {
+            line = line.next();
+            slot = line_items_;
+            lines_.store_line(line, whole_line_(items, done));
+            done += line_items;
+            publish_line();
+        }
+        if (std::size_t const rest = count - done; rest != 0) {
+            line = line.next();
+            slot = rest;
+            lines_.store_part(line, slot_(0), items.suffix_after(done).prefix_up_to(rest));
+            done = count;
+            publish_line();
+        }
+        if constexpr (!is_count_in_line_) lines_.publish(line, head + count);
+        own.head_.advance(::fixy::WideStep<Capacity>::check_within_bound(count));
+        own.span_ = Span::over(line, slot, slot);
+        return count;
+    }
+
+    // The batch pop of the one consumer that the proof names, into the run of a frame.
+    // The door takes the ViewMut of the frame by value, so the pop is the one writer
+    // of the run.  It takes the items that wait, at most the size of out, and gives
+    // their count.  Complexity: linear in the items.
+    template <::foundation::brand::IsBrand Brand, std::size_t Extent>
+    [[nodiscard, gnu::always_inline]] std::size_t
+    try_pop_batch_proven(consumer_proof const& /*proof*/, ConsumerPosition& own,
+                         ::foundation::core::ViewMut<T, Brand, Extent> out) noexcept {
+        return pop_batch_(own, ::foundation::core::View<T>{::foundation::core::detail::run_of_(out)});
+    }
+
+    // The visit in place of the one consumer that the proof names.  It gives the count
+    // of the items that the bodies read, and zero for an empty ring.  Complexity: the
+    // cost of the bodies.
+    template <class Body>
+        requires detail::SpscRunBody<Body, T, StreamRing> && ::foundation::core::RingLendValue<T>
+    [[nodiscard, gnu::always_inline]] std::size_t try_visit_proven(consumer_proof const& /*proof*/,
+                                                                   ConsumerPosition& own, Body&& body) noexcept {
+        Spot spot = spot_(own);
+        if constexpr (visit_lines_ > 1) {
+            // After a visit that used its bound, one look at the last line of the next
+            // bound decides for all its lines.
+            if ((own.base_and_flags_ & ConsumerPosition::used_bound_) != 0 && spot.slot == line_items_) {
+                spot.go_on();
+                std::uint64_t const end = spot.base + visit_bound;
+                if (count_for_(own, spot.line.after(visit_lines_ - 1), end) >= end) {
+                    LinePlace line = spot.line;
+                    for (std::uint64_t each = 1; each < visit_lines_; ++each) {
+                        lines_.lend_line(line, body);
+                        line = line.next();
+                    }
+                    lines_.lend_line(line, body);
+                    settle_(own, Spot{.line = line, .slot = line_items_, .base = end - line_items_});
+                    return visit_bound;
+                }
+                spot = spot_(own);
+            }
+        }
+        // The visit ends at the end of a line, so the next one starts at a line.
+        std::size_t const bound = visit_bound - (visit_lines_ == 0 ? 0 : spot.slot % line_items_);
+        auto const lend = [this, &body] [[gnu::always_inline]] (LinePlace line, std::uint64_t slot, std::size_t,
+                                                                std::size_t part) noexcept {
+            if (part == line_items) [[likely]] {
+                lines_.lend_line(line, body);
+            } else {
+                lines_.lend_part(line, slot_(slot), part, body);
+            }
+        };
+        std::size_t const taken = take_(own, bound, 1, lend);
+        if (taken == bound) {
+            own.base_and_flags_ |= ConsumerPosition::used_bound_;
+        } else {
+            own.base_and_flags_ &= ~ConsumerPosition::used_bound_;
+        }
+        return taken;
+    }
+
+    // True when no item waits, for a third thread, with the bare tag of Nondet.  The
+    // answer can be old, and it can miss the pops that the consumer did not publish.
+    [[nodiscard]] bool empty_approx(::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
+        std::uint64_t const tail = tail_.load_acquire();
+        return lines_.published_count(Lines::line_of(tail)) <= tail;
+    }
+
+    // The count of the items that wait, for a third thread, at most Capacity.  The
+    // answer can be old, and it can count the pops that the consumer did not publish:
+    // at most the items of one line.  Complexity: linear in the lines with a count in
+    // each line.
+    [[nodiscard]] std::size_t size_approx(::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
+        std::uint64_t const tail = tail_.load_acquire();
+        std::uint64_t const count = count_from_(tail) - tail;
+        return count > Capacity ? Capacity : count;
+    }
+
+    [[nodiscard]] static constexpr std::size_t capacity() noexcept { return Capacity; }
+
+private:
+    // A line, the slot of a cursor in it from zero to the end of the line, and the
+    // count of the items before the line.
+    struct Spot final {
+        LinePlace line;
+        std::uint64_t slot = 0;
+        std::uint64_t base = 0;
+
+        [[nodiscard, gnu::always_inline]] std::uint64_t count() const noexcept { return base + slot; }
+        // Goes on to the next line when this one is done.
+        [[gnu::always_inline]] void go_on() noexcept {
+            if (slot == line_items_) {
+                line = line.next();
+                base += line_items_;
+                slot = 0;
+            }
+        }
+    };
+
+    using tail_writer_ = ::fixy::SoleWriterProof<StreamRing, SpscConsumerRole>;
+    [[nodiscard]] static constexpr tail_writer_ prove_tail_writer_() noexcept { return {}; }
+
+    [[nodiscard, gnu::always_inline]] static constexpr std::size_t min_(std::uint64_t left,
+                                                                        std::size_t right) noexcept {
+        return left < right ? left : right;
+    }
+    [[nodiscard, gnu::always_inline]] static SlotIndex slot_(std::uint64_t slot) noexcept {
+        return SlotIndex::check(slot).expect("the cursor of a side is inside its line");
+    }
+    // The items of one whole line, from first on.
+    template <class Item>
+    [[nodiscard, gnu::always_inline]] static auto whole_line_(::foundation::core::View<Item> items,
+                                                              std::size_t first) noexcept {
+        return items.template window<line_items>(first).expect("a whole line is inside the batch");
+    }
+
+    // The spot after count items, at the end of the line of the last one.  count is
+    // at least one line (the counts).
+    [[nodiscard]] static Spot spot_of_(std::uint64_t count) noexcept {
+        std::uint64_t const slot = (count - 1) % line_items_ + 1;
+        return Spot{.line = Lines::line_of(count - slot), .slot = slot, .base = count - slot};
+    }
+    [[nodiscard, gnu::always_inline]] static Spot spot_(ConsumerPosition const& own) noexcept {
+        return Spot{.line = own.span_.line(), .slot = own.span_.slot(), .base = own.base_and_flags_ >> 3};
+    }
+
+    [[gnu::always_inline]] void publish_(std::uint64_t tail) noexcept {
+        tail_.store_release(prove_tail_writer_(), tail);
+    }
+    // Publishes the tail of a position whose span is done, one time.  A consumer that
+    // spins on an empty ring then stores nothing.
+    [[gnu::always_inline]] void publish_once_(ConsumerPosition& own, std::uint64_t tail) noexcept {
+        if ((own.base_and_flags_ & ConsumerPosition::is_published_) == 0) {
+            publish_(tail);
+            own.base_and_flags_ |= ConsumerPosition::is_published_;
+        }
+    }
+    // Puts the cursor behind the items that a visit or a batch took, and publishes the
+    // tail.  The slot of spot is at least one.
+    [[gnu::always_inline]] void settle_(ConsumerPosition& own, Spot spot) noexcept {
+        own.span_ = Span::over(spot.line, spot.slot, spot.slot);
+        own.base_and_flags_ =
+            spot.base << 3 | (own.base_and_flags_ & ConsumerPosition::kept_flags_) | ConsumerPosition::is_published_;
+        publish_(spot.count());
+    }
+
+    // The published count, as far as line can tell it and as far as wanted needs it.
+    // One count for all lines stays in the position, so the consumer looks at its line
+    // only when that copy is too small.
+    [[nodiscard, gnu::always_inline]] std::uint64_t count_for_(ConsumerPosition& own, LinePlace line,
+                                                               std::uint64_t wanted) const noexcept {
+        if constexpr (is_count_in_line_) {
+            static_cast<void>(own);
+            static_cast<void>(wanted);
+            return lines_.published_count(line);
+        } else {
+            if (own.seen_.count < wanted) own.seen_.count = lines_.published_count(line);
+            return own.seen_.count;
+        }
+    }
+
+    // A new span for the producer whose span is done, or false when the ring is full.
+    [[nodiscard, gnu::always_inline]] bool refill_producer_(ProducerPosition& own) noexcept {
+        std::uint64_t const head = own.head_.get();
+        std::uint64_t free = room_ - (head - cached_tail_.load());
+        if (free == 0) [[unlikely]] {
+            free = room_ - (head - load_tail_());
+            if (free == 0) return false;
+        }
+        LinePlace line = own.span_.line();
+        std::uint64_t slot = own.span_.slot();
+        if (slot == line_items_) {
+            line = line.next();
+            slot = 0;
+        }
+        // Room for the whole line: the end of the span is a constant (the overlap).
+        if (free >= line_items_ - slot) [[likely]] {
+            own.span_ = Span::over(line, slot, line_items_);
+        } else {
+            own.span_ = Span::over(line, slot, slot + free);
+        }
+        return true;
+    }
+
+    // A new span for the consumer whose span is done, or false when the ring is empty.
+    [[nodiscard, gnu::always_inline]] bool refill_consumer_(ConsumerPosition& own) noexcept {
+        Spot spot = spot_(own);
+        spot.go_on();
+        // A line that is done gives its room to the producer.
+        if (spot.slot == 0) publish_once_(own, spot.base);
+        // One count for all lines changes at each push, and each look takes its line
+        // from the producer.  So a consumer that knows an item takes it, and does not
+        // look for a full line.
+        std::uint64_t const count =
+            count_for_(own, spot.line, is_count_in_line_ ? spot.base + line_items_ : spot.count() + 1);
+        std::uint64_t const flags = own.base_and_flags_ & ConsumerPosition::kept_flags_;
+        // A full line: the end of the span is a constant, and the loaded count decides
+        // only a branch (the overlap).
+        if (count >= spot.base + line_items_) [[likely]] {
+            own.span_ = Span::over(spot.line, spot.slot, line_items_);
+            own.base_and_flags_ = spot.base << 3 | (spot.slot == 0 ? ask_ahead_(own, spot, flags) : flags);
+            return true;
+        }
+        if (count <= spot.count()) {
+            publish_once_(own, spot.count());
+            return false;
+        }
+        own.span_ = Span::over(spot.line, spot.slot, count - spot.base);
+        own.base_and_flags_ = spot.base << 3 | flags;
+        return true;
+    }
+
+    // Asks the cache for the line that lies ahead_ lines later, when a look has seen it
+    // full (the lines ahead).  It gives the flags of the position.
+    [[nodiscard, gnu::always_inline]] std::uint64_t ask_ahead_(ConsumerPosition const& own, Spot const& spot,
+                                                               std::uint64_t flags) const noexcept {
+        if constexpr (ahead_ != 0) {
+            static_assert(3 * ahead_ < line_count_, "StreamRing: a look ahead stays below one lap");
+            bool is_far_line_full = false;
+            if constexpr (is_count_in_line_) {
+                if (spot.line.template is_each<ahead_>()) {
+                    std::uint64_t const far_end = spot.base + (2 * ahead_ + 1) * line_items_;
+                    if (lines_.published_count(spot.line.after(2 * ahead_)) >= far_end) [[likely]] {
+                        flags |= ConsumerPosition::may_ask_;
+                    } else {
+                        flags &= ~ConsumerPosition::may_ask_;
+                    }
+                    // The line of the next look.  A look at a line that is not in the
+                    // cache holds back each instruction after it.
+                    lines_.prefetch(spot.line.after(3 * ahead_));
+                }
+                static_cast<void>(own);
+                is_far_line_full = (flags & ConsumerPosition::may_ask_) != 0;
+            } else {
+                is_far_line_full = own.seen_.count >= spot.base + (ahead_ + 1) * line_items_;
+            }
+            if (is_far_line_full) lines_.prefetch(spot.line.after(ahead_));
+        }
+        return flags;
+    }
+
+    // Takes at most bound items, line by line, gives them to use, and publishes the
+    // tail one time.  With a count in its own line it looks at that count one time, and
+    // only when the consumer knows fewer than enough items: one for a visit, and its
+    // size for a batch.  use takes a line, a slot, the count of the items before, and
+    // the count of its items.  Complexity: linear in the items.
+    template <class Use>
+    [[nodiscard, gnu::always_inline]] std::size_t take_(ConsumerPosition& own, std::size_t bound, std::size_t enough,
+                                                        Use const& use) noexcept {
+        Spot spot = spot_(own);
+        std::uint64_t known = spot.count();
+        std::size_t taken = 0;
+        while (taken < bound) {
+            Spot next = spot;
+            next.go_on();
+            std::uint64_t const at = next.count();
+            // What this line can give and the caller can take.  No loaded count is part
+            // of it (the overlap).
+            std::size_t const part = min_(line_items_ - next.slot, bound - taken);
+            if constexpr (is_count_in_line_) {
+                if (known < at + part) known = count_for_(own, next.line, at + part);
+            } else {
+                if (taken == 0) known = count_for_(own, next.line, at + enough);
+            }
+            if (known < at + part) [[unlikely]] {
+                // The line holds fewer items, so they are the last ones that wait.
+                if (known <= at) break;
+                std::size_t const rest = known - at;
+                use(next.line, next.slot, taken, rest);
+                taken += rest;
+                next.slot += rest;
+                spot = next;
+                break;
+            }
+            use(next.line, next.slot, taken, part);
+            taken += part;
+            next.slot += part;
+            spot = next;
+        }
+        // With no item taken, the position can still hold single pops that no publish
+        // showed.
+        if (taken != 0 || (own.base_and_flags_ & ConsumerPosition::is_published_) == 0) settle_(own, spot);
+        return taken;
+    }
+
+    // The batch pop into a run.
+    [[nodiscard, gnu::always_inline]] std::size_t pop_batch_(ConsumerPosition& own,
+                                                             ::foundation::core::View<T> out) noexcept {
+        std::size_t const wanted = out.size();
+        if constexpr (line_count_ >= 8) {
+            // The producer publishes its lines in order, so one look at the last line of
+            // the batch decides for all its lines.
+            if (wanted > line_items && wanted <= visit_bound) [[likely]] {
+                Spot spot = spot_(own);
+                spot.go_on();
+                std::uint64_t const end = spot.count() + wanted;
+                if (count_for_(own, spot.line.after((spot.slot + wanted - 1) / line_items_), end) >= end) [[likely]] {
+                    std::size_t done = 0;
+                    if (spot.slot != 0) {
+                        done = line_items_ - spot.slot;
+                        lines_.load_part(spot.line, slot_(spot.slot), out.prefix_up_to(done));
+                        spot.line = spot.line.next();
+                    }
+                    for (; wanted - done > line_items; done += line_items) {
+                        lines_.load_line(spot.line, whole_line_(out, done));
+                        spot.line = spot.line.next();
+                    }
+                    std::size_t const rest = wanted - done;
+                    if (rest == line_items) {
+                        lines_.load_line(spot.line, whole_line_(out, done));
+                    } else {
+                        lines_.load_part(spot.line, slot_(0), out.suffix_after(done));
+                    }
+                    settle_(own, Spot{.line = spot.line, .slot = rest, .base = end - rest});
+                    return wanted;
+                }
+            }
+        }
+        std::size_t const bound = wanted < Capacity ? wanted : Capacity;
+        auto const load = [this, &out] [[gnu::always_inline]] (LinePlace line, std::uint64_t slot, std::size_t taken,
+                                                               std::size_t part) noexcept {
+            if (part == line_items) {
+                lines_.load_line(line, whole_line_(out, taken));
+            } else {
+                lines_.load_part(line, slot_(slot), out.suffix_after(taken).prefix_up_to(part));
+            }
+        };
+        return take_(own, bound, bound, load);
+    }
+
+    // The count of the items that the producer published, from a count that a tail
+    // gave.  With a count in each line it walks from line to line while a line is full.
+    [[nodiscard]] std::uint64_t count_from_(std::uint64_t tail) const noexcept {
+        LinePlace line = Lines::line_of(tail);
+        if constexpr (is_count_in_line_) {
+            std::uint64_t end = tail;
+            for (std::size_t walked = 0; walked < line_count_; ++walked) {
+                std::uint64_t const found = lines_.published_count(line);
+                if (found <= end) break;
+                end = found;
+                if (found % line_items_ != 0) break;
+                line = line.next();
+            }
+            return end;
+        } else {
+            // A ring that no producer used yet shows the count zero.
+            std::uint64_t const found = lines_.published_count(line);
+            return found < tail ? tail : found;
+        }
+    }
+
+    // A fresh acquire load of the tail into the copy of the producer, for a push whose
+    // copy says that the ring has too little room.  It is cold and out of line, because
+    // a full ring is rare.  It takes no reference to the position, so the compiler can
+    // keep the position in registers.
+    [[nodiscard]] CRUCIBLE_COLD std::uint64_t load_tail_() noexcept {
+        std::uint64_t const tail = tail_.load_acquire();
+        cached_tail_.store(tail);
+        return tail;
+    }
+
+    // The tail and the copy of the producer have a pair of lines each, because a core
+    // can fetch the line beside the one that it reads.  Only the holder of the producer
+    // role reads and writes the copy, one time for each line.
+    alignas(128)::foundation::core::Atomic<std::uint64_t, tail_writer_> tail_{line_items_};
+    alignas(128)::foundation::core::RingCell<std::uint64_t> cached_tail_{};
+    Lines lines_{};
+};
+
+}  // namespace fixy::concurrent

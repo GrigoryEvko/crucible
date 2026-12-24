@@ -5752,6 +5752,11 @@ fixy_test(test_ring_items_merge)
 fixy_test(test_turn_wire)
 set_tests_properties(test_turn_wire PROPERTIES PROCESSORS 2)
 
+# The ring over lines of items: walks on one thread, and two threads that hand items and
+# roles to each other.
+fixy_test(test_stream_ring)
+set_tests_properties(test_stream_ring PROPERTIES PROCESSORS 2)
+
 # The MPMC ring runs up to ten threads at a time, each on a spin of its own.
 fixy_test(test_concurrent_mpmc_ring)
 set_tests_properties(test_concurrent_mpmc_ring PROPERTIES PROCESSORS 10)
@@ -5933,6 +5938,20 @@ fixy_neg_compile_test(neg_spsc_ring_deferred_pop_from_a_consumer_position
 fixy_neg_compile_test(neg_spsc_ring_deferred_position_moved
   "use of deleted function .fixy::concurrent::SpscRing<int, 8, .anonymous.::Owner>::DeferredPosition::DeferredPosition\\("
   "stable address")
+# A stream ring has the same proofs.  Its lines hold the bytes of the items, so it
+# takes no signal.  The type of a position names the owner of its ring.
+fixy_neg_compile_test(neg_stream_ring_of_a_void_owner
+  "neg_stream_ring_of_a_void_owner\\.cpp:[0-9]+:[0-9]+: error: template constraint failure"
+  "the expression .is_class_v<Owner> \\[with Owner = void\\]. evaluated to .false.")
+fixy_neg_compile_test(neg_stream_ring_of_a_signal
+  "neg_stream_ring_of_a_signal\\.cpp:[0-9]+:[0-9]+: error: template constraint failure"
+  "the expression .!\\(SignalElement<T>\\) \\[with T = .*StartSignal\\]. evaluated to .false.")
+fixy_neg_compile_test(neg_stream_ring_position_copied
+  "use of deleted function .fixy::concurrent::StreamRing<T, Capacity, Owner, Where>::ConsumerPosition::ConsumerPosition\\(const "
+  "a ring has one consumer, and a copy of its position is a second")
+fixy_neg_compile_test(neg_stream_ring_position_of_another_owner
+  "cannot convert .fixy::concurrent::StreamRing<int, 8, .anonymous.::Other>::ProducerPosition. to .fixy::concurrent::StreamRing<int, 8, .anonymous.::Owner>::ProducerPosition&"
+  "neg_stream_ring_position_of_another_owner\\.cpp:[0-9]+:[0-9]+: error")
 # A counter of many writers takes no proof of one writer.
 fixy_neg_compile_test(neg_sole_writer_proof_many_writers
   "use of deleted function"
