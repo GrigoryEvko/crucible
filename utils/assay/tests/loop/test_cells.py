@@ -157,6 +157,11 @@ def state_cases(expect: testing.Expect) -> None:
         "a run that skips one time runs again, and the cell has each value",
         len(found.values[short]["memory.peak"]) == 3,
     )
+    expect(
+        "one line names the only cell whose second run gives the values, with the reason of the skip",
+        text.count("a second run gave its values") == 1
+        and f"{short} skipped one run, and a second run gave its values: the host gives no large page" in text,
+    )
     expect("a kind holds one value for each run", found.values[steady]["memory.peak"] == (4096, 4096, 4096))
     expect(
         "setarch -R starts each run",

@@ -25,8 +25,9 @@ A run
       else      the run failed.  So did a run that passes its time limit, and
                 a run whose output does not read
     A run that ends with 77 runs one time more after all the others, when
-    their memory is free again.  Then one failed run makes a failed cell, and
-    one skipped run a skipped cell.
+    their memory is free again.  One line tells when this second run gives the
+    values.  Then one failed run makes a failed cell, and one skipped run a
+    skipped cell.
 
 The room
     The values do not follow the load of the host, so cells run side by side.
@@ -308,6 +309,9 @@ def measure(program: Path, digest: str, cells: Sequence[Cell], runs: int, jobs: 
             outcomes = list(pool.map(job, each_run))
             skips = [index for index, outcome in enumerate(outcomes) if outcome.skip]
             for index, outcome in zip(skips, pool.map(job, [each_run[index] for index in skips]), strict=True):
+                if outcome.values:
+                    line = f"{outcome.cell} skipped one run, and a second run gave its values: {outcomes[index].skip}"
+                    check_report.write_line(f"loop cells: {line}", is_error=True)
                 outcomes[index] = outcome
         except BaseException:
             # The end of the pool waits for each job, so a job that waits for the room or a slot must start no program.
