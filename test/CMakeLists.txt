@@ -6441,7 +6441,7 @@ endforeach()
 foreach(_assay_test core.test_rows core.test_registry core.test_ledger core.test_proc core.test_git
         core.test_paths core.test_testing core.test_record core.test_cost_store core.test_value core.test_budget
         core.test_configuration core.test_cache_root
-        core.test_jobserver core.test_digests core.test_scratch core.test_meter
+        core.test_jobserver core.test_digests core.test_scratch core.test_meter core.test_cells
         guard.engines.buildsys.test_runner
         guard.engines.buildsys.test_planted guard.engines.buildsys.test_held guard.engines.buildsys.test_cost_totals
         guard.engines.buildsys.test_reconfigure_noop
@@ -6461,6 +6461,7 @@ foreach(_assay_test core.test_rows core.test_registry core.test_ledger core.test
         loop.test_preflight loop.test_merge
         loop.test_audit
         loop.test_levels
+        loop.test_cells
         loop.test_caps
         loop.test_bench_record loop.test_bench_compare loop.test_bench_scale loop.test_bench_leftovers
         loop.test_gauge_plugin

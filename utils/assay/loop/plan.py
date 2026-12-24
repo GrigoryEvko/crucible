@@ -378,7 +378,7 @@ MANUAL = {
     ),
 }
 ENTRY_COMMANDS = ("land", "nightly", "preflight", "release", "syntax", "test")
-TOOL_COMMANDS = ("audit", "heavy", "history", "plan")
+TOOL_COMMANDS = ("audit", "cells", "heavy", "history", "plan")
 ITEM_COMMANDS = ("bench", "derive")
 
 
