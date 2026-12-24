@@ -111,8 +111,9 @@
 // Budget of a drain
 //   Many envelopes can wait for an owner that slept.  A slow path of a running
 //   thread takes at most kSlowPathEnvelopes of them, and the next slow path goes
-//   on.  The flush of all bins, the end of a thread and the claim of an orphan
-//   take all.  The tick takes all too, so a tick after a long sleep has no bound.
+//   on.  The drain of a tick runs in slices (the ticks of
+//   foundation/alloc/HeapState.h).  The flush of all bins, the end of a thread and
+//   the claim of an orphan take all.
 //
 // This header is in the layer F0_primitives of utils/rule-table.txt, so
 // foundation/alloc/HeapState.h can hold the outbox and the inbox.

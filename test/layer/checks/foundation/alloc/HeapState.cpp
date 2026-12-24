@@ -23,8 +23,11 @@ namespace foundation::alloc {
 static_assert(sizeof(HeapState) == 5824 && alignof(HeapState) == 64);
 static_assert(::foundation::reflect::NamedBytes<HeapState> && HeapState::has_probe_shape());
 // The slices of a page step come between two ticks.  Each slice looks at one chunk
-// or more, so a step ends, and it gives back at most one run (the page steps).
-static_assert(kPageSliceGap < kHeapTickPeriod && kPageSlice.runs == 1);
+// or more, so a step ends, and it gives back at most one run (the page steps).  Each
+// gap divides the next larger one, so an event of a page slice passes no turn of a
+// drain, and an event of a drain passes no tick.
+static_assert(kDrainSliceGap % kPageSliceGap == 0 && kHeapTickPeriod % kDrainSliceGap == 0);
+static_assert(kDrainSliceGap < kHeapTickPeriod && kPageSlice.runs == 1);
 static_assert(kPageSlice.chunks != 0 && kPageSlice.map_entries != 0);
 // A heap keeps two empty chunks, and one for each eight chunks from 24 on (the
 // empty chunks).

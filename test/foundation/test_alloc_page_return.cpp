@@ -61,6 +61,7 @@
 #include <foundation/effects/Effect.h>
 
 #include "../scratch_dir.h"
+#include "test_purger.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -340,28 +341,6 @@ void run_with_notes(Body body) {
     });
     CRUCIBLE_TEST_ASSERT(test_ctx(), ended.is_ok());
 }
-
-// The purger of the host source in this process.  No part of the test starts the
-// purger of the process, and each flip runs on the one thread of a test, so the
-// purger makes the proof of the one purger at each flip.
-class TestPurger final {
-public:
-    // The steps of the purge of the host up to its next flip.
-    static void flip() noexcept {
-        RootTesting::with_host_source(::foundation::effects::testing::test(), [](alloc::ChunkSource& source) noexcept {
-            alloc::ChunkPurgeWriter<TestPurger> const writer{};
-            while (source.purge_step(writer).progress == alloc::PurgeProgress::carried) {}
-        });
-    }
-
-    // Purges each chunk that went to the source before the call.  A tick in the
-    // middle of a test can give an empty chunk to the source, and the steps of the
-    // heap do not look at it there.
-    static void purge_each_chunk() noexcept {
-        flip();
-        flip();
-    }
-};
 
 // The stamp of the block of an index: 1 to 251, so no stamp is the zero of a fresh
 // page.

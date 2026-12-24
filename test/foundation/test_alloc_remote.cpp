@@ -37,6 +37,10 @@
 //     keyed slots of the outbox in each census.
 //   - A busy thread that never parks keeps its envelopes open until the
 //     tick of its slow paths, and the tick posts each one.
+//   - A tick gives many waiting envelopes home in slices of kDrainSlice.  A flip of the
+//     purge epoch between two slices moves no turn of a slice.  A thread
+//     that adopts a heap starts its first drain at the first class, also when the
+//     drain of the ended thread had a rest.
 //   - A bin whose class had no refill and no flush in a period loses the
 //     older half of its blocks at the tick, and an active bin keeps them.
 //   - A wait of an event count in each of its three forms, a park of a park
@@ -45,6 +49,8 @@
 //   - The join of a thread posts each open envelope before it sleeps.
 
 #include "../bounded_wait.h"
+#include "test_purger.h"
+#include "this_cpu.h"
 
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Envelope.h>
@@ -128,13 +134,19 @@ struct Blocks {
     return BlockIndex::check(raw).expect("a block of the test lies below kBlocks");
 }
 
+// The value of body, which runs on a second thread with the options that the call joins.
+template <class Body>
+[[nodiscard]] auto on_thread_with(::fixy::thread::ThreadOptions const& options, Body body) {
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    auto const values =
+        ::fixy::thread::run_joined(bg, options, std::move(body)).expect("the host starts the thread of the test");
+    return values.at(::fixy::index<0>());
+}
+
 // The value of body, which runs on a second thread that the call joins.
 template <class Body>
 [[nodiscard]] auto on_other_thread(Body body) {
-    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
-    auto const values = ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, std::move(body))
-                            .expect("the host starts the thread of the test");
-    return values.at(::fixy::index<0>());
+    return on_thread_with(::fixy::thread::ThreadOptions{}, std::move(body));
 }
 
 // Takes count blocks of the class from the heap into the first words of
@@ -821,6 +833,128 @@ void tick_gives_the_waiting_envelopes_home(TestRunnerCtx const& test) {
     pass(test, "  tick_gives_the_waiting_envelopes_home: PASSED\n");
 }
 
+// The envelopes of two classes that wait at a tick: one and a half slices of a drain of
+// the first class, and one slice of the second one.
+constexpr std::uint32_t kSecondEnvelopeClass = 7;
+constexpr std::size_t kSliceWords = std::size_t{alloc::kDrainSlice.raw()} * kFullWords;
+static_assert(kSliceWords * 5 / 2 <= kBlocks);
+
+// The flips of the purge epoch in the test below.
+enum class DrainFlips : std::uint8_t {
+    none,
+    between_slices
+};
+
+// Many envelopes wait at a tick.  The tick gives one slice of them home, and each next
+// slice comes kDrainSliceGap slow paths later.  No other slow path gives one home.  A flip
+// and the end of a task between two slices start a page step, and the turns of the slices
+// stay the same.
+void tick_drains_many_envelopes_in_slices(TestRunnerCtx const& test, DrainFlips flips) {
+    bool const is_sound = on_other_thread([flips] noexcept {
+        core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
+        [[maybe_unused]] auto [is_sliced, scratch] = core::with_mut(std::move(held), [flips](Blocks& blocks) noexcept {
+            alloc::HeapState& own = alloc::claim_thread_heap(grant_alloc());
+            TickSteps steps{};
+            step_until_phase(own, blocks, steps, 1);
+            while (steps.held != 0) {
+                step_once(own, blocks, steps);
+            }
+            // The thread takes the blocks of both classes before the second thread frees
+            // one, because a flush of the bins gives each waiting envelope home.
+            auto const class_at = [](std::size_t position) noexcept {
+                return class_of(position < kSliceWords * 3 / 2 ? kEnvelopeClass : kSecondEnvelopeClass);
+            };
+            for (std::size_t position = 0; position < kSliceWords * 5 / 2; ++position)
+                blocks.words.set(block_at(position), allocate_raw(own, class_at(position)));
+            own.flush_bins();
+            bool const is_freed = on_other_thread([&blocks, class_at] noexcept {
+                for (std::size_t position = 0; position < kSliceWords * 5 / 2; ++position)
+                    release_any_raw(alloc::current_heap(), class_at(position), blocks.words.at(block_at(position)));
+                alloc::current_heap().flush_outbox();
+                return true;
+            });
+            auto const waits_with = [&own, &blocks, &steps](std::uint64_t phase, std::size_t words) noexcept {
+                step_until_phase(own, blocks, steps, phase);
+                return own.census().waiting_blocks().raw() == words;
+            };
+            // The words that wait five slow paths into a gap, with the flip there.
+            auto const waits_over_a_flip_with = [&waits_with, flips](std::uint64_t gap_start,
+                                                                     std::size_t words) noexcept {
+                bool const is_right = waits_with(gap_start + 5, words);
+                if (flips == DrainFlips::between_slices) {
+                    TestPurger::flip();
+                    static_cast<void>(alloc::flush_thread_outbox(grant_alloc()));
+                }
+                return is_right;
+            };
+            bool const is_sliced_home = waits_with(alloc::kHeapTickPeriod - 1, kSliceWords * 5 / 2)
+                                     && waits_over_a_flip_with(0, kSliceWords * 3 / 2)
+                                     && waits_with(alloc::kDrainSliceGap - 1, kSliceWords * 3 / 2)
+                                     && waits_with(alloc::kDrainSliceGap, kSliceWords / 2)
+                                     && waits_over_a_flip_with(alloc::kDrainSliceGap, kSliceWords / 2)
+                                     && waits_with(2 * alloc::kDrainSliceGap - 1, kSliceWords / 2)
+                                     && waits_with(2 * alloc::kDrainSliceGap, 0);
+            end_steps(own, blocks, steps);
+            return is_freed && is_sliced_home && holds_each_block(own);
+        });
+        return is_sliced;
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_sound);
+    if (flips == DrainFlips::none) {
+        pass(test, "  tick_drains_many_envelopes_in_slices: PASSED\n");
+    } else {
+        pass(test, "  flip_moves_no_slice_of_a_drain: PASSED\n");
+    }
+}
+
+// The blocks of a class that wait in the heap of a thread one slow path before its first
+// tick and at that tick.
+struct FirstTick {
+    alloc::ChunkOwner owner = alloc::ChunkOwner::none;
+    std::size_t before = 0;
+    std::size_t after = 0;
+};
+
+// Claims the heap of the thread, lets a second thread free count blocks of the class, and
+// steps over the first tick.  The steps end with each block of theirs free and no flush
+// of all bins, so a drain that has a rest keeps it to the end of the thread.
+[[nodiscard]] FirstTick step_over_first_tick(alloc::SizeClass size_class, std::size_t count, Blocks& blocks) noexcept {
+    alloc::HeapState& own = alloc::claim_thread_heap(grant_alloc());
+    TickSteps steps{};
+    bool const is_freed = free_from_other_heap(own, size_class, count, blocks);
+    step_until_phase(own, blocks, steps, alloc::kHeapTickPeriod - 1);
+    FirstTick seen{.owner = is_freed ? own.self() : alloc::ChunkOwner::none,
+                   .before = own.census().waiting_blocks().raw()};
+    step_until_phase(own, blocks, steps, 0);
+    seen.after = own.census().waiting_blocks().raw();
+    while (steps.held != 0) {
+        --steps.held;
+        release_raw(own, class_of(kTickClass), blocks.words.at(block_at(kOpenBlocks + steps.held)));
+    }
+    return seen;
+}
+
+// A thread ends while the drain of its tick has a rest.  The next thread adopts the heap,
+// and its first tick starts a drain of its own at the first class.  With the rest of the
+// ended thread, that drain would start past the class of the envelope that waits, and the
+// turn of its slices would depend on the calls of the ended thread.
+void adopted_heap_starts_a_drain_of_its_own(TestRunnerCtx const& test) {
+    ::fixy::thread::ThreadOptions const one_cpu = options_on_this_cpu();
+    core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
+    [[maybe_unused]] auto [is_sound, scratch] = core::with_mut(std::move(held), [&one_cpu](Blocks& blocks) noexcept {
+        FirstTick const ended = on_thread_with(one_cpu, [&blocks] noexcept {
+            return step_over_first_tick(class_of(kSecondEnvelopeClass), kSliceWords * 3 / 2, blocks);
+        });
+        FirstTick const next = on_thread_with(
+            one_cpu, [&blocks] noexcept { return step_over_first_tick(class_of(kEnvelopeClass), kFullWords, blocks); });
+        return ended.owner != alloc::ChunkOwner::none && ended.owner == next.owner
+            && ended.before == kSliceWords * 3 / 2 && ended.after == kSliceWords / 2 && next.before == kFullWords
+            && next.after == 0;
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_sound);
+    pass(test, "  adopted_heap_starts_a_drain_of_its_own: PASSED\n");
+}
+
 // The class of the bin that turns idle in the test of the idle bins.
 constexpr std::uint32_t kIdleClass = 20;
 
@@ -1185,6 +1319,9 @@ int main() {
     flush_thread_outbox_posts_each_open_envelope(test);
     tick_posts_the_open_envelopes(test);
     tick_gives_the_waiting_envelopes_home(test);
+    tick_drains_many_envelopes_in_slices(test, DrainFlips::none);
+    tick_drains_many_envelopes_in_slices(test, DrainFlips::between_slices);
+    adopted_heap_starts_a_drain_of_its_own(test);
     tick_halves_an_idle_bin(test);
     parks_post_each_open_envelope(test);
     join_posts_each_open_envelope(test);

@@ -371,12 +371,13 @@ void HeapState::flush_outbox() noexcept {
 }
 
 void HeapState::tick_(core::Option<SizeClass> active) noexcept {
-    // The tick posts first, so the give-back can keep the spares that the posts
-    // need next.
+    // The tick posts first, so the drain can keep the spares that the posts need
+    // next.
     if (front_.open_envelopes_ != 0) flush_outbox();
-    give_back_all_waiting_();
+    if (drain_class_ == kNoDrain) drain_class_ = 1;
     shrink_idle_bins_();
-    // The blocks above went home, so their chunks can be empty now.
+    // The blocks of the idle bins and of the last drain went home, so their chunks
+    // can be empty now.
     std::uint32_t const kept = kept_empty_chunks(front_.owned_chunks_);
     if (empty_chunks_ > kept) give_surplus_chunks_(kept);
     active_classes_.clear();
@@ -385,8 +386,30 @@ void HeapState::tick_(core::Option<SizeClass> active) noexcept {
 
 void HeapState::run_event_(core::Option<SizeClass> active) noexcept {
     if (front_.ticks_.word() % kHeapTickPeriod == 0) tick_(active);
-    // The tick gave the waiting blocks home, so the slice sees their pages free.
+    // The drain gives its blocks home first, so the slice of the page step sees their
+    // pages free.
+    if (front_.ticks_.word() % kDrainSliceGap == 0) run_drain_slice_();
     run_page_slice_();
+}
+
+void HeapState::run_drain_slice_() noexcept {
+    if (drain_class_ == kNoDrain) return;
+    static_cast<void>(sort_inbox_(core::none, EnvelopeBudget{kSlowPathEnvelopes}));
+    EnvelopeBudget budget{kDrainSlice};
+    EnvelopeLink& taken = waiting_[0];
+    for (;;) {
+        while (!taken.is_none()) {
+            if (!budget.try_spend()) return;
+            detail::RemoteDoor::take_first(taken, [this](EnvelopeLease lease) noexcept {
+                give_back_envelope_(static_cast<EnvelopeLease&&>(lease));
+            });
+        }
+        if (drain_class_ > kLastWaitingClass) break;
+        taken = waiting_[drain_class_];
+        waiting_[drain_class_] = EnvelopeLink{};
+        ++drain_class_;
+    }
+    drain_class_ = kNoDrain;
 }
 
 OutboxFlushed detail::flush_calling_outbox_() noexcept {
@@ -534,6 +557,9 @@ void HeapState::give_back_all_waiting_() noexcept {
     static_cast<void>(sort_inbox_(core::none, EnvelopeBudget::all()));
     for (EnvelopeLink& front : waiting_)
         give_back_list_(front);
+    // No drain has a rest now.  An orphan starts its next drain at the first tick of
+    // its next thread, so the turn of a slice depends on the calls of that thread.
+    drain_class_ = kNoDrain;
 }
 
 void HeapState::reset_inbox_after_fork_() noexcept {

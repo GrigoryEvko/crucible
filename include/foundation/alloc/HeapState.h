@@ -78,11 +78,10 @@
 //   the core of the producer still holds.  Each other envelope of a larger class
 //   goes home at once: its words would keep up to 64 KiB from the slabs.
 //
-//   The words of a waiting envelope are taken slots of their slabs.  The tick,
-//   the flush of all bins and the end of the thread give each waiting envelope
-//   back to the slabs, and a post that finds no spare envelope gives one back.  So
-//   a sorted block waits for at most kHeapTickPeriod slow paths of its owner.  A
-//   slow path sorts at most kSlowPathEnvelopes, and the tick has no bound (the
+//   The words of a waiting envelope are taken slots of their slabs.  The flush of
+//   all bins and the end of the thread give each waiting envelope back to the slabs,
+//   and a post that finds no spare envelope gives one back.  A tick gives each one
+//   back in slices (the ticks).  A slow path sorts at most kSlowPathEnvelopes (the
 //   budget of a drain of foundation/alloc/Envelope.h).
 //
 //   A block that came home with no envelope is on the list of the inbox (the full
@@ -165,15 +164,24 @@
 // Ticks
 //   A heap counts its slow paths: each refill, each flush of a full bin and
 //   each post of the ambient free.  At each kHeapTickPeriod-th one, the tick
-//   posts each open envelope of the outbox, and gives each envelope of the inbox
-//   and each waiting envelope back.  So a busy
-//   thread that never parks, such as a pool worker that steals, holds an
-//   envelope of a remote free for at most kHeapTickPeriod slow paths, not
-//   for as long as it stays busy.  The count is a HeapTick, a Stamp of 64
-//   bits, which no process passes.  No tick reads a clock or issues a system
-//   call, so a replay ticks in the same order (DetSafe).  Each claim starts the
-//   count again, so the turn of a tick depends on the calls of the thread alone,
-//   and not on the orphan that the thread adopts.  The fast paths do not count.
+//   posts each open envelope of the outbox, and starts a drain of the waiting
+//   envelopes.  So a busy thread that never parks, such as a pool worker that
+//   steals, holds an open envelope for at most kHeapTickPeriod slow paths, not for
+//   as long as it stays busy.  The count is a HeapTick, a Stamp of 64 bits, which no
+//   process passes.
+//
+//   A drain runs in slices, because many envelopes can wait after a sleep.  A slice
+//   sorts at most kSlowPathEnvelopes of the inbox and gives at most kDrainSlice
+//   waiting envelopes home, and the next slice comes kDrainSliceGap slow paths later.
+//   The drain goes from class to class and takes the whole list of a class when it
+//   reaches the class.  An envelope that comes later waits for the next drain, so a
+//   drain ends also while other threads free blocks of the heap.  A drain with a
+//   rest goes on through a tick, and the next one starts at the tick after its end.
+//
+//   No tick and no slice of a drain reads a clock or issues a system call, so a
+//   replay ticks in the same order (DetSafe).  Each claim starts the count again, so
+//   the turn of a tick depends on the calls of the thread alone, and not on the
+//   orphan that the thread adopts.  The fast paths do not count.
 //
 //   The tick also gives back the blocks that a bin held for no use.  A class
 //   whose bin had no refill and no flush in the period of the tick is idle:
@@ -323,6 +331,14 @@ inline constexpr bool kWordsPassTheBitmap = false;
 // paths from one slice to the next (the page steps).
 inline constexpr PageSliceBound kPageSlice{.map_entries = 512, .chunks = 1, .runs = 1};
 inline constexpr std::uint64_t kPageSliceGap = 16;
+
+// The waiting envelopes that one slice of the drain of a tick gives home, the slow
+// paths from one slice to the next, and the value of the cursor of a drain when no
+// drain has a rest (the ticks).  The gap of the page slices divides this gap, and this
+// one divides the period of a tick.
+inline constexpr DrainedEnvelopes kDrainSlice{std::uint32_t{16}};
+inline constexpr std::uint64_t kDrainSliceGap = 16;
+inline constexpr std::uint32_t kNoDrain = 0;
 
 // The empty chunks that a tick leaves with a heap (the empty chunks): at least
 // kLeastKeptChunks, and one for each kChunksPerKept chunks that the heap owns.
@@ -810,13 +826,20 @@ private:
     }
 
     // The event at the count of the slow paths (Remote.cpp): the tick when its
-    // period is over, and then the next slice of the page step.
+    // period is over, then the slice of its drain at each whole count of
+    // kDrainSliceGap, and then the next slice of the page step.
     [[gnu::cold, gnu::noinline]] void run_event_(::foundation::core::Option<SizeClass> active) noexcept;
+
+    // One slice of the drain of a tick (Remote.cpp, the ticks), or nothing when no
+    // drain has a rest.  Complexity: the sort of kSlowPathEnvelopes and the give-back
+    // of kDrainSlice envelopes.
+    [[gnu::cold, gnu::noinline]] void run_drain_slice_() noexcept;
 
     // One slice of the page step of the heap (PageStep.cpp, the page steps): the
     // first slice of a step when the epoch of the source is new and no step has a
     // rest, else the next slice of a rest, else nothing.  Then it sets the next
-    // event.  Complexity: kPageSlice.
+    // event: the next whole count of the smallest gap that has a rest, or the next
+    // tick.  So a flip of the epoch moves no turn of a drain.  Complexity: kPageSlice.
     [[gnu::cold, gnu::noinline]] void run_page_slice_() noexcept;
 
     // Puts the class, when there is one, into the active classes of the
@@ -827,12 +850,11 @@ private:
         }
     }
 
-    // The tick (Remote.cpp): posts each open envelope of the outbox, gives each
-    // envelope of the inbox and each waiting envelope back, gives half of each
-    // idle bin back to its slabs, gives the surplus of the empty chunks to the
-    // source, and starts a new period with the active class alone.  It reads no
-    // clock and issues no system call.  Complexity: O(kOutboxSlots), O(n) for n
-    // words of the envelopes, O(m) for m blocks of the idle bins, and
+    // The tick (Remote.cpp): posts each open envelope of the outbox, starts a drain
+    // when none has a rest, gives half of each idle bin back to its slabs, gives the
+    // surplus of the empty chunks to the source, and starts a new period with the
+    // active class alone.  It reads no clock and issues no system call.
+    // Complexity: O(kOutboxSlots), O(m) for m blocks of the idle bins, and
     // give_surplus_chunks_ for a surplus.
     [[gnu::cold, gnu::noinline]] void tick_(::foundation::core::Option<SizeClass> active) noexcept;
 
@@ -1090,7 +1112,8 @@ private:
     SlabHeapRow<kUnitsPerChunk> large_chunks_ = slab_heap_row<kFirstLargeRunHeap, kUnitsPerChunk>();
     // The waiting envelopes of each waiting class, at the index of the class:
     // the link of the first one, and each one links the next through
-    // next_listed.  Index 0 names no class.
+    // next_listed.  Index 0 names no class.  It holds the list that the drain of a
+    // tick took from a class and did not give home yet (the ticks).
     EnvelopeLink waiting_[kLastWaitingClass + 1]{};
     // The epoch of the source at the start of the last page step, and the rest of
     // that step (the page steps).
@@ -1099,8 +1122,11 @@ private:
     // The chunks of the heap with no live block and no block in a bin (the empty
     // chunks).
     std::uint32_t empty_chunks_ = 0;
+    // The class whose waiting envelopes the drain of a tick takes next, or kNoDrain
+    // (the ticks).  Past kLastWaitingClass, only the list at the index 0 is left.
+    std::uint32_t drain_class_ = kNoDrain;
     // The bytes to the end of the last cache line.
-    std::uint8_t tail_spare_[16]{};
+    std::uint8_t tail_spare_[12]{};
 };
 
 namespace detail {
