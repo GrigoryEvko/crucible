@@ -42,6 +42,7 @@ from torch.nn.utils import prune
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from case_runner import run_cases
 from crucible_native import CrucibleNative, CrucibleWrongThreadError, ReplayOutcome, TlsMode, attach
 
 WIDTH = 8
@@ -483,7 +484,7 @@ def judge_threads() -> list[str]:
 
 
 def main(names: list[str]) -> int:
-    """Run the named cases, or each case, and return 0 when no case has a problem and each name is a case."""
+    """Run the named cases, or each case (run_cases)."""
     torch.set_num_threads(1)
     judges: dict[str, Callable[[], list[str]]] = {name: lambda write=write: judge_write(write)
                                                   for name, write in WRITES.items()}
@@ -492,17 +493,7 @@ def main(names: list[str]) -> int:
         "unrecorded body": judge_unrecorded, "refused model": judge_refused, "unanswered calls": judge_unanswered,
         "training": judge_training, "teacher": judge_teacher, "attached model": judge_attached,
         "threads": judge_threads}
-    chosen = {name: judge for name, judge in judges.items() if not names or name in names}
-    has_problem = not chosen.keys() >= set(names)
-    if has_problem:
-        print(f"  FAIL: no case has the name {sorted(set(names) - chosen.keys())}", flush=True)
-    for name, judge in chosen.items():
-        for problem in dict.fromkeys(judge()):
-            has_problem = True
-            print(f"  FAIL: {name}: {problem}", flush=True)
-    if not has_problem:
-        print(f"test_record_gate: each of the {len(chosen)} cases passed", flush=True)
-    return int(has_problem)
+    return run_cases("test_record_gate", judges, names)
 
 
 if __name__ == "__main__":

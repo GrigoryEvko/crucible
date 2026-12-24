@@ -44,6 +44,7 @@ from torch.nn import functional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from case_runner import run_cases
 from crucible_native import MOST_WRAPPED_MODELS, CrucibleNative, ReplayOutcome, attach
 
 WIDTH = 8
@@ -467,18 +468,9 @@ CASES: dict[str, Callable[[], list[str]]] = {
 
 
 def main(names: list[str]) -> int:
-    """Run the named cases, or each case, and return 0 when no case has a problem."""
+    """Run the named cases, or each case (run_cases)."""
     torch.set_num_threads(1)
-    chosen: dict[str, Any] = {name: judge for name, judge in CASES.items() if not names or name in names}
-    has_problem = False
-    for name, judge in chosen.items():
-        for problem in dict.fromkeys(judge()):
-            has_problem = True
-            print(f"  FAIL: {name}: {problem}", flush=True)
-        gc.collect()
-    if not has_problem:
-        print(f"test_model_plans: each of the {len(chosen)} cases passed", flush=True)
-    return int(has_problem)
+    return run_cases("test_model_plans", CASES, names)
 
 
 if __name__ == "__main__":

@@ -37,6 +37,7 @@ from torch.nn import functional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from case_runner import run_cases
 from crucible_native import CrucibleNative, ReplayFollow, ReplayOutcome
 
 WIDTH = 8
@@ -401,24 +402,14 @@ def judge_planned_teacher(is_first: bool) -> list[str]:
 
 
 def main(names: list[str]) -> int:
-    """Run the named cases, or each case, and return 0 when no case has a problem and each name is a case."""
+    """Run the named cases, or each case (run_cases)."""
     torch.set_num_threads(1)
     judges: dict[str, Callable[[], list[str]]] = {name: lambda case=case: judge_loop(case) for name, case in CASES.items()}
     judges |= {"wrapped model in a wrapped model": judge_wrapped_parts, "training": judge_training,
                "teacher": judge_teacher,
                "teacher with a plan, before the student": lambda: judge_planned_teacher(is_first=True),
                "teacher with a plan, after the student": lambda: judge_planned_teacher(is_first=False)}
-    chosen = {name: judge for name, judge in judges.items() if not names or name in names}
-    has_problem = not chosen.keys() >= set(names)
-    if has_problem:
-        print(f"  FAIL: no case has the name {sorted(set(names) - chosen.keys())}", flush=True)
-    for name, judge in chosen.items():
-        for problem in dict.fromkeys(judge()):
-            has_problem = True
-            print(f"  FAIL: {name}: {problem}", flush=True)
-    if not has_problem:
-        print(f"test_evaluation_loops: each of the {len(chosen)} cases passed", flush=True)
-    return int(has_problem)
+    return run_cases("test_evaluation_loops", judges, names)
 
 
 if __name__ == "__main__":

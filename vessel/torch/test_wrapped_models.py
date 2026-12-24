@@ -53,6 +53,7 @@ from torch.nn import functional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from case_runner import run_cases
 from crucible_native import (
     CrucibleNative, CrucibleWrongThreadError, ForwardMark, HandleStatus, ReplayOutcome, SessionForward, attach)
 
@@ -598,21 +599,9 @@ CASES: dict[str, Callable[[], list[str]]] = {
 
 
 def main(names: list[str]) -> int:
-    """Run the named cases, or each case, and return 0 when no case has a problem."""
+    """Run the named cases, or each case (run_cases)."""
     torch.set_num_threads(1)
-    has_problem = False
-    chosen = {name: judge for name, judge in CASES.items() if not names or name in names}
-    for name, judge in chosen.items():
-        try:
-            problems = judge()
-        except (RuntimeError, pickle.PicklingError, AttributeError) as error:
-            problems = [f"raises {type(error).__name__}: {error}"]
-        for problem in dict.fromkeys(problems):
-            has_problem = True
-            print(f"  FAIL: {name}: {problem}", flush=True)
-    if not has_problem:
-        print(f"test_wrapped_models: each of the {len(chosen)} cases passed", flush=True)
-    return int(has_problem)
+    return run_cases("test_wrapped_models", CASES, names, (RuntimeError, pickle.PicklingError, AttributeError))
 
 
 if __name__ == "__main__":
