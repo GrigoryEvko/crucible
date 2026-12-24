@@ -204,11 +204,13 @@
 //   The root owns one reservation for the envelopes of the remote free
 //   (foundation/alloc/Envelope.h), apart from each block of a heap, so a
 //   write after a free cannot change an envelope.  The init reserves it for
-//   reads and writes.  A claim takes the next envelope with one atomic add,
-//   and builds it in its zero bytes, so the cold post of a remote free issues
-//   no system call.  A claim past the last envelope ends the process with the
-//   count of the table.  The root also gives the address of the HeapState of
-//   an owner entry, so a post finds the inbox of the owner.
+//   reads and writes.  A claim takes the next envelope with one swap, and builds
+//   it in its zero bytes, so the cold post of a remote free issues no system
+//   call.  A claim past the last envelope gives none, and the freed block goes
+//   home with no envelope (the full table of foundation/alloc/Envelope.h).  No
+//   page of the table goes back to the kernel, so its resident bytes are those of
+//   the most envelopes at one time.  The root also gives the address of the
+//   HeapState of an owner entry, so a post finds the inbox of the owner.
 //
 // This header is in the layer F0_doors of utils/rule-table.txt, beside the
 // window door.  src/foundation/alloc/Root.cpp holds the cold init.

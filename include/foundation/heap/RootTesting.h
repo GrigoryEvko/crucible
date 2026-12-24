@@ -22,6 +22,17 @@
 //                                   the count of its claimed slots
 //   RootTesting::restore_heap_table(test, count)
 //                                   gives the table that count back
+//   RootTesting::set_claimed_envelopes(test, count)
+//                                   writes the count of the claimed envelopes of
+//                                   the envelope table, and gives the count
+//                                   before it
+//
+// Full envelope table
+//   The heaps of a test would have to hold two million envelopes, 1 GiB of them.
+//   The door writes the count of the claims, and a remote free then finds no
+//   fresh envelope.  It builds no envelope, and a claim reads only the count.  So
+//   a test writes kEnvelopeCount or more, runs its frees, and gives the count
+//   back before a heap needs a fresh envelope.
 //
 // Full heap table
 //   A live thread holds each heap of a full table, and no test starts 65,534
@@ -122,6 +133,13 @@ class RootTestingDoor final : ::foundation::NoObject<RootTestingDoor> {
         return alloc_root_.claimed_heaps_.exchange_acq_rel(count);
     }
 
+    // Writes count into the count of the claimed envelopes, and gives the count
+    // before it (the full envelope table).
+    [[nodiscard]] static std::uint32_t exchange_claimed_envelopes_(std::uint32_t count) noexcept {
+        CRUCIBLE_PRE(alloc_root_.is_ready());
+        return alloc_root_.claimed_envelopes_.exchange_acq_rel(count);
+    }
+
     // A fresh chunk of the host source for the owner.
     [[nodiscard]] static OwnedChunk start_host_chunk_(ChunkSource& source, ChunkOwner owner) noexcept {
         return source.start_chunk(source.claim_chunk().expect("the host window holds a chunk for the test"), owner);
@@ -191,6 +209,15 @@ public:
     static void restore_heap_table(::foundation::effects::Test const& test, std::uint32_t count) noexcept {
         static_cast<void>(test);
         static_cast<void>(::foundation::alloc::detail::RootTestingDoor::exchange_claimed_heaps_(count));
+    }
+
+    // Writes the count of the claimed envelopes of a ready root, and gives the
+    // count before it, which the test writes back (the full envelope table).
+    // Complexity: one exchange.
+    [[nodiscard]] static std::uint32_t set_claimed_envelopes(::foundation::effects::Test const& test,
+                                                             std::uint32_t count) noexcept {
+        static_cast<void>(test);
+        return ::foundation::alloc::detail::RootTestingDoor::exchange_claimed_envelopes_(count);
     }
 };
 

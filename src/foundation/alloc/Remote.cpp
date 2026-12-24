@@ -13,7 +13,9 @@
 //   (foundation/core/IntrusiveMpscQueue.h).  Then it opens an envelope of
 //   the new key: a spare envelope of this heap, else a returned one of its
 //   own inbox, else a waiting one after its words went home, else a fresh one
-//   of the envelope table, and writes the block into it.
+//   of the envelope table, and writes the block into it.  When the table has
+//   none, the block goes onto the list of its owner
+//   (foundation/alloc/ReturnedBlocks.h).
 //   An envelope of a class whose words are one block (envelope_words_of of
 //   foundation/alloc/Envelope.h) posts at once: a class above 32 KiB.  The cost
 //   of a post is small beside the use of such a block.
@@ -153,11 +155,23 @@ struct RemoteDoor {
         push_to(owner, static_cast<EnvelopeLease&&>(envelope));
     }
 
+    // Pushes one freed block with no envelope to the inbox of its owner (the full
+    // table of foundation/alloc/Envelope.h).  A block of a heap that a repair
+    // after a fork sealed is dropped and counted, as in post_slot.  Complexity: as
+    // the push of foundation/alloc/ReturnedBlocks.h.
+    static void push_block(ChunkOwner owner, SizeClass size_class, AddressWord block) noexcept {
+        if (is_sealed_heap_(owner)) [[unlikely]] {
+            count_dropped_blocks_(EnvelopeWords{std::uint16_t{1}});
+            return;
+        }
+        push_run_to_inbox_(owner, ReturnedBlock{block, size_class}, block);
+    }
+
     // A spare envelope of the heap, else a returned one of its inbox, else a
     // waiting one after its words went home, else a fresh one of the envelope
-    // table.  Complexity: O(1) with a spare, else the sort of some envelopes and
-    // the give-back of one.
-    [[nodiscard]] static EnvelopeBuilt take_spare(HeapState& heap) noexcept {
+    // table, else none.  Complexity: O(1) with a spare, else the sort of some
+    // envelopes and the give-back of one.
+    [[nodiscard]] static core::Option<EnvelopeBuilt> take_spare(HeapState& heap) noexcept {
         if (heap.spare_head_.link().is_none()) static_cast<void>(heap.sort_linked_inbox_(core::none));
         if (heap.spare_head_.link().is_none()) heap.give_back_one_waiting_();
         SpareHead const head = heap.spare_head_;
@@ -167,7 +181,7 @@ struct RemoteDoor {
         heap.spare_head_ = head.moved_to(envelope_view_().at(spare)->next_listed);
         heap.spare_count_ = core::checked_sub(heap.spare_count_, SpareEnvelopes{std::uint32_t{1}})
                                 .expect("a heap counts each spare envelope that it holds");
-        return spare;
+        return core::Option<EnvelopeBuilt>::some(spare);
     }
 
     // Takes the first envelope out of a list of waiting envelopes that is not
@@ -260,7 +274,12 @@ void HeapState::post_block_(SizeClass size_class, AddressWord block) noexcept {
     if (heap_of(owner).is_none()) die_no_owner(block, owner);
     OutboxSlot& slot = outbox_[outbox_slot_of(owner, size_class)];
     if (!slot.key.is_none()) detail::RemoteDoor::post_slot(*this, slot);
-    EnvelopeBuilt const fresh = detail::RemoteDoor::take_spare(*this);
+    core::Option<EnvelopeBuilt> spare = detail::RemoteDoor::take_spare(*this);
+    if (spare.is_none()) [[unlikely]] {
+        detail::RemoteDoor::push_block(owner, size_class, block);
+        return;
+    }
+    EnvelopeBuilt const fresh = std::move(spare).expect("the test above found an envelope");
     Envelope& opened = *detail::envelope_view_().at(fresh);
     opened.blocks.set(core::index<0>(), block);
     std::uint64_t const first = first_word_of(opened);
@@ -355,6 +374,11 @@ void HeapState::sort_envelope_(EnvelopeLease lease, core::Option<SizeClass> want
 }
 
 core::ElementCount HeapState::sort_inbox_(core::Option<SizeClass> wanted, EnvelopeBudget budget) noexcept {
+    // The test stands here and not only in the cold body.  GCC takes a function that
+    // always calls a cold one for cold code too, and the sort would be code for size.
+    if (has_returned_()) [[unlikely]] {
+        give_back_returned_(budget);
+    }
     std::size_t filled = 0;
     HeapInboxConsumer consumer{};
     bool is_taken = true;
@@ -394,6 +418,28 @@ void HeapState::give_back_list_(EnvelopeLink& front) noexcept {
     }
 }
 
+void HeapState::give_back_returned_(EnvelopeBudget budget) noexcept {
+    // The walk keeps its place in a local word, so it writes the line of the list one
+    // time and not at each block.
+    ReturnedBlock next = inbox_.kept_returned_;
+    while (budget.try_spend()) {
+        if (next.is_none()) {
+            if (!inbox_.returned_.has_block()) break;
+            next = inbox_.returned_.take_all();
+        }
+        // The word of each block but the first one lay in a freed block, so a write
+        // after the release can have changed its address.  The give-back checks the
+        // window, the chunk, the class and the slot of the block, and it frees the
+        // slot.  Only then does the walk read the link in the block.  So a circle
+        // of a second release ends at the slot that is free already.
+        SizeClass const size_class = next.size_class().expect("a block of a list has a class");
+        AddressWord const block = next.block();
+        give_back_words_(size_class, &block, core::ElementCount{std::size_t{1}});
+        next = __builtin_bit_cast(BlockLink const*, block)->block_before();
+    }
+    inbox_.kept_returned_ = next;
+}
+
 void HeapState::give_back_one_waiting_() noexcept {
     for (EnvelopeLink& front : waiting_) {
         if (front.is_none()) continue;
@@ -410,6 +456,9 @@ void HeapState::give_back_all_waiting_() noexcept {
 }
 
 void HeapState::reset_inbox_after_fork_() noexcept {
+    // Each block of the list is there whole: a push that the fork cut off put no
+    // block onto it.
+    give_back_returned_(EnvelopeBudget::all());
     HeapInboxConsumer consumer{};
     core::MpscMiss miss = core::MpscMiss::empty;
     bool is_taken = true;

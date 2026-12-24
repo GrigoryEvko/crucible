@@ -362,19 +362,26 @@ struct RootDoor {
     }
 
     // The Built of a fresh envelope of the table, which the record table
-    // builds with its link to itself (the envelope table).  A claim past
-    // kEnvelopeCount ends the process, so the table builds no envelope
-    // outside its records.
-    [[nodiscard]] static EnvelopeBuilt claim_envelope(AllocRoot& root) noexcept {
-        std::uint32_t const taken = root.claimed_envelopes_.fetch_add_acq_rel(1);
-        if (taken >= kEnvelopeCount) {
-            core::fatal("foundation: the envelope table of the allocator holds {} envelopes, and the heaps hold each "
-                        "one, so a remote free gets no envelope",
-                        kEnvelopeCount);
+    // builds with its link to itself (the envelope table), or none when the
+    // heaps hold each envelope (the full table of foundation/alloc/Envelope.h).
+    // The swap keeps the count at most kEnvelopeCount.  So no claim builds an
+    // envelope outside the records, and a count of the claims that found none
+    // cannot pass 2^32 and start with the first envelope again.
+    [[nodiscard]] static core::Option<EnvelopeBuilt> claim_envelope(AllocRoot& root) noexcept {
+        std::uint32_t seen = root.claimed_envelopes_.load_acquire();
+        for (;;) {
+            if (seen >= kEnvelopeCount) return core::none;
+            bool const is_taken = root.claimed_envelopes_.cas_acq_rel(seen, seen + 1)
+                                      .match([](core::Unit) noexcept { return true; },
+                                             [&seen](core::CasRefusal<std::uint32_t> refusal) noexcept {
+                                                 seen = refusal.observed;
+                                                 return false;
+                                             });
+            if (is_taken) break;
         }
-        EnvelopeBuilt const built = root.envelope_records_.get()->build(RecordIndex{taken});
+        EnvelopeBuilt const built = root.envelope_records_.get()->build(RecordIndex{seen});
         root.envelope_records_.get()->view().at(built)->self = EnvelopeLink{built};
-        return built;
+        return core::Option<EnvelopeBuilt>::some(built);
     }
 
     // The view of the envelope table: the one door from the Built of an
@@ -392,6 +399,12 @@ struct RootDoor {
     static void push_to_inbox(AllocRoot& root, ChunkOwner owner, EnvelopeLease envelope) noexcept {
         HeapStateDoor::inbox_of(*root.heap_slots_.get()->view().at(HeapSlotVoucher::built_of(owner)))
             .push(static_cast<EnvelopeLease&&>(envelope));
+    }
+    // The same for one freed block with no envelope.
+    static void push_run_to_inbox(AllocRoot& root, ChunkOwner owner, ReturnedBlock newest,
+                                  AddressWord oldest) noexcept {
+        HeapStateDoor::inbox_of(*root.heap_slots_.get()->view().at(HeapSlotVoucher::built_of(owner)))
+            .push_run(newest, oldest);
     }
 
     // Moves the word from empty to a start of the epoch of the process (the
@@ -558,12 +571,16 @@ core::ElementCount claimed_window_chunks_(ClaimedHeap const& claimed) noexcept {
     return RootDoor::claimed_chunks(alloc_root_, claimed);
 }
 
-EnvelopeBuilt claim_envelope_() noexcept { return RootDoor::claim_envelope(alloc_root_); }
+core::Option<EnvelopeBuilt> claim_envelope_() noexcept { return RootDoor::claim_envelope(alloc_root_); }
 
 EnvelopeView envelope_view_() noexcept { return RootDoor::envelope_view(alloc_root_); }
 
 void push_to_inbox_(ChunkOwner owner, EnvelopeLease envelope) noexcept {
     RootDoor::push_to_inbox(alloc_root_, owner, static_cast<EnvelopeLease&&>(envelope));
+}
+
+void push_run_to_inbox_(ChunkOwner owner, ReturnedBlock newest, AddressWord oldest) noexcept {
+    RootDoor::push_run_to_inbox(alloc_root_, owner, newest, oldest);
 }
 
 core::Result<NodeSpan, AllocError> take_process_span_(SpanRequest request) noexcept {

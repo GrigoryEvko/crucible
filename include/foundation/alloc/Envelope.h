@@ -78,6 +78,13 @@
 //   envelope: each slot of a new heap and of the sentinel, so the first remote
 //   free of a slot takes the cold post.
 //
+// Full table
+//   The table has a fixed count of envelopes, and an owner that sleeps gives
+//   none back.  A release has no way to give an error.  So a remote free that
+//   finds no envelope puts the block itself onto the list of its owner
+//   (foundation/alloc/ReturnedBlocks.h).  That way costs one swap for each block
+//   and takes no memory.
+//
 // Budget of a drain
 //   Many envelopes can wait for an owner that slept.  A slow path of a running
 //   thread takes at most kSlowPathEnvelopes of them, and the next slow path goes

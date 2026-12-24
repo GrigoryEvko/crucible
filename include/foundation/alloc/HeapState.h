@@ -85,6 +85,11 @@
 //   slow path sorts at most kSlowPathEnvelopes, and the tick has no bound (the
 //   budget of a drain of foundation/alloc/Envelope.h).
 //
+//   A block that came home with no envelope is on the list of the inbox (the full
+//   table of foundation/alloc/Envelope.h).  A refill with no waiting envelope and a
+//   flush give at most kSlowPathEnvelopes of these blocks home, and the tick, the
+//   flush of all bins and the end of the thread give each one.
+//
 //   The give-back checks each word, and it ends the process at a second
 //   release.  The words that a refill puts into the bin have no check before
 //   the flush of that bin.  Two waiting envelopes can hold one block after a
@@ -226,6 +231,7 @@
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Metadata.h>
 #include <foundation/alloc/Records.h>
+#include <foundation/alloc/ReturnedBlocks.h>
 #include <foundation/alloc/SlabHeap.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/AllocTag.h>
@@ -370,10 +376,28 @@ public:
     // O(1), one exchange.
     void push(EnvelopeLease envelope) noexcept { queue_.push(static_cast<EnvelopeLease&&>(envelope)); }
 
+    // Pushes a run of freed blocks with no envelope (the full table of
+    // foundation/alloc/Envelope.h), and writes the link of the list into the oldest
+    // block.  Each other block of the run links the one before it already.
+    // One block is a run whose newest block is its oldest one.  Complexity: as the
+    // push of foundation/alloc/ReturnedBlocks.h.
+    void push_run(ReturnedBlock newest, AddressWord oldest) noexcept {
+        returned_.push(newest, [oldest](BlockLink link) noexcept { *__builtin_bit_cast(BlockLink*, oldest) = link; });
+    }
+
 private:
     friend class HeapState;
 
     ::foundation::core::IntrusiveMpscQueue<Envelope, &Envelope::link, HeapInboxConsumer> queue_{};
+    // The blocks that came home with no envelope.  The list has a line of its
+    // own, so a push of a block takes no line that a take or a release reads.
+    alignas(64) ReturnedBlocks returned_{};
+    // The rest of a list that the owner took and did not give home yet, or none
+    // (give_back_returned_ of HeapState).  Only the owner reads and writes it.  It
+    // is on the line of the list, so the test of a refill reads one line for both.
+    ReturnedBlock kept_returned_{};
+    // The bytes to the end of the line of the list.
+    std::uint8_t returned_padding_[48]{};
 };
 
 namespace detail {
@@ -394,7 +418,8 @@ struct RemoteDoor;
 // src/foundation/alloc/Root.cpp holds each body.  No fast path calls one.
 //   claim_envelope_()      the Built of a fresh envelope of the envelope
 //                          table of the root, built in zero bytes with its
-//                          link to itself.  A full table ends the process
+//                          link to itself, or none when the heaps hold each
+//                          envelope
 //   envelope_view_()       the view of the envelope table: the one door from
 //                          the Built of an envelope to the envelope
 //   push_to_inbox_(owner, envelope)
@@ -402,9 +427,12 @@ struct RemoteDoor;
 //                          of the entry, a heap that a claim took, through
 //                          the heap slot voucher of the root.  The caller
 //                          forms no reference to the HeapState
-[[nodiscard, gnu::cold]] EnvelopeBuilt claim_envelope_() noexcept;
+//   push_run_to_inbox_(owner, newest, oldest)
+//                          the same for a run of freed blocks with no envelope
+[[nodiscard, gnu::cold]] ::foundation::core::Option<EnvelopeBuilt> claim_envelope_() noexcept;
 [[nodiscard, gnu::cold]] EnvelopeView envelope_view_() noexcept;
 [[gnu::cold]] void push_to_inbox_(ChunkOwner owner, EnvelopeLease envelope) noexcept;
+[[gnu::cold]] void push_run_to_inbox_(ChunkOwner owner, ReturnedBlock newest, AddressWord oldest) noexcept;
 
 // The chunks below the claim index of the window of a claimed heap, for the
 // census.  src/foundation/alloc/Root.cpp holds the body, which reads the chunk
@@ -755,24 +783,42 @@ private:
     // there.  Each other envelope of a waiting class goes to the front of the
     // list of its class, and the words of each envelope of a larger class go
     // home.  It stops at a missing link of the inbox, and at the end of the
-    // budget.  The rest stays in the inbox for the next call.  Complexity: O(1)
-    // for each envelope of a list, and O(n) for n words of the others, within the
-    // budget.
+    // budget.  The rest stays in the inbox for the next call.  It also gives as
+    // many blocks of the list of the inbox home.  Complexity: O(1) for each
+    // envelope of a list, and O(n) for n words of the others, within the budget.
     [[nodiscard, gnu::noinline]] ::foundation::core::ElementCount
     sort_inbox_(::foundation::core::Option<SizeClass> wanted, EnvelopeBudget budget) noexcept;
 
     // The same for a slow path of a running thread, with the budget
-    // kSlowPathEnvelopes, when the inbox has a linked envelope.  Else it gives
-    // zero with two loads and no call.  The flush and a refill with no waiting
-    // envelope call it each time.
+    // kSlowPathEnvelopes, when the inbox has a linked envelope or a block.  Else it
+    // gives zero with four loads of two lines and no call.  The flush and a refill
+    // with no waiting envelope call it each time.  No take and no release that finds
+    // its bin ready looks at either.
     [[nodiscard, gnu::always_inline]] ::foundation::core::ElementCount
     sort_linked_inbox_(::foundation::core::Option<SizeClass> wanted) noexcept {
         HeapInboxConsumer consumer{};
         if (!inbox_.queue_.has_linked_node(consumer)) [[likely]] {
-            return ::foundation::core::ElementCount{std::size_t{0}};
+            if (!has_returned_()) [[likely]] {
+                return ::foundation::core::ElementCount{std::size_t{0}};
+            }
         }
         return sort_inbox_(wanted, EnvelopeBudget{kSlowPathEnvelopes});
     }
+
+    // True when a block that came home with no envelope waits for its give-back: in
+    // the rest that the owner keeps, or on the list of the inbox.  Complexity:
+    // O(1), two loads of one line.
+    [[nodiscard, gnu::always_inline]] bool has_returned_() const noexcept {
+        if (!inbox_.kept_returned_.is_none()) return true;
+        return inbox_.returned_.has_block();
+    }
+
+    // Gives blocks of the list of the inbox back to their slabs, with the checks
+    // of each block (Remote.cpp, foundation/alloc/ReturnedBlocks.h).  The owner
+    // keeps the rest of a list that it took past the budget in kept_returned_.
+    // Complexity: one exchange for each list, and O(n) for n blocks within the
+    // budget.
+    [[gnu::cold, gnu::noinline]] void give_back_returned_(EnvelopeBudget budget) noexcept;
 
     // Gives the words of one waiting envelope home, when there is one, so the
     // heap has a spare envelope (Remote.cpp).  Complexity: O(kLastWaitingClass),
@@ -798,7 +844,7 @@ private:
 
     // The words that the envelopes give to the empty bin of the class at a
     // refill: from the list of the class, else from the inbox, else zero with
-    // three loads and no call.  Each branch has one compare, because
+    // five loads and no call.  Each branch has one compare, because
     // -fharden-compares doubles a compound condition.  With kWordsPassTheBitmap,
     // the words go home, and the result is zero.
     [[nodiscard, gnu::always_inline]] ::foundation::core::ElementCount
@@ -947,8 +993,9 @@ private:
     // the link of the first one, and each one links the next through
     // next_listed.  Index 0 names no class.
     EnvelopeLink waiting_[kLastWaitingClass + 1]{};
+    std::uint32_t waiting_padding_ = 0;
     // The bytes to the end of the last cache line.
-    std::uint8_t tail_spare_[28]{};
+    std::uint8_t tail_spare_[24]{};
 };
 
 namespace detail {

@@ -4564,6 +4564,9 @@ foundation_neg_compile_test(neg_heap_front_allocate_outside_its_doors
 foundation_neg_compile_test(neg_raw_heap_with_a_background_context
   "cannot convert .foundation::effects::Bg. to .const foundation::effects::Test&."
   "neg_raw_heap_with_a_background_context\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_raw_heap_write_with_a_background_context
+  "cannot convert .foundation::effects::Bg. to .const foundation::effects::Test&."
+  "neg_raw_heap_write_with_a_background_context\\.cpp:[0-9]+:[0-9]+: error:")
 foundation_neg_compile_test(neg_heap_scope_release_into_other_brand
   "no matching function for call to .foundation::heap::HeapScope<.*>::release\\("
   "neg_heap_scope_release_into_other_brand\\.cpp:[0-9]+:[0-9]+: error:")
@@ -4661,6 +4664,10 @@ target_link_libraries(test_alloc_fork PRIVATE fixy)
 # block dies at the drain in a child process.
 foundation_test(test_alloc_remote)
 target_link_libraries(test_alloc_remote PRIVATE fixy)
+# The remote free with a full envelope table.  The test writes the count of the
+# claimed envelopes through the testing door.
+foundation_test(test_alloc_returned_blocks)
+target_link_libraries(test_alloc_returned_blocks PRIVATE fixy)
 foundation_test(test_core_ref)
 crucible_property_test(test_core_ref)
 # The holder of foundation/core/Immortal.h: a fill and a read through a Ref,

@@ -10,6 +10,9 @@
 //   RawHeap::release_any(test, heap, c, block)
 //                                          a raw word back to the heap of its
 //                                          chunk (the ambient free)
+//   RawHeap::write_first_word(test, block, word)
+//                                          a write into the first 8 bytes of a
+//                                          block, also of one that is free
 //
 // Raw doors
 //   The tests of the engine drive the bins with raw words, also bad ones that
@@ -18,7 +21,8 @@
 //   rule owners refuses that door in a unit that ships.  So code that ships
 //   reaches the raw doors only through a HeapScope of
 //   foundation/heap/HeapScope.h (neg_raw_heap_with_a_background_context,
-//   neg_heap_front_allocate_outside_its_doors).
+//   neg_heap_front_allocate_outside_its_doors).  No door that ships writes into a
+//   freed block (neg_raw_heap_write_with_a_background_context).
 //
 // This header is in the layer F1_rest of utils/rule-table.txt, above
 // foundation/effects.
@@ -92,6 +96,15 @@ public:
                                                    ::foundation::alloc::AddressWord block) noexcept {
         static_cast<void>(test);
         ::foundation::alloc::detail::RawHeapDoor::release_any_(heap, size_class, block);
+    }
+
+    // Writes the word into the first 8 bytes of the block, as a write after its
+    // release does (a link in a freed block of foundation/alloc/ReturnedBlocks.h).
+    // The block is a slot of a window.  Complexity: O(1).
+    static void write_first_word(::foundation::effects::Test const& test, ::foundation::alloc::AddressWord block,
+                                 std::uint64_t word) noexcept {
+        static_cast<void>(test);
+        *__builtin_bit_cast(std::uint64_t*, block) = word;
     }
 };
 

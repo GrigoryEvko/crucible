@@ -12,15 +12,15 @@
 
 namespace foundation::alloc {
 
-// A heap state is 90 cache lines: the front, the partial slab heaps and their
+// A heap state is 91 cache lines: the front, the partial slab heaps and their
 // padding to the end of line 41, the outbox of 64 slots at offset 2624, the inbox
-// with its stub envelope, one line with the views of the records, the active
-// classes, the spare envelopes and the fields of the life of a heap, the empty
-// slab heaps, the slab heaps of the large runs, the lists of the waiting
-// envelopes, and the spare bytes to the end of line 90.  NamedBytes names each
-// byte from offset 0 to the end, and has_probe_shape gives the places of the
-// design probe.
-static_assert(sizeof(HeapState) == 5760 && alignof(HeapState) == 64);
+// with its stub envelope and the line of the returned blocks, one line with the
+// views of the records, the active classes, the envelopes of the heap and the
+// fields of the life of a heap, the empty slab heaps, the slab heaps of the large
+// runs, the lists of the waiting envelopes, and the spare bytes to the end of line
+// 91.  NamedBytes names each byte from offset 0 to the end, and has_probe_shape
+// gives the places of the design probe.
+static_assert(sizeof(HeapState) == 5824 && alignof(HeapState) == 64);
 static_assert(::foundation::reflect::NamedBytes<HeapState> && HeapState::has_probe_shape());
 // A pointer to the front of a claimed heap casts to a pointer to its state
 // (HeapState::behind), because the front is the first member of a class with a
