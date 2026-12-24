@@ -295,7 +295,8 @@ concept FillsItsField =
 // The count of the bits of the field of a value.
 template <FillsItsField Value>
 [[nodiscard]] consteval std::size_t field_width_of() {
-    return static_cast<std::size_t>(::fixy::bit_width(::foundation::reflect::enum_count<Value> - 1));
+    return ::fixy::narrow<std::size_t>(::fixy::bit_width(::foundation::reflect::enum_count<Value> - 1))
+        .expect("a width is not negative");
 }
 
 // The field of a setting in the word.
