@@ -2,7 +2,8 @@
 // compute_memory_plan, the packing that gives each internal slot of a region
 // its offset in one pool.  The publish stage of the pipeline calls it for
 // each region that it publishes.  The judgments of a plan that
-// crucible/PlanLoad.h declares stand here too.
+// crucible/PlanLoad.h declares stand in src/PlanLoad.cpp, and src/PlanLives.h
+// holds the parts that the two units share.
 //
 // The memory plan is a unit of its own, so its compile runs beside the
 // compile of the pipeline unit src/BackgroundThread.cpp.
@@ -28,10 +29,10 @@
 
 #include <crucible/BackgroundThread.h>
 
-#include <crucible/PlanLoad.h>
+#include "PlanLives.h"
+
 #include <crucible/PoolAllocator.h>
 #include <fixy/Core.h>
-#include <foundation/core/Sort.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -41,155 +42,29 @@ namespace crucible {
 
 namespace {
 
-// The largest count of ops that a plan covers: the leaves of an OpTops of the
-// longest period that the detector finds.
-constexpr uint32_t kMaxPlanOps =
-    ::fixy::bit_ceil(IterationDetector::MAX_PERIOD).expect("the longest period is below 2^31 ops");
+using plan_lives::are_lives_apart;
+using plan_lives::count_leaves;
+using plan_lives::find_span;
+using plan_lives::ids_of_pool_slots;
+using plan_lives::kMaxPlanOps;
+using plan_lives::life_of;
+using plan_lives::OpLife;
+using plan_lives::OpTops;
+using plan_lives::slot_of;
+using plan_lives::SlotIds;
+using plan_lives::sort_by_offset;
+using plan_lives::sort_ids;
 
 // The count of slots of one round (the rounds).
 constexpr std::size_t kRoundSlots = std::size_t{1} << 14;
-
-// The life of a slot in ops.  The slot lives at both ends.
-struct OpLife {
-    uint32_t birth = 0;
-    uint32_t death = 0;
-};
-
-[[nodiscard]] constexpr OpLife life_of(TensorSlot const& slot) noexcept {
-    return OpLife{.birth = slot.birth_op.raw(), .death = slot.death_op.raw()};
-}
 
 [[nodiscard]] constexpr bool lives_overlap(OpLife first, OpLife second) noexcept {
     return first.birth <= second.death && second.birth <= first.death;
 }
 
-// The bytes that a slot takes in the pool, or no value when the rounding to the
-// alignment does not fit in 64 bits.
-[[nodiscard]] constexpr ::fixy::Option<uint64_t> find_span(TensorSlot const& slot) noexcept {
-    return ::fixy::align_up(slot.nbytes, uint64_t{PoolAllocator::ALIGNMENT});
-}
-
 // The bytes that a checked slot takes in the pool.
 [[nodiscard]] constexpr uint64_t span_of(TensorSlot const& slot) noexcept {
     return find_span(slot).expect("a check before refused each span that does not fit");
-}
-
-// True when the slot takes bytes of the pool.  An external slot has its own
-// allocation, and a slot of zero bytes shares no byte at any offset.
-[[nodiscard]] constexpr bool takes_pool_bytes(TensorSlot const& slot) noexcept {
-    return !slot.is_external && slot.nbytes != 0;
-}
-
-// The slot of an id that ids_of_pool_slots gave.
-[[nodiscard]] TensorSlot const& slot_of(::fixy::View<TensorSlot const> slots, uint32_t id) noexcept {
-    return *slots.get(id).expect("each id of the packing is a position of the slots");
-}
-
-// The highest top of the placed slots at each op.  A top is the end of a slot in
-// the pool.
-//
-// The ops are the leaves of a tree in two arrays.  Node 1 is the root, the
-// children of a node are twice its number and one more, and the leaves are the
-// last half of `most`.  `most` holds the highest top in the ops of a node.
-// `whole` holds the highest top that a raise gave to all ops of an inner node.
-// A raise writes only the nodes that split its life and the nodes above its two
-// ends.  Complexity: O(log ops) for each call.
-class OpTops {
-    ::fixy::View<uint64_t> most_;
-    ::fixy::View<uint64_t> whole_;
-
-    [[nodiscard]] uint32_t first_leaf_() const noexcept {
-        return ::fixy::narrow<uint32_t>(whole_.size()).expect("the leaves are at most kMaxPlanOps");
-    }
-
-    static void raise_(uint64_t& held, uint64_t top) noexcept { held = ::fixy::max(held, top); }
-
-    void raise_node_(uint32_t node, uint64_t top) const noexcept {
-        raise_(detail::csr_element_(most_, node), top);
-        if (node < first_leaf_()) raise_(detail::csr_element_(whole_, node), top);
-    }
-
-public:
-    // The two arrays hold zeros, and `most` has twice the count of `whole`,
-    // which is a power of two and at least the count of the ops.
-    OpTops(::fixy::View<uint64_t> most, ::fixy::View<uint64_t> whole) noexcept : most_{most}, whole_{whole} {
-        CRUCIBLE_PRE(most.size() == 2 * whole.size());
-    }
-
-    // The highest top at an op of the life.
-    [[nodiscard]] uint64_t highest_over(OpLife life) const noexcept {
-        uint64_t highest = 0;
-        uint32_t low = first_leaf_() + life.birth;
-        uint32_t end = first_leaf_() + life.death + 1;
-        for (uint32_t node = low / 2; node != 0; node /= 2)
-            raise_(highest, detail::csr_element_(whole_, node));
-        for (uint32_t node = (end - 1) / 2; node != 0; node /= 2)
-            raise_(highest, detail::csr_element_(whole_, node));
-        for (; low < end; low /= 2, end /= 2) {
-            if (low % 2 == 1) raise_(highest, detail::csr_element_(most_, low++));
-            if (end % 2 == 1) raise_(highest, detail::csr_element_(most_, --end));
-        }
-        return highest;
-    }
-
-    // Gives each op of the life a top of at least `top`.
-    void raise(OpLife life, uint64_t top) const noexcept {
-        uint32_t low = first_leaf_() + life.birth;
-        uint32_t end = first_leaf_() + life.death + 1;
-        for (uint32_t node = low / 2; node != 0; node /= 2)
-            raise_(detail::csr_element_(most_, node), top);
-        for (uint32_t node = (end - 1) / 2; node != 0; node /= 2)
-            raise_(detail::csr_element_(most_, node), top);
-        for (; low < end; low /= 2, end /= 2) {
-            if (low % 2 == 1) raise_node_(low++, top);
-            if (end % 2 == 1) raise_node_(--end, top);
-        }
-    }
-
-    // Takes each top back.  Complexity: O(ops).
-    void clear() const noexcept {
-        ::fixy::fill(most_, uint64_t{0});
-        ::fixy::fill(whole_, uint64_t{0});
-    }
-};
-
-// The count of the leaves of an OpTops of num_ops ops, from 1 to kMaxPlanOps.
-[[nodiscard]] uint32_t count_leaves(uint32_t num_ops) noexcept {
-    return ::fixy::bit_ceil(num_ops).expect("a plan covers at most kMaxPlanOps ops");
-}
-
-using SlotIds = ::fixy::HeapArray<uint32_t>;
-
-// The ids of the slots that take bytes of the pool, from the lowest id.
-[[nodiscard]] SlotIds ids_of_pool_slots(::foundation::effects::Alloc alloc,
-                                        ::fixy::View<TensorSlot const> slots) noexcept {
-    std::size_t count = 0;
-    for (TensorSlot const& slot : slots) {
-        if (takes_pool_bytes(slot)) ++count;
-    }
-    return ::fixy::mint_heap_array_written<uint32_t>(
-        alloc, ::fixy::HeapCount<uint32_t>::expect_fits(count, "a pool has at most kMaxNumSlots slots"),
-        [slots](auto& ids) noexcept {
-            uint32_t id = 0;
-            for (TensorSlot const& slot : slots) {
-                if (takes_pool_bytes(slot)) ids.put(id);
-                ++id;
-            }
-        });
-}
-
-// Sorts the ids stably by is_before.  Complexity: O(n log n) compares, with a
-// second array of the same count.
-template <class IsBefore>
-void sort_ids(::foundation::effects::Alloc alloc, SlotIds& ids, IsBefore is_before) noexcept {
-    SlotIds room = ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<uint32_t>::of(ids), uint32_t{0});
-    bool is_sorted = false;
-    ids = ::fixy::with_mut(std::move(ids), [&room, &is_sorted, is_before](auto run) noexcept {
-        room = ::fixy::with_mut(std::move(room), [&run, &is_sorted, is_before](auto scratch) noexcept {
-            is_sorted = ::foundation::core::sort_stably(std::move(run), std::move(scratch), is_before).is_ok();
-        });
-    });
-    CRUCIBLE_FATAL_INVARIANT(is_sorted);
 }
 
 // A slot that the packing placed in the round.
@@ -260,73 +135,7 @@ template <class PlacedRun>
     return ::fixy::some(highest_end);
 }
 
-// True when no two slots of the ids with overlapping lives share a byte.  The
-// ids stand in the order of the offsets, and tops holds no top.
-//
-// Take two such slots.  The one that comes later meets the end of the earlier
-// one in the highest top over its life, because the lives have an op in common.
-// So its offset is at least that end when the test holds.  A slot whose end does
-// not fit in 64 bits is no slot of a pool, and the test fails.  Complexity:
-// O(n log ops).
-[[nodiscard]] bool are_lives_apart(::fixy::View<TensorSlot const> slots, ::fixy::View<uint32_t const> ids_by_offset,
-                                   OpTops tops) noexcept {
-    for (uint32_t const id : ids_by_offset) {
-        TensorSlot const& slot = slot_of(slots, id);
-        if (tops.highest_over(life_of(slot)) > slot.offset_bytes) return false;
-        const bool has_end = ::fixy::checked_add(slot.offset_bytes, slot.nbytes)
-                                 .match(
-                                     [&slot, tops](uint64_t end) noexcept {
-                                         tops.raise(life_of(slot), end);
-                                         return true;
-                                     },
-                                     []() noexcept { return false; });
-        if (!has_end) return false;
-    }
-    return true;
-}
-
-// Sorts the ids by the offsets of their slots.
-void sort_by_offset(::foundation::effects::Alloc alloc, SlotIds& ids, ::fixy::View<TensorSlot const> slots) noexcept {
-    sort_ids(alloc, ids, [slots](uint32_t first, uint32_t second) noexcept {
-        return slot_of(slots, first).offset_bytes < slot_of(slots, second).offset_bytes;
-    });
-}
-
-// The count of ops from the first op to the last death of an internal slot, or
-// the fault of a life that no region has.  Complexity: O(n).
-[[nodiscard]] ::fixy::Result<uint32_t, PlanFault> count_ops(::fixy::View<TensorSlot const> slots) noexcept {
-    uint32_t num_ops = 0;
-    for (TensorSlot const& slot : slots) {
-        if (slot.is_external) continue;
-        const OpLife life = life_of(slot);
-        if (life.birth > life.death) [[unlikely]]
-            return ::fixy::err(PlanFault::LifeReversed);
-        if (life.death >= kMaxPlanOps) [[unlikely]]
-            return ::fixy::err(PlanFault::LifePastRegion);
-        num_ops = ::fixy::max(num_ops, life.death + 1);
-    }
-    return num_ops;
-}
-
-// Adds the bytes to the word at the op.
-void add_at(::fixy::HeapArray<uint64_t>& words, uint32_t op, uint64_t bytes) noexcept {
-    words.update(op, [bytes](uint64_t& word) noexcept { word = ::fixy::strict_add(word, bytes); });
-}
-
 }  // namespace
-
-// The bytes of one plan epoch: the two arrays of an OpTops of the longest plan.
-// The packing and its proof use the same two arrays, one after the other.
-// Complexity: compile time only.
-consteval ::fixy::ByteCount PlanScratch::Arena::epoch_budget() noexcept {
-    constexpr std::size_t leaves = kMaxPlanOps;
-    std::size_t const most = ::fixy::epoch_run_bytes<uint64_t>(::fixy::strict_mul(std::size_t{2}, leaves));
-    std::size_t const whole = ::fixy::epoch_run_bytes<uint64_t>(leaves);
-    return ::fixy::ByteCount{::fixy::strict_add(most, whole)};
-}
-
-PlanScratch::PlanScratch(::fixy::ArenaBlockSize first_step) noexcept
-    : arena{::fixy::mint_epoch_arena<Arena>(first_step)} {}
 
 ::fixy::Result<DagRef<MemoryPlan>, BackgroundThread::PlanRefusal>
 BackgroundThread::compute_memory_plan(::foundation::effects::Alloc a, PlanTarget target,
@@ -458,62 +267,6 @@ BackgroundThread::compute_memory_plan(::foundation::effects::Alloc a, PlanTarget
     }
     plan.pool_bytes = pool_end;
     return plan_storage;
-}
-
-::fixy::Result<uint64_t, PlanFault> compute_plan_load(::foundation::effects::Alloc alloc,
-                                                      ::fixy::View<TensorSlot const> slots) noexcept {
-    CRUCIBLE_TRY(num_ops, count_ops(slots));
-    // The sum of all spans fits in 64 bits, so no sum of a part of them wraps.
-    uint64_t all_bytes = 0;
-    ::fixy::HeapArray<uint64_t> born =
-        ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<uint64_t>::of_width(num_ops), uint64_t{0});
-    ::fixy::HeapArray<uint64_t> died =
-        ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<uint64_t>::of_width(num_ops), uint64_t{0});
-    for (TensorSlot const& slot : slots) {
-        if (slot.is_external) continue;
-        CRUCIBLE_TRY(span, find_span(slot).ok_or(PlanFault::BytesPastRange));
-        CRUCIBLE_TRY(sum, ::fixy::checked_add(all_bytes, span).ok_or(PlanFault::BytesPastRange));
-        all_bytes = sum;
-        add_at(born, slot.birth_op.raw(), span);
-        add_at(died, slot.death_op.raw(), span);
-    }
-    uint64_t live = 0;
-    uint64_t load = 0;
-    for (auto [born_here, died_here] : born.view().walk().try_zip(died.view().walk()).expect("one word for each op")) {
-        live = ::fixy::strict_add(live, *born_here);
-        load = ::fixy::max(load, live);
-        live = ::fixy::strict_sub(live, *died_here);
-    }
-    return load;
-}
-
-::fixy::Result<PlanFit, PlanFault> measure_plan(::foundation::effects::Alloc alloc, MemoryPlan const& plan) noexcept {
-    CRUCIBLE_TRY(load_bytes, compute_plan_load(alloc, plan.slots.view()));
-    if (plan.pool_bytes < load_bytes) [[unlikely]]
-        return ::fixy::err(PlanFault::PoolBelowLoad);
-    return PlanFit{.pool_bytes = plan.pool_bytes, .load_bytes = load_bytes};
-}
-
-::fixy::Result<::fixy::Unit, PlanFault> check_plan_lives(::foundation::effects::Alloc alloc,
-                                                         ::fixy::View<TensorSlot const> slots) noexcept {
-    CRUCIBLE_TRY(num_ops, count_ops(slots));
-    SlotIds ids = ids_of_pool_slots(alloc, slots);
-    if (ids.size() == 0) return ::fixy::Unit{};
-    sort_by_offset(alloc, ids, slots);
-
-    const uint32_t leaves = count_leaves(num_ops);
-    PlanScratch scratch{::fixy::Quantity<::fixy::unit::Byte, std::size_t>{std::size_t{1} << 16}};
-    const bool is_apart =
-        scratch.arena.with_epoch([alloc, slots, leaves, by_offset = ids.view()](PlanScratch::Epoch& epoch) noexcept {
-            auto most_run = epoch.array<uint64_t>(alloc, 2 * std::size_t{leaves}, 0)
-                                .expect("the budget holds the arrays of kMaxPlanOps ops");
-            auto whole_run =
-                epoch.array<uint64_t>(alloc, leaves, 0).expect("the budget holds the arrays of kMaxPlanOps ops");
-            // Plain Views of two arena runs: the Views carry no brand of the arena.
-            return are_lives_apart(slots, by_offset, OpTops{most_run.view(), whole_run.view()});
-        });
-    if (!is_apart) return ::fixy::err(PlanFault::SharedByte);
-    return ::fixy::Unit{};
 }
 
 }  // namespace crucible

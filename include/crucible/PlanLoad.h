@@ -21,7 +21,7 @@
 // plan: one that the publish stage makes, and one that a store loaded.  No plan
 // keeps its load in a field, so no field can disagree with the slots.
 //
-// The bodies stand in src/BackgroundThreadMemoryPlan.cpp, beside the packing.
+// The bodies stand in src/PlanLoad.cpp, in the library of the store.
 
 #include <crucible/MerkleDag.h>
 #include <fixy/Core.h>

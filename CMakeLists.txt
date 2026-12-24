@@ -1004,12 +1004,16 @@ target_compile_definitions(crucible_vigil PRIVATE $<TARGET_PROPERTY:crucible,INT
 target_link_libraries(crucible_vigil PUBLIC fixy crucible_perf)
 target_link_libraries(crucible PUBLIC crucible_vigil)
 
-# ── The Cipher store: src/Cipher.cpp ──
+# ── The Cipher store: src/Cipher.cpp, src/PlanLoad.cpp ──
 #
 # The members of crucible/Cipher.h that read or write files, and the members
 # that encode a region or a session-event batch.  A translation unit that
 # includes Cipher.h then parses no stream, no region serializer and no
 # federation protocol.
+#
+# The load of a region proves the lives of its memory plan, so the judgments
+# of a plan (crucible/PlanLoad.h) are in this library.  The packing of the
+# Vigil runtime shares their parts through src/PlanLives.h.
 #
 # The store is a library of its own, as the Vigil runtime above is.  Its
 # streams, std::filesystem and its resident cache hold the throws of a failed
@@ -1017,7 +1021,7 @@ target_link_libraries(crucible PUBLIC crucible_vigil)
 # and admits.  The Vigil runtime opens the store, so it links
 # this library.  The store writes its files through the file door of
 # fixy/os/Fs.h, whose system calls are in libfixy.a, so it links fixy.
-add_library(crucible_cipher STATIC src/Cipher.cpp)
+add_library(crucible_cipher STATIC src/Cipher.cpp src/PlanLoad.cpp)
 target_include_directories(crucible_cipher PUBLIC include/)
 target_compile_definitions(crucible_cipher PRIVATE $<TARGET_PROPERTY:crucible,INTERFACE_COMPILE_DEFINITIONS>)
 target_link_libraries(crucible_cipher PUBLIC fixy)
