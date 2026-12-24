@@ -277,6 +277,15 @@ public:
         return values_.at(index);
     }
 
+    // True when the tail holds a value scalar: a scalar of the op past its
+    // inline slots, so the last inline slot of the op holds the digest.  The
+    // value scalars come first, so only the first scalar tells it.  O(1).
+    [[nodiscard]] constexpr bool has_value_scalar() const noexcept {
+        if (count_ == 0) return false;
+        const TailRole role = slot(::fixy::index<0>()).role;
+        return role == TailRole::DATA || role == TailRole::STRUCTURAL;
+    }
+
     // True when a tensor of the op has no record.  The LEFT_OUT scalar comes
     // last, so only the last scalar tells it.  O(1).
     [[nodiscard]] constexpr bool has_left_out_tensor() const noexcept {

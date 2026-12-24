@@ -186,8 +186,8 @@ enum class TraceLoadError : uint8_t {
     // The metadata of an op runs past the metadata count.
     MetaRunPastCount,
     // A tail record breaks a claim of a tail (ScalarTail::is_well_formed),
-    // names an op past the op count or out of order, or names an op whose
-    // entry holds no overflow digest.
+    // names an op past the op count or out of order, or holds a value scalar of
+    // an op whose entry holds no overflow digest.
     TailCorrupt,
     // The file ends inside the name table: before its count, or before a name
     // of its count.
@@ -1027,15 +1027,21 @@ decode_trace_records_(::foundation::effects::Alloc allocation, CheckedTraceImage
     for (const ::fixy::View<std::byte const, OpBytes> op_record : image.op_records().template chunks<OpBytes>()) {
         CRUCIBLE_TRY(row, decode_trace_op_<OpBytes>(op_record, position, trace.num_metas, meta_cursor));
         // The op of the next tail, when the tail is of this op.  Only an
-        // entry that holds the overflow digest in its last slot has a tail.
+        // entry that holds the overflow digest in its last slot has a tail
+        // with a value scalar.  A tail of list lengths, or of the count of the
+        // tensors with no record, can be of an op with fewer scalars.
         OpTail op_tail{};
         bool has_tail = false;
-        for (const auto next_tail : tails.view().get(tail_cursor))
+        bool needs_digest = false;
+        for (const auto next_tail : tails.view().get(tail_cursor)) {
             has_tail = ::fixy::bit_cast<uint64_t>(next_tail->trace_position()) == position;
+            needs_digest = has_tail && next_tail->has_value_scalar();
+        }
         if (has_tail) {
-            if (row.at(::fixy::index<0>()).num_scalar_args != kScalarSlots) [[unlikely]] {
+            if (needs_digest && row.at(::fixy::index<0>()).num_scalar_args != kScalarSlots) [[unlikely]] {
                 ::fixy::report(::fixy::Sink::Err,
-                               "load_trace: the op {} has a tail and no overflow digest, so the trace is corrupt\n",
+                               "load_trace: the op {} has a scalar in its tail and no overflow digest, so the trace "
+                               "is corrupt\n",
                                position);
                 return ::fixy::err(TraceLoadError::TailCorrupt);
             }

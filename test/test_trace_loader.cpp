@@ -1466,10 +1466,31 @@ static ScalarTail tail_at(uint32_t op_index) {
     return tail;
 }
 
+// The tail of an op with no scalar: the lengths of its two lists, and the count
+// of its tensors with no record.  A record path writes it for an op with no
+// overflow digest, such as a split into more pieces than an entry holds.
+static void test_a_tail_of_no_value_loads_with_a_plain_op() {
+    ScalarTail tail{};
+    for (uint8_t list = 0; list < 2; ++list) {
+        CRUCIBLE_TEST_ASSERT(kTest, tail.try_append_slot(crucible::ScalarTailSlot{
+                                        .value = 3, .position = list, .role = crucible::TailRole::LENGTH}));
+    }
+    CRUCIBLE_TEST_ASSERT(
+        kTest, tail.try_append_slot(crucible::ScalarTailSlot{.value = 7, .role = crucible::TailRole::LEFT_OUT}));
+    tail.set_trace_position(TracePosition{0});
+    const ::fixy::FixedArray<ScalarTail, 1> on_plain_op{tail};
+    const TraceImage image = make_tailed_image(TRACE_FORMAT_VERSION, 1, on_plain_op.view());
+    const LoadedTrace trace =
+        load_image(image.view(), "crtrace-tail-no-value.bin").expect("a trace with a tail of no value loads");
+    CRUCIBLE_TEST_ASSERT(kTest, trace.ops.size() == 2 && trace.tails.size() == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, *trace.tails.view().get(0).expect("the trace holds its tail") == tail);
+    ::fixy::check::pass(kTest, "  test_a_tail_of_no_value_loads_with_a_plain_op: PASSED\n");
+}
+
 // The tails of a trace file: the second op loads with its tail, and the column
-// of the tails names it.  A tail of an op with no overflow digest, a tail past
-// the ops, two tails of one op, a count of more tails than ops, and a file of
-// the version 8, which has no tails, are each refused.
+// of the tails names it.  A value scalar in the tail of an op with no overflow
+// digest, a tail past the ops, two tails of one op, a count of more tails than
+// ops, and a file of the version 8, which has no tails, are each refused.
 static void test_tails_load_with_their_ops() {
     const ::fixy::FixedArray<ScalarTail, 1> one{tail_at(1)};
     const TraceImage image = make_tailed_image(TRACE_FORMAT_VERSION, 1, one.view());
@@ -1581,6 +1602,7 @@ int main() {
     test_meta_bytes_break_no_claim_of_the_type();
     test_names_on_a_sealed_table_refuse_the_load();
     test_tails_load_with_their_ops();
-    ::fixy::check::pass(kTest, "test_trace_loader: 32 groups, all passed\n");
+    test_a_tail_of_no_value_loads_with_a_plain_op();
+    ::fixy::check::pass(kTest, "test_trace_loader: 33 groups, all passed\n");
     return 0;
 }
