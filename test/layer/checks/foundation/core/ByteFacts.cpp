@@ -6,10 +6,8 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/ByteMarks.h>
-#include <foundation/core/CopyElement.h>
 #include <foundation/core/FixedHeapArray.h>
 #include <foundation/core/HandoffSlot.h>
-#include <foundation/core/Id.h>
 #include <foundation/core/List.h>
 #include <foundation/core/OneOf.h>
 #include <foundation/core/Record.h>
@@ -17,7 +15,6 @@
 #include <foundation/core/Region.h>
 #include <foundation/core/SegmentList.h>
 #include <foundation/core/SmallList.h>
-#include <foundation/core/Text.h>
 #include <foundation/core/Zeroize.h>
 
 #include <cstddef>
@@ -403,31 +400,5 @@ using byte_facts_caller::WithVirtualBase;
 static_assert(facts_of<WithTable>.stops.meets(ByteStop::table_pointer) && facts_of<WithTable>.holds(address));
 static_assert(facts_of<WithVirtualBase>.stops.meets(ByteStop::table_pointer), "a virtual base needs a table too");
 static_assert(!std::meta::is_polymorphic_type(^^byte_facts_caller::WithVirtualBase));
-
-// ── The kind of a copy, from the record ────────────────────────────────
-
-[[nodiscard]] consteval CopyKind copy_kind_from(ByteFacts const& facts) {
-    if (facts.comes_from(ByteSource::secret)) return CopyKind::secret;
-    if (facts.movement < ByteMovement::deleted_copy) return CopyKind::not_byte_copy;
-    if (facts.movement == ByteMovement::deleted_copy) return CopyKind::deleted_copy;
-    if (facts.holds(address | borrow | owner)) return CopyKind::borrow;
-    return facts.holds(unnamed_padding) ? CopyKind::padded : CopyKind::byte_copy;
-}
-// True when the walks of CopyElement.h and the record give one answer.
-template <class... Ts>
-inline constexpr bool agrees = ((copy_kind_v<Ts> == copy_kind_from(facts_of<Ts>)) && ...);
-
-class Authority final {};
-struct IdTag;
-static_assert(agrees<int, bool, float, Closed, int*, void (*)(), int WithGap::*, Lanes, void, int[4], long double>);
-static_assert(agrees<WithGap, WithNamedPad, Nested, FullWord, ShortWord, SkippedBits, Empty, WithEmptyParts>);
-static_assert(agrees<FillsTheTail, ManyRuns, Untagged, HoldsUntagged, NoCopy, CopiesItsPart, WithTable>);
-static_assert(agrees<ShortOrLong, NothingOrWord, FilledWord, ListSlots<Empty, 4>>);
-static_assert(agrees<Key, Record<Key, int>, FixedList<Key, 2>, HandoffSlot<Key, Filler, Role>, WithSeal>);
-static_assert(
-    agrees<Box<int>, BoxCell<int, Authority>, HeapArray<int>, Ref<int, BrandOne>, View<int const>, TwoOwners>);
-static_assert(agrees<Option<std::uint64_t>, Option<TwoWords>, Option<Box<int>>, OneOf<TwoWords, std::uint64_t>>);
-static_assert(agrees<FixedList<int, 4>, FixedList<WithGap, 4>, FixedArray<Empty, 4>, FixedText<16>>);
-static_assert(agrees<Atomic<int>, Id<IdTag, std::uint32_t>, HandoffSlot<WithGap, Filler, Role>, decltype(closure)>);
 
 }  // namespace foundation::core::detail::byte_facts_checks

@@ -9,6 +9,7 @@
 
 #include <foundation/core/CopyElement.h>
 #include <foundation/core/HandoffSlot.h>
+#include <foundation/core/Zeroize.h>
 
 #include <cstdint>
 

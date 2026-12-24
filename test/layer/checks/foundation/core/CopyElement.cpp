@@ -115,6 +115,25 @@ static_assert(copy_kind_v<ShortWord> == CopyKind::padded && copy_kind_v<Empty> =
 // A long double of x86_64 holds padding bytes.
 static_assert(copy_kind_v<long double> != CopyKind::byte_copy || sizeof(long double) == 8);
 
+// Each bit of these numbers is a value bit: a short float with a name of its
+// own, a vector of floats, and a complex number.  The class std::complex holds
+// one complex number, as Wave does.
+struct ShortFloat {
+    _Float16 value = 0;
+};
+struct RealLanes {
+    float __attribute__((vector_size(16))) lanes{};
+};
+template <class Number>
+struct Wave {
+    Number number{};
+};
+__extension__ using NarrowWave = Wave<_Complex float>;
+__extension__ using WideWave = Wave<_Complex long double>;
+static_assert(copy_kind_v<ShortFloat> == CopyKind::byte_copy && copy_kind_v<RealLanes> == CopyKind::byte_copy);
+static_assert(copy_kind_v<NarrowWave> == CopyKind::byte_copy);
+static_assert(copy_kind_v<WideWave> == copy_kind_v<long double>, "each part of a wide number has padding bits");
+
 // ── The kind of an owner is the kind of its element ────────────────────
 
 template <class T>
@@ -150,6 +169,12 @@ static_assert(copy_kind_v<OneOf<std::uint64_t, std::uint32_t>> == CopyKind::byte
 static_assert(copy_kind_v<Option<TwoWords>> == CopyKind::padded);
 static_assert(copy_kind_v<OneOf<TwoWords, std::uint64_t>> == CopyKind::padded);
 static_assert(copy_kind_v<OneOf<TwoWords, WithNamedPad>> == CopyKind::byte_copy);
+// While the empty member of a union lives, its byte has no name.
+union[[= closed_tag{}]] EmptyOrByte {
+    Empty nothing;
+    std::uint8_t byte;
+};
+static_assert(copy_kind_v<EmptyOrByte> == CopyKind::padded);
 
 // An owner that keeps its value in an array of bytes, with no member of its
 // type, holds the secret of the value.
