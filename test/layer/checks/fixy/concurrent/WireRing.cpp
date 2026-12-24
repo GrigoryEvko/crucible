@@ -3,6 +3,7 @@
 #include <fixy/concurrent/WireRing.h>
 
 #include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -30,6 +31,14 @@ static_assert(is_stream<std::uint64_t> && is_stream<double>);
 // The sizes with no measure, and a signal, keep the ring with two published indexes.
 static_assert(is_spsc<std::uint8_t> && is_spsc<std::uint32_t> && is_spsc<Item<12>> && is_spsc<Item<20>>);
 static_assert(is_spsc<Item<64>> && is_spsc<Item<256>> && is_spsc<Signal>);
+
+// A value with the tag of a sum keeps that ring too, at a size with a measure.
+struct HoldsOption final {
+    std::uint64_t word = 0;
+    ::foundation::core::Option<std::uint64_t> choice{};
+};
+static_assert(sizeof(::foundation::core::Option<std::uint64_t>) == 16 && sizeof(HoldsOption) == 24);
+static_assert(is_spsc<::foundation::core::Option<std::uint64_t>> && is_spsc<HoldsOption>);
 
 // The capacities with a measure start at 64 cells.
 static_assert(is_stream<Item<8>, 1024> && is_stream<Item<16>, 512> && is_stream<Item<24>, 128>);

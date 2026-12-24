@@ -108,9 +108,13 @@ template <class T, CountPlace Where>
 inline constexpr std::size_t stream_line_items = detail::stream_line_items_<T, Where>();
 
 // A cell value of which at least one fits into a line beside its count.  A
-// signal, an empty item, has no byte to order, so it is no value of a line.
+// signal, an empty item, has no byte to order, so it is no value of a line.  Neither is
+// a value with the tag of a sum, such as an Option: the lines reach their cells through
+// bytes, and only a constructor of the sum writes that tag (holds_sum_tag_v of
+// foundation/core/CopyElement.h).
 template <class T, CountPlace Where>
-concept StreamLineValue = RingCellValue<T> && !detail::SignalElement<T> && stream_line_items<T, Where> != 0;
+concept StreamLineValue =
+    RingCellValue<T> && !detail::SignalElement<T> && !detail::holds_sum_tag_v<T> && stream_line_items<T, Where> != 0;
 
 namespace detail {
 

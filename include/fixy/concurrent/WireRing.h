@@ -10,8 +10,9 @@
 //   Items of 8, 16 and 24 bytes in a ring of 64 cells or more take the ring over lines of
 //   items (fixy/concurrent/StreamRing.h).  Each other wire takes the ring with two
 //   published indexes (fixy/concurrent/SpscRing.h): larger items, the sizes and the
-//   capacities with no measure, and a signal, which has no byte that a line could hold.
-//   The size and the capacity are parts of the type, so a program names no layout.
+//   capacities with no measure, and a value that no line holds, such as a signal or an
+//   Option (StreamLineValue of foundation/core/StreamLines.h).  The size and the capacity
+//   are parts of the type, so a program names no layout.
 //
 // Most items
 //   Each layout takes a push whenever fewer than Capacity items wait.  An SpscRing refuses
@@ -30,15 +31,16 @@
 #include <fixy/concurrent/SpscRing.h>
 #include <fixy/concurrent/StreamRing.h>
 
+#include <foundation/core/StreamLines.h>
+
 #include <cstddef>
-#include <type_traits>
 
 namespace fixy::concurrent {
 
 // The choice of the layout (the choice).
 template <RingValue T, std::size_t Capacity>
-inline constexpr bool takes_stream_ring =
-    !std::is_empty_v<T> && (sizeof(T) == 8 || sizeof(T) == 16 || sizeof(T) == 24) && Capacity >= 64;
+inline constexpr bool takes_stream_ring = ::foundation::core::StreamLineValue<T, stream_count_place<T>>
+                                       && (sizeof(T) == 8 || sizeof(T) == 16 || sizeof(T) == 24) && Capacity >= 64;
 
 namespace detail {
 
