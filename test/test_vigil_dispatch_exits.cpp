@@ -182,6 +182,32 @@ void test_a_region_is_one_forward() {
     ::fixy::check::pass(kTest, "  test_a_region_is_one_forward: PASSED\n");
 }
 
+// A forward that its region replays puts no op into the ring, so neither its
+// exit nor the flush after it wakes the drain stage.  A replay that a raised
+// exception ends pays no wake too.  The pause before each forward lets the drain
+// sleep, because an ask of a drain that is awake pays no wake.  No assert depends
+// on the length of the pause.
+void test_a_replayed_forward_wakes_no_drain() {
+    constexpr auto kNondet = ::foundation::effects::testing::test().nondet;
+    constexpr uint64_t kPauseNanos = 3000000;
+    const auto pause = ::fixy::time::mint_bounded_sleep<kPauseNanos>(kTest);
+    Program program{};
+    for (uint32_t call = 0; call < 5; ++call)
+        (void)program.run_forward();
+    CRUCIBLE_TEST_ASSERT(kTest, program.vigil.is_compiled());
+    const uint64_t recorded = program.vigil.ring_total_produced();
+    const uint32_t wakes = program.vigil.drain_wakes(kNondet);
+    for (uint32_t call = 0; call < 10; ++call) {
+        static_cast<void>(pause.sleep_for(kPauseNanos));
+        CRUCIBLE_TEST_ASSERT(kTest, program.run_forward() == NUM_OPS);
+        static_cast<void>(pause.sleep_for(kPauseNanos));
+        CRUCIBLE_TEST_ASSERT(kTest, program.run_forward(3, ForwardExit::raised) == 3);
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, program.vigil.ring_total_produced() == recorded);
+    CRUCIBLE_TEST_ASSERT(kTest, program.vigil.drain_wakes(kNondet) == wakes);
+    ::fixy::check::pass(kTest, "  test_a_replayed_forward_wakes_no_drain: PASSED\n");
+}
+
 // A forward of fewer ops than an alignment reads replays too.
 void test_a_region_of_one_op_is_one_forward() {
     for (const uint32_t count : ::fixy::FixedArray<uint32_t, 2>{1u, 3u}) {

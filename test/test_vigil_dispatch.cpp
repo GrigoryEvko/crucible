@@ -181,6 +181,7 @@ int main() {
     test_alignment_ends_after_its_bound();
     test_alignment_bound_returns_to_replay();
     test_a_region_is_one_forward();
+    test_a_replayed_forward_wakes_no_drain();
     test_a_region_of_one_op_is_one_forward();
     test_a_forward_that_raises_keeps_its_region();
     test_a_region_past_the_exit_gives_way();

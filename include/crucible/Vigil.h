@@ -989,6 +989,13 @@ public:
     [[nodiscard]] uint64_t drain_record_wakes(::foundation::effects::cap::Nondet nondet) const noexcept {
         return bg_.shared().drain_record_wakes(nondet);
     }
+    // The futex wakes of the drain that the foreground paid, modulo 2^32: the
+    // ones of the records, of the exits of recorded forwards and of the flushes
+    // (TraceRing::consumer_wakes).  A replayed forward records no op, so it pays
+    // none.  The read takes the bare tag of Nondet.
+    [[nodiscard]] uint32_t drain_wakes(::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
+        return ring_.with_owner([](TraceRing const& ring) noexcept { return ring.consumer_wakes(); });
+    }
     // The capacity of the metadata log, and the counts of its refusals and of
     // its provisioner (MetaLog).
     struct MetaLogFigures {

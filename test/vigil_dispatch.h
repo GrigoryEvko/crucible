@@ -8,6 +8,7 @@
 
 #include <crucible/Vigil.h>
 #include <fixy/Ctx.h>
+#include <fixy/os/Time.h>
 #include <foundation/effects/Effect.h>
 
 #include <cstdint>
@@ -75,6 +76,7 @@ void test_alignment_bound_returns_to_replay();
 
 // The entry and the exit of a forward (test_vigil_dispatch_exits.cpp).
 void test_a_region_is_one_forward();
+void test_a_replayed_forward_wakes_no_drain();
 void test_a_region_of_one_op_is_one_forward();
 void test_a_forward_that_raises_keeps_its_region();
 void test_a_region_past_the_exit_gives_way();

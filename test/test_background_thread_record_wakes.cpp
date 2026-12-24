@@ -1,16 +1,19 @@
-// The wakes of the record path.  A record that finds the drain stage parked
-// pays one futex wake, and the drain counts the park that the record ended
-// (BackgroundThread::drain_record_wakes).
+// The wakes of the record path and the wait of the drain stage.  A record that
+// finds the drain parked at the position that it reached pays one futex wake,
+// and the drain counts the park that the record ended
+// (BackgroundThread::drain_record_wakes).  The ring counts each futex wake of
+// its word, also the one that the exit of a forward or a flush pays
+// (TraceRing::consumer_wakes).
 //
 // The first test gives the drain a spin that outlasts each gap of the
 // producer (fix_drain_budget), so a steady loop of records after the first
-// record makes no wake.  The second test gives the drain no spin, waits until
-// the drain sleeps, and records one op: the drain counts one wake.  Each test
-// waits for the pipeline with a sleep, so no assert reads a clock.  The
-// fixture neg_background_thread_drain_budget_without_test shows that only a
-// context that owns Test fixes the budget.
+// record makes no wake.  Each other test gives the drain no spin and waits
+// until the drain sleeps before each step that can wake it.  Each test waits
+// for the pipeline with a sleep, and no assert reads a clock.  The fixture neg_background_thread_drain_budget_without_test
+// shows that only a context that owns Test fixes the budget.
 
 #include <crucible/BackgroundThread.h>
+#include <crucible/IterationDetector.h>
 #include <crucible/TraceRing.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -31,6 +34,7 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 constexpr auto kAlloc = ::foundation::effects::testing::test().alloc;
 
 using crucible::BackgroundThread;
+using crucible::IterationDetector;
 using crucible::MetaIndex;
 using crucible::TraceRing;
 using crucible::test::TraceRig;
@@ -40,6 +44,7 @@ constexpr uint64_t kPeriod = 5;
 constexpr uint64_t kSchemaBase = 0x300;
 constexpr uint64_t kPollNanos = 100000;
 constexpr uint64_t kSteadyOps = 4000;
+constexpr uint32_t kForwardOps = 40;
 
 [[nodiscard]] ::fixy::InitLoadCtx startup() noexcept {
     return ::fixy::InitLoadCtx{::foundation::effects::testing::init()};
@@ -62,18 +67,54 @@ uint64_t record_ops(TraceRig& rig, uint64_t first, uint64_t count) {
     return index;
 }
 
-// Waits until the pipeline processed each op of the ring.
-void wait_for_pipeline(BackgroundThread const& bt, TraceRig const& rig) {
+// Records the op of a forward at the position.  No two ops of one forward are equal.
+void record_forward_op(TraceRig& rig, uint32_t position) {
+    TraceRing::Entry entry{};
+    entry.schema_hash = crucible::SchemaHash{0x500 + position};
+    entry.shape_hash = crucible::ShapeHash{0x600 + position};
+    CRUCIBLE_TEST_ASSERT(kTest, rig.append_entry(entry, MetaIndex::none()));
+}
+
+void enter_forward(BackgroundThread const& bt, TraceRig const& rig) {
+    bt.note_mark(IterationDetector::MarkKind::forward_entry, rig.ring_total_produced());
+}
+
+void exit_forward(BackgroundThread const& bt, TraceRig const& rig) {
+    bt.note_exit({.length = kForwardOps, .model = IterationDetector::ModelNumber{3}, .is_whole = true, .pad = {}},
+                 rig.ring_total_produced());
+}
+
+// Waits until the condition holds.
+template <class Condition>
+void wait_until(Condition const& condition) {
     auto const pause = ::fixy::time::mint_bounded_sleep<kPollNanos>(kTest);
-    while (bt.total_processed.load_acquire() < rig.ring_total_produced())
+    while (!condition())
         static_cast<void>(pause.sleep_for(kPollNanos));
 }
 
-// Waits until the drain stage sleeps on the word of the ring.
-void wait_for_drain_sleep(TraceRig const& rig, uint32_t sleeps_before) {
-    auto const pause = ::fixy::time::mint_bounded_sleep<kPollNanos>(kTest);
-    while (rig.ring_consumer_sleeps() == sleeps_before)
-        static_cast<void>(pause.sleep_for(kPollNanos));
+// Waits until the pipeline processed each op of the ring.
+void wait_for_pipeline(BackgroundThread const& bt, TraceRig const& rig) {
+    wait_until([&bt, &rig]() noexcept { return bt.total_processed.load_acquire() >= rig.ring_total_produced(); });
+}
+
+// Waits until the drain stage sleeps on the word of the ring.  Each wake of a
+// test meets a drain that sleeps, so each wake ends one sleep, and the drain
+// sleeps when it began one sleep more.
+void wait_for_drain_sleep(TraceRig const& rig) {
+    wait_until([&rig]() noexcept { return rig.ring_consumer_sleeps() - rig.ring_consumer_wakes() == 1; });
+}
+
+// Runs the body with a running pipeline whose drain has no spin, and stops the
+// pipeline.
+template <class Body>
+void with_parked_drain(TraceRig& rig, Body const& body) {
+    crucible::with_background_thread(kAlloc, rig.ring_side(), rig.log_side(), {},
+                                     [&body](BackgroundThread const& bt, auto stopped) noexcept {
+                                         stopped.fix_drain_budget(kTest, os::WaitBudget::zero());
+                                         auto running = std::move(stopped).start(startup());
+                                         body(bt);
+                                         static_cast<void>(std::move(running).stop());
+                                     });
 }
 
 // The spin of the drain of the steady test, about 4 s: far more than the
@@ -113,15 +154,78 @@ void test_a_steady_loop_wakes_no_drain() {
 // ends the park, and the drain counts one wake.
 void test_a_record_after_a_park_pays_one_wake() {
     TraceRig rig{};
+    with_parked_drain(rig, [&rig](BackgroundThread const& bt) noexcept {
+        wait_for_drain_sleep(rig);
+        uint64_t const before = bt.drain_record_wakes(nondet());
+        static_cast<void>(record_ops(rig, 0, 1));
+        wait_for_pipeline(bt, rig);
+        CRUCIBLE_TEST_ASSERT(kTest, bt.drain_record_wakes(nondet()) == before + 1);
+    });
+}
+
+[[nodiscard]] uint32_t iterations(BackgroundThread const& bt) noexcept { return bt.iterations_completed.get(); }
+
+// Records two forwards.  The exit of each one comes after a flush, so the
+// pipeline processed the last op of the forward before it.
+void record_two_drained_forwards(BackgroundThread const& bt, TraceRig& rig) {
+    for (uint32_t forward = 0; forward < 2; ++forward) {
+        enter_forward(bt, rig);
+        for (uint32_t position = 0; position < kForwardOps; ++position)
+            record_forward_op(rig, position);
+        CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
+        CRUCIBLE_TEST_ASSERT(kTest, iterations(bt) == 0);
+        exit_forward(bt, rig);
+    }
+}
+
+// The exit of a forward comes after the pipeline processed the last op of the
+// forward.  The region of the forward waits for no op after it.  Each forward
+// after the first one is an iteration.
+void test_an_exit_after_its_last_op_cuts_its_forward(bool stops_at_once) {
+    TraceRig rig{};
+    crucible::with_background_thread(kAlloc, rig.ring_side(), rig.log_side(), {},
+                                     [&rig, stops_at_once](BackgroundThread const& bt, auto stopped) noexcept {
+                                         stopped.fix_drain_budget(kTest, os::WaitBudget::zero());
+                                         auto running = std::move(stopped).start(startup());
+                                         record_two_drained_forwards(bt, rig);
+                                         if (!stops_at_once)
+                                             wait_until([&bt]() noexcept { return iterations(bt) == 1; });
+                                         static_cast<void>(std::move(running).stop());
+                                         CRUCIBLE_TEST_ASSERT(kTest, iterations(bt) == 1);
+                                     });
+}
+
+// The exit of a forward that a region replayed, and the exit of a forward that
+// is not whole, give no region.  They find a drain that sleeps, and they leave
+// it asleep.
+void test_an_exit_that_gives_no_region_wakes_no_drain() {
+    TraceRig rig{};
+    with_parked_drain(rig, [&rig](BackgroundThread const& bt) noexcept {
+        static_cast<void>(record_ops(rig, 0, 3));
+        CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
+        wait_for_drain_sleep(rig);
+        uint32_t const wakes = rig.ring_consumer_wakes();
+        for (bool const is_whole : ::fixy::FixedArray<bool, 2>{false, true})
+            bt.note_exit({.length = is_whole ? 0U : 3U,
+                          .model = IterationDetector::ModelNumber{3},
+                          .is_whole = is_whole,
+                          .pad = {}},
+                         rig.ring_total_produced());
+        CRUCIBLE_TEST_ASSERT(kTest, rig.ring_consumer_wakes() == wakes);
+    });
+}
+
+// An ask gets each op that its caller recorded before it, also when they fill
+// more than one batch: the drain empties the ring before it waits again.
+void test_an_ask_gets_more_than_one_batch() {
+    TraceRig rig{};
     crucible::with_background_thread(kAlloc, rig.ring_side(), rig.log_side(), {},
                                      [&rig](BackgroundThread const& bt, auto stopped) noexcept {
                                          stopped.fix_drain_budget(kTest, os::WaitBudget::zero());
+                                         static_cast<void>(record_ops(rig, 0, 2 * BackgroundThread::BATCH_SIZE + 3));
+                                         exit_forward(bt, rig);
                                          auto running = std::move(stopped).start(startup());
-                                         wait_for_drain_sleep(rig, 0);
-                                         uint64_t const before = bt.drain_record_wakes(nondet());
-                                         static_cast<void>(record_ops(rig, 0, 1));
                                          wait_for_pipeline(bt, rig);
-                                         CRUCIBLE_TEST_ASSERT(kTest, bt.drain_record_wakes(nondet()) == before + 1);
                                          static_cast<void>(std::move(running).stop());
                                      });
 }
@@ -131,6 +235,10 @@ void test_a_record_after_a_park_pays_one_wake() {
 int main() {
     test_a_steady_loop_wakes_no_drain();
     test_a_record_after_a_park_pays_one_wake();
+    test_an_exit_after_its_last_op_cuts_its_forward(true);
+    test_an_exit_after_its_last_op_cuts_its_forward(false);
+    test_an_exit_that_gives_no_region_wakes_no_drain();
+    test_an_ask_gets_more_than_one_batch();
     ::fixy::check::pass(kTest, "test_background_thread_record_wakes: all PASSED\n");
     return 0;
 }

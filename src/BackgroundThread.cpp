@@ -91,6 +91,8 @@ struct GraphPublishTag {};
 //   - The publish stage parks on publish_park_ of BackgroundThread.  The build
 //     stage notifies the word after each push and after its close, and the post
 //     of an owner job notifies it after the post.
+//   - The exit of a forward asks the drain stage for its ops, and it wakes the
+//     stage at once (BackgroundThread::ask_drain_).
 //   - A stop wakes the drain stage (BackgroundThread::signal_stop), and the
 //     close of each stage wakes the stage after it.
 // A producer stage that finds its output channel full parks by StagePolicy
@@ -1111,10 +1113,11 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
         ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx));
 
     // After its spin, the stage parks on the word of the ring with no deadline
-    // (TraceRing::park_consumer).  A record wakes it, and a stop wakes it
-    // (signal_stop), so the stage reads the request at once.  The stage opens
-    // the consumer side of the ring for each pop, each test and each park
-    // with its proof, which lives for the loop on the thread of the stage.
+    // (TraceRing::park_consumer).  A record wakes it, and an ask (ask_drain_) or
+    // a stop (signal_stop) wakes it, so the stage reads the request at once.
+    // The stage opens the consumer side of the ring for each pop, each test and
+    // each park with its proof, which lives for the loop on the thread of the
+    // stage.
     TraceRingSide& ring_side = *owner.ring_;
     DrainStage const stage{};
     auto const pop = [&](BgTraceBatch& into) noexcept {
@@ -1122,26 +1125,33 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
             return detail::bg_pipeline::pop_trace_batch(ring, into);
         });
     };
+    // A cause that no record carries: a stop, or an ask that the stage did not
+    // answer.  asks_taken is the count of the asks that the stage answered.
+    uint64_t asks_taken = 0;
     ::fixy::handle::OneShotFlag const& stop = owner.stop_requested;
-    // The test of the spin and of each park: a published entry, or a stop.
-    auto const has_work = [&ring_side, &stage, &stop]() noexcept {
-        return stop.peek() || ring_side.with_end(stage, [](TraceRing::Consumer& ring) noexcept {
+    ::fixy::Atomic<uint64_t> const& asks = owner.drain_asks_;
+    auto const is_called = [&stop, &asks, &asks_taken]() noexcept {
+        return stop.peek() || asks.load_acquire() != asks_taken;
+    };
+    // The test of the spin and of each park: a published entry, or a call.
+    auto const has_work = [&ring_side, &stage, &is_called]() noexcept {
+        return is_called() || ring_side.with_end(stage, [](TraceRing::Consumer& ring) noexcept {
             return TraceRing::has_published_entry(ring);
         });
     };
     // One park on the word of the ring.  A park that slept, or whose test
     // raced a wake (the race of a wake of fixy/concurrent/ParkWord.h), and
-    // that ends with no stop, cost a record one futex wake, so the stage
-    // counts it (drain_record_wakes).  A record that races a stop counts no
+    // that ends with no call, cost a record one futex wake, so the stage
+    // counts it (drain_record_wakes).  A record that races a call counts no
     // wake.
-    auto const park = [&ring_side, &stage, &ctx, &stop, &owner]() noexcept {
+    auto const park = [&ring_side, &stage, &ctx, &is_called, &owner]() noexcept {
         ::fixy::concurrent::ParkEnd const end =
-            ring_side.with_end(stage, [&ctx, &stop](TraceRing::Consumer& ring) noexcept {
-                return TraceRing::park_consumer(ring, ctx, [&stop]() noexcept { return stop.peek(); });
+            ring_side.with_end(stage, [&ctx, &is_called](TraceRing::Consumer& ring) noexcept {
+                return TraceRing::park_consumer(ring, ctx, is_called);
             });
         bool const was_woken_by_a_record =
             end == ::fixy::concurrent::ParkEnd::woken || end == ::fixy::concurrent::ParkEnd::raced_a_wake;
-        if (was_woken_by_a_record && !stop.peek()) static_cast<void>(owner.drain_record_wakes_.bump());
+        if (was_woken_by_a_record && !is_called()) static_cast<void>(owner.drain_record_wakes_.bump());
         return ::foundation::os::ParkOutcome::woke;
     };
     // The body of the frame of the batch: it fills the free rows of the batch
@@ -1151,12 +1161,22 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
     while (true) {
         if (owner.stop_requested.peek()) break;
 
+        // The stage reads the asks before the pop, so a pop that empties the
+        // ring takes each op that the caller of an ask published before it.  A
+        // pop that fills its batch can leave such ops in the ring, so the ask
+        // stays open, and the stage pops again with no wait.
+        uint64_t const asks_now = asks.load_acquire();
+        bool const was_asked = asks_now != asks_taken;
+
         auto [count, filled] = ::fixy::with_mut(std::move(batch), fill);
         batch = std::move(filled);
+        if (count < BATCH_SIZE) asks_taken = asks_now;
 
-        if (count == 0) {
+        // An ask gets a batch, also one with no op: the detect stage takes the
+        // exit of a forward at the end of a batch.
+        if (count == 0 && !was_asked) {
             // The spin of the budget, then the parks, until the ring holds an
-            // entry or a stop holds (foundation/os/WaitEngine.h).
+            // entry or a call holds (foundation/os/WaitEngine.h).
             static_cast<void>(::foundation::os::WaitEngine::spin_then_park(budget, has_work, park));
             continue;
         }
@@ -1165,8 +1185,12 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
         batch = ::fixy::mint_box<BgTraceBatch>(alloc);
     }
 
+    // The last batch of a run: the ops of the ring, and an ask that came before
+    // the stop and has no answer.  So the exit of a forward before a stop gives
+    // the same regions, whether or not the stage read its ask before the stop.
+    bool const has_open_ask = asks.load_acquire() != asks_taken;
     auto [count, filled] = ::fixy::with_mut(std::move(batch), fill);
-    if (count > 0) {
+    if (count > 0 || has_open_ask) {
         detail::bg_pipeline::push_item(ctx, out, std::move(filled), can_spin);
     }
 

@@ -1611,6 +1611,22 @@ private:
     // reference can signal it.
     alignas(64) mutable ::fixy::handle::OneShotFlag stop_requested;
 
+    // The count of the asks of the drain stage.  The exit of a forward adds one
+    // ask after the producer published its ops and its mark.  The stage reads
+    // the count before each pop, so a pop after an ask takes each op that the
+    // ring held at the ask, and the stage sends a batch for each ask that it
+    // reads, also one with no op.  The count is mutable, because a shared
+    // reference can ask, and two threads can.
+    mutable ::fixy::Atomic<uint64_t> drain_asks_{0};
+
+    // Asks the drain stage for the ops of the ring, and ends its park.
+    // Complexity: one atomic add, one fence and one load, and one futex wake
+    // when the stage parks.
+    void ask_drain_() const noexcept {
+        static_cast<void>(drain_asks_.fetch_add_acq_rel(1));
+        ring_->with_owner([](TraceRing const& ring) noexcept { ring.wake_consumer(); });
+    }
+
     // The word on which the publish stage parks with no deadline
     // (fixy/concurrent/ParkWord.h).  The build stage notifies it after each
     // push into the channel of the publish stage and after its close, and the
@@ -1809,11 +1825,20 @@ public:
     // producer put into the trace ring before the exit.  It goes through the
     // same queue, so the detector gets the entries and the exits in the order
     // of the program (IterationDetector::end_forward).  The detect stage takes
-    // an exit at the end of a batch of ops.  An exit that comes after the batch
-    // of its last op waits for the next op, so a flush covers the ops of a
-    // forward but not its exit, and the region can come one forward later.
+    // an exit at the end of a batch of ops, and the exit of a whole forward
+    // that recorded an op asks the drain stage for its ops.  The stage then
+    // sends a batch at once, also one with no op, when it took the last op of
+    // the forward before the exit.  So the region of a forward waits for no op
+    // after it.  A flush after the exit covers the ops of the forward, and the
+    // region can come after the flush.
+    //
+    // No other exit can give a region, so it asks for nothing and pays no
+    // wake: a forward with no recorded op is one that a compiled region
+    // replayed, and a forward that is not whole raised an error or left its
+    // replay in the middle.
     void note_exit(IterationDetector::ForwardEnd end, uint64_t ops_before) const noexcept {
         reset_.note_exit(end, ops_before);
+        if (end.is_whole && end.length != 0) ask_drain_();
     }
 
     [[nodiscard]] StreamPoint requested_reset() const noexcept { return reset_.requested(); }

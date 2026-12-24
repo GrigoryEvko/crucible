@@ -733,6 +733,10 @@ public:
     // fixy/concurrent/ParkWord.h).
     [[nodiscard]] uint32_t consumer_sleeps() const noexcept { return park_.count_sleeps(); }
 
+    // The futex wakes that the notifiers of the consumer paid, for a test
+    // (count_wakes of fixy/concurrent/ParkWord.h).
+    [[nodiscard]] uint32_t consumer_wakes() const noexcept { return park_.count_wakes(); }
+
     // The seed of the word of the parked consumer, for a second parked word of
     // the owner of the ring (fixy/concurrent/ParkWord.h, the seed).
     [[nodiscard]] ::fixy::concurrent::ParkSeed park_seed() const noexcept { return park_.seed(); }
