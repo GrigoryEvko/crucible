@@ -109,7 +109,10 @@
 // Host
 //   The mode of the large pages and a limit of the address space change the
 //   values of a cell.  So a cell runs only on a host that gives large pages on
-//   request alone, and in a process with no limit of its address space.
+//   request alone, and in a process with no limit of its address space.  Each
+//   reason to skip a cell is a state that does not change by itself.  So the
+//   program compares a cell with all the memory of the host, and the caller
+//   waits until enough of that memory is free.
 //
 // Node
 //   The allocator keeps its free memory by node, so a thread that moves to
@@ -1100,8 +1103,8 @@ void print_head(Cell const& cell) noexcept {
 [[nodiscard]] ::fixy::Option<::fixy::TextView> refusal_of(Cell const& cell) noexcept {
     using Reason = ::fixy::Option<::fixy::TextView>;
     ::fixy::FixedText<8192> const memory = read_text<8192>("/proc/meminfo");
-    if (bytes_of_line(memory.view(), "MemAvailable:") < memory_of(cell))
-        return Reason::some("the host has less free memory than the cell takes");
+    if (bytes_of_line(memory.view(), "MemTotal:") < memory_of(cell))
+        return Reason::some("the host has less memory than the cell takes");
     if (!gives_large_pages_on_request()) return Reason::some("the host does not give large pages on request only");
     if (!has_free_address_space()) return Reason::some("the process has a limit of its address space");
     if (!stay_on_one_node()) return Reason::some("the host does not name the CPUs of the node of the program");
