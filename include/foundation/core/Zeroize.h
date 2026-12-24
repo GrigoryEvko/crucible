@@ -25,6 +25,7 @@
 // with zeroize_storage_ before the block goes back, in an if constexpr, so
 // each other type pays nothing.
 
+#include <foundation/Platform.h>
 #include <foundation/core/Equatable.h>
 #include <foundation/core/TypeParts.h>
 #include <foundation/core/TypeWalk.h>
@@ -49,8 +50,13 @@ namespace detail {
 // cleared bytes, so each other value stays in its register.  The bit cast
 // gives the operand its pointer type with no reinterpret_cast.  The caller
 // gives a first byte that is not null and a count that is not zero.
+//
+// The clear and its doors stay in their caller.  A count that GCC knows, of at
+// most sixteen registers of the widest width of the level, takes its stores there
+// with no call.  A longer count and a count of the run take one call of memset.  GCC
+// chooses between the two itself, so the clear asks it nothing.
 // Complexity: one memset of count bytes.
-inline void zeroize_storage_(void* first, std::size_t count) noexcept {
+CRUCIBLE_INLINE void zeroize_storage_(void* first, std::size_t count) noexcept {
     __builtin_memset(first, 0, count);
     auto* const region = __builtin_bit_cast(unsigned char const(*)[], static_cast<void const*>(first));
     __asm__ __volatile__("" : : "m"(*region));
@@ -65,7 +71,7 @@ inline void zeroize_storage_(void* first, std::size_t count) noexcept {
 // Complexity: one memset of sizeof(T) bytes.
 template <typename T>
     requires std::is_trivially_copyable_v<T>
-constexpr void zeroize_bytes(T& object) noexcept {
+CRUCIBLE_INLINE constexpr void zeroize_bytes(T& object) noexcept {
     if !consteval {
         ::foundation::core::detail::zeroize_storage_(static_cast<void*>(__builtin_addressof(object)), sizeof(T));
     }
@@ -123,7 +129,7 @@ concept ClearsOnEnd = std::is_trivially_copyable_v<T> || StatesClearDoor<T>;
 // move from the value and at the end of the value.  Complexity: one memset of
 // the bytes of the value, or the cost of the door.
 template <ClearsOnEnd T>
-constexpr void clear_value(T& object) noexcept {
+CRUCIBLE_INLINE constexpr void clear_value(T& object) noexcept {
     if constexpr (std::is_trivially_copyable_v<T>) {
         ::foundation::core::zeroize_bytes(object);
     } else {

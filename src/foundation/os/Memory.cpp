@@ -64,7 +64,7 @@
 // base.  The file includes no system header.
 
 #include <foundation/StartOrder.h>
-#include <foundation/core/MemoryBodies.h>
+#include <foundation/core/MemoryCalls.h>
 #include <foundation/core/MemoryForms.h>
 #include <foundation/os/StreamStart.h>
 
@@ -209,7 +209,7 @@ constexpr std::size_t kEqualAlignment = 1024;
 
 }  // namespace
 
-// The bodies of the typed entries (foundation/core/MemoryBodies.h).  Each one
+// The bodies of the typed entries (foundation/core/MemoryCalls.h).  Each one
 // makes the checks of the symbol that it stands for, and it has an alignment as
 // that symbol has.
 

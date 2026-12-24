@@ -1,4 +1,4 @@
-// The probes of the doors that copy and fill a run.
+// The probes of the doors that copy, fill and clear a run.
 //
 // test/shape/check_run_doors.py compiles this unit with its own command of the
 // compile database, and it reads the calls and the count of the instructions of
@@ -7,7 +7,8 @@
 // is one call of the function that its facts name: memmove for two runs that can
 // overlap, and a body of foundation/core/MemoryCalls.h for two runs apart.  Each
 // other fill is one call too: memset, a body of that header, or the loop of an
-// element that is no word in a function of its own.
+// element that is no word in a function of its own.  A clear of a small object
+// stands in line, and a clear of a run is one call of memset.
 //
 // Each probe takes its runs and its holders as parameters, so the optimizer
 // cannot fold them into the code.  Each probe is [[gnu::used]] and
@@ -19,6 +20,7 @@
 #include <foundation/core/Keyed.h>
 #include <foundation/core/MemoryFacts.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/Zeroize.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -153,6 +155,16 @@ struct WordPair final {
 };
 [[gnu::used, gnu::noinline]] static void fill_pairs(View<WordPair> target, WordPair value) noexcept {
     fill(target, value);
+}
+
+// The kept clear of a key of 64 bytes, and of a run of bytes.
+struct KeyBytes final {
+    FixedArray<std::uint64_t, 8> words{};
+};
+[[gnu::used, gnu::noinline]] static void clear_key(KeyBytes& key) noexcept { ::foundation::core::zeroize_bytes(key); }
+
+[[gnu::used, gnu::noinline]] static void clear_run(View<std::byte> bytes) noexcept {
+    ::foundation::core::zeroize_range(bytes);
 }
 
 }  // namespace crucible::shape

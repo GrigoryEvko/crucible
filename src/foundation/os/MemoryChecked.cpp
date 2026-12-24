@@ -18,7 +18,7 @@
 // glibc.  It is its own member because it imports the report, and Memory.cpp
 // imports nothing.  The file includes no system header.
 
-#include <foundation/core/MemoryBodies.h>
+#include <foundation/core/MemoryCalls.h>
 #include <foundation/core/MemoryForms.h>
 
 #include <cstddef>

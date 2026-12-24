@@ -3734,7 +3734,7 @@ concept ClearableByte = std::is_same_v<Byte, unsigned char> || std::is_same_v<By
 // view writes nothing.  A constant evaluation writes zero to each byte
 // through the view.  Complexity: one memset of bytes.size() bytes.
 template <ClearableByte Byte, std::size_t Extent>
-constexpr void zeroize_range(View<Byte, Extent> bytes) noexcept {
+CRUCIBLE_INLINE constexpr void zeroize_range(View<Byte, Extent> bytes) noexcept {
     if consteval {
         for (Byte& byte : bytes) {
             byte = Byte{};
@@ -3750,7 +3750,7 @@ constexpr void zeroize_range(View<Byte, Extent> bytes) noexcept {
 // View does.  The door takes the ViewMut by value, as fill does.
 // Complexity: one memset of bytes.size() bytes.
 template <ClearableByte Byte, class Brand, std::size_t Extent>
-constexpr void zeroize_range(ViewMut<Byte, Brand, Extent> bytes) noexcept {
+CRUCIBLE_INLINE constexpr void zeroize_range(ViewMut<Byte, Brand, Extent> bytes) noexcept {
     ::foundation::core::zeroize_range(detail::run_of_(bytes));
 }
 

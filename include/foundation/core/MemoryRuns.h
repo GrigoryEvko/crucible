@@ -90,7 +90,6 @@
 //   the C library, or that exports one
 
 #include <foundation/core/CopyElement.h>
-#include <foundation/core/MemoryBodies.h>
 #include <foundation/core/MemoryCalls.h>
 #include <foundation/core/MemoryFacts.h>
 #include <foundation/core/MemoryForms.h>

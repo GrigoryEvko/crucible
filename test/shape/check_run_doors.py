@@ -68,6 +68,8 @@ DOORS = (
     Door("fill_words", 2, BODIES + "fill_words_out_"),
     Door("fill_half_words", 2, BODIES + "fill_words_out_"),
     Door("fill_pairs", 2, "::fill_elements_out_<"),
+    Door("clear_key", 7),
+    Door("clear_run", 11, "memset"),
 )
 
 
