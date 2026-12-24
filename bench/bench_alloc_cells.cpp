@@ -4,14 +4,21 @@
 //   bench_alloc_cells [--list]
 //                    one line of JSON for each cell: its name, its family, the
 //                    condition of its host, its expected seconds, the most
-//                    memory that it takes and the count of its threads
+//                    memory that it takes and the count of the threads that run
+//                    at the same time in all its processes
 //   bench_alloc_cells --cell NAME --counts
-//                    runs one cell in this process and prints one line of JSON.
-//                    It needs no quiet core.  The memory, the mappings and the
+//                    runs one cell and prints one line of JSON.  This process
+//                    measures the memory, and it starts itself for the two other
+//                    parts.  It needs no quiet core.  The memory, the mappings and the
 //                    system calls repeat exactly when setarch -R starts the
 //                    program.  The faults can move by some counts, also with the
 //                    way in which the kernel holds the file of the program in
 //                    memory
+//   bench_alloc_cells --instructions NAME
+//                    prints the instructions of a take, of a give and of a round
+//                    of one cell, the last one in hundredths.  The program starts
+//                    itself with it, because the reads of the counter take most
+//                    of the time of a cell
 //   bench_alloc_cells --calls NAME
 //                    prints the system calls of one cell.  The program starts
 //                    itself with it, because a tracer counts them
@@ -71,6 +78,10 @@
 //   pair of reads.  Each call counts, because a refill of a bin comes after a
 //   number of takes that follows the size of the block.  A program that counts
 //   only some calls can meet the refills too often or never.
+//   Each read of the counter enters the kernel, and in a virtual machine it also
+//   leaves the machine.  So a process of its own counts the instructions, with
+//   fewer blocks than the cell has (counted_part).  It has the same pattern and
+//   the same sizes.  The process that measures the memory makes no such read.
 //   The count of each call stays, so a median is exact to one instruction for a
 //   block of each size.  A long take moves by some instructions from run to run.
 //   A count holds some instructions of this program around the call, so compare it
@@ -282,8 +293,12 @@ struct Reading final {
 
 // ── Instructions ───────────────────────────────────────────────────────
 
-// The most takes of a cell, and the most gives.
-constexpr std::size_t kMostCalls = 3 * kMostHeld;
+// The most blocks that stand while a process counts instructions
+// (counted_part), and the most takes and the most gives of such a process.  So
+// blocks of 1 KiB stand with 64 MiB.  With less memory the heap keeps fewer empty
+// chunks, and the round of such a block moves by more than its noise.
+constexpr std::size_t kMostCounted = 65536;
+constexpr std::size_t kMostCalls = 4 * kMostCounted;
 
 // True for a pattern that takes and gives its own blocks many times.  An arena
 // takes the blocks itself, and start_root takes one.
@@ -482,8 +497,10 @@ struct Counts final {
 
 // What a process measures.
 enum class Pass : std::uint8_t {
-    // The memory, the faults, the mappings and the instructions.
-    counts,
+    // The memory, the faults and the mappings.
+    memory,
+    // The instructions of the takes and of the gives.
+    instructions,
     // The system calls.  The tracer counts them, so the meter makes none.
     calls,
 };
@@ -494,16 +511,18 @@ class Meter final {
 public:
     Meter(Cell const& cell, Pass pass) noexcept
         : pass_{pass},
-          counter_{pass == Pass::counts && has_instructions(cell.pattern) ? open_instruction_counter()
-                                                                          : InstructionCounter{}} {}
+          counter_{pass == Pass::instructions && has_instructions(cell.pattern) ? open_instruction_counter()
+                                                                                : InstructionCounter{}} {}
 
-    // Takes the base.  The program reads two times, so the second reading
-    // touches no page for the first time.
+    // Starts the counter, or takes the base.  The program reads two times, so the
+    // second reading touches no page for the first time.
     void start() noexcept {
-        if (pass_ == Pass::calls) return;
-        counter_.start();
-        take_counts.clear();
-        give_counts.clear();
+        if (pass_ == Pass::instructions) {
+            counter_.start();
+            take_counts.clear();
+            give_counts.clear();
+        }
+        if (pass_ != Pass::memory) return;
         static_cast<void>(read_process());
         base_ = read_process();
         most_ = base_;
@@ -558,7 +577,7 @@ public:
     // Reads the process while blocks stand.  Each byte of each live block has its
     // write, so the resident memory holds them all.
     void read_standing() noexcept {
-        if (pass_ == Pass::calls) return;
+        if (pass_ != Pass::memory) return;
         Reading const now = read_process();
         if (now.resident < live_)
             ::fixy::fatal("the kernel gives {} resident bytes, and {} written bytes are live", now.resident, live_);
@@ -571,7 +590,7 @@ public:
         if (live_ != 0 || live_peak_ != total.raw())
             ::fixy::fatal("a cell of {} bytes had {} live bytes at its peak and {} at its end", total.raw(), live_peak_,
                           live_);
-        if (pass_ == Pass::calls) return Counts{};
+        if (pass_ != Pass::memory) return Counts{.instructions = counter_.finish()};
         Reading const end = read_process();
         keep_most_(end);
         return Counts{.peak = most_.resident - base_.resident,
@@ -579,8 +598,7 @@ public:
                       .live_peak = live_peak_,
                       .held = ::fixy::saturating_sub(end.resident, base_.resident),
                       .faults = end.faults - base_.faults,
-                      .mappings = most_.mappings - base_.mappings,
-                      .instructions = counter_.finish()};
+                      .mappings = most_.mappings - base_.mappings};
     }
 
 private:
@@ -595,7 +613,7 @@ private:
         most_.mappings = ::fixy::max(most_.mappings, now.mappings);
     }
 
-    Pass pass_ = Pass::counts;
+    Pass pass_ = Pass::memory;
     InstructionCounter counter_{};
     Reading base_{};
     Reading most_{};
@@ -682,7 +700,9 @@ private:
         case Pattern::pair_aligned_64:
         case Pattern::pair_aligned_4096:
         case Pattern::pair_aligned_2097152:
-            return hold_between(4, 4 * kGibibyte / cell.size.raw(), 4096);
+            // The first round takes new memory, so three rounds are the least count
+            // whose median is a round that takes the memory again.
+            return hold_between(3, 4 * kGibibyte / cell.size.raw(), 4096);
         case Pattern::rolling:
         case Pattern::mix:
             return hold_between(128, 8 * kGibibyte / cell.size.raw(), 8192);
@@ -703,6 +723,38 @@ private:
             break;
     }
     ::fixy::unreachable();
+}
+
+// True for a pattern whose rounds each take blocks until the total stands.
+[[nodiscard]] constexpr bool fills_each_round(Pattern pattern) noexcept {
+    return pattern == Pattern::phase || pattern == Pattern::small_last || pattern == Pattern::three_sizes;
+}
+
+// True for a pattern whose blocks are mostly small ones of kSmallBytes.
+[[nodiscard]] constexpr bool has_small_blocks(Pattern pattern) noexcept {
+    return pattern == Pattern::small_first || pattern == Pattern::small_last || pattern == Pattern::survivors;
+}
+
+// The takes of a cell: all of them for one size and for three sizes, and those
+// of the small blocks for two sizes.
+[[nodiscard]] std::uint64_t takes_of(Cell const& cell) noexcept {
+    std::uint64_t const blocks = cell.total.raw() / (has_small_blocks(cell.pattern) ? kSmallBytes : cell.size.raw());
+    std::uint64_t const quarters = cell.pattern == Pattern::three_sizes ? 7 : 4;
+    return blocks * quarters / 4 * (fills_each_round(cell.pattern) ? rounds_of(cell) : 1) + rounds_of(cell);
+}
+
+// The cell whose instructions stand for a cell: the same pattern and the same
+// sizes, with at most kMostCounted blocks, or half of them for blocks of less than
+// 1 KiB.  Each count of the part is in the noise of the one of the whole cell.  A
+// list that doubles has few blocks, and its total follows from its steps, so that
+// cell stays whole.
+[[nodiscard]] Cell counted_part(Cell const& cell) noexcept {
+    if (cell.pattern == Pattern::doubling) return cell;
+    std::size_t const smallest = has_small_blocks(cell.pattern) ? kSmallBytes : cell.size.raw();
+    std::size_t const blocks = smallest < kKibibyte ? kMostCounted / 2 : kMostCounted;
+    Cell part = cell;
+    part.total = ByteCount{::fixy::min(cell.total.raw(), ::fixy::strict_mul(smallest, blocks))};
+    return part;
 }
 
 // The least count of the readings of a cell with at least as many rounds.  Such
@@ -941,11 +993,23 @@ private:
 
 // ── System calls ───────────────────────────────────────────────────────
 
-// The longest wait for the second process of a cell, and for each traced child.
+// The longest wait for each other process of a cell, and for each traced child.
 constexpr ::fixy::process::WaitLimit kLongestWait{600000};
 
-// The argument that asks this program for the system calls of a cell alone.
+// The arguments that ask this program for one part of a cell alone.
 constexpr ::fixy::TextView kCallsArgument{"--calls"};
+constexpr ::fixy::TextView kInstructionsArgument{"--instructions"};
+
+// Prints the instructions of a take, of a give and of a round of a cell.
+[[nodiscard]] int print_instructions(Cell const& cell) noexcept {
+    Counts const counts = Runner{counted_part(cell), Pass::instructions}.run();
+    return counts.instructions.match(
+        [](Instructions const& found) noexcept {
+            bench::print("{} {} {}\n", found.take, found.give, found.round);
+            return 0;
+        },
+        []() noexcept { return kSkipped; });
+}
 
 // The system calls of a traced child that makes the table of the cell, and that
 // runs its work when does_work is true.  A host that refuses the trace gives no
@@ -984,21 +1048,15 @@ constexpr ::fixy::TextView kCallsArgument{"--calls"};
     return 0;
 }
 
-// The end of the second process of a cell: the count of the system calls, no
-// count from a host that refuses the trace, or a failure.
-struct CallsAnswer final {
-    ::fixy::Option<std::uint64_t> calls{};
-    bool has_failed = false;
-    ::fixy::FixedArray<std::uint8_t, 7> pad{};
-};
+// ── Processes of a cell ────────────────────────────────────────────────
 
-// Starts this program again for the system calls of a cell.  A new process has
-// no root of the allocator, as this one had none at its start.  It has the CPUs
-// and the memory policy of this process.
-[[nodiscard]] CallsAnswer read_calls(Cell const& cell) noexcept {
+// Starts this program again with an option and the name of a cell.  A new process
+// has no root of the allocator, as this one had none at its start.  It has the
+// CPUs and the memory policy of this process.
+[[nodiscard]] ::fixy::process::ProgramChild start_self(::fixy::TextView option, Cell const& cell) noexcept {
     CellName const name = name_of(cell);
     ::fixy::process::ProgramArguments arguments{};
-    for (::fixy::TextView const argument : ::fixy::FixedArray<::fixy::TextView, 2>{kCallsArgument, name.view()})
+    for (::fixy::TextView const argument : ::fixy::FixedArray<::fixy::TextView, 2>{option, name.view()})
         arguments.append(argument).expect("the two arguments fit their list");
     os::RootSet const roots =
         ::fixy::fs::mint_root_set(::fixy::InitLoadCtx{eff::testing::init()}, ::fixy::fs::RootPlan{});
@@ -1006,11 +1064,64 @@ struct CallsAnswer final {
         ::fixy::sanitize_absolute_path(
             ::fixy::mint_tagged<::fixy::tags::source::External>(::fixy::TextView{"/proc/self/exe"}))
             .expect("the path of the program is a sanitized path");
-    ::fixy::process::ProgramChild child =
-        ::fixy::process::start_program(kCtx, roots.ref(), self, arguments, ::fixy::process::ProgramEnvironment{})
-            .expect("the bench starts itself");
-    ::fixy::process::ChildReport const report = ::fixy::process::wait_program_within(std::move(child), kLongestWait)
-                                                    .expect("the bench waits for its own process");
+    return ::fixy::process::start_program(kCtx, roots.ref(), self, arguments, ::fixy::process::ProgramEnvironment{})
+        .expect("the bench starts itself");
+}
+
+[[nodiscard]] ::fixy::process::ChildReport wait_for(::fixy::process::ProgramChild child) noexcept {
+    return ::fixy::process::wait_program_within(std::move(child), kLongestWait)
+        .expect("the bench waits for its own process");
+}
+
+// The end of the process that counts the instructions of a cell: the counts, no
+// counts from a host that has no counter for it, or a failure.
+struct InstructionsAnswer final {
+    ::fixy::Option<Instructions> found{};
+    bool has_failed = false;
+    ::fixy::FixedArray<std::uint8_t, 7> pad{};
+};
+
+// The three counts that print_instructions writes.
+[[nodiscard]] Instructions parse_instructions(::fixy::TextView text) noexcept {
+    auto const next_number = [&text]() noexcept {
+        std::uint64_t const number =
+            bench::detail::leading_number(text).expect("the process prints three counts of instructions");
+        std::size_t const blank = ::fixy::find(text, ' ').value_or(text.size());
+        text = crucible::warden::detail::text_suffix(text, ::fixy::min(blank + 1, text.size()));
+        return number;
+    };
+    std::uint64_t const take = next_number();
+    std::uint64_t const give = next_number();
+    return Instructions{.take = take, .give = give, .round = next_number()};
+}
+
+// Waits for the process that counts the instructions of a cell.
+[[nodiscard]] InstructionsAnswer read_instructions(::fixy::process::ProgramChild child) noexcept {
+    ::fixy::process::ChildReport const report = wait_for(std::move(child));
+    if (report.is_exit_with(kSkipped)) {
+        ::fixy::report(::fixy::Sink::Err, "the instructions are absent, because {}\n",
+                       kIsSanitized ? ::fixy::TextView{"the build has a sanitizer"}
+                                    : ::fixy::TextView{"the host has no counter of them or took it away"});
+        return InstructionsAnswer{};
+    }
+    if (!report.is_exit_with(0)) {
+        ::fixy::report(::fixy::Sink::Err, "the process that counts the instructions failed:\n{}", report.output());
+        return InstructionsAnswer{.has_failed = true};
+    }
+    return InstructionsAnswer{.found = ::fixy::some(parse_instructions(report.output()))};
+}
+
+// The end of the process that counts the system calls of a cell: the count, no
+// count from a host that refuses the trace, or a failure.
+struct CallsAnswer final {
+    ::fixy::Option<std::uint64_t> calls{};
+    bool has_failed = false;
+    ::fixy::FixedArray<std::uint8_t, 7> pad{};
+};
+
+// Waits for the process that counts the system calls of a cell.
+[[nodiscard]] CallsAnswer read_calls(::fixy::process::ProgramChild child) noexcept {
+    ::fixy::process::ChildReport const report = wait_for(std::move(child));
     if (report.is_exit_with(kSkipped)) {
         ::fixy::report(::fixy::Sink::Err, "the host lets no process trace its child, so the system calls are absent\n");
         return CallsAnswer{};
@@ -1028,32 +1139,30 @@ struct CallsAnswer final {
 
 // The most memory that a cell takes, for a tool that runs cells side by side.
 // The factors are rounded up from a run of each cell: a pattern with two sizes
-// keeps the memory of the first one while it takes the second one.  The second
-// process of a cell takes the same memory again, and this one can still hold it.
+// keeps the memory of the first one while it takes the second one.  Each of the
+// three processes of a cell takes at most this memory at the same time.
 [[nodiscard]] std::uint64_t memory_of(Cell const& cell) noexcept {
     std::uint64_t quarters = 5;
     if (cell.pattern == Pattern::three_sizes) quarters = 14;
     if (cell.pattern == Pattern::small_first || cell.pattern == Pattern::small_last
         || cell.pattern == Pattern::survivors || cell.pattern == Pattern::mix || cell.pattern == Pattern::arena)
         quarters = 9;
-    return 2 * (cell.total.raw() / 4 * quarters + 128 * kMebibyte);
+    return 3 * (cell.total.raw() / 4 * quarters + 128 * kMebibyte);
 }
 
-// The expected seconds of a cell, rounded up from runs with twelve cells side by
-// side: a second, the first write of each page of its memory, the writes of its
-// rounds in each of the two processes, and the reads of the counter around each
-// call.
-[[nodiscard]] std::uint64_t seconds_of(Cell const& cell) noexcept {
-    constexpr std::uint64_t kFirstWrites = 600 * kMebibyte;
+// The expected tenths of a second of a cell, rounded up: the longer one of its
+// work and of the reads of the counter, because its processes run at the same
+// time.  The work is the first write of each page and the writes of the rounds.
+// The allocator keeps no span of more than 1 GiB, so each round of such a block
+// writes new pages.
+[[nodiscard]] std::uint64_t tenths_of(Cell const& cell) noexcept {
+    constexpr std::uint64_t kFirstWrites = 140 * kMebibyte;
     constexpr std::uint64_t kWrites = kGibibyte;
-    constexpr std::uint64_t kCountedPairs = 60000;
-    bool const has_small_blocks = cell.pattern == Pattern::small_first || cell.pattern == Pattern::small_last
-                               || cell.pattern == Pattern::survivors;
-    bool const fills_each_round =
-        cell.pattern == Pattern::phase || cell.pattern == Pattern::small_last || cell.pattern == Pattern::three_sizes;
-    std::uint64_t const blocks = cell.total.raw() / (has_small_blocks ? kSmallBytes : cell.size.raw());
-    std::uint64_t const pairs = blocks * (fills_each_round ? rounds_of(cell) : 1) + rounds_of(cell);
-    return 1 + memory_of(cell) / kFirstWrites + 2 * cell.size.raw() * rounds_of(cell) / kWrites + pairs / kCountedPairs;
+    constexpr std::uint64_t kCountedPairs = 7000;
+    std::uint64_t const written = cell.size.raw() * rounds_of(cell);
+    std::uint64_t const fresh = cell.size.raw() > kGibibyte ? written : cell.total.raw();
+    std::uint64_t const counted = has_instructions(cell.pattern) ? takes_of(counted_part(cell)) : 0;
+    return 1 + ::fixy::max(fresh / kFirstWrites + written / kWrites, counted / kCountedPairs);
 }
 
 // The start of each line of JSON.  Each cell has the plain host.
@@ -1066,7 +1175,8 @@ void print_head(Cell const& cell) noexcept {
 [[nodiscard]] int print_list() noexcept {
     for (Cell const& cell : kCells) {
         print_head(cell);
-        bench::print("\"seconds\": {}, \"bytes\": {}, \"threads\": 1}}\n", seconds_of(cell), memory_of(cell));
+        bench::print("\"seconds\": {}.{}, \"bytes\": {}, \"threads\": {}}}\n", tenths_of(cell) / 10,
+                     tenths_of(cell) % 10, memory_of(cell), has_instructions(cell.pattern) ? 3 : 1);
     }
     return 0;
 }
@@ -1111,28 +1221,17 @@ void print_head(Cell const& cell) noexcept {
     return ::fixy::none;
 }
 
-// Runs a cell and prints its record.
-[[nodiscard]] int run_cell(Cell const& cell) noexcept {
-    ::fixy::Option<::fixy::TextView> refusal = refusal_of(cell);
-    if (refusal.is_some()) {
-        ::fixy::report(::fixy::Sink::Err, "the cell does not run: {}\n",
-                       std::move(refusal).expect("the test above found a reason"));
-        return kSkipped;
-    }
-    Counts const counts = Runner{cell, Pass::counts}.run();
-    if (counts.instructions.is_none() && has_instructions(cell.pattern))
-        ::fixy::report(::fixy::Sink::Err, "the instructions are absent, because {}\n",
-                       kIsSanitized ? ::fixy::TextView{"the build has a sanitizer"}
-                                    : ::fixy::TextView{"the host has no counter of them or took it away"});
-    CallsAnswer const answer = read_calls(cell);
-    if (answer.has_failed) return 1;
+// Prints the record of a cell from its three parts, and gives the exit code.
+[[nodiscard]] int print_record(Cell const& cell, Counts const& counts, InstructionsAnswer const& instructions,
+                               CallsAnswer const& answer) noexcept {
+    if (instructions.has_failed || answer.has_failed) return 1;
     print_head(cell);
     bench::print("\"memory\": {{\"peak\": {}, \"mapped_peak\": {}, \"live_peak\": {}, \"held_0s\": {}}}, ", counts.peak,
                  counts.mapped_peak, counts.live_peak, counts.held);
     bench::print("\"work\": {{\"faults\": {}, \"mappings\": {}", counts.faults, counts.mappings);
     answer.calls.match([](std::uint64_t calls) noexcept { bench::print(", \"system_calls\": {}", calls); },
                        []() noexcept {});
-    counts.instructions.match(
+    instructions.found.match(
         [medians = cell.medians](Instructions const& found) noexcept {
             if (medians == Medians::given)
                 bench::print(", \"take_instructions\": {}, \"give_instructions\": {}", found.take, found.give);
@@ -1142,6 +1241,29 @@ void print_head(Cell const& cell) noexcept {
         []() noexcept {});
     bench::print("}}}}\n");
     return 0;
+}
+
+// Runs a cell and prints its record.
+[[nodiscard]] int run_cell(Cell const& cell) noexcept {
+    ::fixy::Option<::fixy::TextView> refusal = refusal_of(cell);
+    if (refusal.is_some()) {
+        ::fixy::report(::fixy::Sink::Err, "the cell does not run: {}\n",
+                       std::move(refusal).expect("the test above found a reason"));
+        return kSkipped;
+    }
+    if (!has_instructions(cell.pattern)) {
+        // The start of a child makes the written pages of this process copy on
+        // write, which start_root counts as page faults.  So the child comes last.
+        Counts const counts = Runner{cell, Pass::memory}.run();
+        return print_record(cell, counts, InstructionsAnswer{}, read_calls(start_self(kCallsArgument, cell)));
+    }
+    // The three processes run at the same time.  Each one has its own memory and
+    // its own counts, so no value sees another process.
+    ::fixy::process::ProgramChild calls = start_self(kCallsArgument, cell);
+    ::fixy::process::ProgramChild instructions = start_self(kInstructionsArgument, cell);
+    Counts const counts = Runner{cell, Pass::memory}.run();
+    InstructionsAnswer const counted = read_instructions(std::move(instructions));
+    return print_record(cell, counts, counted, read_calls(std::move(calls)));
 }
 
 [[nodiscard]] int refuse_arguments(::fixy::TextView reason) noexcept {
@@ -1157,7 +1279,7 @@ void print_head(Cell const& cell) noexcept {
     };
     if (arguments.size() == 1) return print_list();
     bool has_counts = false;
-    bool has_calls = false;
+    ::fixy::TextView part{};
     ::fixy::TextView name{};
     for (std::size_t position = 1; position < arguments.size(); ++position) {
         if (argument(position) == "--list") return print_list();
@@ -1165,18 +1287,20 @@ void print_head(Cell const& cell) noexcept {
             has_counts = true;
         } else if (argument(position) == "--cell") {
             name = argument(++position);
-        } else if (argument(position) == kCallsArgument) {
-            has_calls = true;
+        } else if (argument(position) == kCallsArgument || argument(position) == kInstructionsArgument) {
+            part = argument(position);
             name = argument(++position);
         } else {
             return refuse_arguments("an argument has no meaning");
         }
     }
-    if (has_counts == has_calls) return refuse_arguments("a cell runs only with --counts");
+    if (has_counts == (part.size() != 0)) return refuse_arguments("a cell runs only with --counts");
     ::fixy::Option<Cell> found = cell_named(name);
     if (found.is_none()) return refuse_arguments("the table has no cell of this name");
     Cell const cell = std::move(found).expect("the test above found the cell");
-    return has_calls ? print_calls(cell) : run_cell(cell);
+    if (part == kCallsArgument) return print_calls(cell);
+    if (part == kInstructionsArgument) return print_instructions(cell);
+    return run_cell(cell);
 }
 
 }  // namespace
