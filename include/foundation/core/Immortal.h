@@ -34,8 +34,9 @@
 // Rules
 //   fill builds the T one time, and a second fill ends the process.  The Ref
 //   that fill gives is the read of a holder in the flow of its fill, so that
-//   read needs no test.  A T that states a brand_type gives its Ref that
-//   brand, as to() does, so a holder of automatic storage can keep the Ref.
+//   read needs no test.  The Ref has the brand that to() gives for a T.  A T
+//   that states a brand of its own thus gives its Ref that brand, so a holder
+//   of automatic storage can keep the Ref.
 //   A holder of static storage calls get(), because the rule view-escape
 //   refuses a borrow with no brand of static storage there.  get() of an empty
 //   holder ends the process.  Each check is one test of the address and a
@@ -118,8 +119,8 @@ public:
     ~Immortal() = default;
 
     // Builds the T from the arguments in the storage, and gives the T as a Ref
-    // with the brand of T, or the fresh brand of the call for a T that states
-    // no brand (the rules).  A holder that holds a T ends the process.
+    // with the brand that to() gives for a T (the rules).  A holder that holds a
+    // T ends the process.
     template <class... Args, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
         requires std::is_nothrow_constructible_v<T, Args&&...>
     Ref<T, carrier_brand_t<T, Fresh>> fill(Args&&... args) noexcept {

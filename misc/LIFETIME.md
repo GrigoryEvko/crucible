@@ -33,7 +33,7 @@ The table shows the usual order. Two lives have an order in the types only when 
 
 `DefaultBrand` names no life. It outlives nothing.
 
-A brand is a proof only when a door of that life gave the object its place. The class of an object can state the brand of an outer call, or of static storage, while the object itself is a local one. Thus, a borrow of such an object gets the brand of its own call.
+A brand is a proof only when a door of that life gave the object its place. The class of an object can state the brand of an outer call, or of static storage, while the object itself is a local one. Thus, no borrow of such an object gets the brand that its class states.
 
 ## Shortest life first
 

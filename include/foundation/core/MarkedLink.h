@@ -71,12 +71,17 @@ enum class NoMark : std::uint8_t {
 // alignment of T, so no address of an object of T equals a mark word.  The brand
 // is one of the object itself (BrandStatement of foundation/core/Ref.h).  A link
 // names an object of the frame of its poster, so a Ref of it with the brand of an
-// arena would tell a false place, and an arena would keep that Ref.
+// arena would tell a false place, and an arena would keep that Ref.  A Ref with the
+// brand of static storage would tell that the object never ends, and a static would
+// keep that Ref.  The last clause does not replace the clause before it:
+// BrandStatement::of_object is also the statement of a class that only an arena of
+// its tag builds.
 template <class T, class Mark>
 concept MarkedLinkTarget =
     ::foundation::brand::IsBranded<T> && std::is_object_v<T> && ::foundation::reflect::DenseEnum<Mark>
     && ::foundation::reflect::enum_count<Mark> < alignof(T)
-    && detail::arena_brand_kind_(^^::foundation::brand::brand_of_t<T>) == detail::ArenaBrandKind::none;
+    && detail::arena_brand_kind_(^^::foundation::brand::brand_of_t<T>) == detail::ArenaBrandKind::none
+    && detail::brand_statement_v<std::remove_cv_t<T>> == detail::BrandStatement::of_object;
 
 template <class T, class Mark>
     requires MarkedLinkTarget<T, Mark>

@@ -8,7 +8,9 @@
 // of an object that has one.  An object that states a scope brand can be a
 // local of an inner call.  So it gets a brand that names the scope and is not the
 // brand of the scope (ScopedObjectBrand), unless only an arena of that call
-// builds the objects of its class.  The brand is the last template parameter of
+// builds the objects of its class.  An object that states the brand of static
+// storage can be a local too, so it gets a fresh brand, and only ref_of_static
+// gives that brand.  The brand is the last template parameter of
 // to(), after a pack that refuses each explicit argument, so a caller cannot
 // claim a brand for an object by spelling it.  to() of a temporary is
 // deleted, because the Ref dangles at the end of the full expression.
@@ -145,6 +147,13 @@ concept RefTarget = std::is_object_v<T> && !std::is_array_v<T> && !std::is_volat
 
 template <RefTarget T, ::foundation::brand::IsBrand Brand = ::foundation::brand::DefaultBrand>
 class Ref;
+
+// The brand of a Ref that ref_of_static gives.  The template argument of that door
+// names an object of static storage, which lives for the whole process, so such a Ref
+// never dangles.  Only that door gives the brand.  A class can state it as its
+// brand_type, but the statement proves no static storage, because code can build a
+// local object of the class (BrandStatement::of_process).
+struct StaticStorageBrand final {};
 
 namespace detail {
 
@@ -402,6 +411,10 @@ enum class BrandStatement : unsigned char {
     // inner call, which ends before the call of the brand.  So a door gives the
     // object a ScopedObjectBrand.
     of_call,
+    // The brand of static storage.  Code can build a local object of a class that
+    // states it, and only ref_of_static proves that an object is static.  So a door
+    // gives the object a fresh brand.
+    of_process,
     // The tag of an arena, stated by a class whose objects other code builds too.
     unproven,
 };
@@ -416,12 +429,20 @@ struct BuiltByStatedArenaTest final {
     consteval BuiltByStatedArenaTest(Class*) noexcept {}
 };
 
+// True for the brand of static storage.  A class can state the brand with a cv
+// qualifier, and the quarantine plugin reads that form as the same brand.
+[[nodiscard]] consteval bool is_process_brand_(std::meta::info brand) {
+    return std::meta::dealias(std::meta::remove_cv(brand)) == ^^StaticStorageBrand;
+}
+
 // The statement of a carrier class with no cv qualifier and no reference, whose
 // brand_type is the brand.  The read is a function and no template, so each
 // carrier costs the instantiation of brand_statement_v alone.
 [[nodiscard]] consteval BrandStatement read_brand_statement_(std::meta::info carrier, std::meta::info brand) {
     ArenaBrandKind const kind = arena_brand_kind_(brand);
-    if (kind == ArenaBrandKind::none) return BrandStatement::of_object;
+    if (kind == ArenaBrandKind::none) {
+        return is_process_brand_(brand) ? BrandStatement::of_process : BrandStatement::of_object;
+    }
     bool const is_owner = ::foundation::reflect::carries_annotation(carrier, ^^::foundation::brand::branded_arena)
                        && ::foundation::reflect::is_class_of_the_base_(carrier);
     if (is_owner) return BrandStatement::of_owner;
@@ -451,19 +472,20 @@ struct ScopedObjectBrand final {};
 // outside an arena builds, such as a channel or the state of a pool.  It is
 // ScopedObjectBrand for a scope brand, and Brand for each other brand.  A holder
 // that keeps such a borrow in a member names its type with this alias, and to()
-// gives a Ref of that type (carrier_brand_t).
+// gives a Ref of that type (carrier_brand_t).  For the brand of static storage to()
+// gives a fresh brand, so a holder on that brand does not compile.
 template <class Brand>
 using stated_brand_t = std::conditional_t<detail::arena_brand_kind_(^^Brand) == detail::ArenaBrandKind::call,
                                           ScopedObjectBrand<Brand>, Brand>;
 
 // The brand that a door gives for an object of Carrier: the brand that the class
 // states, when the statement proves it, and the fresh brand of the call for each
-// other class and for an owner of an arena tag.  A class that states an arena tag
-// as its brand_type must have only constructors that an arena of the tag calls
-// (ArenaBuildKey), because the tag tells that the object lives in an arena.  A
-// class that states a scope brand can have other constructors.  Then its brand
-// tells the call of its objects and not the place of one, so the door gives a
-// ScopedObjectBrand.
+// other class, for an owner of an arena tag and for a class that states the brand of
+// static storage.  A class that states an arena tag as its brand_type must have only
+// constructors that an arena of the tag calls (ArenaBuildKey), because the tag tells
+// that the object lives in an arena.  A class that states a scope brand can have
+// other constructors.  Then its brand tells the call of its objects and not the
+// place of one, so the door gives a ScopedObjectBrand.
 template <class Carrier, class Fresh>
 struct carrier_brand {
     using type = Fresh;
@@ -604,13 +626,6 @@ public:
     [[nodiscard]] constexpr T& operator*() const noexcept { return *object_; }
     [[nodiscard]] constexpr T* operator->() const noexcept { return object_; }
 };
-
-// The brand of a Ref that ref_of_static gives.  The template
-// argument of that door names an object of static storage, which lives for
-// the whole process, so such a Ref never dangles.  to() gives the brand that
-// the type of an object states, so a type that states this brand as its
-// brand_type gets it for a local object too.
-struct StaticStorageBrand final {};
 
 // The type of a Box: an object type that is not an array and not
 // cv-qualified.  The type can be one that is only declared, so a Box can be

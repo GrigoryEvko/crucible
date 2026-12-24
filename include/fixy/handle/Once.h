@@ -235,8 +235,8 @@ public:
         requires(End == detail::LazyEnd::never)
     = default;
 
-    // Builds the value one time, and gives it as a Ref with the brand of T,
-    // or the fresh brand of the call for a T that states no brand.  The call
+    // Builds the value one time, and gives it as a Ref with the brand that to()
+    // gives for a T (carrier_brand_t of foundation/core/Ref.h).  The call
     // returns after the build, so the read of the value needs no test.  The
     // pack refuses each explicit argument, so no caller names the brand.  A
     // call that loses runs no f, and no call consumes f, so f holds no linear

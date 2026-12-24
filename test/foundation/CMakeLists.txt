@@ -5214,6 +5214,11 @@ foundation_neg_compile_test(neg_core_epoch_build_array_of_erased_refs
 foundation_neg_compile_test(neg_core_epoch_build_array_linear_make
   "use of deleted function .void foundation::alloc::Epoch<Brand>::build_array\\(this foundation::alloc::Epoch<Brand>&, Marker, foundation::core::ElementCount, Make&&\\) \\[with T = int. .*Brand = foundation::alloc::EpochOf<Owner::Scratch>.*\\]."
   "the body holds a linear value by value, and the door calls it with no consume")
+# A class that states the brand of static storage can have local objects, so to()
+# gives an object of it a fresh brand, which is not the brand of static storage.
+foundation_neg_compile_test(neg_core_to_of_a_stated_static_brand
+  "could not convert .foundation::core::to<, const .anonymous.::Table>\\(table\\). from .Ref<.*foundation::core::<lambda\\(\\)>>. to "
+  "to .Ref<.*foundation::core::StaticStorageBrand>.")
 # A class that states an arena tag gives a Ref of the tag for each object, so only
 # an arena of the tag builds one.  The doors refuse each other class that states the
 # tag, and the key of the build does not leave its constructor: a member, a static,

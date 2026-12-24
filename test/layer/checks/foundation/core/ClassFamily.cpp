@@ -105,6 +105,20 @@ static_assert(opens_try<Sum, Shape&> && opens_try<Sum, Shape const&> && opens_ex
 static_assert(!opens_try<Sum, Shape> && !opens_try<Sum, Shape const> && !opens_expect<Sum, Shape>);
 static_assert(!opens_try<Stray, Shape&> && !opens_expect<Stray, Shape&> && !opens_try<Shape, Shape&>);
 
+// A member class that states the brand of static storage states no proven brand,
+// because code can build a local object of it.  So no door gives a Ref of it.
+struct StatesStatic;
+struct[[= family_base{}]] BaseOfStatic {
+    BaseOfStatic(BaseOfStatic const&) = delete("no copy");
+    ShapeKind kind{};
+    using class_family = ClassFamily<&BaseOfStatic::kind, ShapeKind::leaf, family_member<ShapeKind::sum, StatesStatic>>;
+};
+struct StatesStatic : BaseOfStatic {
+    using brand_type = StaticStorageBrand;
+};
+static_assert(StatesClassFamily<BaseOfStatic> && !FamilyMemberOf<StatesStatic, BaseOfStatic>);
+static_assert(!opens_try<StatesStatic, BaseOfStatic const&> && !opens_expect<StatesStatic, BaseOfStatic const&>);
+
 // Statements that do not hold.  Each one refuses each door.
 struct OtherBase;
 struct OtherMember;

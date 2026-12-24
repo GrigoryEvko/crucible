@@ -12,11 +12,15 @@
 #include <fixy/check/Check.h>
 #include <foundation/core/MarkedLink.h>
 #include <fixy/os/ThreadTasks.h>
+#include <foundation/Brand.h>
+#include <foundation/ByteSeal.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/Ref.h>
 #include <foundation/effects/Effect.h>
 
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 
 namespace {
@@ -43,6 +47,32 @@ enum class SlotMark : std::uint8_t {
 
 using Link = cc::MarkedLink<Request, cc::NoMark>;
 using MarkedSlotLink = cc::MarkedLink<Request, SlotMark>;
+
+// A target states a brand of its own objects.  The brand of static storage, also with
+// a const, and the tag of an arena tell the place of an object, and a link proves no
+// place.  to() gives the tag for an object of a class that only an arena of the tag
+// builds, but a marked link refuses that class too.
+template <class Brand>
+struct StatesBrand {
+    using brand_type = Brand;
+    std::uint64_t question = 0;
+};
+struct[[= ::foundation::brand::arena_family_brand{}]] Family final {};
+class BuiltByArena final {
+    std::uint64_t question_ = 0;
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+
+public:
+    using brand_type = Family;
+    explicit BuiltByArena(core::ArenaBuildKey<Family, BuiltByArena> /*key*/) noexcept {}
+    BuiltByArena(BuiltByArena const&) = delete("the object stays in its arena");
+    BuiltByArena(BuiltByArena&&) = delete("the object stays in its arena");
+};
+static_assert(cc::MarkedLinkTarget<StatesBrand<RequestBrand>, cc::NoMark>);
+static_assert(!cc::MarkedLinkTarget<StatesBrand<core::StaticStorageBrand>, cc::NoMark>);
+static_assert(!cc::MarkedLinkTarget<StatesBrand<core::StaticStorageBrand const>, cc::NoMark>);
+static_assert(std::is_same_v<decltype(core::to(std::declval<BuiltByArena&>())), core::Ref<BuiltByArena, Family>>);
+static_assert(!cc::MarkedLinkTarget<BuiltByArena, cc::NoMark>);
 
 // The arm of match that a word takes.
 enum class Arm : std::uint8_t {

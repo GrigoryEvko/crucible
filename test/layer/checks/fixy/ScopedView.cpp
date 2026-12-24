@@ -50,6 +50,13 @@ namespace detail::scoped_view_self_test {
 }
 static_assert(mints_brand());
 
+// A carrier that states the brand of static storage can be a local object, so its
+// view takes the fresh brand of the mint.
+struct sv_static_carrier {
+    using brand_type = ::foundation::core::StaticStorageBrand;
+};
+static_assert(std::is_same_v<view_brand_t<sv_static_carrier, sv_brand_a>, sv_brand_a>);
+
 // ── The gate answers at the call, not inside the header ──────────────
 //
 // Without CarrierDeclaresViewState, each refused pair below would

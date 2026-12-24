@@ -571,6 +571,15 @@ consteval bool gives_an_object_of_a_call_no_brand_of_the_call() {
 }
 static_assert(gives_an_object_of_a_call_no_brand_of_the_call());
 
+// A class can state the brand of static storage, and its objects can be local.  So a
+// door gives an object of it a fresh brand, also when the class states the brand with
+// a const, which the quarantine plugin admits into a static too.
+static_assert(brand_statement_v<StatesCall<StaticStorageBrand>> == BrandStatement::of_process);
+static_assert(brand_statement_v<StatesCall<StaticStorageBrand const>> == BrandStatement::of_process);
+static_assert(std::is_same_v<carrier_brand_t<StatesCall<StaticStorageBrand>, NoMarker>, NoMarker>);
+static_assert(std::is_same_v<carrier_brand_t<StatesCall<StaticStorageBrand> const&, NoMarker>, NoMarker>);
+static_assert(std::is_same_v<carrier_brand_t<StatesCall<StaticStorageBrand const>, NoMarker>, NoMarker>);
+
 // The target gate.
 static_assert(RefTarget<int>);
 static_assert(RefTarget<int const>);
