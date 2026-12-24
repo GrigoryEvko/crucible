@@ -24,24 +24,15 @@
 //   slab.  A wrong choice costs time and changes no result.
 //
 //   The checks of the window, of the chunk and of the class run each time that a
-//   walk opens a slab.  A release of the erased path gives a raw word (the types
-//   of the typed door forbid each bad release, design 12), so the other checks
-//   run for each block.  In a stretch, one compare of the offset of the block in
-//   the slab with the end of its last slot ends the stretch, and the checks of
-//   the next stretch decide what the block is.  Then one multiply gives the
-//   slot, and the low word of the same product checks the first byte of a slot
-//   (the slot of an offset of foundation/alloc/Metadata.h).  One test of the bit
-//   finds a second release.  A second release of one block in one run finds the
-//   bit that the first one set, in the open word or in the bitmap.  Complexity:
-//   O(n) for n blocks, and the moves of the slab heaps.
-//
-//   A bin with no erased mark holds only blocks of the local release, whose
-//   type proves the first byte of a slot and one release (the erased mark of
-//   foundation/alloc/HeapFront.h).  Its give-back runs the instance
-//   each_slab, with no multiply check of the slot start and no test of the
-//   bit before it sets it.  The checks of the window, the chunk and the
-//   class of each slab stay, and so does the compare that finds the end of a
-//   slab, because each walk needs it.
+//   walk opens a slab, and the other checks run for each block (the checks of a
+//   release of foundation/alloc/HeapFront.h).  In a stretch, one compare of the
+//   offset of the block in the slab with the end of its last slot ends the
+//   stretch, and the checks of the next stretch decide what the block is.  Then
+//   one multiply gives the slot, and the low word of the same product checks the
+//   first byte of a slot (the slot of an offset of foundation/alloc/Metadata.h).
+//   One test of the bit finds a second release.  A second release of one block
+//   in one run finds the bit that the first one set, in the open word or in the
+//   bitmap.  Complexity: O(n) for n blocks, and the moves of the slab heaps.
 
 #include <foundation/alloc/HeapState.h>
 
@@ -127,20 +118,15 @@ constexpr UnitIndex kFirstUnit{core::StaticIndex<0>{}};
 
 }  // namespace
 
-void HeapFront::flush_(SizeClass size_class, AddressWord block, detail::ReleaseKind kind) noexcept {
+void HeapFront::flush_(SizeClass size_class, AddressWord word) noexcept {
     if (is_sentinel(*this)) {
-        HeapFront& front = detail::claim_calling_heap_().front_;
-        if (kind == detail::ReleaseKind::erased) {
-            front.release(size_class, block);
-        } else {
-            front.release_local_(size_class, block);
-        }
+        detail::claim_calling_heap_().front_.release_word_(size_class, word);
         return;
     }
-    HeapState::behind(*this).flush_bin_(size_class, block, kind);
+    HeapState::behind(*this).flush_bin_(size_class, word);
 }
 
-void HeapState::flush_bin_(SizeClass size_class, AddressWord block, detail::ReleaseKind kind) noexcept {
+void HeapState::flush_bin_(SizeClass size_class, AddressWord word) noexcept {
     // A child of a fork with no hook repairs before its first drain.
     detail::repair_after_fork_();
     count_slow_path_(core::Option<SizeClass>::some(size_class));
@@ -148,26 +134,20 @@ void HeapState::flush_bin_(SizeClass size_class, AddressWord block, detail::Rele
     // stays short for the next refill (the waiting envelopes).
     static_cast<void>(sort_linked_inbox_(core::none));
     HeapFront::Bin& bin = front_.bins_[size_class.row().raw()];
-    auto* const full_begin = __builtin_bit_cast(AddressWord*, bin.full_limit - detail::BinHead::mark_mask);
+    auto* const full_begin = __builtin_bit_cast(AddressWord*, bin.full_begin);
     auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);
     auto const capacity = static_cast<std::size_t>(empty_end - full_begin);
     std::size_t const given = capacity / 2;
     std::size_t const kept = capacity - given;
-    detail::BlockChecks const checks = checks_of_(bin);
-    give_back_marked_(checks, size_class, empty_end - given, core::ElementCount{given});
+    give_back_words_(size_class, empty_end - given, core::ElementCount{given});
     // The newer half moves up to end at empty_end.  The run moves up, so the
     // copy starts at its last word.
     for (std::size_t index = kept; index-- > 0;) {
         full_begin[given + index] = full_begin[index];
     }
     AddressWord* const head = full_begin + given - 1;
-    *head = block;
-    // The newer half keeps each word of an erased release that it held, so
-    // the mark stays, and an erased block sets it.
-    bool const has_mark = checks == detail::BlockChecks::each_block || kind == detail::ReleaseKind::erased;
-    bin.head = core::mint_marked_address<detail::BinHeadTag, detail::BinMark>(__builtin_bit_cast(std::uint64_t, head))
-                   .expect("a word of a bin stack is 8 bytes, so its address has no mark bit")
-                   .with_mark(has_mark ? detail::BinMark::erased : detail::BinMark::none);
+    *head = word;
+    bin.head = __builtin_bit_cast(std::uint64_t, head);
 }
 
 void HeapState::shrink_idle_bins_() noexcept {
@@ -175,26 +155,21 @@ void HeapState::shrink_idle_bins_() noexcept {
         if (active_classes_.test(key)) continue;
         SizeClass const size_class = SizeClass::of_key(key);
         HeapFront::Bin& bin = front_.bins_[size_class.row().raw()];
-        auto* const top = __builtin_bit_cast(AddressWord*, bin.head.address());
+        auto* const top = __builtin_bit_cast(AddressWord*, bin.head);
         auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);
         std::size_t const count =
             core::narrow<std::size_t>(empty_end - top).expect("the top of a bin stack lies at or below its empty end");
         std::size_t const given = count / 2;
         if (given == 0) continue;
-        // The older half lies next to empty_end, and it goes back with the
-        // checks of the bin.  The newer half moves up to end at empty_end.
-        // The run moves up, so the copy starts at its last word.
-        give_back_marked_(checks_of_(bin), size_class, empty_end - given, core::ElementCount{given});
+        // The older half lies next to empty_end, and it goes back.  The newer
+        // half moves up to end at empty_end.  The run moves up, so the copy
+        // starts at its last word.
+        give_back_words_(size_class, empty_end - given, core::ElementCount{given});
         std::size_t const kept = count - given;
         for (std::size_t index = kept; index-- > 0;) {
             top[given + index] = top[index];
         }
-        // The kept half keeps each word of an erased release that it held,
-        // so the mark stays as it is.
-        bin.head = core::mint_marked_address<detail::BinHeadTag, detail::BinMark>(
-                       __builtin_bit_cast(std::uint64_t, top + given))
-                       .expect("a word of a bin stack is 8 bytes, so its address has no mark bit")
-                       .with_mark(bin.head.mark());
+        bin.head = __builtin_bit_cast(std::uint64_t, top + given);
     }
 }
 
@@ -204,34 +179,28 @@ void HeapState::flush_bins() noexcept {
     for (SizeClassKey const key : core::IndexRange<kSizeClassCount>{}) {
         SizeClass const size_class = SizeClass::of_key(key);
         HeapFront::Bin& bin = front_.bins_[size_class.row().raw()];
-        auto* const top = __builtin_bit_cast(AddressWord*, bin.head.address());
-        auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);
-        auto const count = static_cast<std::size_t>(empty_end - top);
-        if (count != 0) give_back_marked_(checks_of_(bin), size_class, top, core::ElementCount{count});
-        // The bin is empty, and its head has no mark.
-        bin.head = core::mint_marked_address<detail::BinHeadTag, detail::BinMark>(bin.empty_end)
-                       .expect("the end of a bin stack is 8 bytes past a word, so it has no mark bit");
+        core::ElementCount const count = front_.bin_blocks(size_class);
+        if (count.raw() != 0) give_back_words_(size_class, __builtin_bit_cast(AddressWord const*, bin.head), count);
+        bin.head = bin.empty_end;
     }
 }
 
 namespace detail {
 
-// The two walks of the give-back of a run, with one instance of each for each
-// set of checks of a block (the give-back of a run, and the erased mark).  Each
-// instance is a function of its own, so test/shape/check_alloc_loops.py reads
-// the loop of each instance of the stretches.  foundation/alloc/HeapState.h
-// declares the door, and HeapState befriends it.
+// The two walks of the give-back of a run (the give-back of a run).  Each walk
+// is a function of its own, so test/shape/check_alloc_loops.py reads the loop of
+// the stretches.  foundation/alloc/HeapState.h declares the door, and HeapState
+// befriends it.
 struct GiveBackDoor {
     // Gives the count blocks of the class from first back to their slabs of the
     // heap, through the walk that the first blocks choose.  Complexity: O(n) for
     // n blocks.
-    template <BlockChecks Checks>
     [[gnu::always_inline]] static inline void
     give_back_run(HeapState& heap, SizeClass size_class, AddressWord const* first, core::ElementCount count) noexcept {
         if (is_scattered(size_class, first, count.raw())) {
-            give_back_steps_<Checks>(heap, size_class, first, count.raw());
+            give_back_steps_(heap, size_class, first, count.raw());
         } else {
-            give_back_stretches_<Checks>(heap, size_class, first, count.raw());
+            give_back_stretches_(heap, size_class, first, count.raw());
         }
     }
 
@@ -246,10 +215,8 @@ private:
     [[nodiscard, gnu::always_inline]] static inline bool is_scattered(SizeClass size_class, AddressWord const* first,
                                                                       std::size_t count) noexcept;
 
-    template <BlockChecks Checks>
     [[gnu::noinline]] static void give_back_stretches_(HeapState& heap, SizeClass size_class, AddressWord const* first,
                                                        std::size_t count) noexcept;
-    template <BlockChecks Checks>
     [[gnu::noinline]] static void give_back_steps_(HeapState& heap, SizeClass size_class, AddressWord const* first,
                                                    std::size_t count) noexcept;
 
@@ -261,14 +228,11 @@ private:
 
 }  // namespace detail
 
-void HeapState::give_back_marked_(detail::BlockChecks checks, SizeClass size_class, AddressWord const* first,
-                                  core::ElementCount count) noexcept {
+void HeapState::give_back_words_(SizeClass size_class, AddressWord const* first, core::ElementCount count) noexcept {
     if (is_large_class(size_class)) {
         give_back_large_(size_class, first, count);
-    } else if (checks == detail::BlockChecks::each_block) {
-        detail::GiveBackDoor::give_back_run<detail::BlockChecks::each_block>(*this, size_class, first, count);
     } else {
-        detail::GiveBackDoor::give_back_run<detail::BlockChecks::each_slab>(*this, size_class, first, count);
+        detail::GiveBackDoor::give_back_run(*this, size_class, first, count);
     }
 }
 
@@ -345,34 +309,28 @@ struct detail::GiveBackDoor::RunFacts final {
     }
 
     // The slot of a block at an offset in its slab.  An offset past the last
-    // slot ends the process, and with each_block, so does an offset that is no
-    // first byte of a slot.  A slab has at most 4096 slots, so the word of a slot
-    // is below kSlabBitmapWords, and mask() of it gives the word itself.
-    template <BlockChecks Checks>
+    // slot ends the process, and so does an offset that is no first byte of a
+    // slot.  A slab has at most 4096 slots, so the word of a slot is below
+    // kSlabBitmapWords, and mask() of it gives the word itself.
     [[nodiscard, gnu::always_inline]] inline std::uint64_t slot_at(AddressWord block,
                                                                    std::uint64_t in_slab) const noexcept {
         if (in_slab >= slot_span) [[unlikely]] {
             die_inside_slot(BadRelease{block, self, size_class});
         }
         SlotProduct const product = slot_product(slots, core::ByteCount{in_slab});
-        if constexpr (Checks == BlockChecks::each_block) {
-            if (!product.is_slot_start(slots)) [[unlikely]] {
-                die_inside_slot(BadRelease{block, self, size_class});
-            }
+        if (!product.is_slot_start(slots)) [[unlikely]] {
+            die_inside_slot(BadRelease{block, self, size_class});
         }
         return product.slot();
     }
 
-    // The word of a bitmap after the slot is free.  With each_block, a slot that
-    // is free already ends the process.
-    template <BlockChecks Checks>
+    // The word of a bitmap after the slot is free.  A slot that is free already
+    // ends the process.
     [[nodiscard, gnu::always_inline]] inline std::uint64_t with_free_slot(std::uint64_t bits, AddressWord block,
                                                                           std::uint64_t slot) const noexcept {
         std::uint64_t const bit = std::uint64_t{1} << (slot & 63);
-        if constexpr (Checks == BlockChecks::each_block) {
-            if ((bits & bit) != 0) [[unlikely]] {
-                die_second_release(BadRelease{block, self, size_class});
-            }
+        if ((bits & bit) != 0) [[unlikely]] {
+            die_second_release(BadRelease{block, self, size_class});
         }
         return bits | bit;
     }
@@ -419,7 +377,6 @@ void detail::GiveBackDoor::add_free_slots_(HeapState& heap, RunFacts const& fact
     }
 }
 
-template <detail::BlockChecks Checks>
 void detail::GiveBackDoor::give_back_stretches_(HeapState& heap, SizeClass size_class, AddressWord const* first,
                                                 std::size_t count) noexcept {
     RunFacts const facts = RunFacts::of(heap, size_class);
@@ -429,13 +386,13 @@ void detail::GiveBackDoor::give_back_stretches_(HeapState& heap, SizeClass size_
         auto const meta = facts.slab_records.at(slab);
         std::uint64_t const slab_address = facts.first_byte_of(slab);
         AddressWord block = first[index];
-        std::uint64_t slot = facts.slot_at<Checks>(block, static_cast<std::uint64_t>(block) - slab_address);
+        std::uint64_t slot = facts.slot_at(block, static_cast<std::uint64_t>(block) - slab_address);
         BitmapWordIndex open = BitmapWordIndex::mask(slot >> 6);
         auto bits = static_cast<std::uint64_t>(meta->bitmap_word(open));
         auto summary = static_cast<std::uint64_t>(meta->summary());
         std::size_t const begin = index;
         for (;;) {
-            bits = facts.with_free_slot<Checks>(bits, block, slot);
+            bits = facts.with_free_slot(bits, block, slot);
             ++index;
             if (index == count) break;
             // One compare ends the stretch: the next block lies outside the slots
@@ -443,7 +400,7 @@ void detail::GiveBackDoor::give_back_stretches_(HeapState& heap, SizeClass size_
             block = first[index];
             std::uint64_t const in_slab = static_cast<std::uint64_t>(block) - slab_address;
             if (in_slab >= facts.slot_span) break;
-            slot = facts.slot_at<Checks>(block, in_slab);
+            slot = facts.slot_at(block, in_slab);
             // A word holds 64 slots, so the word changes at most one time in 64
             // blocks in the order of their slots.
             std::uint64_t const word = slot >> 6;
@@ -461,7 +418,6 @@ void detail::GiveBackDoor::give_back_stretches_(HeapState& heap, SizeClass size_
     }
 }
 
-template <detail::BlockChecks Checks>
 void detail::GiveBackDoor::give_back_steps_(HeapState& heap, SizeClass size_class, AddressWord const* first,
                                             std::size_t count) noexcept {
     RunFacts const facts = RunFacts::of(heap, size_class);
@@ -470,10 +426,10 @@ void detail::GiveBackDoor::give_back_steps_(HeapState& heap, SizeClass size_clas
         SlabBuilt const slab = facts.slab_of(block);
         auto const meta = facts.slab_records.at(slab);
         std::uint64_t const in_slab = static_cast<std::uint64_t>(block) - facts.first_byte_of(slab);
-        std::uint64_t const slot = facts.slot_at<Checks>(block, in_slab);
+        std::uint64_t const slot = facts.slot_at(block, in_slab);
         BitmapWordIndex const word = BitmapWordIndex::mask(slot >> 6);
         auto const bits = static_cast<std::uint64_t>(meta->bitmap_word(word));
-        meta->set_bitmap_word(word, SlotBits{facts.with_free_slot<Checks>(bits, block, slot)});
+        meta->set_bitmap_word(word, SlotBits{facts.with_free_slot(bits, block, slot)});
         auto const summary = static_cast<std::uint64_t>(meta->summary());
         meta->set_summary(SummaryBits{summary | (std::uint64_t{1} << word.raw())});
         add_free_slots_(heap, facts, slab, 1);

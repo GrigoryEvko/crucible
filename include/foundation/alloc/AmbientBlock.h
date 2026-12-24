@@ -35,8 +35,8 @@
 //   A wrong count names another class or another kind of block.  A block in
 //   the bin of a wrong class goes to a later owner of that class, which can
 //   then write past its slot.  A flush of the bin before that ends the
-//   process, because the ambient release sets the erased mark, and the flush
-//   then compares each block with the record of its slab.  A count past 2 MiB
+//   process, because the flush compares each block with the record of its slab
+//   (the checks of a release of foundation/alloc/HeapFront.h).  A count past 2 MiB
 //   for a slot finds no span, and the count of a slot for a span names an
 //   address outside the window.  Each of the two ends the process at the
 //   release.

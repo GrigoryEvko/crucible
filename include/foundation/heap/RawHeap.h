@@ -6,7 +6,7 @@
 //   RawHeap::allocate(test, heap, c)       one block of the class c from the
 //                                          bin of the class, as a raw word
 //   RawHeap::release(test, heap, c, block) a raw word back into the bin of its
-//                                          class, with the erased mark
+//                                          class
 //   RawHeap::release_any(test, heap, c, block)
 //                                          a raw word back to the heap of its
 //                                          chunk (the ambient free)
@@ -75,8 +75,7 @@ public:
         return ::foundation::alloc::detail::RawHeapDoor::allocate_(heap, size_class);
     }
 
-    // A raw word back into the bin of its class, with the erased mark (the
-    // erased release).  Complexity: O(1).
+    // A raw word back into the bin of its class.  Complexity: O(1).
     [[gnu::always_inline]] static void release(::foundation::effects::Test const& test,
                                                ::foundation::alloc::HeapState& heap,
                                                ::foundation::alloc::SizeClass size_class,

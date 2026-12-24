@@ -22,8 +22,8 @@
 //   - A census runs in a loop while a second thread claims chunks for its
 //     own heap.  Under ThreadSanitizer, no read of an owner entry races
 //     with its write.
-//   - On aarch64, a block with a tag byte goes back through the erased
-//     release and the ambient free, and the flush takes it.
+//   - On aarch64, a block with a tag byte goes back through the raw release
+//     and the ambient free, and the flush takes it.
 //   - In a child process, each with releases after the bad one that fill the
 //     bin and force a flush with the bad address in its older half: a second
 //     release of one block dies, also with a block of a second slab between
@@ -447,7 +447,7 @@ void census_beside_a_claim_of_chunks(TestRunnerCtx const& test) {
 }
 
 // A block of the heap with a tag byte, as MTE and HWASan give on aarch64,
-// goes back through the erased release and the ambient free, and the flush
+// goes back through the raw release and the ambient free, and the flush
 // takes each word as the block of the heap.  x86-64 has no tag byte: a
 // tagged address faults there, and the window test refuses it.
 void tagged_block_goes_back_to_its_heap(TestRunnerCtx const& test) {
@@ -479,6 +479,42 @@ void bad_releases_die_at_the_flush(TestRunnerCtx const& test) {
                 take_blocks(heap, size_class, blocks);
                 release_raw(heap, size_class, blocks.blocks.at(held_at(0)));
                 fill_and_flush(heap, size_class, blocks, held_at(0));
+            });
+        },
+        "a double free");
+    // A second release of a block whose first release an earlier flush gave back:
+    // the bit of its slot is set before the run.
+    expect_dies(
+        test,
+        [] noexcept {
+            core::Box<Held> held = core::mint_box<Held>(::foundation::effects::testing::test().alloc);
+            held = core::with_mut(std::move(held), [](Held& blocks) noexcept {
+                alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
+                alloc::SizeClass const size_class = class_of(1);
+                take_blocks(heap, size_class, blocks);
+                release_raw(heap, size_class, blocks.blocks.at(held_at(0)));
+                heap.flush_bins();
+                fill_and_flush(heap, size_class, blocks, held_at(0));
+            });
+        },
+        "a double free");
+    // A second release of one block, with a block of another word of the bitmap
+    // between the two releases.  The class 1 has 64 slots in each word, so the
+    // blocks 0 and 64 of a fresh slab lie in two words.  One stretch then opens
+    // the word of the block 0 two times, and the second copy finds the bit that
+    // the first one wrote.
+    expect_dies(
+        test,
+        [] noexcept {
+            core::Box<Held> held = core::mint_box<Held>(::foundation::effects::testing::test().alloc);
+            held = core::with_mut(std::move(held), [](Held& blocks) noexcept {
+                alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
+                alloc::SizeClass const size_class = class_of(1);
+                take_blocks(heap, size_class, blocks);
+                release_raw(heap, size_class, blocks.blocks.at(held_at(0)));
+                release_raw(heap, size_class, blocks.blocks.at(held_at(64)));
+                release_raw(heap, size_class, blocks.blocks.at(held_at(0)));
+                fill_and_flush(heap, size_class, blocks, held_at(1));
             });
         },
         "a double free");

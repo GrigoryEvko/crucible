@@ -221,7 +221,7 @@ struct RefillDoor {
         }
         HeapState& heap = HeapState::behind(front);
         HeapFront::Bin const& bin = front.bins_[size_class.row().raw()];
-        if (bin.head.word() < bin.empty_end) return front.allocate(size_class);
+        if (bin.head < bin.empty_end) return front.allocate(size_class);
         core::Option<TakeRefusal> refused = core::none;
         AddressWord const block = refill(heap, size_class, [&refused](TakeRefusal refusal) noexcept {
             refused = core::some(refusal);
@@ -260,14 +260,13 @@ struct RefillDoor {
         HeapFront::Bin& bin = heap.front_.bins_[size_class.row().raw()];
         // A bin holds at least two addresses, so the half is at least one.
         auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);
-        auto* const full_begin = __builtin_bit_cast(AddressWord*, bin.full_limit - BinHead::mark_mask);
+        auto* const full_begin = __builtin_bit_cast(AddressWord*, bin.full_begin);
         // The waiting envelopes of the class come first: their words fill the
-        // empty bin with no bitmap work, and they are raw words of an ambient
-        // free, so the bin gets the erased mark (the waiting envelopes).
+        // empty bin with no bitmap work (the waiting envelopes).
         std::size_t const from_envelopes = heap.take_from_envelopes_(size_class).raw();
         if (from_envelopes != 0) {
             AddressWord* const top = empty_end - from_envelopes;
-            bin.head = head_after(top).with_mark(BinMark::erased);
+            bin.head = head_after(top);
             ++heap.front_.envelope_refills_;
             return *top;
         }
@@ -299,8 +298,6 @@ struct RefillDoor {
             }
             filled += std::move(started).expect("the test above found blocks").raw();
         }
-        // The bin was empty, so it holds no word of an erased release, and
-        // the new head has no mark.
         bin.head = head_after(top);
         return *top;
     }
@@ -318,9 +315,8 @@ private:
     }
 
     // The head of a bin whose first word at top goes to the caller.
-    [[nodiscard, gnu::always_inline]] static BinHead head_after(AddressWord const* top) noexcept {
-        return core::mint_marked_address<BinHeadTag, BinMark>(__builtin_bit_cast(std::uint64_t, top + 1))
-            .expect("a word of a bin stack is 8 bytes, so its address has no mark bit");
+    [[nodiscard, gnu::always_inline]] static std::uint64_t head_after(AddressWord const* top) noexcept {
+        return __builtin_bit_cast(std::uint64_t, top + 1);
     }
 
     // At least one block of the class into the words from first, and at most
@@ -675,12 +671,8 @@ HeapCensus HeapState::census() const noexcept {
         if (has_taken) ++chunks_with_taken;
     }
     std::size_t binned = 0;
-    std::size_t erased_bins = 0;
     for (SizeClassKey const key : core::IndexRange<kSizeClassCount>{}) {
-        HeapFront::Bin const& bin = front_.bins_[SizeClass::of_key(key).row().raw()];
-        detail::BinHead const head = bin.head;
-        binned += (bin.empty_end - head.address()) / sizeof(AddressWord);
-        if (head.mark() == detail::BinMark::erased) ++erased_bins;
+        binned += front_.bin_blocks(SizeClass::of_key(key)).raw();
     }
     std::size_t partial_heaps = 0;
     for (std::uint32_t value = 1; value <= kLastMediumClass; ++value) {
@@ -694,7 +686,6 @@ HeapCensus HeapState::census() const noexcept {
     counts.slabs_ = core::ElementCount{slabs};
     counts.taken_slots_ = core::ElementCount{taken};
     counts.binned_blocks_ = core::ElementCount{binned};
-    counts.erased_bins_ = core::ElementCount{erased_bins};
     counts.envelope_refills_ = core::ElementCount{front_.envelope_refills_};
     std::size_t waiting = 0;
     for (EnvelopeLink const& front : waiting_) {

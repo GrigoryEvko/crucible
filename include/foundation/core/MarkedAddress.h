@@ -1,7 +1,7 @@
 #pragma once
 
-// An address word with a mark in its low bits, such as the head of a bin of
-// the allocator with its erased mark.
+// An address word with a mark in its low bits, such as a link of a list with the
+// state of its node.
 //
 //   MarkedAddress<Tag, Mark>
 //     One 64-bit word: an address whose low bits are zero, joined with one
@@ -9,7 +9,7 @@
 //     hold the values 0 to N - 1 (DenseEnum of foundation/reflect/EnumName.h),
 //     and the value 0 is the word with no mark.  The mark takes the low
 //     bit_width(N - 1) bits (mark_bits), so each address has the alignment
-//     2^mark_bits.  The Tag names the domain, so the head of a bin and a link
+//     2^mark_bits.  The Tag names the domain, so the top of a stack and a link
 //     of a list are two types.
 //
 //     The mark changes no bit of the address.  So a limit at the alignment

@@ -49,10 +49,10 @@
 //   the process when an address is outside the window of the heap, when its
 //   chunk has another owner, when its slab holds another class, when it is
 //   not the first byte of a slot, and when its slot is free already (a
-//   second release).  The last two checks run only for a bin with the erased
-//   mark.  These checks see only an address that reaches a flush.  The types
-//   of the typed door forbid each of these releases, and the checked mode
-//   finds each one at the release itself (design 12).
+//   second release).  These checks run for each block, and they see only an
+//   address that reaches a flush.  The types of the typed door forbid each of
+//   these releases, and the checked mode finds each one at the release itself
+//   (design 12).
 //
 //   The first refill from a slab with each slot free does not give the slot 0
 //   out first.  Each slab starts a page, so the first blocks of two classes
@@ -85,12 +85,11 @@
 //
 //   The give-back checks each word, and it ends the process at a second
 //   release.  The words that a refill puts into the bin have no check before
-//   the flush of that bin, which checks each block of a bin with the erased
-//   mark.  Two waiting envelopes can hold one block after a second release of a
-//   raw word.  When both reach the bin one after the other, two allocations can
-//   get the block before a flush finds it.  An owner of the base releases its
-//   block one time, because its move and its end leave no second name.  So only
-//   a raw release can make such a pair.
+//   the flush of that bin.  Two waiting envelopes can hold one block after a
+//   second release of a raw word.  When both reach the bin one after the other,
+//   two allocations can get the block before a flush finds it.  An owner of the
+//   base releases its block one time, because its move and its end leave no
+//   second name.  So only a raw release can make such a pair.
 //
 //   In a build with ASan or TSan, each word passes the bitmap on its way into
 //   the bin (kWordsPassTheBitmap).  A refill gives each waiting envelope of its
@@ -139,8 +138,8 @@
 //   census() walks the chunks of the window that the heap owns, and the
 //   slabs of each, and it counts the live slots, the empty, partial and full
 //   slabs, the slabs of each slab heap and the blocks in the bins.  It also
-//   counts the chunks of large runs, their live runs, the chunks whose runs
-//   and unit map do not agree, and the bins with the erased mark.  A test
+//   counts the chunks of large runs, their live runs, and the chunks whose runs
+//   and unit map do not agree.  A test
 //   reads it after each step.  It writes nothing, and only the owner thread
 //   calls it.  It reads the map entry of each claimed chunk with an acquire
 //   load, also an entry that another heap writes at the same time.  So the
@@ -381,16 +380,8 @@ namespace detail {
 // defines it.
 struct HeapStateDoor;
 
-// The checks of a give-back of a run (the erased mark): each_slab checks the
-// window, the chunk and the class of each slab, and each_block also checks
-// the first byte of a slot and the second release of each block.
-enum class BlockChecks : std::uint8_t {
-    each_slab,
-    each_block,
-};
-
-// The give-back of a run of the flush, with one instance for each value of
-// BlockChecks: src/foundation/alloc/Flush.cpp defines it.
+// The give-back of a run of the flush: src/foundation/alloc/Flush.cpp defines
+// it.
 struct GiveBackDoor;
 
 // The cold bodies of the remote free (the remote free):
@@ -511,8 +502,6 @@ public:
     [[nodiscard]] constexpr ::foundation::core::ElementCount large_chunks_with_wrong_map() const noexcept {
         return large_chunks_with_wrong_map_;
     }
-    // The bins with the erased mark (the erased mark).
-    [[nodiscard]] constexpr ::foundation::core::ElementCount erased_bins() const noexcept { return erased_bins_; }
     // The refills that an envelope of the inbox served with no bitmap work,
     // since the claim of the heap (the remote free).
     [[nodiscard]] constexpr ::foundation::core::ElementCount envelope_refills() const noexcept {
@@ -547,7 +536,6 @@ private:
     ::foundation::core::ElementCount large_chunks_with_free_units_{std::size_t{0}};
     ::foundation::core::ElementCount large_heap_chunks_{std::size_t{0}};
     ::foundation::core::ElementCount large_chunks_with_wrong_map_{std::size_t{0}};
-    ::foundation::core::ElementCount erased_bins_{std::size_t{0}};
     ::foundation::core::ElementCount envelope_refills_{std::size_t{0}};
     ::foundation::core::ElementCount waiting_blocks_{std::size_t{0}};
     ::foundation::core::ElementCount open_envelopes_{std::size_t{0}};
@@ -721,7 +709,7 @@ private:
     // releases runs it once for each half bin, so it is speed code with no cold
     // mark, and it stays a function of its own: in the cold flush_ it would be code
     // for size, whose copy of the newer half takes two branches for each word.
-    [[gnu::noinline]] void flush_bin_(SizeClass size_class, AddressWord block, detail::ReleaseKind kind) noexcept;
+    [[gnu::noinline]] void flush_bin_(SizeClass size_class, AddressWord word) noexcept;
 
     // Counts one slow path, and runs the tick at each kHeapTickPeriod-th one
     // (the ticks).  Each slow path of a claimed heap calls it first.
@@ -860,23 +848,15 @@ private:
     }
 
     // Gives the count blocks of the class from first back to their slabs or
-    // to their chunks of large runs, with the checks that the erased mark of
-    // the bin names (the give-back of a run of Flush.cpp, and the erased mark).
-    // The slabs take the blocks through GiveBackDoor, in one walk.  Complexity:
-    // O(n) for n blocks.
-    void give_back_marked_(detail::BlockChecks checks, SizeClass size_class, AddressWord const* first,
-                           ::foundation::core::ElementCount count) noexcept;
-
-    // The checks of a give-back of the bin: each_block while it has the
-    // erased mark.
-    [[nodiscard]] static detail::BlockChecks checks_of_(HeapFront::Bin const& bin) noexcept {
-        return bin.head.mark() == detail::BinMark::erased ? detail::BlockChecks::each_block
-                                                          : detail::BlockChecks::each_slab;
-    }
+    // to their chunks of large runs, with the checks of each block (the give-back
+    // of a run of Flush.cpp).  The slabs take the blocks through GiveBackDoor, in
+    // one walk.  Complexity: O(n) for n blocks.
+    void give_back_words_(SizeClass size_class, AddressWord const* first,
+                          ::foundation::core::ElementCount count) noexcept;
 
     // Half of the words of the bin: the words of a refill.
     [[nodiscard]] static std::size_t half_of_(HeapFront::Bin const& bin) noexcept {
-        return (bin.empty_end - (bin.full_limit - detail::BinHead::mark_mask)) / sizeof(AddressWord) / 2;
+        return (bin.empty_end - bin.full_begin) / sizeof(AddressWord) / 2;
     }
 
     // Takes the chunk with the lowest address of the chunks with no live block

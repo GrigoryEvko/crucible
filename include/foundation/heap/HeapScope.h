@@ -123,13 +123,14 @@
 //       foundation/alloc/HeapState.h).
 //     - An opt-out region, which can copy the bytes of a box or end its object by
 //       hand.  A build with a sanitizer takes and gives each block of a place through
-//       the raw doors, and AddressSanitizer reports a second release there
-//       (second_end_of_a_local_box_is_reported of test/foundation/test_heap_scope.cpp).
+//       the raw doors, and AddressSanitizer reports a second release there.
 //       ThreadSanitizer ends the process there with the line "CHECK failed:
 //       sanitizer_allocator_secondary.h" of its own allocator, which means the same
-//       second release and no defect of the tool.  In a build with no sanitizer
-//       nothing finds it: the release sets no erased mark, so a flush does not check
-//       the block.
+//       second release and no defect of the tool.  In a build with no sanitizer the
+//       flush of the bin finds the second release and ends the process (the checks of
+//       a release of foundation/alloc/HeapFront.h).  It does not find it when an
+//       allocation takes one of the two words out of the bin before the flush
+//       (second_end_of_a_local_box_is_reported of test/foundation/test_heap_scope.cpp).
 //
 //   A block is a number that no path reads through.  address() gives it to a
 //   test, which reads the offsets of the layout.  An assignment of a block
@@ -218,15 +219,14 @@ class HeapScopeRefDoor final : ::foundation::NoObject<HeapScopeRefDoor> {
 
 namespace foundation::alloc::detail {
 
-// The door of a HeapScope to the fast paths of a heap (the raw doors and the
-// erased mark of foundation/alloc/HeapFront.h).  Its members are
-// private, and HeapScope is its one friend.  The invariant: a HeapScope
-// gives each word of an allocation as a LocalBlock of its brand, and gives
-// back only the address of a LocalBlock of its brand, which an allocation of
-// the heap of the scope gave with the class of the block.  The move of the
-// block into the frame of the release empties each other name of it.  So the
-// word is the first byte of a slot of its class, released one time, and the
-// bin needs no erased mark.  A home owner row of utils/rule-table.txt keeps
+// The door of a HeapScope to the fast paths of a heap (the raw doors of
+// foundation/alloc/HeapFront.h).  Its members are private, and HeapScope is its
+// one friend.  The invariant: a HeapScope gives each word of an allocation as a
+// LocalBlock of its brand, and gives back only the address of a LocalBlock of
+// its brand, which an allocation of the heap of the scope gave with the class of
+// the block.  The move of the block into the frame of the release empties each
+// other name of it.  So the word is the first byte of a slot of its class with no
+// tag byte, released one time.  A home owner row of utils/rule-table.txt keeps
 // this definition in this header.
 class LocalBlockDoor final : ::foundation::NoObject<LocalBlockDoor> {
     template <::foundation::brand::IsBrand Brand>
@@ -243,10 +243,9 @@ class LocalBlockDoor final : ::foundation::NoObject<LocalBlockDoor> {
     }
 
     // The block of a place back into the bin of its class, in the heap that the
-    // cell of the calling thread names, with no read of its owner entry and with no
-    // erased mark.
+    // cell of the calling thread names, with no read of its owner entry.
     [[gnu::always_inline]] static void release_own_(SizeClass size_class, AddressWord block) noexcept {
-        current_front().release_local_(size_class, block);
+        current_front().release_word_(size_class, block);
     }
 
     // One block of the class from the bin of the class.
@@ -254,9 +253,9 @@ class LocalBlockDoor final : ::foundation::NoObject<LocalBlockDoor> {
         return heap.front_.allocate(size_class);
     }
 
-    // The block back into the bin of its class, with no erased mark.
+    // The block back into the bin of its class.
     [[gnu::always_inline]] static void release_(HeapState& heap, SizeClass size_class, AddressWord block) noexcept {
-        heap.front_.release_local_(size_class, block);
+        heap.front_.release_word_(size_class, block);
     }
 };
 
@@ -399,9 +398,7 @@ public:
     // pairs keeps head in a register, and no code reads the bin before it.  The
     // test also stays after an inlined allocation.  A bin holds no word 0 in
     // code that ships (the raw doors of foundation/alloc/HeapFront.h), so the
-    // test reads only the block that a move emptied.  The release is the local release, which
-    // sets no erased mark (LocalBlockDoor), so a flush of a bin of blocks of
-    // scopes skips the checks of each block.  Complexity: O(1), the seven
+    // test reads only the block that a move emptied.  Complexity: O(1), the six
     // instructions of the fast path of the release, and one test with one
     // branch.
     template <::foundation::alloc::SizeClass Class>

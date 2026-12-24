@@ -67,11 +67,9 @@ struct HeapStateDoor {
         std::uint64_t const stacks = slots.tail_of(slot);
         for (std::uint32_t value = 1; value <= kSizeClassCount; ++value) {
             HeapFront::Bin& bin = front.bins_[value];
-            bin.full_limit = stacks + std::uint64_t{detail::kBinStacks.first[value]} * sizeof(AddressWord)
-                           + detail::BinHead::mark_mask;
+            bin.full_begin = stacks + std::uint64_t{detail::kBinStacks.first[value]} * sizeof(AddressWord);
             bin.empty_end = stacks + std::uint64_t{detail::kBinStacks.first[value + 1]} * sizeof(AddressWord);
-            bin.head = core::mint_marked_address<detail::BinHeadTag, detail::BinMark>(bin.empty_end)
-                           .expect("the end of a bin stack is 8 bytes past a word, so it has no mark bit");
+            bin.head = bin.empty_end;
         }
     }
 

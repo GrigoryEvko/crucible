@@ -29,11 +29,10 @@
 //   list and leaves the inbox for a later slow path.
 //
 // Words of an envelope
-//   The words that fill the empty bin of a refill go into it from its end down,
-//   and the bin gets the erased mark, because each word is a raw word of an
-//   ambient free.  A word that goes home goes back to its slab with the checks
-//   of each block, so a word that came to the wrong heap, a word inside a slot
-//   and a second release each end the process.
+//   The words that fill the empty bin of a refill go into it from its end down.
+//   A word that goes home goes back to its slab with the checks of each block,
+//   so a word that came to the wrong heap, a word inside a slot and a second
+//   release each end the process.
 //   The words of a full envelope lie on eight lines that the core of the
 //   producer wrote.  So the owner asks for each line of words before it reads
 //   the first word, and the lines come at the same time and not one by one.
@@ -308,8 +307,7 @@ void HeapState::give_back_envelope_(EnvelopeLease lease) noexcept {
     SizeClass const size_class = detail::RemoteDoor::checked_class_of(*lease);
     std::size_t const count = lease->count.raw();
     if (count != 0) {
-        give_back_marked_(detail::BlockChecks::each_block, size_class, fetch_words_of(*lease, count),
-                          core::ElementCount{count});
+        give_back_words_(size_class, fetch_words_of(*lease, count), core::ElementCount{count});
     }
     detail::RemoteDoor::keep_or_return(*this, static_cast<EnvelopeLease&&>(lease));
 }
@@ -328,7 +326,7 @@ void HeapState::fill_from_envelope_(EnvelopeLease lease, SizeClass size_class, s
     }
     filled += put;
     if (count != put) {
-        give_back_marked_(detail::BlockChecks::each_block, size_class, words, core::ElementCount{count - put});
+        give_back_words_(size_class, words, core::ElementCount{count - put});
     }
     detail::RemoteDoor::keep_or_return(*this, static_cast<EnvelopeLease&&>(lease));
 }

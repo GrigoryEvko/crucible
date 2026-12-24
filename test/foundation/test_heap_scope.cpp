@@ -6,12 +6,11 @@
 //     after the release of each block and a flush of the bins, no slot of the
 //     heap is taken.
 //   - Two scopes of the thread, one after the other, name the same heap.
-//   - A local release sets no erased mark, an erased release sets it, and the
-//     refill of the empty bin and a flush of the bins clear it.
-//   - In a child process, a bad word of the erased release among local blocks
-//     survives the flush that keeps it, and the next flush ends the process.
-//   - In a child process of a build with AddressSanitizer, a local box that a region
-//     ends by hand gives a report at its second release.
+//   - In a child process, a bad raw word among local blocks survives the flush
+//     that keeps it, and the next flush ends the process.
+//   - In a child process, a local box that a region ends by hand gives a report at
+//     its second release: from AddressSanitizer, or from the flush of its bin in a
+//     build with no sanitizer.
 
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/HeapState.h>
@@ -238,45 +237,6 @@ void moved_block_releases(TestRunnerCtx const& test) {
     pass(test, "  moved_block_releases: PASSED\n");
 }
 
-// The raw words that a test holds at one time: more than one bin of the
-// class 4 and one block.
-constexpr std::size_t kMostWords = 256;
-
-// The erased mark of a bin (the erased mark of foundation/alloc/HeapFront.h):
-// a local release sets no mark, an erased release sets it, the refill of the
-// empty bin clears it, and a flush of the bins clears it.
-void erased_mark_follows_the_releases(TestRunnerCtx const& test) {
-    bool const is_sound = on_other_thread([] noexcept {
-        return heap::mint_heap_scope(::foundation::effects::testing::test().alloc, [](auto& scope) noexcept {
-            constexpr alloc::SizeClass kClass = alloc::SizeClass::constant<4>();
-            alloc::HeapState& state = alloc::current_heap();
-            auto block = scope.template allocate<kClass>();
-            scope.release(std::move(block));
-            bool const local_sets_none = scope.census().erased_bins().raw() == 0;
-            release_raw(state, kClass, allocate_raw(state, kClass));
-            bool const erased_sets_one = scope.census().erased_bins().raw() == 1;
-            // The class 4 is the one class of the heap of this thread, so the
-            // bin holds each block of the census.  One more allocation than
-            // the bin holds takes the refill of the empty bin.
-            std::size_t const binned = scope.census().binned_blocks().raw();
-            ::fixy::FixedList<alloc::AddressWord, kMostWords> words{};
-            for (std::size_t step = 0; step <= binned; ++step) {
-                static_cast<void>(words.append(allocate_raw(state, kClass)).expect("the list holds each word"));
-            }
-            bool const refill_clears = scope.census().erased_bins().raw() == 0;
-            for (alloc::AddressWord const word : words.view()) {
-                release_raw(state, kClass, word);
-            }
-            bool const erased_sets_again = scope.census().erased_bins().raw() == 1;
-            scope.flush_bins();
-            bool const flush_clears = scope.census().erased_bins().raw() == 0;
-            return local_sets_none && erased_sets_one && refill_clears && erased_sets_again && flush_clears;
-        });
-    });
-    CRUCIBLE_TEST_ASSERT(test, is_sound);
-    pass(test, "  erased_mark_follows_the_releases: PASSED\n");
-}
-
 // The class of the chain of local blocks, its bin capacity, and the local
 // releases of the chain: one bin and a half, so the second flush gives back
 // the half that the first flush kept.
@@ -285,7 +245,7 @@ constexpr std::size_t kChainCapacity = alloc::bin_capacity(kChainClass);
 constexpr std::size_t kChainBlocks = 3 * kChainCapacity / 2;
 
 // The state of the releases of a chain: the local releases so far, and the
-// bad word that the erased release gives after kChainCapacity / 2 of them.
+// bad word that a raw release gives after kChainCapacity / 2 of them.
 struct ChainReleases {
     std::size_t released = 0;
     alloc::AddressWord bad_word{};
@@ -293,9 +253,9 @@ struct ChainReleases {
 
 // Holds depth local blocks of the chain class in the frames of the calls,
 // then releases them, the deepest first.  After half a bin of local
-// releases, the erased release gives the bad word, so the word lies in the
-// newer half of the bin at the first flush, and in the older half at the
-// second one.  Complexity: depth frames.
+// releases, a raw release gives the bad word, so the word lies in the newer
+// half of the bin at the first flush, and in the older half at the second one.
+// Complexity: depth frames.
 template <class Scope>
 void release_chain(Scope& scope, std::size_t depth, ChainReleases& releases) noexcept {
     auto block = scope.template allocate<kChainClass>();
@@ -305,11 +265,10 @@ void release_chain(Scope& scope, std::size_t depth, ChainReleases& releases) noe
     ++releases.released;
 }
 
-// A bad word of the erased release among local blocks: the bin keeps its
-// mark through the flush that keeps the word, and the next flush checks the
-// word and ends the process.  The word lies 16 bytes inside a block of 32
-// bytes that the test holds.
-void erased_word_among_local_blocks_dies_at_a_flush(TestRunnerCtx const& test) {
+// A bad raw word among local blocks: the first flush keeps the word, and the
+// next flush checks it and ends the process.  The word lies 16 bytes inside a
+// block of 32 bytes that the test holds.
+void raw_word_among_local_blocks_dies_at_a_flush(TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(
         test,
         [] noexcept {
@@ -324,33 +283,54 @@ void erased_word_among_local_blocks_dies_at_a_flush(TestRunnerCtx const& test) {
                 }));
         },
         "which is not the first byte of a slot");
-    pass(test, "  erased_word_among_local_blocks_dies_at_a_flush: PASSED\n");
+    pass(test, "  raw_word_among_local_blocks_dies_at_a_flush: PASSED\n");
 }
 
 // The types of a local box give each block back one time, and only an opt-out region
 // ends a box a second time.  A build with AddressSanitizer takes and gives the block
-// of a place through the raw doors, so its allocator reports the second release and
-// ends the child.  No build without a sanitizer finds it (the local box of
-// foundation/heap/HeapScope.h), so the test runs only where the report comes.
+// of a place through the raw doors, so its allocator reports the second release.  In
+// a build with no sanitizer the flush of the bin finds it (the checks of a release
+// of foundation/alloc/HeapFront.h).  Each of the two ends the child.
+// ThreadSanitizer ends the process inside its own allocator with no text about the
+// release, so the test does not run there.
+#if !defined(__SANITIZE_THREAD__)
 #if defined(__SANITIZE_ADDRESS__)
+constexpr ::fixy::TextView kSecondEnd{"SUMMARY: AddressSanitizer: double-free"};
+#else
+constexpr ::fixy::TextView kSecondEnd{"a double free"};
+#endif
+
+// Ends a box whose frame ends it again.  The compiler sees no body behind the
+// call, so the frame reads the box from memory, where its address still lies.
+template <class Local>
+[[gnu::noipa]] void end_by_hand(Local& box) noexcept {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[local-box-ends-two-times]: the region ends a box by hand, so its frame ends it again")
+    box.~Local();
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+}
+
+// Ends a local box two times, and then flushes the bin that holds its block two
+// times.  A second box holds a slot of the same slab.  So the count of the free
+// slots stays in its bound, and only the test of the block finds the second end.
+void end_a_local_box_two_times() noexcept {
+    static_cast<void>(heap::mint_heap_scope(::foundation::effects::testing::test().alloc, [](auto& scope) noexcept {
+        auto kept = ::fixy::mint_box<int>(scope.place(), 1);
+        {
+            auto box = ::fixy::mint_box<int>(scope.place(), 7);
+            end_by_hand(box);
+        }
+        scope.flush_bins();
+        return *kept - 1;
+    }));
+}
+
 void second_end_of_a_local_box_is_reported(TestRunnerCtx const& test) {
-    auto child =
-        ::fixy::process::spawn_child(test, [] noexcept {
-            static_cast<void>(
-                heap::mint_heap_scope(::foundation::effects::testing::test().alloc, [](auto& scope) noexcept -> int {
-                    auto box = ::fixy::mint_box<int>(scope.place(), 7);
-                    using Local = decltype(box);
-                    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[local-box-ends-two-times]: the region ends a box by hand, so its frame ends it again")
-                    box.~Local();
-                    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-                    return 0;
-                }));
-        }).expect("the test starts a child");
+    auto child = ::fixy::process::spawn_child(test, [] noexcept {
+                     end_a_local_box_two_times();
+                 }).expect("the test starts a child");
     ::fixy::process::ChildReport const report =
         ::fixy::process::wait(std::move(child)).expect("the test waits for its child");
-    bool const is_reported =
-        !report.is_exit_with(0)
-        && ::fixy::find(report.output(), ::fixy::TextView{"SUMMARY: AddressSanitizer: double-free"}).is_some();
+    bool const is_reported = !report.is_exit_with(0) && ::fixy::find(report.output(), kSecondEnd).is_some();
     if (!is_reported) {
         ::fixy::report(::fixy::Sink::Err, "the child ended with no report, and it wrote: {}\n", report.output());
     }
@@ -368,9 +348,8 @@ int main() {
     moved_block_releases(test);
     old_name_of_a_block_ends_the_process(test);
     block_at_address_zero_ends_the_process(test);
-    erased_mark_follows_the_releases(test);
-    erased_word_among_local_blocks_dies_at_a_flush(test);
-#if defined(__SANITIZE_ADDRESS__)
+    raw_word_among_local_blocks_dies_at_a_flush(test);
+#if !defined(__SANITIZE_THREAD__)
     second_end_of_a_local_box_is_reported(test);
 #endif
     pass(test, "test_heap_scope: PASSED\n");

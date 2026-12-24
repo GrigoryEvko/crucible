@@ -47,10 +47,9 @@
 //   an envelope that a thread posted: it waits in the inbox or in a list of its
 //   owner, and the budget limits the bytes of each one and not their count.
 //
-//   The words of an envelope are raw words of the erased release, so the
-//   owner gives them back with the checks of each block.  The top bit of the
-//   key is the kind bit of the device design (kind 1: 31 pairs of an address
-//   and a mark).  The host never sets it.
+//   The owner gives the words of an envelope back with the checks of each block.
+//   The top bit of the key is the kind bit of the device design (kind 1: 31 pairs
+//   of an address and a mark).  The host never sets it.
 //
 // Envelope table
 //   The envelope table of the root is a record table of foundation/alloc/

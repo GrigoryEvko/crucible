@@ -1338,9 +1338,8 @@ namespace {
 }
 
 // The fast paths of a bin of the heap state of the allocator: the load of
-// head, one compare with a branch to the cold refill or flush, the and that
-// clears the erased mark of head, the or that sets it on the release, and the
-// load or store of the block and of head.
+// head, one compare with a branch to the cold refill or flush, and the load or
+// store of the block and of head.
 [[gnu::used]] foundation::alloc::AddressWord heap_allocate(foundation::alloc::HeapState& heap) noexcept {
     return foundation::heap::RawHeap::allocate(foundation::effects::testing::test(), heap,
                                                foundation::alloc::SizeClass::constant<1>());
@@ -3288,13 +3287,12 @@ struct ImmortalRaw final {
 [[gnu::used]] std::uint32_t immortal_read_raw(ImmortalRaw& holder) noexcept { return holder.object->value; }
 
 // The raw form of the bins of a heap: three addresses of a stack of words, at
-// the offsets of the bins of a HeapState, with the erased mark in bit 0 of
-// head and full_begin + 1 as the full limit, and the cold bodies of an empty
-// and of a full bin.
+// the offsets of the bins of a HeapState, and the cold bodies of an empty and of a
+// full bin.
 struct RawBinStack final {
     std::uint64_t head = 0;
     std::uint64_t empty_end = 0;
-    std::uint64_t full_limit = 0;
+    std::uint64_t full_begin = 0;
     std::uint64_t spare = 0;
 };
 
@@ -3308,7 +3306,7 @@ struct RawHeapState final {
 }
 
 [[gnu::noipa, gnu::cold]] void raw_flush(RawHeapState& heap, std::uint32_t size_class, std::uint64_t block) noexcept {
-    heap.bins[size_class].head = heap.bins[size_class].full_limit + (block & 1);
+    heap.bins[size_class].head = heap.bins[size_class].full_begin + (block & 1);
 }
 
 [[gnu::used]] std::uint64_t heap_allocate_raw(RawHeapState& heap) noexcept {
@@ -3317,20 +3315,18 @@ struct RawHeapState final {
     if (head >= bin.empty_end) [[unlikely]]
         return raw_refill(heap, 1);
     bin.head = head + 8;
-    return *__builtin_bit_cast(std::uint64_t*, head & ~std::uint64_t{1});
+    return *__builtin_bit_cast(std::uint64_t*, head);
 }
 
 [[gnu::used]] void heap_release_raw(RawHeapState& heap, std::uint64_t block) noexcept {
     RawBinStack& bin = heap.bins[1];
     std::uint64_t const head = bin.head;
-    if (head <= bin.full_limit) [[unlikely]] {
+    if (head <= bin.full_begin) [[unlikely]] {
         raw_flush(heap, 1, block);
         return;
     }
-    // The mark is set, so the address of the word lies one below the head.
-    std::uint64_t const next = (head | 1) - 8;
-    *__builtin_bit_cast(std::uint64_t*, next - 1) = block;
-    bin.head = next;
+    *__builtin_bit_cast(std::uint64_t*, head - 8) = block;
+    bin.head = head - 8;
 }
 
 // The raw form of the front of a heap: the word of the chunk map, the own entry,
@@ -3364,7 +3360,7 @@ template <std::size_t Class, std::size_t Bytes, std::size_t Align>
     if (head >= bin.empty_end) [[unlikely]]
         return __builtin_bit_cast(std::uint64_t, take_block(Bytes, Align));
     bin.head = head + 8;
-    return *__builtin_bit_cast(std::uint64_t*, head & ~std::uint64_t{1});
+    return *__builtin_bit_cast(std::uint64_t*, head);
 }
 
 // The raw push of an own block into the bin of its class, and the raw door for a block
@@ -3385,14 +3381,12 @@ template <std::size_t Class, std::size_t Bytes, std::size_t Align>
     }
     RawBinStack& bin = front.bins[Class];
     std::uint64_t const head = bin.head;
-    if (head <= bin.full_limit) [[unlikely]] {
+    if (head <= bin.full_begin) [[unlikely]] {
         end_block(__builtin_bit_cast(void*, block), Bytes, Align);
         return;
     }
-    // The mark is set, so the address of the word lies one below the head.
-    std::uint64_t const next = (head | 1) - 8;
-    *__builtin_bit_cast(std::uint64_t*, next - 1) = block;
-    bin.head = next;
+    *__builtin_bit_cast(std::uint64_t*, head - 8) = block;
+    bin.head = head - 8;
 }
 
 [[gnu::used]] std::uint64_t constant_block_take_raw() noexcept { return pop_block<1, 16, 8>(); }
@@ -3471,9 +3465,8 @@ struct RawCopied final {
 [[nodiscard, gnu::noipa, gnu::cold]] std::uint64_t refill_front(RawFront& front, std::uint8_t size_class) noexcept {
     return front.bins[size_class].head;
 }
-[[gnu::noipa, gnu::cold]] void flush_front(RawFront& front, std::uint8_t size_class, std::uint64_t block,
-                                           std::uint8_t kind) noexcept {
-    front.bins[size_class].head = block + kind;
+[[gnu::noipa, gnu::cold]] void flush_front(RawFront& front, std::uint8_t size_class, std::uint64_t block) noexcept {
+    front.bins[size_class].head = block;
 }
 
 // The raw round trip in a scope: the pop from the bin at the front that the caller
@@ -3486,7 +3479,7 @@ struct RawCopied final {
         block = refill_front(*place, 4);
     } else {
         from.head = taken + 8;
-        block = *__builtin_bit_cast(std::uint64_t*, taken & ~std::uint64_t{1});
+        block = *__builtin_bit_cast(std::uint64_t*, taken);
     }
     auto* const object = __builtin_bit_cast(RawCopied*, block);
     *object = source;
@@ -3494,12 +3487,12 @@ struct RawCopied final {
     RawFront& own = *__builtin_bit_cast(RawFront*, foundation::alloc::tls_heap_);
     RawBinStack& into = own.bins[4];
     std::uint64_t const head = into.head;
-    if (head <= into.full_limit) [[unlikely]] {
-        flush_front(own, 4, block, 0);
+    if (head <= into.full_begin) [[unlikely]] {
+        flush_front(own, 4, block);
         return word;
     }
     into.head = head - 8;
-    *__builtin_bit_cast(std::uint64_t*, (head & ~std::uint64_t{1}) - 8) = block;
+    *__builtin_bit_cast(std::uint64_t*, head - 8) = block;
     return word;
 }
 
