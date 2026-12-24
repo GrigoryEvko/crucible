@@ -15,7 +15,9 @@
 //   own inbox, else a waiting one after its words went home, else a fresh one
 //   of the envelope table, and writes the block into it.  When the table has
 //   none, the block goes onto the list of its owner
-//   (foundation/alloc/ReturnedBlocks.h).
+//   (foundation/alloc/ReturnedBlocks.h).  A heap that took many fresh envelopes
+//   keeps an envelope with few words, and its blocks go onto that list as one run
+//   (few words in an envelope of foundation/alloc/Envelope.h).
 //   An envelope of a class whose words are one block (envelope_words_of of
 //   foundation/alloc/Envelope.h) posts at once: a class above 32 KiB.  The cost
 //   of a post is small beside the use of such a block.
@@ -88,6 +90,18 @@ constexpr std::size_t kFirstLineWords = (64 - kEnvelopeHeaderBytes) / sizeof(Add
                 static_cast<std::uint64_t>(block), std::uint32_t{static_cast<std::uint16_t>(heap)});
 }
 
+// The fatal text of a run of freed blocks whose links do not name its blocks.
+[[noreturn]] CRUCIBLE_COLD void die_broken_run(AddressWord block, SizeClass size_class) noexcept {
+    core::fatal("foundation: the link of the freed block at {} of the class {} does not name the block before it.  A "
+                "second release of a block of the same envelope, a double free, or a write after a release changed it",
+                static_cast<std::uint64_t>(block), std::uint32_t{size_class.number});
+}
+
+// Writes the link to the block before it into a freed block.
+void write_link(AddressWord block, ReturnedBlock before) noexcept {
+    *__builtin_bit_cast(BlockLink*, block) = BlockLink{before};
+}
+
 // The address of the first word of the envelope, as a number: the cursor of a
 // slot starts there, and a free writes each word through it.  No word turns
 // back into an envelope: the post reaches the envelope through the link of
@@ -152,7 +166,39 @@ struct RemoteDoor {
             keep_spare(heap, static_cast<EnvelopeLease&&>(envelope));
             return;
         }
+        if (heap.claimed_count_ >= kFreeClaims) [[unlikely]] {
+            SizeClass const size_class = checked_class_of(*envelope);
+            if (envelope->count < kFewWords && envelope->count < envelope_words_of(size_class)) {
+                push_run(owner, size_class, *envelope);
+                keep_spare(heap, static_cast<EnvelopeLease&&>(envelope));
+                return;
+            }
+        }
         push_to(owner, static_cast<EnvelopeLease&&>(envelope));
+    }
+
+    // Pushes the blocks of an envelope with few words to the inbox of their owner as
+    // one run (few words in an envelope of foundation/alloc/Envelope.h).  Each block
+    // links the one before it, and the push links the oldest one.  A block that is in
+    // the envelope two times gets two links, so one of the places then reads a link
+    // that is not its own, and the process ends.  Complexity: O(n) for n blocks, and
+    // the push of foundation/alloc/ReturnedBlocks.h.
+    [[gnu::cold, gnu::noinline]] static void push_run(ChunkOwner owner, SizeClass size_class,
+                                                      Envelope const& envelope) noexcept {
+        std::size_t const count = envelope.count.raw();
+        CRUCIBLE_FATAL_INVARIANT(count != 0);
+        AddressWord const* const words = fetch_words_of(envelope, count);
+        write_link(words[0], ReturnedBlock{});
+        for (std::size_t index = 1; index < count; ++index)
+            write_link(words[index], ReturnedBlock{words[index - 1], size_class});
+        ReturnedBlock before{};
+        for (std::size_t index = 0; index < count; ++index) {
+            if (__builtin_bit_cast(BlockLink const*, words[index])->block_before() != before) [[unlikely]] {
+                die_broken_run(words[index], size_class);
+            }
+            before = ReturnedBlock{words[index], size_class};
+        }
+        push_run_to_inbox_(owner, before, words[0]);
     }
 
     // Pushes one freed block with no envelope to the inbox of its owner (the full
@@ -167,6 +213,17 @@ struct RemoteDoor {
         push_run_to_inbox_(owner, ReturnedBlock{block, size_class}, block);
     }
 
+    // A fresh envelope of the table, which the heap counts, or none.  Complexity:
+    // O(1).
+    [[nodiscard, gnu::cold, gnu::noinline]] static core::Option<EnvelopeBuilt> claim_fresh(HeapState& heap) noexcept {
+        core::Option<EnvelopeBuilt> fresh = claim_envelope_();
+        if (!fresh.is_none()) {
+            heap.claimed_count_ = core::checked_add(heap.claimed_count_, ClaimedEnvelopes{std::uint32_t{1}})
+                                      .expect("the envelope table holds fewer envelopes than a count of 32 bits");
+        }
+        return fresh;
+    }
+
     // A spare envelope of the heap, else a returned one of its inbox, else a
     // waiting one after its words went home, else a fresh one of the envelope
     // table, else none.  Complexity: O(1) with a spare, else the sort of some
@@ -176,7 +233,7 @@ struct RemoteDoor {
         if (heap.spare_head_.link().is_none()) heap.give_back_one_waiting_();
         SpareHead const head = heap.spare_head_;
         core::Option<EnvelopeBuilt> top = head.link().built();
-        if (top.is_none()) return claim_envelope_();
+        if (top.is_none()) return claim_fresh(heap);
         EnvelopeBuilt const spare = std::move(top).expect("the test above found a spare");
         heap.spare_head_ = head.moved_to(envelope_view_().at(spare)->next_listed);
         heap.spare_count_ = core::checked_sub(heap.spare_count_, SpareEnvelopes{std::uint32_t{1}})

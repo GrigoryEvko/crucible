@@ -14,6 +14,10 @@
 //     when a different block came between the two, which makes a circle.  The release
 //     of an address inside a slot ends it too.
 //   - A write after a release that changes the link ends the process.
+//   - A thread that posts one to three words at a time takes at most kFreeClaims
+//     envelopes, and each block goes home.  A second release of a block in one post
+//     then ends the process at the post, in each order of the words.  A second
+//     release over two runs, or over an envelope and a run, ends it at the drain.
 //   - A child of a fork gives the blocks on the list of its heap home, and it drops
 //     and counts a block of a heap that the repair sealed.
 //
@@ -337,6 +341,131 @@ void address_inside_a_slot_dies_at_the_release(TestRunnerCtx const& test) {
     pass(test, "  address_inside_a_slot_dies_at_the_release: PASSED\n");
 }
 
+// A thread that flushes after each third block posts envelopes with one to three words,
+// and the owner waits.  So each post beyond the first kFreeClaims of the heap must keep
+// its envelope and send its blocks as a run.
+void few_words_keep_their_envelope(TestRunnerCtx const& test) {
+    // The list of the test is no slot of the heap under test, as in the test above.
+    core::Box<BlockList> blocks = core::mint_box<BlockList>(grant().alloc);
+    bool const is_bounded = on_other_thread([&blocks] noexcept {
+        alloc::HeapState& heap = own_heap();
+        for (BlockIndex const index : core::IndexRange<kBlocks>{})
+            blocks->set(index, RawHeap::allocate(grant(), heap, class_of(1)));
+        heap.flush_bins();
+        std::uint32_t const claimed = on_other_thread([&blocks] noexcept {
+            static_cast<void>(own_heap());
+            std::uint32_t const before = alloc::alloc_root_.claimed_envelopes();
+            for (BlockIndex const index : core::IndexRange<kBlocks>{}) {
+                free_any(class_of(1), blocks->at(index));
+                if (index.raw() % 3 == 0) alloc::current_heap().flush_outbox();
+            }
+            alloc::current_heap().flush_outbox();
+            return alloc::alloc_root_.claimed_envelopes() - before;
+        });
+        return claimed <= alloc::kFreeClaims.raw() && holds_each_block(heap);
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_bounded);
+    pass(test, "  few_words_keep_their_envelope: PASSED\n");
+}
+
+// Three blocks of the class 4 of the heap that waits.
+using ThreeBlocks = core::FixedArray<alloc::AddressWord, 3>;
+
+// Runs a thread in a child process and gives it three blocks of a heap that waits.  The
+// words of early go home in an envelope.  Then the thread takes its free claims, and it
+// posts the words of late.  At the end the heap drains everything.
+template <class Early, class Late>
+void expect_posts_die(TestRunnerCtx const& test, Early early, Late late, core::TextView text) {
+    expect_dies(
+        test,
+        [early, late] noexcept {
+            alloc::HeapState& heap = own_heap();
+            core::FixedArray<alloc::AddressWord, kBlocks / 4> first{};
+            for (core::Index<kBlocks / 4> const index : core::IndexRange<kBlocks / 4>{})
+                first.set(index, RawHeap::allocate(grant(), heap, class_of(4)));
+            ThreeBlocks const blocks{RawHeap::allocate(grant(), heap, class_of(4)),
+                                     RawHeap::allocate(grant(), heap, class_of(4)),
+                                     RawHeap::allocate(grant(), heap, class_of(4))};
+            heap.flush_bins();
+            static_cast<void>(on_other_thread([&first, blocks, early, late] noexcept {
+                static_cast<void>(own_heap());
+                early(blocks);
+                alloc::current_heap().flush_outbox();
+                for (core::Index<kBlocks / 4> const index : core::IndexRange<kBlocks / 4>{}) {
+                    free_any(class_of(4), first.at(index));
+                    alloc::current_heap().flush_outbox();
+                }
+                late(blocks);
+                alloc::current_heap().flush_outbox();
+                return true;
+            }));
+            heap.flush_bins();
+            core::fatal("the heap drained each post and found nothing");
+        },
+        text);
+}
+
+// The same with no early words, for a run that dies at its own post.
+template <class Body>
+void expect_run_dies(TestRunnerCtx const& test, Body body) {
+    expect_posts_die(test, [](ThreeBlocks const& /*blocks*/) noexcept {}, body, "does not name the block before it");
+}
+
+void second_release_over_two_posts_dies_at_the_drain(TestRunnerCtx const& test) {
+    constexpr core::TextView text{"foundation: a second release of the block at "};
+    auto const no_words = [](ThreeBlocks const& /*blocks*/) noexcept {};
+    // A block in two runs, one time as the oldest block and one time as the newest one.
+    expect_posts_die(
+        test, no_words,
+        [](ThreeBlocks const& blocks) noexcept {
+            free_any(class_of(4), blocks.at(core::index<0>()));
+            free_any(class_of(4), blocks.at(core::index<1>()));
+            alloc::current_heap().flush_outbox();
+            free_any(class_of(4), blocks.at(core::index<2>()));
+            free_any(class_of(4), blocks.at(core::index<0>()));
+        },
+        text);
+    // The newest block of a run again as the oldest block of the next one.
+    expect_posts_die(
+        test, no_words,
+        [](ThreeBlocks const& blocks) noexcept {
+            free_any(class_of(4), blocks.at(core::index<0>()));
+            free_any(class_of(4), blocks.at(core::index<1>()));
+            alloc::current_heap().flush_outbox();
+            free_any(class_of(4), blocks.at(core::index<1>()));
+            free_any(class_of(4), blocks.at(core::index<2>()));
+        },
+        text);
+    // A block in an envelope and in a run.
+    expect_posts_die(
+        test, [](ThreeBlocks const& blocks) noexcept { free_any(class_of(4), blocks.at(core::index<0>())); },
+        [](ThreeBlocks const& blocks) noexcept { free_any(class_of(4), blocks.at(core::index<0>())); }, text);
+    pass(test, "  second_release_over_two_posts_dies_at_the_drain: PASSED\n");
+}
+
+void second_release_in_a_run_dies_at_its_post(TestRunnerCtx const& test) {
+    // The same block two times, one after the other.
+    expect_run_dies(test, [](ThreeBlocks const& blocks) noexcept {
+        free_any(class_of(4), blocks.at(core::index<0>()));
+        free_any(class_of(4), blocks.at(core::index<0>()));
+    });
+    // The oldest block again at the end.  The link of its first place would lose the block
+    // between the two.
+    expect_run_dies(test, [](ThreeBlocks const& blocks) noexcept {
+        free_any(class_of(4), blocks.at(core::index<0>()));
+        free_any(class_of(4), blocks.at(core::index<1>()));
+        free_any(class_of(4), blocks.at(core::index<0>()));
+    });
+    // Two blocks in the same order two times.  Only the first place shows it.
+    expect_run_dies(test, [](ThreeBlocks const& blocks) noexcept {
+        free_any(class_of(4), blocks.at(core::index<1>()));
+        free_any(class_of(4), blocks.at(core::index<2>()));
+        free_any(class_of(4), blocks.at(core::index<1>()));
+        free_any(class_of(4), blocks.at(core::index<2>()));
+    });
+    pass(test, "  second_release_in_a_run_dies_at_its_post: PASSED\n");
+}
+
 // Writes a word into the first bytes of a freed block, as a write after a release.
 void write_after_release(alloc::AddressWord block, std::uint64_t word) noexcept {
     RawHeap::write_first_word(grant(), block, word);
@@ -416,6 +545,9 @@ int main() {
     second_release_of_a_listed_block_dies(test);
     address_inside_a_slot_dies_at_the_release(test);
     write_after_a_release_dies_at_the_drain(test);
+    few_words_keep_their_envelope(test);
+    second_release_in_a_run_dies_at_its_post(test);
+    second_release_over_two_posts_dies_at_the_drain(test);
     child_of_a_fork_takes_its_list(test);
     pass(test, "test_alloc_returned_blocks: PASSED\n");
     return 0;

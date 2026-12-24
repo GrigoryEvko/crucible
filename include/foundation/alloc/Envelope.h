@@ -85,6 +85,29 @@
 //   (foundation/alloc/ReturnedBlocks.h).  That way costs one swap for each block
 //   and takes no memory.
 //
+// Few words in an envelope
+//   A post sends an envelope with the words that it has.  A thread that frees the
+//   blocks of more than 64 owners in turns finds another key in the slot each time,
+//   and each envelope then carries one word: 512 bytes for one block.  An owner that
+//   sleeps keeps all of them.  So a heap takes its first kFreeClaims envelopes with
+//   no condition.  After them it keeps an envelope with fewer than kFewWords words,
+//   and its blocks go onto the list of their owner as one run, with one swap for the
+//   run.  Then the envelopes in flight take at most kFreeClaims for each heap and 32
+//   bytes for each block.  An envelope that is full for its class always goes.  When
+//   its class gives it fewer than kFewWords words, each block is larger than 4 KiB.
+//
+//   A run writes the first 8 bytes of each of its blocks: the link to the block
+//   before it.  It writes no other byte.  The owner checks each block of a run before
+//   it reads the link in it, so these places find a second release of a block:
+//     - in one run, the post reads each link again and finds one that is not its own
+//     - in two runs, or in a run and an envelope that both go home, the owner finds
+//       the slot free at the second one (give_back_words_)
+//     - in a run and an envelope whose words fill a bin, only a flush of that bin
+//       can find it, as for two envelopes (the waiting envelopes of
+//       foundation/alloc/HeapState.h)
+//     - after the heap gave the block out again, nothing finds it, as for an
+//       envelope.  The link then lands in the block of its next owner.
+//
 // Budget of a drain
 //   Many envelopes can wait for an owner that slept.  A slow path of a running
 //   thread takes at most kSlowPathEnvelopes of them, and the next slow path goes
@@ -134,6 +157,18 @@ using SpareEnvelopes = ::foundation::core::CountOf<SpareEnvelopeTag, std::uint32
 inline constexpr EnvelopeWords kEnvelopeBlocks{std::uint16_t{61}};
 inline constexpr OutboxSlots kOutboxSlots{std::uint32_t{64}};
 inline constexpr SpareEnvelopes kKeptEnvelopes{std::uint32_t{16}};
+
+// The domain of the fresh envelopes that a heap takes from the table.
+struct ClaimedEnvelopeTag final {};
+
+// A count of the fresh envelopes of a heap.
+using ClaimedEnvelopes = ::foundation::core::CountOf<ClaimedEnvelopeTag, std::uint32_t>;
+
+// The fresh envelopes that a heap takes before it saves them, and the words that an
+// envelope then needs for its post (few words in an envelope).  512 envelopes are
+// 256 KiB for each heap, so 224 heaps take at most 56 MiB of them.
+inline constexpr ClaimedEnvelopes kFreeClaims{std::uint32_t{512}};
+inline constexpr EnvelopeWords kFewWords{std::uint16_t{16}};
 
 // The domain of the envelopes that a drain takes.
 struct DrainedEnvelopeTag final {};

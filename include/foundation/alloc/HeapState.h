@@ -86,9 +86,10 @@
 //   budget of a drain of foundation/alloc/Envelope.h).
 //
 //   A block that came home with no envelope is on the list of the inbox (the full
-//   table of foundation/alloc/Envelope.h).  A refill with no waiting envelope and a
-//   flush give at most kSlowPathEnvelopes of these blocks home, and the tick, the
-//   flush of all bins and the end of the thread give each one.
+//   table and the few words of foundation/alloc/Envelope.h).  A refill with no
+//   waiting envelope and a flush give at most kSlowPathEnvelopes of these blocks
+//   home, and the tick, the flush of all bins and the end of the thread give each
+//   one.
 //
 //   The give-back checks each word, and it ends the process at a second
 //   release.  The words that a refill puts into the bin have no check before
@@ -376,9 +377,9 @@ public:
     // O(1), one exchange.
     void push(EnvelopeLease envelope) noexcept { queue_.push(static_cast<EnvelopeLease&&>(envelope)); }
 
-    // Pushes a run of freed blocks with no envelope (the full table of
-    // foundation/alloc/Envelope.h), and writes the link of the list into the oldest
-    // block.  Each other block of the run links the one before it already.
+    // Pushes a run of freed blocks with no envelope (the full table and the few words
+    // of foundation/alloc/Envelope.h), and writes the link of the list into the
+    // oldest block.  Each other block of the run links the one before it already.
     // One block is a run whose newest block is its oldest one.  Complexity: as the
     // push of foundation/alloc/ReturnedBlocks.h.
     void push_run(ReturnedBlock newest, AddressWord oldest) noexcept {
@@ -966,7 +967,10 @@ private:
     SpareHead spare_head_{};
     // The envelopes in the spare list.
     SpareEnvelopes spare_count_{std::uint32_t{0}};
-    std::uint32_t spare_count_padding_ = 0;
+    // The fresh envelopes that the heap took from the table since its first claim
+    // (few words in an envelope of foundation/alloc/Envelope.h).  A heap keeps the
+    // count over an orphan stack, as it keeps its spares.
+    ClaimedEnvelopes claimed_count_{std::uint32_t{0}};
     // The thread that holds the heap, or no thread for the sentinel and for
     // an orphan (the life of a heap).  Only the holder stores, and it stores
     // only its own identity.
