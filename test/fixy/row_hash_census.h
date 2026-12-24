@@ -55,6 +55,7 @@
 #include <fixy/concurrent/Spawn.h>
 #include <fixy/concurrent/SpscEnds.h>
 #include <fixy/concurrent/SpscRing.h>
+#include <fixy/concurrent/StreamRing.h>
 #include <fixy/concurrent/Stage.h>
 #include <fixy/concurrent/StageShape.h>
 #include <fixy/concurrent/TurnWire.h>
@@ -943,6 +944,7 @@ inline constexpr CarrierWitness kCarriers[] = {
     {^^::fixy::concurrent::MpmcRing, ^^::fixy::concurrent::MpmcRing<int, 8>},
     {^^::fixy::concurrent::SpscRing, ^^::fixy::concurrent::SpscRing<int, 8, ::fixy::row_discipline::spsc_ring>},
     {^^::fixy::concurrent::TurnWire, ^^::fixy::concurrent::TurnWire<int, int, ::fixy::row_discipline::turn_wire>},
+    {^^::fixy::concurrent::StreamRing, ^^::fixy::concurrent::StreamRing<int, 8, ::fixy::row_discipline::spsc_ring>},
     {^^::fixy::concurrent::LaneRing, ^^::fixy::concurrent::LaneRing<int, 8, ::fixy::concurrent::LaneCount{2}, void>},
     {^^::fixy::concurrent::MergeRing,
      ^^::fixy::concurrent::MergeRing<int, ::fixy::concurrent::LaneCells{8}, ::fixy::concurrent::LaneCount{2}, void>},
@@ -1487,6 +1489,9 @@ inline constexpr StatedZero kZeros[] = {
      "the end of a chain of multiplies, which orders two accesses of one thread: its number has no meaning and no "
      "claim"},
     {^^::foundation::core::WorkStepDomain, "the tag of a count of multiplies: it holds no value"},
+    {^^::foundation::core::StreamLines,
+     "the cells of a ring line by line, with the count of its producer: process state that the protocol of the ring "
+     "orders, never a value in a kernel signature"},
     {^^::foundation::core::View,
      "a borrow of a run of elements: it owns nothing and makes no claim about what the elements hold"},
     {^^::foundation::core::ViewCursor,

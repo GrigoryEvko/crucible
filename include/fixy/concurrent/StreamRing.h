@@ -104,6 +104,11 @@
 #include <cstdint>
 #include <type_traits>
 
+// The claim that the ring makes and that no lattice grades (fixy/concurrent/SpscRing.h).
+namespace fixy::row_discipline {
+struct stream_ring;
+}  // namespace fixy::row_discipline
+
 namespace fixy::concurrent {
 
 // The place of the count for an item of type T (the place of the count).
@@ -129,7 +134,7 @@ class StreamRing : public ::foundation::Pinned<StreamRing<T, Capacity, Owner, Wh
 public:
     using value_type = T;
     static constexpr std::size_t channel_capacity = Capacity;
-    using row_discipline = ::fixy::row_discipline::spsc_ring;
+    using row_discipline = ::fixy::row_discipline::stream_ring;
     using row_payload = T;
     using owner_type = Owner;
     using producer_proof = ::fixy::SoleWriterProof<Owner, SpscProducerRole>;
