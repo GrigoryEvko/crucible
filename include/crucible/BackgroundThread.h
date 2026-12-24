@@ -57,18 +57,18 @@
 
 namespace crucible {
 
-// The owner of the epoch arena of the sweep of a memory plan.  The background
+// The owner of the epoch arena of the packing of a memory plan.  The background
 // thread holds one for its publish epoch, and each test or bench that
 // computes a memory plan holds its own.  Two objects of the class share the
 // brand of the arena, which no type tells apart.
 class PlanScratch {
 public:
     struct[[= ::foundation::brand::arena_member_brand{}]] Arena final {
-        // The bytes of one plan epoch: each spend of the sweep of a plan of a
-        // region of the record path, at its largest.  The body sums the spends
-        // of the sweep, so it stands in src/BackgroundThreadMemoryPlan.cpp,
-        // beside the sweep.  Only the constructor of PlanScratch, in the same
-        // file, reads it.
+        // The bytes of one plan epoch: each spend of the packing of a plan of a
+        // region of the record path, at its largest.  The body sums these
+        // spends, so it stands in src/BackgroundThreadMemoryPlan.cpp, beside
+        // the packing.  Only the constructor of PlanScratch, in the same file,
+        // reads it.
         [[nodiscard]] static consteval ::fixy::ByteCount epoch_budget() noexcept;
     };
     using Epoch = ::foundation::alloc::Epoch<::fixy::EpochOf<Arena>>;
@@ -1499,7 +1499,7 @@ private:
     // The build stage is the one writer.
     ::fixy::AtomicMonotonic<uint64_t> works_built_ = ::fixy::mint_atomic_monotonic<uint64_t>(0);
 
-    // The arena of the sweep of each memory plan.  Only the publish stage
+    // The arena of the packing of each memory plan.  Only the publish stage
     // uses it, and an epoch covers one publish.  The constructor sets its
     // retained limit.
     PlanScratch publish_scratch_{::fixy::Quantity<::fixy::unit::Byte, size_t>{size_t{1} << 20}};
@@ -2979,16 +2979,15 @@ public:
         // external slot under its position.
         SlotOutOfPlace,
         // The slots are more than a pool takes (PoolAllocator::kMaxNumSlots).
-        // The planner refuses them before the sweep takes any scratch.
+        // The planner refuses them before the packing takes any memory.
         SlotCountTooLarge,
-        // The pool of the sweep is larger than a pool takes
+        // The pool of the packing is larger than a pool takes
         // (PoolAllocator::kMaxPoolBytes).
         PoolTooLarge,
-        // A run of the sweep passes the budget of the plan scratch
-        // (PlanScratch::Arena::epoch_budget).  The budget holds the sweep of
-        // each count of slots below SlotCountTooLarge and each op of a work
-        // of the record path, so only a trace of load_trace with more than
-        // IterationDetector::MAX_PERIOD ops gives it.
+        // The ops of the slots pass the budget of the plan scratch
+        // (PlanScratch::Arena::epoch_budget).  The budget holds each op of a
+        // work of the record path, so only a trace of load_trace with more
+        // than IterationDetector::MAX_PERIOD ops gives it.
         ScratchFull,
     };
 
@@ -3013,22 +3012,31 @@ private:
     }
 
 public:
-    // Orders birth and death events with an O(n + k) counting sort, then
-    // assigns offsets with a sweep line.  The alignment is what the GPU
-    // needs for coalesced access.  The birth_op of each internal slot is at
-    // most its death_op, and the death_op is at most UINT32_MAX - 3.  The
-    // function stops the process when a slot breaks this rule, because the
-    // sweep would index past its arrays.  The plan goes into plan_storage, a
-    // plan of a DAG arena, the arrays of the sweep go into scratch, and the
-    // result is plan_storage, or a PlanRefusal: a slot whose id is not its
-    // position, a span or an end of the pool that does not fit in 64 bits,
-    // or more slots or a larger pool than a pool takes.  So each plan that
-    // the planner gives passes the preconditions of PoolAllocator::init on
-    // the count of the slots and the bytes of the pool, and an activation of
-    // its region ends no process.  The sweep writes the offsets into the
-    // slots, and the plan copies the device of target.  The caller stores
-    // the slots in the plan with the frame of the plan (MemoryPlan::slots is
-    // a run slot of a frame).
+    // Gives each internal slot the lowest offset that is free over its whole
+    // life, in one fixed order of the slots: the larger size first, then the
+    // longer life, then the earlier birth, then the lower id.  So the same
+    // slots give the same offsets.  A region with more slots than one round
+    // takes them in rounds, and a slot stands above each earlier round.  Then
+    // the function proves that no two slots with overlapping lives share a
+    // byte, and it ends the process when the proof fails.  crucible/PlanLoad.h
+    // measures how close the pool is to the least one.  Complexity: O(n^2) for
+    // the n slots of a round, and linear in the count of the rounds
+    // (src/BackgroundThreadMemoryPlan.cpp).  The alignment is what the GPU
+    // needs for coalesced access.
+    //
+    // The birth_op of each internal slot is at most its death_op, and the
+    // death_op is at most UINT32_MAX - 3.  The function stops the process when
+    // a slot breaks this rule, because such a slot has no life in ops.  The
+    // plan goes into plan_storage, a plan of a DAG arena, the tops of the
+    // packing go into scratch, and the result is plan_storage, or a
+    // PlanRefusal: a slot whose id is not its position, a span or an end of the
+    // pool that does not fit in 64 bits, or more slots or a larger pool than a
+    // pool takes.  So each plan that the planner gives passes the
+    // preconditions of PoolAllocator::init on the count of the slots and the
+    // bytes of the pool, and an activation of its region ends no process.  The
+    // packing writes the offsets into the slots, and the plan copies the device
+    // of target.  The caller stores the slots in the plan with the frame of the
+    // plan (MemoryPlan::slots is a run slot of a frame).
     CRUCIBLE_UNSAFE_BUFFER_USAGE [[nodiscard]] static ::fixy::Result<DagRef<MemoryPlan>, PlanRefusal>
     compute_memory_plan(::foundation::effects::Alloc a, PlanTarget target, DagRef<MemoryPlan> plan_storage,
                         PlanScratch::Epoch& scratch, ::fixy::ArenaRun<TensorSlot, DagArena> slots) noexcept;

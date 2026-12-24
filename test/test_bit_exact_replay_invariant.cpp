@@ -289,11 +289,13 @@ struct Built {
 // op is a default meta of the element type Undefined, whose word changed.
 // They moved again when each op folds its guard word after its schema
 // (version 22 of the image), with the pool bytes at 12544 before and after.
+// The pool moved from 12544 to 11008 bytes with the packing that sorts the
+// slots by their size, and no hash moved, because no hash reads an offset.
 // The two builds agreed before and after, so no hidden state moved them.
 constexpr uint64_t kReferenceHeadContentHash = 0xa53f889a23b34246ULL;
 constexpr uint64_t kReferenceTailContentHash = 0x4eaa31006a571994ULL;
 constexpr uint64_t kReferenceMerkleHash = 0xe422fe301d0e875cULL;
-constexpr uint64_t kReferencePoolBytes = 12544;
+constexpr uint64_t kReferencePoolBytes = 11008;
 
 }  // namespace
 

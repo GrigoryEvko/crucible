@@ -159,7 +159,8 @@ PyTorch's CUDACachingAllocator: freelist search, splitting, coalescing, mutex co
 
 **Crucible: static memory plan** from DFG lifetimes. Background thread computes offline:
 - Birth = producer op index; Death = last consumer op index; Size = shape × dtype, aligned 256B
-- A sweep line over the birth and death events, which a counting sort puts in order, with first-fit reuse of freed blocks
+- A packing in one fixed order (larger size, longer life, earlier birth, lower slot id): each slot takes the lowest offset that is free over its whole life. A proof pass then makes sure that no two slots with overlapping lives share a byte
+- The load is the largest sum of the bytes that live at one op, and no pool is smaller. `include/crucible/PlanLoad.h` measures the pool of a plan against it
 - Output: `MemoryPlan { slots, pool_bytes, num_slots, num_external, ... }`, where each `TensorSlot` holds `offset_bytes`, `nbytes`, `birth_op` and `death_op`
 
 `PoolAllocator` makes one aligned host allocation of `pool_bytes` when a region becomes active. Every "allocation" = `base_ptr + offset`: no mutex, no fragmentation, no contention. Plan is read-only at runtime. The PyTorch Vessel puts no tensor there at this time, because COMPILED mode still does each operation eagerly (refer to L4). The device pool, one `cudaMalloc(pool_bytes)` for each plan, is planned.
@@ -522,7 +523,7 @@ residency, quarantine, and hardening policy.
 
 **Phase 1: Foundation (DONE — 9.5K lines and 24 tests at the end of the phase, built then with Clang 22 and GCC 15. The tree builds only with GCC 16 at this time, §I)**
 
-L4 Operations: TraceRing SPSC, MetaLog, recording pipeline. L6 Graphs: TraceGraph CSR. L7 Merkle DAG: RegionNode, BranchNode, content/merkle hashing. L3 Memory: MemoryPlan sweep-line, PoolAllocator. L4/L7 Compiled Tier 1: ReplayEngine, CrucibleContext, dispatch_op, divergence recovery. L2 Kernels: CKernel 146-op taxonomy. L14: Serialize/Deserialize, Cipher. L0 partial: Met(X) effect rows + cap tags (`foundation/effects/Effect.h`, which defines `Alloc / IO / Block` and `Bg / Init / Test`, `foundation/effects/Computation.h`, `foundation/effects/Row.h`), Reflect.h (reflect_hash). Vessel: PyTorch adapter.
+L4 Operations: TraceRing SPSC, MetaLog, recording pipeline. L6 Graphs: TraceGraph CSR. L7 Merkle DAG: RegionNode, BranchNode, content/merkle hashing. L3 Memory: MemoryPlan packing, PoolAllocator. L4/L7 Compiled Tier 1: ReplayEngine, CrucibleContext, dispatch_op, divergence recovery. L2 Kernels: CKernel 146-op taxonomy. L14: Serialize/Deserialize, Cipher. L0 partial: Met(X) effect rows + cap tags (`foundation/effects/Effect.h`, which defines `Alloc / IO / Block` and `Bg / Init / Test`, `foundation/effects/Computation.h`, `foundation/effects/Row.h`), Reflect.h (reflect_hash). Vessel: PyTorch adapter.
 
 **Phase 2a: Safety Foundation (IN FLIGHT)**
 
