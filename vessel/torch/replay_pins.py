@@ -27,10 +27,10 @@ The trace (ForwardTrace)
     call, and each call to a function of torch that reads a flag.  A code
     object that ran and that the walk did not reach refuses the region, so a
     gap of the walk is an error and no silent hole.  A value with no watcher
-    refuses the region only when code that ran reads its name.  Each name of a
-    module of torch that the code read gets a watch, such as a flag in a global
-    of torch or the function torch.nn.functional.relu
-    (ReplayPins.hold_torch_names).
+    refuses the region only when code that ran reads its name.  Each name that the
+    code read in a module or in a class of a library gets a watch, such as a flag
+    in a global of torch, the function torch.nn.functional.relu or the constant
+    math.pi (ReplayPins.hold_library_names).
     The walk follows no code of the standard library, of numpy and of a C
     extension.  So the trace also keeps each call of the program to a function
     there that can read a state (_unseen_state_of), and each import of a module
@@ -40,13 +40,13 @@ The trace (ForwardTrace)
 The recorder (NameRecorder)
     The code of a forward does not hold a name that it computes, such as
     getattr(self, f"norm{index}").  When the walk finds such a read, a recorder
-    keeps the names that the traced forward asks of the objects of the walk.
-    A name that the walk does not know gives no plan for that forward, and the
-    next walk follows it like each other name.  So a submodule, a buffer or a
-    number under a computed name replays, and a list refuses the region with
-    its exact name.  A forward that reads a whole namespace by a computed key,
-    such as vars(config)[key], refuses when a value with no watcher is in a
-    namespace that the walk reached.
+    keeps the names that the traced forward asks of the objects of the walk and of
+    the modules and the classes of a library.  A name that the walk does not know
+    gives no plan for that forward, and the next walk follows it like each other
+    name.  So a submodule, a buffer or a number under a computed name replays, and
+    a list refuses the region with its exact name.  A forward that reads a whole
+    namespace by a computed key, such as vars(config)[key], refuses when a value
+    with no watcher is in a namespace that the walk reached.
 
 A write of the forward refuses the region too, because a replay does not run
 it.  The replay module watches the dicts across the forward, and the pins
@@ -87,7 +87,7 @@ import re
 import sys
 import threading
 import types
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple, Self
 
 import torch
@@ -96,8 +96,8 @@ if TYPE_CHECKING:
     from torch import nn
 
 # The top packages whose Python state the walk does not follow: torch, numpy,
-# the builtins and the standard library.  A forward reads them, and no program
-# changes them while it runs.
+# the builtins and the standard library.  The pins watch the names that a forward
+# reads there (ReplayPins.hold_library_names).
 _LIBRARY_ROOTS = frozenset({"torch", "numpy", "builtins"}) | frozenset(sys.stdlib_module_names)
 
 # The methods and the functions that give the values, the memory or the address
@@ -477,16 +477,45 @@ def _imported_modules(name: str, namespace: dict[str, Any]) -> list[types.Module
     return [module for module in found if module is not None]
 
 
-def _is_torch_name(name: Any) -> bool:
-    """True for the name of a module of torch."""
-    return isinstance(name, str) and name.partition(".")[0] == "torch"
+def _is_library_name(name: Any) -> bool:
+    """True for the name of a module of torch, of numpy, of the builtins or of the standard library."""
+    return isinstance(name, str) and name.partition(".")[0] in _LIBRARY_ROOTS
 
 
 def _is_library(value: Any) -> bool:
     """True when value is a module, a class or a function of torch, of numpy, of the builtins or of the standard
     library.  An object is none of them, also when its class is."""
-    name = value.__name__ if inspect.ismodule(value) else getattr(value, "__module__", None)
-    return isinstance(name, str) and name.partition(".")[0] in _LIBRARY_ROOTS
+    if inspect.ismodule(value):
+        return _is_library_name(value.__name__)
+    # A NameRecorder asks this while it stands in the place of getattr, so the call goes to the original.
+    return _is_library_name(_ATTRIBUTE_READERS["getattr"](value, "__module__", None))
+
+
+def _is_library_namespace(value: Any) -> bool:
+    """True when value is a module or a class of a library, whose names a program can change."""
+    return (inspect.ismodule(value) or isinstance(value, type)) and _is_library(value)
+
+
+def _read_namespaces(attributes: set[str], holders: Iterable[Any]) -> Iterator[tuple[Any, set[str]]]:
+    """Each module and each class of a library among the holders, and each one that a name of attributes gives there,
+    with the names of attributes that it holds.
+
+    A class holds the names of the classes that it derives from too.  Linear in
+    the names for each module and each class.
+    """
+    pending = list(holders)
+    seen: set[int] = set()
+    while pending:
+        holder = pending.pop()
+        if id(holder) in seen or not _is_library_namespace(holder):
+            continue
+        seen.add(id(holder))
+        held: set[str] = set()
+        for owner in holder.__mro__ if isinstance(holder, type) else (holder,):
+            names = attributes & vars(owner).keys()
+            held |= names
+            pending.extend(vars(owner)[name] for name in names)
+        yield holder, held
 
 
 def _module_of(function: Any) -> str:
@@ -838,8 +867,9 @@ class NameRecorder:
     object of a call but not the name.  So for the time of one traced forward,
     the recorder stands in the place of getattr and hasattr in builtins.  Its
     functions keep each name that the thread of the forward asks of an object
-    that the walk reached, also when code of torch asks, as get_submodule does.
-    Then they call the original, so the result and the error are the same.
+    that the walk reached, or of a module or a class of a library, also when code
+    of torch asks, as get_submodule does.  Then they call the original, so the
+    result and the error are the same.
 
     builtins belongs to the whole process, so these rules hold:
 
@@ -869,9 +899,10 @@ class NameRecorder:
 
         @functools.wraps(original)
         def read(*args: Any, **kwargs: Any) -> Any:
-            """Keep the name that the thread of the forward asks of a reached object, and call the original."""
-            if (len(args) > 1 and id(args[0]) in self._reached and isinstance(args[1], str)
-                    and threading.get_ident() == self._thread):
+            """Keep the name that the thread of the forward asks of a reached object, or of a module or a class of a
+            library, and call the original."""
+            if (len(args) > 1 and isinstance(args[1], str) and threading.get_ident() == self._thread
+                    and (id(args[0]) in self._reached or _is_library_namespace(args[0]))):
                 # The watch of the replay module compares the names and runs no
                 # Python code, so a name of a subclass of str goes in as a str.
                 self.names.add(str.__str__(args[1]))
@@ -949,6 +980,9 @@ class _PinWalk:
         # The ids of the __dict__ of each module of Python, which each
         # attribute name of the walked code can read.
         self.namespaces: set[int] = set()
+        # Each module and each class of a library that the walked code can
+        # read, also one in an attribute, a closure cell, a default or a dict.
+        self.libraries: dict[int, Any] = {}
         # Each closure cell with its name and its content.
         self.cells: list[tuple[str, types.CellType, Any]] = []
         # Each object whose class and whose __dict__ a replay compares.
@@ -1085,15 +1119,15 @@ class _PinWalk:
             self._hold_lazily(value, place)
         elif value is sys.modules:
             self.unwatched.append(UnwatchedState(reader, f"{place}, which is sys.modules"))
+        elif _is_library_namespace(value):
+            self.libraries[id(value)] = value
         elif inspect.ismodule(value):
-            if not _is_library(value):
-                self._hold(value, vars(value), place)
-                self.namespaces.add(id(vars(value)))
-                self.globals.setdefault(id(vars(value)), (vars(value), set()))
+            self._hold(value, vars(value), place)
+            self.namespaces.add(id(vars(value)))
+            self.globals.setdefault(id(vars(value)), (vars(value), set()))
         elif isinstance(value, type):
-            if not _is_library(value):
-                self._add_class(type(value))
-                self._add_class(value)
+            self._add_class(type(value))
+            self._add_class(value)
         elif inspect.isfunction(value):
             self._pending.append(value)
         elif inspect.ismethod(value):
@@ -1242,7 +1276,7 @@ class ReplayPins:
 
     __slots__ = ("owners", "sizes", "modules", "training", "hooks", "bound", "dicts", "names", "globals", "types",
                  "functions", "codes", "unwatched", "bindings", "cells", "objects", "computes_names", "known",
-                 "reached", "plan")
+                 "reached", "libraries", "plan")
 
     def __init__(self, model: nn.Module, session_hooks: frozenset[int], learned: frozenset[str] = frozenset()) -> None:
         """Pin the state of model, with the ids of the scope hooks that the session owns, and the names that the
@@ -1316,6 +1350,9 @@ class ReplayPins:
         self.computes_names = walk.computes_names
         self.known: frozenset[str] = frozenset(walk.names)
         self.reached: frozenset[int] = walk.reached()
+        # The modules and the classes of a library whose names the program can
+        # read (hold_library_names).
+        self.libraries: tuple[Any, ...] = tuple(walk.libraries.values())
         self.types: tuple[type, ...] = tuple(walk.types.values())
         # Each walked function: a change of its code, its defaults or its
         # keyword defaults makes the plan stale through the function watch.
@@ -1364,40 +1401,70 @@ class ReplayPins:
         holders = {id(pin.holder) for pin in self.objects}
         return any(id(argument) in holders for argument in arguments)
 
-    def hold_torch_names(self, trace: ForwardTrace) -> None:
-        """Watch each name of torch that the code of the trace reads, and the class torch.Tensor.
+    def hold_library_names(self, trace: ForwardTrace) -> None:
+        """Watch each name that the code of the trace reads in a module or a class of a library, and torch.Tensor.
 
-        A name can be a flag in the globals of a module of torch, such as the
-        one of torch.backends.mha.set_fastpath_enabled.  It can be a function
-        that a program replaces, such as torch.nn.functional.relu.  The walk
-        follows no library.  So the trace gives each code object that ran with
-        its globals, and the watch of the dict of a module makes the plan stale
-        when one of the names gets another value.  A watch costs a call nothing.
-        Linear in the instructions of the code that ran.
+        The walk follows no library, but a program can change what one holds: a
+        flag in the globals of a module of torch, such as the one of
+        torch.backends.mha.set_fastpath_enabled, a function, such as
+        torch.nn.functional.relu, a constant, such as math.pi, a name of the
+        builtins, or an attribute of a class.  So the trace gives each code
+        object that ran with its globals.  The code of a library reads a module by
+        a global or by an import, and a value of it by an attribute.  The code of
+        the program can also pass a module on, or keep one in an attribute, so the
+        attributes of all its code count in each module and in each class that the
+        walk reached (libraries).
+
+        The watch of the dict of a module makes the plan stale when one of these
+        names gets another value.  The watch of a class sees each change of it and
+        of the classes that it derives from.  A program can also test for a name
+        that a library does not have, so its names count there too, and each name of
+        a module counts when the program reads a whole namespace by a computed key.
+        A watch costs a call nothing.  Linear in the instructions of the code that
+        ran, and in the names for each module and each class.
         """
         watched = {id(owner): (owner, set(names)) for owner, names in self.globals}
+        in_builtins = watched.setdefault(id(vars(builtins)), (vars(builtins), set()))[1]
+        classes = dict.fromkeys((*self.types, torch.Tensor))
+        # What the code of the program reads: its attributes, and whether it reads a whole namespace by a computed key.
+        asked: set[str] = set()
+        reads_namespaces = False
+        readers: list[tuple[set[str], Iterable[Any]]] = [(asked, self.libraries)]
         for code, namespace in trace.namespaces.items():
-            reads = reads_of(code)
-            names = {read.name for read in reads if read.kind is ReadKind.GLOBAL}
-            if _is_torch_name(namespace.get("__name__")):
+            names: set[str] = set()
+            attributes: set[str] = set()
+            modules: list[Any] = []
+            for kind, name in reads_of(code):
+                if kind is ReadKind.ATTRIBUTE:
+                    attributes.add(name)
+                elif kind is ReadKind.GLOBAL:
+                    names.add(name)
+                elif kind is ReadKind.IMPORT:
+                    modules.extend(_imported_modules(name, namespace))
+                elif kind is ReadKind.COMPUTED:
+                    attributes |= self.known
+                elif kind is ReadKind.NAMESPACE and not is_library_code(code):
+                    reads_namespaces = True
+            if _is_library_name(namespace.get("__name__")):
                 watched.setdefault(id(namespace), (namespace, set()))[1].update(names)
-            attributes = {read.name for read in reads if read.kind is ReadKind.ATTRIBUTE}
-            pending = [namespace.get(name) for name in names]
-            for read in reads:
-                if read.kind is ReadKind.IMPORT:
-                    pending.extend(_imported_modules(read.name, namespace))
-            seen: set[int] = set()
-            while pending:
-                module = pending.pop()
-                if not inspect.ismodule(module) or id(module) in seen or not _is_torch_name(module.__name__):
-                    continue
-                seen.add(id(module))
-                held = attributes & vars(module).keys()
-                watched.setdefault(id(vars(module)), (vars(module), set()))[1].update(held)
-                pending.extend(vars(module)[name] for name in held)
+            in_builtins |= names.difference(namespace)
+            if is_library_code(code):
+                readers.append((attributes, [*map(namespace.get, names), *modules]))
+            else:
+                asked |= attributes
+        for attributes, holders in readers:
+            for holder, held in _read_namespaces(attributes, holders):
+                is_program = attributes is asked
+                wanted = asked if is_program else held
+                if not isinstance(holder, type):
+                    whole = vars(holder) if is_program and reads_namespaces else ()
+                    watched.setdefault(id(vars(holder)), (vars(holder), set()))[1].update(wanted, whole)
+                elif wanted and holder.__flags__ & _HEAP_CLASS:
+                    classes[holder] = None
+        # A recorder puts its own readers into the builtins for each trace.
+        in_builtins.difference_update(_ATTRIBUTE_READERS)
         self.globals = tuple((owner, frozenset(names)) for owner, names in watched.values() if names)
-        if torch.Tensor not in self.types:
-            self.types += (torch.Tensor,)
+        self.types = tuple(classes)
 
     def owner_name(self, owner: dict) -> str:
         """The name of a watched dict, such as "layers.2.__dict__", or "a pinned dict" for another dict."""

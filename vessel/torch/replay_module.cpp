@@ -112,8 +112,13 @@
 //
 //   A sampled follow (ReplayFollow) finds a wrong result of these, on the
 //   calls that it follows:
-//   - A constant of a module of torch, of numpy or of the standard library that
-//     the program replaces, such as math.pi.
+//   - A state inside an object that a module of torch, of numpy or of the
+//     standard library holds, such as decimal.DefaultContext.prec.  The watch
+//     sees the names of the module and of its classes, such as math.pi, and it
+//     follows no object there.
+//   - Another function in the place of getattr or hasattr of the builtins.  The
+//     recorder of the names puts its own ones there for a traced forward, so a
+//     watch of the two would end the plans of the other models.
 //   - A state that a function of torch or of numpy reads inside, beside the
 //     flags that the trace and the pins know.
 //

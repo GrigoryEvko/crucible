@@ -98,8 +98,8 @@ program that ran it.
                   torch.nn.functional or a method of torch.Tensor, or
                   registered a kernel at a key above the one of the CPU, does
                   not replay
-    gap           a constant of the standard library that the program replaces,
-                  such as math.pi, is a known gap of the pins.  A follow sees
+    gap           a state inside an object of the standard library, such as
+                  decimal.DefaultContext, is a known gap of the pins.  A follow sees
                   the change within every calls and logs an error that calls it
                   a defect, and each result after it is the eager result.  A
                   change of the gradient state alone is such a change too
@@ -611,21 +611,21 @@ ATTENTION = ("heads = self.lin(x).view(1, 2, -1, 16)\n"
 
 
 def gap_source(result: str, eager: str) -> str:
-    """The script of a case with a gap: a forward that reads math.pi, which the script then replaces with 3.0.
+    """The script of a case with a gap: a forward that reads decimal.DefaultContext.prec, which the script then changes.
 
-    A constant of a module of the standard library is a known gap of the pins:
-    the walk follows no library, and a program can put another number in its
-    place.
+    A state inside an object of the standard library is a known gap of the pins:
+    they watch the names of its modules and of its classes, and they follow no
+    object there.
 
     Args:
-        result: The result of the forward for x, which reads math.pi
+        result: The result of the forward for x, which reads the state
         eager: The result for inputs after the change, which the script computes with model.lin
     """
     return PRELUDE + GAP.replace("RESULT", result).replace("EAGER", eager)
 
 
 GAP = """
-import math
+import decimal
 
 class Net(Linear):
     def forward(self, x):
@@ -640,7 +640,7 @@ with CrucibleNative() as ctx:
     print(f"the first plan warns one time: {len(warnings) == 1 and 'wrong tensor' in warnings[0]}", flush=True)
     with torch.no_grad():
         model(inputs)
-    math.pi = 3.0
+    decimal.DefaultContext.prec = 10
     with ctx.unrecorded(), torch.no_grad():
         eager = EAGER
     seen_at = None
@@ -1714,9 +1714,9 @@ CASES = {
         "    return Counting()\n\nmodel = make()"),
     "write of a counter": state_refusal("COUNTS['calls'] += 1\nreturn self.lin(x) * 2.0", "wrote the global COUNTS",
                                         "COUNTS = {'calls': 0}\nmodel = Net()"),
-    "gap": (gap_source("self.lin(x).relu() if math.pi > 3.0 else self.lin(x).sigmoid()",
+    "gap": (gap_source("self.lin(x).relu() if decimal.DefaultContext.prec > 20 else self.lin(x).sigmoid()",
                        "model.lin(inputs).sigmoid()"), GAP_LINES),
-    "gap in the gradient": (gap_source("self.lin(x).relu().requires_grad_(math.pi <= 3.0)",
+    "gap in the gradient": (gap_source("self.lin(x).relu().requires_grad_(decimal.DefaultContext.prec <= 20)",
                                        "model.lin(inputs).relu().requires_grad_()"), GAP_LINES),
     "eager after": (EAGER_AFTER, ("three divergences in a row: True", "the module then runs eagerly: True",
                                   "the reason counts the follows: True")),

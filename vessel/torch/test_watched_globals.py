@@ -10,6 +10,16 @@ next results with those of a twin that no session knows.
                of a script gives one in each iteration, keeps the plan
     read       a new value of a name that the forward reads makes the plan
                stale, and the next call gives the result of the new value
+    library    the same for a name that the forward reads in a module or in a
+               class of a library: a constant of math and of numpy, a name of an
+               import inside the forward, of a module in a module, of a class and
+               of its base, a name that the forward computes, a function of the
+               builtins, and a global of the code of a library.  A name that the
+               forward does not read keeps the plan
+    ways       the same for a module or a class that the forward gets as an
+               argument, as an attribute, from a closure, a default or a dict, for
+               a name that it did not have before the change, and for a class that
+               takes the name of its base (FACTORS)
     errors     a program in C changes the dict while an error is set.  The error
                comes out as it was, for a plain name and for one whose compare
                with a name of the forward raises an error of its own.  The
@@ -20,10 +30,20 @@ next results with those of a twin that no session knows.
 
 from __future__ import annotations
 
+import builtins
+import fractions
+import functools
+import importlib.machinery
+import math
+import numbers
+import operator
+import statistics
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any, NamedTuple
 
+import numpy
 import torch
 from torch import nn
 
@@ -40,6 +60,12 @@ INPUTS = [torch.randn(4, WIDTH, generator=torch.Generator().manual_seed(900 + ca
 # The global that the forward reads, and one that it does not read.
 SCALE = 2.0
 NOISE = 0
+# The parts of a name that a forward computes.
+PARTS = ("p", "i")
+# A module of a library in a dict of the program.
+BACKENDS = {"math": math}
+# The value of a name that a module or a class does not have.
+ABSENT = object()
 
 
 class Net(nn.Module):
@@ -56,6 +82,128 @@ class Net(nn.Module):
         return self.layer(source) * float(SCALE)
 
 
+class ConstantNet(Net):
+    """A net that reads a constant of math."""
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """Scale the result by math.pi."""
+        return self.layer(source) * math.pi
+
+
+class NumpyNet(Net):
+    """A net that reads a constant of numpy."""
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """Scale the result by numpy.pi."""
+        return self.layer(source) * numpy.pi
+
+
+class ImportNet(Net):
+    """A net whose forward imports the module of its constant."""
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """Scale the result by a constant of a module that no global names."""
+        import cmath
+
+        return self.layer(source) * cmath.pi
+
+
+class InnerModuleNet(Net):
+    """A net that reads a name of a module in a module."""
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """Scale the result by a name that the program gave the module importlib.machinery."""
+        return self.layer(source) * importlib.machinery.scale
+
+
+class ClassNet(Net):
+    """A net that reads an attribute of a class of a library."""
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """Scale the result by an attribute that the program gave the class Fraction or a base of it."""
+        return self.layer(source) * fractions.Fraction.scale
+
+
+class ComputedNet(Net):
+    """A net that computes the name of its constant."""
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """Scale the result by math.pi."""
+        return self.layer(source) * getattr(math, "".join(PARTS))
+
+
+class BuiltinNet(Net):
+    """A net that calls a function of the builtins."""
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """Scale the result by an absolute value."""
+        return self.layer(source) * abs(-2.0)
+
+
+class FactorNet(Net):
+    """A net that holds a module and a class of a library, and the function that gives the scale of its result."""
+
+    def __init__(self, seed: int, factor: Callable[[FactorNet], float]) -> None:
+        """Make the layer from the seed, and keep the function."""
+        super().__init__(seed)
+        self.backend = math
+        self.kind = fractions.Fraction
+        self.factor = factor
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """Scale the result by the value that the function gives."""
+        return self.layer(source) * self.factor(self)
+
+
+def read_pi(module: Any) -> float:
+    """Read pi of the module that the caller gives."""
+    return module.pi
+
+
+def read_default(_net: FactorNet, module: Any = math) -> float:
+    """Read pi of a module that is a default."""
+    return module.pi
+
+
+def make_reader(module: Any) -> Callable[[FactorNet], float]:
+    """Give a function that reads pi of a module in its closure."""
+    return lambda _net: module.pi
+
+
+class Factor(NamedTuple):
+    """One way to read a name of a library: the function, then the module or the class, the name and the new value of
+    the change, and the holder and the value of the name before it, or None for a name that stays as it is."""
+
+    read: Callable[[FactorNet], float]
+    holder: Any
+    name: str
+    value: Any = 3.0
+    first: tuple[Any, float] | None = None
+
+
+FACTORS = {
+    "module as an argument": Factor(lambda _net: read_pi(math), math, "pi"),
+    "module in an attribute": Factor(lambda net: net.backend.pi, math, "pi"),
+    "module in a closure": Factor(make_reader(math), math, "pi"),
+    "module in a default": Factor(read_default, math, "pi"),
+    "module in a dict": Factor(lambda _net: BACKENDS["math"].pi, math, "pi"),
+    "class in an attribute": Factor(lambda net: net.kind.scale, fractions.Fraction, "scale",
+                                    first=(fractions.Fraction, 2.0)),
+    "class that takes the name of its base": Factor(lambda _net: fractions.Fraction.scale, fractions.Fraction, "scale",
+                                                    first=(numbers.Rational, 2.0)),
+    "name that a module did not have": Factor(lambda net: net.backend.scale if hasattr(net.backend, "scale") else 2.0,
+                                              math, "scale"),
+    "name that a class did not have": Factor(lambda net: net.kind.scale if hasattr(net.kind, "scale") else 2.0,
+                                             fractions.Fraction, "scale"),
+    "computed name of a module in an attribute": Factor(lambda net: getattr(net.backend, "".join(PARTS)), math, "pi"),
+    "computed name of a class": Factor(lambda net: getattr(net.kind, "".join(PARTS)), fractions.Fraction, "pi",
+                                       first=(fractions.Fraction, 2.0)),
+    "computed key of the dict of a module": Factor(lambda _net: vars(math)["".join(PARTS)], math, "pi"),
+    "reader with a computed name": Factor(lambda _net: operator.attrgetter("".join(PARTS))(math), math, "pi"),
+    "global of the code of a library": Factor(lambda _net: statistics.NormalDist(0.0, 1.0).pdf(0.5), statistics, "tau"),
+}
+
+
 class RaisingName(str):
     """A name whose compare raises an error while raises is True."""
 
@@ -70,10 +218,10 @@ class RaisingName(str):
         return str.__eq__(self, other)
 
 
-def judge_change(change: Callable[[], None], keeps_plan: bool) -> list[str]:
-    """Give a model a plan, change the globals of this file, and look at the plan and at the next results."""
+def judge_change(change: Callable[[], None], keeps_plan: bool, make: Callable[[int], Net] = Net) -> list[str]:
+    """Give a model a plan, change a name, and look at the plan and at the next results."""
     global SCALE
-    model, twin = Net(1), Net(1)
+    model, twin = make(1), make(1)
     problems = []
     with CrucibleNative() as ctx, torch.no_grad():
         ctx.enable_region_replay(model)
@@ -81,6 +229,8 @@ def judge_change(change: Callable[[], None], keeps_plan: bool) -> list[str]:
             model(source)
             ctx.flush()
         before, stale = ctx.replay_outcomes[ReplayOutcome.DONE], ctx.replay_counts()["stale_calls"]
+        if before == 0:
+            problems.append(f"the model does not replay: {ctx.replay_refusal}, {dict(ctx.replay_refusals)}")
         try:
             change()
             if not torch.equal(model(INPUTS[0]), twin(INPUTS[0])):
@@ -130,7 +280,46 @@ def judge_error(name: str, keeps_plan: bool) -> list[str]:
     return problems
 
 
+def judge_library(make: Callable[[int], Net], holder: Any, name: str, value: Any, keeps_plan: bool = False,
+                  first: tuple[Any, float] | None = None) -> list[str]:
+    """Give a name of a module or of a class of a library a new value, and put the old state back after the case.
+
+    first is a module or a class that gets the name before the case, with its value.
+    """
+    owners = [holder] if first is None else [holder, first[0]]
+    kept = [(owner, vars(owner).get(name, ABSENT)) for owner in owners]
+    if first is not None:
+        setattr(first[0], name, first[1])
+    try:
+        return judge_change(lambda: setattr(holder, name, value), keeps_plan, make)
+    finally:
+        for owner, before in kept:
+            if before is not ABSENT:
+                setattr(owner, name, before)
+            elif name in vars(owner):
+                delattr(owner, name)
+
+
+def judge_factor(factor: Factor) -> list[str]:
+    """Change the name that a net of FactorNet reads in its own way (judge_library)."""
+    return judge_library(functools.partial(FactorNet, factor=factor.read), factor.holder, factor.name, factor.value,
+                         first=factor.first)
+
+
 CASES: dict[str, Callable[[], list[str]]] = {
+    "constant of math": lambda: judge_library(ConstantNet, math, "pi", 3.0),
+    "constant of math that the forward does not read": lambda: judge_library(ConstantNet, math, "e", 3.0, True),
+    "constant of numpy": lambda: judge_library(NumpyNet, numpy, "pi", 3.0),
+    "constant of an import": lambda: judge_library(ImportNet, sys.modules["cmath"], "pi", 3.0),
+    "name of a module in a module": lambda: judge_library(InnerModuleNet, importlib.machinery, "scale", 3.0,
+                                                          first=(importlib.machinery, 2.0)),
+    "attribute of a class": lambda: judge_library(ClassNet, fractions.Fraction, "scale", 3.0,
+                                                  first=(fractions.Fraction, 2.0)),
+    "attribute of the base of a class": lambda: judge_library(ClassNet, numbers.Rational, "scale", 3.0,
+                                                              first=(numbers.Rational, 2.0)),
+    "computed name": lambda: judge_library(ComputedNet, math, "pi", 3.0),
+    "function of the builtins": lambda: judge_library(BuiltinNet, builtins, "abs", lambda _value: 3.0),
+    **{name: functools.partial(judge_factor, factor) for name, factor in FACTORS.items()},
     "name that the forward does not read": lambda: judge_change(change_noise, keeps_plan=True),
     "name that the forward reads": lambda: judge_change(change_scale, keeps_plan=False),
     "error and a plain name": lambda: judge_error("a_name_of_no_one", keeps_plan=True),

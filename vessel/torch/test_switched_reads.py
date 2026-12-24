@@ -20,7 +20,7 @@ Vigil compares the storages that a forward reads (Vigil::start_output_watch).
 
 from __future__ import annotations
 
-import math
+import decimal
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -218,31 +218,31 @@ def judge_shared() -> list[str]:
     return problems
 
 
-def read_by_constant(model: Reader, source: torch.Tensor) -> torch.Tensor:
-    """Read low, and then low or high, as a constant of the module math says."""
-    return source.sub(model.low).div(model.high if math.tau > 7 else model.low)
+def read_by_context(model: Reader, source: torch.Tensor) -> torch.Tensor:
+    """Read low, and then low or high, as a state inside an object of the module decimal says."""
+    return source.sub(model.low).div(model.high if decimal.DefaultContext.prec > 40 else model.low)
 
 
 def judge_hidden() -> list[str]:
-    """Change the way by a constant of the module math, which no pin watches, and look for a follow that differs.
+    """Change the way by a state inside an object of a library, which no pin sees, and look for a follow that differs.
 
-    The head of replay_module.cpp names such a constant as a state that a
-    replay does not see.  The tensors hold equal values, so each replay up to
-    the follow gives the right bits, and the results of the follow are equal.
+    The head of replay_module.cpp names it as a state that a replay does not
+    see.  The tensors hold equal values, so each replay up to the follow gives
+    the right bits, and the results of the follow are equal.
     """
     every = 16
-    model = Reader(Reads(read_by_constant, read_by_constant))
-    tau = math.tau
+    model = Reader(Reads(read_by_context, read_by_context))
+    precision = decimal.DefaultContext.prec
     with CrucibleNative() as ctx, torch.no_grad():
         ctx.enable_region_replay(model, ReplayFollow(every=every))
         call_early(ctx, model, WARM_CALLS)
         replays = ctx.replay_outcomes[ReplayOutcome.DONE]
         early = ctx.follow_counts["follow_divergences"]
         try:
-            math.tau = 8.0
+            decimal.DefaultContext.prec = 50
             call_early(ctx, model, 2 * every)
         finally:
-            math.tau = tau
+            decimal.DefaultContext.prec = precision
         divergences = ctx.follow_counts["follow_divergences"] - early
     if replays == 0 or early != 0:
         return [f"{replays} calls replay before the change, and {early} follows differ"]

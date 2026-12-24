@@ -3438,8 +3438,8 @@ class CrucibleNative:
         the next garbage collection, with its weights and its plan.
         disable_region_replay ends the replay of one model at once.
 
-        A few facts have no check, such as a constant of the module math that
-        the program replaces, or a call of print.  The head of
+        A few facts have no check, such as a state inside an object that a
+        module of the standard library holds, or a call of print.  The head of
         replay_module.cpp lists them under "What a replay does not see".
         Read that list before you call this function.
 
@@ -3715,7 +3715,7 @@ class CrucibleNative:
                 has_traced_known[0] = True
                 reasons.note("known argument")
                 return result
-            pins.hold_torch_names(trace)
+            pins.hold_library_names(trace)
             prepared = dispatch.replay_prepare(self._handle, pins, args, result, has_drawn)
             outcome = prepared.outcome
             prepares[outcome] += 1
