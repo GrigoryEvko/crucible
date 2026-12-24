@@ -7,16 +7,20 @@
 
 #include "context_rig.h"
 #include "cpu_kernels.h"
+#include "door_keys.h"
 #include "entry_arrays.h"
 #include "foundation/limited_child.h"
 #include "plan_rig.h"
 
 #include <crucible/CrucibleContext.h>
+#include <crucible/PoolAllocator.h>
 #include <crucible/RegionCache.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/check/Fixture.h>
+#include <fixy/os/Sched.h>
+#include <foundation/AlignedBytes.h>
 #include <foundation/effects/Effect.h>
 
 #include <cstddef>
@@ -420,10 +424,34 @@ void test_switch_refuses_a_slot_that_an_op_wrote_over() {
         });
 }
 
+// Holds the calling thread on the CPU where it runs.
+void stay_on_this_cpu() noexcept {
+    const ::fixy::CpuIndex cpu =
+        ::fixy::sched::read_current_cpu(kTest).expect("the kernel names the CPU of the calling thread");
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::sched::apply_affinity_to_cpu(
+                                    ::fixy::BgLoadCtx{::foundation::effects::testing::bg()},
+                                    crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>,
+                                    crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>, cpu)
+                                    .is_ok());
+}
+
+// True when the process has room for one block of a pool, and for no second one
+// beside it.  The block ends at the return, so the next pool takes its room.
+[[nodiscard]] bool has_room_for_one_pool(::fixy::BlockBytes<crucible::PoolAllocator::ALIGNMENT> pool_bytes) noexcept {
+    const auto first = ::foundation::try_mint_aligned_bytes_zeroed(kAlloc, pool_bytes);
+    return first.is_ok() && ::foundation::try_mint_aligned_bytes_zeroed(kAlloc, pool_bytes).is_err();
+}
+
 // The two pools never live at one time when no slot is alive.  The child has
 // room for one pool and not for two.  A switch to a region that reads no earlier
 // result passes there.  A switch that keeps one result needs the two pools, so
 // the same room refuses it.
+//
+// The allocator keeps the span of an ended pool on a stack of its NUMA node, and
+// only a take on that node finds it (foundation/alloc/Spans.h).  A child that
+// moves to another node after the end of a pool maps a second span, which its
+// room does not hold.  So the child stays on one CPU, and it measures its room
+// there before the first switch.
 //
 // AddressSanitizer keeps the last 256 MiB of freed blocks mapped, so a pool
 // gives its room back there only when it is larger.
@@ -437,6 +465,10 @@ void test_one_pool_lives_when_no_slot_is_alive() {
 #endif
     constexpr TwoPlans kLargePool{.old_region = {.pool_bytes = kPoolBytes}, .new_region = {.pool_bytes = kPoolBytes}};
     ::fixy::process::ChildReport const report = crucible::test::run_under_limit(kTest, kRoom, [] noexcept {
+        stay_on_this_cpu();
+        CRUCIBLE_TEST_ASSERT(
+            kTest, has_room_for_one_pool(
+                       ::fixy::BlockBytes<crucible::PoolAllocator::ALIGNMENT>::constant<std::size_t{kPoolBytes}>()));
         const Program old_program = make_pair(7, true);
         const Program lone_tail = make_pair(8, false);
         with_two_regions(old_program.view(), lone_tail.view(), kLargePool,
