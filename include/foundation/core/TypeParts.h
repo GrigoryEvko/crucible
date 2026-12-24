@@ -131,6 +131,8 @@ namespace foundation::core::detail {
 // The mark of a borrow of the base whose second type argument is the brand of
 // the owner of its target, such as a Ref, a Link, an ArenaRun, a FrameLink
 // and the first element of a run of a set of runs (foundation/core/RunSet.h).
+// The slot of a set of runs states it too (FrameRunSetSlot of
+// foundation/core/ArenaFrame.h): each run of the slot has that owner.
 // Only the doors of the class make a value that is not empty, from a borrow of
 // that brand.  A walk trusts the mark only in the base (owner_brand of
 // TypeParts below).

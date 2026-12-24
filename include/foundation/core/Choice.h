@@ -1464,10 +1464,13 @@ template <class Arm, class Payload>
 }
 
 // True when a borrow with the brand owner outlives each object of an arena of
-// the brand: the two are one brand, or owner is a named tag and the brand states
-// it as outlived_by (foundation/Brand.h).
+// the brand.  The brand of a scope or of an epoch names one run, so a borrow of
+// it outlives the objects of that run.  A named tag can name many arenas at one
+// time, and one of them can end before a different one.  So a borrow of a named
+// tag outlives only the objects of an arena whose tag states it as outlived_by
+// (foundation/Brand.h), and not the objects of its own tag.
 [[nodiscard]] consteval bool outlives_objects_(std::meta::info owner, std::meta::info brand) {
-    if (owner == brand) return true;
+    if (owner == brand) return !is_arena_tag_(owner);
     if (!is_arena_tag_(owner)) return false;
     std::meta::info const arguments[] = {owner};
     std::meta::info const statement = std::meta::substitute(^^::foundation::brand::outlived_by, arguments);
@@ -1533,7 +1536,9 @@ template <class Arm, class Payload>
 // keeper is the brand of the arena in in_arena, or a null reflection.  A borrow
 // of the base passes there when the brand of its owner (owner_brand of
 // foundation/core/TypeParts.h) outlives each object of the arena of keeper
-// (outlives_objects_).  With no keeper no borrow passes, so a clear answer
+// (outlives_objects_).  A slot of a frame (is_frame_slot of that header) of the
+// brand keeper passes too, whatever the brand is, and the walk reads no part of
+// a slot.  With no keeper no borrow and no slot passes, so a clear answer
 // holds for each arena.  A brand of with_bump_arena is new at each call, so the
 // kept answer is the answer with no keeper, and only a type that is not clear
 // there walks with its keeper (holds_loose_borrow_ of
@@ -1619,10 +1624,13 @@ struct HoldsBorrow {
         return false;
     }
 
-    // True for a borrow that an arena of keeper keeps.
+    // True for a borrow that an arena of keeper keeps.  Only a store of a frame
+    // fills a slot of a frame, with a holder and a target in one arena
+    // (foundation/core/ArenaFrame.h).  So a slot of the brand keeper passes.
     [[nodiscard]] consteval bool keeps_borrow_(TypeParts const& parts) const {
-        return keeper != std::meta::info{} && parts.owner_brand != std::meta::info{}
-            && outlives_objects_(parts.owner_brand, keeper);
+        if (keeper == std::meta::info{} || parts.owner_brand == std::meta::info{}) return false;
+        if (parts.is_frame_slot && parts.owner_brand == keeper) return true;
+        return outlives_objects_(parts.owner_brand, keeper);
     }
 
     // The rule of in_arena.
@@ -1638,7 +1646,7 @@ struct HoldsBorrow {
         if (is_closure_class_(type)) return lists_held_(walk, node);
         if (is_plain_class_(type)) return false;
         TypeParts const parts = walk.open(node);
-        if (parts.is_frame_borrow || parts.is_borrow) return !keeps_borrow_(parts);
+        if (parts.is_frame_borrow || parts.is_borrow || parts.is_frame_slot) return !keeps_borrow_(parts);
         if (is_stated_address_(parts)) return false;
         PartRun const run = parts.run();
         if (parts.holds_bytes || parts.is_storage_owner) {

@@ -5099,6 +5099,18 @@ foundation_neg_compile_test(neg_core_bump_arena_make_unread_class
 foundation_neg_compile_test(neg_core_bump_arena_make_ref_of_another_family
   "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder. .*Arena = foundation::core::BumpArena<First>; Brand = First\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
+# Two arenas can have one named tag, and one of them can end first.  So an object
+# of an arena holds no Ref with the tag of its own arena: two arenas of a family,
+# the same store through a frame, and the arenas of two objects of one owner.
+foundation_neg_compile_test(neg_core_bump_arena_make_ref_of_own_family
+  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder. .*Arena = foundation::core::BumpArena<Family>; Brand = Family\\]."
+  "can have one named tag: link through a slot of a frame, which fills the holder and the target from one arena")
+foundation_neg_compile_test(neg_core_arena_frame_make_ref_of_own_family
+  "use of deleted function .void foundation::core::ArenaFrame<Family, Fresh>::make\\(Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder. .*Family = Family; Fresh = foundation::core::<lambda\\(\\)>\\]."
+  "can have one named tag: link through a slot of a frame, which fills the holder and the target from one arena")
+foundation_neg_compile_test(neg_core_bump_arena_make_ref_of_own_member_tag
+  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder. .*Arena = foundation::core::BumpArena<Owner::Values>; Brand = Owner::Values\\]."
+  "can have one named tag: link through a slot of a frame, which fills the holder and the target from one arena")
 foundation_neg_compile_test(neg_alloc_epoch_slot_make_ref_of_a_family
   "use of deleted function .void foundation::alloc::EpochSlot<T, Brand>::make\\(this foundation::alloc::EpochSlot<T, Brand>&&, Marker, Args&& ...\\) \\[with .*T = \\{anonymous\\}::Holder; Brand = foundation::alloc::EpochOf<Owner::Scratch>\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")

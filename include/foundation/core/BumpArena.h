@@ -68,12 +68,18 @@
 //   (ArenaKeeps).  The walk reads each base, each member and each element by
 //   value, at each depth:
 //     - A Ref, a Link, an ArenaRun and a run of an ArenaRunSet pass when they
-//       name the brand of the arena, or a named tag that the tag of the arena
-//       states as outlived_by (foundation/Brand.h).  The walk reads the brand
-//       of a borrow as owner_brand of foundation/core/TypeParts.h.  An epoch and the arena of
-//       a scope have no tag of their own, so an object of an epoch keeps only
-//       borrows of that epoch, and an object of a scope only borrows of that
-//       scope
+//       name a named tag that the tag of the arena states as outlived_by
+//       (foundation/Brand.h).  They do not pass with the tag of the arena
+//       itself, because two arenas can have one tag, and the other one can end
+//       first.  The walk reads the brand of a borrow as owner_brand of
+//       foundation/core/TypeParts.h
+//     - A slot of a frame passes when it names the tag of the arena, such as a
+//       FrameLink of foundation/core/ArenaFrame.h.  Only a store of a frame
+//       fills it, with a holder and a target in one arena
+//     - An epoch and the arena of a scope have no tag of their own, and the
+//       brand of each names one run.  So an object of an epoch keeps the borrows
+//       of that epoch alone, and an object of a scope the borrows of that scope
+//       alone
 //     - Each other class that states refers{}, refers_unique{} or
 //       refers_deep{} is a refusal, such as a View, a Ref of the erased brand
 //       and a class outside the base that states the mark.  So is a class
@@ -109,9 +115,9 @@
 //       member, and a local or a static object of an arena of the tag.
 //     - A family tag (foundation::brand::arena_family_brand), such as the
 //       arenas of the regions of the DAG.  No rule counts its arenas, so two
-//       arenas of one family share the brand: a Ref of one fits a field that
-//       names the other.  That instance identity needs a run-time id, or a
-//       graph type that takes the brand of its own arena.
+//       arenas of one family share the brand: a Ref of one fits a variable or a
+//       parameter that names the other.  An object of an arena keeps no such
+//       Ref (objects of an arena), so no link goes from one arena to the other.
 //     - The scope brand of with_bump_arena.  The arena lives in the frame of
 //       the door, the result of the body holds no borrow and names no brand
 //       of the scope, and the body stores no borrow outside the scope.
@@ -403,7 +409,8 @@ namespace detail {
 // HoldsBorrow of foundation/core/Choice.h in its region in_arena, on the walk
 // engine.  brand is the brand of the arena that keeps the object.  A borrow of
 // the base passes when the brand of its owner outlives each object of the
-// arena (outlives_objects_).  That owner is owner_brand of
+// arena (outlives_objects_), and a slot of a frame when it names the brand.
+// That owner is owner_brand of
 // foundation/core/TypeParts.h: the second type argument of a borrow of the base
 // that states names_owner_second, such as a Ref, a Link and an ArenaRun.  The
 // store check of an epoch body reads the owner of a borrow there too
@@ -434,10 +441,12 @@ template <class T, class Brand>
 concept ArenaKeeps = !detail::holds_loose_borrow_(^^T, ^^Brand);
 
 // The reason of each deleted door of an arena for a type that it cannot keep.
-#define CRUCIBLE_ARENA_KEEPS_REFUSAL                                                                                 \
-    "an object of an arena lives until the arena ends, so it holds no borrow of a different owner: hold a Ref, a "   \
-    "Link or an ArenaRun of the same arena, or a copy of the value, and not a View, a Ref of the erased brand or a " \
-    "pointer.  A named tag states each other arena tag that its objects keep a borrow of (outlived_by of "           \
+#define CRUCIBLE_ARENA_KEEPS_REFUSAL                                                                                \
+    "an object of an arena lives until the arena ends, so it holds no borrow of a different owner, and two arenas " \
+    "can have one named tag: link through a slot of a frame, which fills the holder and the target from one arena " \
+    "(FrameLink of foundation/core/ArenaFrame.h).  An object of a scope or of an epoch holds a Ref, a Link or an "  \
+    "ArenaRun of that scope or epoch.  Hold a copy of the value, and not a View, a Ref of the erased brand or a "   \
+    "pointer.  A named tag states each other arena tag that its objects keep a borrow of (outlived_by of "          \
     "foundation/Brand.h)"
 
 namespace detail {

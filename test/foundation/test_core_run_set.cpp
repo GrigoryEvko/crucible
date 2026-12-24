@@ -4,7 +4,9 @@
 #include <foundation/core/RunSet.h>
 
 #include <foundation/Platform.h>
+#include <foundation/core/ArenaFrame.h>
 #include <foundation/core/BumpArena.h>
+#include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 #include <foundation/effects/Effect.h>
 
@@ -150,7 +152,7 @@ void test_copy_holds_the_same_runs() {
 
 // A set of an arena holds the runs that its arena gave: an absent run, a run
 // of no elements, a full run, a new count that drops the runs of its slot, and
-// a copy of the set in the arena itself.
+// a copy of the set that keeps its count.
 void test_arena_set_holds_runs_of_its_arena() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     BumpArena<RunArena> arena = ::foundation::core::mint_bump_arena<RunArena>(Bytes{4096});
@@ -171,11 +173,39 @@ void test_arena_set_holds_runs_of_its_arena() {
     // A write by the owner of the run reaches the set.
     *outputs.view().get(0).expect("the run holds three elements") = 1;
     CRUCIBLE_FATAL_INVARIANT(sum_of(runs.view<0>()) == 11);
-    auto const held = arena.array(alloc, 1, runs);
-    ArenaOpRuns const& copy = *held.view().get(0).expect("the run holds one set");
+    ArenaOpRuns const copy = runs;
     runs.set_count<0>(0);
     CRUCIBLE_FATAL_INVARIANT(runs.view<1>().size() == 0 && runs.view<2>().size() == 0 && runs.has_run<0>());
     CRUCIBLE_FATAL_INVARIANT(copy.count<0>() == 2 && sum_of(copy.view<1>()) == 18);
+}
+
+// An op in the arena holds the set in a slot of a frame, so each run of the slot is
+// in the arena of the op.
+struct ArenaOp {
+    ::foundation::core::FrameRunSetSlot<std::uint16_t, RunArena, RunOf<std::uint32_t const, 1>,
+                                        RunOf<std::uint32_t const, 0>, RunOf<Meta const, 0>, RunOf<Meta const, 1>,
+                                        RunOf<std::int64_t const, 2>>
+        runs{};
+};
+
+// The runs of the set of an op: two runs of one slot of counts, the absent runs of a
+// second slot after a store of one of its two runs, and the empty run of the third.
+void test_op_of_an_arena_holds_its_set() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    BumpArena<RunArena> arena = ::foundation::core::mint_bump_arena<RunArena>(Bytes{4096});
+    ::foundation::core::Ref<ArenaOp const, RunArena> const op =
+        ::foundation::core::with_arena_frame(arena, [alloc](auto& frame) noexcept {
+            auto const made = frame.template make<ArenaOp>(alloc);
+            auto inputs = frame.array(alloc, std::size_t{2}, std::uint32_t{9});
+            auto metas = frame.array(alloc, std::size_t{2}, Meta{.key = 7});
+            frame.template store_runs<0, 1, 2>(made, &ArenaOp::runs, inputs, metas);
+            frame.template store_runs<1, 0>(made, &ArenaOp::runs, frame.array(alloc, std::size_t{3}, std::uint32_t{5}));
+            return made.weaken();
+        });
+    CRUCIBLE_FATAL_INVARIANT(op->runs.count<0>() == 2 && op->runs.count<1>() == 3 && op->runs.count<2>() == 0);
+    CRUCIBLE_FATAL_INVARIANT(sum_of(op->runs.view<1>()) == 18 && sum_of(op->runs.view<0>()) == 15);
+    CRUCIBLE_FATAL_INVARIANT(op->runs.view<2>().get(1).expect("the run holds two elements")->key == 7);
+    CRUCIBLE_FATAL_INVARIANT(!op->runs.has_run<3>() && op->runs.view<3>().size() == 0 && op->runs.has_run<4>());
 }
 
 // A View of a different count ends the process.  Each set runs in a child
@@ -223,6 +253,7 @@ int main() {
     test_new_count_drops_the_runs_of_its_slot();
     test_copy_holds_the_same_runs();
     test_arena_set_holds_runs_of_its_arena();
+    test_op_of_an_arena_holds_its_set();
     test_wrong_count_ends_the_process(test);
     return 0;
 }

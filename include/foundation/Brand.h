@@ -213,8 +213,11 @@ struct arena_member_brand {};
 // The mark of a family arena tag.  A family arena tag is the brand of a
 // family of arenas of one kind of data, such as the regions of the DAG.  No
 // rule counts its arenas, so two arenas of the family share the brand: a Ref
-// of one fits a field that names the other, and that identity needs a
-// run-time id or a graph type that takes the brand of its own arena.
+// of one fits a field that names the other.  An object of an arena keeps no Ref
+// with the tag of its own arena, and it links through a slot of a frame
+// (ArenaKeeps of foundation/core/BumpArena.h).  For each other holder that
+// identity needs a run-time id or a graph type that takes the brand of its own
+// arena.
 struct arena_family_brand {};
 
 // The statement of a named arena tag that each arena of the named tag Other

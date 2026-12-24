@@ -48,10 +48,12 @@ The shortest life is the weakest claim. In `Graded`, a grade moves only toward t
 
 `Outlives<Long, Short>` is true in these cases:
 
-- The two are the same life.
+- The two are the same life, and the brand names one run: a call, an epoch, or the process.
 - `Long` is the process.
 - `Long` encloses `Short`, directly or through other lives.
 - The two are members of one class, neither can move out, and `Long` stands first.
+
+A named tag can name many arenas at one time, so it does not outlive itself.
 
 The compiler derives each case. The one statement by hand is `outlived_by`, which `DagArena` makes about `KernelArena`. It goes away in step 5.
 

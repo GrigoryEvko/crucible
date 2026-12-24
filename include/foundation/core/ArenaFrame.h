@@ -60,10 +60,13 @@
 // Family
 //   Two arenas of one family tag share the tag (foundation/core/BumpArena.h).
 //   So a Ref, a Link or an ArenaRun of the tag can name an object of any arena
-//   of the family, and a field of the tag in an object of arena A takes a Ref
-//   of an object of arena B.  A frame gives each object that it makes the
-//   scope brand of its call site in the type: a FrameRef, a FrameRun or a
-//   FrameElement.  A slot, FrameLink or FrameRunSlot, keeps the family form.
+//   of the family.  Two arenas of two objects of one owner class share a member
+//   tag in the same way.  So an object of an arena holds none of the three with
+//   the tag of its own arena (ArenaKeeps of that header), and it links to a
+//   different object of the arena only through a slot.  A frame gives each object
+//   that it makes the scope brand of its call site in the type: a FrameRef, a
+//   FrameRun or a FrameElement.  A slot, FrameLink, FrameRunSlot or
+//   FrameRunSetSlot, keeps the family form.
 //   Its store is private, and ArenaFrame is its one friend, so only a store of
 //   a frame fills a slot, and that store takes the holder and the value of one
 //   frame.  No member of the class of a holder fills a slot.  One frame is on
@@ -257,7 +260,7 @@ private:
 // sets the count of one slot of counts and each run of that slot together.
 template <UnsignedInteger Count, ::foundation::brand::IsFreshBrand Family, class... Runs>
     requires detail::RunsOfSet<Runs...>
-class[[= filled_by_frame{}]] FrameRunSetSlot final {
+class[[= detail::names_owner_second{}]][[= filled_by_frame{}]] FrameRunSetSlot final {
 public:
     constexpr FrameRunSetSlot() noexcept = default;
     FrameRunSetSlot(FrameRunSetSlot const&) = delete("a slot takes its runs only through a store of a frame");
@@ -928,12 +931,22 @@ public:
         return FrameRef<T, Family, Fresh>{arena_->template make<T>(allocation, static_cast<Args&&>(args)...)};
     }
 
+    // A type that the arena cannot keep binds to the deleted twin of each door,
+    // so the refusal names the slots of a frame (objects of an arena of
+    // foundation/core/BumpArena.h).
+    template <class T, class Marker, class... Args>
+        requires ArenaMakes<T, Family, Marker, Args...> && (!ArenaKeeps<T, Family>)
+    void make(Marker, Args&&...) = delete(CRUCIBLE_ARENA_KEEPS_REFUSAL);
+
     // count copies of fill, as a FrameRun (array of BumpArena).
     template <class T, class Marker>
         requires CanFillArenaArray<T, Marker> && ArenaKeeps<T, Family>
     [[nodiscard]] FrameRun<T, Family, Fresh> array(Marker allocation, std::size_t count, T const& fill) noexcept {
         return FrameRun<T, Family, Fresh>{arena_->array(allocation, count, fill)};
     }
+    template <class T, class Marker>
+        requires CanFillArenaArray<T, Marker> && (!ArenaKeeps<T, Family>)
+    void array(Marker, std::size_t, T const&) = delete(CRUCIBLE_ARENA_KEEPS_REFUSAL);
 
     // count elements, each the value that make gives for its position, as a
     // FrameRun (build_array of BumpArena).
@@ -945,6 +958,9 @@ public:
         return FrameRun<T, Family, Fresh>{
             arena_->template build_array<T>(allocation, count, static_cast<Make&&>(make))};
     }
+    template <class T, class Marker, class Make>
+        requires CanBuildArenaArray<T, Marker, Make> && (!ArenaKeeps<T, Family>)
+    void build_array(Marker, ElementCount, Make&&) = delete(CRUCIBLE_ARENA_KEEPS_REFUSAL);
 
     // count elements with no fill, that writer copies through an
     // ArenaWriteLease, each one time, as a FrameRun (write_array of
@@ -958,6 +974,10 @@ public:
         return FrameRun<T, Family, Fresh>{
             arena_->template write_array<T>(allocation, count, static_cast<Writer&&>(writer))};
     }
+    template <class T, class Marker, class Writer>
+        requires CanFillArenaArray<T, Marker> && ::foundation::linear::LentNothrowCall<Writer&, ArenaWriteLease<T>&>
+                  && (!ArenaKeeps<T, Family>)
+    void write_array(Marker, ElementCount, Writer&&) = delete(CRUCIBLE_ARENA_KEEPS_REFUSAL);
 
     // Fills the link slot of the holder with the object of value.  The two are
     // of this frame, so the object is in the arena of the holder.

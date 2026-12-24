@@ -1,11 +1,13 @@
 // Tests of foundation/core/Link.h: a walk of a chain, the write through a
 // Link that is not const, the read through a const Link, and the end of the
 // process at the expect of an empty Link.  The nodes live in an arena of a
-// family, and each Link takes the brand of the family.
+// family, and a frame links them through their slots.  Each Link of the tests
+// lives outside the arena and takes the brand of the family.
 
 #include <foundation/core/Link.h>
 
 #include <foundation/Platform.h>
+#include <foundation/core/ArenaFrame.h>
 #include <foundation/core/BumpArena.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Ref.h>
@@ -29,6 +31,12 @@ struct[[= ::foundation::brand::arena_family_brand{}]] Nodes final {};
 
 struct Node {
     int value = 0;
+    ::foundation::core::FrameLink<Node, Nodes> next{};
+};
+
+// A holder outside the arena, whose Link can take a node of each arena of the
+// family.
+struct Holder {
     Link<Node, Nodes> next{};
 };
 
@@ -36,41 +44,44 @@ struct Node {
 void test_walk_writes_through_a_link() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     BumpArena<Nodes> arena = ::foundation::core::mint_bump_arena<Nodes>(Bytes{4096});
-    Ref<Node, Nodes> const third = arena.make<Node>(alloc);
-    third->value = 3;
-    Ref<Node, Nodes> const second = arena.make<Node>(alloc);
-    second->value = 2;
-    second->next = third;
-    Ref<Node, Nodes> const first = arena.make<Node>(alloc);
-    first->value = 1;
-    first->next = second;
+    Ref<Node, Nodes> const first = ::foundation::core::with_arena_frame(arena, [alloc](auto& frame) noexcept {
+        auto const last = frame.template make<Node>(alloc);
+        last->value = 3;
+        auto const middle = frame.template make<Node>(alloc);
+        middle->value = 2;
+        frame.store(middle, &Node::next, last);
+        auto const head = frame.template make<Node>(alloc);
+        head->value = 1;
+        frame.store(head, &Node::next, middle);
+        return head.weaken();
+    });
     Link<Node, Nodes> walk = first;
     int count = 0;
     while (walk.is_some()) {
         const Ref<Node, Nodes> node = Link<Node, Nodes>{walk}.expect("the condition of the loop tests the link");
         node->value *= 10;
         ++count;
-        walk = node->next;
+        walk = Link<Node, Nodes>{node->next.option()};
     }
+    Ref<Node, Nodes> const second = first->next.expect("the first node links the second one");
+    Ref<Node, Nodes> const third = second->next.expect("the second node links the third one");
     CRUCIBLE_FATAL_INVARIANT(count == 3);
     CRUCIBLE_FATAL_INVARIANT(first->value == 10 && second->value == 20 && third->value == 30);
 }
 
-// A const node gives its Link only as a Ref of const, and the pass over an
+// A const holder gives its Link only as a Ref of const, and the pass over an
 // empty Link makes no pass.
 void test_const_link_reads() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     BumpArena<Nodes> arena = ::foundation::core::mint_bump_arena<Nodes>(Bytes{4096});
     Ref<Node, Nodes> const last = arena.make<Node>(alloc);
     last->value = 7;
-    Ref<Node, Nodes> const head = arena.make<Node>(alloc);
-    head->value = 1;
-    head->next = last;
-    Node const& read = *head;
+    Holder const read{.next = last};
+    Holder const empty{};
     int seen = 0;
     for (Ref<Node const, Nodes> const& object : read.next)
         seen += object->value;
-    for (Ref<Node const, Nodes> const& object : static_cast<Node const&>(*last).next)
+    for (Ref<Node const, Nodes> const& object : empty.next)
         seen += 100 * object->value;
     CRUCIBLE_FATAL_INVARIANT(seen == 7);
     CRUCIBLE_FATAL_INVARIANT(

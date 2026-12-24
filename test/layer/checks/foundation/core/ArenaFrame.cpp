@@ -42,12 +42,48 @@ static_assert(!std::is_copy_assignable_v<FrameRunSlot<std::uint32_t const, Famil
 static_assert(ArenaKeeps<WithSlots, Family>);
 static_assert(!ArenaKeeps<WithSlots, OtherFamily>);
 
-// The same object with a Link and an ArenaRun in place of the two slots.
+// The same object with a Link and an ArenaRun in place of the two slots.  Two
+// arenas of the family share the tag, so an arena of the family refuses it.
 struct WithFamilyForms {
     std::uint32_t value = 0;
     Link<WithFamilyForms, Family> next{};
     ArenaRun<std::uint32_t const, Family> items{};
 };
+static_assert(!ArenaKeeps<WithFamilyForms, Family>);
+
+// The arenas of two objects of one owner class share a member tag, so the slots are
+// the one link in such an arena too.
+struct Owner {
+    struct[[= ::foundation::brand::arena_member_brand{}]] Member final {};
+    BumpArena<Member> arena = mint_bump_arena<Member>(ArenaBlockSize{ByteCount{4096}});
+};
+static_assert(ArenaKeeps<FrameLink<std::uint32_t, Owner::Member>, Owner::Member>
+              && !ArenaKeeps<FrameLink<std::uint32_t, Owner::Member>, Family>);
+
+// Each door of a frame that builds an object refuses the object with the family
+// forms, and it takes the object with the slots.
+template <class Frame, class Object>
+concept MakesInFrame = requires(Frame frame, Alloc alloc) { frame.template make<Object>(alloc); };
+template <class Frame, class Element>
+concept FillsInFrame = requires(Frame frame, Alloc alloc, Element const& fill) { frame.array(alloc, 2, fill); };
+template <class Frame, class Element>
+concept BuildsInFrame = requires(Frame frame, Alloc alloc) {
+    frame.template build_array<Element>(alloc, ElementCount{2}, [](RunStart) noexcept { return Element{}; });
+};
+template <class Frame, class Element>
+concept WritesInFrame = requires(Frame frame, Alloc alloc) {
+    frame.template write_array<Element>(alloc, ElementCount{2}, [](ArenaWriteLease<Element>&) noexcept {});
+};
+consteval bool refuses_the_family_forms_at_each_door() {
+    using Fresh = CRUCIBLE_SCOPE_BRAND;
+    using Frame = ArenaFrame<Family, Fresh>&;
+    bool const is_taken = MakesInFrame<Frame, WithSlots> && BuildsInFrame<Frame, WithSlots>
+                       && FillsInFrame<Frame, std::uint32_t> && WritesInFrame<Frame, std::uint32_t>;
+    bool const is_passed = MakesInFrame<Frame, WithFamilyForms> || BuildsInFrame<Frame, WithFamilyForms>
+                        || FillsInFrame<Frame, WithFamilyForms> || WritesInFrame<Frame, WithFamilyForms>;
+    return is_taken && !is_passed;
+}
+static_assert(refuses_the_family_forms_at_each_door());
 
 // A slot takes the bytes of the family form that it holds, so an object keeps
 // its size when a slot takes the place of a Link or an ArenaRun.
@@ -100,6 +136,22 @@ struct WithCountedSlot {
 static_assert(sizeof(CountedSlot) == sizeof(CountedRuns));
 static_assert(sizeof(WithCountedRuns) == sizeof(CountedRuns));
 static_assert(sizeof(WithCountedSlot) == sizeof(WithCountedRuns));
+
+// The slot of a set names its family, so an arena of the family keeps it, an arena of
+// another family refuses it, and an arena of the family refuses the set itself.
+static_assert(type_parts_v<CountedSlot>.owner_brand == ^^Family);
+static_assert(ArenaKeeps<WithCountedSlot, Family> && !ArenaKeeps<WithCountedSlot, OtherFamily>);
+static_assert(!ArenaKeeps<WithCountedRuns, Family>);
+
+// The arena of a scope keeps each slot of its scope, and an arena of the family keeps
+// none of them.
+consteval bool keeps_the_slots_of_a_scope() {
+    using Scope = CRUCIBLE_SCOPE_BRAND;
+    using Link = FrameLink<std::uint32_t, Scope>;
+    using Set = FrameRunSetSlot<std::uint16_t, Scope, RunOf<std::uint32_t const, 0>>;
+    return ArenaKeeps<Link, Scope> && ArenaKeeps<Set, Scope> && !ArenaKeeps<Link, Family> && !ArenaKeeps<Set, Family>;
+}
+static_assert(keeps_the_slots_of_a_scope());
 
 // Each slot states filled_by_frame{} of foundation/core/TypeParts.h: only the
 // store of a frame fills it, and it has no copy and no move.  So the store

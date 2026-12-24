@@ -428,10 +428,11 @@ void test_position_names_its_object_in_its_arena() {
     CRUCIBLE_FATAL_INVARIANT(other.at(first_at).is_none());
 }
 
-// An object of an arena that holds a run and a link of the arena.
+// An object of an arena that holds a run and a link of the arena, each in a slot
+// of a frame.
 struct Copied {
-    ArenaRun<std::uint32_t const, TestFamily> elements{};
-    ::foundation::core::Link<Pair, TestFamily> summary{};
+    ::foundation::core::FrameRunSlot<std::uint32_t const, TestFamily> elements{};
+    ::foundation::core::FrameLink<Pair, TestFamily> summary{};
 };
 
 // A body of a frame door copies the elements of the frame into an arena that
@@ -449,13 +450,17 @@ void test_object_of_a_frame_body_outlives_the_frame() {
         for (std::uint32_t value = 1; value <= 3; ++value)
             CRUCIBLE_FATAL_INVARIANT(list.append(alloc, value).is_ok());
         list.with_view([&arena, &position, alloc](View<std::uint32_t const> run) noexcept {
-            auto const copy = arena.build_array<std::uint32_t>(
-                alloc, ElementCount{run.size()}, [run](RunStart at) noexcept -> std::uint32_t {
-                    return *run.get(at.value().raw()).expect("the position is below the count of the run");
-                });
-            Ref<Pair, TestFamily> const summary = arena.make<Pair>(alloc, Pair{.key = run.size()});
             Ref<Copied, TestFamily> const made =
-                arena.make<Copied>(alloc, Copied{.elements = copy, .summary = summary});
+                ::foundation::core::with_arena_frame(arena, [run, alloc](auto& frame) noexcept {
+                    auto const copied = frame.template make<Copied>(alloc);
+                    auto elements = frame.template build_array<std::uint32_t>(
+                        alloc, ElementCount{run.size()}, [run](RunStart at) noexcept -> std::uint32_t {
+                            return *run.get(at.value().raw()).expect("the position is below the count of the run");
+                        });
+                    frame.store(copied, &Copied::elements, elements);
+                    frame.store(copied, &Copied::summary, frame.template make<Pair>(alloc, Pair{.key = run.size()}));
+                    return copied.weaken();
+                });
             position = arena.position_of(made);
         });
     }

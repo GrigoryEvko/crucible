@@ -174,8 +174,7 @@ static_assert(keeps_no_scope_brand_in_an_epoch());
 // tag.
 struct[[= ::foundation::brand::arena_family_brand{}]][[= ::foundation::brand::outlived_by<EpochOf<Member>>{}]]
     StatesAnEpoch final {};
-static_assert(!core::ArenaKeeps<EpochRef, StatesAnEpoch>
-              && core::ArenaKeeps<core::Ref<int, StatesAnEpoch>, StatesAnEpoch>);
+static_assert(!core::ArenaKeeps<EpochRef, StatesAnEpoch>);
 static_assert(!core::detail::is_arena_tag_(^^EpochOf<Member>));
 static_assert(core::detail::arena_brand_kind_(^^EpochOf<Member>) == core::detail::ArenaBrandKind::epoch);
 

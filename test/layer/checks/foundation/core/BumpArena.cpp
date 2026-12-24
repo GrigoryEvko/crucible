@@ -299,39 +299,66 @@ static_assert(std::is_same_v<decltype(std::declval<BumpArena<Family>&>().build_a
                                  std::declval<Alloc>(), ElementCount{2}, std::declval<MakesPlain>())),
                              ArenaRun<Plain, Family>>);
 
-// The objects of an arena.  A class of scalars passes, and so does a borrow
-// that names the brand of the arena, also at a depth, in an Option, in a list,
-// in a cell and in a run set.
+// The objects of an arena.  A class of scalars passes, and so does a position,
+// which is no borrow.
 struct[[= ::foundation::brand::arena_family_brand{}]] OtherFamily final {};
-struct HoldsBorrows {
-    Ref<int, Family> ref;
-    Link<Plain, Family> link{};
-    ArenaRun<Plain const, Family> run{};
-    Option<Ref<int const, Family>> option{none};
-    FixedList<Ref<int, Family>, 2> list{};
-    Atomic<Option<Ref<int const, Family>>> cell{};
-    ArenaRunSet<std::uint16_t, Family, RunOf<int const, 0>> set{};
-};
-struct HoldsBorrowsDeep : HoldsBorrows {
-    FixedArray<HoldsBorrows, 2> array;
-};
 static_assert(ArenaKeeps<int, Family> && ArenaKeeps<Plain, Family> && ArenaKeeps<FixedArray<Plain, 3>, Family>);
-static_assert(ArenaKeeps<HoldsBorrows, Family> && ArenaKeeps<HoldsBorrowsDeep, Family>);
-static_assert(!ArenaKeeps<HoldsBorrows, OtherFamily> && !ArenaKeeps<HoldsBorrowsDeep, OtherFamily>);
-static_assert(ArenaKeeps<ArenaPosition<int, OtherFamily>, Family>, "a position of an object is no borrow");
+static_assert(ArenaKeeps<ArenaPosition<int, OtherFamily>, Family> && ArenaKeeps<ArenaPosition<int, Family>, Family>,
+              "a position of an object is no borrow");
+
+// A class with one borrow of the brand in each form: alone, in an Option, in a
+// list, in a cell and in a run set, and the same at a depth.
+template <class Brand>
+struct HoldsBorrows {
+    Ref<int, Brand> ref;
+    Link<Plain, Brand> link{};
+    ArenaRun<Plain const, Brand> run{};
+    Option<Ref<int const, Brand>> option{none};
+    FixedList<Ref<int, Brand>, 2> list{};
+    Atomic<Option<Ref<int const, Brand>>> cell{};
+    ArenaRunSet<std::uint16_t, Brand, RunOf<int const, 0>> set{};
+};
+template <class Brand>
+struct HoldsBorrowsDeep : HoldsBorrows<Brand> {
+    FixedArray<HoldsBorrows<Brand>, 2> array;
+};
+
+// Two arenas can have one named tag, so an arena of a tag keeps no borrow of its
+// own tag, in each form alone, for a family tag and for a member tag.
+template <class Brand>
+constexpr bool keeps_one_form_of_its_own_v =
+    ArenaKeeps<Ref<int, Brand>, Brand> || ArenaKeeps<Link<Plain, Brand>, Brand>
+    || ArenaKeeps<ArenaRun<int, Brand>, Brand> || ArenaKeeps<Option<Ref<int const, Brand>>, Brand>
+    || ArenaKeeps<FixedList<Ref<int, Brand>, 2>, Brand> || ArenaKeeps<Atomic<Option<Ref<int const, Brand>>>, Brand>
+    || ArenaKeeps<ArenaRunSet<std::uint16_t, Brand, RunOf<int const, 0>>, Brand>
+    || ArenaKeeps<Ref<int, Brand>[2], Brand> || ArenaKeeps<HoldsBorrows<Brand>, Brand>
+    || ArenaKeeps<HoldsBorrowsDeep<Brand>, Brand>;
+static_assert(!keeps_one_form_of_its_own_v<Family> && !keeps_one_form_of_its_own_v<Owner::Member>);
+
+// A tag that states itself gains nothing from the statement.
+struct StatesItself;
+struct[[= ::foundation::brand::arena_family_brand{}]][[= ::foundation::brand::outlived_by<StatesItself>{}]]
+    StatesItself final {};
+static_assert(!keeps_one_form_of_its_own_v<StatesItself>);
 
 // A borrow of a different named tag passes only when the tag of the arena
-// states that tag.  A statement has one direction and names one tag.
+// states that tag, also at a depth.  A statement has one direction and names one
+// tag.
 struct[[= ::foundation::brand::arena_family_brand{}]][[= ::foundation::brand::outlived_by<OtherFamily>{}]]
       [[= ::foundation::brand::outlived_by<Owner::Member>{}]] Outlived final {};
 struct HoldsOutliving {
-    Ref<int, Outlived> own;
     Link<Plain, OtherFamily> link{};
     ArenaRun<Plain const, Owner::Member> run{};
     Option<Ref<int const, OtherFamily>> option{none};
     ArenaRunSet<std::uint16_t, OtherFamily, RunOf<int const, 0>> set{};
 };
+struct HoldsOwnBeside : HoldsOutliving {
+    Link<Plain, Outlived> own{};
+};
+static_assert(ArenaKeeps<HoldsBorrows<OtherFamily>, Outlived> && ArenaKeeps<HoldsBorrowsDeep<OtherFamily>, Outlived>);
+static_assert(!ArenaKeeps<HoldsBorrows<OtherFamily>, Family> && !ArenaKeeps<HoldsBorrowsDeep<OtherFamily>, Family>);
 static_assert(ArenaKeeps<HoldsOutliving, Outlived> && !ArenaKeeps<HoldsOutliving, OtherFamily>);
+static_assert(!ArenaKeeps<HoldsOwnBeside, Outlived>);
 static_assert(ArenaKeeps<Ref<int, OtherFamily>, Outlived> && !ArenaKeeps<Ref<int, Outlived>, OtherFamily>);
 static_assert(ArenaKeeps<Ref<int, Owner::Member>, Outlived> && !ArenaKeeps<Ref<int, Family>, Outlived>);
 static_assert(!ArenaKeeps<Ref<int, OtherFamily>, Family> && !ArenaKeeps<Ref<int, Owner::Member>, Family>);
@@ -351,9 +378,9 @@ struct Proof {};
 [[nodiscard]] consteval bool keeps_a_scope_brand_in_its_arena() {
     using Scope = CRUCIBLE_SCOPE_BRAND;
     return ArenaKeeps<Ref<int, Scope>, Scope> && ArenaKeeps<ArenaRun<int, Scope>, Scope>
-        && !ArenaKeeps<Ref<int, Scope>, Family> && !ArenaKeeps<Ref<int, Scope>, Owner::Member>
-        && !ArenaKeeps<Ref<int, Family>, Scope> && !ArenaKeeps<ViewMut<int, Scope>, Scope>
-        && !ArenaKeeps<Proof<Scope>, Family>;
+        && ArenaKeeps<Link<Plain, Scope>, Scope> && !ArenaKeeps<Ref<int, Scope>, Family>
+        && !ArenaKeeps<Ref<int, Scope>, Owner::Member> && !ArenaKeeps<Ref<int, Family>, Scope>
+        && !ArenaKeeps<ViewMut<int, Scope>, Scope> && !ArenaKeeps<Proof<Scope>, Family>;
 }
 static_assert(keeps_a_scope_brand_in_its_arena());
 
@@ -375,7 +402,6 @@ static_assert(!ArenaKeeps<Ref<int, Unmarked>, Family> && !ArenaKeeps<ErasedRef, 
 struct[[= ::foundation::brand::arena_family_brand{}]][[= ::foundation::brand::outlived_by<Unmarked>{}]]
       [[= ::foundation::brand::outlived_by<::foundation::brand::DefaultBrand>{}]] StatesNoTag final {};
 static_assert(!ArenaKeeps<Ref<int, Unmarked>, StatesNoTag> && !ArenaKeeps<ErasedRef, StatesNoTag>);
-static_assert(ArenaKeeps<Ref<int, StatesNoTag>, StatesNoTag>);
 static_assert(!ArenaKeeps<Link<int, Unmarked>, Family> && !ArenaKeeps<ArenaRun<int, Unmarked>, Family>);
 static_assert(!ArenaKeeps<HoldsView, Family> && !ArenaKeeps<HoldsViewDeep, Family>);
 static_assert(!ArenaKeeps<DerivedOfView, Family> && !ArenaKeeps<Option<View<int const>>, Family>);
@@ -450,7 +476,7 @@ static_assert(ArenaKeeps<ForeignAddressKey<ForeignKeyOwner>, Family>
 static_assert(ArenaKeeps<Plain const, Family> && ArenaKeeps<Plain[2], Family> && ArenaKeeps<int[2], Family>);
 static_assert(ArenaKeeps<Plain&, Family> && ArenaKeeps<int const&, Family> && ArenaKeeps<View<int const>&, Family>);
 static_assert(!ArenaKeeps<View<int const>[2], Family> && !ArenaKeeps<View<int const> const, Family>);
-static_assert(!ArenaKeeps<Stated<int*>[2], Family> && ArenaKeeps<Ref<int, Family>[2], Family>);
+static_assert(!ArenaKeeps<Stated<int*>[2], Family> && ArenaKeeps<Ref<int, OtherFamily>[2], Outlived>);
 // A pointer to a function and a pointer to member pass at each depth, in a
 // sum and in a list.  A pointer to an object passes at no depth.
 using HoldsCall = Stated<void (*)(int)>;
@@ -479,7 +505,8 @@ struct[[= ::foundation::transfer::by_arguments{}]] RawTagged {
 };
 static_assert(type_parts_v<RawSlot<Plain>>.is_storage_owner && held_parts_v<RawSlot<Plain>>.holds_bytes
               && held_parts_v<RawSlot<Plain>>.holds_raw_words);
-static_assert(ArenaKeeps<RawSlot<Plain>, Family> && ArenaKeeps<RawSlot<Ref<int, Family>>, Family>);
+static_assert(ArenaKeeps<RawSlot<Plain>, Family> && ArenaKeeps<RawSlot<Ref<int, OtherFamily>>, Outlived>);
+static_assert(!ArenaKeeps<RawSlot<Ref<int, Family>>, Family>);
 static_assert(!ArenaKeeps<RawSlot<View<int const>>, Family> && !ArenaKeeps<RawSlot<Ref<int, OtherFamily>>, Family>);
 static_assert(!ArenaKeeps<RawSlot<Stated<int*>>, Family> && ArenaKeeps<RawSlot<HoldsCall>, Family>);
 static_assert(ArenaKeeps<RawTagged<Plain, Declared>, Family> && ArenaKeeps<RawTagged<Plain, Declared&>, Family>);
@@ -529,20 +556,23 @@ concept FillsHeld = requires { std::declval<Arena>().array(std::declval<Alloc>()
 struct MakesView {
     [[nodiscard]] View<int const> operator()(RunStart) const noexcept { return {}; }
 };
-struct MakesFamilyRun {
-    [[nodiscard]] ArenaRun<int, Family> operator()(RunStart) const noexcept { return {}; }
+template <class Brand>
+struct MakesRunOf {
+    [[nodiscard]] ArenaRun<int, Brand> operator()(RunStart) const noexcept { return {}; }
 };
 template <class Arena, class T, class Make>
 concept BuildsHeld = requires {
     std::declval<Arena>().template build_array<T>(std::declval<Alloc>(), ElementCount{2}, std::declval<Make>());
 };
 using FamilyArena = BumpArena<Family>&;
-static_assert(MakesHeld<FamilyArena, Ref<int, Family>> && !MakesHeld<FamilyArena, HoldsView>);
-static_assert(!MakesHeld<FamilyArena, Ref<int, OtherFamily>>);
-static_assert(FillsHeld<FamilyArena, Ref<int, Family>> && !FillsHeld<FamilyArena, Ref<int, OtherFamily>>);
-static_assert(!FillsHeld<FamilyArena, HoldsView>);
-static_assert(BuildsHeld<FamilyArena, ArenaRun<int, Family>, MakesFamilyRun>);
-static_assert(!BuildsHeld<FamilyArena, View<int const>, MakesView>);
+using OutlivedArena = BumpArena<Outlived>&;
+static_assert(MakesHeld<OutlivedArena, Ref<int, OtherFamily>> && !MakesHeld<FamilyArena, HoldsView>);
+static_assert(!MakesHeld<FamilyArena, Ref<int, OtherFamily>> && !MakesHeld<FamilyArena, Ref<int, Family>>);
+static_assert(FillsHeld<OutlivedArena, Ref<int, OtherFamily>> && !FillsHeld<FamilyArena, Ref<int, OtherFamily>>);
+static_assert(!FillsHeld<FamilyArena, HoldsView> && !FillsHeld<FamilyArena, Ref<int, Family>>);
+static_assert(BuildsHeld<OutlivedArena, ArenaRun<int, OtherFamily>, MakesRunOf<OtherFamily>>);
+static_assert(!BuildsHeld<FamilyArena, View<int const>, MakesView>
+              && !BuildsHeld<FamilyArena, ArenaRun<int, Family>, MakesRunOf<Family>>);
 
 // A Ref of a family arena converts to no Ref of a different family, and
 // erase_brand refuses a member tag and a family tag, so a Ref of an arena
