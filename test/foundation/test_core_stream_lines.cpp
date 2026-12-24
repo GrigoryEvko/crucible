@@ -26,6 +26,8 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 struct Pair final {
     std::uint64_t number = 0;
     std::uint64_t square = 0;
+
+    [[nodiscard]] bool operator==(Pair const&) const noexcept = default;
 };
 
 // An item of 24 bytes and an item of 40: eight of them fill a line of 192 or of 320 bytes of its
@@ -178,8 +180,9 @@ template <class Lines>
 // The doors of one item reach a cell through the bytes of the lines, and the doors of a line go
 // through the line.  Both must meet in the same cells of the same line, for each way to name it.
 // The test writes each line before it reads one, so two lines with a common byte show too.  Each
-// field of an item depends on its number, so a shifted item is a wrong item.
-template <class T, class Lines>
+// field of an item depends on its number, so a shifted item is a wrong item.  No item touches a
+// published count.
+template <class T, class Lines, CountPlace Where>
 void test_an_item_and_its_line_meet_in_the_same_cells() {
     for (Way const written : {Way::by_count, Way::by_next, Way::by_after}) {
         for (Way const read : {Way::by_count, Way::by_next, Way::by_after}) {
@@ -187,6 +190,8 @@ void test_an_item_and_its_line_meet_in_the_same_cells() {
             auto const number_at = [](std::size_t steps, std::uint64_t slot) noexcept {
                 return 1000 + steps * Lines::line_items + slot;
             };
+            for (std::size_t steps = 0; steps < kLines; ++steps)
+                lines.publish(line_at<Lines>(written, steps), 7 + steps);
             // Each item by itself, and then each line as a whole.
             for (std::size_t steps = 0; steps < kLines; ++steps) {
                 typename Lines::Span span = Lines::Span::over(line_at<Lines>(written, steps), 0, Lines::line_items);
@@ -214,6 +219,8 @@ void test_an_item_and_its_line_meet_in_the_same_cells() {
                 for (; !span.is_done(); span.step())
                     CRUCIBLE_TEST_ASSERT(kTest, lines.load_item(span.cell())
                                                     == item_of<T>(number_at(kLines - 1 - steps, span.slot())));
+                CRUCIBLE_TEST_ASSERT(kTest, lines.published_count(line_at<Lines>(read, steps))
+                                                == 7 + (Where == CountPlace::in_the_line ? steps : kLines - 1));
             }
         }
     }
@@ -235,15 +242,13 @@ void test_a_line_shows_the_published_count() {
                                     == (Where == CountPlace::in_the_line ? 1 : Lines::line_items + 2));
 }
 
-template <class T>
-using Lines = core::StreamLines<T, kLines, CountPlace::in_its_own_line>;
-
 template <class T, CountPlace Where>
 void test_lines() {
     using Lines = core::StreamLines<T, kLines, Where>;
     test_a_walk_meets_each_line_one_time<Lines>();
     test_a_span_tells_its_line_and_its_slot<Lines>();
     test_each_door_reads_what_a_store_wrote<T, Lines>();
+    test_an_item_and_its_line_meet_in_the_same_cells<T, Lines, Where>();
     test_a_line_shows_the_published_count<Lines, Where>();
 }
 
@@ -256,8 +261,5 @@ int main() {
     test_lines<Pair, CountPlace::in_its_own_line>();
     test_lines<Triple, CountPlace::in_its_own_line>();
     test_lines<Five, CountPlace::in_its_own_line>();
-    test_an_item_and_its_line_meet_in_the_same_cells<std::uint64_t, Lines<std::uint64_t>>();
-    test_an_item_and_its_line_meet_in_the_same_cells<Triple, Lines<Triple>>();
-    test_an_item_and_its_line_meet_in_the_same_cells<Five, Lines<Five>>();
     return 0;
 }

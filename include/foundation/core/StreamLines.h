@@ -394,16 +394,25 @@ public:
     }
 
 private:
-    // The line of a place, of a const ring or of a plain one.  A line whose bytes are a power of
-    // two is an element of the array, and its address takes one mask.  For each other line, such
-    // as the 192 bytes of 8 items of 24, the index needs a division, and GCC makes it from
-    // multiplies.  With the index, a ring with pushes of 16 such items and single pops gave 7 to
-    // 12 % fewer items per second on an EPYC 9754.  So the address of such a line is the first
-    // byte and the bytes of the place.  Only the lines make a place, and they make it at the
-    // start of a line, so an element of the array lies there.
+    // The line of a place, of a const ring or of a plain one.  Two kinds of lines take their
+    // address from the first byte and the bytes of the place, because an index costs more there.
+    // The rates are those of an EPYC 9754:
+    //   - A line whose bytes are no power of two, such as the 192 bytes of 8 items of 24.  Its
+    //     index needs a division, and GCC makes it from multiplies.  A ring with pushes of 16
+    //     such items and single pops then gave 7 to 12 % fewer items per second.
+    //   - A line that holds its count.  Its index takes a mask, and each loop of a side of the
+    //     ring then had 7 to 14 instructions more.  With items of 8 bytes, single pushes and
+    //     pops gave 1 to 2 % fewer items per second, and batches of 16 gave 3 % fewer.
+    // Only the lines make a place, and they make it at the start of a line, so an element of the
+    // array lies there.
+    //
+    // Each other line is an element of the array, such as the 64 bytes of 4 items of 16.  Batches
+    // of 16 of these items were faster that way in two runs, 951 against 755 and 982 against 834
+    // M items per second.  A mask less explains no such difference, and its cause is not known.
     template <class Self>
     [[nodiscard, gnu::always_inline]] auto& at_(this Self& self, LinePlace line) noexcept {
-        if constexpr ((line_bytes_ & (line_bytes_ - 1)) == 0) {
+        constexpr bool is_power_of_two = (line_bytes_ & (line_bytes_ - 1)) == 0;
+        if constexpr (is_power_of_two && Where == CountPlace::in_its_own_line) {
             return self.lines_[line.bytes_ / line_bytes_];
         } else {
             using Seen = std::conditional_t<std::is_const_v<Self>, Line const, Line>;
