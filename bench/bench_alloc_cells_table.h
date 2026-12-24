@@ -21,6 +21,9 @@
 //   up by 16 bytes to 128 bytes, and then by a quarter of a power of two to
 //   2 MiB.  The rule is a rule of this table and not of the allocator, so a
 //   change of the size classes changes no name.
+//   Two cells are here only for their instructions.  fresh/4MiB takes a new span
+//   for each block, and the median of a phase counts a reused one.
+//   pair-zeroed/64B clears its block with the code for few bytes.
 
 #include <fixy/Core.h>
 
@@ -80,9 +83,19 @@ inline constexpr std::size_t kMostHeld = 262144;
 // The size of a small block of the patterns with two sizes.
 inline constexpr std::size_t kSmallBytes = kKibibyte;
 
+// The medians of the instructions of a cell.
+enum class Medians : std::uint8_t {
+    given,
+    // Half of the calls take a slow path, so the median stands on the border of
+    // two paths.  One slow call less moves it from one path to the other.  The
+    // round holds each call, so the cell gives its round alone.
+    left_out,
+};
+
 struct Cell final {
     Pattern pattern = Pattern::phase;
-    ::fixy::FixedArray<std::uint8_t, 7> pad{};
+    Medians medians = Medians::given;
+    ::fixy::FixedArray<std::uint8_t, 6> pad{};
     ByteCount size{0};
     ByteCount total{0};
 };
@@ -104,16 +117,20 @@ namespace detail {
 template <std::size_t Count>
 using Sizes = ::fixy::FixedArray<std::size_t, Count>;
 
-consteval void add_cell(CellTable& table, Pattern pattern, std::size_t size, std::size_t total) {
-    static_cast<void>(table.append(Cell{.pattern = pattern, .size = ByteCount{size}, .total = ByteCount{total}})
-                          .expect("the table holds each of its cells"));
+consteval void add_cell(CellTable& table, Pattern pattern, std::size_t size, std::size_t total,
+                        Medians medians = Medians::given) {
+    static_cast<void>(
+        table.append(Cell{.pattern = pattern, .medians = medians, .size = ByteCount{size}, .total = ByteCount{total}})
+            .expect("the table holds each of its cells"));
 }
 
 // A cell whose blocks hold at most 64 MiB, and are at least one and at most
-// kMostHeld.
+// kMostHeld.  From 3 KiB to 4 KiB the bin of a thread refills at each second take.
 consteval void add_fresh(CellTable& table, std::size_t size) {
     std::size_t const count = hold_between(1, 64 * kMebibyte / size, kMostHeld);
-    add_cell(table, Pattern::fresh, size, ::fixy::strict_mul(size, count));
+    bool const is_on_border = size >= 3 * kKibibyte && size <= 4 * kKibibyte;
+    add_cell(table, Pattern::fresh, size, ::fixy::strict_mul(size, count),
+             is_on_border ? Medians::left_out : Medians::given);
 }
 
 consteval void add_slot_sizes(CellTable& table) {
@@ -123,6 +140,7 @@ consteval void add_slot_sizes(CellTable& table) {
         for (std::size_t step = 1; step <= 4; ++step)
             add_fresh(table, power + power / 4 * step);
     }
+    add_fresh(table, 4 * kMebibyte);
 }
 
 // The cells of one block, whose total is the size.
@@ -132,7 +150,7 @@ consteval void add_pairs(CellTable& table) {
     for (std::size_t const size : Sizes<8>{kKibibyte, 32 * kKibibyte, kMebibyte, 2 * kMebibyte, 2 * kMebibyte + 1,
                                            64 * kMebibyte, kGibibyte, kGibibyte + 1})
         add_cell(table, Pattern::pair, size, size);
-    for (std::size_t const size : Sizes<3>{kKibibyte, kMebibyte, 4 * kMebibyte})
+    for (std::size_t const size : Sizes<4>{64, kKibibyte, kMebibyte, 4 * kMebibyte})
         add_cell(table, Pattern::pair_zeroed, size, size);
     // A block of a quarter of its alignment.
     add_cell(table, Pattern::pair_aligned_64, 16, 16);
