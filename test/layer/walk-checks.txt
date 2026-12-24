@@ -12,191 +12,191 @@
 #   The weight is the share of the check file in a walk unit, in units of 10^9 instructions.
 #   test/layer/CMakeLists.txt divides the check files into units by weight.  --write keeps
 #   each weight, and --measure BUILD_DIR measures each weight again.
-crucible/BackgroundThread.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-crucible/CKernel.cpp | 0.5 | ::fixy::tags::admitted_retags, ::foundation::transfer::door_probe_contexts, unknown
-crucible/CallSiteTable.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-crucible/Cipher.cpp | unmeasured | ::fixy::tags::admitted_retags
-crucible/CrucibleContext.cpp | unmeasured | ::fixy::session::combinators
-crucible/DimHash.cpp | 0.0 | ::fixy::tags::admitted_retags
-crucible/MerkleDag.cpp | 3.9 | ::foundation::transfer::door_probe_contexts, unknown
-crucible/MetaLogSession.cpp | 0.5 | ::fixy::session::combinators, ::fixy::session::pole_tables
-crucible/PermissionedMetaLog.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-crucible/SchemaTable.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-crucible/Serialize.cpp | 8.4 | ::fixy::tags::admitted_retags
+crucible/BackgroundThread.cpp | 35.2 | ::foundation::transfer::door_probe_contexts, unknown
+crucible/CKernel.cpp | 6.7 | ::fixy::tags::admitted_retags, ::foundation::transfer::door_probe_contexts, unknown
+crucible/CallSiteTable.cpp | 1.4 | ::foundation::transfer::door_probe_contexts, unknown
+crucible/Cipher.cpp | 8.4 | ::fixy::tags::admitted_retags
+crucible/CrucibleContext.cpp | 28.5 | ::fixy::session::combinators
+crucible/DimHash.cpp | 2.0 | ::fixy::tags::admitted_retags
+crucible/MerkleDag.cpp | 9.4 | ::foundation::transfer::door_probe_contexts, unknown
+crucible/MetaLogSession.cpp | 5.8 | ::fixy::session::combinators, ::fixy::session::pole_tables
+crucible/PermissionedMetaLog.cpp | 6.7 | ::foundation::transfer::door_probe_contexts, unknown
+crucible/SchemaTable.cpp | 9.5 | ::foundation::transfer::door_probe_contexts, unknown
+crucible/Serialize.cpp | 26.7 | ::fixy::tags::admitted_retags
 crucible/SingletonInitGraph.cpp | 0.0 | unknown
 crucible/SwissTable.cpp | 0.1 | unknown
-crucible/TensorMeta.cpp | 2.5 | ::fixy::tags::admitted_retags, ::foundation::transfer::door_probe_contexts, unknown
-crucible/TraceRing.cpp | 0.5 | unknown
-crucible/Types.cpp | 0.3 | ::crucible
-crucible/cipher/CipherDurable.cpp | 0.0 | ::fixy::session::combinators
-crucible/cipher/CipherTierPromotion.cpp | 0.2 | ::fixy::session::combinators, unknown
+crucible/TensorMeta.cpp | 4.7 | ::fixy::tags::admitted_retags, ::foundation::transfer::door_probe_contexts, unknown
+crucible/TraceRing.cpp | 8.5 | unknown
+crucible/Types.cpp | 1.5 | ::crucible
+crucible/cipher/CipherDurable.cpp | 0.1 | ::fixy::session::combinators
+crucible/cipher/CipherTierPromotion.cpp | 0.6 | ::fixy::session::combinators, unknown
 crucible/cipher/ComputationCache.cpp | 0.4 | ::foundation::effects::resource, ::foundation::permissions::permission_rows
-crucible/cipher/ComputationCacheFederation.cpp | 2.9 | ::fixy::session::combinators, ::fixy::tags::admitted_retags
-crucible/cipher/FederationProtocol.cpp | 1.5 | ::fixy::session::combinators, ::fixy::tags::admitted_retags
+crucible/cipher/ComputationCacheFederation.cpp | 3.9 | ::fixy::session::combinators, ::fixy::tags::admitted_retags
+crucible/cipher/FederationProtocol.cpp | 2.1 | ::fixy::session::combinators, ::fixy::tags::admitted_retags
 crucible/cntp/Backpressure.cpp | 0.6 | ::fixy::tags::admitted_retags
 crucible/cntp/ConnectionPool.cpp | 0.6 | ::fixy::tags::admitted_retags
-crucible/cntp/GossipMulticast.cpp | 2.7 | ::fixy::tags::admitted_retags
-crucible/cntp/IncastControl.cpp | 0.4 | ::fixy::tags::admitted_retags, unknown
-crucible/cntp/IncastControlRuntime.cpp | 0.6 | unknown
-crucible/cntp/MtlsTransport.cpp | 0.9 | ::fixy::tags::admitted_retags
-crucible/cntp/PathSwap.cpp | 0.4 | ::fixy::tags::admitted_retags
-crucible/cntp/RoceConfig.cpp | 1.3 | ::fixy::tags::admitted_retags, unknown
-crucible/cntp/Tcam.cpp | 1.3 | ::fixy::tags::admitted_retags
-crucible/cntp/_wip/GpuDirect.cpp | 1.0 | ::fixy::tags::admitted_retags
-crucible/cntp/_wip/Sharp.cpp | 0.9 | ::fixy::tags::admitted_retags
-crucible/cntp/dataplane/TcEbpf.cpp | 1.9 | ::fixy::tags::admitted_retags
+crucible/cntp/GossipMulticast.cpp | 3.0 | ::fixy::tags::admitted_retags
+crucible/cntp/IncastControl.cpp | 0.5 | ::fixy::tags::admitted_retags, unknown
+crucible/cntp/IncastControlRuntime.cpp | 0.5 | unknown
+crucible/cntp/MtlsTransport.cpp | 1.1 | ::fixy::tags::admitted_retags
+crucible/cntp/PathSwap.cpp | 3.4 | ::fixy::tags::admitted_retags
+crucible/cntp/RoceConfig.cpp | 1.2 | ::fixy::tags::admitted_retags, unknown
+crucible/cntp/Tcam.cpp | 1.2 | ::fixy::tags::admitted_retags
+crucible/cntp/_wip/GpuDirect.cpp | 0.8 | ::fixy::tags::admitted_retags
+crucible/cntp/_wip/Sharp.cpp | 1.9 | ::fixy::tags::admitted_retags
+crucible/cntp/dataplane/TcEbpf.cpp | 1.8 | ::fixy::tags::admitted_retags
 crucible/cntp/dataplane/Xdp.cpp | 1.4 | ::fixy::tags::admitted_retags
-crucible/cog/CogIdentity.cpp | 0.3 | ::fixy::tags::admitted_retags
-crucible/cog/FitsCog.cpp | 1.3 | ::foundation::effects::resource
-crucible/cog/NicConfig.cpp | 2.1 | ::fixy::tags::admitted_retags
-crucible/cog/OpcodeLatencyTable.cpp | 1.1 | ::fixy::tags::admitted_retags
-crucible/cog/SrIov.cpp | 2.0 | ::fixy::tags::admitted_retags
-crucible/cog/TargetCaps.cpp | 0.8 | ::fixy::tags::admitted_retags
-crucible/forge/_wip/Phases/Comm.cpp | 2.1 | ::fixy::tags::admitted_retags
-crucible/forge/recipes/Network.cpp | 0.2 | ::fixy::tags::admitted_retags
-crucible/mimic/CogMimic.cpp | 0.8 | ::fixy::tags::admitted_retags
-crucible/mimic/_wip/network/Backend.cpp | 2.3 | ::fixy::tags::admitted_retags
-crucible/observe/Metrics.cpp | 0.2 | ::foundation::permissions::permission_rows, ::foundation::transfer::door_probe_contexts, unknown
-crucible/observe/Observation.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-crucible/topology/CongestionTelemetry.cpp | 0.5 | ::fixy::tags::admitted_retags
-crucible/topology/Discovery.cpp | 0.9 | ::fixy::tags::admitted_retags
-crucible/topology/Ptp.cpp | 1.0 | ::fixy::tags::admitted_retags
-crucible/topology/Telemetry.cpp | 1.3 | ::fixy::tags::admitted_retags
-crucible/warden/Quarantine.cpp | 0.5 | ::foundation::permissions::permission_rows
-fixy/Atom.cpp | 3.4 | unknown
+crucible/cog/CogIdentity.cpp | 0.6 | ::fixy::tags::admitted_retags
+crucible/cog/FitsCog.cpp | 1.2 | ::foundation::effects::resource
+crucible/cog/NicConfig.cpp | 1.8 | ::fixy::tags::admitted_retags
+crucible/cog/OpcodeLatencyTable.cpp | 0.9 | ::fixy::tags::admitted_retags
+crucible/cog/SrIov.cpp | 1.7 | ::fixy::tags::admitted_retags
+crucible/cog/TargetCaps.cpp | 1.4 | ::fixy::tags::admitted_retags
+crucible/forge/_wip/Phases/Comm.cpp | 3.9 | ::fixy::tags::admitted_retags
+crucible/forge/recipes/Network.cpp | 1.4 | ::fixy::tags::admitted_retags
+crucible/mimic/CogMimic.cpp | 0.9 | ::fixy::tags::admitted_retags
+crucible/mimic/_wip/network/Backend.cpp | 4.2 | ::fixy::tags::admitted_retags
+crucible/observe/Metrics.cpp | 0.5 | ::foundation::permissions::permission_rows, ::foundation::transfer::door_probe_contexts, unknown
+crucible/observe/Observation.cpp | 1.1 | ::foundation::transfer::door_probe_contexts, unknown
+crucible/topology/CongestionTelemetry.cpp | 0.6 | ::fixy::tags::admitted_retags
+crucible/topology/Discovery.cpp | 3.0 | ::fixy::tags::admitted_retags
+crucible/topology/Ptp.cpp | 1.3 | ::fixy::tags::admitted_retags
+crucible/topology/Telemetry.cpp | 1.6 | ::fixy::tags::admitted_retags
+crucible/warden/Quarantine.cpp | 0.9 | ::foundation::permissions::permission_rows
+fixy/Atom.cpp | 2.1 | unknown
 fixy/Bands.cpp | 2.0 | ::fixy::alloc_class, ::fixy::cipher_tier, ::fixy::det_safe, ::fixy::numerical_tier, ::fixy::opaque_lifetime, ::fixy::residency_heat, ::fixy::scoped_fence, ::fixy::vendor, ::fixy::wait
-fixy/CanonicalOrder.cpp | 0.2 | ::fixy::tags::admitted_retags
-fixy/Collision.cpp | 16.7 | ::fixy::collision, ::fixy::collision::detail, ::fixy::session::combinators, unknown
+fixy/CanonicalOrder.cpp | 0.4 | ::fixy::tags::admitted_retags
+fixy/Collision.cpp | 17.5 | ::fixy::collision, ::fixy::collision::detail, ::fixy::session::combinators, unknown
 fixy/Corpus.cpp | 3.1 | ::fixy::corpus, ::fixy::tags::secret_policy, unknown
-fixy/Fn.cpp | 2.8 | ::foundation::effects::resource, ::foundation::permissions::permission_rows, unknown
-fixy/Machine.cpp | 0.0 | ::fixy::machine::no_edges, unknown
-fixy/Mutation.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-fixy/OwnedRegion.cpp | 0.5 | ::foundation::permissions::permission_rows, ::foundation::transfer::door_probe_contexts, unknown
-fixy/PredicateImplies.cpp | 5.6 | ::fixy::refined::admitted_implications
-fixy/Reject.cpp | 2.6 | unknown
-fixy/Role.cpp | 1.8 | ::fixy::role, ::foundation::effects::resource, ::foundation::permissions::permission_rows, unknown
-fixy/ScopedView.cpp | 0.0 | ::fixy::session::combinators
-fixy/Secret.cpp | 0.1 | ::fixy::tags::secret_policy, ::fixy::tags::secret_policy::admitted_policies
-fixy/SharedRegion.cpp | 0.1 | ::foundation::permissions::permission_rows
-fixy/Tagged.cpp | 0.3 | ::fixy::tags::admitted_retags, ::foundation::transfer::door_probe_contexts, unknown
+fixy/Fn.cpp | 1.9 | ::foundation::effects::resource, ::foundation::permissions::permission_rows, unknown
+fixy/Machine.cpp | 0.1 | ::fixy::machine::no_edges, unknown
+fixy/Mutation.cpp | 0.8 | ::foundation::transfer::door_probe_contexts, unknown
+fixy/OwnedRegion.cpp | 0.2 | ::foundation::permissions::permission_rows, ::foundation::transfer::door_probe_contexts, unknown
+fixy/PredicateImplies.cpp | 4.7 | ::fixy::refined::admitted_implications
+fixy/Reject.cpp | 2.3 | unknown
+fixy/Role.cpp | 1.3 | ::fixy::role, ::foundation::effects::resource, ::foundation::permissions::permission_rows, unknown
+fixy/ScopedView.cpp | 0.1 | ::fixy::session::combinators
+fixy/Secret.cpp | 0.2 | ::fixy::tags::secret_policy, ::fixy::tags::secret_policy::admitted_policies
+fixy/SharedRegion.cpp | 0.4 | ::foundation::permissions::permission_rows
+fixy/Tagged.cpp | 0.7 | ::fixy::tags::admitted_retags, ::foundation::transfer::door_probe_contexts, unknown
 fixy/atoms/Barrier.cpp | 0.3 | ::fixy::atom::barrier, unknown
-fixy/atoms/Ctrl.cpp | 0.5 | ::fixy::atom::ctrl, unknown
+fixy/atoms/Ctrl.cpp | 0.4 | ::fixy::atom::ctrl, unknown
 fixy/atoms/Dispatch.cpp | 0.1 | ::fixy::atom::dispatch, unknown
-fixy/atoms/Fp.cpp | 0.2 | unknown
-fixy/atoms/Global.cpp | 0.0 | ::fixy::atom::global, unknown
-fixy/atoms/Hw.cpp | 0.2 | ::fixy::atom::hw, unknown
+fixy/atoms/Fp.cpp | 0.3 | unknown
+fixy/atoms/Global.cpp | 0.1 | ::fixy::atom::global, unknown
+fixy/atoms/Hw.cpp | 0.3 | ::fixy::atom::hw, unknown
 fixy/atoms/Observe.cpp | 0.1 | unknown
-fixy/atoms/Os.cpp | 1.3 | ::fixy::fs::atomicity, ::fixy::fs::flag, ::fixy::fs::open_mode, ::fixy::fs::sync_op, ::fixy::io::engine, ::fixy::io::ring_flag, ::fixy::io::zerocopy, ::fixy::mmap::advice, ::fixy::mmap::prot, ::fixy::mmap::share, unknown
+fixy/atoms/Os.cpp | 1.2 | ::fixy::fs::atomicity, ::fixy::fs::flag, ::fixy::fs::open_mode, ::fixy::fs::sync_op, ::fixy::io::engine, ::fixy::io::ring_flag, ::fixy::io::zerocopy, ::fixy::mmap::advice, ::fixy::mmap::prot, ::fixy::mmap::share, unknown
 fixy/atoms/Regime.cpp | 0.1 | ::fixy::atom::regime, unknown
 fixy/atoms/Scope.cpp | 0.3 | ::fixy::atom::scope, unknown
 fixy/atoms/Session.cpp | 0.0 | ::fixy::atom::session, unknown
-fixy/atoms/Simd.cpp | 0.9 | ::fixy::atom::simd, unknown
-fixy/atoms/Stack.cpp | 0.0 | ::fixy::atom::stack, unknown
-fixy/atoms/Stdio.cpp | 0.0 | ::fixy::atom::stdio, unknown
-fixy/atoms/Sync.cpp | 0.2 | ::fixy::atom::sync, unknown
-fixy/atoms/Syscall.cpp | 2.8 | ::fixy::atom::syscall, unknown
-fixy/channels/Endpoint.cpp | 0.9 | ::fixy::session::combinators, ::fixy::session::pole_tables, ::fixy::session::side_relations, unknown
+fixy/atoms/Simd.cpp | 0.8 | ::fixy::atom::simd, unknown
+fixy/atoms/Stack.cpp | 0.1 | ::fixy::atom::stack, unknown
+fixy/atoms/Stdio.cpp | 0.1 | ::fixy::atom::stdio, unknown
+fixy/atoms/Sync.cpp | 0.3 | ::fixy::atom::sync, unknown
+fixy/atoms/Syscall.cpp | 3.2 | ::fixy::atom::syscall, unknown
+fixy/channels/Endpoint.cpp | 1.3 | ::fixy::session::combinators, ::fixy::session::pole_tables, ::fixy::session::side_relations, unknown
 fixy/channels/LazyEstablishedChannel.cpp | 0.1 | ::fixy::session::combinators
-fixy/channels/LocalLogSession.cpp | 0.3 | ::fixy::session::combinators, ::fixy::session::pole_tables, ::fixy::session::side_relations, unknown
-fixy/channels/StageEndpointBridge.cpp | 2.3 | ::fixy::session::combinators, ::fixy::session::pole_tables, ::fixy::session::side_relations, ::foundation::transfer::door_probe_contexts, unknown
-fixy/channels/SubstrateSessionBridge.cpp | 0.3 | ::fixy::session::combinators, ::fixy::session::pole_tables, ::fixy::session::side_relations, unknown
-fixy/channels/SwmrSession.cpp | 0.4 | ::fixy::session::combinators, ::fixy::session::pole_tables, ::fixy::session::side_relations, ::foundation::permissions::permission_rows, ::foundation::transfer::door_probe_contexts, unknown
-fixy/collision/Report.cpp | 3.9 | ::fixy::atom::detail, ::fixy::atom::dispatch, ::fixy::atom::spawn
-fixy/concurrent/ArrivalGuess.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-fixy/concurrent/AtomicSnapshot.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-fixy/concurrent/HugePageBroker.cpp | unmeasured | ::foundation::effects::cap, ::foundation::transfer::door_probe_contexts, unknown
-fixy/concurrent/LaneRing.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-fixy/concurrent/MergeRing.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
+fixy/channels/LocalLogSession.cpp | 0.4 | ::fixy::session::combinators, ::fixy::session::pole_tables, ::fixy::session::side_relations, unknown
+fixy/channels/StageEndpointBridge.cpp | 9.4 | ::fixy::session::combinators, ::fixy::session::pole_tables, ::fixy::session::side_relations, ::foundation::transfer::door_probe_contexts, unknown
+fixy/channels/SubstrateSessionBridge.cpp | 1.6 | ::fixy::session::combinators, ::fixy::session::pole_tables, ::fixy::session::side_relations, unknown
+fixy/channels/SwmrSession.cpp | 6.1 | ::fixy::session::combinators, ::fixy::session::pole_tables, ::fixy::session::side_relations, ::foundation::permissions::permission_rows, ::foundation::transfer::door_probe_contexts, unknown
+fixy/collision/Report.cpp | 5.2 | ::fixy::atom::detail, ::fixy::atom::dispatch, ::fixy::atom::spawn
+fixy/concurrent/ArrivalGuess.cpp | 15.2 | ::foundation::transfer::door_probe_contexts, unknown
+fixy/concurrent/AtomicSnapshot.cpp | 1.2 | ::foundation::transfer::door_probe_contexts, unknown
+fixy/concurrent/HugePageBroker.cpp | 0.8 | ::foundation::effects::cap, ::foundation::transfer::door_probe_contexts, unknown
+fixy/concurrent/LaneRing.cpp | 2.3 | ::foundation::transfer::door_probe_contexts, unknown
+fixy/concurrent/MergeRing.cpp | 3.0 | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/ParkedChannel.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-fixy/concurrent/PayloadRow.cpp | unmeasured | ::foundation::effects::cap
-fixy/concurrent/PermissionedChannel.cpp | 0.8 | ::foundation::transfer::door_probe_contexts, unknown
-fixy/concurrent/Pipeline.cpp | 1.2 | ::foundation::transfer::door_probe_contexts, unknown
-fixy/concurrent/SequenceCells.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-fixy/concurrent/Spawn.cpp | 0.5 | unknown
-fixy/concurrent/SpscEnds.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-fixy/concurrent/Stage.cpp | 1.1 | ::foundation::transfer::door_probe_contexts, unknown
-fixy/concurrent/TurnWire.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-fixy/handle/Once.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-fixy/handle/OneShotFlag.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-fixy/handle/ProofCell.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-fixy/handle/PublishCommit.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-fixy/handle/PublishOnce.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
+fixy/concurrent/PayloadRow.cpp | 1.9 | ::foundation::effects::cap
+fixy/concurrent/PermissionedChannel.cpp | 14.7 | ::foundation::transfer::door_probe_contexts, unknown
+fixy/concurrent/Pipeline.cpp | 0.9 | ::foundation::transfer::door_probe_contexts, unknown
+fixy/concurrent/SequenceCells.cpp | 0.4 | ::foundation::transfer::door_probe_contexts, unknown
+fixy/concurrent/Spawn.cpp | 0.4 | unknown
+fixy/concurrent/SpscEnds.cpp | 1.1 | ::foundation::transfer::door_probe_contexts, unknown
+fixy/concurrent/Stage.cpp | 3.2 | ::foundation::transfer::door_probe_contexts, unknown
+fixy/concurrent/TurnWire.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
+fixy/handle/Once.cpp | 0.3 | ::foundation::transfer::door_probe_contexts, unknown
+fixy/handle/OneShotFlag.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
+fixy/handle/ProofCell.cpp | 0.5 | ::foundation::transfer::door_probe_contexts, unknown
+fixy/handle/PublishCommit.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
+fixy/handle/PublishOnce.cpp | 0.3 | ::foundation::transfer::door_probe_contexts, unknown
 fixy/handle/Published.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
-fixy/os/Fs.cpp | 0.1 | ::fixy::session::combinators, unknown
-fixy/os/Handle.cpp | unmeasured | ::fixy::os::kind, ::foundation::transfer::door_probe_contexts, unknown
-fixy/os/Io.cpp | 0.1 | ::fixy::session::combinators, unknown
-fixy/os/LockedMmap.cpp | unmeasured | ::foundation::permissions::permission_rows
-fixy/os/Mmap.cpp | 0.1 | unknown
-fixy/os/OwnedMmap.cpp | unmeasured | ::fixy::detail::owner
+fixy/os/Fs.cpp | 0.2 | ::fixy::session::combinators, unknown
+fixy/os/Handle.cpp | 0.3 | ::fixy::os::kind, ::foundation::transfer::door_probe_contexts, unknown
+fixy/os/Io.cpp | 0.3 | ::fixy::session::combinators, unknown
+fixy/os/LockedMmap.cpp | 0.7 | ::foundation::permissions::permission_rows
+fixy/os/Mmap.cpp | 0.5 | unknown
+fixy/os/OwnedMmap.cpp | 0.9 | ::fixy::detail::owner
 fixy/os/Path.cpp | 0.0 | ::fixy::tags::admitted_retags
-fixy/os/Socket.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-fixy/os/Time.cpp | unmeasured | ::fixy::session::combinators
-fixy/session/ChannelMessage.cpp | unmeasured | ::fixy::session::combinators, unknown
-fixy/session/Checkpoint.cpp | 0.1 | ::fixy::session::combinators, unknown
-fixy/session/ContextNet.cpp | 7.4 | ::fixy::session::combinators
+fixy/os/Socket.cpp | 0.6 | ::foundation::transfer::door_probe_contexts, unknown
+fixy/os/Time.cpp | 0.4 | ::fixy::session::combinators
+fixy/session/ChannelMessage.cpp | 1.3 | ::fixy::session::combinators, unknown
+fixy/session/Checkpoint.cpp | 0.2 | ::fixy::session::combinators, unknown
+fixy/session/ContextNet.cpp | 6.7 | ::fixy::session::combinators
 fixy/session/Crash.cpp | 0.6 | ::fixy::session::combinators
 fixy/session/Delegate.cpp | 0.4 | ::fixy::session::combinators, ::foundation::transfer::door_probe_contexts, unknown
-fixy/session/EventLog.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-fixy/session/Flow.cpp | 2.3 | ::fixy::session::combinators, ::foundation::permissions::permission_rows
-fixy/session/Handle.cpp | 0.2 | ::fixy::session::combinators, ::fixy::session::pole_tables
+fixy/session/EventLog.cpp | 4.0 | ::foundation::transfer::door_probe_contexts, unknown
+fixy/session/Flow.cpp | 2.4 | ::fixy::session::combinators, ::foundation::permissions::permission_rows
+fixy/session/Handle.cpp | 1.4 | ::fixy::session::combinators, ::fixy::session::pole_tables
 fixy/session/Network.cpp | 0.0 | ::fixy::session::combinators
 fixy/session/Protocol.cpp | 0.3 | ::fixy::session::combinators
-fixy/session/ProtocolChannel.cpp | unmeasured | ::fixy::session::combinators, ::fixy::session::pole_tables, ::foundation::transfer::door_probe_contexts, unknown
-fixy/session/Turns.cpp | unmeasured | ::fixy::session::combinators, unknown
+fixy/session/ProtocolChannel.cpp | 2.2 | ::fixy::session::combinators, ::fixy::session::pole_tables, ::foundation::transfer::door_probe_contexts, unknown
+fixy/session/Turns.cpp | 2.0 | ::fixy::session::combinators, unknown
 fixy/session/VigilMode.cpp | 0.0 | ::fixy::session::combinators
 fixy/session/Witnessed.cpp | 0.2 | ::fixy::session::combinators, ::foundation::permissions::permission_rows
-foundation/AlignedBytes.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
+foundation/AlignedBytes.cpp | 0.7 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/ChannelBinding.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
-foundation/Closure.cpp | 1.8 | ::foundation::transfer::door_probe_contexts, unknown
-foundation/MemberOrder.cpp | unmeasured | unknown
-foundation/Platform.cpp | unmeasured | ::, unknown
-foundation/Transfer.cpp | 5.2 | ::foundation::transfer::door_probe_contexts, unknown
-foundation/algebra/net/Reflect.cpp | 2.6 | unknown
-foundation/alloc/EpochArena.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/alloc/HeapSeat.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/alloc/Metadata.cpp | unmeasured | unknown
-foundation/alloc/RecordLease.cpp | unmeasured | unknown
-foundation/core/ArenaFrame.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/Array.cpp | 0.9 | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/Atomic.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/BumpArena.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/CaptureStore.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/Choice.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/ClassFamily.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/Columns.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/HandoffSlot.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/Immortal.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/KeyWalk.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/Keyed.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/LapSealed.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/LendTable.cpp | unmeasured | ::foundation::alloc, ::foundation::core, ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/Link.cpp | 0.3 | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/LiveList.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/Owner.cpp | 0.1 | unknown
-foundation/core/Ref.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/Region.cpp | 2.2 | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/RingCells.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/Sealed.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/SegmentList.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/SharedRow.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/Storage.cpp | unmeasured | ::foundation::core::detail::owner, ::foundation::core::detail::still_owner
-foundation/core/Strided.cpp | 0.2 | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/TypeParts.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/TypeWalk.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/diag/Catalog.cpp | 3.5 | ::foundation::diag
-foundation/diag/Insights.cpp | 0.6 | ::foundation::diag
+foundation/Closure.cpp | 5.7 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/MemberOrder.cpp | 0.1 | unknown
+foundation/Platform.cpp | 51.2 | ::, unknown
+foundation/Transfer.cpp | 10.9 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/algebra/net/Reflect.cpp | 2.4 | unknown
+foundation/alloc/EpochArena.cpp | 2.5 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/alloc/HeapSeat.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/alloc/Metadata.cpp | 0.4 | unknown
+foundation/alloc/RecordLease.cpp | 0.1 | unknown
+foundation/core/ArenaFrame.cpp | 1.1 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/Array.cpp | 4.2 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/Atomic.cpp | 1.1 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/BumpArena.cpp | 4.6 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/CaptureStore.cpp | 2.4 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/Choice.cpp | 11.3 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/ClassFamily.cpp | 0.3 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/Columns.cpp | 1.7 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/HandoffSlot.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/Immortal.cpp | 0.0 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/KeyWalk.cpp | 2.4 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/Keyed.cpp | 3.3 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/LapSealed.cpp | 0.3 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/LendTable.cpp | 2.9 | ::foundation::alloc, ::foundation::core, ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/Link.cpp | 0.8 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/LiveList.cpp | 3.2 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/Owner.cpp | 1.0 | unknown
+foundation/core/Ref.cpp | 5.7 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/Region.cpp | 4.2 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/RingCells.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/Sealed.cpp | 0.6 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/SegmentList.cpp | 1.8 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/SharedRow.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/Storage.cpp | 11.2 | ::foundation::core::detail::owner, ::foundation::core::detail::still_owner
+foundation/core/Strided.cpp | 1.8 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/TypeParts.cpp | 2.4 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/TypeWalk.cpp | 15.8 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/diag/Catalog.cpp | 1.7 | ::foundation::diag
+foundation/diag/Insights.cpp | 0.5 | ::foundation::diag
 foundation/effects/Capability.cpp | 0.2 | ::foundation::effects::cap
-foundation/effects/Concurrent.cpp | 2.6 | ::foundation::effects::resource, ::foundation::permissions::permission_rows
-foundation/effects/Ctx.cpp | 0.3 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/effects/Concurrent.cpp | 2.2 | ::foundation::effects::resource, ::foundation::permissions::permission_rows
+foundation/effects/Ctx.cpp | 0.7 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/effects/Effect.cpp | 0.1 | ::foundation::effects::cap
-foundation/effects/Resources.cpp | 2.4 | ::foundation::effects, ::foundation::effects::resource, ::foundation::permissions::permission_rows
-foundation/effects/ThreadClaim.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/heap/HeapScope.cpp | unmeasured | ::foundation::permissions::permission_rows, ::foundation::transfer::door_probe_contexts, unknown
-foundation/os/Directory.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/os/File.cpp | unmeasured | ::foundation::os
-foundation/os/RootSet.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/os/WakeWord.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
+foundation/effects/Resources.cpp | 2.0 | ::foundation::effects, ::foundation::effects::resource, ::foundation::permissions::permission_rows
+foundation/effects/ThreadClaim.cpp | 0.0 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/heap/HeapScope.cpp | 0.3 | ::foundation::permissions::permission_rows, ::foundation::transfer::door_probe_contexts, unknown
+foundation/os/Directory.cpp | 0.0 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/os/File.cpp | 0.5 | ::foundation::os
+foundation/os/RootSet.cpp | 1.5 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/os/WakeWord.cpp | 0.0 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/os/WideAtomic.cpp | 0.0 | ::foundation::transfer::door_probe_contexts, unknown
-foundation/os/WipeOnForkBox.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/permissions/Permission.cpp | 1.6 | ::foundation::permissions::permission_rows, ::foundation::permissions::tag, ::foundation::transfer::door_probe_contexts, unknown
-foundation/permissions/ReadView.cpp | 0.2 | ::foundation::permissions::permission_rows
+foundation/os/WipeOnForkBox.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/permissions/Permission.cpp | 2.0 | ::foundation::permissions::permission_rows, ::foundation::permissions::tag, ::foundation::transfer::door_probe_contexts, unknown
+foundation/permissions/ReadView.cpp | 0.3 | ::foundation::permissions::permission_rows

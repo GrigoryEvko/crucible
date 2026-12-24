@@ -371,21 +371,17 @@ file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/product_headers/product_heade
 # files.  So the longest unit holds the heaviest check file, or not much more
 # than the mean weight of a unit.
 #
-# Measured on 2026-10-02: a unit of walk_headers.h alone cost 15.6 G
-# instructions.  The 105 check files added 116.0 G, and the check file of
-# fixy/Collision.h added 22.9 G of it.  A unit for each 24.0 G of weight gives
-# 5 units.  The record of the build launcher also counts the preprocessor run
-# of ccache, which adds about 2.5 G to each unit.
-#
-# In one batch of compiles at the same load, 7 units of 16 check files in the
-# order of the list cost 197.9 G and 34.6 s of CPU time.  The largest of them
-# cost 61.8 G and 9.5 s.  The 5 weighted units cost 171.0 G and 29.1 s.  The
-# largest of them cost 38.9 G, and no unit took more than 6.5 s.
+# Measured on 2026-12-24: a unit of walk_headers.h alone cost 41.7 G
+# instructions.  The 187 check files added 519.7 G, and the check file of
+# foundation/Platform.h added 51.2 G of it.  Each unit pays the cost of
+# walk_headers.h again, so more units cost more in sum.  One unit for each
+# 55.0 G of weight gives 10 units of about 94 G.  The heaviest check file fits
+# into one unit, and each unit stays far below the limit of the rule step-cost.
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/walk_headers/walk_headers.h"
      CONTENT "#pragma once\n${_walk_header_lines}" @ONLY)
 # The weights are in tenths of 10^9 instructions, because CMake has only
 # integer arithmetic.
-set(_walk_weight_per_unit 240)
+set(_walk_weight_per_unit 550)
 set(_walk_list "${CMAKE_CURRENT_SOURCE_DIR}/walk-checks.txt")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_walk_list}")
 file(STRINGS "${_walk_list}" _walk_rows ENCODING UTF-8)
