@@ -138,6 +138,11 @@ def is_right(ctx: CrucibleNative, result: torch.Tensor, twin: nn.Module, source:
         return torch.equal(result, twin(source))
 
 
+def find_missing_plan(ctx: CrucibleNative) -> list[str]:
+    """One problem when the last wrapped model has no plan, because a copy of it then shows nothing of the plan."""
+    return [] if ctx.replay_counts()["plans"] == 1 else ["the model has no plan before the copy"]
+
+
 def halve(model: nn.Module) -> None:
     """Make each weight of the model half of its value."""
     with torch.no_grad():
@@ -179,7 +184,8 @@ def judge_copy(calls: int, copies: int = 1, is_attached: bool = False, is_patche
 
     copies is the length of the chain of the copies.  An attached model holds
     the compile mark, and with no call it has no replay.  A patched model has a
-    forward of the program before the session.
+    forward of the program before the session.  It is a functools.partial,
+    which the walk of the pins does not enter, so the model gets no plan.
     """
     model, twin, copied_twin = make(1), make(1), make(1)
     halve(copied_twin)
@@ -193,6 +199,8 @@ def judge_copy(calls: int, copies: int = 1, is_attached: bool = False, is_patche
         for call in range(calls):
             model(INPUTS[call])
             ctx.flush()
+        if calls and not is_patched:
+            problems += find_missing_plan(ctx)
         copied = model
         for _ in range(copies):
             copied = copy.deepcopy(copied)
@@ -217,9 +225,11 @@ def judge_shallow(is_attached: bool) -> list[str]:
         for call in range(WARM_CALLS):
             model(INPUTS[call])
             ctx.flush()
+        problems = [] if is_attached else find_missing_plan(ctx)
         copied = copy.copy(model)
         copied.scale = 3.0
-        problems = [] if is_right(ctx, copied(INPUTS[0]), twin, INPUTS[0]) else ["the copy gives a wrong result"]
+        if not is_right(ctx, copied(INPUTS[0]), twin, INPUTS[0]):
+            problems.append("the copy gives a wrong result")
     if not torch.equal(copied(INPUTS[0]), twin(INPUTS[0])):
         problems.append("the copy gives a wrong result after the session")
     return problems
@@ -266,7 +276,7 @@ def run_doubled(model: Net, source: torch.Tensor) -> torch.Tensor:
 
 def judge_saved(write: Callable[[nn.Module, io.BytesIO], None], read: Callable[[io.BytesIO], nn.Module],
                 is_patched: bool = False) -> list[str]:
-    """Write a wrapped model that has a plan, load it, give it other weights, and compare it."""
+    """Write a wrapped model, load it, give it other weights, and compare it.  Each one but a patched one has a plan."""
     model, twin = Net(1), Net(1)
     halve(twin)
     if is_patched:
@@ -277,12 +287,15 @@ def judge_saved(write: Callable[[nn.Module, io.BytesIO], None], read: Callable[[
         for call in range(WARM_CALLS):
             model(INPUTS[call])
             ctx.flush()
+        problems = [] if is_patched else find_missing_plan(ctx)
         data = io.BytesIO()
         write(model, data)
         data.seek(0)
         loaded = read(data)
         halve(loaded)
-        return [] if is_right(ctx, loaded(INPUTS[0]), twin, INPUTS[0]) else ["the loaded model gives a wrong result"]
+        if not is_right(ctx, loaded(INPUTS[0]), twin, INPUTS[0]):
+            problems.append("the loaded model gives a wrong result")
+        return problems
 
 
 def replicate_halved(model: Net) -> nn.Module:
