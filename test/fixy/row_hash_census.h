@@ -1799,6 +1799,8 @@ inline constexpr StatedZero kZeros[] = {
      "in a kernel signature"},
     {^^::foundation::core::BrandedView,
      "the View of one branded scope: it owns nothing, and it lives inside the body of the scope"},
+    {^^::foundation::core::BrandedElement,
+     "the brand of a borrow of an element of one branded scope: an empty tag, never a value"},
     {^^::foundation::core::ColumnRows,
      "the rows of one branded scope over some columns: it owns nothing, and it lives inside the body of the scope"},
     {^^::foundation::core::StridedView,

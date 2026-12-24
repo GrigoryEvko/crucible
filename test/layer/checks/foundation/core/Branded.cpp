@@ -80,7 +80,7 @@ static_assert(names_brand(^^CheckBrand const&, ^^CheckBrand));
 static_assert(scope_reads() == 20 + 30 + 40 + 20);
 
 // take_next of the two cursors of a scope: an index, and a pair whose Ref reads
-// a const element with the brand of the scope.  The fixtures
+// a const element with the brand of the elements of the view.  The fixtures
 // neg_core_branded_take_next_const_cursor and
 // neg_core_branded_enumerate_take_next_const_cursor show the refusal of a
 // const cursor.
@@ -89,7 +89,20 @@ using PairCursorOfCheck = decltype(std::declval<BrandedEnumerateRange<int, Check
 static_assert(
     std::is_same_v<decltype(take_next(std::declval<IndexCursorOfCheck&>())), Option<BrandedIndex<CheckBrand>>>);
 static_assert(std::is_same_v<decltype(take_next(std::declval<PairCursorOfCheck&>())),
-                             Option<Record<BrandedIndex<CheckBrand>, Ref<int const, CheckBrand>>>>);
+                             Option<Record<BrandedIndex<CheckBrand>, Ref<int const, BrandedElement<CheckBrand>>>>>);
+
+// A Ref of an element is no loan of the scope: an owner of the brand of the scope
+// does not keep it.  Its brand names the scope, so it leaves no scope and has no
+// erasure.
+static_assert(std::is_same_v<decltype(*std::declval<PairCursorOfCheck const&>()),
+                             Record<BrandedIndex<CheckBrand>, Ref<int, BrandedElement<CheckBrand>>>>);
+static_assert(!std::is_convertible_v<Ref<int, BrandedElement<CheckBrand>>, Ref<int, CheckBrand>>);
+static_assert(!LeavesScope<Ref<int, BrandedElement<CheckBrand>>, CheckBrand>);
+consteval bool gives_an_element_no_erasure() {
+    using Scope = CRUCIBLE_SCOPE_BRAND;
+    return !ErasableBrand<BrandedElement<Scope>> && !LeavesScope<Ref<int, BrandedElement<Scope>>, Scope>;
+}
+static_assert(gives_an_element_no_erasure());
 
 // take_next in a constant evaluation: each index and each pair of a scope in
 // order, and no value at the end.

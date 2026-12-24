@@ -1,9 +1,11 @@
 // Negative-compile test. This file must fail to compile.
 //
-// A Ref of a branded scope names the brand of the scope, and the rule
-// brand-escape refuses each value of that brand that outlives the scope.  A
-// Ref on the erased brand names no brand that the rule could read, so the
-// erase door refuses a scope brand: the Ref would leave the scope unseen.
+// A Ref of an element of a branded scope names the brand of the scope in the
+// argument of its brand (BrandedElement of foundation/core/Branded.h), and the
+// rule brand-escape refuses each value that names that brand and outlives the
+// scope.  A Ref on the erased brand names no brand that the rule could read, so
+// the erase door refuses a brand that names a scope brand: the Ref would leave
+// the scope unseen.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Branded.h>

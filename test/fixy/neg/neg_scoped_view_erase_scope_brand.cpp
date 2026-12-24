@@ -9,15 +9,15 @@
 #include <fixy/ScopedView.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Branded.h>
-#include <foundation/core/Ref.h>
 
 #include <type_traits>
 
 namespace {
 
-// The brand of a Ref, read in an unevaluated operand.
-template <class Target, class Brand>
-Brand brand_of(::foundation::core::Ref<Target, Brand> ref);
+// The brand of an index, which is the brand of its scope, read in an unevaluated
+// operand.
+template <class Brand>
+Brand brand_of(::foundation::core::BrandedIndex<Brand> index);
 
 template <class Brand>
 struct ScopeCarrier {
@@ -37,7 +37,7 @@ int main() {
     return ::foundation::core::mint_branded_scope(numbers.view(), [](auto scope) noexcept {
         int sum = 0;
         for (auto [index, element] : scope.enumerate()) {
-            ScopeCarrier<decltype(brand_of(element))> const carrier{};
+            ScopeCarrier<decltype(brand_of(index))> const carrier{};
             auto const view = ::fixy::mint_view<Ready>(carrier);
             auto const escaped = ::fixy::erase_brand(view);
             sum += (escaped->ready ? *element : 0) + static_cast<int>(index.raw());

@@ -5431,7 +5431,7 @@ foundation_neg_compile_test(neg_core_ref_changes_brand
 # The erase door refuses a scope brand, so no Ref of a scope leaves it on the
 # erased brand.
 foundation_neg_compile_test(neg_core_ref_erase_scope_brand
-  "no matching function for call to .erase_brand\\(.*foundation::core::Ref<const int, foundation::core::<lambda\\(\\)> >"
+  "no matching function for call to .erase_brand\\(.*foundation::core::Ref<const int, foundation::core::BrandedElement<foundation::core::<lambda\\(\\)> > >"
   "required for the satisfaction of .ErasableBrand<Brand>.")
 # No conversion drops the brand of a Ref, and a named brand keeps its brand
 # too.  erase_brand(ref) is the one door to the erased brand.
@@ -8404,6 +8404,11 @@ foundation_neg_compile_test(neg_core_branded_range_end_read
 foundation_neg_compile_test(neg_core_branded_enumerate_end_read
   "no match for .operator\\*. .operand type is .const foundation::core::detail::.*BrandedEnumerateCursor<"
   "neg_core_branded_enumerate_end_read\\.cpp:15:")
+# The brand of a scope proves a position and not a life, so a Ref of an element has
+# a brand of its own.
+foundation_neg_compile_test(neg_core_branded_parallel_element_as_a_loan_of_the_scope
+  "no matching function for call to .read_loan_of_scope\\("
+  "deduced conflicting types for parameter .Brand. \\(.foundation::core::<lambda\\(\\)>. and .foundation::core::BrandedElement<foundation::core::<lambda\\(\\)> >.\\)")
 # The mint refuses a body whose result holds the brand and an explicit
 # template argument, and an index of one scope is no index of another.
 foundation_neg_compile_test(neg_core_branded_scope_gives_index

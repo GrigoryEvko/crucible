@@ -20,7 +20,7 @@
 //   indices()           each BrandedIndex<Brand>, in order
 //   at(index)           the element at a BrandedIndex<Brand>, with no check
 //   enumerate()         each element with its BrandedIndex: a Record of the
-//                       index and a Ref with the brand of the scope
+//                       index and a Ref with the brand BrandedElement<Brand>
 //   take_next(cursor)   the index or the pair at a cursor of indices() or of
 //                       enumerate() that a holder keeps, or no value at the
 //                       end, and a step of the cursor: one end test.  The Ref
@@ -29,6 +29,12 @@
 //                       brand of the scope when its count is the same, one
 //                       compare.  Each index of the scope then reads each
 //                       parallel array with no check
+//
+// The brand of a scope proves a position and not a life.  The view can be a
+// run of any owner, and parallel() takes a run of an owner that can end before
+// the scope.  So a Ref of an element has the brand BrandedElement<Brand>, which
+// names the scope in its argument.  No gate takes such a Ref for a loan that the
+// scope or an owner of its brand gave.
 //
 // The result of the body must not hold the brand: a BrandedIndex or a Ref of
 // the scope outside it would prove nothing about a later scope.  The mint
@@ -94,21 +100,27 @@ class BrandedEnumerateCursor;
 template <::foundation::brand::IsBrand Brand, class... Ts>
 class ColumnRows;
 
+// The brand of a Ref of an element of a branded view of the brand Scope.  The
+// element belongs to the owner of the run, and no type of the view names that
+// owner.
+template <::foundation::brand::IsBrand Scope>
+struct BrandedElement final {};
+
 // The door of the cursor of an enumerate loop over a branded view to the door
 // of a Ref (the doors of the owners above foundation/core/Ref.h).  Its one
 // member is private, and BrandedEnumerateCursor is its one friend.  The
 // invariant: the cursor reads only a position below the count of its branded
-// view, so each element that it reads is live, and the brand is the brand of
-// that view.  A home owner row of utils/rule-table.txt keeps this definition
-// in this header.
+// view, so each element that it reads is live, and the brand of the Ref is the
+// brand of the elements of that view.  A home owner row of utils/rule-table.txt
+// keeps this definition in this header.
 class BrandedRefDoor final : ::foundation::NoObject<BrandedRefDoor> {
     template <class Element, ::foundation::brand::IsBrand Brand>
     friend class detail::BrandedEnumerateCursor;
 
-    // The element at the position of the cursor, as a Ref of the brand.
-    template <::foundation::brand::IsBrand Brand, RefTarget T>
-    [[nodiscard]] CRUCIBLE_INLINE static constexpr Ref<T, Brand> lend_(T& object) noexcept {
-        return detail::RefDoor::lend<Brand>(object);
+    // The element at the position of the cursor of a view of the brand Scope.
+    template <::foundation::brand::IsBrand Scope, RefTarget T>
+    [[nodiscard]] CRUCIBLE_INLINE static constexpr Ref<T, BrandedElement<Scope>> lend_(T& object) noexcept {
+        return detail::RefDoor::lend<BrandedElement<Scope>>(object);
     }
 };
 
@@ -287,7 +299,7 @@ public:
     // The cursor at the end of a loop.
     constexpr BrandedEnumerateCursor(End end) noexcept : places_{end} {}
 
-    [[nodiscard]] CRUCIBLE_INLINE constexpr Record<BrandedIndex<Brand>, Ref<Element, Brand>>
+    [[nodiscard]] CRUCIBLE_INLINE constexpr Record<BrandedIndex<Brand>, Ref<Element, BrandedElement<Brand>>>
     operator*() const noexcept {
         std::size_t const at = places_.template at_for_read<read_at_end_>();
         return {BrandedIndex<Brand>{at}, BrandedRefDoor::lend_<Brand>(first_[at])};
@@ -300,13 +312,13 @@ public:
 
     // The element at the cursor with its index, and a step of the cursor past
     // it, or no value at the end, as take_next of the cursor of indices().
-    // The Ref has the brand of the scope, and it reads: a Ref copies, so a Ref
-    // that writes would be a second writer of the element.  A holder that
-    // writes reads *cursor and steps the cursor with ++cursor.  Complexity:
-    // O(1).
-    [[nodiscard]] friend constexpr Option<Record<BrandedIndex<Brand>, Ref<Element const, Brand>>>
+    // The Ref has the brand of the elements of the view, and it reads: a Ref
+    // copies, so a Ref that writes would be a second writer of the element.  A
+    // holder that writes reads *cursor and steps the cursor with ++cursor.
+    // Complexity: O(1).
+    [[nodiscard]] friend constexpr Option<Record<BrandedIndex<Brand>, Ref<Element const, BrandedElement<Brand>>>>
     take_next(BrandedEnumerateCursor& cursor) noexcept {
-        using Pair = Record<BrandedIndex<Brand>, Ref<Element const, Brand>>;
+        using Pair = Record<BrandedIndex<Brand>, Ref<Element const, BrandedElement<Brand>>>;
         if (cursor.places_.is_at_end()) {
             return none;
         }
@@ -454,7 +466,7 @@ public:
     }
 
     // The loop `for (auto [index, element] : view.enumerate())`: each element
-    // with its index, and a Ref with the brand of the scope.
+    // with its index, and a Ref with the brand BrandedElement<Brand>.
     [[nodiscard]] constexpr BrandedEnumerateRange<T, Brand> enumerate() const noexcept {
         return BrandedEnumerateRange<T, Brand>{first_of_(detail::BaseLayerRead{}, run_), size()};
     }
