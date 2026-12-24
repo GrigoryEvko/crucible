@@ -76,8 +76,8 @@
 //   A count holds some instructions of this program around the call, so compare it
 //   only with a count of the same program.
 //   A cell whose median stands on the border of two paths has only its round
-//   (Medians of the table).  start_root takes one block, which starts the root, so
-//   it has no counts.
+//   (Medians of the table).  start_root and arena have no counts
+//   (has_instructions).
 //   A processor has few counters, and the kernel gives them to all events of the
 //   host in turns.  The program drops the three fields when its event had to wait
 //   for one time.  The host of a virtual machine can also take the events of some
@@ -282,6 +282,12 @@ struct Reading final {
 // The most takes of a cell, and the most gives.
 constexpr std::size_t kMostCalls = 3 * kMostHeld;
 
+// True for a pattern that takes and gives its own blocks many times.  An arena
+// takes the blocks itself, and start_root takes one.
+[[nodiscard]] constexpr bool has_instructions(Pattern pattern) noexcept {
+    return pattern != Pattern::start_root && pattern != Pattern::arena;
+}
+
 // The instructions of each call of one kind.  The count of each call stays, so
 // the median is the exact count of one call.
 class CallCounts final {
@@ -485,8 +491,8 @@ class Meter final {
 public:
     Meter(Cell const& cell, Pass pass) noexcept
         : pass_{pass},
-          counter_{pass == Pass::counts && cell.pattern != Pattern::start_root ? open_instruction_counter()
-                                                                               : InstructionCounter{}} {}
+          counter_{pass == Pass::counts && has_instructions(cell.pattern) ? open_instruction_counter()
+                                                                          : InstructionCounter{}} {}
 
     // Takes the base.  The program reads two times, so the second reading
     // touches no page for the first time.
@@ -540,6 +546,11 @@ public:
             return ::fixy::Unit{};
         }));
     }
+
+    // The bytes of an array that an arena gave and that the program wrote, and the
+    // bytes of all arrays at the end of the arena.
+    void add_array(std::uint64_t bytes) noexcept { add_live_(bytes); }
+    void end_arrays(std::uint64_t bytes) noexcept { live_ -= bytes; }
 
     // Reads the process while blocks stand.  Each byte of each live block has its
     // write, so the resident memory holds them all.
@@ -683,6 +694,7 @@ private:
         case Pattern::three_sizes:
         case Pattern::doubling:
         case Pattern::survivors:
+        case Pattern::arena:
             return 4;
         default:
             break;
@@ -751,6 +763,8 @@ private:
                 return run_survivors_();
             case Pattern::mix:
                 return run_mix_();
+            case Pattern::arena:
+                return run_arena_();
             default:
                 break;
         }
@@ -900,6 +914,23 @@ private:
         }
     }
 
+    // The arena writes each word of an array when it gives the array.
+    void run_arena_() noexcept {
+        constexpr ::fixy::Quantity<::fixy::unit::Byte, std::size_t> kFirstBlock{64 * kKibibyte};
+        std::size_t const words = cell_.size.raw() / sizeof(std::uint64_t);
+        for (std::size_t round = 0; round < rounds_of(cell_); ++round) {
+            ::fixy::with_bump_arena(kCtx.cap().alloc, kFirstBlock, [this, words](auto& arena) noexcept {
+                for (std::size_t given = 0; given < cell_.total.raw(); given += cell_.size.raw()) {
+                    bench::do_not_optimize(arena.array(kCtx.cap().alloc, words, std::uint64_t{1}));
+                    bench::clobber_memory();
+                    meter_.add_array(cell_.size.raw());
+                }
+                meter_.read_standing();
+            });
+            meter_.end_arrays(cell_.total.raw());
+        }
+    }
+
     Cell cell_{};
     Meter meter_;
     Held held_;
@@ -1000,7 +1031,7 @@ struct CallsAnswer final {
     std::uint64_t quarters = 5;
     if (cell.pattern == Pattern::three_sizes) quarters = 14;
     if (cell.pattern == Pattern::small_first || cell.pattern == Pattern::small_last
-        || cell.pattern == Pattern::survivors || cell.pattern == Pattern::mix)
+        || cell.pattern == Pattern::survivors || cell.pattern == Pattern::mix || cell.pattern == Pattern::arena)
         quarters = 9;
     return 2 * (cell.total.raw() / 4 * quarters + 128 * kMebibyte);
 }
@@ -1086,7 +1117,7 @@ void print_head(Cell const& cell) noexcept {
         return kSkipped;
     }
     Counts const counts = Runner{cell, Pass::counts}.run();
-    if (counts.instructions.is_none() && cell.pattern != Pattern::start_root)
+    if (counts.instructions.is_none() && has_instructions(cell.pattern))
         ::fixy::report(::fixy::Sink::Err, "the instructions are absent, because {}\n",
                        kIsSanitized ? ::fixy::TextView{"the build has a sanitizer"}
                                     : ::fixy::TextView{"the host has no counter of them or took it away"});

@@ -75,6 +75,11 @@ enum class Pattern : std::uint8_t {
     // Blocks of many sizes, from 64 bytes to less than the size.  A drawn block
     // goes for each one that needs its room.
     mix,
+    // Arrays of the size fill an arena until the total stands, and the arena
+    // ends.  Then the same again.  The first block of the arena holds 64 KiB, and
+    // each next one is two times as large.  So for 256 MiB the last block also
+    // holds 256 MiB, and the arrays use only its start.
+    arena,
 };
 
 // The most blocks that a cell holds.
@@ -181,6 +186,7 @@ consteval void add_sizes_that_change(CellTable& table) {
     // and two thirds of the total.
     add_cell(table, Pattern::doubling, 4 * kKibibyte, 192 * kMebibyte);
     add_standing(table, Pattern::mix, 8 * kMebibyte);
+    add_standing(table, Pattern::arena, 4 * kKibibyte);
 }
 
 [[nodiscard]] consteval CellTable make_cells() {
