@@ -727,6 +727,16 @@
       "constructor": "(?<!~)\\bStashFiller\\("
     },
     {
+      "name": "neg_witness_concurrent_streamring_consumerposition_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bConsumerPosition\\("
+    },
+    {
+      "name": "neg_witness_concurrent_streamring_producerposition_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bProducerPosition\\("
+    },
+    {
       "name": "neg_witness_concurrent_swmrstage_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bSwmrStage\\("
@@ -1505,6 +1515,21 @@
       "name": "neg_witness_core_statictext_direct_construction",
       "reason": "use of deleted function",
       "constructor": "(?<!~)\\bStaticText\\("
+    },
+    {
+      "name": "neg_witness_core_streamlines_cellplace_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bCellPlace\\("
+    },
+    {
+      "name": "neg_witness_core_streamlines_lineplace_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bLinePlace\\("
+    },
+    {
+      "name": "neg_witness_core_streamlines_span_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bSpan\\("
     },
     {
       "name": "neg_witness_core_stridedindex_direct_construction",
@@ -3829,6 +3854,14 @@
       "header": "fixy/concurrent/SpscRing.h"
     },
     {
+      "type": "fixy::concurrent::StreamRing<int, 8, fixy::row_discipline::stream_ring>::ProducerPosition",
+      "header": "fixy/concurrent/StreamRing.h"
+    },
+    {
+      "type": "fixy::concurrent::StreamRing<int, 8, fixy::row_discipline::stream_ring>::ConsumerPosition",
+      "header": "fixy/concurrent/StreamRing.h"
+    },
+    {
       "type": "fixy::concurrent::TurnWire<int, int, fixy::row_discipline::turn_wire>::Position<foundation::core::TurnLines<int, foundation::core::TurnHalf::second>, fixy::concurrent::TurnAskerRole>",
       "header": "fixy/concurrent/TurnWire.h"
     },
@@ -4623,6 +4656,18 @@
     {
       "type": "foundation::core::StridedViewMut<int, 2, forge::brand>",
       "header": "foundation/core/Strided.h"
+    },
+    {
+      "type": "foundation::core::StreamLines<int, 2, foundation::core::CountPlace::in_the_line>::CellPlace",
+      "header": "foundation/core/StreamLines.h"
+    },
+    {
+      "type": "foundation::core::StreamLines<int, 2, foundation::core::CountPlace::in_the_line>::LinePlace",
+      "header": "foundation/core/StreamLines.h"
+    },
+    {
+      "type": "foundation::core::StreamLines<int, 2, foundation::core::CountPlace::in_the_line>::Span",
+      "header": "foundation/core/StreamLines.h"
     },
     {
       "type": "foundation::core::RowIndex<forge::brand>",

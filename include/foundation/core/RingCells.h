@@ -95,6 +95,20 @@ concept RingCellValue = detail::IsCellKind<copy_kind_v<T>, detail::SignalElement
 
 namespace detail {
 
+// A word that the compiler loads by itself, and not in one vector load with the
+// word beside it.  A send of a session moves the position of the producer of its ring
+// before it pushes, and the send before stored one word of it.  A core forwards no store
+// into a wider load, so a move with one load of both words would wait for the
+// cache at each send.  In the bench of a session that wait takes 6 ns.  The
+// compiler merges no two holder checks of a receive across this word, so the
+// position of the consumer does without it (test/shape/check_session_send.py).
+[[nodiscard]] CRUCIBLE_INLINE constexpr std::uint64_t take_word_alone(std::uint64_t word) noexcept {
+    if !consteval {
+        __asm__("" : "+r"(word));
+    }
+    return word;
+}
+
 // The store of one value into a cell of a ring.  The caller of a push can have built the
 // value a moment before, so it copies part by part (foundation/core/FreshCopy.h).
 template <RingCellValue T>
@@ -150,8 +164,8 @@ class[[= ::foundation::transfer::handoff_cell{}]] RingCells : ::foundation::Pinn
                   "bit.  GCC clears each padding hole with a store of its own.  Make each padding byte a named member "
                   "of the element");
 
-    // True when copy_short takes a run of the cells.  The run of a signal copies no
-    // byte.  A value with the tag of a sum has no such run, because copy_short writes
+    // True when copy_short and copy_fixed take a run of the cells.  The run of a signal
+    // copies no byte.  A value with the tag of a sum has no such run, because the two write
     // through a pointer to bytes (holds_sum_tag_v of foundation/core/CopyElement.h).
     static constexpr bool has_short_run_ = !detail::SignalElement<T> && !detail::holds_sum_tag_v<T>;
     // The most items of a run that a door copies in line: two lines of items.  A
@@ -170,8 +184,9 @@ class[[= ::foundation::transfer::handoff_cell{}]] RingCells : ::foundation::Pinn
             if constexpr (Part > 1) copy_few_<Part / 2>(to, from, count);
             return;
         }
-        __builtin_memcpy(to, from, Part * sizeof(T));
-        __builtin_memcpy(to + (count - Part), from + (count - Part), Part * sizeof(T));
+        using ::foundation::os::RunRelation;
+        ::foundation::os::copy_fixed<Part * sizeof(T), RunRelation::apart>(to, from);
+        ::foundation::os::copy_fixed<Part * sizeof(T), RunRelation::apart>(to + (count - Part), from + (count - Part));
     }
 
     // The count of the cells from first to the end of the cells.
@@ -252,15 +267,19 @@ public:
 
     // Writes each cell from items.  The type of items holds the count, so the size
     // of the copy is a constant.
-    [[gnu::always_inline]] void store_all(View<T const, Capacity> items) noexcept {
-        if constexpr (detail::SignalElement<T>) return;
-        __builtin_memcpy(&cells_[0], first_of_(detail::BaseLayerRead{}, items), Capacity * sizeof(T));
+    [[gnu::always_inline]] void store_all(View<T const, Capacity> items) noexcept
+        requires(has_short_run_)
+    {
+        ::foundation::os::copy_fixed<Capacity * sizeof(T), ::foundation::os::RunRelation::apart>(
+            &cells_[0], first_of_(detail::BaseLayerRead{}, items));
     }
 
     // Reads each cell into out, with a copy of a constant size.
-    [[gnu::always_inline]] void load_all(View<T, Capacity> out) const noexcept {
-        if constexpr (detail::SignalElement<T>) return;
-        __builtin_memcpy(first_of_(detail::BaseLayerRead{}, out), &cells_[0], Capacity * sizeof(T));
+    [[gnu::always_inline]] void load_all(View<T, Capacity> out) const noexcept
+        requires(has_short_run_)
+    {
+        ::foundation::os::copy_fixed<Capacity * sizeof(T), ::foundation::os::RunRelation::apart>(
+            first_of_(detail::BaseLayerRead{}, out), &cells_[0]);
     }
 
     // Lends each cell to body, in place.  The optimizer sees the count of the View
@@ -288,10 +307,15 @@ public:
         return run.size();
     }
 
-    // The same read into the run of a frame, which a frame door lends.
+    // The same reads into the run of a frame, which a frame door lends.
     template <::foundation::brand::IsBrand Brand, std::size_t Extent>
     void load_run(Index<Capacity> first, ViewMut<T, Brand, Extent> const& out) const noexcept {
         load_run(first, View<T>{detail::run_of_(out)});
+    }
+    template <::foundation::brand::IsBrand Brand>
+        requires(has_short_run_)
+    [[gnu::always_inline]] void load_all(ViewMut<T, Brand, Capacity> const& out) const noexcept {
+        load_all(detail::run_of_(out));
     }
 };
 

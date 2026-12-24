@@ -233,20 +233,6 @@ template <class Body, class T, class Ring>
 concept SpscRunBody =
     ::foundation::core::CellRunBody<Body, T> && ::foundation::core::ReachesNoWriterOf<std::remove_cvref_t<Body>, Ring>;
 
-// A word that the compiler loads by itself, and not in one vector load with the
-// word beside it.  A send of a session moves the position of the producer before
-// it pushes, and the send before stored one word of it.  A core forwards no store
-// into a wider load, so a move with one load of both words would wait for the
-// cache at each send.  In the bench of a session that wait takes 6 ns.  The
-// compiler merges no two holder checks of a receive across this word, so the
-// position of the consumer does without it (test/shape/check_session_send.py).
-[[nodiscard]] CRUCIBLE_INLINE constexpr std::uint64_t take_word_alone(std::uint64_t word) noexcept {
-    if !consteval {
-        __asm__("" : "+r"(word));
-    }
-    return word;
-}
-
 // The bytes after the cells of a ring to the end of their last line, so the
 // ring holds no padding byte.
 template <std::size_t Bytes>
@@ -342,7 +328,8 @@ public:
         operator=(ProducerPosition const&) = delete("a ring has one producer, and a copy of its position is a second");
         ProducerPosition(ProducerPosition&& from) noexcept
             : own_head_{from.own_head_},
-              cached_tail_{::fixy::mint_monotonic<std::uint64_t>(detail::take_word_alone(from.cached_tail_.get()))} {}
+              cached_tail_{::fixy::mint_monotonic<std::uint64_t>(
+                  ::foundation::core::detail::take_word_alone(from.cached_tail_.get()))} {}
         ProducerPosition& operator=(ProducerPosition&&) = delete("a position belongs to one ring for its life");
         ~ProducerPosition() = default;
     };

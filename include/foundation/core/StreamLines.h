@@ -56,6 +56,7 @@
 // The protocol hands each value of a cell from one thread to another, so the
 // class states handoff_cell{} of foundation/Transfer.h, as RingCells does.
 
+#include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
@@ -185,24 +186,31 @@ private:
 public:
     class LinePlace;
 
-    // The place of one item (the places).
+    // The place of one item (the places).  The seal of a place and of a span refuses a copy
+    // from bytes, so only the lines make one.  The seal has no ==, so no == is a default.
     class CellPlace final {
         std::uint64_t bytes_ = 0;
+        [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
         constexpr explicit CellPlace(std::uint64_t bytes) noexcept : bytes_{bytes} {}
         friend class StreamLines;
 
     public:
-        [[nodiscard]] constexpr bool operator==(CellPlace const&) const noexcept = default;
+        [[nodiscard]] friend constexpr bool operator==(CellPlace left, CellPlace right) noexcept {
+            return left.bytes_ == right.bytes_;
+        }
     };
 
     // The place of one line (the places).
     class LinePlace final {
         std::uint64_t bytes_ = 0;
+        [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
         constexpr explicit LinePlace(std::uint64_t bytes) noexcept : bytes_{bytes} {}
         friend class StreamLines;
 
     public:
-        [[nodiscard]] constexpr bool operator==(LinePlace const&) const noexcept = default;
+        [[nodiscard]] friend constexpr bool operator==(LinePlace left, LinePlace right) noexcept {
+            return left.bytes_ == right.bytes_;
+        }
 
         // The line that comes steps lines later in the ring.  steps is less than
         // the count of the lines.
@@ -233,6 +241,7 @@ public:
     // whole word that the last step stored.
     class Span final {
         std::uint64_t word_ = 0;
+        [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
         constexpr explicit Span(std::uint64_t word) noexcept : word_{word} {}
         friend class StreamLines;
 
@@ -243,40 +252,43 @@ public:
         [[nodiscard, gnu::always_inline]] constexpr std::uint64_t end_() const noexcept { return word_ >> 32; }
 
     public:
-        // A span over no line, for a side that holds none yet.
-        constexpr Span() noexcept = default;
-
         // The slots of line from slot to end.  end is at least one, so the end of
-        // a span tells its line.
+        // a span tells its line.  No other door makes a span of new numbers, so the line of
+        // each span lies in the ring.
         [[nodiscard, gnu::always_inline]] static constexpr Span over(LinePlace line, std::uint64_t slot,
                                                                      std::uint64_t end) noexcept {
             CRUCIBLE_PRE(slot <= end && end >= 1 && end <= line_items);
             return Span{(line.bytes_ + slot * sizeof(T)) | (line.bytes_ + end * sizeof(T)) << 32};
         }
 
-        // The span as its word, and the span of such a word, for a move that loads the
-        // word by itself.
-        [[nodiscard, gnu::always_inline]] constexpr std::uint64_t word() const noexcept { return word_; }
-        [[nodiscard, gnu::always_inline]] static constexpr Span of_word(std::uint64_t word) noexcept {
-            return Span{word};
+        // The same span, for a move of a side that must load the word by itself
+        // (take_word_alone of foundation/core/RingCells.h).
+        [[nodiscard, gnu::always_inline]] constexpr Span loaded_alone() const noexcept {
+            return Span{detail::take_word_alone(word_)};
         }
 
         // True when the side used each slot of the span.
         [[nodiscard, gnu::always_inline]] constexpr bool is_done() const noexcept { return cursor_() == end_(); }
-        // The cell of the cursor.  The span is not done.
-        [[nodiscard, gnu::always_inline]] constexpr CellPlace cell() const noexcept { return CellPlace{cursor_()}; }
-        // Goes on to the next slot.  The span is not done, so the add stays in the
-        // low half of the word.
-        [[gnu::always_inline]] constexpr void step() noexcept { word_ += sizeof(T); }
+        // The cell of the cursor, with the step to the next slot, or no cell when the side used
+        // each slot of the span.  So no caller gets the bytes after the slots, which can be the
+        // count of the line or lie after the last line.  The add stays in the low half of the
+        // word, because the cursor stays at the end or before it.
+        [[nodiscard, gnu::always_inline]] constexpr Option<CellPlace> take_cell() noexcept {
+            if (is_done()) return none;
+            CellPlace const cell{cursor_()};
+            word_ += sizeof(T);
+            return Option<CellPlace>::some(cell);
+        }
 
         // True when a done span ends with the last slot of its line.
         [[nodiscard, gnu::always_inline]] constexpr bool is_at_line_end() const noexcept {
             return (cursor_() - 1) % line_bytes_ == line_items * sizeof(T) - 1;
         }
         // Gives a done span count slots more.  They lie in its line, so the add stays in
-        // the high half of the word.
+        // the high half of the word.  The cursor of a done span is its end, so the check of the
+        // slots keeps the end in the line of the span.
         [[gnu::always_inline]] constexpr void grow(std::uint64_t count) noexcept {
-            CRUCIBLE_PRE(count <= line_items - slot());
+            CRUCIBLE_PRE(is_done() && count <= line_items - slot());
             word_ += count * sizeof(T) << 32;
         }
 
@@ -306,7 +318,9 @@ public:
     // Reads one item.
     [[nodiscard, gnu::always_inline]] T load_item(CellPlace cell) const noexcept {
         T value{};
-        __builtin_memcpy(__builtin_addressof(value), bytes_of_lines_() + cell.bytes_, sizeof(T));
+        void* const target = __builtin_addressof(value);
+        ::foundation::os::copy_fixed<sizeof(T), ::foundation::os::RunRelation::apart>(
+            static_cast<unsigned char*>(target), bytes_of_lines_() + cell.bytes_);
         return value;
     }
 
@@ -339,6 +353,11 @@ public:
 
     // Reads each item of one line, with a copy of a constant size.
     [[gnu::always_inline]] void load_line(LinePlace line, View<T, line_items> out) const noexcept {
+        at_(line).cells.load_all(out);
+    }
+    // The same read into the run of a frame, which a frame door lends.
+    template <::foundation::brand::IsBrand Brand>
+    [[gnu::always_inline]] void load_line(LinePlace line, ViewMut<T, Brand, line_items> const& out) const noexcept {
         at_(line).cells.load_all(out);
     }
 

@@ -117,6 +117,7 @@
 #include <fixy/concurrent/RingValue.h>
 #include <fixy/concurrent/SpscRing.h>
 
+#include <foundation/Linear.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/SoleWriterProof.h>
@@ -177,6 +178,7 @@ private:
     static constexpr std::size_t line_count_ = (room_ + line_items_ - 1) / line_items_;
 
     using Lines = ::foundation::core::StreamLines<T, line_count_, Where>;
+    using CellPlace = typename Lines::CellPlace;
     using LinePlace = typename Lines::LinePlace;
     using SlotIndex = typename Lines::SlotIndex;
     using Span = typename Lines::Span;
@@ -198,7 +200,7 @@ public:
 
     // The position of the one producer (the positions).
     class [[nodiscard]][[= ::foundation::transfer::not_shareable{}]] ProducerPosition final {
-        Span span_{};
+        Span span_ = Span::over(Lines::line_of(0), 0, 1);
         Head head_ = ::fixy::mint_wide_monotonic<Capacity>();
 
         ProducerPosition(Span span, std::uint64_t head) noexcept
@@ -212,9 +214,8 @@ public:
         operator=(ProducerPosition const&) = delete("a ring has one producer, and a copy of its position is a second");
         // A send of a session moves the position before it pushes, and the send
         // before stored each of the two words by itself.  So the move loads them
-        // one by one (take_word_alone of fixy/concurrent/SpscRing.h).
-        ProducerPosition(ProducerPosition&& from) noexcept
-            : span_{Span::of_word(detail::take_word_alone(from.span_.word()))}, head_{from.head_} {}
+        // one by one (take_word_alone of foundation/core/RingCells.h).
+        ProducerPosition(ProducerPosition&& from) noexcept : span_{from.span_.loaded_alone()}, head_{from.head_} {}
         ProducerPosition& operator=(ProducerPosition&&) = delete("a position belongs to one ring for its life");
         ~ProducerPosition() = default;
     };
@@ -229,7 +230,7 @@ public:
         static constexpr std::uint64_t is_published_ = 4;
         static constexpr std::uint64_t kept_flags_ = may_ask_ | used_bound_;
 
-        Span span_{};
+        Span span_ = Span::over(Lines::line_of(0), 0, 1);
         // Eight times the count of the items before the line of the span, and the
         // three flags.
         std::uint64_t base_and_flags_ = 0;
@@ -295,13 +296,15 @@ public:
         if (own.span_.is_done()) {
             if (!refill_producer_(own)) return false;
         }
-        auto const cell = own.span_.cell();
-        std::uint64_t const count = own.head_.get() + 1;
-        own.span_.step();
-        own.head_.bump();
-        lines_.store_item(cell, item);
-        lines_.publish(cell, count);
-        return true;
+        // A refill that gives true leaves a free slot in the span.
+        for (CellPlace const cell : own.span_.take_cell()) {
+            std::uint64_t const count = own.head_.get() + 1;
+            own.head_.bump();
+            lines_.store_item(cell, item);
+            lines_.publish(cell, count);
+            return true;
+        }
+        return false;
     }
 
     // The oldest item, or no value when the ring is empty, for the one consumer that
@@ -311,9 +314,10 @@ public:
         if (own.span_.is_done()) {
             if (!refill_consumer_(own)) return ::foundation::core::none;
         }
-        T const result = lines_.load_item(own.span_.cell());
-        own.span_.step();
-        return ::foundation::core::Option<T>::some(result);
+        // A refill that gives true leaves an item in the span.
+        for (CellPlace const cell : own.span_.take_cell())
+            return ::foundation::core::Option<T>::some(lines_.load_item(cell));
+        return ::foundation::core::none;
     }
 
     // The batch push of the one producer that the proof names: the first items that
@@ -633,6 +637,7 @@ private:
     template <class Use>
     [[nodiscard, gnu::always_inline]] std::size_t take_(ConsumerPosition& own, std::size_t bound, std::size_t enough,
                                                         Use const& use) noexcept {
+        ::foundation::linear::lend_kept(use);
         Spot spot = spot_(own);
         std::uint64_t known = spot.count();
         std::size_t taken = 0;

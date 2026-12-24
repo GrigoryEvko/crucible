@@ -4311,24 +4311,27 @@ struct RawLinePlace final {
 }
 
 [[gnu::used]] void stream_lines_pop_raw(RawWideLines const& lines, RawLinePlace place, std::size_t count,
-                                        RawWideItem* out) noexcept {
+                                        RawWideLine& out) noexcept {
     for (std::size_t left = count; left != 0; --left) {
-        std::memcpy(out, &line_at_raw(lines, place), sizeof(RawWideLine));
+        out = line_at_raw(lines, place);
         place = next_line_raw(place);
     }
 }
 
 [[gnu::used]] void stream_lines_push_raw(RawWideLines& lines, RawLinePlace place, std::size_t count,
-                                         RawWideItem const* items) noexcept {
+                                         RawWideLine const& items) noexcept {
     for (std::size_t left = count; left != 0; --left) {
-        std::memcpy(&line_at_raw(lines, place), items, sizeof(RawWideLine));
+        line_at_raw(lines, place) = items;
         place = next_line_raw(place);
     }
 }
 
 // The same lines of one cache line each, with seven items and their count.
-struct RawCountedLine final {
+struct RawSevenItems final {
     std::uint64_t items[7];
+};
+struct RawCountedLine final {
+    RawSevenItems seven;
     std::atomic<std::uint64_t> count;
 };
 struct alignas(128) RawCountedLines final {
@@ -4354,24 +4357,24 @@ struct alignas(128) RawCountedLines final {
         [&mark](std::span<std::uint64_t const> items) noexcept {
             for (std::uint64_t const item : items)
                 mark = (mark << 1) ^ item;
-        }(line_at_raw(lines, place).items);
+        }(line_at_raw(lines, place).seven.items);
         place = next_counted_line_raw(place);
     }
     return mark;
 }
 
 [[gnu::used]] void counted_lines_pop_raw(RawCountedLines const& lines, RawLinePlace place,
-                                         std::uint64_t* out) noexcept {
+                                         RawSevenItems& out) noexcept {
     while (line_at_raw(lines, place).count.load(std::memory_order_acquire) != 0) {
-        std::memcpy(out, line_at_raw(lines, place).items, sizeof(RawCountedLine::items));
+        out = line_at_raw(lines, place).seven;
         place = next_counted_line_raw(place);
     }
 }
 
 [[gnu::used]] void counted_lines_push_raw(RawCountedLines& lines, RawLinePlace place, std::size_t count,
-                                          std::uint64_t const* items) noexcept {
+                                          RawSevenItems const& items) noexcept {
     for (std::size_t left = count; left != 0; --left) {
-        std::memcpy(line_at_raw(lines, place).items, items, sizeof(RawCountedLine::items));
+        line_at_raw(lines, place).seven = items;
         line_at_raw(lines, place).count.store(left, std::memory_order_release);
         place = next_counted_line_raw(place);
     }

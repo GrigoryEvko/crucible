@@ -47,6 +47,7 @@
 
 #include <foundation/core/CopyElement.h>
 #include <foundation/core/Equatable.h>
+#include <foundation/core/MemoryRuns.h>
 #include <foundation/core/Region.h>
 
 #include <cstddef>
@@ -213,11 +214,12 @@ template <class T>
 template <class T>
     requires(!holds_sum_tag_v<T>)
 [[gnu::always_inline]] inline void copy_fresh_bytes_(unsigned char* to, T const& value) noexcept {
+    void const* const source = __builtin_addressof(value);
     if constexpr (has_fresh_parts_<T>()) {
-        void const* const source = __builtin_addressof(value);
         copy_fresh_words_<T, 0>(to, static_cast<unsigned char const*>(source));
     } else {
-        __builtin_memcpy(to, __builtin_addressof(value), sizeof(T));
+        ::foundation::os::copy_fixed<sizeof(T), ::foundation::os::RunRelation::apart>(
+            to, static_cast<unsigned char const*>(source));
     }
 }
 

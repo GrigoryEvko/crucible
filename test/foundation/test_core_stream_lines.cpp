@@ -92,7 +92,8 @@ void test_a_walk_meets_each_line_one_time() {
 }
 
 // A span over the slots of one line.  Its line and its slot stay right at each
-// step, also when the span is done.
+// step, also when the span is done.  A done span gives no cell and stays as it is, because the
+// bytes after its slots can be the count of the line.
 template <class Lines>
 void test_a_span_tells_its_line_and_its_slot() {
     for (std::size_t steps = 0; steps < kLines; ++steps) {
@@ -103,8 +104,10 @@ void test_a_span_tells_its_line_and_its_slot() {
                 for (std::uint64_t slot = first; slot <= end; ++slot) {
                     CRUCIBLE_TEST_ASSERT(kTest, span.line() == line && span.slot() == slot);
                     CRUCIBLE_TEST_ASSERT(kTest, span.is_done() == (slot == end));
-                    if (!span.is_done()) span.step();
+                    CRUCIBLE_TEST_ASSERT(kTest, span.take_cell().is_some() == (slot != end));
                 }
+                CRUCIBLE_TEST_ASSERT(kTest, span.take_cell().is_none());
+                CRUCIBLE_TEST_ASSERT(kTest, span.is_done() && span.line() == line && span.slot() == end);
             }
         }
     }
@@ -131,8 +134,8 @@ void test_each_door_reads_what_a_store_wrote() {
         } else {
             typename Lines::Span span = Lines::Span::over(line, 0, Lines::line_items);
             for (T const& item : items.view()) {
-                lines.store_item(span.cell(), item);
-                span.step();
+                for (auto const cell : span.take_cell())
+                    lines.store_item(cell, item);
             }
         }
         number += Lines::line_items;
@@ -142,7 +145,7 @@ void test_each_door_reads_what_a_store_wrote() {
     for (std::size_t steps = 0; steps < kLines; ++steps) {
         typename Lines::LinePlace const line = Lines::line_of(steps * Lines::line_items);
         auto const [is_read, whole] = core::build_fixed_array<T, Lines::line_items>([&lines, line](auto out) noexcept {
-            lines.load_line(line, core::detail::run_of_(out));
+            lines.load_line(line, out);
             return true;
         });
         CRUCIBLE_TEST_ASSERT(kTest, is_read);
@@ -153,8 +156,12 @@ void test_each_door_reads_what_a_store_wrote() {
             }
         });
         CRUCIBLE_TEST_ASSERT(kTest, lent == Lines::line_items);
-        for (typename Lines::Span span = Lines::Span::over(line, 0, Lines::line_items); !span.is_done(); span.step())
-            CRUCIBLE_TEST_ASSERT(kTest, number_of(lines.load_item(span.cell())) == number + span.slot());
+        std::uint64_t loaded = 0;
+        for (typename Lines::Span span = Lines::Span::over(line, 0, Lines::line_items); !span.is_done(); ++loaded) {
+            for (auto const cell : span.take_cell())
+                CRUCIBLE_TEST_ASSERT(kTest, number_of(lines.load_item(cell)) == number + loaded);
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, loaded == Lines::line_items);
         for (auto const slot : whole.indices())
             CRUCIBLE_TEST_ASSERT(kTest, number_of(whole.at(slot)) == number + slot.raw());
         number += Lines::line_items;
@@ -195,8 +202,10 @@ void test_an_item_and_its_line_meet_in_the_same_cells() {
             // Each item by itself, and then each line as a whole.
             for (std::size_t steps = 0; steps < kLines; ++steps) {
                 typename Lines::Span span = Lines::Span::over(line_at<Lines>(written, steps), 0, Lines::line_items);
-                for (; !span.is_done(); span.step())
-                    lines.store_item(span.cell(), item_of<T>(number_at(steps, span.slot())));
+                for (std::uint64_t slot = 0; slot < Lines::line_items; ++slot) {
+                    for (auto const cell : span.take_cell())
+                        lines.store_item(cell, item_of<T>(number_at(steps, slot)));
+                }
             }
             for (std::size_t steps = 0; steps < kLines; ++steps) {
                 std::uint64_t slot = 0;
@@ -216,9 +225,13 @@ void test_an_item_and_its_line_meet_in_the_same_cells() {
             }
             for (std::size_t steps = 0; steps < kLines; ++steps) {
                 typename Lines::Span span = Lines::Span::over(line_at<Lines>(read, steps), 0, Lines::line_items);
-                for (; !span.is_done(); span.step())
-                    CRUCIBLE_TEST_ASSERT(kTest, lines.load_item(span.cell())
-                                                    == item_of<T>(number_at(kLines - 1 - steps, span.slot())));
+                for (std::uint64_t slot = 0; slot < Lines::line_items; ++slot) {
+                    T const wanted = item_of<T>(number_at(kLines - 1 - steps, slot));
+                    ::fixy::Option<typename Lines::CellPlace> const taken = span.take_cell();
+                    CRUCIBLE_TEST_ASSERT(kTest, taken.is_some());
+                    for (auto const cell : taken)
+                        CRUCIBLE_TEST_ASSERT(kTest, lines.load_item(cell) == wanted);
+                }
                 CRUCIBLE_TEST_ASSERT(kTest, lines.published_count(line_at<Lines>(read, steps))
                                                 == 7 + (Where == CountPlace::in_the_line ? steps : kLines - 1));
             }
@@ -233,7 +246,8 @@ void test_a_line_shows_the_published_count() {
     typename Lines::LinePlace const first = Lines::line_of(0);
     typename Lines::LinePlace const second = first.next();
     CRUCIBLE_TEST_ASSERT(kTest, lines.published_count(first) == 0 && lines.published_count(second) == 0);
-    lines.publish(Lines::Span::over(first, 0, 1).cell(), 1);
+    for (auto const cell : Lines::Span::over(first, 0, 1).take_cell())
+        lines.publish(cell, 1);
     CRUCIBLE_TEST_ASSERT(kTest, lines.published_count(first) == 1);
     CRUCIBLE_TEST_ASSERT(kTest, lines.published_count(second) == (Where == CountPlace::in_the_line ? 0 : 1));
     lines.publish(second, Lines::line_items + 2);

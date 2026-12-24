@@ -82,7 +82,7 @@ void test_a_load_of_each_count_ends_after_its_items() {
             auto const [is_read, out] = ::foundation::core::build_fixed_array<std::uint64_t, kMany + 1>(
                 [&cells, first, count](auto run) noexcept {
                     cells.load_run(ManyIndex::mask(first),
-                                   ::foundation::core::detail::run_of_(run).prefix_up_to(count));
+                                   ::foundation::core::take_prefix_up_to(std::move(run), count));
                     return true;
                 });
             CRUCIBLE_TEST_ASSERT(kTest, is_read);
@@ -106,7 +106,7 @@ void test_the_doors_of_all_cells() {
         CRUCIBLE_TEST_ASSERT(kTest, cells.load(at) == 500 + at.raw());
     auto const [is_read, out] =
         ::foundation::core::build_fixed_array<std::uint64_t, kCells>([&cells](auto run) noexcept {
-            cells.load_all(::foundation::core::detail::run_of_(run));
+            cells.load_all(run);
             return true;
         });
     CRUCIBLE_TEST_ASSERT(kTest, is_read && out == items);

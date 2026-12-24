@@ -46,11 +46,18 @@ using Lines = StreamLines<std::uint64_t, 10, CountPlace::in_the_line>;
 static_assert(!std::is_copy_constructible_v<Lines> && !std::is_move_constructible_v<Lines>);
 
 // A span is one word, so a side moves with few words.  No caller makes a place from a
-// number.
-static_assert(sizeof(Lines::Span) == sizeof(std::uint64_t) && std::is_trivially_copyable_v<Lines::Span>);
+// number, and none makes one from nothing.  The line of a span over no line would lie outside
+// the ring.
+static_assert(sizeof(Lines::Span) == sizeof(std::uint64_t)
+              && std::is_trivially_copy_constructible_v<Lines::Span> && std::is_trivially_destructible_v<Lines::Span>);
+// No std::bit_cast makes a place or a span from bytes.
+static_assert(!std::is_trivially_copyable_v<Lines::CellPlace> && !std::is_trivially_copyable_v<Lines::LinePlace>
+              && !std::is_trivially_copyable_v<Lines::Span>);
 static_assert(!std::is_constructible_v<Lines::CellPlace, std::uint32_t>
               && !std::is_constructible_v<Lines::LinePlace, std::uint64_t>
               && !std::is_constructible_v<Lines::Span, std::uint64_t>);
+static_assert(!std::is_default_constructible_v<Lines::CellPlace> && !std::is_default_constructible_v<Lines::LinePlace>
+              && !std::is_default_constructible_v<Lines::Span>);
 
 // The next line lies at the address before, and the walk returns to its first line.
 constexpr bool walks_each_line_once() {

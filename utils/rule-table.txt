@@ -1336,6 +1336,12 @@ witness <fixy/concurrent/SequenceCells.h> private | fixy::concurrent::SequenceCe
 # an item a second time.
 witness <fixy/concurrent/SpscRing.h> private | fixy::concurrent::SpscRing<int, 8, fixy::row_discipline::spsc_ring>::ProducerPosition | fixy::concurrent::SpscRing<int, 8, fixy::row_discipline::spsc_ring>::ProducerPosition{std::uint64_t{0}, std::uint64_t{0}}
 witness <fixy/concurrent/SpscRing.h> private | fixy::concurrent::SpscRing<int, 8, fixy::row_discipline::spsc_ring>::ConsumerPosition | fixy::concurrent::SpscRing<int, 8, fixy::row_discipline::spsc_ring>::ConsumerPosition{std::uint64_t{0}, std::uint64_t{0}}
+# The positions of the two sides of a stream ring: only the ring makes one, from
+# its published counts and for the holder of the proof of the side.  A forged
+# position would push over items that the consumer still reads, or pop from a
+# line that the producer writes.
+witness <fixy/concurrent/StreamRing.h> private | fixy::concurrent::StreamRing<int, 8, fixy::row_discipline::stream_ring>::ProducerPosition | fixy::concurrent::StreamRing<int, 8, fixy::row_discipline::stream_ring>::ProducerPosition{forge::rvalue<foundation::core::StreamLines<int, 2, foundation::core::CountPlace::in_the_line>::Span>(), std::uint64_t{0}}
+witness <fixy/concurrent/StreamRing.h> private | fixy::concurrent::StreamRing<int, 8, fixy::row_discipline::stream_ring>::ConsumerPosition | fixy::concurrent::StreamRing<int, 8, fixy::row_discipline::stream_ring>::ConsumerPosition{forge::rvalue<foundation::core::StreamLines<int, 2, foundation::core::CountPlace::in_the_line>::Span>(), std::uint64_t{0}, std::uint64_t{0}}
 # The position of a side of a wire of turns: only the wire makes one, for the
 # holder of the proof of the side.  A forged position would be a second one of
 # its side, and it would send over a message that the other side still reads.
@@ -1750,6 +1756,12 @@ witness <foundation/core/Strided.h> private | foundation::core::detail::StridedI
 # the ViewMut of a frame and refuses an overlap, so no plain view becomes the
 # one writer of its elements.
 witness <foundation/core/Strided.h> private | foundation::core::StridedViewMut<int, 2, forge::brand> | foundation::core::StridedViewMut<int, 2, forge::brand>{forge::rvalue<foundation::core::StridedView<int, 2>>()}
+# The places of the lines of a stream ring come only from the lines.  The lines
+# reach their storage at the address of a place, so a forged place would reach
+# bytes outside the ring.
+witness <foundation/core/StreamLines.h> private | foundation::core::StreamLines<int, 2, foundation::core::CountPlace::in_the_line>::CellPlace | foundation::core::StreamLines<int, 2, foundation::core::CountPlace::in_the_line>::CellPlace{std::uint64_t{0}}
+witness <foundation/core/StreamLines.h> private | foundation::core::StreamLines<int, 2, foundation::core::CountPlace::in_the_line>::LinePlace | foundation::core::StreamLines<int, 2, foundation::core::CountPlace::in_the_line>::LinePlace{std::uint64_t{0}}
+witness <foundation/core/StreamLines.h> private | foundation::core::StreamLines<int, 2, foundation::core::CountPlace::in_the_line>::Span | foundation::core::StreamLines<int, 2, foundation::core::CountPlace::in_the_line>::Span{std::uint64_t{0}}
 # A row, its index, its count, its steps, the offset of a view and a view of a
 # walk of rows come only from mint_strided_rows, so no number becomes a
 # position or an offset of a walk, and no pointer becomes a view of it.
