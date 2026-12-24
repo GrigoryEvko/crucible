@@ -73,6 +73,15 @@
 //   Pushes of 16 items with single pops go at 752 against 453, and batches of 16 items at 965
 //   against 590 to 750.  Pushes of 64 items with visits go at 1950 to 1980.
 //
+//   The 650 of the single pushes is the best case, and 324 is the honest number for ordinary
+//   code.  The best case needs two things, which each cost about half of it or more:
+//     - The position of the producer stays in registers.  Ordinary code reaches the end of a
+//       channel through a reference.  When the compiler does not see through it, each push
+//       loads and stores the position, and bench_thread_scaling gives 324 that way.  The place
+//       of the position of the consumer changes 1 % or less there.
+//     - The cells take at most 16 KB or little more.  With 4096 cells a single push gives 205,
+//       and 110 to 114 with its position in memory.
+//
 // Trip
 //   A trip is one item to the other side and one item back (the trip of
 //   fixy/concurrent/SpscRing.h).  The numbers are medians over four pairs of cores in one
