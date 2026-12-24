@@ -872,7 +872,9 @@ class NameRecorder:
             """Keep the name that the thread of the forward asks of a reached object, and call the original."""
             if (len(args) > 1 and id(args[0]) in self._reached and isinstance(args[1], str)
                     and threading.get_ident() == self._thread):
-                self.names.add(args[1])
+                # The watch of the replay module compares the names and runs no
+                # Python code, so a name of a subclass of str goes in as a str.
+                self.names.add(str.__str__(args[1]))
             return original(*args, **kwargs)
 
         return read
@@ -1224,8 +1226,8 @@ class ReplayPins:
     defaults (functions).  So a changed number of a config object, a rebound
     global, a changed class attribute or new defaults make the plan stale.  A
     write of another global, such as the loop variable of a script, leaves the
-    plan live.  A write to any watched state makes the plan stale, so a call
-    checks one epoch for them.
+    plan live.  A write to any watched state of the plan makes it stale, so a
+    call reads one flag for them.
     Three changes fire no watcher: a new content of a closure cell, and a new
     class or a new __dict__ of an object.  So a call also compares the content
     of each cell (cells) and the class and the __dict__ of each object and of

@@ -9,7 +9,7 @@ replay_module.cpp).
                each result is the one of a twin that no session knows.  More
                models than the cache of the Vigil holds regions get a plan too.
                A model whose region left the cache replays, because its plan
-               holds copies
+               holds copies.  A write to one model stops no replay of another
     dropped    a model that the program drops goes at the next collection, with
                its weights and its plan: with a plan and with none, refused,
                attached, and in a cycle of the program
@@ -174,6 +174,62 @@ def judge_turns(depths: tuple[int, ...]) -> list[str]:
             problems.append(f"{replays} replays in {len(models) * CALLS // 2} calls")
         if ctx.follow_counts["follow_divergences"] != 0:
             problems.append("a follow diverges")
+    return problems
+
+
+def judge_write() -> list[str]:
+    """Write an attribute of one of two models before each of its calls, and count the replays of the other one."""
+    written, other, twins = Net(1), Net(2), (Net(1), Net(2))
+    problems = []
+    with CrucibleNative() as ctx, torch.no_grad():
+        for model in (written, other):
+            ctx.enable_region_replay(model)
+            warm(ctx, model)
+        prepares = ctx.prepare_outcomes[ReplayOutcome.DONE]
+        for call, source in enumerate(INPUTS):
+            written.call = call
+            replays = ctx.replay_outcomes[ReplayOutcome.DONE]
+            results = [written(source)]
+            if ctx.replay_outcomes[ReplayOutcome.DONE] != replays:
+                problems.append("the plan of the written model is not stale")
+            results.append(other(source))
+            if ctx.replay_outcomes[ReplayOutcome.DONE] != replays + 1:
+                problems.append("a write to one model stops a replay of the other one")
+            if not all(torch.equal(result, twin(source)) for result, twin in zip(results, twins, strict=True)):
+                problems.append("a call gives a wrong result")
+            ctx.flush()
+        if ctx.prepare_outcomes[ReplayOutcome.DONE] == prepares:
+            problems.append("the written model gets no new plan")
+    return problems
+
+
+def judge_readers() -> list[str]:
+    """Change what some of 20 models read, call each model, and count the plans that the change made stale."""
+    kinds = [HookedNet if seed % 4 == 0 else Net for seed in range(20)]
+    models, twins = [kind(seed) for seed, kind in enumerate(kinds)], [kind(seed) for seed, kind in enumerate(kinds)]
+    changes: dict[str, tuple[Callable[[], None], int]] = {
+        "an attribute of one model": (lambda: setattr(models[7], "mark", 1), 1),
+        "an attribute of the class of five models": (lambda: setattr(HookedNet, "mark", 1), 5),
+        "a global that no forward reads": (lambda: globals().update(mark=1), 0),
+    }
+    problems = []
+    with CrucibleNative() as ctx, torch.no_grad():
+        for model in models:
+            ctx.enable_region_replay(model)
+            warm(ctx, model)
+        try:
+            for name, (change, readers) in changes.items():
+                before = ctx.replay_counts()["stale_calls"]
+                change()
+                for model, twin in zip(models, twins, strict=True):
+                    if not torch.equal(model(INPUTS[0]), twin(INPUTS[0])):
+                        problems.append(f"a call after a change of {name} gives a wrong result")
+                    ctx.flush()
+                stale = ctx.replay_counts()["stale_calls"] - before
+                if stale != readers:
+                    problems.append(f"a change of {name} makes {stale} plans stale, not {readers}")
+        finally:
+            del HookedNet.mark, globals()["mark"]
     return problems
 
 
@@ -447,6 +503,8 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "9 models in turns": lambda: judge_turns(tuple(range(2, 11))),
     "17 models in turns": lambda: judge_turns(tuple(range(2, 19))),
     "24 models in turns": lambda: judge_turns(tuple(range(2, 26))),
+    "write to one of two models": judge_write,
+    "change that some of 20 models read": judge_readers,
     "region that left the cache": judge_left_region,
     "dropped with a plan": lambda: judge_dropped(lambda: Net(1)),
     "dropped with no plan": lambda: judge_dropped(lambda: Net(1), calls=1),

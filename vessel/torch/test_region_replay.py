@@ -7,7 +7,7 @@ starts at the forward.  With no plan, a call runs eagerly, verifies that one
 forward is one iteration of the region, pins the Python state of the module
 and prepares a plan through the replay module, which watches the dicts of
 the pins.  Each later call of tensor arguments under no_grad goes to the
-replay module, which checks the epoch of the watched dicts, binds each
+replay module, which checks that no watched dict changed, binds each
 external slot to the tensor of the call that the plan names, and runs each
 op of depth zero through its ATen kernel at the CPU key.  Any refusal ran no
 op, and the forward runs eagerly.  Each case of a stale state checks the

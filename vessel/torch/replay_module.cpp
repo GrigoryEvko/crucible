@@ -87,13 +87,14 @@
 // the process, each with one callback.  Each event of a watched dict (a
 // write, a delete, a clear, a clone, a free), each change of a watched type
 // (the set of a class attribute, a change of the bases) and each change of
-// the code, the defaults or the keyword defaults of a watched function bumps
-// one epoch.  A plan keeps the epoch
-// of its prepare, so a replay after a write to any pinned dict or type gives
-// STALE, and the wrap runs the forward eagerly as the verify of the next
-// plan.  The module holds a strong reference of each watched dict and type,
-// so none is freed while a plan holds it.  A submodule removed from _modules
-// drops the plan through the write to that dict.
+// the code, the defaults or the keyword defaults of a watched function makes
+// each plan stale that watches the object (WatchRow).  An event of a globals
+// dict does it only for a name that the plan reads.  A replay of a stale plan
+// gives STALE, and the wrap runs the forward eagerly as the verify of the next
+// plan.  The other plans go on, so a write to one model stops no replay of
+// another one.  The module holds a strong reference of each watched dict and
+// type, so none is freed while a plan holds it.  A submodule removed from
+// _modules ends the plan through the write to that dict.
 //
 // The compare: CPython has no watcher for three changes: a new content of a
 // closure cell, a new __dict__ of an object and a new class of an object.
@@ -119,7 +120,7 @@
 //   - A result that the forward makes under its own inference mode.  A replay
 //     gives an ordinary tensor with the same bits.
 //
-// The module assumes the GIL: the epoch, the watches and the plans have no
+// The module assumes the GIL: the counts, the watches and the plans have no
 // lock.  A free-threaded interpreter refuses the import.  A refused handle
 // raises HandleStatusError with the CRUCIBLE_HANDLE_* status, and an error of
 // PyTorch raises RuntimeError with its text.  The free of the module drops
@@ -138,22 +139,24 @@
 #include <foundation/core/Immortal.h>
 #include <fixy/Core.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <utility>
 #include <vector>
 
 namespace crucible::vessel::replay_module {
 
-// Whether a plan can replay, by the epochs of the watch.
+// Whether a plan can replay, by the events of its watch.
 enum class PlanGate : uint8_t {
-    // No watched event came after the prepare of the plan.
+    // No event changed what the plan reads since its prepare.
     current,
     // The plan ended, or the garbage collector of Python cleared its watch.
     absent,
-    // A watched event came after the prepare of the plan.
+    // An event changed what the plan reads.
     stale,
 };
 
@@ -166,9 +169,8 @@ struct PlanName {
 };
 
 // The places of the plans.  Each one holds the number of its plan, the handle
-// of the Vigil, and the epoch of the prepare.  The table also holds the epoch of
-// the process, which each event of a watched object bumps, and the counts of
-// the module.  The GIL guards the table, so it holds no atomic.
+// of the Vigil, and the gate of the plan.  The table also holds the counts of the
+// module.  The GIL guards the table, so it holds no atomic.
 //
 // A plan can end while the library must not drop it: on another thread than the
 // one of its Vigil, or while a replay runs on it.  Its place then waits, and it
@@ -181,7 +183,7 @@ public:
         for (const replay::PlanPlace place : ::fixy::IndexRange<replay::kPlanPlaces>{}) {
             if (places_.at(place).phase != Phase::free) continue;
             ++last_number_;
-            places_.set(place, Kept{.handle = handle, .epoch = 0, .number = last_number_, .phase = Phase::open});
+            places_.set(place, Kept{.handle = handle, .number = last_number_, .phase = Phase::open});
             return ::fixy::some(PlanName{.place = place, .number = last_number_});
         }
         return ::fixy::none;
@@ -232,26 +234,22 @@ public:
         return used;
     }
 
-    // One event of a watched object: each plan is stale.
-    void bump() noexcept {
-        ++epoch_;
-        ++watched_writes_;
-    }
-
-    // The watch of the plan at a place starts at the epoch of now, or ends.
-    void start_watch(replay::PlanPlace place) noexcept { set_epoch_(place, epoch_); }
-    void end_watch(replay::PlanPlace place) noexcept { set_epoch_(place, 0); }
+    // The watch of the plan at a place starts or ends, or an event changed what
+    // the plan reads.
+    void start_watch(replay::PlanPlace place) noexcept { set_gate_(place, PlanGate::current); }
+    void end_watch(replay::PlanPlace place) noexcept { set_gate_(place, PlanGate::absent); }
+    void mark_stale(replay::PlanPlace place) noexcept { set_gate_(place, PlanGate::stale); }
 
     // The gate of the plan with the name.  A stale plan counts one stale call.
     [[nodiscard]] PlanGate gate_of(PlanName name) noexcept {
-        Kept const kept = places_.at(name.place);
-        if (kept.phase != Phase::open || kept.number != name.number || kept.epoch == 0) return PlanGate::absent;
-        if (kept.epoch != epoch_) {
-            ++stale_calls_;
-            return PlanGate::stale;
-        }
-        return PlanGate::current;
+        if (!holds(name)) return PlanGate::absent;
+        const PlanGate gate = places_.at(name.place).gate;
+        if (gate == PlanGate::stale) ++stale_calls_;
+        return gate;
     }
+
+    // One event that changed what a plan reads.
+    void note_watched_write() noexcept { ++watched_writes_; }
 
     // One call that a changed reference sent to the eager path.
     void note_stale_call() noexcept { ++stale_calls_; }
@@ -268,20 +266,19 @@ private:
         waits,
     };
 
-    // One place.  The epoch of the process starts at 1, so the epoch 0 marks a
-    // plan with no watch.
+    // One place.
     struct Kept {
         CrucibleHandle handle = 0;
-        uint64_t epoch = 0;
         uint64_t number = 0;
         Phase phase = Phase::free;
-        ::fixy::FixedArray<uint8_t, 3> pad{};
+        PlanGate gate = PlanGate::absent;
+        ::fixy::FixedArray<uint8_t, 2> pad{};
         uint32_t runs = 0;
     };
 
-    void set_epoch_(replay::PlanPlace place, uint64_t epoch) noexcept {
+    void set_gate_(replay::PlanPlace place, PlanGate gate) noexcept {
         Kept kept = places_.at(place);
-        kept.epoch = epoch;
+        kept.gate = gate;
         places_.set(place, kept);
     }
     void set_phase_(replay::PlanPlace place, Phase phase) noexcept {
@@ -290,7 +287,6 @@ private:
         places_.set(place, kept);
     }
 
-    uint64_t epoch_ = 1;
     uint64_t last_number_ = 0;
     uint64_t watched_writes_ = 0;
     uint64_t stale_calls_ = 0;
@@ -400,20 +396,22 @@ template <class Entries, class Holds>
     return true;
 }
 
-// The place that names no plan, for has_plan.
-inline constexpr std::size_t kNoPlace = SIZE_MAX;
-
-// True when is_match holds for the tuple of a pinned state of plans, other than
-// the one at the place skip.  A slot with no plan has no tuple.  The walk stops
-// at the first match.  Linear in the plans.
-template <class Plans, class IsMatch>
-[[nodiscard]] bool has_plan(Plans const& plans, std::size_t skip, IsMatch&& is_match) {
-    std::size_t place = 0;
-    for (auto const& pinned : plans) {
-        if (place != skip && pinned.tuple != nullptr && is_match(pinned.tuple)) return true;
-        ++place;
+// The first of count places in a sorted run whose entry is not before a key, or
+// count for none.  is_before gives true for the place of an entry before the key.
+// Logarithmic in count.
+template <class IsBefore>
+[[nodiscard]] constexpr std::size_t first_place(std::size_t count, IsBefore&& is_before) {
+    std::size_t first = 0;
+    while (count != 0) {
+        const std::size_t half = count / 2;
+        if (is_before(first + half)) {
+            first += half + 1;
+            count -= half + 1;
+        } else {
+            count = half;
+        }
     }
-    return false;
+    return first;
 }
 
 // Body on the place of the first item of each entry of a flat run of size items,
@@ -473,9 +471,9 @@ struct PinnedState {
 
 // The state of the module: the id of its dict watcher, of its type watcher
 // and of its function watcher, the count of the live module objects, the
-// table of the epochs and the counts, and the exception type of a refused
-// handle.  The GIL guards each field.  The table keeps the handle and the epoch
-// of the prepare of each pinned state (plan_pins).
+// table of the places and the counts, and the exception type of a refused
+// handle.  The GIL guards each field.  The table keeps the handle and the gate
+// of the plan of each pinned state (plan_pins).
 //
 // The state belongs to the process, not to one module object: each exec of
 // the module from this library, such as a second module_from_spec of its
@@ -513,6 +511,23 @@ CRUCIBLE_PROCESS_WIDE inline constinit ModuleState state{};
 CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::core::Immortal<
     std::array<PinnedState, crucible::vessel::replay::kPlanPlaces>>
     plan_pins{};
+
+// One object that a plan watches: a dict, a type or a function, or a globals
+// dict with the names that the plan reads in it.  The names are null for an
+// object whose each change makes the plan stale.  The tuple of the pinned state
+// of the plan holds the two references.
+struct WatchRow {
+    PyObject* object = nullptr;
+    PyObject* names = nullptr;
+    crucible::vessel::replay::PlanPlace place = ::fixy::index<0>();
+};
+
+// The watch rows of all plans, in the order of the address of their objects.  So
+// an event finds the plans of its object with one search, however many plans the
+// process holds.  A loop of a script writes some globals in each iteration, and
+// each of these writes is an event.  The order decides nothing that a caller
+// sees.  The GIL guards the rows, and they are in an Immortal as plan_pins is.
+CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::core::Immortal<std::vector<WatchRow>> watch_rows{};
 
 // The item at place of a tuple, a borrow of the reference that the tuple holds.
 // CPython makes sure that the object is a tuple with that place, and the process
@@ -585,12 +600,6 @@ static void for_each_item(PyObject* tuple, Body&& body) {
     return has_item(tuple, [object](PyObject* item) { return item == object; });
 }
 
-// True when the tuple of pairs globals holds a pair of dict.  Linear in the
-// tuple.
-[[nodiscard]] static bool holds_global(PyObject* globals, PyObject* dict) {
-    return has_item(globals, [dict](PyObject* pair) { return item_of(pair, 0) == dict; });
-}
-
 // The error of the program across a call that can raise another one.  CPython
 // can call a watcher and the free of an object while an error is set.  The scope
 // takes this error out of the thread, and its end drops each error that came
@@ -606,34 +615,81 @@ private:
     PyObject* error_;
 };
 
-// True when an event of dict with key changes nothing that a plan reads: the
-// dict is the globals of a forward of a plan and no pinned dict, and no plan
-// reads the name key in it.  An event with no key, such as a clear, changes
-// each name.  A key whose hash or whose compare raises counts as a name that a
-// plan reads.  Linear in the plans, their tuples and one set lookup each.
-[[nodiscard]] static bool is_unread_global(PyObject* dict, PyObject* key) {
-    if (key == nullptr) return false;
-    const PendingError program{};
-    const auto reads = [dict, key](PyObject* pinned) {
-        return holds_object(part_of(pinned, PinnedPart::dicts), dict)
-            || has_item(part_of(pinned, PinnedPart::globals), [dict, key](PyObject* pair) {
-                   if (item_of(pair, 0) != dict) return false;
-                   const int contains = PySet_Contains(item_of(pair, 1), key);
-                   if (contains < 0) PyErr_Clear();
-                   return contains != 0;
-               });
-    };
-    const auto names = [dict](PyObject* pinned) { return holds_global(part_of(pinned, PinnedPart::globals), dict); };
-    return !has_plan(*plan_pins.get(), kNoPlace, reads) && has_plan(*plan_pins.get(), kNoPlace, names);
+// True when an object stands before another one in the order of the watch rows.
+[[nodiscard]] static bool is_before(PyObject* left, PyObject* right) noexcept {
+    return std::less<PyObject*>{}(left, right);
 }
 
-// The callback of the dict watcher: each event of a watched dict bumps the
-// epoch, so each plan is stale, except an event of a name of a globals dict
-// that no plan reads (is_unread_global).  While an eager forward is armed,
-// the first event of an armed dict keeps the dict and the key.  An event with
-// no key, such as a clear, keeps None.
+// Body on the watch row of each plan that watches object.  A body runs no Python
+// code: such code can end a plan, whose rows leave, and the walk would then pass
+// over the row of another plan.  Logarithmic in the rows, and linear in the plans
+// that watch object.
+template <class Body>
+static void for_each_watch(PyObject* object, Body&& body) {
+    std::vector<WatchRow> const& rows = *watch_rows.get();
+    std::size_t place =
+        first_place(rows.size(), [&rows, object](std::size_t at) { return is_before(rows[at].object, object); });
+    for (; place < rows.size() && rows[place].object == object; ++place)
+        body(rows[place]);
+}
+
+// True when a plan watches object.
+[[nodiscard]] static bool is_watched(PyObject* object) {
+    bool has_plan = false;
+    for_each_watch(object, [&has_plan](WatchRow const& /*row*/) { has_plan = true; });
+    return has_plan;
+}
+
+// Adds the watch rows of the pinned state of the plan at a place.  Linear in the
+// rows of all plans, plus the sort of the new ones.
+static void add_watches(PyObject* pinned, replay::PlanPlace place) {
+    std::vector<WatchRow> added{};
+    const auto add = [&added, place](PyObject* object) { added.push_back({.object = object, .place = place}); };
+    for_each_item(part_of(pinned, PinnedPart::dicts), add);
+    for_each_item(part_of(pinned, PinnedPart::types), add);
+    for_each_item(part_of(pinned, PinnedPart::functions), add);
+    for_each_item(part_of(pinned, PinnedPart::globals), [&added, place](PyObject* pair) {
+        added.push_back({.object = item_of(pair, 0), .names = item_of(pair, 1), .place = place});
+    });
+    const auto stands_before = [](WatchRow const& left, WatchRow const& right) {
+        return is_before(left.object, right.object);
+    };
+    std::sort(added.begin(), added.end(), stands_before);
+    std::vector<WatchRow>& rows = *watch_rows.get();
+    std::vector<WatchRow> merged(rows.size() + added.size());
+    std::merge(rows.begin(), rows.end(), added.begin(), added.end(), merged.begin(), stands_before);
+    rows = std::move(merged);
+}
+
+// True when a change of the watched object of a row, at key, changes what its
+// plan reads.  The key is null for a change of the whole object, such as a clear
+// of a dict.  The names are objects of the class str itself (NameRecorder of
+// replay_pins.py), so the lookup of such a key runs no Python code.  A key of
+// another class can hold a hash and a compare of its own, so it counts as a name
+// that the plan reads.
+[[nodiscard]] static bool is_read(WatchRow const& row, PyObject* key) {
+    return row.names == nullptr || key == nullptr || !PyUnicode_CheckExact(key) || PySet_Contains(row.names, key) != 0;
+}
+
+// Makes each plan stale that reads what an event changed (is_read), and counts
+// the event when there is one.  Each other plan goes on.
+static void note_change(PyObject* object, PyObject* key) {
+    const PendingError program{};
+    bool has_reader = false;
+    for_each_watch(object, [key, &has_reader](WatchRow const& row) {
+        if (!is_read(row, key)) return;
+        has_reader = true;
+        state.table.mark_stale(row.place);
+    });
+    if (has_reader) state.table.note_watched_write();
+}
+
+// The callback of the dict watcher: the plans that read what the event changed
+// are stale (note_change).  While an eager forward is armed, the first event of
+// an armed dict keeps the dict and the key.  An event with no key, such as a
+// clear, keeps None.
 static int on_dict_event(PyDict_WatchEvent /*event*/, PyObject* dict, PyObject* key, PyObject* /*value*/) {
-    if (!is_unread_global(dict, key)) state.table.bump();
+    note_change(dict, key);
     if (state.armed_dicts != nullptr && state.written_dict == nullptr && holds_object(state.armed_dicts, dict)) {
         state.written_dict = Py_NewRef(dict);
         state.written_key = Py_NewRef(key == nullptr ? Py_None : key);
@@ -642,65 +698,52 @@ static int on_dict_event(PyDict_WatchEvent /*event*/, PyObject* dict, PyObject* 
 }
 
 // The callback of the type watcher: a change of a watched type, such as the
-// set of a class attribute or a change of its bases, bumps the epoch, so each
-// plan is stale.  CPython calls a type watcher only while the type has a
+// set of a class attribute or a change of its bases, makes each plan stale that
+// watches the type.  CPython calls a type watcher only while the type has a
 // valid version tag, and a change clears the tag.  PyType_Watch gives the
 // type a tag, and each prepare watches each type of its plan again, so each
-// plan starts with a tag on each type.  A change makes each plan stale, so
-// the next event that matters comes after the next prepare.  CPython gives a
-// type a bounded count of tags, and a type past it gets no tag and no event:
-// only the sampled follow sees a change of such a type.
-static int on_type_event(PyTypeObject* /*type*/) {
-    state.table.bump();
+// plan starts with a tag on each type.  A change makes each plan of the type
+// stale, so the next event that matters comes after the next prepare.  CPython
+// gives a type a bounded count of tags, and a type past it gets no tag and no
+// event: only the sampled follow sees a change of such a type.
+static int on_type_event(PyTypeObject* type) {
+    note_change(&type->ob_base.ob_base, nullptr);
     return 0;
 }
 
 // The callback of the function watcher.  CPython calls it for each event of
 // each function of the interpreter, so an event other than a change returns
 // at once.  A change of the code, the defaults or the keyword defaults of a
-// function that a plan watches bumps the epoch, so each plan is stale.
-// Linear in the plans and their functions, for a change only.
+// function makes each plan stale that watches the function.
 static int on_function_event(PyFunction_WatchEvent event, PyFunctionObject* function, PyObject* /*new_value*/) {
     if (event != PyFunction_EVENT_MODIFY_CODE && event != PyFunction_EVENT_MODIFY_DEFAULTS
         && event != PyFunction_EVENT_MODIFY_KWDEFAULTS)
         return 0;
-    if (has_plan(*plan_pins.get(), kNoPlace, [function](PyObject* pinned) {
-            return holds_object(part_of(pinned, PinnedPart::functions), &function->ob_base);
-        }))
-        state.table.bump();
+    note_change(&function->ob_base, nullptr);
     return 0;
 }
 
-// True when another plan than the one at skip watches object: as a dict, as
-// a globals dict or as a type.  Linear in the plans and their tuples.
-[[nodiscard]] static bool is_watched_elsewhere(PyObject* object, std::size_t skip) {
-    return has_plan(*plan_pins.get(), skip, [object](PyObject* pinned) {
-        return holds_object(part_of(pinned, PinnedPart::dicts), object)
-            || holds_global(part_of(pinned, PinnedPart::globals), object)
-            || holds_object(part_of(pinned, PinnedPart::types), object);
-    });
+// Unwatches a dict that no plan and no armed forward watches.
+static void unwatch_dict(PyObject* dict) {
+    const bool is_armed = state.armed_dicts != nullptr && holds_object(state.armed_dicts, dict);
+    if (!is_armed && !is_watched(dict)) static_cast<void>(PyDict_Unwatch(state.watcher, dict));
 }
 
-// Unwatches the dict that no plan other than the one at index watches.
-static void unwatch_dict(PyObject* dict, std::size_t index) {
-    if (!is_watched_elsewhere(dict, index)) static_cast<void>(PyDict_Unwatch(state.watcher, dict));
-}
-
-// Ends the watch of the plan at a place: unwatches each of its dicts, globals
-// dicts and types that no other plan watches, and releases its pinned state.
-// The function watcher reads the pinned states, so the release ends the watch
-// of the functions.  It needs the GIL and no thread of a session.
+// Ends the watch of the plan at a place: takes its watch rows away, unwatches
+// each of its dicts, globals dicts and types that no other plan watches, and
+// releases its pinned state.  The function watcher reads the rows, so their end
+// is the end of the watch of the functions.  It needs the GIL and no thread of a
+// session.  Linear in the rows of all plans.
 static void release_watch(replay::PlanPlace place) {
-    const std::size_t index = place.raw();
-    PinnedState& slot = (*plan_pins.get())[index];
+    PinnedState& slot = (*plan_pins.get())[place.raw()];
     PyObject* const pinned = std::exchange(slot, PinnedState{}).tuple;
     state.table.end_watch(place);
     if (pinned == nullptr) return;
-    for_each_item(part_of(pinned, PinnedPart::dicts), [index](PyObject* dict) { unwatch_dict(dict, index); });
-    for_each_item(part_of(pinned, PinnedPart::globals),
-                  [index](PyObject* pair) { unwatch_dict(item_of(pair, 0), index); });
-    for_each_item(part_of(pinned, PinnedPart::types), [index](PyObject* type) {
-        if (!is_watched_elsewhere(type, index)) static_cast<void>(PyType_Unwatch(state.type_watcher, type));
+    std::erase_if(*watch_rows.get(), [place](WatchRow const& row) { return row.place == place; });
+    for_each_item(part_of(pinned, PinnedPart::dicts), unwatch_dict);
+    for_each_item(part_of(pinned, PinnedPart::globals), [](PyObject* pair) { unwatch_dict(item_of(pair, 0)); });
+    for_each_item(part_of(pinned, PinnedPart::types), [](PyObject* type) {
+        if (!is_watched(type)) static_cast<void>(PyType_Unwatch(state.type_watcher, type));
     });
     Py_DECREF(pinned);
     PyErr_Clear();
@@ -1009,6 +1052,7 @@ static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t
     state.parameter_arguments[index] = parameters_of(call.size(), [items = args[3]](std::size_t position) {
         return item_of(items, ::fixy::narrow<Py_ssize_t>(position).expect("a position of one call"));
     });
+    add_watches(args[1], name.place);
     state.table.start_watch(name.place);
     if (!watch_pinned(args[1])) {
         Py_DECREF(plan);
@@ -1156,7 +1200,7 @@ static void end_arm(PyObject*& dict, PyObject*& key) {
     state.written_dict = nullptr;
     state.written_key = nullptr;
     if (dicts == nullptr) return;
-    for_each_item(dicts, [](PyObject* watched) { unwatch_dict(watched, kNoPlace); });
+    for_each_item(dicts, unwatch_dict);
     PyErr_Clear();
     Py_DECREF(dicts);
 }
@@ -1218,6 +1262,7 @@ static void free_module(void* /*module*/) {
         release_watch(place);
         state.table.free_place(place);
     }
+    *watch_rows.get() = {};
     crucible::vessel::replay::drop_all_replays();
     if (state.watcher >= 0) static_cast<void>(PyDict_ClearWatcher(state.watcher));
     state.watcher = -1;
@@ -1276,12 +1321,13 @@ PyMODINIT_FUNC PyInit__crucible_replay() {
     namespace replay_module = crucible::vessel::replay_module;
 #ifdef Py_GIL_DISABLED
     PyErr_SetString(PyExc_ImportError,
-                    "_crucible_replay needs the GIL: its epoch, its watches and the plans of the replay have no lock, "
+                    "_crucible_replay needs the GIL: its counts, its watches and the plans of the replay have no lock, "
                     "so a free-threaded interpreter cannot load it");
     return nullptr;
 #else
     replay_module::ModuleState& state = replay_module::state;
     if (!replay_module::plan_pins.is_filled()) static_cast<void>(replay_module::plan_pins.fill());
+    if (!replay_module::watch_rows.is_filled()) static_cast<void>(replay_module::watch_rows.fill());
     // The first live module object registers the three watchers and makes the
     // exception type.  Each later one takes them, so an interpreter gives
     // this library one id of each watcher however often the module execs.

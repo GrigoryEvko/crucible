@@ -3371,11 +3371,12 @@ class CrucibleNative:
            the plan from the storages of that forward, and watches the state
            of the pins.  The first plan of a session writes a warning to the
            log, which says what a replay skips.
-        2. With a plan, the call goes to the replay module, which checks the
-           epoch of the watched dicts and types, the content of each closure
-           cell, the class and the __dict__ of each object, the storage and
-           the layout of each tensor, grad mode, inference mode, the default
-           element type and autocast, and gives the output tensor.  A call
+        2. With a plan, the call goes to the replay module, which checks that
+           no watched dict and no watched type changed, the content of each
+           closure cell, the class and the __dict__ of each object, the
+           storage and the layout of each tensor, grad mode, inference mode,
+           the default element type and autocast, and gives the output
+           tensor.  A call
            that the schedule of follow names, and the first call with other
            input bytes than the prepare, runs as a follow: a replay, then an
            eager forward that must give the same bits.  A follow
