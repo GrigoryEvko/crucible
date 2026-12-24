@@ -782,13 +782,45 @@ public:
         return drain(consumer, std::move(out), std::move(parallel)...);
     }
 
+    // The columns of the popped ops, one row for each op: the entry, the meta
+    // start, the scope hash, the callsite hash and the depth.
+    using OpColumns = ::fixy::HeapColumns<Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth>;
+
+    // Pops at most most ops into new columns of exactly their count, and gives
+    // columns of no row for an empty ring.  Each element starts in its column
+    // from the copy of its slot.  So no element exists without a value, no
+    // storage gets a fill before its copy, and the columns take the bytes of
+    // the popped ops alone.  The door reads the head one time, before the
+    // storage, so an op that comes later waits for the next pop.  Complexity:
+    // one allocation for each column, and one copy of each slot.
+    [[nodiscard]] static OpColumns pop_columns(Consumer& consumer, ::foundation::effects::Alloc allocation,
+                                               ParkEntries most) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        TraceRing& ring = *consumer.owner_;
+        uint64_t const tail = consumer.state_.own_tail.get();
+        uint64_t const count = ::fixy::min(ring.head_.get() - tail, uint64_t{most.raw()});
+        if (count == 0) return OpColumns{};
+        Slots const& slots = *ring.slots_;
+        OpColumns ops = ::fixy::mint_heap_columns(
+            allocation, ::fixy::ElementCount{count},
+            [&slots, tail](std::size_t row) noexcept { return slots.entries.copy_at(mask_slot_(tail + row)); },
+            [&slots, tail](std::size_t row) noexcept { return slots.meta_starts.at(mask_slot_(tail + row)); },
+            [&slots, tail](std::size_t row) noexcept { return slots.scope_hashes.at(mask_slot_(tail + row)); },
+            [&slots, tail](std::size_t row) noexcept { return slots.callsite_hashes.at(mask_slot_(tail + row)); },
+            [&slots, tail](std::size_t row) noexcept { return slots.depths.at(mask_slot_(tail + row)); });
+        // The release of the tail follows the last copy, so the producer
+        // writes no slot that a column still reads.
+        ring.tail_.advance_sole_writer_by_wide_step(prove_tail_writer_(), consumer.state_.own_tail,
+                                                    ::fixy::WideStep<CAPACITY>::check_within_bound(count));
+        return ops;
+    }
+
     // drain with each of the four parallel outputs, and the five outputs of
     // one size.  A batch consumer can rely on each popped entry having all
     // five arrays populated.  The door gives the filled prefix of
     // out_entries, so the count of the popped entries is the count of that
-    // prefix, as the fill door of a FixedColumns takes it back.  The drain
-    // stage of the background thread calls it, and the forced inline with its
-    // copies keeps that stage free of a call and of a window check.
+    // prefix, as the fill door of a FixedColumns takes it back.  It serves a
+    // consumer that owns its storage, and the forced inline with its copies
+    // keeps such a consumer free of a call and of a window check.
     template <class Brand, std::size_t Extent, class Metas, class Scopes, class Callsites, class Depths>
         requires detail::is_drain_prefix_v<Metas, Scopes, Callsites, Depths>
     [[nodiscard, gnu::hot, gnu::flatten]] CRUCIBLE_INLINE static ::fixy::ViewMut<Entry, Brand>

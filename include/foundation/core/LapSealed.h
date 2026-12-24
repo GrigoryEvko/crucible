@@ -13,6 +13,7 @@
 //   laps.copy_run(start, out)
 //                       copies the objects of out.size() slots from the slot
 //                       start into out
+//   laps.copy_at(slot)  the copy of the object of one slot
 //   laps.prefetch_slot<Access, Locality>(slot)
 //                       asks the cache for the line of a slot
 //
@@ -51,7 +52,7 @@
 //   lap.
 //
 // Readers
-//   copy_run copies the objects of a run of slots, and it lends no Ref.  A
+//   copy_run and copy_at copy objects out of the slots, and they lend no Ref.  A
 //   holder that two threads use, such as the ring of crucible/TraceRing.h,
 //   orders each lap of a slot before each copy of that slot by its own
 //   protocol: the writer starts a lap only in a slot that the reader released,
@@ -63,6 +64,7 @@
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
+#include <foundation/Transfer.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
@@ -182,9 +184,12 @@ concept LapClearReach =
 template <class Brand, class T, class Build, class Body, class... Arguments>
 concept LapClearCall = LapShapedCall<T, Build, Body, Arguments...> && LapClearReach<Brand, Build, Body, Arguments...>;
 
+// The holder owns its objects alone, and its const doors only read them.  So
+// two threads can read it through a reference to const when they can read a T
+// (foundation/Transfer.h).
 template <LapObject T, std::size_t N>
     requires LapSlotCount<N>
-class [[nodiscard]] LapSealed final {
+class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] LapSealed final {
     // The brand of the key of the holder (the holder key).  It is private, so
     // no code outside the holder names the type of the key.
     using key_brand = typename HolderKey<LapSealed>::brand;
@@ -280,6 +285,13 @@ public:
             .window(start, count)
             .match([&out](View<Slot const> run) noexcept { return write_each(std::move(out), CopyOut{}, run); },
                    []() noexcept -> Result<Unit, LengthMismatch> { return err(LengthMismatch{}); });
+    }
+
+    // The copy of the object of a slot, for a reader that builds each element
+    // of its own storage in place, such as a column of a HeapColumns.
+    // Complexity: O(1).
+    [[nodiscard]] CRUCIBLE_INLINE constexpr T copy_at(Index<N> slot) const noexcept {
+        return CopyOut{}(slots_.at(slot));
     }
 
     // Asks the cache for the line of a slot, such as the slot of the next lap.

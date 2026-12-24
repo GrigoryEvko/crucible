@@ -2,6 +2,7 @@
 
 #include <foundation/core/LapSealed.h>
 
+#include <foundation/Transfer.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Ref.h>
@@ -38,6 +39,10 @@ static_assert(sizeof(LapSealed<std::uint32_t, 8>) == 8 * sizeof(std::uint32_t));
 static_assert(std::is_nothrow_default_constructible_v<LapSealed<Line, 4>>);
 static_assert(!std::is_copy_constructible_v<LapSealed<Line, 4>> && !std::is_move_constructible_v<LapSealed<Line, 4>>);
 static_assert(!std::is_copy_assignable_v<LapSealed<Line, 4>> && !std::is_move_assignable_v<LapSealed<Line, 4>>);
+
+// Two threads read a holder through a reference to const when they can read its
+// object, and one thread alone writes it.
+static_assert(transfer::Shareable<LapSealed<Line, 4> const&> && !transfer::Shareable<LapSealed<Line, 4>&>);
 
 // The object of a lap starts with no argument, and a holder of no slot does
 // not compile.

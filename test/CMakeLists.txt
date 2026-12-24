@@ -2734,11 +2734,11 @@ crucible_neg_compile_test(neg_background_thread_start_takes_no_sides
 crucible_neg_compile_test(neg_background_thread_drain_budget_without_test
   "no matching function for call to .crucible::BackgroundThread::Stopped<.anonymous.::Scope>::fix_drain_budget\\(fixy::InitLoadCtx"
   "requires +CtxOwnsCapability<Ctx, foundation::effects::Effect::Test>")
-# The columns of a trace batch hold the one key of their frames.  A body of the
-# fill door that reaches the batch does not compile, so no body opens a second
+# Fixed columns of the ops of a trace hold the one key of their frames.  A body of
+# the fill door that reaches the batch does not compile, so no body opens a second
 # fill of the columns.
 crucible_neg_compile_test(neg_trace_batch_frame_without_key
-  "neg_trace_batch_frame_without_key\\.cpp:17:[0-9]+: error: use of deleted function .void foundation::core::FixedColumns<N, Ts>::fill_tail\\(Body&&\\) &"
+  "neg_trace_batch_frame_without_key\\.cpp:21:[0-9]+: error: use of deleted function .void foundation::core::FixedColumns<N, Ts>::fill_tail\\(Body&&\\) &"
   "a body of a door of a keyed holder reaches the holder or an object that holds it")
 # A job reaches the publish stage only through its view, so the door refuses a
 # capture that reaches the BackgroundThread, such as a Ref of it.

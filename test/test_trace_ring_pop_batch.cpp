@@ -298,6 +298,49 @@ static void test_wrap_around(crucible::test::OpenRing& ring) {
     ::fixy::check::pass(kTest, "  test_wrap_around: PASSED\n");
 }
 
+// Checks that the columns hold count rows, the ones from the sequence number
+// first on.
+static void check_columns(TraceRing::OpColumns const& ops, uint64_t first, std::size_t count) {
+    CRUCIBLE_TEST_ASSERT(kTest, ops.size() == count);
+    uint64_t const past = ::fixy::with_rows(ops.view(), [first](auto rows) noexcept {
+        uint64_t number = first;
+        for (auto const row : rows.rows()) {
+            TraceRing::Entry const& entry = rows.at(::fixy::index<0>(), row);
+            CRUCIBLE_TEST_ASSERT(kTest, entry.schema_hash == schema_of(number));
+            CRUCIBLE_TEST_ASSERT(kTest, entry.num_inputs == inputs_of(number));
+            CRUCIBLE_TEST_ASSERT(kTest, rows.at(::fixy::index<1>(), row) == make_meta(number));
+            CRUCIBLE_TEST_ASSERT(kTest, rows.at(::fixy::index<2>(), row) == make_scope(number));
+            CRUCIBLE_TEST_ASSERT(kTest, rows.at(::fixy::index<3>(), row) == make_callsite(number));
+            CRUCIBLE_TEST_ASSERT(kTest, rows.at(::fixy::index<4>(), row) == make_depth(number));
+            ++number;
+        }
+        return number;
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, past == first + count);
+}
+
+// The columns of a pop hold exactly the popped ops: a part of the ring when
+// the bound is lower, the rest of it after that, and no row for an empty ring.
+// The run passes the end of the slots.
+static void test_columns_hold_exactly_the_popped_ops(crucible::test::OpenRing& ring) {
+    using Most = TraceRing::ParkEntries;
+    constexpr uint64_t kBefore = TraceRing::CAPACITY - 3;
+    for (uint64_t i = 0; i < kBefore; ++i)
+        CRUCIBLE_TEST_ASSERT(kTest, ring.try_append(make_entry(i)));
+    CRUCIBLE_TEST_ASSERT(kTest, ring.pop_columns(Most::constant<TraceRing::CAPACITY>()).size() == kBefore);
+
+    constexpr uint64_t kOps = 10;
+    for (uint64_t i = 0; i < kOps; ++i) {
+        CRUCIBLE_TEST_ASSERT(
+            kTest, ring.try_append(make_entry(i), make_meta(i), make_scope(i), make_callsite(i), make_depth(i)));
+    }
+    check_columns(ring.pop_columns(Most::constant<4>()), 0, 4);
+    CRUCIBLE_TEST_ASSERT(kTest, ring.size().peek() == kOps - 4);
+    check_columns(ring.pop_columns(Most::constant<4096>()), 4, kOps - 4);
+    check_columns(ring.pop_columns(Most::constant<4096>()), kOps, 0);
+    ::fixy::check::pass(kTest, "  test_columns_hold_exactly_the_popped_ops: PASSED\n");
+}
+
 // Two rings receive the same stream.  One is drained in random batch
 // sizes and the other one entry at a time, and the two output
 // sequences are then compared field by field.  This is the claim the
@@ -458,6 +501,7 @@ int main() {
     run_on_ring([](crucible::test::OpenRing& ring) noexcept { test_single_thread_fifo(ring); });
     run_on_ring([](crucible::test::OpenRing& ring) noexcept { test_multi_batch_drain(ring); });
     run_on_ring([](crucible::test::OpenRing& ring) noexcept { test_wrap_around(ring); });
+    run_on_ring([](crucible::test::OpenRing& ring) noexcept { test_columns_hold_exactly_the_popped_ops(ring); });
     run_on_ring([](crucible::test::OpenRing& ring_a) noexcept {
         run_on_ring(
             [&ring_a](crucible::test::OpenRing& ring_b) noexcept { test_equivalence_with_single_pop(ring_a, ring_b); });

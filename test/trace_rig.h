@@ -371,6 +371,12 @@ public:
         return pop_batch_erased_(erased_run_(std::move(runs))...);
     }
 
+    [[nodiscard]] TraceRing::OpColumns pop_columns(TraceRing::ParkEntries most) noexcept {
+        return local_.with_consumer([most](TraceRing::Consumer& end) noexcept {
+            return TraceRing::pop_columns(end, ::foundation::effects::testing::test().alloc, most);
+        });
+    }
+
     // Empties the ring, with the pair of its two ends.
     void reset() noexcept {
         local_.with_end_pair([](TraceRing::EndPair& ends) noexcept { TraceRing::reset(ends); });

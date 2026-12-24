@@ -340,20 +340,6 @@ struct JobDoneChannel {
 
 namespace {
 
-// Pops the entries of the ring into the free rows of the columns of a batch,
-// through the consumer end of the ring, and gives the count of the popped
-// rows.  The fill door of the columns lends the free tail of each column in
-// place, so the pop writes the columns with no copy, and the pop gives back
-// the filled prefix of the tail of the entries.  The body names the ring and
-// not the batch, because the batch holds the key of the columns.
-[[nodiscard]] std::size_t pop_trace_batch(TraceRing::Consumer& ring, BackgroundThread::BgTraceBatch& batch) noexcept {
-    return batch.ops.fill_tail(
-        [&ring](auto entries, auto meta_starts, auto scope_hashes, auto callsite_hashes, auto depths) noexcept {
-            return TraceRing::try_pop_batch(ring, std::move(entries), std::move(meta_starts), std::move(scope_hashes),
-                                            std::move(callsite_hashes), std::move(depths));
-        });
-}
-
 // Posts the open envelopes of the thread of a stage at the end of a batch, so
 // the remote frees of the batch reach their owner heaps before the stage
 // waits for its next item (foundation/alloc/Outbox.h).  The flush takes the
@@ -1164,7 +1150,6 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
     }
 
     ::foundation::effects::Alloc const alloc = ctx.cap().alloc;
-    ::fixy::Box<BgTraceBatch> batch = ::fixy::mint_box<BgTraceBatch>(alloc);
     const bool can_spin = owner.can_stages_spin_.load_acquire();
     // The budget of the spin before each park, fixed for the run of the stage
     // (drain_budget_of).
@@ -1180,10 +1165,17 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
     // with its proof, which lives for the loop on the thread of the stage.
     TraceRingSide& ring_side = *owner.ring_;
     DrainStage const stage{};
-    auto const pop = [&](BgTraceBatch& into) noexcept {
-        return ring_side.with_end(stage, [&](TraceRing::Consumer& ring) noexcept {
-            return detail::bg_pipeline::pop_trace_batch(ring, into);
+    // One pop: the ops that the ring holds, at most BATCH_SIZE, in columns of
+    // their count.
+    auto const pop = [&ring_side, &stage, alloc]() noexcept {
+        return ring_side.with_end(stage, [alloc](TraceRing::Consumer& ring) noexcept {
+            return TraceRing::pop_columns(ring, alloc, TraceRing::ParkEntries::constant<BATCH_SIZE>());
         });
+    };
+    // The end of the channel is a parameter, so the body captures no linear end.
+    auto const push = [&ctx, alloc, can_spin](auto& output, TraceRing::OpColumns&& ops) noexcept {
+        detail::bg_pipeline::push_item(
+            ctx, output, ::fixy::mint_box<BgTraceBatch>(alloc, BgTraceBatch{.ops = std::move(ops)}), can_spin);
     };
     // The state of the wait between two pops.  An idle drain found no op and
     // no ask.  asks_taken is the count of the asks that the stage answered.
@@ -1224,31 +1216,24 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
         if (was_woken && !is_called()) static_cast<void>(owner.drain_record_wakes_.bump());
         return ::foundation::os::ParkOutcome::woke;
     };
-    // The body of the frame of the batch: it fills the free rows of the batch
-    // from the ring, and gives the count of the rows that it filled.
-    auto const fill = [&pop](BgTraceBatch& into) noexcept { return pop(into); };
 
     while (true) {
         if (owner.stop_requested.peek()) break;
 
         // The stage reads the asks before the pop, so a pop that empties the
         // ring takes each op that the caller of an ask published before it.  A
-        // pop that fills its batch can leave such ops in the ring, so the ask
+        // pop of BATCH_SIZE ops can leave such ops in the ring, so the ask
         // stays open, and the stage pops again with no wait.
         uint64_t const asks_now = asks.load_acquire();
         bool const was_asked = asks_now != asks_taken;
 
-        auto [count, filled] = ::fixy::with_mut(std::move(batch), fill);
-        batch = std::move(filled);
-        if (count < BATCH_SIZE) asks_taken = asks_now;
-        is_idle = count == 0 && !was_asked;
+        TraceRing::OpColumns ops = pop();
+        if (ops.size() < BATCH_SIZE) asks_taken = asks_now;
+        is_idle = ops.size() == 0 && !was_asked;
 
         // An ask gets a batch, also one with no op: the detect stage takes the
         // exit of a forward at the end of a batch.
-        if (!is_idle) {
-            detail::bg_pipeline::push_item(ctx, out, std::move(batch), can_spin);
-            batch = ::fixy::mint_box<BgTraceBatch>(alloc);
-        }
+        if (!is_idle) push(out, std::move(ops));
 
         // The spin of the budget, then the parks, until the ring holds the
         // entries of the wait, a deadline passes, or a call holds
@@ -1260,10 +1245,8 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
     // the stop and has no answer.  So the exit of a forward before a stop gives
     // the same regions, whether or not the stage read its ask before the stop.
     bool const has_open_ask = asks.load_acquire() != asks_taken;
-    auto [count, filled] = ::fixy::with_mut(std::move(batch), fill);
-    if (count > 0 || has_open_ask) {
-        detail::bg_pipeline::push_item(ctx, out, std::move(filled), can_spin);
-    }
+    TraceRing::OpColumns ops = pop();
+    if (ops.size() > 0 || has_open_ask) push(out, std::move(ops));
 
     std::move(out).close(ctx);
     std::move(in).close(ctx);
@@ -1345,7 +1328,7 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
             batch,
             [&detect_rows](BgTraceBatch const& ops, ResetCells& reset, ::fixy::AtomicMonotonic<uint32_t>& iterations,
                            BoundarySources& sources, DetectState& state, Output& output) noexcept {
-                return ::fixy::with_rows(ops.ops, detect_rows, reset, iterations, sources, state, output);
+                return ::fixy::with_rows(ops.ops.view(), detect_rows, reset, iterations, sources, state, output);
             },
             owner.reset_, owner.iterations_completed, owner.boundary_sources, detect, sink);
         // A reset at the end of the batch applies now, so the detector holds

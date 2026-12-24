@@ -2,8 +2,9 @@
 // the build stage builds the marker that it sends in the storage of the marker
 // that it received.
 //
-//   - Each batch of the pipeline takes two blocks: the box of the trace batch
-//     and the marker of the detect stage.  The build stage takes none.
+//   - Each batch of the pipeline takes seven blocks: the box of the trace batch,
+//     its five columns and the marker of the detect stage.  The build stage
+//     takes none.
 //   - The regions come out in the order of their ops, each with the hash of the
 //     canonical fold of its ops, and the marker of a batch comes after the
 //     regions of that batch.
@@ -69,9 +70,9 @@ void record_one_batch(crucible::test::TraceRig& rig, BackgroundThread const& bt,
     CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
 }
 
-// The blocks that a batch takes: the box of the trace batch and the marker of the
-// detect stage.
-constexpr std::size_t kTakesOfABatch = 2;
+// The blocks that a batch takes: the box of the trace batch, its five columns and the
+// marker of the detect stage.
+constexpr std::size_t kTakesOfABatch = 7;
 
 // The takes of one run of the pipeline over the batches, from its start to its
 // join.  Each op has a hash of its own, so the detector finds no iteration and the
@@ -107,7 +108,7 @@ constexpr bool kIsEachTakeACall = false;
 
 // Two runs differ only in the count of their batches, so the takes of the start
 // and of the end cancel.  Only a build where each take is a call decides the count.
-void test_a_batch_takes_two_blocks() {
+void test_a_batch_takes_its_blocks() {
     constexpr std::uint64_t kFewBatches = 64;
     constexpr std::uint64_t kManyBatches = 192;
     std::size_t const few = takes_of_run(kFewBatches);
@@ -195,7 +196,7 @@ void test_regions_keep_their_order_and_their_hashes() {
 }  // namespace
 
 int main() {
-    test_a_batch_takes_two_blocks();
+    test_a_batch_takes_its_blocks();
     test_regions_keep_their_order_and_their_hashes();
     crucible::test::require_one_allocator(kTest);
     return 0;

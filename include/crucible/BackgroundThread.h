@@ -651,6 +651,15 @@ private:
         ::fixy::mint_atomic_monotonic<uint64_t, ::fixy::SoleWriterProof<Stage, TotalWriter>>(0);
 };
 
+// The ops of one pop of the drain stage, one row for each op
+// (TraceRing::pop_columns).  The columns hold exactly the popped rows, so a
+// batch takes the memory of its ops, and no row of it is without a value.  The
+// detect stage holds the Box of a batch as a const object, which lends no
+// writer, and reads the rows.
+struct BgTraceBatch {
+    TraceRing::OpColumns ops{};
+};
+
 // The columns of a run of ops, one row for each op: the ring entry, the
 // metadata start, the scope hash, the callsite hash, the depth and the tail
 // (OpTail of crucible/ScalarTail.h).  The trace build reads their view, with
@@ -2195,18 +2204,6 @@ public:
     // serves through its input end (StageInput), so no payload points back
     // at the owner, and the effect row of each payload is read off data
     // alone.
-
-    // The ops that the drain stage pops from the ring, one row for each op:
-    // the ring entry, the metadata start, the scope hash, the callsite hash
-    // and the depth.  The columns hold at most BATCH_SIZE rows, and their
-    // count is the count of the filled rows, so no reader compares a count
-    // with BATCH_SIZE.  The columns lend their free tails in place, so they
-    // do not move, and a batch is built in place in its Box.  The drain stage
-    // fills the batch in the frame of the Box.  Each later stage holds the
-    // Box as a const object, which lends no writer, and reads the rows.
-    struct BgTraceBatch {
-        ::fixy::FixedColumns<BATCH_SIZE, TraceRing::Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth> ops{};
-    };
 
     struct BgPipelineDone {};
     // The go signal of the drain stage.  run() pushes it once, before the

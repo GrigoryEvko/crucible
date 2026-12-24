@@ -1,7 +1,7 @@
 // Negative-compile test.  This file must fail to compile.
 //
-// A second fill of the columns of a trace batch, inside the first one.  The
-// two fills give two writers of the free tails of the columns.  The columns
+// A second fill of fixed columns of the ops of a trace, inside the first one.
+// The two fills give two writers of the free tails of the columns.  The columns
 // hold the one key of their frames, and no door takes a key from its caller.
 // The gate of the fill door refuses a body that reaches the key or an object
 // that holds it.  The outer body captures the batch, so it does not compile,
@@ -11,7 +11,11 @@
 
 namespace {
 
-using Batch = crucible::BackgroundThread::BgTraceBatch;
+struct Batch {
+    ::fixy::FixedColumns<64, crucible::TraceRing::Entry, crucible::MetaIndex, crucible::ScopeHash,
+                         crucible::CallsiteHash, crucible::OpDepth>
+        ops{};
+};
 
 [[maybe_unused]] void open_two_fills(Batch& batch) noexcept {
     static_cast<void>(batch.ops.fill_tail([&batch](auto entries, auto, auto, auto, auto) noexcept {
