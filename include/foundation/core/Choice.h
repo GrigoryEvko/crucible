@@ -122,6 +122,7 @@
 #include <foundation/core/Record.h>
 #include <foundation/core/ScopeMint.h>
 #include <foundation/core/Side.h>
+#include <foundation/core/StatedValues.h>
 #include <foundation/core/TypeParts.h>
 #include <foundation/core/TypeWalk.h>
 #include <foundation/reflect/Annotation.h>
@@ -391,51 +392,6 @@ namespace detail {
 // True when niche<T> is the primary template, so T declares no niche.
 template <class T>
 concept UndeclaredNicheOf = ::foundation::reflect::carries_annotation(^^niche<T>, ^^UndeclaredNiche);
-
-// True when the member that the reflection names is a member of the class
-// itself, and not of a base class.  The caller names the member only when
-// the class has one public member of that name.  The test reads no list of
-// the members of the class, so a member function of the class whose return
-// type is deduced later, such as a function that names an Option of the
-// class, stays open.
-consteval bool is_own_member(std::meta::info member, std::meta::info type) {
-    return std::meta::parent_of(member) == std::meta::dealias(type);
-}
-
-// The own public members of the niche protocol that a class declares.
-template <class T>
-consteval bool declares_own_niche_empty() {
-    if constexpr (requires { &T::niche_empty; }) {
-        return is_own_member(^^T::niche_empty, ^^T);
-    } else {
-        return false;
-    }
-}
-
-template <class T>
-consteval bool declares_own_niche_test() {
-    if constexpr (requires { &T::is_niche_empty; }) {
-        return is_own_member(^^T::is_niche_empty, ^^T);
-    } else {
-        return false;
-    }
-}
-
-template <class T>
-consteval bool declares_own_niche_statement() {
-    if constexpr (requires { &T::is_niche_empty_never_built; }) {
-        return is_own_member(^^T::is_niche_empty_never_built, ^^T);
-    } else {
-        return false;
-    }
-}
-
-// A class that declares a member of the member protocol, also only the
-// statement is_niche_empty_never_built, so a statement with no member pair
-// declares a niche that is not well formed, and the payload gate refuses it.
-template <class T>
-concept NamesMemberNiche =
-    declares_own_niche_empty<T>() || declares_own_niche_test<T>() || declares_own_niche_statement<T>();
 
 // A type whose copy, move and end are those of its bytes, and whose copy
 // assignment does not throw.  The assignment can be user-provided, as the

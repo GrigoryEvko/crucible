@@ -80,6 +80,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/Equatable.h>
 #include <foundation/core/Owner.h>
+#include <foundation/core/StatedValues.h>
 #include <foundation/core/TypeWalk.h>
 #include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/TypeComponents.h>
@@ -186,26 +187,6 @@ template <class E>
             return first < set.count && set.sorted[first] == raw;
         }
     }
-}
-
-// True for an enumeration with at least one enumerator.
-[[nodiscard]] consteval bool has_enumerators(std::meta::info type) {
-    return std::meta::is_enum_type(type) && !std::meta::enumerators_of(type).empty();
-}
-
-// True for an enumeration with the mark open_values of foundation/ByteSeal.h:
-// each value of its underlying type is a value of it.
-[[nodiscard]] consteval bool is_open_enumeration_at(std::meta::info spelled) {
-    std::meta::info const type = std::meta::remove_cv(std::meta::dealias(spelled));
-    return std::meta::is_enum_type(type)
-        && !std::meta::annotations_of_with_type(type, ^^::foundation::core::open_values).empty();
-}
-
-// True for an enumeration with at least one enumerator and no mark
-// open_values: a value that names no enumerator is no value of it.
-[[nodiscard]] consteval bool is_closed_enumeration_at(std::meta::info spelled) {
-    std::meta::info const type = std::meta::remove_cv(std::meta::dealias(spelled));
-    return has_enumerators(type) && !is_open_enumeration_at(type);
 }
 
 // True when each value of a field of Width bits is a value of E: the

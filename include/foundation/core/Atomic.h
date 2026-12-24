@@ -263,6 +263,7 @@
 #include <foundation/core/AtomicWord.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Report.h>
+#include <foundation/core/StatedValues.h>
 #include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/Instance.h>
 
@@ -410,7 +411,7 @@ enum class WordStatement : unsigned char {
 // public member is_atomic_word_of_niche.  The caller makes sure that the
 // value declares a word.  A statement of a base class is refused.  The read
 // names the member and reads no list of the members of the class, for the
-// reason that is_own_member of Choice.h gives.
+// reason that is_own_member of StatedValues.h gives.
 template <class T>
 consteval WordStatement word_statement_in() {
     if constexpr (requires { &T::is_atomic_word_of_niche; }) {
