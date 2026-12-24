@@ -18,10 +18,12 @@ Claims
             give-back of a run there).  So the loop of one block reads one word
             of memory, the block of the run, and calls nothing.  A read of the
             owner entry, of the class or of a record of the slab in that loop
-            is a refusal.  One product gives the slot of a block and the check
-            of its first byte (the slot of an offset of
-            foundation/alloc/Metadata.h), so the loop holds at most
-            FLUSH_BLOCK_MULTIPLIES multiplies.  The other walk,
+            is a refusal.  One product and one turn give the slot of a block,
+            and one compare of that slot finds the end of the slab and an
+            address inside a slot (the slot of an offset of
+            foundation/alloc/Metadata.h).  So the loop holds at most
+            FLUSH_BLOCK_MULTIPLIES multiplies and at most FLUSH_BLOCK_LIMIT
+            instructions, with each check of a block.  The other walk,
             give_back_steps_, reads the records of the slab for each block, so
             it has no such claim.
 
@@ -66,8 +68,13 @@ FLUSH_PART = "give_back_stretches_"
 # instructions, and one more for a change of the register allocation.
 REFILL_BLOCK_LIMIT = 10
 # The loop of one block of the flush: one multiply of 64 by 64 bits for the
-# slot and the check of its first byte.
+# slot and the check of its first byte.  The loop is 18 instructions: the load
+# of the block with its copy, the offset, the multiply, the turn, the compare of
+# the slot, the word of the slot with its compare, the bit with its test and its
+# or, and the count with its compare.  One more is for a change of the register
+# allocation.
 FLUSH_BLOCK_MULTIPLIES = 1
+FLUSH_BLOCK_LIMIT = 19
 MULTIPLY_MNEMONICS = ("imul", "mul", "mulx")
 DROPPED_PREFIXES = ("-fplugin", "-fsanitize", "-fno-sanitize", "-DCRUCIBLE_QUARANTINE_ACTIVE")
 STEADY_LEVELS = ("-O2", "-O3")
@@ -187,6 +194,11 @@ def check_flush(flow) -> list[str]:
     first, last = block_runs[0]
     multiplies = sum(1 for index in range(first, last + 1) if flow.parts[0][index].mnemonic in MULTIPLY_MNEMONICS)
     problems: list[str] = []
+    if last - first + 1 > FLUSH_BLOCK_LIMIT:
+        problems.append(
+            f"the loop of one block of {FLUSH_PART} is {last - first + 1} instructions, and the limit is "
+            f"{FLUSH_BLOCK_LIMIT}"
+        )
     if multiplies > FLUSH_BLOCK_MULTIPLIES:
         problems.append(
             f"the loop of one block of {FLUSH_PART} holds {multiplies} multiplies, and the limit is "
@@ -241,8 +253,8 @@ def main(arguments: list[str]) -> int:
         return 1
     print(
         f"check_alloc_loops: the loop of one block of {REFILL_PART} holds no setcc and at most {REFILL_BLOCK_LIMIT} "
-        f"instructions, and the loop of one block of {FLUSH_PART} reads one word, holds at most "
-        f"{FLUSH_BLOCK_MULTIPLIES} multiply and calls nothing."
+        f"instructions, and the loop of one block of {FLUSH_PART} reads one word, holds at most {FLUSH_BLOCK_LIMIT} "
+        f"instructions with {FLUSH_BLOCK_MULTIPLIES} multiply and calls nothing."
     )
     return 0
 

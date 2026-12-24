@@ -97,9 +97,8 @@
 //   The rows of the stream subtract their warm rows: the refill and the flush
 //   of each block.  The refill loop is 9 instructions a block, with 6 ALU
 //   operations at 4 a cycle (section 2.9.8): 1.5 cycles.  Each flush checks
-//   each block, and its loop is 22 instructions, 18 macro-ops a block (a bt and
-//   its jb do not fuse), 3.00 cycles of dispatch.  The fixed work of one refill
-//   or flush adds the rest.
+//   each block, and its loop is 18 instructions a block, with 11 ALU operations:
+//   2.75 cycles.  The fixed work of one refill or flush adds the rest.
 //
 // Command
 //   python3 utils/bin/loop bench bench_alloc_fast_paths

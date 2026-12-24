@@ -25,14 +25,16 @@
 //
 //   The checks of the window, of the chunk and of the class run each time that a
 //   walk opens a slab, and the other checks run for each block (the checks of a
-//   release of foundation/alloc/HeapFront.h).  In a stretch, one compare of the
-//   offset of the block in the slab with the end of its last slot ends the
-//   stretch, and the checks of the next stretch decide what the block is.  Then
-//   one multiply gives the slot, and the low word of the same product checks the
-//   first byte of a slot (the slot of an offset of foundation/alloc/Metadata.h).
-//   One test of the bit finds a second release.  A second release of one block
-//   in one run finds the bit that the first one set, in the open word or in the
-//   bitmap.  Complexity: O(n) for n blocks, and the moves of the slab heaps.
+//   release of foundation/alloc/HeapFront.h).  In a stretch, one multiply and
+//   one turn give the quotient of the offset of the block in the slab (the slot
+//   of an offset of foundation/alloc/Metadata.h).  A quotient below the slots of
+//   the slab is the slot of the block.  Each other block ends the stretch: a
+//   block of another slab, and an address inside a slot.  The checks of the next
+//   stretch decide what the block is.  So one compare finds the end of a slab
+//   and a bad first byte.  One test of the bit finds a second release.  A second
+//   release of one block in one run finds the bit that the first one set, in the
+//   open word or in the bitmap.  Complexity: O(n) for n blocks, and the moves of
+//   the slab heaps.
 
 #include <foundation/alloc/HeapState.h>
 
@@ -243,8 +245,6 @@ struct detail::GiveBackDoor::RunFacts final {
     SlotFacts slots;
     // A medium slab is the whole chunk: the record of its unit 0.
     bool is_small;
-    // The bytes from the first byte of a slab to the end of its last slot.
-    std::uint64_t slot_span;
     std::uint64_t window_base;
     std::uint64_t window_bytes;
     SlabView slab_records;
@@ -256,12 +256,10 @@ struct detail::GiveBackDoor::RunFacts final {
     // The facts of a run of blocks of the class of the heap.  The sentinel gives
     // no block back, so the heap has an id.
     [[nodiscard, gnu::always_inline]] static inline RunFacts of(HeapState const& heap, SizeClass size_class) noexcept {
-        SlotFacts const slots = slot_facts_of(size_class);
         return RunFacts{
             .size_class = size_class,
-            .slots = slots,
+            .slots = slot_facts_of(size_class),
             .is_small = slab_kind_of(size_class) == SlabKind::small,
-            .slot_span = std::uint64_t{slots.slab_slots} * slots.slot_bytes,
             .window_base = static_cast<std::uint64_t>(heap.front_.window_base_),
             .window_bytes = heap.front_.window_bytes_,
             .slab_records = heap.slab_records_,
@@ -308,20 +306,26 @@ struct detail::GiveBackDoor::RunFacts final {
         return window_base + (std::uint64_t{slab.index().raw()} << kUnitShift);
     }
 
-    // The slot of a block at an offset in its slab.  An offset past the last
-    // slot ends the process, and so does an offset that is no first byte of a
-    // slot.  A slab has at most 4096 slots, so the word of a slot is below
-    // kSlabBitmapWords, and mask() of it gives the word itself.
+    // The quotient of the offset of a block from the first byte of a slab: the
+    // index of its slot, or slots.slab_slots or more for a block that is not the
+    // first byte of a slot of that slab (the slot of an offset of
+    // foundation/alloc/Metadata.h).
+    [[nodiscard, gnu::always_inline]] inline std::uint64_t quotient_of(AddressWord block,
+                                                                       std::uint64_t slab_address) const noexcept {
+        return slot_quotient(slots, core::ByteCount{static_cast<std::uint64_t>(block) - slab_address});
+    }
+
+    // The slot of a block in its slab.  A block that is not the first byte of a
+    // slot of the slab ends the process.  A slab has at most 4096 slots, so the
+    // word of a slot is below kSlabBitmapWords, and mask() of it gives the word
+    // itself.
     [[nodiscard, gnu::always_inline]] inline std::uint64_t slot_at(AddressWord block,
-                                                                   std::uint64_t in_slab) const noexcept {
-        if (in_slab >= slot_span) [[unlikely]] {
+                                                                   std::uint64_t slab_address) const noexcept {
+        std::uint64_t const quotient = quotient_of(block, slab_address);
+        if (quotient >= slots.slab_slots) [[unlikely]] {
             die_inside_slot(BadRelease{block, self, size_class});
         }
-        SlotProduct const product = slot_product(slots, core::ByteCount{in_slab});
-        if (!product.is_slot_start(slots)) [[unlikely]] {
-            die_inside_slot(BadRelease{block, self, size_class});
-        }
-        return product.slot();
+        return quotient;
     }
 
     // The word of a bitmap after the slot is free.  A slot that is free already
@@ -386,7 +390,7 @@ void detail::GiveBackDoor::give_back_stretches_(HeapState& heap, SizeClass size_
         auto const meta = facts.slab_records.at(slab);
         std::uint64_t const slab_address = facts.first_byte_of(slab);
         AddressWord block = first[index];
-        std::uint64_t slot = facts.slot_at(block, static_cast<std::uint64_t>(block) - slab_address);
+        std::uint64_t slot = facts.slot_at(block, slab_address);
         BitmapWordIndex open = BitmapWordIndex::mask(slot >> 6);
         auto bits = static_cast<std::uint64_t>(meta->bitmap_word(open));
         auto summary = static_cast<std::uint64_t>(meta->summary());
@@ -395,12 +399,12 @@ void detail::GiveBackDoor::give_back_stretches_(HeapState& heap, SizeClass size_
             bits = facts.with_free_slot(bits, block, slot);
             ++index;
             if (index == count) break;
-            // One compare ends the stretch: the next block lies outside the slots
-            // of this slab.  The checks of its own stretch decide what it is.
+            // One compare ends the stretch: the next block is not the first byte
+            // of a slot of this slab.  The checks of its own stretch decide what
+            // it is.
             block = first[index];
-            std::uint64_t const in_slab = static_cast<std::uint64_t>(block) - slab_address;
-            if (in_slab >= facts.slot_span) break;
-            slot = facts.slot_at(block, in_slab);
+            slot = facts.quotient_of(block, slab_address);
+            if (slot >= facts.slots.slab_slots) break;
             // A word holds 64 slots, so the word changes at most one time in 64
             // blocks in the order of their slots.
             std::uint64_t const word = slot >> 6;
@@ -425,8 +429,7 @@ void detail::GiveBackDoor::give_back_steps_(HeapState& heap, SizeClass size_clas
         AddressWord const block = first[index];
         SlabBuilt const slab = facts.slab_of(block);
         auto const meta = facts.slab_records.at(slab);
-        std::uint64_t const in_slab = static_cast<std::uint64_t>(block) - facts.first_byte_of(slab);
-        std::uint64_t const slot = facts.slot_at(block, in_slab);
+        std::uint64_t const slot = facts.slot_at(block, facts.first_byte_of(slab));
         BitmapWordIndex const word = BitmapWordIndex::mask(slot >> 6);
         auto const bits = static_cast<std::uint64_t>(meta->bitmap_word(word));
         meta->set_bitmap_word(word, SlotBits{facts.with_free_slot(bits, block, slot)});

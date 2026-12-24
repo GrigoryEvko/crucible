@@ -603,39 +603,47 @@ public:
 //   The flush of a bin finds the slot of each address that it gives back: the
 //   offset of the address from the first byte of its slab, over the bytes of
 //   the slot of the class.  A slot is not a power of two above 128 bytes, so
-//   each class holds a reciprocal in place of a division: c = ceil(2^F / d)
-//   for the slot of d bytes, with F = kSlotFractionBits = 47.  One product
-//   c * n for the offset n gives the two facts of the flush (Lemire, Kaser
-//   and Kurz, "Faster remainder by direct computation", 2019): its bits from
-//   F up are the index of the slot, and its low F bits are below c only when
-//   n is the first byte of a slot.  An offset lies below one chunk, n < 2^21,
-//   and a slot holds at least 16 bytes, so c <= 2^43 and c * n < 2^64.
-//   Write c * d = 2^F + e with 0 <= e < d, and n = q * d + r with 0 <= r < d.
-//   Then c * n = q * 2^F + q * e + r * c, and q * e < n < 2^21.  For r = 0 the
-//   low bits are q * e: zero for q = 0, and below c for q > 0, because then
-//   d <= n < 2^21 and c > 2^26.  For r > 0 they are q * e + r * c, at least c.
-//   They stay below 2^F: for d < 2^21, r * c <= 2^F + e - c and c > e + 2^21;
-//   for d >= 2^21, q = 0, c <= 2^26 and n * c < 2^47.  So the high bits are q
-//   in each case.  The check file of this header holds the bounds on c for
-//   each class.  A second test refuses an index past the slots of the slab.
-
-// The bits of the fraction of the reciprocal of a slot (the slot of an
-// offset), and their mask.
-inline constexpr std::uint32_t kSlotFractionBits = 47;
-inline constexpr std::uint64_t kSlotFractionMask = (std::uint64_t{1} << kSlotFractionBits) - 1;
+//   each class holds two facts in place of a division (Granlund and
+//   Montgomery, "Division by invariant integers using multiplication", 1994).
+//   Write the slot of d bytes as d = m * 2^s with m odd.  The inverse of the
+//   class is the word i with i * m = 1 modulo 2^64, and its shift is s.  The
+//   quotient of an offset n is the product n * i modulo 2^64, turned right by s
+//   bits.
+//
+//   For n = k * d below 2^64 the product is k * 2^s, so the quotient is k.  A
+//   product with an odd word maps the words of 64 bits one to one, and so does a
+//   turn.  Thus no other word n has the quotient k.  So a quotient below the
+//   slots of the slab proves that n is the first byte of the slot of that
+//   index.  An address inside a slot, after the last slot, before the slab or
+//   with a tag byte has a quotient at or above the slots.  One compare thus
+//   finds each of them.  The check file of this header holds the facts of this
+//   proof for each class.
 
 // The index of a slot in a slab: below the 4096 slots of the smallest class.
 using SlabSlotIndex = ::foundation::core::Index<kSlabBitmapWords * 64>;
 
 namespace detail {
 
-// The facts of the slot of one class: its reciprocal, its bytes and the
-// slots of its slab.
+// The facts of the slot of one class (the slot of an offset): the inverse of
+// the odd part of its bytes, its bytes, the slots of its slab, and the power of
+// two in its bytes.
 struct SlotFacts final {
-    std::uint64_t reciprocal = 0;
+    std::uint64_t inverse = 0;
     std::uint32_t slot_bytes = 0;
-    std::uint32_t slab_slots = 0;
+    std::uint16_t slab_slots = 0;
+    std::uint16_t shift = 0;
 };
+
+// The word whose product with an odd word is 1 modulo 2^64.  Each step of
+// Newton doubles the low bits that are right, and the start has three of them.
+// Complexity: O(1), five steps.
+[[nodiscard]] consteval std::uint64_t inverse_of_odd_(std::uint64_t odd) noexcept {
+    std::uint64_t inverse = odd;
+    for (int step = 0; step < 5; ++step) {
+        inverse *= 2 - odd * inverse;
+    }
+    return inverse;
+}
 
 // The facts of the classes 1 to 64, at the index of the class.  Index 0 names
 // no class, and its facts hold zero.
@@ -649,9 +657,12 @@ struct SlotFactTable final {
         SizeClass const size_class = SizeClass::of_key(key);
         std::size_t const row = size_class.row().raw();
         std::uint64_t const slot = slot_bytes(size_class).raw();
-        table.rows[row].reciprocal = ((std::uint64_t{1} << kSlotFractionBits) + slot - 1) / slot;
+        int const shift = ::foundation::core::countr_zero(slot);
+        std::uint32_t const slots = slab_slots(size_class);
+        table.rows[row].inverse = inverse_of_odd_(slot >> shift);
         table.rows[row].slot_bytes = static_cast<std::uint32_t>(slot);
-        table.rows[row].slab_slots = slab_slots(size_class);
+        table.rows[row].slab_slots = ::foundation::core::narrow<std::uint16_t>(slots).expect("a slab has 4096 slots");
+        table.rows[row].shift = static_cast<std::uint16_t>(shift);
     }
     return table;
 }
@@ -673,34 +684,16 @@ inline constexpr SlotFactTable kSlotFacts = build_slot_facts_();
     return kSlotFacts.rows[0];
 }
 
-// The product of an offset below one chunk and the reciprocal of the slot of
-// a class (the slot of an offset): the index of the slot that holds the
-// offset, and the test of its first byte.  slot_product makes one.  The word
-// proves nothing, so the type has no door: a word that slot_product did not
-// make gives a wrong slot, and no path reads memory through it.
-class SlotProduct final {
-public:
-    constexpr explicit SlotProduct(std::uint64_t word) noexcept : word_{word} {}
-
-    // The index of the slot that holds the offset.
-    [[nodiscard]] constexpr std::uint64_t slot() const noexcept { return word_ >> kSlotFractionBits; }
-
-    // True when the offset is the first byte of its slot, for the facts that
-    // made the product.
-    [[nodiscard]] constexpr bool is_slot_start(SlotFacts const& facts) const noexcept {
-        return (word_ & kSlotFractionMask) < facts.reciprocal;
-    }
-
-private:
-    std::uint64_t word_ = 0;
-};
-
-// The product of offset, below one chunk, and the reciprocal of the slot of
-// facts.  The flush calls it with the facts of its class in registers.
-// Complexity: O(1), one multiply.
-[[nodiscard]] constexpr SlotProduct slot_product(SlotFacts const& facts,
-                                                 ::foundation::core::ByteCount offset) noexcept {
-    return SlotProduct{offset.raw() * facts.reciprocal};
+// The quotient of an offset and the slot of facts (the slot of an offset): the
+// index of a slot of the slab when it is below facts.slab_slots, and else the
+// proof that the offset is the first byte of no slot of the slab.  Each word is
+// an offset, also one of an address before the slab.  The flush calls it with
+// the facts of its class in registers.  Complexity: O(1), one multiply and one
+// turn.
+[[nodiscard]] constexpr std::uint64_t slot_quotient(SlotFacts const& facts,
+                                                    ::foundation::core::ByteCount offset) noexcept {
+    return ::foundation::core::rotr(::foundation::core::wrapping_mul(std::uint64_t{offset.raw()}, facts.inverse),
+                                    facts.shift);
 }
 
 }  // namespace detail
@@ -708,15 +701,13 @@ private:
 // The slot whose first byte is offset bytes after the first byte of a slab of
 // the class, or none for an offset that is not the first byte of a slot of
 // the slab (the slot of an offset).  The type of the class proves its row.
-// Complexity: O(1), one multiply and three compares, with no division.
+// Complexity: O(1), one multiply, one turn and one compare, with no division.
 [[nodiscard]] constexpr ::foundation::core::Option<SlabSlotIndex>
 slot_at(SizeClass size_class, ::foundation::core::ByteCount offset) noexcept {
-    if (offset.raw() >= kSlabChunkBytes) return ::foundation::core::none;
     detail::SlotFacts const facts = detail::slot_facts_of(size_class);
-    detail::SlotProduct const product = detail::slot_product(facts, offset);
-    if (!product.is_slot_start(facts)) return ::foundation::core::none;
-    if (product.slot() >= facts.slab_slots) return ::foundation::core::none;
-    return SlabSlotIndex::check(product.slot());
+    std::uint64_t const quotient = detail::slot_quotient(facts, offset);
+    if (quotient >= facts.slab_slots) return ::foundation::core::none;
+    return SlabSlotIndex::check(quotient);
 }
 
 // The guard before the first section and after the last section of the

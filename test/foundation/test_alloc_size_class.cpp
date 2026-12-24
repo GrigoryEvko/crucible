@@ -13,8 +13,10 @@
 // Bytes that are a whole count of the alignment have the class of the bytes
 // alone, so a release needs no alignment.
 //
-// The slot of an offset of foundation/alloc/Metadata.h gives the slot of a
-// division at each offset of a small slab and at each bound of each class.
+// The slot of an offset of foundation/alloc/Metadata.h is right at each offset of
+// one slab of each class.  It names no slot for a word outside the slab: an
+// address before the slab, a first byte of a slot with one other bit, and each
+// word of a Philox sequence that a division refuses.
 //
 // The decode of each byte at run time gives a class for 1 to 64 only, and
 // each key of 0 to 63 gives the class of its number plus one.
@@ -24,6 +26,7 @@
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <foundation/core/Philox.h>
 #include <foundation/effects/Effect.h>
 
 #include <cstddef>
@@ -162,35 +165,40 @@ constexpr std::size_t kNoSlot = ~std::size_t{0};
         .raw();
 }
 
-// The slot by a division, the oracle outside the reciprocal under test.
+// The slot by a division, the oracle outside the inverse under test.
 [[nodiscard]] std::size_t reference_slot(std::uint8_t value, std::size_t offset) noexcept {
     std::size_t const slot = alloc::slot_bytes(class_of(value)).raw();
-    if (offset >= alloc::kSlabChunkBytes) return kNoSlot;
     if (offset % slot != 0) return kNoSlot;
     if (offset / slot >= alloc::slab_slots(class_of(value))) return kNoSlot;
     return offset / slot;
 }
 
-// The slot of an offset of foundation/alloc/Metadata.h: each offset of the
-// slab of each small class, and for each class each bound of a slot, the
-// byte below it and the byte above it, up to the first bound past the slots.
-// Complexity: O(32 * 2^16 + 64 * 4097 * 3).
-void test_each_offset_has_its_slot(TestRunnerCtx const& test) {
-    std::size_t mismatches = 0;
-    for (std::uint8_t value = 1; value <= alloc::kLastSmallClass; ++value) {
-        for (std::size_t offset = 0; offset < alloc::kSlabUnitBytes; ++offset) {
-            if (run_time_slot(value, offset) != reference_slot(value, offset)) ++mismatches;
+// The offsets of one slab of the class with a wrong slot.  The first byte of a slot
+// has the index of the slot, and each other offset has none.  The walk knows the
+// first bytes from their order, so it needs no division.  Complexity: O(slab).
+[[nodiscard, gnu::noinline]] std::size_t count_wrong_slots(std::uint8_t value, std::size_t slab) noexcept {
+    alloc::SizeClass const size_class = class_of(value);
+    std::size_t const slot = alloc::slot_bytes(size_class).raw();
+    std::size_t const slots = alloc::slab_slots(size_class);
+    std::size_t wrong = 0;
+    std::size_t offset = 0;
+    for (std::size_t index = 0; index < slots; ++index) {
+        std::size_t const end = index + 1 == slots ? slab : offset + slot;
+        if (run_time_slot(value, offset) != index) ++wrong;
+        for (++offset; offset < end; ++offset) {
+            if (alloc::slot_at(size_class, ByteCount{offset}).is_some()) ++wrong;
         }
     }
+    return wrong;
+}
+
+// The slot of an offset of foundation/alloc/Metadata.h, at each offset of one slab
+// of each class.  Complexity: O(32 * 2^16 + 32 * 2^21).
+void test_each_offset_has_its_slot(TestRunnerCtx const& test) {
+    std::size_t mismatches = 0;
     for (std::uint8_t value = 1; value <= alloc::kSizeClassCount; ++value) {
-        std::size_t const slot = alloc::slot_bytes(class_of(value)).raw();
-        std::size_t const slots = alloc::slab_slots(class_of(value));
-        for (std::size_t index = 0; index <= slots; ++index) {
-            std::size_t const bound = index * slot;
-            if (bound != 0 && run_time_slot(value, bound - 1) != reference_slot(value, bound - 1)) ++mismatches;
-            if (run_time_slot(value, bound) != reference_slot(value, bound)) ++mismatches;
-            if (run_time_slot(value, bound + 1) != reference_slot(value, bound + 1)) ++mismatches;
-        }
+        bool const is_small = value <= alloc::kLastSmallClass;
+        mismatches += count_wrong_slots(value, is_small ? alloc::kSlabUnitBytes : alloc::kSlabChunkBytes);
     }
     CRUCIBLE_TEST_ASSERT(test, mismatches == 0);
     CRUCIBLE_TEST_ASSERT(test, run_time_slot(1, 0) == 0);
@@ -199,6 +207,40 @@ void test_each_offset_has_its_slot(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, run_time_slot(9, 161) == kNoSlot);
     CRUCIBLE_TEST_ASSERT(test, run_time_slot(alloc::kSizeClassCount, 0) == 0);
     CRUCIBLE_TEST_ASSERT(test, run_time_slot(alloc::kSizeClassCount, alloc::kSlabChunkBytes) == kNoSlot);
+}
+
+// The words of the Philox sequence for each class, and its key.
+constexpr std::size_t kDrawnWords = 4096;
+constexpr std::uint64_t kOffsetKey = 0x534C4F54;
+
+// The slot of a word that is no offset of a slab, for each class: the distance of
+// an address before the slab, each first byte of a slot with one bit changed,
+// which holds the tag bytes, and the words of a Philox sequence.  The division
+// tells which of them is a first byte of a slot.  Complexity: O(slots * 66 +
+// kDrawnWords) for each class.
+void test_word_outside_a_slab_has_no_slot(TestRunnerCtx const& test) {
+    std::size_t mismatches = 0;
+    auto const compare = [&mismatches](std::uint8_t value, std::uint64_t offset) noexcept {
+        if (run_time_slot(value, offset) != reference_slot(value, offset)) ++mismatches;
+    };
+    for (std::uint8_t value = 1; value <= alloc::kSizeClassCount; ++value) {
+        std::uint64_t const slot = alloc::slot_bytes(class_of(value)).raw();
+        std::uint64_t const slots = alloc::slab_slots(class_of(value));
+        for (std::uint64_t index = 0; index < slots; ++index) {
+            if (run_time_slot(value, 0 - (index + 1) * slot) != kNoSlot) ++mismatches;
+            if (run_time_slot(value, (slots + index) * slot) != kNoSlot) ++mismatches;
+            for (std::uint32_t bit = 0; bit < 64; ++bit) {
+                compare(value, (index * slot) ^ (std::uint64_t{1} << bit));
+            }
+        }
+        for (std::size_t drawn = 0; drawn < kDrawnWords; ++drawn) {
+            ::foundation::core::Philox4x32::Counter const block =
+                ::foundation::core::Philox4x32::generate(value * kDrawnWords + drawn, kOffsetKey);
+            std::uint64_t const high = block.at(::foundation::core::index<0>());
+            compare(value, (high << 32) | block.at(::foundation::core::index<1>()));
+        }
+    }
+    CRUCIBLE_TEST_ASSERT(test, mismatches == 0);
 }
 
 // The decode of each byte that the loop gives at run time: a class for 1 to
@@ -239,6 +281,7 @@ int main() {
     test_each_alignment_has_its_class(test);
     test_rounded_bytes_need_no_alignment(test);
     test_each_offset_has_its_slot(test);
+    test_word_outside_a_slab_has_no_slot(test);
     test_each_byte_decodes_to_its_class(test);
     return 0;
 }

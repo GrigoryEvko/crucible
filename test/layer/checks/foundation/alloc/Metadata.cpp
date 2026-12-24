@@ -129,22 +129,29 @@ static_assert(!std::is_default_constructible_v<ChunkVoucher>);
 static_assert(ChunkView::kStride == kChunkMetaBytes && SlabView::kStride == kSlabMetaBytes);
 
 // The slot of an offset: the first byte of a slot gives its index, a byte
-// inside a slot and the first byte past the slots of a slab give none, and
-// the reciprocal of each class fits the bound of its proof.
+// inside a slot, the first byte past the slots of a slab, a byte before the
+// slab and an offset with a tag byte give none.
 static_assert(
     slot_at(SizeClass::constant<9>(), core::ByteCount{320}).value_or(SlabSlotIndex{core::StaticIndex<0>{}}).raw() == 2);
 static_assert(slot_at(SizeClass::constant<9>(), core::ByteCount{321}).is_none());
 static_assert(slot_at(SizeClass::constant<9>(), core::ByteCount{409 * 160}).is_none());
 static_assert(slot_at(SizeClass::constant<1>(), core::ByteCount{kSlabUnitBytes - 16}).is_some());
-static_assert(detail::kSlotFacts.rows[1].reciprocal == (std::uint64_t{1} << 43));
-// The bounds of the proof: c <= 2^43, so a product of an offset below one
-// chunk fits 64 bits, and c > 2^26 for a slot below one chunk, else c <= 2^26.
+static_assert(slot_at(SizeClass::constant<9>(), core::ByteCount{0 - std::size_t{160}}).is_none());
+static_assert(slot_at(SizeClass::constant<9>(), core::ByteCount{(std::size_t{1} << 56) + 320}).is_none());
+static_assert(detail::kSlotFacts.rows[1].inverse == 1 && detail::kSlotFacts.rows[1].shift == 4);
+static_assert(sizeof(detail::SlotFacts) == 16);
+// The facts of the proof, for each class (the slot of an offset).  The slot is
+// an odd part times a power of two, and the inverse has the product 1 with the
+// odd part.  So the quotient of k slots is k while k slots are below 2^64, and the
+// slots of a slab are.  The product and the turn map the words one to one, so no
+// other word has a quotient below the slots of the slab.
 static_assert([] consteval {
     for (std::uint32_t value = 1; value <= kSizeClassCount; ++value) {
         detail::SlotFacts const facts = detail::kSlotFacts.rows[value];
-        if (facts.reciprocal > (std::uint64_t{1} << 43)) return false;
-        bool const is_below_chunk = facts.slot_bytes < kSlabChunkBytes;
-        if (is_below_chunk != (facts.reciprocal > (std::uint64_t{1} << 26))) return false;
+        std::uint64_t const odd = std::uint64_t{facts.slot_bytes} >> facts.shift;
+        if ((odd & 1U) == 0 || (odd << facts.shift) != facts.slot_bytes) return false;
+        if (core::wrapping_mul(odd, facts.inverse) != 1) return false;
+        if (facts.slab_slots == 0 || facts.slab_slots > ~std::uint64_t{0} / facts.slot_bytes) return false;
     }
     return true;
 }());
