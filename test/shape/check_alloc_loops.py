@@ -18,14 +18,14 @@ Claims
             give-back of a run there).  So the loop of one block reads one word
             of memory, the block of the run, and calls nothing.  A read of the
             owner entry, of the class or of a record of the slab in that loop
-            is a refusal.  One product and one turn give the slot of a block,
-            and one compare of that slot finds the end of the slab and an
-            address inside a slot (the slot of an offset of
-            foundation/alloc/Metadata.h).  So the loop holds at most
+            is a refusal.  One product and one turn give the place of a block
+            in the open word of the bitmap, and one compare of that place finds
+            the end of the word, the end of the slab and an address inside a
+            slot (the checks of a block there).  So the loop holds at most
             FLUSH_BLOCK_MULTIPLIES multiplies and at most FLUSH_BLOCK_LIMIT
-            instructions, with each check of a block.  The other walk,
-            give_back_steps_, reads the records of the slab for each block, so
-            it has no such claim.
+            instructions, with each check of a block.  The other walks,
+            give_back_spread_ and give_back_steps_, read the records of the
+            slab for each block, so they have no such claim.
 
 Compile
     Each source compiles with its own command of the compile database of the
@@ -68,13 +68,12 @@ FLUSH_PART = "give_back_stretches_"
 # instructions, and one more for a change of the register allocation.
 REFILL_BLOCK_LIMIT = 10
 # The loop of one block of the flush: one multiply of 64 by 64 bits for the
-# slot and the check of its first byte.  The loop is 18 instructions: the load
+# slot and the check of its first byte.  The loop is 14 instructions: the load
 # of the block with its copy, the offset, the multiply, the turn, the compare of
-# the slot, the word of the slot with its compare, the bit with its test and its
-# or, and the count with its compare.  One more is for a change of the register
-# allocation.
+# the place, the bit with its test and its or, and the step with its compare, and
+# the three branches.  One more is for a change of the register allocation.
 FLUSH_BLOCK_MULTIPLIES = 1
-FLUSH_BLOCK_LIMIT = 19
+FLUSH_BLOCK_LIMIT = 15
 MULTIPLY_MNEMONICS = ("imul", "mul", "mulx")
 DROPPED_PREFIXES = ("-fplugin", "-fsanitize", "-fno-sanitize", "-DCRUCIBLE_QUARANTINE_ACTIVE")
 STEADY_LEVELS = ("-O2", "-O3")

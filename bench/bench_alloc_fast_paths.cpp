@@ -97,8 +97,11 @@
 //   The rows of the stream subtract their warm rows: the refill and the flush
 //   of each block.  The refill loop is 9 instructions a block, with 6 ALU
 //   operations at 4 a cycle (section 2.9.8): 1.5 cycles.  Each flush checks
-//   each block, and its loop is 18 instructions a block, with 11 ALU operations:
-//   2.75 cycles.  The fixed work of one refill or flush adds the rest.
+//   each block (the checks of a block of src/foundation/alloc/Flush.cpp).  Its
+//   loop for blocks in their order is 14 instructions a block, with 9 ALU
+//   operations: 2.25 cycles.  Its loop for blocks shuffled over one slab is 21
+//   instructions a block, with 13 ALU operations: 3.25 cycles.  The fixed work
+//   of one refill or flush adds the rest.
 //
 // Command
 //   python3 utils/bin/loop bench bench_alloc_fast_paths
