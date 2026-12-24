@@ -59,8 +59,9 @@
 //   access, each atomic operation and each fence into a call, and the runtime
 //   defines these calls.  So the test runs the code of the product as it is, and only
 //   the pause of a spin knows the checker.
-//   The futex door, malloc and free, and the hooks for the end of a thread are calls
-//   of the runtime too (test/model/Doors.cpp).  So is the pause of a spin in the unit
+//   The futex door, the raw futex wake and wait of a word of the base, malloc and free,
+//   and the hooks for the end of a thread are calls of the runtime too
+//   (test/model/Doors.cpp).  So is the pause of a spin in the unit
 //   of the test (CRUCIBLE_SPIN_PAUSE of foundation/Platform.h).  A spin inside a
 //   library of the base has the pause of the core, and it ends an execution with too
 //   many steps.

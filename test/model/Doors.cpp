@@ -18,6 +18,7 @@
 #include <foundation/Quarantine.h>
 #include <foundation/core/Text.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/FutexWords.h>
 #include <foundation/os/Syscall.h>
 #include <foundation/os/Vdso.h>
 
@@ -81,6 +82,31 @@ void refuse_in_execution(::fixy::TextView call) noexcept {
 // of a contract that does not hold is such a write.
 void refuse_system_call(os::Syscall call) noexcept {
     if (call != os::Syscall::write) refuse_in_execution(core::enum_name_text(call));
+}
+// The wake and the wait of a word of the process through the raw system call, as
+// src/foundation/os/WakeWord.cpp makes them.  They are the two calls of the futex door
+// with the answers of the kernel, so the runtime takes them.
+[[nodiscard]] bool is_raw_futex(os::Syscall call, os::Word operation) noexcept {
+    return model::detail::is_running_() && call == os::Syscall::futex
+        && (operation.bits() == os::kFutexWakePrivate || operation.bits() == os::kFutexWaitBitsetPrivate);
+}
+[[nodiscard]] long raw_futex_in_execution(os::Word word, os::Word operation, os::Word value, os::Word deadline,
+                                          model::Site site) noexcept {
+    model::Address const address{word.bits()};
+    std::uint32_t const count =
+        ::fixy::narrow<std::uint32_t>(value.bits()).expect("a futex word and a count of waiters have 32 bits");
+    if (operation.bits() == os::kFutexWakePrivate) return model::detail::futex_wake_(address, count, site);
+    switch (model::detail::futex_wait_(address, count, deadline.bits() != 0, site)) {
+        case model::SleepEnd::word_changed:
+            return -static_cast<long>(os::Errno::eagain);
+        case model::SleepEnd::interrupted:
+            return -static_cast<long>(os::Errno::eintr);
+        case model::SleepEnd::deadline_passed:
+            return -static_cast<long>(os::Errno::etimedout);
+        case model::SleepEnd::woken:
+        default:
+            return 0;
+    }
 }
 // The size of a checked copy into an object of capacity bytes.
 [[nodiscard]] std::size_t size_that_fits(std::size_t size, std::size_t capacity) noexcept {
@@ -182,8 +208,10 @@ CRUCIBLE_MODEL_WRAP(int, __cxa_thread_atexit_impl,
 CRUCIBLE_MODEL_WRAP(long, CRUCIBLE_MODEL_ISSUE,
                     (os::Syscall call, os::Word first, os::Word second, os::Word third, os::Word fourth, os::Word fifth,
                      os::Word sixth)) {
-    return (refuse_system_call(call),
-            CRUCIBLE_MODEL_REAL(CRUCIBLE_MODEL_ISSUE)(call, first, second, third, fourth, fifth, sixth));
+    return is_raw_futex(call, second)
+             ? raw_futex_in_execution(first, second, third, fourth, CRUCIBLE_MODEL_SITE)
+             : (refuse_system_call(call),
+                CRUCIBLE_MODEL_REAL(CRUCIBLE_MODEL_ISSUE)(call, first, second, third, fourth, fifth, sixth));
 }
 
 // The other functions of the base and of the C library that take state from outside
