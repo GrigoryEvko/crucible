@@ -5,6 +5,7 @@
 // the kind and the ring have one.
 //
 //   test_a_ring<Doors>()   walks each kind through Doors<Item>
+//   SideDoors<Ring>        the doors of a ring whose two sides hold a position each
 //
 // The doors of a ring copy an item in different ways, and a copy can refuse a kind at compile
 // time.  So the walk mostly shows that each pair of a ring and a kind compiles.  It then
@@ -24,6 +25,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace fixy_test {
 
@@ -42,6 +44,38 @@ struct ItemsOwner final {
     template <class Ring>
     [[nodiscard]] static typename Ring::LaneProof first_lane() noexcept {
         return typename Ring::LaneProof{Ring::lane_index::mask(0)};
+    }
+};
+
+// The doors of a ring of one producer and one consumer whose sides hold their positions.
+template <class Ring>
+struct SideDoors final {
+    using Item = typename Ring::value_type;
+    using ProducerProof = typename Ring::producer_proof;
+    using ConsumerProof = typename Ring::consumer_proof;
+    Ring ring{};
+    typename Ring::ProducerPosition producer{ring.open_producer(ItemsOwner::prove<ProducerProof>())};
+    typename Ring::ConsumerPosition consumer{ring.open_consumer(ItemsOwner::prove<ConsumerProof>())};
+
+    [[nodiscard]] bool push(Item const& item) noexcept {
+        return ring.try_push_proven(ItemsOwner::prove<ProducerProof>(), producer, item);
+    }
+    [[nodiscard]] std::size_t push_batch(::fixy::View<Item const> items) noexcept {
+        return ring.try_push_batch_proven(ItemsOwner::prove<ProducerProof>(), producer, items);
+    }
+    [[nodiscard]] ::fixy::Option<Item> pop() noexcept {
+        return ring.try_pop_proven(ItemsOwner::prove<ConsumerProof>(), consumer);
+    }
+    template <std::size_t Count>
+    [[nodiscard]] auto pop_batch() noexcept {
+        return ::fixy::build_fixed_array<Item, Count>(
+            [&from = ring, &own = consumer](auto run) noexcept -> std::size_t {
+                return from.try_pop_batch_proven(ItemsOwner::prove<ConsumerProof>(), own, std::move(run));
+            });
+    }
+    template <class Body>
+    [[nodiscard]] std::size_t visit(Body&& body) noexcept {
+        return ring.try_visit_proven(ItemsOwner::prove<ConsumerProof>(), consumer, std::forward<Body>(body));
     }
 };
 
@@ -86,15 +120,17 @@ struct RingWalk final {
             popped += count;
         }
     }
-    // Visits until the ring is empty.
+    // Visits until the ring is empty.  A visit can call the body more than one time, such as
+    // for each line of a StreamRing.
     void visit_all() {
         while (popped != pushed) {
-            std::uint64_t const from = popped;
-            bool is_same = false;
-            std::size_t const count = doors.visit([from, &is_same](::fixy::View<Item const> items) noexcept {
-                is_same = foundation_test::are_made_from<Kind>(items, from);
+            std::uint64_t next = popped;
+            bool is_same = true;
+            std::size_t const count = doors.visit([&next, &is_same](::fixy::View<Item const> items) noexcept {
+                is_same = is_same && foundation_test::are_made_from<Kind>(items, next);
+                next += items.size();
             });
-            CRUCIBLE_TEST_ASSERT(kRingTest, count != 0 && is_same);
+            CRUCIBLE_TEST_ASSERT(kRingTest, count != 0 && is_same && next == popped + count);
             popped += count;
         }
     }

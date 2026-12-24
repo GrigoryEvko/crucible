@@ -5743,6 +5743,8 @@ set_tests_properties(test_concurrent_rings PROPERTIES PROCESSORS 64)
 # Each ring with each kind of item of test/foundation/ring_items.h, on one thread.  Each ring
 # has a unit of its own, so an edit of one ring compiles one of them.
 fixy_test(test_ring_items_spsc)
+fixy_test(test_ring_items_stream)
+fixy_test(test_ring_items_wire)
 fixy_test(test_ring_items_mpsc)
 fixy_test(test_ring_items_mpmc)
 fixy_test(test_ring_items_lane)
@@ -5946,6 +5948,9 @@ fixy_neg_compile_test(neg_stream_ring_of_a_void_owner
 fixy_neg_compile_test(neg_stream_ring_of_a_signal
   "neg_stream_ring_of_a_signal\\.cpp:[0-9]+:[0-9]+: error: template constraint failure"
   "the expression .!\\(SignalElement<T>\\) \\[with T = .*StartSignal\\]. evaluated to .false.")
+fixy_neg_compile_test(neg_stream_ring_of_an_option
+  "neg_stream_ring_of_an_option\\.cpp:[0-9]+:[0-9]+: error: template constraint failure"
+  "the expression .!\\(holds_sum_tag_v<T>\\) \\[with T = foundation::core::Option<long unsigned int>\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_stream_ring_position_copied
   "use of deleted function .fixy::concurrent::StreamRing<T, Capacity, Owner, Where>::ConsumerPosition::ConsumerPosition\\(const "
   "a ring has one consumer, and a copy of its position is a second")
