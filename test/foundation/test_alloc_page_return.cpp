@@ -829,9 +829,10 @@ void heaps_give_pages_of_one_extent_back(TestRunnerCtx const& test) {
             for (std::size_t round = 0; round < kRounds; ++round) {
                 for (PageIndex const index : core::IndexRange<kPages>{})
                     blocks.set(index, heap.take(page_class));
-                for (std::size_t const released : {std::size_t{1}, std::size_t{0}}) {
+                // The odd pages go back first, and then the even ones.
+                for (core::Index<2> const half : core::IndexRange<2>{}) {
                     for (PageIndex const index : core::IndexRange<kPages>{})
-                        if (index.raw() % 2 == released) heap.release(page_class, blocks.at(index));
+                        if (index.raw() % 2 != half.raw()) heap.release(page_class, blocks.at(index));
                     heap.flush();
                     heap.step();
                     heap.step();
