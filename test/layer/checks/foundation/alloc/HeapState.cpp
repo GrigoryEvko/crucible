@@ -17,11 +17,15 @@ namespace foundation::alloc {
 // with its stub envelope and the line of the returned blocks, one line with the
 // views of the records, the active classes, the envelopes of the heap and the
 // fields of the life of a heap, the empty slab heaps, the slab heaps of the large
-// runs, the lists of the waiting envelopes, and the spare bytes to the end of line
-// 91.  NamedBytes names each byte from offset 0 to the end, and has_probe_shape
-// gives the places of the design probe.
+// runs, the lists of the waiting envelopes, the epoch and the rest of the page
+// step, and the spare bytes to the end of line 91.  NamedBytes names each byte from
+// offset 0 to the end, and has_probe_shape gives the places of the design probe.
 static_assert(sizeof(HeapState) == 5824 && alignof(HeapState) == 64);
 static_assert(::foundation::reflect::NamedBytes<HeapState> && HeapState::has_probe_shape());
+// The slices of a page step come between two ticks.  Each slice looks at one chunk
+// or more, so a step ends, and it gives back at most one run (the page steps).
+static_assert(kPageSliceGap < kHeapTickPeriod && kPageSlice.runs == 1);
+static_assert(kPageSlice.chunks != 0 && kPageSlice.map_entries != 0);
 // A pointer to the front of a claimed heap casts to a pointer to its state
 // (HeapState::behind), because the front is the first member of a class with a
 // standard layout.

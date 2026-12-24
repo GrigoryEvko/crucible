@@ -4282,7 +4282,8 @@ target_link_libraries(test_alloc_large_runs PRIVATE fixy)
 # The give-back of the free pages of a heap (foundation/alloc/FreePages.h): for each
 # class, the second step gives back each page that only free blocks used, a live
 # block keeps its bytes, a refused page goes back later, and the steps change no
-# address that a later take gives.
+# address that a later take gives.  A heap runs one step for each flip of the purge
+# epoch, from its next tick or from the end of a task on.
 foundation_test(test_alloc_page_return)
 target_link_libraries(test_alloc_page_return PRIVATE fixy)
 # The addresses of the blocks of a heap: random takes and releases of all 64

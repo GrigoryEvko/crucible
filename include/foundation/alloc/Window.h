@@ -624,6 +624,10 @@ public:
         return purge_step_();
     }
 
+    // The count of the flips of the purge, modulo 2^32 (the purge).  Two reads that
+    // differ have a flip between them.  One acquire load.
+    [[nodiscard]] std::uint32_t purge_epoch() const noexcept { return dirty_epoch_.load_acquire(); }
+
     // The decommits of runs that the kernel refused in the life of the source
     // (the back-off of the purge).  One acquire load.
     [[nodiscard]] ::foundation::core::ElementCount refused_decommits() const noexcept {

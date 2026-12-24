@@ -137,6 +137,9 @@ class HeapState;
 struct HeapTickTag final {};
 using HeapTick = ::foundation::core::Stamp<HeapTickTag, std::uint64_t>;
 
+// The slow paths of a heap from one tick to the next (the ticks).
+inline constexpr std::uint64_t kHeapTickPeriod = 1024;
+
 namespace detail {
 
 // The door of a HeapScope to the fast paths (the raw doors): the allocation of
@@ -337,7 +340,9 @@ private:
     // The slots of the outbox that hold an open envelope, so a flush of an
     // outbox with none open is one load (foundation/alloc/Outbox.h).
     std::uint32_t open_envelopes_ = 0;
-    std::uint32_t open_envelopes_padding_ = 0;
+    // The low 32 bits of the count of the slow paths at the next event: the next
+    // tick, or the next slice of a page step when that comes first (the ticks).
+    std::uint32_t next_event_{kHeapTickPeriod};
     // The slow paths of the heap since its claim (the ticks).
     HeapTick ticks_{};
     // The bin of each class, at the index of the class.  Index 0 names no

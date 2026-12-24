@@ -174,6 +174,20 @@
 //   The slow paths record the active classes in active_classes_, and the
 //   fast paths record nothing, so they do not change.
 //
+// Page steps
+//   A heap gives its free pages back to the kernel once for each flip of the
+//   purge epoch of the chunk source (the free pages of
+//   foundation/alloc/FreePages.h).  The heap reads the epoch at each tick and at
+//   each flush of its outbox, such as the one at a task boundary of a pool.  The
+//   first read of a new epoch starts a step.  A step runs in slices of kPageSlice,
+//   and the next slice comes kPageSliceGap slow paths later, so a refill waits for
+//   at most one decommit.  A step with a rest goes on through a flip, and the next
+//   step starts after it.
+//   The purger of the process flips the epoch by its clock, so the turn of a step
+//   is not the same in each run.  A step moves no block and changes no slab heap,
+//   so each address that a take gives stays the same (DetSafe).  Each act that can
+//   change an address stays with the count of the tick.
+//
 // Sentinel heap
 //   The cell of a thread before its claim names the sentinel front of
 //   foundation/alloc/HeapFront.h, which has no state behind it.  So
@@ -293,8 +307,10 @@ inline constexpr bool kWordsPassTheBitmap = true;
 inline constexpr bool kWordsPassTheBitmap = false;
 #endif
 
-// The slow paths of a heap from one tick to the next (the ticks).
-inline constexpr std::uint64_t kHeapTickPeriod = 1024;
+// The most work of one slice of a page step on a running thread, and the slow
+// paths from one slice to the next (the page steps).
+inline constexpr PageSliceBound kPageSlice{.map_entries = 512, .chunks = 1, .runs = 1};
+inline constexpr std::uint64_t kPageSliceGap = 16;
 
 // The classes of a heap with a refill or a flush in the period of a tick, at
 // the key of each class (the ticks).
@@ -657,7 +673,8 @@ private:
     // outbox, and never touches the block.  A slot of another key and a full
     // envelope take the cold post, which sends the open envelope to the inbox
     // of its owner with one exchange and opens an envelope of the key.  So no
-    // path takes a lock, waits or calls the kernel.  An address outside the
+    // path takes a lock or waits.  The cold post is a slow path, so it can run a
+    // slice of a page step (the page steps).  An address outside the
     // window reads no entry of the map: it takes the cold post, which claims
     // a heap for the sentinel and ends the process for each other heap.  So
     // no foreign address reaches a bin, where the next allocation of its
@@ -748,18 +765,31 @@ private:
     // for size, whose copy of the newer half takes two branches for each word.
     [[gnu::noinline]] void flush_bin_(SizeClass size_class, AddressWord word) noexcept;
 
-    // Counts one slow path, and runs the tick at each kHeapTickPeriod-th one
-    // (the ticks).  Each slow path of a claimed heap calls it first.
-    // Complexity: O(1) between two ticks.
+    // Counts one slow path, and runs the event at its count: the tick at each
+    // kHeapTickPeriod-th one, and the slices of a page step (the ticks, the page
+    // steps).  Each slow path of a claimed heap calls it first.  The count grows by
+    // one, and the next event is at most kHeapTickPeriod ahead, so one compare of
+    // 32 bits meets each event.  Complexity: O(1) between two events.
     // The class of the slow path, a refill or a flush of its bin, is active
     // in the period of the tick.  A post names no class.
     void count_slow_path_(::foundation::core::Option<SizeClass> active) noexcept {
         note_active_(active);
         front_.ticks_ = front_.ticks_.advanced(std::uint64_t{1});
-        if (front_.ticks_.word() % kHeapTickPeriod == 0) [[unlikely]] {
-            tick_(active);
+        std::uint32_t const count = ::foundation::core::wrapping_narrow<std::uint32_t>(front_.ticks_.word());
+        if (count == front_.next_event_) [[unlikely]] {
+            run_event_(active);
         }
     }
+
+    // The event at the count of the slow paths (Remote.cpp): the tick when its
+    // period is over, and then the next slice of the page step.
+    [[gnu::cold, gnu::noinline]] void run_event_(::foundation::core::Option<SizeClass> active) noexcept;
+
+    // One slice of the page step of the heap (PageStep.cpp, the page steps): the
+    // first slice of a step when the epoch of the source is new and no step has a
+    // rest, else the next slice of a rest, else nothing.  Then it sets the next
+    // event.  Complexity: kPageSlice.
+    [[gnu::cold, gnu::noinline]] void run_page_slice_() noexcept;
 
     // Puts the class, when there is one, into the active classes of the
     // period, at its key.  Complexity: O(1).
@@ -1012,9 +1042,12 @@ private:
     // the link of the first one, and each one links the next through
     // next_listed.  Index 0 names no class.
     EnvelopeLink waiting_[kLastWaitingClass + 1]{};
-    std::uint32_t waiting_padding_ = 0;
+    // The epoch of the source at the start of the last page step, and the rest of
+    // that step (the page steps).
+    std::uint32_t page_epoch_ = 0;
+    PageCursor page_cursor_{};
     // The bytes to the end of the last cache line.
-    std::uint8_t tail_spare_[24]{};
+    std::uint8_t tail_spare_[20]{};
 };
 
 namespace detail {

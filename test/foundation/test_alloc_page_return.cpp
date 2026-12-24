@@ -20,6 +20,8 @@
 //   - A step that stops in the first area of the first chunk goes on from there.
 //   - The same Philox order of takes and releases gives the same addresses with
 //     steps in the middle and with none, and each live block keeps its bytes.
+//   - A heap runs one step of its own for each flip of the purge epoch, from its
+//     next tick on, and none with no flip.  The end of a task starts the step too.
 //
 // The test reads the frames of a page in /proc/self/pagemap: a page has a frame
 // when it is present or in the swap.  It looks only at pages that its blocks used,
@@ -30,6 +32,7 @@
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Metadata.h>
+#include <foundation/alloc/Outbox.h>
 #include <foundation/alloc/Root.h>
 #include <foundation/alloc/Window.h>
 #include <foundation/heap/RawHeap.h>
@@ -214,6 +217,31 @@ public:
         CRUCIBLE_TEST_ASSERT(test_ctx(), !step_slice(alloc::PageCursor{}, alloc::kWholePageStep).has_rest());
     }
 
+    // Takes and releases blocks of the smallest class until the heap counted count
+    // more slow paths.  The last releases add at most some more.
+    void run_slow_paths(std::uint64_t count) noexcept {
+        alloc::SizeClass const smallest = class_of(1);
+        std::uint64_t const target = heap_.ticks().word() + count;
+        core::FixedArray<alloc::AddressWord, kSlowPathBlocks> taken{};
+        while (heap_.ticks().word() < target) {
+            for (core::Index<kSlowPathBlocks> const index : core::IndexRange<kSlowPathBlocks>{}) {
+                taken.set(index, take(smallest));
+            }
+            for (core::Index<kSlowPathBlocks> const index : core::IndexRange<kSlowPathBlocks>{}) {
+                release(smallest, taken.at(index));
+            }
+        }
+    }
+    // Runs slow paths until the last tick is some slow paths ago.
+    void run_to_the_next_tick() noexcept {
+        run_slow_paths(alloc::kHeapTickPeriod - heap_.ticks().word() % alloc::kHeapTickPeriod);
+    }
+
+    // The flush of the outbox at a task boundary.
+    static void end_task() noexcept {
+        static_cast<void>(alloc::flush_thread_outbox(::foundation::effects::testing::test().alloc));
+    }
+
     // Writes the stamp into the first byte of the block, into its last one, and
     // into the first byte of each page of it, so each of its pages has a frame.
     void write(alloc::SizeClass size_class, alloc::AddressWord block, std::uint8_t stamp) const noexcept {
@@ -250,6 +278,11 @@ private:
                 visit(*bytes.get(last).expect("a block lies in its chunk"));
             });
     }
+
+    // Three bins of the smallest class, so a round of the slow paths refills and
+    // flushes its bin.
+    static constexpr std::size_t kSlowPathBlocks =
+        3 * std::size_t{alloc::bin_capacity(alloc::SizeClass::constant<1>())};
 
     alloc::HeapState& heap_;
 };
@@ -510,6 +543,75 @@ void admit_host_decommits() noexcept {
     });
 }
 
+// The purger of the host source in this process.  No part of the test starts the
+// purger of the process, and each flip runs on the one thread of a test, so the
+// purger makes the proof of the one purger at each flip.
+class TestPurger final {
+public:
+    // The steps of the purge of the host up to its next flip.
+    static void flip() noexcept {
+        RootTesting::with_host_source(::foundation::effects::testing::test(), [](alloc::ChunkSource& source) noexcept {
+            alloc::ChunkPurgeWriter<TestPurger> const writer{};
+            while (source.purge_step(writer).progress == alloc::PurgeProgress::carried) {}
+        });
+    }
+};
+
+// The slow paths of a whole step of a heap of a test: a tick, and a slice for each
+// of at most 64 runs.
+constexpr std::uint64_t kStepSlowPaths = alloc::kHeapTickPeriod + 64 * alloc::kPageSliceGap;
+
+// The heap runs its own steps: one for each flip, at the next tick, and none with
+// no flip.  A heap that claimed after a flip starts a step at its first tick, so
+// the test lets that step end first.
+void tick_steps_one_time_for_each_flip(TestRunnerCtx const& test) {
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        constexpr std::size_t kLiveStep = 2;
+        for (alloc::SizeClass const size_class : class_of_each_kind()) {
+            heap.run_slow_paths(kStepSlowPaths);
+            constexpr std::size_t kCount = 32;
+            take_and_mark(heap, notes, size_class, kCount, kLiveStep);
+            release_marked(heap, notes, size_class, kCount, kLiveStep, false);
+            heap.run_slow_paths(3 * kStepSlowPaths);
+            CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, true));
+            TestPurger::flip();
+            heap.run_slow_paths(3 * kStepSlowPaths);
+            CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, true));
+            TestPurger::flip();
+            CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, true));
+            heap.run_slow_paths(kStepSlowPaths);
+            CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, false));
+            CRUCIBLE_TEST_ASSERT(inner, live_blocks_hold(heap, notes, size_class, kCount, kLiveStep));
+            release_marked(heap, notes, size_class, kCount, kLiveStep, true);
+        }
+    });
+    pass(test, "  tick_steps_one_time_for_each_flip: PASSED\n");
+}
+
+// The end of a task starts the step of a new epoch.  The slices of its rest come
+// before the next tick, so no tick has a part in it.
+void end_of_a_task_starts_a_step(TestRunnerCtx const& test) {
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        for (alloc::SizeClass const size_class : class_of_each_kind()) {
+            heap.run_slow_paths(kStepSlowPaths);
+            heap.run_to_the_next_tick();
+            take_write_and_release(heap, notes, size_class, kFewestBlocks);
+            TestHeap::end_task();
+            TestPurger::flip();
+            TestHeap::end_task();
+            heap.run_slow_paths(alloc::kHeapTickPeriod / 4);
+            CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, true));
+            TestPurger::flip();
+            TestHeap::end_task();
+            heap.run_slow_paths(alloc::kHeapTickPeriod / 2);
+            CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, false));
+        }
+    });
+    pass(test, "  end_of_a_task_starts_a_step: PASSED\n");
+}
+
 // The bound of a slice that gives back at most one run.
 constexpr alloc::PageSliceBound kOneRun{.map_entries = 64, .chunks = 1, .runs = 1};
 
@@ -664,18 +766,16 @@ void release_held(TestHeap& heap, Notes& notes, std::size_t position, std::size_
 }
 
 void steps_change_no_address(TestRunnerCtx const& test) {
-    core::Atomic<std::uint64_t> with_none{0};
-    core::Atomic<std::uint64_t> with_some{0};
-    core::Atomic<std::uint64_t> with_many{0};
-    run_with_notes(
-        [&with_none](TestHeap& heap, Notes& notes) noexcept { with_none.store_release(run_sequence(heap, notes, 0)); });
-    run_with_notes([&with_some](TestHeap& heap, Notes& notes) noexcept {
-        with_some.store_release(run_sequence(heap, notes, 97));
-    });
-    run_with_notes(
-        [&with_many](TestHeap& heap, Notes& notes) noexcept { with_many.store_release(run_sequence(heap, notes, 1)); });
-    CRUCIBLE_TEST_ASSERT(test, with_none.load_acquire() == with_some.load_acquire());
-    CRUCIBLE_TEST_ASSERT(test, with_none.load_acquire() == with_many.load_acquire());
+    auto const hash_with = [](std::size_t turns_per_slice) noexcept {
+        core::Atomic<std::uint64_t> hash{0};
+        run_with_notes([&hash, turns_per_slice](TestHeap& heap, Notes& notes) noexcept {
+            hash.store_release(run_sequence(heap, notes, turns_per_slice));
+        });
+        return hash.load_acquire();
+    };
+    std::uint64_t const with_none = hash_with(0);
+    CRUCIBLE_TEST_ASSERT(test, hash_with(97) == with_none);
+    CRUCIBLE_TEST_ASSERT(test, hash_with(1) == with_none);
     pass(test, "  steps_change_no_address: PASSED\n");
 }
 
@@ -695,6 +795,8 @@ int main() {
     full_slab_forgets_its_pages(test);
     refused_page_goes_back_later(test);
     slices_of_a_step_give_one_run_each(test);
+    tick_steps_one_time_for_each_flip(test);
+    end_of_a_task_starts_a_step(test);
     pass(test, "test_alloc_page_return: PASSED\n");
     return 0;
 }

@@ -388,6 +388,14 @@ public:
     // fills is read after the init or after the publish of that window.
     [[nodiscard]] constexpr WindowRecord window(WindowSlot slot) const noexcept { return windows_.record(slot); }
 
+    // The purge epoch of the host source, for the page steps of a claimed heap
+    // (foundation/alloc/HeapState.h).  The proof of the claim reads the source with
+    // no test of its fill, and it lends the source to no const root.  One acquire
+    // load.
+    [[nodiscard]] std::uint32_t purge_epoch(ClaimedHeap const& heap) noexcept {
+        return host_source_.get(heap)->purge_epoch();
+    }
+
     // The count of the slots of the heap table that claims took (the heap
     // table).
     [[nodiscard]] std::uint32_t claimed_heaps() const noexcept { return claimed_heaps_.load_acquire(); }

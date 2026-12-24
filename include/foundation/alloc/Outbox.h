@@ -23,9 +23,13 @@
 //
 // Cost
 //   The heap counts its open envelopes, so a flush with none open is one call,
-//   the read of the cell of the thread and one load.  A flush with open
-//   envelopes posts each one with one exchange.  No path takes a lock, waits
-//   or calls the kernel.  A thread on the sentinel heap holds no envelope.
+//   the read of the cell of the thread, one load, and the read of the purge epoch.
+//   A flush with open envelopes posts each one with one exchange.  No path takes a
+//   lock or waits.  A thread on the sentinel heap holds no envelope.
+//   The first flush after a flip of the epoch also runs one slice of the page step
+//   of the heap, which calls the kernel at most one time (the page steps of
+//   foundation/alloc/HeapState.h).  The purger of the process flips the epoch once
+//   for each decay time.
 //
 // Capability
 //   A flush gives the blocks of other heaps back to their owners, so it is an
@@ -80,7 +84,8 @@ private:
 // capability).  The door is inline and reads nothing of the tag, so no caller
 // takes the address of the tag, as for claim_thread_heap of
 // foundation/alloc/HeapState.h.  Complexity: O(1) with no open envelope, else
-// one exchange for each open envelope and O(64) slot reads.
+// one exchange for each open envelope and O(64) slot reads.  The first flush after
+// a flip of the purge epoch adds one slice of a page step (the cost).
 [[nodiscard, gnu::always_inline]] inline OutboxFlushed
 flush_thread_outbox(::foundation::core::Alloc const& capability) noexcept {
     static_cast<void>(capability);

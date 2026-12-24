@@ -54,6 +54,7 @@
 #include <foundation/alloc/Envelope.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Outbox.h>
+#include <foundation/alloc/Root.h>
 #include <foundation/core/Convert.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Index.h>
@@ -138,6 +139,17 @@ struct RemoteDoor {
     // True when the outbox of the heap holds an open envelope: one load.
     [[nodiscard]] static bool has_open_envelope(HeapState const& heap) noexcept {
         return heap.front_.open_envelopes_ != 0;
+    }
+
+    // Starts a page step when the purge epoch of the source changed after the start
+    // of the last one, and no step has a rest (the page steps of
+    // foundation/alloc/HeapState.h).  The sentinel heap has no source and no page.
+    // Complexity: O(1), four loads, and one slice at a new epoch.
+    static void step_at_new_epoch(HeapState& heap) noexcept {
+        if (is_sentinel(heap) || heap.page_cursor_.has_rest()) return;
+        if (alloc_root_.purge_epoch(heap.claimed_()) != heap.page_epoch_) [[unlikely]] {
+            heap.run_page_slice_();
+        }
     }
 
     // Posts the open envelope of the slot of the heap to the inbox of its
@@ -368,11 +380,20 @@ void HeapState::tick_(core::Option<SizeClass> active) noexcept {
     note_active_(active);
 }
 
+void HeapState::run_event_(core::Option<SizeClass> active) noexcept {
+    if (front_.ticks_.word() % kHeapTickPeriod == 0) tick_(active);
+    // The tick gave the waiting blocks home, so the slice sees their pages free.
+    run_page_slice_();
+}
+
 OutboxFlushed detail::flush_calling_outbox_() noexcept {
     HeapState& heap = current_heap();
     if (detail::RemoteDoor::has_open_envelope(heap)) [[unlikely]] {
         heap.flush_outbox();
     }
+    // A thread with few slow paths, such as a worker of a pool, reads a new epoch
+    // here (the page steps).
+    detail::RemoteDoor::step_at_new_epoch(heap);
     return OutboxFlushed{};
 }
 
