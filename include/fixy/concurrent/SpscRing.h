@@ -187,9 +187,15 @@
 //     - 64 cells, and pushes of 16 or 64 items: level.
 //   The four trips with work of changing length differ by less than 1 % between the two orders.
 //
-//   Larger items keep the head first.  At 16 bytes the place costs 6 to 8 %, and the tail
-//   first costs a batch about as much.  At 24 bytes that place is the fastest one for single
-//   pops, and at 32 bytes the tail first loses a tenth of the visits of single pushes.
+//   A ring of 16-byte items has two empty lines before its head.  Each block of the base
+//   allocator for 1024 such cells starts at a page.  In two runs there, the lines gave 3 to
+//   6 % for visits and 1 to 3 % for pops, and batches moved by -3 % and +2 %.  The tail
+//   first costs a batch 6 to 8 % at this size.
+//
+//   Other items keep the head first.  At 24 bytes that place is the fastest one for single
+//   pops, and the two empty lines lose 7 and 18 % of them.  At 32 bytes the tail first loses a
+//   tenth of the visits of single pushes.  The empty lines are level at 32 and 48 bytes, and
+//   the place itself is level at 64 bytes.
 
 #include <fixy/Mutation.h>
 #include <fixy/concurrent/RingValue.h>
@@ -244,14 +250,22 @@ struct SpscCellsTail final {
 template <>
 struct SpscCellsTail<0> final {};
 
-// True for an item so small that its ring puts the published tail before the published
-// head (the start of a page).
+// The order of the published indexes in a ring (the start of a page).
+enum class SpscIndexOrder : std::uint8_t {
+    head_first = 0,
+    tail_first = 1,
+    head_after_lines = 2,
+};
+
+// The order for the size of the item (the start of a page).
 template <class T>
-inline constexpr bool is_tail_first = sizeof(T) <= 8;
+inline constexpr SpscIndexOrder spsc_index_order = sizeof(T) <= 8  ? SpscIndexOrder::tail_first
+                                                 : sizeof(T) == 16 ? SpscIndexOrder::head_after_lines
+                                                                   : SpscIndexOrder::head_first;
 
 // The two published indexes of a ring, each with the empty line after it (the empty
 // lines).  No side reads or writes such a line.
-template <class HeadWriter, class TailWriter, bool IsTailFirst>
+template <class HeadWriter, class TailWriter, SpscIndexOrder Order>
 struct SpscIndexes {
     ::fixy::AtomicMonotonic<std::uint64_t, HeadWriter> head_ =
         ::fixy::mint_atomic_monotonic<std::uint64_t, HeadWriter>(0);
@@ -261,13 +275,23 @@ struct SpscIndexes {
     alignas(64)::foundation::core::FixedArray<std::uint8_t, 64> const line_after_tail_{};
 };
 template <class HeadWriter, class TailWriter>
-struct SpscIndexes<HeadWriter, TailWriter, true> {
+struct SpscIndexes<HeadWriter, TailWriter, SpscIndexOrder::tail_first> {
     ::fixy::AtomicMonotonic<std::uint64_t, TailWriter> tail_ =
         ::fixy::mint_atomic_monotonic<std::uint64_t, TailWriter>(0);
     alignas(64)::foundation::core::FixedArray<std::uint8_t, 64> const line_after_tail_{};
     ::fixy::AtomicMonotonic<std::uint64_t, HeadWriter> head_ =
         ::fixy::mint_atomic_monotonic<std::uint64_t, HeadWriter>(0);
     alignas(64)::foundation::core::FixedArray<std::uint8_t, 64> const line_after_head_{};
+};
+template <class HeadWriter, class TailWriter>
+struct SpscIndexes<HeadWriter, TailWriter, SpscIndexOrder::head_after_lines> {
+    alignas(64)::foundation::core::FixedArray<std::uint8_t, 128> const lines_before_head_{};
+    ::fixy::AtomicMonotonic<std::uint64_t, HeadWriter> head_ =
+        ::fixy::mint_atomic_monotonic<std::uint64_t, HeadWriter>(0);
+    alignas(64)::foundation::core::FixedArray<std::uint8_t, 64> const line_after_head_{};
+    ::fixy::AtomicMonotonic<std::uint64_t, TailWriter> tail_ =
+        ::fixy::mint_atomic_monotonic<std::uint64_t, TailWriter>(0);
+    alignas(64)::foundation::core::FixedArray<std::uint8_t, 64> const line_after_tail_{};
 };
 
 }  // namespace detail
@@ -280,7 +304,7 @@ template <RingValue T, std::size_t Capacity, class Owner>
 class SpscRing : public ::foundation::Pinned<SpscRing<T, Capacity, Owner>>,
                  detail::SpscIndexes<::fixy::SoleWriterProof<SpscRing<T, Capacity, Owner>, SpscProducerRole>,
                                      ::fixy::SoleWriterProof<SpscRing<T, Capacity, Owner>, SpscConsumerRole>,
-                                     detail::is_tail_first<T>> {
+                                     detail::spsc_index_order<T>> {
 public:
     using value_type = T;
     static constexpr std::size_t channel_capacity = Capacity;
@@ -721,7 +745,7 @@ private:
     //
     // The own index and the cache of each side live in the position of the side
     // (the positions), so the ring holds only what both sides read.
-    using indexes_ = detail::SpscIndexes<head_writer_, tail_writer_, detail::is_tail_first<T>>;
+    using indexes_ = detail::SpscIndexes<head_writer_, tail_writer_, detail::spsc_index_order<T>>;
     using indexes_::head_;
     using indexes_::tail_;
 
