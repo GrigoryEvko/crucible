@@ -18,6 +18,13 @@
 //                window, outside the time, the row takes the blocks
 //   pair, call   the pair of the base through two functions that the
 //                compiler cannot see through, the form of each reference
+//   local release, as taken and local release, shuffled
+//                the ends of kBatch boxes in the place of a heap scope, in the
+//                order of their mints and in one fixed random order: the
+//                release with no read of the owner entry, and the flush of half
+//                a bin each 64 ends.  Before each window, outside the time, the
+//                row mints the boxes.  A shuffled flush changes the word of the
+//                bitmap at almost each block
 //   A reference row has the shape of its row, through mi_malloc and mi_free
 //   of the pinned mimalloc 3.7.0, or je_malloc and je_free of the pinned
 //   jemalloc 5.4.0.  Each call of a reference is a call.
@@ -110,6 +117,7 @@
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Root.h>
+#include <foundation/core/Philox.h>
 #include <foundation/heap/RawHeap.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/heap/HeapScope.h>
@@ -117,6 +125,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 
 #include "bench_harness.h"
@@ -365,6 +374,81 @@ struct ScopePairLoop {
     }
 };
 
+// An object of a block of the class 1, for the rows of the local boxes.
+struct BlockObject final {
+    core::FixedArray<std::uint64_t, 2> words{};
+};
+
+// The order in which a row releases the blocks of a window (the rows).
+enum class ReleaseOrder : std::uint8_t {
+    as_taken,
+    shuffled,
+};
+
+// The positions of a window, in the order of their releases.
+struct WindowOrder {
+    core::FixedArray<std::uint32_t, kBatch> positions{};
+};
+
+// The seed of the shuffled order, so each run releases in the same order.
+constexpr std::uint64_t kOrderSeed = 0xA110C0DE5;
+
+// The positions as they are, or shuffled: each position from the last one down
+// changes its place with a random one at or below it.  Complexity: O(kBatch).
+[[nodiscard]] WindowOrder order_window(ReleaseOrder order) noexcept {
+    WindowOrder window{};
+    for (std::uint32_t position = 0; position < kBatch; ++position) {
+        window.positions.set(batch_at(position), position);
+    }
+    if (order == ReleaseOrder::as_taken) return window;
+    for (std::uint32_t last = kBatch - 1; last > 0; --last) {
+        ::fixy::Philox4x32::Counter const draw = ::fixy::Philox4x32::generate(last, kOrderSeed);
+        BatchIndex const from = batch_at(draw.at(core::index<0>()) % (last + 1));
+        std::uint32_t const moved = window.positions.at(from);
+        window.positions.set(from, window.positions.at(batch_at(last)));
+        window.positions.set(batch_at(last), moved);
+    }
+    return window;
+}
+
+// The body of a row of local releases: one window of kBatch ends of a Box in the
+// place of a scope, in the order of the row.  Before each window it mints the
+// boxes.  So a flush gives half a bin back each 64 ends, as in the row release.
+template <class Scope>
+struct LocalReleaseLoop {
+    using LocalBox = decltype(core::mint_box<BlockObject>(std::declval<Scope&>().place()));
+
+    Scope& scope;
+    WindowOrder const& order;
+    core::FixedArray<core::Option<LocalBox>, kBatch> boxes{};
+
+    void before_sample() noexcept {
+        for (BatchIndex const position : core::IndexRange<kBatch>{}) {
+            static_cast<void>(boxes.exchange(position, core::some(core::mint_box<BlockObject>(scope.place()))));
+        }
+    }
+
+    // The window is a function of its own, with each end in place.  The end of an
+    // Option of a box is else a call, and the row would measure that call.
+    [[gnu::noinline, gnu::flatten]] void operator()() noexcept {
+        for (BatchIndex const turn : core::IndexRange<kBatch>{}) {
+            static_cast<void>(boxes.exchange(batch_at(order.positions.at(turn)), core::none));
+        }
+    }
+};
+
+// The report of the local releases of a window in the order.  The scope is open
+// for the whole row, so its windows hold no mint of a scope.
+[[nodiscard]] bench::Report run_local_release(fixy::TextView name, ReleaseOrder order) noexcept {
+    WindowOrder const window = order_window(order);
+    return ::foundation::heap::mint_heap_scope(
+        ::foundation::effects::testing::test().alloc, [name, &window](auto& scope) noexcept {
+            LocalReleaseLoop<std::remove_reference_t<decltype(scope)>> release{scope, window};
+            return per_operation(bench::Run(bench::name_of(name)).batch(1).samples(kSamples).warmup(0).measure(release),
+                                 core::ElementCount{kBatch});
+        });
+}
+
 // The floor of a word that stays in memory: a load, an add and a store of one
 // word in each step, so each load takes the data of the store before it.  The
 // guide gives no latency of such a load (the speed of light).
@@ -465,8 +549,9 @@ template <class Calls>
 }
 
 // The reports of the five rows of each of the three allocators, of the two
-// other pairs of the base, of the two rows of the floor and of the claim.
-using RowReports = ::fixy::FixedList<bench::Report, 3 * 5 + 5>;
+// other pairs of the base, of the two rows of local releases, of the two rows of
+// the floor and of the claim.
+using RowReports = ::fixy::FixedList<bench::Report, 3 * 5 + 7>;
 
 // Keeps the reports of the rows of one allocator for the JSON tail.
 void keep_rows(RowReports& reports, RowSet rows) noexcept {
@@ -594,6 +679,10 @@ int run_bench() {
         per_operation(bench::Run("hearth pair, scope").batch(1).samples(kSamples).measure(scope_pair), window);
     bench::do_not_optimize(scope_pair.sum);
     print_row("hearth pair, scope     ", hearth_scope);
+    bench::Report local_in_order = run_local_release("hearth local release, as taken", ReleaseOrder::as_taken);
+    print_row("local release, as taken", local_in_order);
+    bench::Report local_shuffled = run_local_release("hearth local release, shuffled", ReleaseOrder::shuffled);
+    print_row("local release, shuffled", local_shuffled);
 #if defined(CRUCIBLE_BENCH_MIMALLOC)
     using MimallocWords = bench::reference::WordCallsOf<bench::reference::MimallocCalls>;
     RowSet mimalloc = run_rows_in("mimalloc", [] noexcept { return MimallocWords{}; }, blocks);
@@ -650,6 +739,8 @@ int run_bench() {
     keep_rows(reports, std::move(hearth));
     bench::add_report(reports, std::move(hearth_call));
     bench::add_report(reports, std::move(hearth_scope));
+    bench::add_report(reports, std::move(local_in_order));
+    bench::add_report(reports, std::move(local_shuffled));
 #if defined(CRUCIBLE_BENCH_MIMALLOC)
     keep_rows(reports, std::move(mimalloc));
 #endif
