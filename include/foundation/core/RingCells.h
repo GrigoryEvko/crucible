@@ -12,6 +12,9 @@
 //   cells.lend_run(first, most, body)
 //                                  lends the cells from first on to body, in
 //                                  place, up to the end of the cells
+//   cells.store_all(items), cells.load_all(out), cells.lend_all(body)
+//                                  the same for each cell, with a count that the
+//                                  type holds
 //   RingCell<T>                    one plain cell: store(value) and load()
 //
 // A cell of a ring is plain.  The protocol of the ring orders each access
@@ -24,9 +27,11 @@
 // edge of the protocol orders.  In each build of the product a door is the
 // plain load, the plain store or the copy of the access.
 //
-// A store of a run of at most two lines copies word by word in line (copy_short of
-// foundation/core/MemoryRuns.h).  A call of memcpy costs a push of some items more
-// than its stores, and it forces the position of the push out of its registers.
+// A store or a load of a run of at most two lines copies word by word in line
+// (copy_short of foundation/core/MemoryRuns.h).  A call of memcpy costs a push of
+// some items more than its stores, and it forces the position of the push out of its
+// registers.  A copy whose size the compiler does not know can also become a string
+// instruction, and the start of that takes longer than the copy of a line.
 //
 // A store of one value copies it part by part (foundation/core/FreshCopy.h), because a
 // push often stores a value that its caller built a moment before.
@@ -148,7 +153,7 @@ class[[= ::foundation::transfer::handoff_cell{}]] RingCells : ::foundation::Pinn
     // byte.  A value with the tag of a sum has no such run, because copy_short writes
     // through a pointer to bytes (holds_sum_tag_v of foundation/core/CopyElement.h).
     static constexpr bool has_short_run_ = !detail::SignalElement<T> && !detail::holds_sum_tag_v<T>;
-    // The most items of a run that a store copies in line: two lines of items.  A
+    // The most items of a run that a door copies in line: two lines of items.  A
     // value of more than two lines has no such run.
     static constexpr std::size_t short_run_ = !has_short_run_            ? 0
                                             : 128 / sizeof(T) < Capacity ? 128 / sizeof(T)
@@ -201,10 +206,39 @@ public:
         std::size_t const head = room < count ? room : count;
         std::size_t const tail = count - head;
         T* const target = first_of_(detail::BaseLayerRead{}, out);
+        if constexpr (short_run_ != 0) {
+            if (tail == 0 && head <= short_run_) {
+                ::foundation::os::copy_short<short_run_, ::foundation::os::RunRelation::apart>(
+                    target, &cells_[first.raw()], head);
+                return;
+            }
+        }
         __builtin_memcpy(target, &cells_[first.raw()], head * sizeof(T));
         if (tail > 0) [[unlikely]] {
             __builtin_memcpy(target + head, &cells_[0], tail * sizeof(T));
         }
+    }
+
+    // Writes each cell from items.  The type of items holds the count, so the size
+    // of the copy is a constant.
+    [[gnu::always_inline]] void store_all(View<T const, Capacity> items) noexcept {
+        if constexpr (detail::SignalElement<T>) return;
+        __builtin_memcpy(&cells_[0], first_of_(detail::BaseLayerRead{}, items), Capacity * sizeof(T));
+    }
+
+    // Reads each cell into out, with a copy of a constant size.
+    [[gnu::always_inline]] void load_all(View<T, Capacity> out) const noexcept {
+        if constexpr (detail::SignalElement<T>) return;
+        __builtin_memcpy(first_of_(detail::BaseLayerRead{}, out), &cells_[0], Capacity * sizeof(T));
+    }
+
+    // Lends each cell to body, in place.  The optimizer sees the count of the View
+    // as a constant.  The caller orders the read, as for load_run.  Complexity: the
+    // cost of body.
+    template <class Body>
+        requires RingLendValue<T> && CellRunBody<Body, T>
+    [[gnu::always_inline]] void lend_all(Body&& body) const noexcept {
+        ::foundation::linear::call_lent(body, View<T const>{detail::view_of_array_<T const, Capacity>(cells_)});
     }
 
     // Lends the cells from first on to body, in place: at most `most` cells, and

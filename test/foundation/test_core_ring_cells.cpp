@@ -69,6 +69,56 @@ void test_a_run_wraps_at_the_end() {
     CRUCIBLE_TEST_ASSERT(kTest, cells.load(CellIndex::mask(0)) == 102);
 }
 
+// A load of each count gives the items of its cells and writes no byte after them.  The
+// counts cover the short copy, the copy of memcpy and the wrap.
+void test_a_load_of_each_count_ends_after_its_items() {
+    constexpr std::size_t kMany = 64;
+    using ManyIndex = ::foundation::core::Index<kMany>;
+    ::foundation::core::RingCells<std::uint64_t, kMany> cells{};
+    for (std::size_t cell = 0; cell < kMany; ++cell)
+        cells.store(ManyIndex::mask(cell), 1000 + cell);
+    for (std::size_t first = 0; first < kMany; first += 7) {
+        for (std::size_t count = 0; count <= kMany; ++count) {
+            auto const [is_read, out] = ::foundation::core::build_fixed_array<std::uint64_t, kMany + 1>(
+                [&cells, first, count](auto run) noexcept {
+                    cells.load_run(ManyIndex::mask(first),
+                                   ::foundation::core::detail::run_of_(run).prefix_up_to(count));
+                    return true;
+                });
+            CRUCIBLE_TEST_ASSERT(kTest, is_read);
+            std::size_t place = 0;
+            for (std::uint64_t const item : out.view()) {
+                CRUCIBLE_TEST_ASSERT(kTest, item == (place < count ? 1000 + (first + place) % kMany : 0));
+                ++place;
+            }
+        }
+    }
+}
+
+// The three doors of all cells, whose View holds the count in its type.
+void test_the_doors_of_all_cells() {
+    Cells cells{};
+    ::foundation::core::FixedArray<std::uint64_t, kCells> items{};
+    for (auto const at : items.indices())
+        items.set(at, 500 + at.raw());
+    cells.store_all(items.view());
+    for (auto const at : items.indices())
+        CRUCIBLE_TEST_ASSERT(kTest, cells.load(at) == 500 + at.raw());
+    auto const [is_read, out] =
+        ::foundation::core::build_fixed_array<std::uint64_t, kCells>([&cells](auto run) noexcept {
+            cells.load_all(::foundation::core::detail::run_of_(run));
+            return true;
+        });
+    CRUCIBLE_TEST_ASSERT(kTest, is_read && out == items);
+    std::uint64_t next = 500;
+    cells.lend_all([&next](::foundation::core::View<std::uint64_t const> run) noexcept {
+        for (std::uint64_t const item : run) {
+            if (item == next) ++next;
+        }
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, next == 500 + kCells);
+}
+
 // A signal: an empty item, whose run copies no byte.
 struct StartSignal final {};
 
@@ -159,6 +209,8 @@ void test_a_run_past_the_cells_ends_the_process() {
 int main() {
     test_a_cell_gives_back_its_store();
     test_a_run_wraps_at_the_end();
+    test_a_load_of_each_count_ends_after_its_items();
+    test_the_doors_of_all_cells();
     test_a_run_of_signals_passes();
     foundation_test::for_each_ring_item([]<class Kind>() { test_the_doors_take_a_kind<Kind>(); });
     test_a_run_past_the_cells_ends_the_process();
