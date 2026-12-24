@@ -281,9 +281,9 @@ static_assert(!DecodableFrom<Annotated, std::uint32_t> && !DecodableFrom<HoldsSe
 static_assert(!DecodableFrom<HoldsOnlyAnUnnamedBitField, std::uint32_t>);
 static_assert(DecodableFrom<CapturesWord, std::uint32_t> && DecodableFrom<std::uint32_t, CapturesWord>);
 
-// A bit-field holds fewer bits than its declared type, so the walk of the
-// padding bits gives false for each class with a bit-field member, also
-// for a class that is not plain.  Three bits of a word leave 29 padding bits.
+// The bits of a bit-field have a name, and the other bits of its word have none.
+// Three bits of a word leave 29 padding bits, and two halves leave none.  The
+// answer does not ask whether the class is plain.
 struct NarrowBitField {
     std::uint32_t bits : 3;
 };
@@ -291,10 +291,10 @@ struct OneBitFlag {
     bool is_set : 1;
 };
 static_assert(!has_no_padding_bit_at(^^NarrowBitField) && !has_no_padding_bit_at(^^OneBitFlag));
-static_assert(!has_no_padding_bit_at(^^WithBitField) && has_no_padding_bit_at(^^HalfWords));
-// The walk gives false, which is safe, for some types with no padding bit: a
-// floating type other than float and double, and a member in the tail padding
-// of a base that is no POD, here because of its constructor.
+static_assert(has_no_padding_bit_at(^^WithBitField) && has_no_padding_bit_at(^^HalfWords));
+// The answer is false, which is safe, for some types with no padding bit: a
+// floating type of more than eight bytes, and a member in the tail padding of a
+// base that is no POD, here because of its constructor.
 struct BaseWithConstructor {
     constexpr BaseWithConstructor() noexcept {}
     std::uint32_t word = 0;
@@ -306,11 +306,12 @@ struct FillsTailPadding : BaseWithConstructor {
     std::uint8_t third = 0;
 };
 static_assert(sizeof(FillsTailPadding) == 8 && !has_no_padding_bit_at(^^FillsTailPadding));
-static_assert(!has_no_padding_bit_at(^^_Float16) && !has_no_padding_bit_at(^^_Float128));
-// A reflection has no bytes at run time, so it has no padding bit.  The trait
-// std::has_unique_object_representations of GCC 16 stops with an internal
-// error on a reflection, so the walk gives the answer before the trait.
+static_assert(has_no_padding_bit_at(^^_Float16) && !has_no_padding_bit_at(^^_Float128));
+// A reflection has no bytes at run time, so it has no padding bit.
 static_assert(has_no_padding_bit_at(^^std::meta::info));
+// A class that the unit only declares, and a class that hides its state, have no
+// such answer.
+static_assert(!has_no_padding_bit_at(^^HoldsOnlyAnUnnamedBitField));
 
 // An empty base holds no byte of its class.  A base of doors, which each code
 // can build, keeps its class plain, and the members fill the class.
@@ -459,6 +460,31 @@ struct DerivesFromVirtualBase : WithVirtualBase {
 static_assert(!is_plain_at(^^WithTable) && !is_plain_at(^^WithVirtualBase));
 static_assert(!is_plain_at(^^HoldsWithTable) && !is_plain_at(^^DerivesFromVirtualBase));
 static_assert(!BitValid<WithTable> && !BitValid<WithVirtualBase> && !BitValid<HoldsWithTable>);
+
+// The member and the table pointer fill the class.  But no record tells the bytes
+// of the pointer, so the answer for the padding bits is no.
+static_assert(!has_no_padding_bit_at(^^WithTable));
+
+// A vector and a complex number are plain, bare and in a class: their bytes are
+// the bytes of their numbers.  A null pointer alone has no value bit, and beside a
+// value it changes nothing.
+template <class Part>
+struct Holds {
+    Part part{};
+};
+using RealLanes = float __attribute__((vector_size(16)));
+__extension__ using Wave = _Complex float;
+struct BesideNull {
+    std::uint64_t word = 0;
+    std::nullptr_t null = nullptr;
+};
+static_assert(is_plain_at(^^RealLanes) && is_plain_at(^^Holds<RealLanes>));
+static_assert(is_plain_at(^^Wave) && is_plain_at(^^Holds<Wave>));
+static_assert(DecodableFrom<Holds<RealLanes>, FixedArray<float, 4>>
+              && DecodableFrom<FixedArray<float, 4>, Holds<RealLanes>>);
+static_assert(DecodableFrom<Holds<Wave>, std::uint64_t> && DecodableFrom<std::uint64_t, Holds<Wave>>);
+static_assert(!is_plain_at(^^std::nullptr_t) && !is_plain_at(^^Holds<std::nullptr_t>));
+static_assert(is_plain_at(^^BesideNull) && !has_no_padding_bit_at(^^BesideNull));
 
 // The IEEE 754 bits of 1.0 and of -0.0f, and back.
 static_assert(bit_cast<std::uint64_t>(1.0) == 0x3FF0000000000000u && bit_cast<std::uint32_t>(-0.0f) == 0x80000000u);
@@ -629,9 +655,9 @@ static_assert(!BitValid<DeclaredOnly> && !BitValid<HidesStateInABase>);
 // ── Padded lists ──────────────────────────────────────────────────────
 
 // The bits that the clear of padding of GCC writes (has_no_cleared_padding_at)
-// and the bits of one representation (has_no_padding_bit_at).  Each class of
-// the table gives the answer of __builtin_clear_padding of GCC, or a padded
-// answer where GCC clears no bit, which is safe.
+// and the bits with no name (has_no_padding_bit_at).  Each class of the table
+// gives the answer of __builtin_clear_padding of GCC, or a padded answer where
+// GCC clears no bit, which is safe.
 namespace padding_table {
 struct Empty {};
 struct OtherEmpty {};
@@ -682,6 +708,20 @@ struct HoldsNull {
     std::uint64_t head = 0;
     decltype(nullptr) value = nullptr;
 };
+// A reference holds an address in eight bytes, whatever the size of its target.
+struct ReferenceAfterWords {
+    std::int32_t first = 0;
+    std::int32_t second = 0;
+    std::int32_t& third;
+};
+struct ReferenceAfterByte {
+    char first = 0;
+    char& second;
+};
+struct WordAfterReference {
+    std::uint8_t& first;
+    std::int32_t second = 0;
+};
 struct FullBits {
     std::uint32_t low : 16 = 0;
     std::uint32_t high : 16 = 0;
@@ -729,10 +769,10 @@ enum class Lost : std::uint8_t {
 };
 }  // namespace padding_table
 
-// No bit to clear.  A union with a member that fills it and an empty member
-// that shares the place of a value hold no such bit, and each value of the
-// two has more than one representation.  A reflection has no bytes at run
-// time.
+// No bit to clear.  A union with a member that fills it holds no such bit, and
+// its shorter member leaves bits with no name.  An empty member that shares the
+// place of a value adds no bit, and neither does a union whose zero words fill
+// it.  A reflection has no bytes at run time.
 static_assert(has_no_cleared_padding_at(^^padding_table::Exact)
               && has_no_cleared_padding_at(^^padding_table::NamedPad));
 static_assert(has_no_cleared_padding_at(^^padding_table::EmptyBase));
@@ -742,8 +782,12 @@ static_assert(has_no_cleared_padding_at(^^padding_table::Short) && !has_no_paddi
 static_assert(has_no_cleared_padding_at(^^padding_table::WordOverPadded));
 static_assert(!has_no_padding_bit_at(^^padding_table::WordOverPadded));
 static_assert(has_no_cleared_padding_at(^^padding_table::SharesEmpty));
-static_assert(!has_no_padding_bit_at(^^padding_table::SharesEmpty));
-static_assert(has_no_cleared_padding_at(^^Option<std::uint64_t>) && !has_no_padding_bit_at(^^Option<std::uint64_t>));
+static_assert(has_no_padding_bit_at(^^padding_table::SharesEmpty));
+static_assert(has_no_cleared_padding_at(^^Option<std::uint64_t>) && has_no_padding_bit_at(^^Option<std::uint64_t>));
+static_assert(has_no_cleared_padding_at(^^padding_table::FullBits) && has_no_cleared_padding_at(^^_Float16));
+static_assert(has_no_cleared_padding_at(^^padding_table::ReferenceAfterWords)
+              && !has_no_cleared_padding_at(^^padding_table::ReferenceAfterByte)
+              && !has_no_cleared_padding_at(^^padding_table::WordAfterReference));
 static_assert(has_no_cleared_padding_at(^^Record<std::uint64_t, std::uint64_t>));
 static_assert(has_no_cleared_padding_at(^^std::meta::info));
 static_assert(has_no_cleared_padding_at(^^Option<padding_table::OwnedWord>));
@@ -762,10 +806,8 @@ static_assert(!has_no_cleared_padding_at(^^padding_table::HoldsNull));
 static_assert(!has_no_cleared_padding_at(^^padding_table::BothPadded));
 static_assert(!has_no_cleared_padding_at(^^Option<std::int32_t>)
               && !has_no_cleared_padding_at(^^Record<std::int32_t, char>));
-// A padded answer where GCC clears no bit, which is safe: a bit-field, a
-// float other than float and double, and a union whose members fill it
-// together and not one alone.
-static_assert(!has_no_cleared_padding_at(^^padding_table::FullBits) && !has_no_cleared_padding_at(^^_Float16));
+// A padded answer where GCC clears no bit, which is safe: a union whose members
+// fill it together and not one alone.
 static_assert(!has_no_cleared_padding_at(^^padding_table::Crossed));
 
 // The longest padded list: the product of the counts of an array of arrays,

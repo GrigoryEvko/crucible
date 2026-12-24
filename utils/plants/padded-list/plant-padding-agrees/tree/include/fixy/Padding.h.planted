@@ -62,7 +62,7 @@ struct OneBitFlag { bool is_set : 1; };
 struct BitsThenInt { std::uint8_t low : 4; std::int32_t value; };
 struct OnlyUnnamedBits { std::uint32_t : 8; };
 
-// Types with no padding bit that the base reads as padded (a safe refusal).
+// Types with no padding bit.  src/table.cpp names the ones that the base refuses.
 struct Half { _Float16 value; };
 struct Brain { __bf16 value; };
 struct Quad { _Float128 value; };
@@ -78,9 +78,9 @@ private:
     std::uint64_t value_ = 0;
 };
 
-// Unions.  The plugin counts the bits that no member holds.  The base asks
-// that each value has one representation, so a member shorter than the union
-// makes padding for the base.
+// Unions with no mark.  The plugin counts the bits that no member holds.
+// Nothing tells the base which member lives, so it reads each of them as
+// padded.
 union Short { std::uint64_t wide; std::uint8_t narrow; };
 union Crossed { IntBool pair; BoolInt other; };
 union BothPadded { IntBool pair; IntBool other; };

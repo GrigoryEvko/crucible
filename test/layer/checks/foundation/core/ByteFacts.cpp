@@ -13,6 +13,7 @@
 #include <foundation/core/Record.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/Scalar.h>
 #include <foundation/core/SegmentList.h>
 #include <foundation/core/SmallList.h>
 #include <foundation/core/Zeroize.h>
@@ -220,6 +221,11 @@ static_assert(facts_of<Untagged>.stops.meets(ByteStop::open_union));
 static_assert(facts_of<HoldsUntagged>.stops.meets(ByteStop::open_union)
               && facts_of<HoldsUntagged>.stop_class == ^^byte_facts_caller::Untagged);
 static_assert(is_only<Untagged>(any_value | real_value | alternative));
+// Each member fills the union.  But nothing tells which one lives, so the gates
+// of foundation/core/Scalar.h give the closed answers.
+template <class T>
+inline constexpr bool has_closed_answers = !has_no_padding_bit_at(^^T) && !is_plain_at(^^T);
+static_assert(has_closed_answers<Untagged> && has_closed_answers<HoldsUntagged>);
 
 // A shorter member leaves the bytes after it with no name, and so does an empty
 // one.  A fill of the whole union names them.
@@ -247,6 +253,13 @@ static_assert(!facts_of<TwoWords>.holds(sum_tag | alternative));
 static_assert(byte_facts_of(^^FixedList<int, 4>).holds(slot) && !facts_of<FixedList<int, 4>>.holds(sum_tag));
 static_assert(byte_facts_of(^^FixedList<WithGap, 4>).holds(unnamed_padding));
 static_assert(byte_facts_of(^^SmallList<int, 4>).holds(slot));
+
+// Each bit of a full bit-field, of a filled sum and of a list of words has a
+// name.  None of them is plain, so no door reads such a value from its bytes.
+template <class T>
+inline constexpr bool names_bits_alone = has_no_padding_bit_at(^^T) && !is_plain_at(^^T);
+static_assert(names_bits_alone<FullWord> && names_bits_alone<OneOf<std::uint64_t, std::uint32_t>>
+              && names_bits_alone<FixedList<std::uint32_t, 4>>);
 
 // The holder of such a union is a class of the base, and an unsigned member of
 // it can count each slot.

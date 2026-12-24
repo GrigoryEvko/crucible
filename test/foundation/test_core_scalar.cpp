@@ -338,6 +338,67 @@ struct WordsThenPrivate : Words, private PrivateTriple {
     std::uint8_t tail = 0;
 };
 
+// The bytes of a value, as a copy of its bits reads them.
+template <class T>
+using BytesOf = ::fixy::FixedArray<std::byte, sizeof(T)>;
+template <class T>
+[[nodiscard]] BytesOf<T> read_bytes(T const& value) noexcept {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[bytes-of-equal-values]: the test reads the bytes of equal values that no door reads")
+    return __builtin_bit_cast(BytesOf<T>, value);
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+}
+template <class T>
+[[nodiscard]] bool have_same_bytes(T const& left, T const& right) noexcept {
+    return read_bytes(left) == read_bytes(right);
+}
+
+// Each bit of a full bit-field, of a filled sum and of a list of words has a
+// name (the check file of ByteFacts.h holds that), and two equal values have the
+// same bytes.  The second bit-field and the second sum held other bits before,
+// so a bit that a write leaves alone would show as a difference.
+//
+// A list keeps this property only until an element leaves it, because a slot
+// past the count can keep what it held.  So a name for each bit is not enough to
+// read a value from its bytes.  decode and bit_cast also ask for a plain type
+// (is_plain_at), and they refuse each of these three.
+void test_equal_values_with_no_padding_bit() {
+    using Sum = ::fixy::OneOf<std::uint64_t, std::uint32_t>;
+    using List = ::fixy::FixedList<std::uint32_t, 4>;
+    static_assert(!::fixy::DecodableFrom<std::uint32_t, HalvesOfAWord> && !::fixy::DecodableFrom<Words, Sum>
+                  && !::fixy::DecodableFrom<BytesOf<List>, List>);
+
+    HalvesOfAWord const halves{opaque(std::uint16_t{5}), opaque(std::uint16_t{6})};
+    HalvesOfAWord changed_halves{opaque(std::uint16_t{0xFFFF}), opaque(std::uint16_t{0xFFFF})};
+    changed_halves.low = opaque(std::uint16_t{5});
+    changed_halves.high = opaque(std::uint16_t{6});
+    CRUCIBLE_TEST_ASSERT(kTest, have_same_bytes(halves, changed_halves));
+
+    Sum const sum{opaque(std::uint32_t{7})};
+    Sum changed_sum{opaque(~std::uint64_t{0})};
+    CRUCIBLE_TEST_ASSERT(kTest, !have_same_bytes(sum, changed_sum));
+    changed_sum = Sum{opaque(std::uint32_t{7})};
+    CRUCIBLE_TEST_ASSERT(kTest, sum == changed_sum && have_same_bytes(sum, changed_sum));
+
+    List list{};
+    List other_list{};
+    CRUCIBLE_TEST_ASSERT(kTest, list.append(opaque(1U)).is_ok() && other_list.append(opaque(1U)).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, list == other_list && have_same_bytes(list, other_list));
+}
+
+// A float of two bytes has no padding bit, so it is a source of a bit copy.  Each
+// of its patterns goes to a word and back.  The word goes around one time.
+void test_bit_cast_keeps_each_bit_of_a_half_float() {
+    static_assert(::fixy::DecodableFrom<std::uint16_t, _Float16>);
+    std::uint32_t patterns = 0;
+    std::uint16_t word = 0;
+    do {
+        CRUCIBLE_TEST_ASSERT(kTest, bit_cast<std::uint16_t>(opaque(bit_cast<_Float16>(opaque(word)))) == word);
+        ++patterns;
+        ++word;
+    } while (word != 0);
+    CRUCIBLE_TEST_ASSERT(kTest, patterns == 65536);
+}
+
 // A field as a word: a bool as 0 or 1, and an integer as its value.
 template <class F>
 [[nodiscard]] std::uint64_t word_of(F field) noexcept {
@@ -435,6 +496,8 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& /*test*/, Proper
     test_decode_refuses_the_empty_value_of_a_niche(plan);
     test_open_enumeration_takes_each_value();
     test_bit_cast_keeps_each_bit(plan);
+    test_equal_values_with_no_padding_bit();
+    test_bit_cast_keeps_each_bit_of_a_half_float();
     test_for_each_field_reads_private_members_in_order();
     test_for_each_field_gives_no_call_for_an_empty_class();
     test_for_each_field_reads_own_members_and_bit_fields();

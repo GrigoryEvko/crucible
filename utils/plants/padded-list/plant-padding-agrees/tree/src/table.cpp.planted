@@ -31,6 +31,8 @@ static_assert(has_no_padding<TwoEmptyBases>() && has_no_padding<WideInteger>() &
 static_assert(has_no_padding<OneLoose>() && has_no_padding<OneSwitch>() && has_no_padding<IdWord>());
 static_assert(has_no_padding<OptionId>() && has_no_padding<RecordTwoWide>() && has_no_padding<ArrayInt>());
 static_assert(has_no_padding<SideInt>() && has_no_padding<Fault>());
+static_assert(has_no_padding<Half>() && has_no_padding<Brain>() && has_no_padding<ComplexDouble>());
+static_assert(has_no_padding<SharesEmpty>());
 
 // Padding bits, and one line each.
 static_assert(!has_no_padding<Empty>() && !has_no_padding<BoolInt>() && !has_no_padding<IntBool>());
@@ -42,26 +44,28 @@ static_assert(!has_no_padding<HoldsComplexLongDouble>() && !has_no_padding<Null>
 static_assert(!has_no_padding<OptionInt>() && !has_no_padding<ResultInt>() && !has_no_padding<RecordIntChar>());
 static_assert(!has_no_padding<ArrayPadded>() && !has_no_padding<LineInt>());
 
-// A bit-field holds fewer bits than its type, so the base gives false for each
-// class with a bit-field.  The plugin counts the bits of each named bit-field,
-// so two halves of a word give no line.
+// The bits of a bit-field have a name, and the other bits of its word have none.
+// So two halves of a word give no line, and each other class here gives one.
+static_assert(has_no_padding<FullBits>());
 static_assert(!has_no_padding<NarrowBits>() && !has_no_padding<UnnamedBits>() && !has_no_padding<OneBitFlag>());
-static_assert(!has_no_padding<BitsThenInt>() && !has_no_padding<OnlyUnnamedBits>() && !has_no_padding<FullBits>());
+static_assert(!has_no_padding<BitsThenInt>() && !has_no_padding<OnlyUnnamedBits>());
 
 // No padding bit, and no line, but the base gives false, which is safe: a
-// float other than float and double, a part in a tail pad, an empty member
-// that shares the place of a part, and a pointer to a virtual table that no
-// member shows.  Such a class is no plain class either.
+// float of more than eight bytes, a part in a tail pad, and a pointer to a
+// virtual table that no member shows.  A class with such a pointer is no plain
+// class either.
 static_assert(sizeof(FillsTail) == 8 && sizeof(SharesTail) == 8);
-static_assert(!has_no_padding<Half>() && !has_no_padding<Brain>() && !has_no_padding<Quad>());
-static_assert(!has_no_padding<ComplexDouble>() && !has_no_padding<FillsTail>() && !has_no_padding<SharesTail>());
-static_assert(!has_no_padding<SharesEmpty>() && !has_no_padding<WithTable>() && !is_plain<WithTable>());
+static_assert(!has_no_padding<Quad>() && !has_no_padding<FillsTail>() && !has_no_padding<SharesTail>());
+static_assert(!has_no_padding<WithTable>() && !is_plain<WithTable>());
 
-// A union, and a class of the base that holds one.  The plugin counts the bits
-// that no member holds, and only BothPadded gives a line.  The base asks that
-// each value has one representation, so it gives false for each.
+// A union with no mark.  The plugin counts the bits that no member holds, and
+// only BothPadded gives a line.  Nothing tells the base which member lives, so it
+// gives false for each.
 static_assert(!has_no_padding<Short>() && !has_no_padding<Crossed>() && !has_no_padding<BothPadded>());
-static_assert(!has_no_padding<OptionWide>() && !has_no_padding<OptionBool>() && !has_no_padding<SumIntLong>());
-static_assert(!has_no_padding<ListInt>());
+
+// A class of the base with a union that tells its live member.  Zero words fill
+// the bytes after a shorter alternative, and the count of a list tells its slots.
+static_assert(has_no_padding<OptionWide>() && has_no_padding<OptionBool>() && has_no_padding<SumIntLong>());
+static_assert(has_no_padding<ListInt>());
 
 }  // namespace plant
