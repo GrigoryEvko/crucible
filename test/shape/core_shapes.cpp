@@ -55,6 +55,7 @@
 #include <foundation/core/MemoryRuns.h>
 #include <foundation/core/Paired.h>
 #include <foundation/core/Seat.h>
+#include <foundation/core/StreamLines.h>
 #include <foundation/core/TurnLines.h>
 #include <foundation/core/WindowStack.h>
 #include <foundation/effects/Effect.h>
@@ -78,6 +79,7 @@
 #include <memory>
 #include <numeric>
 #include <optional>
+#include <span>
 #include <utility>
 
 static_assert(foundation::core::detail::kIsHeapDoorInline,
@@ -426,6 +428,49 @@ using DialogWire = fixy::concurrent::TurnWire<std::uint64_t, std::uint64_t, Dial
 // that each site has: the check of the turn, and the call.
 [[gnu::used]] bool dialog_hear(DialogWire const& wire, DialogWire::AskerPosition& own) noexcept {
     return wire.try_hear_answer_proven(DialogOwner::prove<DialogWire::asker_proof>(), own).is_some();
+}
+
+// ── The lines of a stream ───────────────────────────────────────────────────
+
+// Eight items of three words fill a line of 192 bytes, which is no power of two.  The visit, the
+// pop and the push of a stream ring go over such lines in the loop of their caller.  So each
+// probe is a loop, and a division in the address of a line is an instruction of the loop.  The
+// same door in a function of its own hides that cost.  The body of the visit is a chain over the
+// items, so the optimizer keeps their order.
+struct WideItem final {
+    std::uint64_t first = 0;
+    std::uint64_t second = 0;
+    std::uint64_t third = 0;
+};
+using WideLines = foundation::core::StreamLines<WideItem, 128, foundation::core::CountPlace::in_its_own_line>;
+
+[[gnu::used]] std::uint64_t stream_lines_visit(WideLines const& lines, WideLines::LinePlace line,
+                                               std::size_t count) noexcept {
+    std::uint64_t mark = 0;
+    for (std::size_t left = count; left != 0; --left) {
+        lines.lend_line(line, [&mark](fixy::View<WideItem const> items) noexcept {
+            for (WideItem const& item : items)
+                mark = (mark << 1) ^ item.second;
+        });
+        line = line.next();
+    }
+    return mark;
+}
+
+[[gnu::used]] void stream_lines_pop(WideLines const& lines, WideLines::LinePlace line, std::size_t count,
+                                    fixy::View<WideItem, 8> out) noexcept {
+    for (std::size_t left = count; left != 0; --left) {
+        lines.load_line(line, out);
+        line = line.next();
+    }
+}
+
+[[gnu::used]] void stream_lines_push(WideLines& lines, WideLines::LinePlace line, std::size_t count,
+                                     fixy::View<WideItem const, 8> items) noexcept {
+    for (std::size_t left = count; left != 0; --left) {
+        lines.store_line(line, items);
+        line = line.next();
+    }
 }
 
 // ── Region ──────────────────────────────────────────────────────────────────
@@ -4185,6 +4230,66 @@ struct RawAsker final {
                                                 std::uint64_t known) noexcept {
     own.last_words = known;
     return load_place_raw(lines.polled, own.heard);
+}
+
+// The lines of a stream by hand: the pair of cache lines of the one count, and 128 lines of eight
+// items.  A place is the bytes from the first line, and the next line lies before it.
+struct RawWideItem final {
+    std::uint64_t first;
+    std::uint64_t second;
+    std::uint64_t third;
+};
+struct RawWideLine final {
+    RawWideItem items[8];
+};
+struct alignas(128) RawWideLines final {
+    std::byte count[128];
+    std::byte lines[128 * sizeof(RawWideLine)];
+};
+
+// The place of a line, and the line there, through the bytes of the lines.
+struct RawLinePlace final {
+    std::uint64_t bytes;
+};
+[[gnu::always_inline]] inline RawWideLine const& line_at_raw(RawWideLines const& lines, RawLinePlace place) noexcept {
+    return *__builtin_launder(reinterpret_cast<RawWideLine const*>(lines.lines + place.bytes));
+}
+[[gnu::always_inline]] inline RawWideLine& line_at_raw(RawWideLines& lines, RawLinePlace place) noexcept {
+    return *__builtin_launder(reinterpret_cast<RawWideLine*>(lines.lines + place.bytes));
+}
+[[gnu::always_inline]] inline RawLinePlace next_line_raw(RawLinePlace place) noexcept {
+    if (place.bytes >= sizeof(RawWideLine)) [[likely]]
+        return RawLinePlace{place.bytes - sizeof(RawWideLine)};
+    return RawLinePlace{place.bytes + 127 * sizeof(RawWideLine)};
+}
+
+[[gnu::used]] std::uint64_t stream_lines_visit_raw(RawWideLines const& lines, RawLinePlace place,
+                                                   std::size_t count) noexcept {
+    std::uint64_t mark = 0;
+    for (std::size_t left = count; left != 0; --left) {
+        [&mark](std::span<RawWideItem const> items) noexcept {
+            for (RawWideItem const& item : items)
+                mark = (mark << 1) ^ item.second;
+        }(line_at_raw(lines, place).items);
+        place = next_line_raw(place);
+    }
+    return mark;
+}
+
+[[gnu::used]] void stream_lines_pop_raw(RawWideLines const& lines, RawLinePlace place, std::size_t count,
+                                        RawWideItem* out) noexcept {
+    for (std::size_t left = count; left != 0; --left) {
+        std::memcpy(out, &line_at_raw(lines, place), sizeof(RawWideLine));
+        place = next_line_raw(place);
+    }
+}
+
+[[gnu::used]] void stream_lines_push_raw(RawWideLines& lines, RawLinePlace place, std::size_t count,
+                                         RawWideItem const* items) noexcept {
+    for (std::size_t left = count; left != 0; --left) {
+        std::memcpy(&line_at_raw(lines, place), items, sizeof(RawWideLine));
+        place = next_line_raw(place);
+    }
 }
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

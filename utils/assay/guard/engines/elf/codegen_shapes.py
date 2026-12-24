@@ -599,6 +599,19 @@ PROBES: tuple[Probe, ...] = (
         calls=(DIALOG_LOOKS,),
     ),
     Probe(
+        "stream_lines_visit",
+        "a visit of the lines of a stream in a loop reads each item in its cell, and the address of a line of 192 "
+        "bytes is one add with no division",
+    ),
+    Probe(
+        "stream_lines_pop",
+        "a pop of whole lines of a stream in a loop is one copy of 192 bytes for each line and the step of the place",
+    ),
+    Probe(
+        "stream_lines_push",
+        "a push of whole lines of a stream in a loop is one copy of 192 bytes for each line and the step of the place",
+    ),
+    Probe(
         "word_option_load",
         "load_acquire of a cell of an Option of a value with a word is the acquire load of the word, because the "
         "optimizer removes the check of the niche of the full Option",
