@@ -20,12 +20,57 @@
 
 namespace crucible::fuzz::boundary {
 
+// The most slots of a plan whose pairs claim_lives_trusted compares.
+inline constexpr std::size_t kMostComparedSlots = 512;
+
+// The lives of the slots, as a replay and a switch of region trust them.  A slot
+// lives inside the region, and at each op that uses it.  Two internal slots that
+// live at one op share no byte.  The claim compares each pair of slots, so it does
+// not rest on the proof that the loader calls.
+inline void claim_lives_trusted(HarnessName harness, const RegionNode& region, const MemoryPlan& plan) noexcept {
+    const ::fixy::View<TensorSlot const> slots = plan.slots.view();
+    std::size_t external_slots = 0;
+    for (const TensorSlot& slot : slots) {
+        if (slot.is_external) ++external_slots;
+        CRUCIBLE_FUZZ_CLAIM(harness, slot.birth_op.raw() <= slot.death_op.raw());
+        CRUCIBLE_FUZZ_CLAIM(harness, slot.death_op.raw() < region.num_ops());
+    }
+    CRUCIBLE_FUZZ_CLAIM(harness, plan.num_external == external_slots);
+
+    std::uint32_t position = 0;
+    const auto claim_used = [harness, slots, &position](SlotId sid) noexcept {
+        if (!sid.is_valid()) return;
+        const TensorSlot& slot = *slots.get(sid.raw()).expect("an op names a slot of the plan");
+        CRUCIBLE_FUZZ_CLAIM(harness, slot.birth_op.raw() <= position && position <= slot.death_op.raw());
+    };
+    for (const TraceEntry& op : region.ops.view()) {
+        for (const SlotId sid : op.input_slot_ids())
+            claim_used(sid);
+        for (const SlotId sid : op.output_slot_ids())
+            claim_used(sid);
+        ++position;
+    }
+
+    if (slots.size() > kMostComparedSlots) return;
+    for (const TensorSlot& first : slots) {
+        for (const TensorSlot& second : slots) {
+            if (first.slot_id == second.slot_id || first.is_external || second.is_external) continue;
+            const bool live_together =
+                first.birth_op.raw() <= second.death_op.raw() && second.birth_op.raw() <= first.death_op.raw();
+            const bool share_a_byte = first.offset_bytes < second.offset_bytes + second.nbytes
+                                   && second.offset_bytes < first.offset_bytes + first.nbytes;
+            CRUCIBLE_FUZZ_CLAIM(harness, !(live_together && share_a_byte && first.nbytes != 0 && second.nbytes != 0));
+        }
+    }
+}
+
 inline void claim_region_trusted(HarnessName harness, const RegionNode& region) noexcept {
     for (const DagRef<MemoryPlan const>& plan_ref : region.plan) {
         const MemoryPlan& plan = *plan_ref;
+        const ::fixy::View<TensorSlot const> slots = plan.slots.view();
         CRUCIBLE_FUZZ_CLAIM(harness, plan.pool_bytes <= PoolAllocator::kMaxPoolBytes);
-        CRUCIBLE_FUZZ_CLAIM(harness, plan.num_external <= plan.num_slots());
-        for (const TensorSlot& slot : plan.slots.view()) {
+        claim_lives_trusted(harness, region, plan);
+        for (const TensorSlot& slot : slots) {
             CRUCIBLE_FUZZ_CLAIM(harness, ::fixy::enum_from<ScalarType>(static_cast<std::int8_t>(slot.dtype)).is_some());
             CRUCIBLE_FUZZ_CLAIM(harness,
                                 ::fixy::enum_from<DeviceType>(static_cast<std::int8_t>(slot.device_type)).is_some());
@@ -71,7 +116,12 @@ enum class SeedPlan : std::uint8_t {
 enum class SeedSlotFault : std::uint8_t {
     none,
     past_pool,
-    misaligned
+    misaligned,
+    shares_a_byte,
+    dies_before_its_birth,
+    dies_past_the_region,
+    dies_before_its_use,
+    counted_as_external
 };
 
 // The block size of each arena of the seeds and of each load.
@@ -118,11 +168,21 @@ inline constexpr ::fixy::Quantity<::fixy::unit::Byte, std::size_t> kRegionArenaB
                 slot.nbytes = 64;
                 slot.dtype = ScalarType::Float;
                 slot.slot_id = SlotId{slot_index};
+                // The op of the index writes the slot, and the last op ends its life.
+                slot.birth_op = OpIndex{slot_index};
+                slot.death_op = OpIndex{kOps - 1};
                 ++slot_index;
             }
+            TensorSlot& first = *slots.get(0).expect("the seed plan holds two slots");
             TensorSlot& second = *slots.get(1).expect("the seed plan holds two slots");
             if (fault == SeedSlotFault::past_pool) second.nbytes = std::uint64_t{1} << 40;
             if (fault == SeedSlotFault::misaligned) second.offset_bytes += 8;
+            if (fault == SeedSlotFault::shares_a_byte) second.offset_bytes = 0;
+            if (fault == SeedSlotFault::dies_before_its_birth) second.death_op = OpIndex{0};
+            if (fault == SeedSlotFault::dies_past_the_region) second.death_op = OpIndex{kOps};
+            // The op 1 reads the slot 0.
+            if (fault == SeedSlotFault::dies_before_its_use) first.death_op = OpIndex{0};
+            if (fault == SeedSlotFault::counted_as_external) plan->num_external = 1;
             frame.store(plan, &MemoryPlan::slots, slots_run);
             frame.store(region, &RegionNode::plan, plan);
         }
@@ -168,9 +228,13 @@ inline void add_region_regressions(SeedList& seeds) noexcept {
     add_seed(seeds, std::move(bad_bool));
 
     // A slot reaches past the pool, and a slot starts off the alignment.
-    // The pool allocator aborts on either one.
-    add_seed(seeds, region_image(*build_seed_region(dag_arena, SeedPlan::two_slots, SeedSlotFault::past_pool)));
-    add_seed(seeds, region_image(*build_seed_region(dag_arena, SeedPlan::two_slots, SeedSlotFault::misaligned)));
+    // The pool allocator aborts on either one.  With each other fault, a replay
+    // would read or write the bytes of another slot, or a count would be wrong.
+    for (const SeedSlotFault fault : ::fixy::FixedArray<SeedSlotFault, 7>{
+             SeedSlotFault::past_pool, SeedSlotFault::misaligned, SeedSlotFault::shares_a_byte,
+             SeedSlotFault::dies_before_its_birth, SeedSlotFault::dies_past_the_region,
+             SeedSlotFault::dies_before_its_use, SeedSlotFault::counted_as_external})
+        add_seed(seeds, region_image(*build_seed_region(dag_arena, SeedPlan::two_slots, fault)));
 }
 
 [[nodiscard]] inline SeedList seeds_region() noexcept {

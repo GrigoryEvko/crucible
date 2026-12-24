@@ -29,8 +29,8 @@ enum class LoadError : std::uint8_t {
     // A byte is outside the values of its field: a bool, an enumerator, a
     // pad byte, an op flag, a kernel id, a dimension or a time.
     field_out_of_range,
-    // The memory plan names a pool size, a count of external slots or a slot
-    // that the pool allocator cannot serve.
+    // The memory plan names a pool size or a slot that the pool allocator cannot
+    // serve, or a count of external slots that is not the count of its slots.
     plan_unservable,
     // An op names a slot past the slots of the memory plan.
     slot_out_of_range,
@@ -91,6 +91,12 @@ enum class LoadError : std::uint8_t {
     // event records, so the image is not the value that the session sent or
     // received.
     batch_image_digest,
+    // Two internal slots of the memory plan live at one op and share a byte, so
+    // a replay would write one result over another one.
+    slots_share_a_byte,
+    // A slot of the memory plan dies before its birth or past the last op of the
+    // region, or an op uses a slot outside the life of the slot.
+    slot_life_out_of_range,
 };
 
 // The text of a reason, for a report to a person.  Each reason has its own
@@ -110,7 +116,9 @@ enum class LoadError : std::uint8_t {
         case LoadError::field_out_of_range:
             return ::fixy::TextView{"a byte of the image is outside the values of its field"};
         case LoadError::plan_unservable:
-            return ::fixy::TextView{"the memory plan names a pool or a slot that the pool allocator cannot serve"};
+            return ::fixy::TextView{
+                "the memory plan names a pool or a slot that the pool allocator cannot serve, or a wrong count of "
+                "external slots"};
         case LoadError::slot_out_of_range:
             return ::fixy::TextView{"an op names a slot past the slots of the memory plan"};
         case LoadError::content_hash_mismatch:
@@ -151,6 +159,10 @@ enum class LoadError : std::uint8_t {
         case LoadError::batch_image_digest:
             return ::fixy::TextView{
                 "an image of the session-event batch does not hash to the digest that its event records"};
+        case LoadError::slots_share_a_byte:
+            return ::fixy::TextView{"two slots of the memory plan live at one op and share a byte"};
+        case LoadError::slot_life_out_of_range:
+            return ::fixy::TextView{"the life of a slot of the memory plan does not hold each op that uses the slot"};
         default:
             ::fixy::unreachable();
     }

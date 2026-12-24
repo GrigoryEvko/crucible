@@ -60,9 +60,13 @@ template <class Loaded>
     return loaded.err().expect("the loader refuses the image");
 }
 
-// Count slots of the default value in the arena of the frame, each with its
-// position as its id, as the build of a region gives them.  The loader refuses
-// a slot whose id is not its position.
+// The count of the ops of the region of the round trip.
+constexpr uint32_t NUM_OPS = 3;
+
+// Count slots of no byte in the arena of the frame, each with its position as its
+// id, as the build of a region gives them.  Each one lives in the whole region of
+// the round trip, so each op can use it.  The loader refuses a slot whose id is not
+// its position, and an op that uses a slot outside its life.
 template <std::uint32_t Count, class Fresh>
 [[nodiscard]] static crucible::DagFrameRun<crucible::TensorSlot, Fresh>
 make_slots_in_place(::foundation::effects::Alloc alloc, crucible::DagFrame<Fresh>& frame) {
@@ -72,13 +76,13 @@ make_slots_in_place(::foundation::effects::Alloc alloc, crucible::DagFrame<Fresh
     std::uint32_t position = 0;
     for (crucible::TensorSlot& slot : slots) {
         slot.slot_id = crucible::SlotId{position};
+        slot.birth_op = crucible::OpIndex{0};
+        slot.death_op = crucible::OpIndex{NUM_OPS - 1};
         ++position;
     }
     return slots_run;
 }
 
-// The count of the ops of the region of the round trip.
-constexpr uint32_t NUM_OPS = 3;
 // A storage of more than 4 GiB, which a size of 32 bits cannot hold.
 constexpr uint64_t kLargeStorageBytes = 98000000000ULL;
 
@@ -274,6 +278,97 @@ with_byte(::foundation::effects::Alloc alloc, ::fixy::View<const std::byte> imag
     ::fixy::HeapArray<std::byte> copy = ::fixy::mint_heap_array_copy<std::byte>(alloc, image);
     copy.set(at, value);
     return copy;
+}
+
+// The facts of the plan of image_of_plan, with the values of a right plan.  Three of its
+// 21 slots hold 256 bytes, one for the output of each op: the slots 0, 10 and 20.  The op
+// 1 is the last reader of the slot 0, so the slot 20 of the op 2 takes its bytes.
+struct PlanFacts {
+    uint64_t offset_of_slot_10 = 256;
+    uint32_t death_of_slot_0 = 1;
+    uint32_t death_of_slot_20 = NUM_OPS - 1;
+    uint32_t num_external = 0;
+    [[maybe_unused]] uint32_t pad = 0;
+};
+
+// The image of the region of the round trip with a plan of the facts.
+[[nodiscard]] static ::fixy::HeapArray<std::byte> image_of_plan(::foundation::effects::Alloc alloc,
+                                                                PlanFacts const& facts) {
+    ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 16});
+    const crucible::DagRef<crucible::RegionNode> region =
+        build_planned_region(alloc, arena, [alloc, facts](auto& frame) noexcept {
+            auto slots_run = make_slots_in_place<21>(alloc, frame);
+            for (uint32_t op = 0; op < NUM_OPS; ++op) {
+                crucible::TensorSlot& slot = *slots_run.view().get(size_t{op} * 10).expect("the plan holds 21 slots");
+                slot.offset_bytes = op == 1 ? facts.offset_of_slot_10 : 0;
+                slot.nbytes = 256;
+                slot.birth_op = crucible::OpIndex{op};
+                if (op == 0) slot.death_op = crucible::OpIndex{facts.death_of_slot_0};
+                if (op == 2) slot.death_op = crucible::OpIndex{facts.death_of_slot_20};
+            }
+            const auto plan = frame.template make<crucible::MemoryPlan>(alloc);
+            plan->pool_bytes = 512;
+            plan->num_external = facts.num_external;
+            frame.store(plan, &crucible::MemoryPlan::slots, slots_run);
+            return plan;
+        });
+    const auto [bytes, image] = image_of(alloc, region);
+    CRUCIBLE_TEST_ASSERT(kTest, bytes > 0 && "the writer writes the image of a plan of 21 slots");
+    return ::fixy::mint_heap_array_copy<std::byte>(
+        alloc, image.view().window(0, bytes).expect("the writer writes inside its image"));
+}
+
+// The load of the image: none for a region, or the reason of its refusal.
+[[nodiscard]] static ::fixy::Option<crucible::LoadError> refusal_of(::foundation::effects::Alloc alloc,
+                                                                    ::fixy::View<const std::byte> image) {
+    ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 12});
+    return crucible::deserialize_region(alloc, image, arena).err();
+}
+
+// A replay relies on facts of a plan that it does not test: each slot stands inside
+// the pool at the alignment, each life is inside the region and holds each op that
+// uses the slot, two slots that live at one op share no byte, and the count of the
+// external slots is their count.  So the loader proves each fact.
+//
+// Each fault differs from the right plan in one bit.  The loader gets it two times.
+// First the image has the right checksum of its bytes, as the image of a wrong or a
+// hostile writer.  Then the one bit of the right image changes with no new checksum,
+// as damage of the store does it.  The refused field gives the reason both times,
+// because the checksum comes after the fields.
+static void check_plan_facts_are_proved() {
+    const auto alloc = ::foundation::effects::testing::test().alloc;
+    using crucible::LoadError;
+    const ::fixy::HeapArray<std::byte> right = image_of_plan(alloc, PlanFacts{});
+    CRUCIBLE_TEST_ASSERT(kTest, refusal_of(alloc, right.view()).is_none() && "the loader takes the right plan");
+
+    const auto check_fault = [alloc, &right](LoadError reason, PlanFacts const& facts) {
+        const ::fixy::HeapArray<std::byte> wrong = image_of_plan(alloc, facts);
+        CRUCIBLE_TEST_ASSERT(kTest, refusal_of(alloc, wrong.view()) == ::fixy::some(reason));
+
+        // The first byte that differs is the byte of the fault, and the checksum at the
+        // end is the only other difference.
+        size_t at = 0;
+        while (*right.view().get(at).expect("the two images differ") == *wrong.view().get(at).expect("one size"))
+            ++at;
+        const std::byte damage = *wrong.view().get(at).expect("the byte is inside the image");
+        const auto changed = static_cast<uint8_t>(damage ^ *right.view().get(at).expect("one size"));
+        CRUCIBLE_TEST_ASSERT(kTest, ::fixy::popcount(changed) == 1);
+        const ::fixy::HeapArray<std::byte> damaged = with_byte(alloc, right.view(), at, damage);
+        CRUCIBLE_TEST_ASSERT(kTest, refusal_of(alloc, damaged.view()) == ::fixy::some(reason));
+    };
+    // The slots 0 and 10 live at the op 1 and share their bytes.
+    check_fault(LoadError::slots_share_a_byte, PlanFacts{.offset_of_slot_10 = 0});
+    // The slot 20 is born at the op 2 and dies at the op 0.  Then it dies at the op 3,
+    // which the region does not have.
+    check_fault(LoadError::slot_life_out_of_range, PlanFacts{.death_of_slot_20 = 0});
+    check_fault(LoadError::slot_life_out_of_range, PlanFacts{.death_of_slot_20 = NUM_OPS});
+    // The op 1 reads the slot 0 after its death.
+    check_fault(LoadError::slot_life_out_of_range, PlanFacts{.death_of_slot_0 = 0});
+    // No slot is external.
+    check_fault(LoadError::plan_unservable, PlanFacts{.num_external = 1});
+    // The slot 10 starts off the alignment, and then it ends past the pool.
+    check_fault(LoadError::plan_unservable, PlanFacts{.offset_of_slot_10 = 256 + 8});
+    check_fault(LoadError::plan_unservable, PlanFacts{.offset_of_slot_10 = 256 + 512});
 }
 
 // write_meta writes the image of a TensorMeta, and read_meta decodes those
@@ -809,23 +904,26 @@ static void check_descriptor_images_agree() {
         CRUCIBLE_TEST_ASSERT(kTest, at_loaded.is_ok() && "pool_bytes == kMaxPoolBytes must be accepted (inclusive)");
     }
 
+    check_plan_facts_are_proved();
+
     // A writer sets every pad byte of a slot to zero, so one non-zero byte
     // in a pad refuses the whole image.  The id of a slot is its position, so
-    // the last slot carries a death op that occurs once in the image, which
-    // locates its pads.  The death op is the four bytes at 20 of the slot,
-    // the 3-byte pad is at 29, the id at 32, and the 4-byte pad2 at 36.
+    // the last slot carries a count of bytes that occurs once in the image, which
+    // locates its pads.  The count is the eight bytes at 8 of the slot, and its low
+    // half is the marker.  The 3-byte pad is at 29, the id at 32, and the 4-byte
+    // pad2 at 36.
     {
-        constexpr uint32_t kMarkerDeathOp = 0x5A5A5A5Au;
-        constexpr size_t kPadAfterDeathOp = 29 - 20;
-        constexpr size_t kPad2AfterDeathOp = 36 - 20;
+        constexpr uint32_t kMarkerBytes = 0x5A5A5A5Au;
+        constexpr size_t kPadAfterMarker = 29 - 8;
+        constexpr size_t kPad2AfterMarker = 36 - 8;
         ::fixy::BumpArena<DagArena> pad_arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 16});
         const crucible::DagRef<crucible::RegionNode> pad_region =
             build_planned_region(test.alloc, pad_arena, [alloc = test.alloc](auto& frame) noexcept {
                 auto pad_slots = make_slots_in_place<21>(alloc, frame);
-                pad_slots.view().get(20).expect("the pad plan holds 21 slots")->death_op =
-                    crucible::OpIndex{kMarkerDeathOp};
+                pad_slots.view().get(20).expect("the pad plan holds 21 slots")->nbytes = kMarkerBytes;
                 const auto pad_plan = frame.template make<crucible::MemoryPlan>(alloc);
                 frame.store(pad_plan, &crucible::MemoryPlan::slots, pad_slots);
+                pad_plan->pool_bytes = uint64_t{1} << 32;
                 return pad_plan;
             });
         auto [image_bytes, image_buf] = image_of(test.alloc, pad_region);
@@ -833,30 +931,29 @@ static void check_descriptor_images_agree() {
         const ::fixy::View<const std::byte> image =
             image_buf.view().window(0, image_bytes).expect("the writer writes inside its image");
 
-        // The death op at at, read as the writer writes a word: the low byte
-        // first.
+        // The word at at, read as the writer writes a word: the low byte first.
         const auto holds_marker_at = [&](size_t at) {
-            return image.window<sizeof(kMarkerDeathOp)>(at).match(
-                [](::fixy::View<const std::byte, sizeof(kMarkerDeathOp)> word) noexcept {
+            return image.window<sizeof(kMarkerBytes)>(at).match(
+                [](::fixy::View<const std::byte, sizeof(kMarkerBytes)> word) noexcept {
                     uint32_t value = 0;
                     for (const auto index : word.indices()) {
                         value |= static_cast<uint32_t>(word.at(index)) << (8 * index.raw());
                     }
-                    return value == kMarkerDeathOp;
+                    return value == kMarkerBytes;
                 },
                 [] noexcept { return false; });
         };
         size_t marker_at = image_bytes;
         size_t marker_count = 0;
-        for (size_t at = 0; at + sizeof(kMarkerDeathOp) <= image_bytes; ++at) {
+        for (size_t at = 0; at + sizeof(kMarkerBytes) <= image_bytes; ++at) {
             if (holds_marker_at(at)) {
                 marker_at = at;
                 ++marker_count;
             }
         }
-        CRUCIBLE_TEST_ASSERT(kTest, marker_count == 1 && "the marker death op must occur once in the image");
-        const size_t pad_at = marker_at + kPadAfterDeathOp;
-        const size_t pad2_at = marker_at + kPad2AfterDeathOp;
+        CRUCIBLE_TEST_ASSERT(kTest, marker_count == 1 && "the marker must occur once in the image");
+        const size_t pad_at = marker_at + kPadAfterMarker;
+        const size_t pad2_at = marker_at + kPad2AfterMarker;
 
         ::fixy::BumpArena<DagArena> clean_arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 16});
         auto clean = crucible::deserialize_region(test.alloc, image, clean_arena);
@@ -998,68 +1095,23 @@ static void check_descriptor_images_agree() {
     }
 
     // A flipped bit in any byte of an image is refused.  The image holds a
-    // plan of two slots that the pool allocator can serve.  So the flips reach
+    // plan of slots that the pool allocator can serve.  So the flips reach
     // the merkle hash, the measured time, the variant, the pool size and the
-    // offset and the size of each slot, which no fold of the ops covers.  The
-    // old loader took most of those flips, and a replay of such a plan puts
-    // two tensors on wrong or overlapping memory.
+    // offset and the size of each slot, which no fold of the ops covers.  A
+    // replay of a plan with such a flip can put two tensors on wrong or
+    // overlapping memory.
     {
-        ::fixy::BumpArena<DagArena> flip_dag = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 16});
-        const crucible::DagRef<crucible::RegionNode> flip_node =
-            ::foundation::core::with_arena_frame(flip_dag, [alloc = test.alloc](auto& frame) noexcept {
-                auto flip_ops_run = crucible::make_op_run(alloc, frame, 1);
-                // A plain View of an arena run: the View carries no brand of its arena.
-                const ::fixy::View<crucible::TraceEntry> flip_ops = flip_ops_run.view();
-                crucible::TraceEntry& flip_op = *flip_ops.get(0).expect("the region holds one op");
-                flip_op.schema_hash = crucible::SchemaHash{0x79};
-                const auto flip_holder = crucible::hold_op(flip_ops_run, 0);
-                crucible::TraceEntry::set_inputs(frame, flip_holder,
-                                                 ::fixy::check::run_of(kTest, alloc, frame, make_meta(16)),
-                                                 ::fixy::check::run_of(kTest, alloc, frame, crucible::OpIndex{}),
-                                                 ::fixy::check::run_of(kTest, alloc, frame, crucible::SlotId{0}));
-                crucible::TraceEntry::set_outputs(frame, flip_holder,
-                                                  ::fixy::check::run_of(kTest, alloc, frame, make_meta(16)),
-                                                  ::fixy::check::run_of(kTest, alloc, frame, crucible::SlotId{1}));
-                auto const made = crucible::make_region(alloc, frame, flip_ops_run);
-                auto const flip_plan = frame.template make<crucible::MemoryPlan>(alloc);
-                flip_plan->pool_bytes = 2 * crucible::PoolAllocator::ALIGNMENT;
-                auto flip_slots_run = frame.template array<crucible::TensorSlot>(alloc, 2, crucible::TensorSlot{});
-                // A plain View of an arena run: the View carries no brand of its arena.
-                const ::fixy::View<crucible::TensorSlot> flip_slots = flip_slots_run.view();
-                std::uint32_t slot_index = 0;
-                for (crucible::TensorSlot& slot : flip_slots) {
-                    slot.offset_bytes = slot_index * crucible::PoolAllocator::ALIGNMENT;
-                    slot.nbytes = 64;
-                    slot.dtype = crucible::ScalarType::Float;
-                    slot.slot_id = crucible::SlotId{slot_index};
-                    ++slot_index;
-                }
-                frame.store(flip_plan, &crucible::MemoryPlan::slots, flip_slots_run);
-                frame.store(made, &crucible::RegionNode::plan, flip_plan);
-                return made.weaken();
-            });
-        crucible::RegionNode& flip_region = *flip_node;
-
-        auto const& flip_reader = flip_region;
-        auto [flip_bytes, flip_buf] = ::fixy::with_mut(
-            ::fixy::mint_heap_array(test.alloc, ::fixy::HeapCount<std::byte>::constant<4096>(), std::byte{0}),
-            [&flip_reader](auto run) noexcept {
-                return crucible::serialize_region(::fixy::to(flip_reader), std::move(run));
-            });
-        CRUCIBLE_TEST_ASSERT(kTest, flip_bytes > 0);
-        const ::fixy::View<const std::byte> flip_image =
-            flip_buf.view().window(0, flip_bytes).expect("the writer writes inside its image");
-        ::fixy::BumpArena<DagArena> clean_load = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 16});
-        CRUCIBLE_TEST_ASSERT(kTest, crucible::deserialize_region(test.alloc, flip_image, clean_load).is_ok()
+        const ::fixy::HeapArray<std::byte> flip_image = image_of_plan(test.alloc, PlanFacts{});
+        CRUCIBLE_TEST_ASSERT(kTest, refusal_of(test.alloc, flip_image.view()).is_none()
                                         && "the image with a plan loads before a flip");
         size_t accepted_flips = 0;
-        for (size_t at = 0; at < flip_bytes; ++at) {
-            const uint8_t original = static_cast<uint8_t>(*flip_image.get(at).expect("the byte is inside the image"));
+        for (size_t at = 0; at < flip_image.size(); ++at) {
+            const uint8_t original =
+                static_cast<uint8_t>(*flip_image.view().get(at).expect("the byte is inside the image"));
             for (uint32_t bit = 0; bit < 8; ++bit) {
-                const ::fixy::HeapArray<std::byte> flipped =
-                    with_byte(test.alloc, flip_image, at, std::byte{static_cast<uint8_t>(original ^ (1u << bit))});
-                ::fixy::BumpArena<DagArena> flip_load = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 12});
-                if (crucible::deserialize_region(test.alloc, flipped.view(), flip_load).is_ok()) ++accepted_flips;
+                const ::fixy::HeapArray<std::byte> flipped = with_byte(
+                    test.alloc, flip_image.view(), at, std::byte{static_cast<uint8_t>(original ^ (1u << bit))});
+                if (refusal_of(test.alloc, flipped.view()).is_none()) ++accepted_flips;
             }
         }
         CRUCIBLE_TEST_ASSERT(kTest, accepted_flips == 0 && "each flipped bit of an image is refused");

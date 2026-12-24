@@ -13,6 +13,7 @@
 #include <crucible/CKernelId.h>
 #include <crucible/LoadError.h>
 #include <crucible/MerkleDag.h>
+#include <crucible/PlanLoad.h>
 #include <crucible/PoolAllocator.h>
 #include <crucible/TraceRing.h>
 #include <crucible/ValidatedOp.h>
@@ -754,18 +755,19 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
         r.read_gated<float>([](float ms) noexcept { return ms >= 0.0f && ms <= ::fixy::max_of<float>; }, 0.0f);
     const uint32_t variant_id = r.r<uint32_t>();
 
-    // The plan of the region, and the count of its slots.  A region with no
-    // plan binds to no slot table, and its count stays zero.
+    // The plan of the region, and its slots.  A region with no plan binds to no
+    // slot table, and it has no slot.
     ::fixy::Option<DagFrameRef<MemoryPlan, Fresh>> plan{};
-    uint32_t num_slots = 0;
+    ::fixy::View<TensorSlot const> plan_slots{};
     const bool has_plan = r.read_bool();
     if (has_plan) {
         const DagFrameRef<MemoryPlan, Fresh> loaded_plan = frame.template make<MemoryPlan>(a);
         plan = ::fixy::Option<DagFrameRef<MemoryPlan, Fresh>>::some(loaded_plan);
         loaded_plan->pool_bytes = r.r<uint64_t>();
-        // The next three checks all guard the same thing: a loaded plan goes
-        // on to initialise the replay pool, whose own preconditions are only
-        // assumptions in a release build. Each bound is taken from the
+        // The checks of the pool size, of the count of slots, of the count of
+        // external slots and of each slot all guard the same thing: a loaded
+        // plan goes on to initialise the replay pool, whose own preconditions are
+        // only assumptions in a release build. Each bound is taken from the
         // allocator's own constant, or is the structural relation the
         // allocator assumes, so a value that survives here is one the
         // allocator can serve. The pool size bound is inclusive, so only a
@@ -773,12 +775,9 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
         if (loaded_plan->pool_bytes > ::crucible::PoolAllocator::kMaxPoolBytes) [[unlikely]] {
             return ::fixy::err(r.reason_or(LoadError::plan_unservable));
         }
-        num_slots = r.r<uint32_t>();
+        const uint32_t num_slots = r.r<uint32_t>();
         if (num_slots > CDAG_MAX_SLOTS) return ::fixy::err(r.reason_or(LoadError::count_above_limit));
         loaded_plan->num_external = r.r<uint32_t>();
-        // The external slots are a subset of the slots, so their count cannot
-        // exceed the total.
-        if (loaded_plan->num_external > num_slots) return ::fixy::err(r.reason_or(LoadError::plan_unservable));
         // An unrecognised device type would reach pool selection unchecked.
         loaded_plan->device_type = r.read_enumerator(DeviceType::CPU);
         loaded_plan->device_idx = r.r<int8_t>();
@@ -793,6 +792,7 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
         const ::fixy::View<TensorSlot> slots = slots_run.view();
         frame.store(loaded_plan, &MemoryPlan::slots, slots_run);
         uint32_t slot_position = 0;
+        uint32_t external_slots = 0;
         for (TensorSlot& slot : slots) {
             slot = r.read_image(TensorSlot{});
             // The pool allocator aborts on a slot it cannot serve, so a
@@ -809,9 +809,48 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
             if (slot.slot_id != SlotId{slot_position}) [[unlikely]] {
                 return ::fixy::err(r.reason_or(LoadError::slot_out_of_place));
             }
+            // The build gives a slot a life from its first use to its last one or
+            // to a later op, so each life is inside the region.
+            if (slot.birth_op.raw() > slot.death_op.raw() || slot.death_op.raw() >= num_ops) [[unlikely]] {
+                return ::fixy::err(r.reason_or(LoadError::slot_life_out_of_range));
+            }
+            if (slot.is_external) ++external_slots;
             ++slot_position;
         }
+        if (loaded_plan->num_external != external_slots) [[unlikely]] {
+            return ::fixy::err(r.reason_or(LoadError::plan_unservable));
+        }
+        // The packing gives no byte to two slots that live at one op, and each
+        // replay relies on it.  So the load proves it one time for a plan from
+        // outside the process.  The proof also refuses a life past the longest
+        // region that the build makes.
+        for (const PlanFault fault : check_plan_lives(a, slots).err()) {
+            return ::fixy::err(r.reason_or(fault == PlanFault::SharedByte ? LoadError::slots_share_a_byte
+                                                                          : LoadError::slot_life_out_of_range));
+        }
+        plan_slots = slots;
     }
+
+    // Why the op at position cannot use the slot of the id, or none.
+    //
+    // A slot id indexes the replay slot table, and replay checks only that the id is
+    // not the none sentinel: the upper bound is a construction-time invariant it
+    // assumes rather than tests, so indexing with an out-of-range id reads past the
+    // table.  When the region carries a plan the table is built from that plan, so the
+    // bound is known here and enforced here.  A region without a plan binds to no
+    // table and cannot execute until one is supplied elsewhere, so there is no bound
+    // to enforce for it.
+    //
+    // The plan holds the bytes of a slot for its life alone.  The build ends the life
+    // of a slot at its last use or later, so an op that uses a slot outside its life
+    // would read or write the bytes of another slot.
+    const auto slot_fault = [has_plan, plan_slots](SlotId sid,
+                                                   std::size_t position) noexcept -> ::fixy::Option<LoadError> {
+        if (!has_plan || !sid.is_valid()) return ::fixy::none;
+        CRUCIBLE_LET_ELSE(slot, plan_slots.get(sid.raw()), ::fixy::some(LoadError::slot_out_of_range));
+        const bool is_alive = slot->birth_op.raw() <= position && position <= slot->death_op.raw();
+        return is_alive ? ::fixy::Option<LoadError>{::fixy::none} : ::fixy::some(LoadError::slot_life_out_of_range);
+    };
 
     // An entry is variable-length, but its fixed part of hashes, counts and
     // flags gives a floor per entry, which is enough to reject a declared op
@@ -957,17 +996,8 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
         DagFrameRun<SlotId, Fresh> input_slot_ids_run = frame.template array<SlotId>(a, num_inputs, SlotId{});
         for (SlotId& slot_id : input_slot_ids_run.view()) {
             const SlotId sid = SlotId{r.r<uint32_t>()};
-            // A slot id indexes the replay slot table, and replay checks only
-            // that the id is not the none sentinel: the upper bound is a
-            // construction-time invariant it assumes rather than tests, so
-            // indexing with an out-of-range id reads past the table. When the
-            // region carries a plan the table is built from that plan, so the
-            // bound is known here and enforced here. A region without a plan
-            // binds to no table and cannot execute until one is supplied
-            // elsewhere, so there is no bound to enforce for it.
-            if (has_plan && sid.is_valid() && sid.raw() >= num_slots) [[unlikely]] {
-                return ::fixy::err(r.reason_or(LoadError::slot_out_of_range));
-            }
+            for (const LoadError fault : slot_fault(sid, position))
+                return ::fixy::err(r.reason_or(fault));
             slot_id = sid;
         }
         TraceEntry::set_inputs(frame, op, input_metas_run, producers_run, input_slot_ids_run);
@@ -975,10 +1005,8 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
         DagFrameRun<SlotId, Fresh> output_slot_ids_run = frame.template array<SlotId>(a, num_outputs, SlotId{});
         for (SlotId& slot_id : output_slot_ids_run.view()) {
             const SlotId sid = SlotId{r.r<uint32_t>()};
-            // The same bound as for the input slot ids above.
-            if (has_plan && sid.is_valid() && sid.raw() >= num_slots) [[unlikely]] {
-                return ::fixy::err(r.reason_or(LoadError::slot_out_of_range));
-            }
+            for (const LoadError fault : slot_fault(sid, position))
+                return ::fixy::err(r.reason_or(fault));
             slot_id = sid;
         }
         TraceEntry::set_outputs(frame, op, output_metas_run, output_slot_ids_run);
