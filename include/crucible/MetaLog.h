@@ -59,6 +59,10 @@ namespace crucible {
 // of the default budget (MetaLog::DEFAULT_CAPACITY).
 inline constexpr uint32_t kMetaLogCapacity = uint32_t{1} << 20;
 
+// The largest capacity of a log of any budget (MetaLog::MAX_CAPACITY).  A run
+// of published records holds at most so many.
+inline constexpr uint32_t kMetaLogMaxCapacity = uint32_t{1} << 24;
+
 // The extent of a View of records that the door of a fixed extent takes: at
 // most the capacity of the log.  The dynamic extent is the largest word, so
 // it fails the bound, and a View of the dynamic extent takes the checked door.
@@ -187,7 +191,7 @@ public:
     // The count of the records, at most the capacity of the log.  O(1).
     [[nodiscard]] constexpr uint32_t count() const noexcept {
         const uint64_t records = end_.raw() - start_.raw();
-        [[assume(records <= kMetaLogCapacity)]];
+        [[assume(records <= kMetaLogMaxCapacity)]];
         return ::fixy::narrow<uint32_t>(records).expect("a published run holds at most MAX_CAPACITY records");
     }
 
@@ -223,7 +227,7 @@ struct CRUCIBLE_OWNER MetaLog {
     static constexpr uint32_t DEFAULT_CAPACITY = kMetaLogCapacity;
     // The largest capacity of a log.  It bounds each step of the counters,
     // because a step is at most the capacity of its log.
-    static constexpr uint32_t MAX_CAPACITY = uint32_t{1} << 24;
+    static constexpr uint32_t MAX_CAPACITY = kMetaLogMaxCapacity;
     // The records of one segment: the unit that the provisioner makes
     // resident (provision).  A segment of 176-byte records is 11 MiB, a
     // whole count of pages.
