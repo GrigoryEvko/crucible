@@ -75,29 +75,12 @@
 
 #include <foundation/Platform.h>
 #include <foundation/core/BuiltinAccess.h>
+#include <foundation/core/MemoryFacts.h>
 
 #include <cstddef>
 #include <cstdint>
 
 namespace foundation::os {
-
-// The stores of a copy of two ranges apart or of a fill, of more than eight
-// chunks.  A shorter one stores through the caches in each class.
-//
-//   by_start_fact   past the caches from the count of the start fact on, and
-//                   through the caches below it.  A fill has no such count,
-//                   so it stores through the caches
-//   through_caches  through the caches at each size, because a core reads the
-//                   target soon
-//   past_caches     past the caches at each size, because no core reads the
-//                   target soon
-//
-// On aarch64 each class stores through the caches.
-enum class StoreClass : std::uint8_t {
-    by_start_fact,
-    through_caches,
-    past_caches,
-};
 
 // The start that no copy and no clear gets to: the one of a core that names no
 // cache of level 3, and the one before the start step memory_facts.  Each copy

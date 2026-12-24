@@ -54,6 +54,7 @@
 #include <foundation/core/List.h>
 #include <foundation/core/LiveList.h>
 #include <foundation/core/MarkedLink.h>
+#include <foundation/core/MemoryFacts.h>
 #include <foundation/core/Number.h>
 #include <foundation/core/OneOf.h>
 #include <foundation/core/Order.h>
@@ -289,6 +290,7 @@ using ::foundation::core::ByteImageable;
 using ::foundation::core::bytes;
 using ::foundation::core::build_fixed_array;
 using ::foundation::core::build_sealed;
+using ::foundation::core::by_start_fact;
 using ::foundation::core::classify_overlap;
 using ::foundation::core::ColumnRows;
 using ::foundation::core::ColumnsView;
@@ -337,6 +339,7 @@ using ::foundation::core::MaskedCount;
 using ::foundation::core::mint_branded_scope;
 using ::foundation::core::mint_foreign_view;
 using ::foundation::core::offset_of;
+using ::foundation::core::past_caches;
 using ::foundation::core::mint_fixed_heap_array;
 using ::foundation::core::mint_heap_array;
 using ::foundation::core::mint_heap_array_copy;
@@ -375,10 +378,12 @@ using ::foundation::core::split_at;
 using ::foundation::core::split_chunks;
 using ::foundation::core::starts_with;
 using ::foundation::core::StaticIndex;
+using ::foundation::core::StoreFact;
 using ::foundation::core::swap_at;
 using ::foundation::core::take_prefix_up_to;
 using ::foundation::core::take_window;
 using ::foundation::core::take_window_at;
+using ::foundation::core::through_caches;
 using ::foundation::core::try_map_list;
 using ::foundation::core::update_each;
 using ::foundation::core::View;

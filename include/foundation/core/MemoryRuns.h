@@ -26,14 +26,13 @@
 // proves the bounds and the relation of its runs, and it gives the entry the
 // proof as a type.
 //
-// Facts
+// Facts (foundation/core/MemoryFacts.h)
 //   RunRelation   apart, two runs that share no byte, or may_overlap.  The
 //                 door proves apart, for example with two brands.  A build
 //                 with the test oracles ends the process when two runs that a
 //                 door gives as apart overlap (MemoryProfile of
 //                 foundation/core/MemoryForms.h)
-//   StoreClass    the stores of a long copy or fill (StoreClass of
-//                 foundation/core/MemoryForms.h)
+//   StoreClass    the stores of a long copy or fill
 //   may_overlap with past_caches does not compile: a store past the caches
 //   can go behind a load of the same copy.  The floor derives the direction
 //   of a copy, so a door gives none.
@@ -70,18 +69,13 @@
 
 #include <foundation/core/CopyElement.h>
 #include <foundation/core/MemoryBodies.h>
+#include <foundation/core/MemoryFacts.h>
 #include <foundation/core/MemoryForms.h>
 
 #include <cstddef>
 #include <cstdint>
 
 namespace foundation::os {
-
-// Two runs of a copy: they share no byte, or they can.
-enum class RunRelation : std::uint8_t {
-    apart,
-    may_overlap,
-};
 
 // An element of one byte that a fill writes as its byte.
 template <class T>

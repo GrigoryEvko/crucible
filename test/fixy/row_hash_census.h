@@ -1360,6 +1360,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::secret_payload,
      "the annotation of a class whose value is a secret, which the typed release doors read: it is empty and is "
      "never a value in a signature"},
+    {^^::foundation::core::StoreFact,
+     "the stores of a copy or of a fill, which a caller names as the last argument of a door: it is empty, and the "
+     "door ends before a kernel has a signature"},
     {^^::foundation::core::keeps_storage_in_move,
      "the annotation of an owner whose move leaves its storage at its address: it is empty and is never a value in a "
      "signature"},
