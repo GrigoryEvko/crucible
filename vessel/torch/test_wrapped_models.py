@@ -17,7 +17,8 @@ case compares each result with a twin that no session knows.
     saved      pickle and torch.save write a wrapped model, and the loaded
                model runs its own forward
     swapped    a call of torch.func.functional_call, and a replica of
-               nn.DataParallel, run the weights that the program gives them
+               nn.DataParallel, run the weights that the program gives them,
+               also for a model whose forward the program replaced
     threads    a call on another thread than the one of the session runs
                eagerly, raises no error, and stops no replay of the session.
                It gives no mark, so the session records and replays as it does
@@ -132,7 +133,8 @@ class OuterNet(nn.Module):
         return self.layer(self.inner(source))
 
 
-def is_right(ctx: CrucibleNative, result: torch.Tensor, twin: nn.Module, source: torch.Tensor) -> bool:
+def is_right(ctx: CrucibleNative, result: torch.Tensor, twin: Callable[[torch.Tensor], torch.Tensor],
+             source: torch.Tensor) -> bool:
     """True when result has the bits of the forward of the twin, which runs with no record."""
     with ctx.unrecorded():
         return torch.equal(result, twin(source))
@@ -320,13 +322,21 @@ def call_functional(model: Net, source: torch.Tensor) -> torch.Tensor:
 
 def judge_swapped(call_halved: Callable[[Net, torch.Tensor], torch.Tensor], is_attached: bool = False,
                   is_patched: bool = False) -> list[str]:
-    """Call a model with its weights and with other weights in turns, and compare each result."""
-    model, twin, halved = Net(1), Net(1), Net(1)
-    halve(halved)
+    """Call a model with its weights and with other weights in turns, and compare each result.
+
+    The right result is the one of the same call of a twin that no session
+    knows.  A patched model has a forward of the program before the session.  A
+    replica of it gets this forward, which holds the original, so PyTorch gives
+    the result of the weights of the original there.
+    """
+    model, twin = Net(1), Net(1)
     if is_patched:
-        for net in (model, twin, halved):
+        for net in (model, twin):
             net.forward = functools.partial(run_doubled, net)
+    swapped_twin = functools.partial(call_halved, twin)
     problems = []
+    if not is_patched and torch.equal(swapped_twin(INPUTS[0]), twin(INPUTS[0])):
+        problems.append("the call runs with the weights of the model, not with other ones")
     with attach(model) if is_attached else CrucibleNative() as ctx, torch.no_grad():
         if not is_attached:
             ctx.enable_region_replay(model)
@@ -334,7 +344,7 @@ def judge_swapped(call_halved: Callable[[Net, torch.Tensor], torch.Tensor], is_a
             model(INPUTS[call])
             ctx.flush()
         for source in INPUTS[WARM_CALLS:2 * WARM_CALLS]:
-            for name, call_model, right in (("other", call_halved, halved), ("own", Net.__call__, twin)):
+            for name, call_model, right in (("other", call_halved, swapped_twin), ("own", Net.__call__, twin)):
                 if not is_right(ctx, call_model(model, source), right, source):
                     problems.append(f"a call with the {name} weights gives a wrong result")
     return problems
@@ -572,6 +582,8 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "weights of functional_call": lambda: judge_swapped(call_functional),
     "replica of a model": lambda: judge_swapped(call_replica),
     "replica of an attached model": lambda: judge_swapped(call_replica, is_attached=True),
+    "weights of functional_call for a patched model": lambda: judge_swapped(call_functional, is_patched=True),
+    "replica of a patched model": lambda: judge_swapped(call_replica, is_patched=True),
     "one model on two threads": lambda: judge_threads((1, 1)),
     "two models on two threads": lambda: judge_threads((1, 2)),
     "two threads with grad mode": lambda: judge_threads((1, 1), is_grad=True),
