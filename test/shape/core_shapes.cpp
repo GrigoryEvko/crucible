@@ -473,6 +473,40 @@ using WideLines = foundation::core::StreamLines<WideItem, 128, foundation::core:
     }
 }
 
+// Seven items of one word fill a line of 64 bytes with the count after them.  A side reads or
+// writes that count for each line, and a mask in the address of a line is an instruction of the
+// loop.  A count of zero ends a walk.
+using CountedLines = foundation::core::StreamLines<std::uint64_t, 128, foundation::core::CountPlace::in_the_line>;
+
+[[gnu::used]] std::uint64_t counted_lines_visit(CountedLines const& lines, CountedLines::LinePlace line) noexcept {
+    std::uint64_t mark = 0;
+    while (lines.published_count(line) != 0) {
+        lines.lend_line(line, [&mark](fixy::View<std::uint64_t const> items) noexcept {
+            for (std::uint64_t const item : items)
+                mark = (mark << 1) ^ item;
+        });
+        line = line.next();
+    }
+    return mark;
+}
+
+[[gnu::used]] void counted_lines_pop(CountedLines const& lines, CountedLines::LinePlace line,
+                                     fixy::View<std::uint64_t, 7> out) noexcept {
+    while (lines.published_count(line) != 0) {
+        lines.load_line(line, out);
+        line = line.next();
+    }
+}
+
+[[gnu::used]] void counted_lines_push(CountedLines& lines, CountedLines::LinePlace line, std::size_t count,
+                                      fixy::View<std::uint64_t const, 7> items) noexcept {
+    for (std::size_t left = count; left != 0; --left) {
+        lines.store_line(line, items);
+        lines.publish(line, left);
+        line = line.next();
+    }
+}
+
 // ── Region ──────────────────────────────────────────────────────────────────
 
 [[gnu::used]] std::uint32_t view_sum(fixy::View<std::uint32_t const> view) noexcept {
@@ -4289,6 +4323,57 @@ struct RawLinePlace final {
     for (std::size_t left = count; left != 0; --left) {
         std::memcpy(&line_at_raw(lines, place), items, sizeof(RawWideLine));
         place = next_line_raw(place);
+    }
+}
+
+// The same lines of one cache line each, with seven items and their count.
+struct RawCountedLine final {
+    std::uint64_t items[7];
+    std::atomic<std::uint64_t> count;
+};
+struct alignas(128) RawCountedLines final {
+    std::byte lines[128 * sizeof(RawCountedLine)];
+};
+
+[[gnu::always_inline]] inline RawCountedLine const& line_at_raw(RawCountedLines const& lines,
+                                                                RawLinePlace place) noexcept {
+    return *__builtin_launder(reinterpret_cast<RawCountedLine const*>(lines.lines + place.bytes));
+}
+[[gnu::always_inline]] inline RawCountedLine& line_at_raw(RawCountedLines& lines, RawLinePlace place) noexcept {
+    return *__builtin_launder(reinterpret_cast<RawCountedLine*>(lines.lines + place.bytes));
+}
+[[gnu::always_inline]] inline RawLinePlace next_counted_line_raw(RawLinePlace place) noexcept {
+    if (place.bytes >= sizeof(RawCountedLine)) [[likely]]
+        return RawLinePlace{place.bytes - sizeof(RawCountedLine)};
+    return RawLinePlace{place.bytes + 127 * sizeof(RawCountedLine)};
+}
+
+[[gnu::used]] std::uint64_t counted_lines_visit_raw(RawCountedLines const& lines, RawLinePlace place) noexcept {
+    std::uint64_t mark = 0;
+    while (line_at_raw(lines, place).count.load(std::memory_order_acquire) != 0) {
+        [&mark](std::span<std::uint64_t const> items) noexcept {
+            for (std::uint64_t const item : items)
+                mark = (mark << 1) ^ item;
+        }(line_at_raw(lines, place).items);
+        place = next_counted_line_raw(place);
+    }
+    return mark;
+}
+
+[[gnu::used]] void counted_lines_pop_raw(RawCountedLines const& lines, RawLinePlace place,
+                                         std::uint64_t* out) noexcept {
+    while (line_at_raw(lines, place).count.load(std::memory_order_acquire) != 0) {
+        std::memcpy(out, line_at_raw(lines, place).items, sizeof(RawCountedLine::items));
+        place = next_counted_line_raw(place);
+    }
+}
+
+[[gnu::used]] void counted_lines_push_raw(RawCountedLines& lines, RawLinePlace place, std::size_t count,
+                                          std::uint64_t const* items) noexcept {
+    for (std::size_t left = count; left != 0; --left) {
+        std::memcpy(line_at_raw(lines, place).items, items, sizeof(RawCountedLine::items));
+        line_at_raw(lines, place).count.store(left, std::memory_order_release);
+        place = next_counted_line_raw(place);
     }
 }
 

@@ -612,6 +612,21 @@ PROBES: tuple[Probe, ...] = (
         "a push of whole lines of a stream in a loop is one copy of 192 bytes for each line and the step of the place",
     ),
     Probe(
+        "counted_lines_visit",
+        "a visit of the lines of a stream with a count in each line is the acquire load of the count, one compare and "
+        "the read of each item in its cell, and the address of a line is one add with no mask",
+    ),
+    Probe(
+        "counted_lines_pop",
+        "a pop of whole lines with a count in each line is the acquire load of the count, one compare and one copy of "
+        "56 bytes, with no mask in the address of a line",
+    ),
+    Probe(
+        "counted_lines_push",
+        "a push of whole lines with a count in each line is one copy of 56 bytes and the release store of the count, "
+        "with no mask in the address of a line",
+    ),
+    Probe(
         "word_option_load",
         "load_acquire of a cell of an Option of a value with a word is the acquire load of the word, because the "
         "optimizer removes the check of the niche of the full Option",
