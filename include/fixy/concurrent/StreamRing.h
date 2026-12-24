@@ -325,49 +325,23 @@ public:
     // its copy shows less room than the batch asks.  A count in the line goes out with
     // each line, and a count in its own line goes out one time, after the last item.
     // Complexity: linear in the items.
+    //
+    // A batch of items of at most 16 bytes always stands in its caller.  As a call it gave 22 %
+    // fewer items per second for pushes of 64 items of 8 bytes, and 27 % fewer for pushes of 16
+    // items of 16 bytes (the rate).  It has about 215 instructions at each site for 8 bytes and
+    // 400 for 24 bytes.  So GCC decides the place for the larger items.
+    [[nodiscard, gnu::always_inline]] std::size_t
+    try_push_batch_proven(producer_proof const& /*proof*/, ProducerPosition& own,
+                          ::foundation::core::View<T const> items) noexcept
+        requires(sizeof(T) <= 16)
+    {
+        return push_batch_(own, items);
+    }
     [[nodiscard, gnu::hot]] std::size_t try_push_batch_proven(producer_proof const& /*proof*/, ProducerPosition& own,
-                                                              ::foundation::core::View<T const> items) noexcept {
-        std::uint64_t const head = own.head_.get();
-        std::uint64_t free = room_ - (head - cached_tail_.load());
-        if (free < items.size()) [[unlikely]] {
-            free = room_ - (head - load_tail_());
-        }
-        std::size_t const wanted = items.size() < Capacity ? items.size() : Capacity;
-        std::size_t const count = free < wanted ? free : wanted;
-        if (count == 0) [[unlikely]]
-            return 0;
-
-        LinePlace line = own.span_.line();
-        std::uint64_t slot = own.span_.slot();
-        std::size_t done = 0;
-        auto const publish_line = [&] [[gnu::always_inline]] () noexcept {
-            if constexpr (is_count_in_line_) lines_.publish(line, head + done);
-        };
-        if (slot != line_items_) {
-            std::size_t const part = min_(line_items_ - slot, count);
-            lines_.store_part(line, slot_(slot), items.prefix_up_to(part));
-            done = part;
-            slot += part;
-            publish_line();
-        }
-        while (count - done >= line_items) {
-            line = line.next();
-            slot = line_items_;
-            lines_.store_line(line, whole_line_(items, done));
-            done += line_items;
-            publish_line();
-        }
-        if (std::size_t const rest = count - done; rest != 0) {
-            line = line.next();
-            slot = rest;
-            lines_.store_part(line, slot_(0), items.suffix_after(done).prefix_up_to(rest));
-            done = count;
-            publish_line();
-        }
-        if constexpr (!is_count_in_line_) lines_.publish(line, head + count);
-        own.head_.advance(::fixy::WideStep<Capacity>::check_within_bound(count));
-        own.span_ = Span::over(line, slot, slot);
-        return count;
+                                                              ::foundation::core::View<T const> items) noexcept
+        requires(sizeof(T) > 16)
+    {
+        return push_batch_(own, items);
     }
 
     // The batch pop of the one consumer that the proof names, into the run of a frame.
@@ -637,7 +611,6 @@ private:
     template <class Use>
     [[nodiscard, gnu::always_inline]] std::size_t take_(ConsumerPosition& own, std::size_t bound, std::size_t enough,
                                                         Use const& use) noexcept {
-        ::foundation::linear::lend_kept(use);
         Spot spot = spot_(own);
         std::uint64_t known = spot.count();
         std::size_t taken = 0;
@@ -672,6 +645,52 @@ private:
         // showed.
         if (taken != 0 || (own.base_and_flags_ & ConsumerPosition::is_published_) == 0) settle_(own, spot);
         return taken;
+    }
+
+    // The body of the batch push.
+    [[nodiscard, gnu::always_inline]] std::size_t push_batch_(ProducerPosition& own,
+                                                              ::foundation::core::View<T const> items) noexcept {
+        std::uint64_t const head = own.head_.get();
+        std::uint64_t free = room_ - (head - cached_tail_.load());
+        if (free < items.size()) [[unlikely]] {
+            free = room_ - (head - load_tail_());
+        }
+        std::size_t const wanted = items.size() < Capacity ? items.size() : Capacity;
+        std::size_t const count = free < wanted ? free : wanted;
+        if (count == 0) [[unlikely]]
+            return 0;
+
+        LinePlace line = own.span_.line();
+        std::uint64_t slot = own.span_.slot();
+        std::size_t done = 0;
+        auto const publish_line = [&] [[gnu::always_inline]] () noexcept {
+            if constexpr (is_count_in_line_) lines_.publish(line, head + done);
+        };
+        if (slot != line_items_) {
+            std::size_t const part = min_(line_items_ - slot, count);
+            lines_.store_part(line, slot_(slot), items.prefix_up_to(part));
+            done = part;
+            slot += part;
+            publish_line();
+        }
+        while (count - done >= line_items) {
+            line = line.next();
+            slot = line_items_;
+            lines_.store_line(line, whole_line_(items, done));
+            done += line_items;
+            publish_line();
+        }
+        if (std::size_t const rest = count - done; rest != 0) {
+            line = line.next();
+            slot = rest;
+            lines_.store_part(line, slot_(0), items.suffix_after(done).prefix_up_to(rest));
+            done = count;
+            publish_line();
+        }
+        if constexpr (!is_count_in_line_) lines_.publish(line, head + count);
+        own.head_.advance(::fixy::WideStep<Capacity>::check_within_bound(count));
+        own.span_ = Span::over(line, slot, slot);
+        return count;
     }
 
     // The batch pop into a run.
