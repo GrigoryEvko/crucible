@@ -630,13 +630,13 @@ private:
                 // The line holds fewer items, so they are the last ones that wait.
                 if (known <= at) break;
                 std::size_t const rest = known - at;
-                use(next.line, next.slot, taken, rest);
+                ::foundation::linear::call_lent(use, next.line, next.slot, taken, rest);
                 taken += rest;
                 next.slot += rest;
                 spot = next;
                 break;
             }
-            use(next.line, next.slot, taken, part);
+            ::foundation::linear::call_lent(use, next.line, next.slot, taken, part);
             taken += part;
             next.slot += part;
             spot = next;
