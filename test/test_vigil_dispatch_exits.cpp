@@ -486,7 +486,7 @@ void test_many_models_in_turns_replay() {
 // ops after the exit alone, and they look like a whole iteration.  The student
 // is a wrapped module too in some runs, and its forward has a backward, so it
 // has no exit.  The teacher runs one or two times.  Then an evaluation loop
-// follows, and its region is one forward again.
+// follows, and its region is one forward again, up to the next step.
 void test_a_teacher_leaves_its_iteration_whole() {
     for (const uint32_t teacher_calls : ::fixy::FixedArray<uint32_t, 2>{1u, 2u}) {
         for (const bool is_student_wrapped : ::fixy::FixedArray<bool, 2>{false, true}) {
@@ -512,6 +512,12 @@ void test_a_teacher_leaves_its_iteration_whole() {
                 (void)program.run_other_ops(2);
             }
             CRUCIBLE_TEST_ASSERT(kTest, program.region_ops() == NUM_OPS && compiled == NUM_OPS);
+            CRUCIBLE_TEST_ASSERT(kTest, program.has_region(0) && program.vigil.is_between_forwards());
+
+            // After the mark of a step, the next forward of the teacher belongs
+            // to an iteration, so it replays no region of its own.
+            program.vigil.mark_iteration_entry(program.context());
+            CRUCIBLE_TEST_ASSERT(kTest, !program.has_region(0) && !program.vigil.is_between_forwards());
         }
     }
     ::fixy::check::pass(kTest, "  test_a_teacher_leaves_its_iteration_whole: PASSED\n");

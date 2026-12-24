@@ -525,10 +525,17 @@ public:
     // that take turns keep the history of the detector and their regions.
     void mark_forward_entry(VigilFgCtx const& fg, IterationDetector::ModelNumber model) noexcept;
 
-    // The content hash of the region that the next forward of a model replays,
-    // or zero when the Vigil records it.  The caller stands between two
-    // forwards, so the call takes a region that the pipeline published since the
-    // last op.  Its complexity is O(RegionCache::CAP).
+    // True from the exit of a forward to the next entry of a forward or the next
+    // mark of a step.  Else the next forward of a model belongs to an iteration
+    // that began before it, such as the forward of a teacher in a training loop,
+    // and its entry changes no region.
+    [[nodiscard]] bool is_between_forwards() const noexcept { return is_between_forwards_; }
+
+    // The content hash of the region of its own that the next forward of a model
+    // replays.  Zero means that the Vigil records the forward, or that the
+    // forward belongs to an iteration (is_between_forwards).  The call takes a
+    // region that the pipeline published since the last op.  Its complexity is
+    // O(RegionCache::CAP).
     [[nodiscard]] ContentHash find_region_of_model(VigilFgCtx const& fg, IterationDetector::ModelNumber model) noexcept;
 
     // Ends the use of the number of a model, whose wrap ended or which the
