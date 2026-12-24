@@ -44,7 +44,9 @@ namespace {
                 std::move(run), OpRecordCounts{.inputs = data.entry.num_inputs, .outputs = data.entry.num_outputs},
                 [&data](TraceRing::Entry& built, ::fixy::View<const TensorMeta>) noexcept { built = data.entry; },
                 [&vigil](auto const& source) noexcept {
-                    return vigil.dispatch_built_op(vigil.mint_producer_context(), source);
+                    return vigil.with_op_nest([&source](crucible::VigilOpNest const& nest) noexcept {
+                        return Vigil::dispatch_built_op(nest, source);
+                    });
                 });
         },
         []() noexcept -> DispatchResult { ::fixy::unreachable(); });

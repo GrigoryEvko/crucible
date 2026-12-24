@@ -301,12 +301,11 @@ void test_busy(TestRunnerCtx const& test) {
     const VigilHandle handle = admit(table);
     {
         Vigil& vigil = *table.find_recording_vigil(handle).expect("this thread holds the Vigil");
-        const crucible::VigilFgCtx fg = vigil.mint_producer_context();
         const auto is_busy = [](::fixy::Option<HandleRefusal> refused) noexcept {
             return refused.match([](HandleRefusal reason) noexcept { return reason == HandleRefusal::busy; },
                                  [] noexcept { return false; });
         };
-        vigil.with_op_nest(fg, [&](crucible::OpDepth) noexcept {
+        vigil.with_op_nest([&](crucible::VigilOpNest const&) noexcept {
             CRUCIBLE_FATAL_INVARIANT(is_busy(refusal_of_end(table, handle)));
             CRUCIBLE_FATAL_INVARIANT(is_busy(refusal_of_release(table, handle)));
             CRUCIBLE_FATAL_INVARIANT(is_held(table, handle));

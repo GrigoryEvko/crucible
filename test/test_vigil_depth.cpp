@@ -180,23 +180,25 @@ void test_unrecorded_op_gives_its_opaque_op() {
     // The op raises after a child reached the Vigil: one opaque op at the
     // depth of the op.
     uint64_t given = stack.given();
-    vigil.with_op_nest(fg, [&](crucible::OpDepth) { give_op_at(vigil, 0x300, child); });
+    vigil.with_op_nest([&](crucible::VigilOpNest const& nest) { give_op_at(*nest.vigil(), 0x300, child); });
     CRUCIBLE_TEST_ASSERT(kTest, stack.given() == given + 2 && stack.last_given_depth() == top
                                     && "a raise after a child gives the opaque op at the depth of the op");
 
     // The op raises, or the adapter refuses it, before an op inside it
     // reached the Vigil: one opaque op at the depth of the op.
     given = stack.given();
-    vigil.with_op_nest(fg, [](crucible::OpDepth) {});
+    vigil.with_op_nest([](crucible::VigilOpNest const&) {});
     CRUCIBLE_TEST_ASSERT(kTest, stack.given() == given + 1 && stack.last_given_depth() == top
                                     && "a refused op with no child gives the opaque op");
 
     // A child raises after its own child reached the Vigil, and the unwind
     // passes through the parent: one opaque op at each depth, the child first.
     given = stack.given();
-    vigil.with_op_nest(fg, [&](crucible::OpDepth) {
-        vigil.with_op_nest(fg, [&](crucible::OpDepth) { give_op_at(vigil, 0x301, grandchild); });
-        CRUCIBLE_TEST_ASSERT(kTest, stack.given() == given + 2 && stack.last_given_depth() == child
+    vigil.with_op_nest([&](crucible::VigilOpNest const& parent) {
+        parent.vigil()->with_op_nest(
+            [&](crucible::VigilOpNest const& inner) { give_op_at(*inner.vigil(), 0x301, grandchild); });
+        CRUCIBLE_TEST_ASSERT(kTest, parent.record_stack().given() == given + 2
+                                        && parent.record_stack().last_given_depth() == child
                                         && "the child gives its entry at its own depth");
     });
     CRUCIBLE_TEST_ASSERT(kTest, stack.given() == given + 3 && stack.last_given_depth() == top
@@ -205,9 +207,10 @@ void test_unrecorded_op_gives_its_opaque_op() {
     // The parent catches the raise of the child and reaches the Vigil: the
     // child gives its opaque op, and the parent gives none.
     given = stack.given();
-    vigil.with_op_nest(fg, [&](crucible::OpDepth) {
-        vigil.with_op_nest(fg, [&](crucible::OpDepth) { give_op_at(vigil, 0x302, grandchild); });
-        give_op_at(vigil, 0x303, top);
+    vigil.with_op_nest([&](crucible::VigilOpNest const& parent) {
+        parent.vigil()->with_op_nest(
+            [&](crucible::VigilOpNest const& inner) { give_op_at(*inner.vigil(), 0x302, grandchild); });
+        give_op_at(*parent.vigil(), 0x303, top);
     });
     CRUCIBLE_TEST_ASSERT(kTest, stack.given() == given + 3 && stack.last_given_depth() == top
                                     && "a parent that reaches the Vigil gives no opaque op");
@@ -216,24 +219,53 @@ void test_unrecorded_op_gives_its_opaque_op() {
     // does not count for the nest: the refused op gives one opaque op.
     give_op_at(vigil, 0x304, crucible::OpDepth{3});
     given = stack.given();
-    vigil.with_op_nest(fg, [](crucible::OpDepth) {});
+    vigil.with_op_nest([](crucible::VigilOpNest const&) {});
     CRUCIBLE_TEST_ASSERT(kTest, stack.given() == given + 1 && stack.last_given_depth() == top
                                     && "an op given before the open does not count for the nest");
 
     // An op that reaches the Vigil after its child gives no opaque op.
     given = stack.given();
-    vigil.with_op_nest(fg, [&](crucible::OpDepth) {
-        give_op_at(vigil, 0x305, child);
-        give_op_at(vigil, 0x306, top);
+    vigil.with_op_nest([&](crucible::VigilOpNest const& nest) {
+        give_op_at(*nest.vigil(), 0x305, child);
+        give_op_at(*nest.vigil(), 0x306, top);
     });
     CRUCIBLE_TEST_ASSERT(kTest, stack.given() == given + 2 && "a recorded op gives no opaque op");
 
     // A recorded op with no child gives no opaque op.
     given = stack.given();
-    vigil.with_op_nest(fg, [&](crucible::OpDepth) { give_op_at(vigil, 0x307, top); });
+    vigil.with_op_nest([&](crucible::VigilOpNest const& nest) { give_op_at(*nest.vigil(), 0x307, top); });
     CRUCIBLE_TEST_ASSERT(kTest, stack.given() == given + 1 && "a recorded leaf op gives no opaque op");
 
     ::fixy::check::pass(kTest, "  test_unrecorded_op_gives_its_opaque_op: PASSED\n");
+}
+
+// The dispatch of a nest gives its op to the Vigil of the nest, at the depth of
+// the nest, and the nest then gives no opaque op.
+void test_a_nest_dispatches_its_op_at_its_depth() {
+    crucible::Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
+    const crucible::VigilFgCtx fg = vigil.mint_producer_context();
+    const crucible::OpRecordStack& stack = vigil.op_record_stack(fg);
+    const auto is_recorded_in = [](crucible::VigilOpNest const& nest, uint64_t schema) {
+        crucible::TraceRing::Entry entry{};
+        entry.schema_hash = crucible::SchemaHash{schema};
+        entry.shape_hash = crucible::ShapeHash{schema + 0x1000};
+        auto const sealed = crucible::test::seal_entry(entry);
+        return crucible::Vigil::dispatch_nested_op(nest, crucible::test::certify_synthetic_op(sealed)).is_record();
+    };
+
+    const uint64_t given = stack.given();
+    const uint64_t produced = vigil.ring_total_produced();
+    vigil.with_op_nest([&](crucible::VigilOpNest const& parent) {
+        parent.vigil()->with_op_nest(
+            [&](crucible::VigilOpNest const& child) { CRUCIBLE_TEST_ASSERT(kTest, is_recorded_in(child, 0x500)); });
+        CRUCIBLE_TEST_ASSERT(kTest, parent.record_stack().given() == given + 1
+                                        && parent.record_stack().last_given_depth() == crucible::OpDepth{1});
+        CRUCIBLE_TEST_ASSERT(kTest, is_recorded_in(parent, 0x501));
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, stack.given() == given + 2 && stack.last_given_depth() == crucible::OpDepth{0});
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.ring_total_produced() == produced + 2);
+
+    ::fixy::check::pass(kTest, "  test_a_nest_dispatches_its_op_at_its_depth: PASSED\n");
 }
 
 namespace {
@@ -242,16 +274,15 @@ namespace {
 // other ops run at the top.  When does_raise is true, op 3 raises after op 2
 // reached the Vigil, so its nest gives the opaque op in its place.
 void give_iteration(crucible::Vigil& vigil, bool does_raise) {
-    const crucible::VigilFgCtx fg = vigil.mint_producer_context();
     for (uint32_t op = 0; op < NUM_OPS; ++op) {
         if (op == 2) continue;
         if (op != 3) {
             give_op_at(vigil, 0x400 + op, crucible::OpDepth{0});
             continue;
         }
-        vigil.with_op_nest(fg, [&vigil, does_raise](crucible::OpDepth depth) {
-            give_op_at(vigil, 0x402, crucible::OpDepth{1});
-            if (!does_raise) give_op_at(vigil, 0x403, depth);
+        vigil.with_op_nest([does_raise](crucible::VigilOpNest const& nest) {
+            give_op_at(*nest.vigil(), 0x402, crucible::OpDepth{1});
+            if (!does_raise) give_op_at(*nest.vigil(), 0x403, nest.depth());
         });
     }
 }
@@ -306,16 +337,15 @@ public:
     // op 3 and before op 4.
     template <class AfterClose>
     void give_iteration(NestEnd end, AfterClose&& after_close) {
-        const crucible::VigilFgCtx fg = vigil.mint_producer_context();
         for (uint32_t op = 0; op < NUM_OPS; ++op) {
             if (op == 2) continue;
             if (op != 3) {
-                give_op(divrig::op_at(iteration_, op), crucible::OpDepth{0});
+                give_op(vigil, divrig::op_at(iteration_, op), crucible::OpDepth{0});
                 continue;
             }
-            vigil.with_op_nest(fg, [this, end](crucible::OpDepth depth) {
-                give_op(divrig::op_at(iteration_, 2), crucible::OpDepth{1});
-                if (end == NestEnd::RECORDED) give_op(divrig::op_at(iteration_, 3), depth);
+            vigil.with_op_nest([iteration = iteration_, end](crucible::VigilOpNest const& nest) {
+                give_op(*nest.vigil(), divrig::op_at(iteration, 2), crucible::OpDepth{1});
+                if (end == NestEnd::RECORDED) give_op(*nest.vigil(), divrig::op_at(iteration, 3), nest.depth());
             });
             after_close();
         }
@@ -339,8 +369,8 @@ public:
     crucible::Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
 
 private:
-    void give_op(const divrig::OpData& made, crucible::OpDepth depth) {
-        (void)crucible::test::dispatch_synthetic(vigil, made.entry, made.metas, made.n_metas, crucible::ScopeHash{},
+    static void give_op(crucible::Vigil& to, const divrig::OpData& made, crucible::OpDepth depth) {
+        (void)crucible::test::dispatch_synthetic(to, made.entry, made.metas, made.n_metas, crucible::ScopeHash{},
                                                  crucible::CallsiteHash{}, depth);
     }
 

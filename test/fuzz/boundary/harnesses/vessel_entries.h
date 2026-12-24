@@ -457,9 +457,8 @@ inline void check_busy() noexcept {
     HandleState& state = handle_state();
     const vessel::VigilHandle live{state.live_word};
     Vigil& vigil = *state.table.find_recording_vigil(live).expect("the harness holds its Vigil");
-    const VigilFgCtx fg = vigil.mint_producer_context();
     const auto is_busy = [](vessel::HandleRefusal refused) noexcept { return is_busy_refusal(refused); };
-    vigil.with_op_nest(fg, [&](OpDepth) noexcept {
+    vigil.with_op_nest([&](VigilOpNest const&) noexcept {
         vessel::HeldVigil end_proof = state.table.mint_held_vigil(live).expect("the harness holds its Vigil");
         CRUCIBLE_FUZZ_CLAIM(kName, state.table.withdraw(std::move(end_proof))
                                        .match(

@@ -567,8 +567,8 @@ crucible_test(test_region_switch)
 crucible_test(test_reset_of_two_ends)
 crucible_test(test_reset_of_two_ends_ignore test_reset_of_two_ends.cpp)
 crucible_contract_ignore_target(test_reset_of_two_ends_ignore)
-# Lazy::get and the denominator bound of FractionalLattice refuse a violation
-# under the ignore semantic.
+# Lazy::get, the denominator bound of FractionalLattice and the release of the
+# claim of a Vigil refuse a violation under the ignore semantic.
 crucible_test(test_fatal_invariants_under_ignore)
 crucible_contract_ignore_target(test_fatal_invariants_under_ignore)
 # The message forms of a contract in a function of the namespace crucible
@@ -5143,7 +5143,7 @@ crucible_neg_compile_test(neg_op_nest_built_outside_door
   "crucible::OpNest::OpNest\\(crucible::OpRecordStack&\\)")
 crucible_neg_compile_test(neg_vigil_op_nest_built_outside_door
   "is private within this context"
-  "crucible::VigilOpNest::VigilOpNest\\(crucible::VigilRecorder&, const crucible::VigilFgCtx&\\)")
+  "crucible::VigilOpNest::VigilOpNest\\(crucible::VigilRecorder&\\)")
 
 # The door run_in_row(ctx) of a Stopped handle of a BackgroundThread requires
 # CtxAdmits<Ctx, Row<Bg, Alloc, IO, Block>>.  Each fixture hands in a context

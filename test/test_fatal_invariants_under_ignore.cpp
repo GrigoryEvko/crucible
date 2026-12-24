@@ -1,18 +1,22 @@
-// Two checks of the base hold under the ignore semantic.  The build gives
-// this file the ignore semantic, where a CRUCIBLE_PRE or a CRUCIBLE_POST is
-// only an assumption for the optimizer.  A false assumption is undefined
-// behavior.  Each check below guards a fact that data or a caller can break
-// at run time:
+// Two checks of the base and one check of the Vigil hold under the ignore
+// semantic.  The build gives this file the ignore semantic, where a
+// CRUCIBLE_PRE or a CRUCIBLE_POST is only an assumption for the optimizer.  A
+// false assumption is undefined behavior.  Each check below guards a fact that
+// data or a caller can break at run time:
 //   - Lazy::get gives no value before the build of the value.  Its test of
 //     the gate is a branch of the code, not a contract.
 //   - FractionalLattice refuses a sum or a product whose reduced
 //     denominator is above the bound.  This check is a fatal invariant.
+//   - A Vigil refuses a release of its producer claim while a nest is open.
+//     The dispatch in a nest does not check the thread, so this fatal
+//     invariant is the one guard of the claim that the nest proves.
 // Each violation of a fatal invariant runs in a child process through
 // expect_dies of the Check family, which requires SIGABRT and the text of the
 // failed invariant.  The live window of PermissionedMetaLog has its test in
 // test_metalog_session_ignore, which builds test_metalog_session.cpp with the
 // ignore semantic.
 
+#include <crucible/Vigil.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -46,6 +50,11 @@ void add_past_bound() noexcept {
     (void)opaque(fl::FractionalLattice::add(next_to_least, least));
 }
 
+void release_inside_a_nest() noexcept {
+    crucible::Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
+    vigil.with_op_nest([](crucible::VigilOpNest const& nest) noexcept { nest.vigil()->release_producer_claim(); });
+}
+
 }  // namespace
 
 int main() {
@@ -59,6 +68,9 @@ int main() {
 
     expect_dies(test, multiply_past_bound, ::fixy::TextView{"fatal invariant failed: product.is_well_formed()"});
     expect_dies(test, add_past_bound, ::fixy::TextView{"fatal invariant failed: sum.is_well_formed()"});
+    expect_dies(
+        test, release_inside_a_nest,
+        ::fixy::TextView{"no nest and no frame of the record stack is open at a release of the producer claim"});
 
     // The controls: a product and a sum at the bound.
     const fl::Rational least{1, opaque(fl::Rational::MAX_SAFE_MAGNITUDE)};

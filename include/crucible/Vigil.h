@@ -337,19 +337,35 @@ public:
         // producer.  The gate stays armed in release for two reasons:
         //
         //  - The first call is the claim. is_producer_thread() reads the
-        //    claimed id, and the unboxed kernels and the boxed fallback ask
-        //    it before they record. With the gate compiled out, no thread is
-        //    ever claimed and that question answers true on every thread.
-        //  - A producer path with no serialisation exists. The C ABI
-        //    (crucible_dispatch_op and crucible_dispatch_op_ex in
-        //    vessel/torch/vessel_api.cpp, called by crucible_mode.py) does
-        //    not ask is_producer_thread(), so this gate is its only guard.
+        //    claimed id. With the gate compiled out, no thread is ever
+        //    claimed and that question answers true on every thread.
+        //  - A caller that holds a Vigil and no handle asks nothing before
+        //    this call, so the gate is its only guard. The kernels, the
+        //    boxed fallback and the C entries of the vessel ask the table of
+        //    the handles first (vessel/torch/vigil_handles.h).
         //
         // The gate returns the context of this Vigil's claim, which the record
         // path takes.  It is the one check of the thread on each path of the
         // dispatch: the replay below opens the context, which this Vigil
         // holds, and checks the thread no second time.
-        const VigilFgCtx fg = assert_producer_thread_();
+        return dispatch_held_(assert_producer_thread_(), op, scope_hash, callsite_hash, depth);
+    }
+
+    // The dispatch of the op of an open nest: dispatch_op of the Vigil of the
+    // nest, at the depth of the nest.  The door of the nest checked the thread,
+    // and the nest is the proof of that check (VigilOpNest of
+    // crucible/VigilRecorder.h), so this door checks the thread no second time.
+    [[nodiscard, gnu::hot, gnu::flatten]] CRUCIBLE_INLINE static DispatchResult
+    dispatch_nested_op(VigilOpNest const& nest, const ValidatedOp& op, ScopeHash scope_hash = {},
+                       CallsiteHash callsite_hash = {}) {
+        return nest.vigil()->dispatch_held_(nest.context(), op, scope_hash, callsite_hash, nest.depth());
+    }
+
+private:
+    // The body of dispatch_op after the check of the thread, with the context
+    // that the check minted.
+    [[nodiscard, gnu::hot, gnu::flatten]] CRUCIBLE_INLINE DispatchResult dispatch_held_(
+        VigilFgCtx const& fg, const ValidatedOp& op, ScopeHash scope_hash, CallsiteHash callsite_hash, OpDepth depth) {
         const TraceRing::Entry& entry = op.entry();
 
         // The record stack notes each op that reaches the Vigil, on each
@@ -394,6 +410,7 @@ public:
             });
     }
 
+public:
     // Both leaves of dispatch_op are memory-only: a ring append on one
     // side, a guard check and an engine advance on the other.  Neither
     // allocates, blocks, performs I/O, or needs an init, test or background
@@ -404,9 +421,10 @@ public:
     // the brand of the Vigil.  An init helper, a background helper or a test
     // fixture holds a different context, so its call does not compile.
     //
-    // The context proves the claim at the time of the mint.  A reference to
-    // it can still reach another thread, so dispatch_op checks the thread
-    // again before the ring head can advance.
+    // The context proves the claim at the time of the mint.  The caller can give
+    // the claim up while the context lives, so dispatch_op checks the thread
+    // again before the ring head can advance.  A caller that records in a nest
+    // gives the nest to dispatch_nested_op, which needs no second check.
     [[nodiscard, gnu::hot, gnu::flatten]] CRUCIBLE_INLINE DispatchResult
     dispatch_op_pure(VigilFgCtx const&, const ValidatedOp& op, ScopeHash scope_hash = {},
                      CallsiteHash callsite_hash = {}, OpDepth depth = {}) {
@@ -433,12 +451,21 @@ public:
     // lap refuses a body that reaches its holder.  So each body takes only
     // the parts that it reads or writes, and the context and the log as
     // arguments of the lap.
+    //
+    // The op is the op of the nest, at its depth, and it goes to the Vigil of
+    // the nest.  The door of the nest checked the thread (dispatch_nested_op).
+    template <uint32_t Capacity, class Build>
+    [[nodiscard, gnu::hot]] CRUCIBLE_INLINE static DispatchResult
+    dispatch_built_op(VigilOpNest const& nest, RecordedOpSource<Capacity, Build> const& source,
+                      ScopeHash scope_hash = {}, CallsiteHash callsite_hash = {}) {
+        return nest.vigil()->dispatch_built_held_(nest.context(), source, scope_hash, callsite_hash, nest.depth());
+    }
+
+private:
     template <uint32_t Capacity, class Build>
     [[nodiscard, gnu::hot]] CRUCIBLE_INLINE DispatchResult
-    dispatch_built_op(VigilFgCtx const& /*fg*/, RecordedOpSource<Capacity, Build> const& source,
-                      ScopeHash scope_hash = {}, CallsiteHash callsite_hash = {}, OpDepth depth = {}) {
-        // The same gate of the thread as dispatch_op.
-        const VigilFgCtx fg = assert_producer_thread_();
+    dispatch_built_held_(VigilFgCtx const& fg, RecordedOpSource<Capacity, Build> const& source, ScopeHash scope_hash,
+                         CallsiteHash callsite_hash, OpDepth depth) {
         op_record_stack_.note_given(depth);
         // An op of the cold path of dispatch_op builds its entry on the stack.
         if (op_record_stack_.needs_cold_dispatch()) [[unlikely]]
@@ -477,6 +504,7 @@ public:
             });
     }
 
+public:
     // The eager word of the front end that the regions of the Vigil record
     // under: the word of the Config, or the last word that
     // observe_eager_numerics gave.

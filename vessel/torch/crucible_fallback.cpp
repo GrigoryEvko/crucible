@@ -968,8 +968,8 @@ static void extract_outputs(Stack const& stack, size_t num_returns, MetaSlots<Br
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[boxed-fallback-takes]: the boxed fallback takes the operator handle and the stack of PyTorch")
 template <class Brand>
 static void record_boxed_op(const c10::OperatorHandle& op, c10::DispatchKeySet dispatch_keys, torch::jit::Stack& stack,
-                            c10::CrucibleState& state, crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
-                            crucible::OpDepth depth, MetaSlots<Brand> metas) {
+                            c10::CrucibleState& state, crucible::VigilOpNest const& nest, MetaSlots<Brand> metas) {
+    crucible::Vigil& vigil = *nest.vigil();
     const auto& schema = op.schema();
     // Runs the operation at the keys after the recorder, and records nothing.
     const auto run_unrecorded = [&op, dispatch_keys, &stack] {
@@ -1018,7 +1018,7 @@ static void record_boxed_op(const c10::OperatorHandle& op, c10::DispatchKeySet d
     // The marks of the front end go to the first op that reaches the Vigil
     // after them.  The ops that the redispatch ran reached the Vigil before
     // this op, so the take comes after the redispatch.
-    const crucible::EntryMarks marks = vigil.take_entry_marks(fg);
+    const crucible::EntryMarks marks = vigil.take_entry_marks(nest.context());
 
     // The entry is built in the storage of its seal, so no code writes it
     // after the checks of the ladder.  The records of the inputs hold the
@@ -1026,7 +1026,7 @@ static void record_boxed_op(const c10::OperatorHandle& op, c10::DispatchKeySet d
     // redispatch wrote them.
     const crucible::TraceRing::SealedEntry entry{
         ::fixy::build_sealed,
-        [&]() noexcept { return boxed_entry_of(schema_hash, flags, extracted, metas, depth, marks); }};
+        [&]() noexcept { return boxed_entry_of(schema_hash, flags, extracted, metas, nest.depth(), marks); }};
 
     // -- Scope hash from TLS (set by Python module hooks) -------------
     const auto scope_hash = crucible::ScopeHash{state.scope_hash()};
@@ -1044,10 +1044,10 @@ static void record_boxed_op(const c10::OperatorHandle& op, c10::DispatchKeySet d
     // rejected Entry costs the trace this operation and costs the caller
     // nothing.
     //
-    // dispatch_op_pure takes the context of the producer claim, which the
-    // caller took before the extraction.  The ladder takes the one writer of
-    // the records by move, so no code writes them after the mint.  The
-    // extraction keeps each count at most MAX_INLINE_METAS.
+    // dispatch_nested_op takes the open nest of the operation, whose door
+    // checked the thread before the extraction.  The ladder takes the one
+    // writer of the records by move, so no code writes them after the mint.
+    // The extraction keeps each count at most MAX_INLINE_METAS.
     crucible::vessel::validate_ffi_op(
         crucible::mint_ffi_entry(entry),
         ::foundation::core::take_prefix_up_to(std::move(metas), extracted.seats.counts().total()))
@@ -1056,14 +1056,14 @@ static void record_boxed_op(const c10::OperatorHandle& op, c10::DispatchKeySet d
                 // The tail of the op goes to the Vigil just before its
                 // dispatch, as in append_built_entry_ of record_kernel.h.
                 if (crucible::vessel::gives_tail(extracted.scalars, extracted.seats.overflow())) [[unlikely]]
-                    crucible::vessel::give_scalar_tail(vigil.op_record_stack(fg), extracted.scalars,
+                    crucible::vessel::give_scalar_tail(nest.record_stack(), extracted.scalars,
                                                        extracted.seats.overflow());
                 const crucible::DispatchResult result =
-                    vigil.dispatch_op_pure(fg, certified, scope_hash, crucible::CallsiteHash{}, depth);
+                    crucible::Vigil::dispatch_nested_op(nest, certified, scope_hash);
                 // The read of the eager word at a region entry, as in
                 // append_trace_entry of record_kernel.h.
                 if (result.enters_region()) [[unlikely]]
-                    crucible::vessel::observe_eager_numerics(vigil, fg);
+                    crucible::vessel::observe_eager_numerics(vigil, nest.context());
             },
             [] noexcept {});
 }
@@ -1079,12 +1079,11 @@ static void record_boxed_op(const c10::OperatorHandle& op, c10::DispatchKeySet d
 // window of MAX_INLINE_METAS fits.
 CRUCIBLE_COLD static void record_boxed_op_on_stack(const c10::OperatorHandle& op, c10::DispatchKeySet dispatch_keys,
                                                    torch::jit::Stack& stack, c10::CrucibleState& state,
-                                                   crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
-                                                   crucible::OpDepth depth) {
+                                                   crucible::VigilOpNest const& nest) {
     InlineMetas slots{};
     slots.with_foreign_window<MAX_INLINE_METAS>(
         [&](auto window) {
-            record_boxed_op(op, dispatch_keys, stack, state, vigil, fg, depth, ::fixy::erase_brand(std::move(window)));
+            record_boxed_op(op, dispatch_keys, stack, state, nest, ::fixy::erase_brand(std::move(window)));
         },
         [] { ::fixy::unreachable(); });
 }
@@ -1159,8 +1158,8 @@ void crucibleFallback(const c10::OperatorHandle& op, c10::DispatchKeySet dispatc
     crucible::Vigil& vigil = *held;
 
     // The thread holds the handle, so it holds the producer role of the
-    // Vigil, and the mint confirms its claim.  The context gives the record
-    // stack of the Vigil and the dispatch to it.
+    // Vigil, and the door of the nest confirms its claim.  The nest gives the
+    // record stack of the Vigil and the dispatch to it.
     //
     // The nest holds the depth of the operation until the operation returns
     // or unwinds, as in the unboxed kernels of record_kernel.h.  Each
@@ -1174,15 +1173,12 @@ void crucibleFallback(const c10::OperatorHandle& op, c10::DispatchKeySet dispatc
     // returns.  An unwind of a PyTorch error closes the frame too.  The arm
     // runs the operator, which can raise, and it captures the stack of
     // PyTorch and the Vigil, so the frame is a foreign frame.
-    const crucible::VigilFgCtx fg = vigil.mint_producer_context();
-    crucible::OpRecordStack& record_stack = vigil.op_record_stack(fg);
-    vigil.with_foreign_op_nest(fg, [&] [[gnu::always_inline]] (crucible::OpDepth depth, crucible::VigilRecorder&) {
-        record_stack.with_foreign_frame<MAX_INLINE_METAS>(
+    vigil.with_foreign_op_nest([&] [[gnu::always_inline]] (crucible::VigilOpNest const& nest) {
+        nest.record_stack().with_foreign_frame<MAX_INLINE_METAS>(
             [&](auto slots) {
-                record_boxed_op(op, dispatch_keys, *stack, state, vigil, fg, depth,
-                                ::fixy::erase_brand(std::move(slots)));
+                record_boxed_op(op, dispatch_keys, *stack, state, nest, ::fixy::erase_brand(std::move(slots)));
             },
-            [&] { record_boxed_op_on_stack(op, dispatch_keys, *stack, state, vigil, fg, depth); });
+            [&] { record_boxed_op_on_stack(op, dispatch_keys, *stack, state, nest); });
     });
 }
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

@@ -168,6 +168,7 @@ int main() {
     test_second_producer_gets_no_proof(test);
     test_second_thread_cannot_claim_the_brand(test);
     test_released_claim_lets_another_thread_claim(test);
+    test_a_release_inside_a_nest_ends_the_process(test);
     test_try_claim_refuses_a_wrong_thread(test);
     test_an_op_of_a_tail_with_no_live_tail_is_refused(test);
     test_a_live_tail_that_the_region_does_not_bind_is_refused(test);

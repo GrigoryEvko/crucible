@@ -766,35 +766,38 @@ int main() {
     // the op.  The two records are the slots
     // of a frame, as the slots of a Recording are.  Each body gives the op a
     // schema hash that no other body gives, so the Vigil stays in the RECORD
-    // mode, and the run stays below the room of the ring.
+    // mode, and the run stays below the room of the ring.  One nest is open for
+    // the run, so the time holds the dispatch and no open or close of a nest.
     bench::add_report(reports, [&] {
         Vigil vigil = make_vigil(pipeline_cores);
         ::foundation::core::WindowStack<TensorMeta, 2> slots{};
         uint64_t recorded = 0;
         uint64_t tick = 0;
-        auto report = bench::Run("dispatch_op [RECORDING, built by the record door]")
-                          .warmup(RECORD_WARMUP)
-                          .samples(RECORD_SAMPLES)
-                          .batch(RECORD_BATCH)
-                          .core(bench::env_core())
-                          .measure([&] {
-                              const SchemaHash schema{0x2000000u + tick++};
-                              slots.template with_foreign_window<2>(
-                                  [&vigil, &recorded, schema](auto run) noexcept {
-                                      crucible::with_recorded_source<2>(
-                                          std::move(run), crucible::OpRecordCounts{.inputs = 1, .outputs = 1},
-                                          [schema](TraceRing::Entry& built, ::fixy::View<const TensorMeta>) noexcept {
-                                              built.schema_hash = schema;
-                                              built.shape_hash = SHAPE.at(::fixy::index<1>());
-                                          },
-                                          [&vigil, &recorded](auto const& source) noexcept {
-                                              const auto r = vigil.dispatch_built_op(kVigilForeground, source);
-                                              recorded += static_cast<uint64_t>(r.is_record());
-                                              bench::do_not_optimize(r);
-                                          });
-                                  },
-                                  []() noexcept { ::fixy::unreachable(); });
-                          });
+        auto report = vigil.with_op_nest([&](crucible::VigilOpNest const& nest) {
+            return bench::Run("dispatch_op [RECORDING, built by the record door]")
+                .warmup(RECORD_WARMUP)
+                .samples(RECORD_SAMPLES)
+                .batch(RECORD_BATCH)
+                .core(bench::env_core())
+                .measure([&] {
+                    const SchemaHash schema{0x2000000u + tick++};
+                    slots.template with_foreign_window<2>(
+                        [&nest, &recorded, schema](auto run) noexcept {
+                            crucible::with_recorded_source<2>(
+                                std::move(run), crucible::OpRecordCounts{.inputs = 1, .outputs = 1},
+                                [schema](TraceRing::Entry& built, ::fixy::View<const TensorMeta>) noexcept {
+                                    built.schema_hash = schema;
+                                    built.shape_hash = SHAPE.at(::fixy::index<1>());
+                                },
+                                [&nest, &recorded](auto const& source) noexcept {
+                                    const auto r = Vigil::dispatch_built_op(nest, source);
+                                    recorded += static_cast<uint64_t>(r.is_record());
+                                    bench::do_not_optimize(r);
+                                });
+                        },
+                        []() noexcept { ::fixy::unreachable(); });
+                });
+        });
         CRUCIBLE_BENCH_CHECK(recorded == tick);
         return report;
     }());

@@ -397,6 +397,7 @@ int main() {
     test_vigil::test_region_keeps_the_depth_past_a_growth_of_the_held_ops();
     test_vigil::test_op_nest_counts_the_open_records();
     test_vigil::test_unrecorded_op_gives_its_opaque_op();
+    test_vigil::test_a_nest_dispatches_its_op_at_its_depth();
     test_vigil::test_opaque_op_builds_a_region();
     test_vigil::test_replay_diverges_at_the_close_of_a_nest();
     test_vigil::test_raise_in_each_iteration_after_a_replay_replays_the_opaque_op();

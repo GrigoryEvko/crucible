@@ -1663,8 +1663,9 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // argument rather than as a template parameter so that one instantiation
 // serves every operator of the same capacity, mutability and kernel family,
 // which is around a hundred rather than 3110.  The dispatch keys of PyTorch
-// give the flags of the entry (EntryDispatchKeys).  The context is the
-// context of the producer claim, which call_recording took.
+// give the flags of the entry (EntryDispatchKeys).  The nest is the open nest
+// of the operation, which names the Vigil and holds the context of its producer
+// claim and the depth of the operation.
 //
 // This header only declares the function, and record_dispatch.h holds its body.
 // So a unit with kernels compiles no dispatch of a Vigil, and record_families.cpp
@@ -1679,8 +1680,8 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, class Home>
 [[gnu::noinline, gnu::used, gnu::visibility("hidden")]] void
 append_trace_entry(Recording<Capacity, MayOverflow, Home>& recording, crucible::SchemaHash schema_hash,
-                   EntryDispatchKeys dispatch_keys, crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
-                   crucible::ScopeHash scope_hash, crucible::OpDepth depth) noexcept;
+                   EntryDispatchKeys dispatch_keys, crucible::VigilOpNest const& nest,
+                   crucible::ScopeHash scope_hash) noexcept;
 
 // Registers the name of a recorded operator with the schema tables, from the
 // thread that holds the producer claim of the recorder.  Cold: a kernel calls it
@@ -1693,10 +1694,10 @@ append_trace_entry(Recording<Capacity, MayOverflow, Home>& recording, crucible::
 //
 // The kernel below gives each operation of PyTorch to run_recorded_op with a
 // callable that records its arguments into slots, runs it, and gives it to
-// the Vigil.  This part names no type of PyTorch: it takes the context of
-// the producer claim, opens the nest of the operation, and lends the
-// callable its slots from a frame of the record stack of the Vigil or from a
-// list on the stack of the call.  Ret is the result type of the callable,
+// the Vigil.  This part names no type of PyTorch: it opens the nest of the
+// operation, which checks the thread one time, and lends the callable its
+// slots from a frame of the record stack of the Vigil or from a list on the
+// stack of the call.  Ret is the result type of the callable,
 // which can be a reference or void.  Each function is inline in the kernel,
 // so the record path has no call more than before.
 // =====================================================================
@@ -1708,11 +1709,10 @@ append_trace_entry(Recording<Capacity, MayOverflow, Home>& recording, crucible::
 // its slots.  A new list holds no window, so the window of Slots fits.  An
 // operator with an exact bound records here with each call.
 template <class Ret, uint32_t Slots, class Record>
-CRUCIBLE_INLINE Ret record_on_list(crucible::VigilRecorder& recorder, crucible::VigilFgCtx const& fg,
-                                   crucible::OpDepth depth, Record& record) {
+CRUCIBLE_INLINE Ret record_on_list(crucible::VigilOpNest const& nest, Record& record) {
     ::foundation::core::WindowStack<crucible::TensorMeta, Slots> list{};
     return list.template with_foreign_window<Slots>(
-        [&](auto slots) -> Ret { return record(recorder, fg, depth, ::fixy::erase_brand(std::move(slots))); },
+        [&](auto slots) -> Ret { return record(nest, ::fixy::erase_brand(std::move(slots))); },
         []() -> Ret { ::fixy::unreachable(); });
 }
 
@@ -1721,9 +1721,8 @@ CRUCIBLE_INLINE Ret record_on_list(crucible::VigilRecorder& recorder, crucible::
 // operations needs.  The list is in this function, so the frame of the call
 // of the kernel holds no list.
 template <class Ret, uint32_t Slots, class Record>
-CRUCIBLE_COLD Ret record_on_deep_list(crucible::VigilRecorder& recorder, crucible::VigilFgCtx const& fg,
-                                      crucible::OpDepth depth, Record& record) {
-    return record_on_list<Ret, Slots>(recorder, fg, depth, record);
+CRUCIBLE_COLD Ret record_on_deep_list(crucible::VigilOpNest const& nest, Record& record) {
+    return record_on_list<Ret, Slots>(nest, record);
 }
 
 // Runs one operation in the nest of the Vigil, with Slots slots for its
@@ -1742,22 +1741,21 @@ CRUCIBLE_COLD Ret record_on_deep_list(crucible::VigilRecorder& recorder, crucibl
 // result, which can be a reference, so the frame is a foreign frame
 // (with_foreign_frame of ValidatedOp.h).
 //
-// The callable takes the recorder of the nest, the context of the producer
-// claim, the depth and the slots, with the brand of their window erased, so each
-// path shares one instance of the body of the record.
+// The callable takes the nest, which holds the recorder, the context of the
+// producer claim and the depth, and the slots, with the brand of their window
+// erased, so each path shares one instance of the body of the record.
 template <class Ret, uint32_t Slots, bool RecordsInFrame, class Record>
 CRUCIBLE_INLINE Ret run_recorded_op(crucible::VigilRecorder& recorder, Record& record) {
-    const crucible::VigilFgCtx fg = recorder.mint_producer_context();
-    auto record_nested = [&fg, &record] [[gnu::always_inline]] (crucible::OpDepth depth, auto& nested) -> Ret {
+    auto record_nested = [&record] [[gnu::always_inline]] (crucible::VigilOpNest const& nest) -> Ret {
         if constexpr (RecordsInFrame) {
-            return nested.op_record_stack(fg).template with_foreign_frame<Slots>(
-                [&](auto slots) -> Ret { return record(nested, fg, depth, ::fixy::erase_brand(std::move(slots))); },
-                [&]() -> Ret { return record_on_deep_list<Ret, Slots>(nested, fg, depth, record); });
+            return nest.record_stack().template with_foreign_frame<Slots>(
+                [&](auto slots) -> Ret { return record(nest, ::fixy::erase_brand(std::move(slots))); },
+                [&]() -> Ret { return record_on_deep_list<Ret, Slots>(nest, record); });
         } else {
-            return record_on_list<Ret, Slots>(nested, fg, depth, record);
+            return record_on_list<Ret, Slots>(nest, record);
         }
     };
-    return recorder.with_foreign_op_nest(fg, record_nested);
+    return recorder.with_foreign_op_nest(record_nested);
 }
 
 // =====================================================================
@@ -1937,18 +1935,14 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
     // slots.  The dispatch to the Vigil stays after the redispatch, so a child
     // gets to the Vigil before its parent, as the replay cursor expects.
     //
-    // The record takes the recorder from the nest and not from a capture
-    // (with_foreign_op_nest of crucible/VigilRecorder.h).
-    //
     // The functions from here to call take the arguments of an operator of
     // PyTorch and its dispatch keys, so they are in an ABI region.
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[kernel-takes-arguments]: the kernel takes the arguments of an operator of PyTorch and runs it again")
     [[gnu::noinline]] static Ret call_recording(crucible::VigilRecorder& recorder, c10::DispatchKeySet dispatch_keys,
                                                 Args... args) {
         register_schema_name_first(recorder);
-        auto record = [&](crucible::VigilRecorder& nested, crucible::VigilFgCtx const& fg, crucible::OpDepth depth,
-                          auto slots) -> Ret {
-            return record_in_slots(nested, fg, dispatch_keys, depth, std::move(slots), args...);
+        auto record = [&](crucible::VigilOpNest const& nest, auto slots) -> Ret {
+            return record_in_slots(nest, dispatch_keys, std::move(slots), args...);
         };
         return run_recorded_op<Ret, kSlots, kRecordsInFrame>(recorder, record);
     }
@@ -1959,12 +1953,11 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
     // value in memory.  The path of the frame then has no call, and the copy
     // of the list is in the code of its caller.
     template <class Brand>
-    CRUCIBLE_INLINE static Ret record_in_slots(crucible::VigilRecorder& recorder, crucible::VigilFgCtx const& fg,
-                                               c10::DispatchKeySet dispatch_keys, crucible::OpDepth depth,
+    CRUCIBLE_INLINE static Ret record_in_slots(crucible::VigilOpNest const& nest, c10::DispatchKeySet dispatch_keys,
                                                ::fixy::ViewMut<crucible::TensorMeta, Brand, kSlots> metas,
                                                Args... args) {
         Recording<kCapacity, kMayOverflow, SlotsLent<Brand>> recording{std::move(metas)};
-        return record_operation(recorder, fg, dispatch_keys, depth, recording, args...);
+        return record_operation(nest, dispatch_keys, recording, args...);
     }
 
     // Records each argument with the role of its position (kArgumentRole), in
@@ -1980,8 +1973,7 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
     // hold the records from the first record_argument to the dispatch, and no
     // other operation writes them in between.
     template <class Home>
-    CRUCIBLE_INLINE static Ret record_operation(crucible::VigilRecorder& recorder, crucible::VigilFgCtx const& fg,
-                                                c10::DispatchKeySet dispatch_keys, crucible::OpDepth depth,
+    CRUCIBLE_INLINE static Ret record_operation(crucible::VigilOpNest const& nest, c10::DispatchKeySet dispatch_keys,
                                                 Recording<kCapacity, kMayOverflow, Home>& recording, Args... args) {
         // Inputs before the operation runs, because an out= argument is
         // written by it.  The role of each argument comes from its type and
@@ -1991,8 +1983,8 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
 
         if constexpr (std::is_void_v<Ret>) {
             Op::redispatch(dispatch_keys & kAfterCrucibleKeyset, args...);
-            append_trace_entry<kIsMutable, kIsForeach>(recording, kSchemaHash, EntryDispatchKeys{dispatch_keys},
-                                                       *recorder.vigil(), fg, scope_hash, depth);
+            append_trace_entry<kIsMutable, kIsForeach>(recording, kSchemaHash, EntryDispatchKeys{dispatch_keys}, nest,
+                                                       scope_hash);
         } else if constexpr (std::is_reference_v<Ret>) {
             // An in-place or out= operator returns a reference to an argument
             // the caller owns, which outlives this frame. The result is held
@@ -2002,14 +1994,14 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
             // DispatchKeySet by value.
             auto* result = &Op::redispatch(dispatch_keys & kAfterCrucibleKeyset, args...);
             record_result(recording, *result);
-            append_trace_entry<kIsMutable, kIsForeach>(recording, kSchemaHash, EntryDispatchKeys{dispatch_keys},
-                                                       *recorder.vigil(), fg, scope_hash, depth);
+            append_trace_entry<kIsMutable, kIsForeach>(recording, kSchemaHash, EntryDispatchKeys{dispatch_keys}, nest,
+                                                       scope_hash);
             return *result;
         } else {
             Ret result = Op::redispatch(dispatch_keys & kAfterCrucibleKeyset, args...);
             record_result(recording, result);
-            append_trace_entry<kIsMutable, kIsForeach>(recording, kSchemaHash, EntryDispatchKeys{dispatch_keys},
-                                                       *recorder.vigil(), fg, scope_hash, depth);
+            append_trace_entry<kIsMutable, kIsForeach>(recording, kSchemaHash, EntryDispatchKeys{dispatch_keys}, nest,
+                                                       scope_hash);
             return result;
         }
     }

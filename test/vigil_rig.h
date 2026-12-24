@@ -96,6 +96,7 @@ void test_region_keeps_the_depth_of_each_op();
 void test_region_keeps_the_depth_past_a_growth_of_the_held_ops();
 void test_op_nest_counts_the_open_records();
 void test_unrecorded_op_gives_its_opaque_op();
+void test_a_nest_dispatches_its_op_at_its_depth();
 void test_opaque_op_builds_a_region();
 void test_replay_diverges_at_the_close_of_a_nest();
 void test_raise_in_each_iteration_after_a_replay_replays_the_opaque_op();

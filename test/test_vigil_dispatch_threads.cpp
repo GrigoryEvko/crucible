@@ -254,6 +254,28 @@ void test_released_claim_lets_another_thread_claim(::fixy::TestRunnerCtx const& 
     ::fixy::check::pass(test, "  test_released_claim_lets_another_thread_claim: PASSED\n");
 }
 
+// An open nest proves the claim to the dispatch of its op, which checks the
+// thread no second time.  So a release of the claim inside a nest ends the
+// process, and no nest outlives the claim that it proves.  After the nest
+// closes, the release works.
+void test_a_release_inside_a_nest_ends_the_process(::fixy::TestRunnerCtx const& test) {
+    ::fixy::check::expect_dies(
+        test,
+        [] noexcept {
+            Vigil vigil = mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
+            vigil.with_op_nest(
+                [](crucible::VigilOpNest const& nest) noexcept { nest.vigil()->release_producer_claim(); });
+        },
+        ::fixy::TextView{"no nest and no frame of the record stack is open at a release of the producer claim"});
+
+    Vigil vigil = mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
+    vigil.with_op_nest([](crucible::VigilOpNest const&) noexcept {});
+    vigil.release_producer_claim();
+    CRUCIBLE_TEST_ASSERT(test, vigil.try_claim_producer());
+
+    ::fixy::check::pass(test, "  test_a_release_inside_a_nest_ends_the_process: PASSED\n");
+}
+
 // The fallible claim gives false where mint_producer_context ends the
 // process, and it changes nothing then.  A second thread gets false for the
 // claim that this thread holds, and for a new object of the brand while this

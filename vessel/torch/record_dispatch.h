@@ -59,8 +59,8 @@ CRUCIBLE_INLINE void give_recorded_tail(crucible::OpRecordStack& stack,
 template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, class Home>
 [[gnu::noinline]] void append_built_entry_(Recording<Capacity, MayOverflow, Home>& recording,
                                            crucible::SchemaHash schema_hash, EntryDispatchKeys dispatch_keys,
-                                           crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
-                                           crucible::ScopeHash scope_hash, crucible::OpDepth depth) {
+                                           crucible::VigilOpNest const& nest, crucible::ScopeHash scope_hash) {
+    crucible::Vigil& vigil = *nest.vigil();
     const crucible::OpFlags op_flags = entry_op_flags<IsMutable, IsForeach>(dispatch_keys);
 
     // The door of the source of one op (with_recorded_source of
@@ -91,15 +91,15 @@ template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, c
     //
     // The tail goes to the Vigil first, and the door always calls its body,
     // so the dispatch below takes the tail.
-    give_recorded_tail(vigil.op_record_stack(fg), recording);
+    give_recorded_tail(nest.record_stack(), recording);
     // The marks of the front end go to the first op that reaches the Vigil
     // after them.  The op ran before this point, so each op that it ran
     // reached the Vigil first.  The build below can run twice for one op
     // (dispatch_built_op), so the take stays out of it.
-    const crucible::EntryMarks marks = vigil.take_entry_marks(fg);
+    const crucible::EntryMarks marks = vigil.take_entry_marks(nest.context());
     crucible::with_recorded_source<Capacity>(
         recording.take_slots(), recording.seats.counts(),
-        [&held = ::fixy::as_const(recording), schema_hash, op_flags, depth,
+        [&held = ::fixy::as_const(recording), schema_hash, op_flags, depth = nest.depth(),
          marks](crucible::TraceRing::Entry& built, ::fixy::View<const crucible::TensorMeta> inputs) noexcept {
             built.schema_hash = schema_hash;
             built.op_flags = op_flags;
@@ -110,19 +110,18 @@ template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, c
             // operation of the redispatch wrote them.
             built.shape_hash = compute_shape_hash(inputs, built, depth, marks, held.scalars.lists);
         },
-        // dispatch_built_op takes the context of the Vigil's producer claim.
-        // recording_vigil confirmed that this thread can take the claim.  A
-        // kernel reached from an init, background or test context has no such
-        // context, so its call does not compile.  The dispatch builds the
-        // entry in the slot of the ring or of the replay, so this frame holds
-        // no entry.  The body inlines, so the dispatch inlines here.
+        // dispatch_built_op takes the open nest of the operation, whose door
+        // checked that this thread holds the producer claim of the Vigil.  Only
+        // that door makes a nest, so a call with no check does not compile.
+        // The dispatch builds the entry in the slot of the ring or of the
+        // replay, so this frame holds no entry.  The body inlines, so the
+        // dispatch inlines here.
         [&] [[gnu::always_inline]] (auto const& source) noexcept {
-            const crucible::DispatchResult result =
-                vigil.dispatch_built_op(fg, source, scope_hash, crucible::CallsiteHash{}, depth);
+            const crucible::DispatchResult result = crucible::Vigil::dispatch_built_op(nest, source, scope_hash);
             // A region entry comes once for each iteration of a region, so
             // the read of the eager word is a cold call.
             if (result.enters_region()) [[unlikely]]
-                observe_eager_numerics(vigil, fg);
+                observe_eager_numerics(vigil, nest.context());
         });
 }
 
@@ -132,14 +131,14 @@ template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, c
 // and the frame of the dispatch is the frame of the build alone.
 template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, class Home>
 void append_trace_entry(Recording<Capacity, MayOverflow, Home>& recording, crucible::SchemaHash schema_hash,
-                        EntryDispatchKeys dispatch_keys, crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
-                        crucible::ScopeHash scope_hash, crucible::OpDepth depth) noexcept {
+                        EntryDispatchKeys dispatch_keys, crucible::VigilOpNest const& nest,
+                        crucible::ScopeHash scope_hash) noexcept {
     // A tensor that fill_meta refuses has no meta, so the operation stays out
     // of the ring, as an operation that the trust ladder refuses.  This is the
     // rank part and the enumerator part of the ladder on this path.
     if (recording.each_tensor_description == TensorDescription::refused) [[unlikely]]
         return;
-    append_built_entry_<IsMutable, IsForeach>(recording, schema_hash, dispatch_keys, vigil, fg, scope_hash, depth);
+    append_built_entry_<IsMutable, IsForeach>(recording, schema_hash, dispatch_keys, nest, scope_hash);
 }
 
 }  // namespace crucible::vessel
