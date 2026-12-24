@@ -782,6 +782,15 @@ struct ByteFold final {
     }
 };
 
+// The record of a class or a union, whose type is bare.  The function names the
+// fold through its reflection.  A call by the name instantiates the fold in each
+// unit that includes this header, also in a unit that asks no question.
+[[nodiscard]] consteval ByteFacts read_class_facts_(std::meta::info element) {
+    using Reader = ByteFacts (*)(std::meta::info);
+    std::meta::info const arguments[] = {^^ByteFold<ByteFacts>};
+    return std::meta::extract<Reader>(std::meta::substitute(^^fact_of_class_, arguments))(element);
+}
+
 // The record of a type, also of a class that hides its state, for a gate that
 // answers no at such a class.  The movement is that of the type as it is
 // spelled.
@@ -791,7 +800,7 @@ struct ByteFold final {
         std::meta::dealias(std::meta::remove_cv(std::meta::remove_all_extents(std::meta::remove_cv(named))));
     ByteFacts facts{};
     if (is_class_or_union_(element)) {
-        facts = ::foundation::core::detail::fact_of_class_<ByteFold<ByteFacts>>(element);
+        facts = read_class_facts_(element);
         if (element != named) facts.movement = movement_of_(named);
         return facts;
     }
