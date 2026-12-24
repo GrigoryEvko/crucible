@@ -44,6 +44,9 @@ constexpr eff::cap::Nondet kNondet = eff::testing::test().nondet;
 using Item = std::uint64_t;
 
 struct WireTag final {};
+// A wire of this tag carries a stream, so it takes the ring over lines of items
+// (fixy/concurrent/WireRing.h).
+struct[[= cc::item_stream{}]] StreamTag final {};
 struct MergeTag final {};
 
 inline constexpr std::size_t kCells = 16;
@@ -142,10 +145,13 @@ template <class Consumer, std::size_t Cells, std::size_t Most, class... Tag>
     }
 }
 
-template <std::size_t Cells>
+template <class Tag, std::size_t Cells>
 void each_consumer_of_a_wire_goes_on(TestRunnerCtx const& test) {
-    auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::wire, WireTag>>();
+    auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::wire, Tag>>();
     using Wire = cc::channel_t<Item, Cells, decltype(root)>;
+    // The ring over lines can hold the 7 items of one line more.
+    static_assert(Wire::ring_type::most_items
+                  == Cells + (cc::traffic_of<Tag> == cc::WireTraffic::stream ? std::size_t{7} : std::size_t{0}));
     auto [producer_token, consumer_token] =
         perm::mint_permission_split<typename Wire::producer_tag, typename Wire::consumer_tag>(std::move(root));
     Wire channel{};
@@ -167,9 +173,9 @@ void each_consumer_of_a_wire_goes_on(TestRunnerCtx const& test) {
     pass(test, "  each_consumer_of_a_wire_goes_on: PASSED for {} items over {} cells\n", stream.taken, Cells);
 }
 
-template <std::size_t Cells>
+template <class Tag, std::size_t Cells>
 void each_producer_of_a_wire_goes_on(TestRunnerCtx const& test) {
-    auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::wire, WireTag>>();
+    auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::wire, Tag>>();
     using Wire = cc::channel_t<Item, Cells, decltype(root)>;
     auto [producer_token, consumer_token] =
         perm::mint_permission_split<typename Wire::producer_tag, typename Wire::consumer_tag>(std::move(root));
@@ -279,12 +285,14 @@ void each_producer_of_a_lane_goes_on(TestRunnerCtx const& test) {
 
 int main() {
     TestRunnerCtx const test{eff::testing::test()};
-    // A wire of 16 cells and one of 64 have two different rings (fixy/concurrent/WireRing.h).
-    static_assert(!cc::takes_stream_ring<Item, kCells> && cc::takes_stream_ring<Item, 64>);
-    each_consumer_of_a_wire_goes_on<kCells>(test);
-    each_consumer_of_a_wire_goes_on<64>(test);
-    each_producer_of_a_wire_goes_on<kCells>(test);
-    each_producer_of_a_wire_goes_on<64>(test);
+    // Only the wire that states a stream takes the ring over lines (fixy/concurrent/WireRing.h).
+    static_assert(cc::takes_stream_ring<Item, 64>);
+    each_consumer_of_a_wire_goes_on<WireTag, kCells>(test);
+    each_consumer_of_a_wire_goes_on<WireTag, 64>(test);
+    each_consumer_of_a_wire_goes_on<StreamTag, 64>(test);
+    each_producer_of_a_wire_goes_on<WireTag, kCells>(test);
+    each_producer_of_a_wire_goes_on<WireTag, 64>(test);
+    each_producer_of_a_wire_goes_on<StreamTag, 64>(test);
     each_consumer_of_a_merge_goes_on(test);
     each_producer_of_a_lane_goes_on(test);
     pass(test, "test_channel_positions: PASSED\n");

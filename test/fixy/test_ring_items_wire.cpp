@@ -1,5 +1,6 @@
-// The ring of a wire takes each kind of item through each of its doors (ring_item_walk.h).  At
-// this capacity the kinds take both layouts (fixy/concurrent/WireRing.h).
+// The ring of a wire that carries a stream takes each kind of item through each of its doors
+// (ring_item_walk.h).  At this capacity the kinds take both layouts
+// (fixy/concurrent/WireRing.h).
 
 #include <fixy/concurrent/WireRing.h>
 
@@ -11,11 +12,11 @@ namespace {
 
 namespace cc = ::fixy::concurrent;
 
-// The least capacity at which a wire can take the ring over lines of items.
-constexpr std::size_t kWireCells = 64;
+// The least capacity at which a stream of each size with a measure takes the ring over lines.
+constexpr std::size_t kWireCells = 256;
 
 template <class Item>
-using WireDoors = fixy_test::SideDoors<cc::WireRing<Item, kWireCells, fixy_test::ItemsOwner>>;
+using WireDoors = fixy_test::SideDoors<cc::WireRing<Item, kWireCells, fixy_test::ItemsOwner, cc::WireTraffic::stream>>;
 
 template <class Kind>
 constexpr bool takes_lines = cc::takes_stream_ring<typename Kind::Item, kWireCells>;
@@ -30,6 +31,7 @@ static_assert(sizeof(foundation_test::OptionItem::Item) == 16 && sizeof(foundati
 }  // namespace
 
 int main() {
-    fixy_test::test_a_ring<WireDoors>();
+    // Eight turns of the walk are more than two laps of the cells.
+    fixy_test::test_a_ring<WireDoors, 8>();
     return 0;
 }

@@ -135,8 +135,10 @@ struct RingWalk final {
         }
     }
 
+    // Each turn of the walk pushes and takes at least 30 items, and 75 with a batch and a visit.
+    template <std::size_t Turns = 4>
     void run() {
-        for (int lap = 0; lap < 4; ++lap) {
+        for (std::size_t turn = 0; turn < Turns; ++turn) {
             push_one_by_one<5>();
             pop_one_by_one<5>();
             if constexpr (requires(Doors& at, ::fixy::View<Item const> items) { at.push_batch(items); }) {
@@ -159,11 +161,11 @@ struct RingWalk final {
     }
 };
 
-template <template <class> class Doors>
+template <template <class> class Doors, std::size_t Turns = 4>
 void test_a_ring() {
     foundation_test::for_each_ring_item([]<class Kind>() {
         RingWalk<Kind, Doors<typename Kind::Item>> walk{};
-        walk.run();
+        walk.template run<Turns>();
     });
 }
 

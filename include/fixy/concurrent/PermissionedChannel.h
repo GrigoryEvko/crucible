@@ -8,9 +8,11 @@
 //
 // Forms
 //     wire    One linear producer token and one linear consumer token, over
-//             the ring of fixy/concurrent/WireRing.h.  The size of the item and
-//             the capacity pick the layout of that ring.  In the net of a
-//             program the channel is a plain wire.  The producer handle is
+//             the ring of fixy/concurrent/WireRing.h.  A tag with the
+//             annotation item_stream says that the producer waits for no
+//             answer, and small items then take the ring over lines, which
+//             has the higher rate.  In the net of a program the channel is
+//             a plain wire.  The producer handle is
 //             linear (foundation/Linear.h), and its doors are release(),
 //             which gives the token back, and close(), which ends the stream.
 //     merge   Producer shares that a pool lends, each with one lane that the
@@ -112,8 +114,8 @@
 //         visit_bound of its ring, a quarter of the cells and at most 256.
 //         It can stop at the end of the cells, and the next receive then gives
 //         the rest.
-//       - A wire of small items gives one View for each line of its ring, so a
-//         View has at most 7 items of 8 bytes.
+//       - A wire that carries a stream of small items gives one View for each
+//         line of its ring, so a View has at most 7 items of 8 bytes.
 //       - The producer sees the cells of a View as free only after the body
 //         returned.  So the producer of a full ring waits at most for the
 //         bodies of one receive.
@@ -373,10 +375,13 @@ template <ChannelForm Form, RingValue T, std::size_t Capacity, LaneCount Lanes, 
           typename Owner>
 struct channel_form_parts;
 
-template <RingValue T, std::size_t Capacity, typename ProducerTag, typename Brand, typename Owner>
-struct channel_form_parts<ChannelForm::wire, T, Capacity, LaneCount{1}, ProducerTag, Brand, Owner> {
-    // The size of the item picks the layout of the ring (fixy/concurrent/WireRing.h).
-    using ring_type = WireRing<T, Capacity, Owner>;
+template <RingValue T, std::size_t Capacity, typename UserTag, typename Brand, typename Owner>
+struct channel_form_parts<ChannelForm::wire, T, Capacity, LaneCount{1},
+                          channel_tag::Producer<ChannelForm::wire, UserTag>, Brand, Owner> {
+    using ProducerTag = channel_tag::Producer<ChannelForm::wire, UserTag>;
+    // The traffic that the tag states, the size of the item and the capacity pick the layout
+    // of the ring (fixy/concurrent/WireRing.h).
+    using ring_type = WireRing<T, Capacity, Owner, traffic_of<UserTag>>;
     // The producer handle holds the linear token, and the claim of the
     // producer role keeps one live producer handle.
     using producer_share = ::foundation::permissions::Permission<ProducerTag, Brand>;

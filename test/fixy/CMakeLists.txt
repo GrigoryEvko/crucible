@@ -5948,6 +5948,9 @@ fixy_neg_compile_test(neg_stream_ring_of_a_void_owner
 fixy_neg_compile_test(neg_stream_ring_of_a_signal
   "neg_stream_ring_of_a_signal\\.cpp:[0-9]+:[0-9]+: error: template constraint failure"
   "the expression .!\\(SignalElement<T>\\) \\[with T = .*StartSignal\\]. evaluated to .false.")
+fixy_neg_compile_test(neg_wire_tag_with_no_definition
+  "use of invalid variable template .traffic_of<.anonymous.::DeclaredTag>"
+  "\\[with Tag = <unnamed>::DeclaredTag\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_stream_ring_of_an_option
   "neg_stream_ring_of_an_option\\.cpp:[0-9]+:[0-9]+: error: template constraint failure"
   "the expression .!\\(holds_sum_tag_v<T>\\) \\[with T = foundation::core::Option<long unsigned int>\\]. evaluated to .false.")

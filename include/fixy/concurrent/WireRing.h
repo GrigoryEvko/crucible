@@ -1,18 +1,33 @@
 #pragma once
 
 // The ring of a wire: one producer and one consumer, and the layout that is faster for
-// the size of the item and the count of the cells.
+// the traffic, the size of the item and the count of the cells.
 //
-//   WireRing<T, Capacity, Owner>    the ring
-//   takes_stream_ring<T, Capacity>  true when that ring is a StreamRing
+//   WireRing<T, Capacity, Owner, Traffic>   the ring
+//   takes_stream_ring<T, Capacity>          true when the ring of a stream is a StreamRing
+//   item_stream                             the annotation of the tag of a wire that
+//                                           carries a stream
+//   traffic_of<Tag>                         the traffic that a tag states
+//
+// Traffic
+//   In a stream the producer sends its items and waits for no answer.  In a dialog each side
+//   waits for one item and answers with one item.  The two want different layouts.  The ring
+//   over lines of items (fixy/concurrent/StreamRing.h) gives a stream the higher rate, and
+//   it can make a trip of a dialog longer than the ring with two published indexes
+//   (fixy/concurrent/SpscRing.h) does.  No type shows which traffic comes, so the program
+//   states it at the tag of the channel:
+//
+//       struct[[= ::fixy::concurrent::item_stream{}]] SampleTag {};
+//
+//   A wire whose tag states nothing keeps the SpscRing, so no user gets a slower answer in
+//   silence.  A dialog of two threads that speak in turn takes neither ring: the wire of
+//   turns (fixy/concurrent/TurnWire.h) brings each message after one trip of a line.
 //
 // Choice
-//   Items of 8, 16 and 24 bytes in a ring of 64 cells or more take the ring over lines of
-//   items (fixy/concurrent/StreamRing.h).  Each other wire takes the ring with two
-//   published indexes (fixy/concurrent/SpscRing.h): larger items, the sizes and the
-//   capacities with no measure, and a value that no line holds, such as a signal or an
-//   Option (StreamLineValue of foundation/core/StreamLines.h).  The size and the capacity
-//   are parts of the type, so a program names no layout.
+//   The ring of a stream is a StreamRing for items of 8 and of 24 bytes in 64 cells or more,
+//   and for items of 16 bytes in 256 cells or more.  Each other wire takes the SpscRing: larger
+//   items, the sizes and the capacities with no measure, and a value that no line holds, such
+//   as a signal or an Option (StreamLineValue of foundation/core/StreamLines.h).
 //
 // Most items
 //   Each layout takes a push whenever fewer than Capacity items wait.  An SpscRing refuses
@@ -32,31 +47,62 @@
 #include <fixy/concurrent/StreamRing.h>
 
 #include <foundation/core/StreamLines.h>
+#include <foundation/reflect/Annotation.h>
 
 #include <cstddef>
+#include <cstdint>
+#include <meta>
 
 namespace fixy::concurrent {
 
-// The choice of the layout (the choice).
-template <RingValue T, std::size_t Capacity>
-inline constexpr bool takes_stream_ring = ::foundation::core::StreamLineValue<T, stream_count_place<T>>
-                                       && (sizeof(T) == 8 || sizeof(T) == 16 || sizeof(T) == 24) && Capacity >= 64;
+// The traffic of a wire (the traffic).
+enum class WireTraffic : std::uint8_t {
+    unstated = 0,
+    stream = 1,
+};
+
+// The annotation of the tag of a wire whose producer waits for no answer.
+struct item_stream final {};
 
 namespace detail {
 
-template <class T, std::size_t Capacity, class Owner>
+// The traffic that the definition of a tag states.  Complexity: linear in its annotations.
+[[nodiscard]] consteval WireTraffic traffic_of_tag_(std::meta::info tag) {
+    std::meta::info const type = std::meta::dealias(tag);
+    bool const is_stream =
+        std::meta::is_class_type(type) && ::foundation::reflect::carries_annotation(type, ^^item_stream);
+    return is_stream ? WireTraffic::stream : WireTraffic::unstated;
+}
+
+}  // namespace detail
+
+// A tag that has only a declaration does not compile here, because its definition can come
+// later and state a stream.
+template <class Tag>
+    requires(std::meta::is_complete_type(^^Tag))
+inline constexpr WireTraffic traffic_of = detail::traffic_of_tag_(^^Tag);
+
+// The choice of the layout for a stream (the choice).
+template <RingValue T, std::size_t Capacity>
+inline constexpr bool takes_stream_ring =
+    ::foundation::core::StreamLineValue<T, stream_count_place<T>>
+    && (((sizeof(T) == 8 || sizeof(T) == 24) && Capacity >= 64) || (sizeof(T) == 16 && Capacity >= 256));
+
+namespace detail {
+
+template <class T, std::size_t Capacity, class Owner, WireTraffic Traffic>
 struct WireRingOf {
     using type = SpscRing<T, Capacity, Owner>;
 };
 template <class T, std::size_t Capacity, class Owner>
     requires takes_stream_ring<T, Capacity>
-struct WireRingOf<T, Capacity, Owner> {
+struct WireRingOf<T, Capacity, Owner, WireTraffic::stream> {
     using type = StreamRing<T, Capacity, Owner>;
 };
 
 }  // namespace detail
 
-template <RingValue T, std::size_t Capacity, class Owner>
-using WireRing = typename detail::WireRingOf<T, Capacity, Owner>::type;
+template <RingValue T, std::size_t Capacity, class Owner, WireTraffic Traffic = WireTraffic::unstated>
+using WireRing = typename detail::WireRingOf<T, Capacity, Owner, Traffic>::type;
 
 }  // namespace fixy::concurrent
