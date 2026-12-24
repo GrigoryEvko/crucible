@@ -157,6 +157,26 @@
 //   state word and makes no root.  So a process that takes no block of the
 //   allocator reserves no window, also when a purger runs in it.
 //
+//   No thread of the allocator purges.  The publish stage of the background
+//   thread holds the purger of the process.  A process with no pipeline has no
+//   purger, unless it mints the one of fixy/os/ChunkPurger.h.  With no purger the
+//   epoch never flips, so no chunk and no page goes back to the kernel.
+//
+//   With a purger, a chunk that a heap gave up goes back after one to two decay
+//   times.  A free page of a heap can go from the second flip after its last use
+//   on.  The slices of a page step come with the slow paths of the heap, so the
+//   last page of a large heap goes later.  This memory stays:
+//     - The free pages and the bins of a thread that sleeps, also in foreign
+//       code.  It runs no tick and no page step.
+//     - The free pages of a thread that computes with no slow path and no task
+//       boundary.
+//     - The blocks that other threads freed into an orphan, until a claim
+//       adopts it.
+//     - Each page of the envelope table that a claim wrote.  An empty envelope
+//       stays a spare of a heap.  The bound for each heap is in the few words of
+//       foundation/alloc/Envelope.h: 256 KiB, and 32 bytes for each block that
+//       waited for its owner.
+//
 // Init after a fork
 //   A child of a fork holds only the thread that called fork.  A fork while
 //   a thread of another process started the root leaves a child whose word
