@@ -651,6 +651,10 @@ class ForwardMark(enum.IntEnum):
 # The bit in the word of an exit that says that nobody reads the ops after it (OpsAfterExit of replay_api.h).
 OPS_AFTER_EXIT_UNREAD = 4
 
+# The bit in the word of an entry that lets the Vigil compare the storages that the forward reads with those of its
+# region (OutputWatch of replay_api.h).
+WATCHED_ENTRY = 4
+
 # The most models of a session with a number of their own in the marks, which has eight bits.  Each model past them is
 # refused, and all of these share the number after the last one.
 MOST_WRAPPED_MODELS = 255
@@ -796,9 +800,10 @@ EAGER_REASONS: dict[str, EagerReason] = {
     "too long": EagerReason("the forward runs more ops than a region holds, which is about 262,000. A part of the "
                             "forward, such as the module of one step of a loop, can replay when enable_region_replay "
                             "gets that module", CALLS_TO_REASON),
-    "other ops": EagerReason("one call is not one iteration of the recorded region. The calls have different sizes or "
-                             "run different ops, and a session replays calls of one size and one sequence of ops. So "
-                             "calls whose sizes take turns get no replay", CALLS_TO_REASON),
+    "other ops": EagerReason("one call is not one iteration of the recorded region. The calls have different sizes, "
+                             "run different ops or read their tensors in different ways, and a session replays calls "
+                             "of one size and one sequence of ops. So calls whose sizes take turns get no replay",
+                             CALLS_TO_REASON),
     "NO_REGION": EagerReason("the compiled region has no memory plan", CALLS_TO_REASON),
     "BINDING": EagerReason("a tensor of the call has other sizes, another storage or another view than the recorded "
                            "one, or the forward reads a tensor that is no parameter, no buffer and no argument",
@@ -3460,7 +3465,7 @@ class CrucibleNative:
         forget()
         # The words of the marks of a forward (mark_forward of the module), as
         # plain numbers, so a call makes no enumerator.
-        entry_word, returned_word, raised_word = (
+        plain_entry_word, returned_word, raised_word = (
             model_number << 3 | int(mark) for mark in (ForwardMark.ENTRY, ForwardMark.RETURNED, ForwardMark.RAISED))
         live = int(HandleStatus.LIVE)
         # True while the ops of this thread reach the session (the gate of the
@@ -3508,8 +3513,8 @@ class CrucibleNative:
         is_announced: list[bool] = [False]
         follows = self.follow_counts
 
-        def run_eagerly(*args: Any, **kwargs: Any) -> Any:
-            """Run the forward eagerly between the marks of its entry and of its exit.
+        def make_eager(entry_word: int) -> Callable[..., Any]:
+            """Give the function that runs the forward eagerly between the marks of its entry and of its exit.
 
             A forward with grad mode on gets no exit, because its iteration
             goes on through the backward.  A forward on another thread than the
@@ -3519,19 +3524,31 @@ class CrucibleNative:
             nobody reads the ops after it.  A session that attached a model
             keeps the record of the whole program.
             """
-            has_exit = not torch.is_grad_enabled()
-            if self._handle == 0 or mark_forward(self._handle, entry_word) != live:
-                return original(*args, **kwargs)
-            exit_word = raised_word
-            is_inside[0] = True
-            try:
-                result = original(*args, **kwargs)
-                exit_word = returned_word
-                return result
-            finally:
-                is_inside[0] = False
-                if has_exit and self._handle != 0:
-                    mark_forward(self._handle, exit_word if self._is_attached else exit_word | OPS_AFTER_EXIT_UNREAD)
+
+            def run_marked(*args: Any, **kwargs: Any) -> Any:
+                """Run the forward eagerly between its marks."""
+                has_exit = not torch.is_grad_enabled()
+                if self._handle == 0 or mark_forward(self._handle, entry_word) != live:
+                    return original(*args, **kwargs)
+                exit_word = raised_word
+                is_inside[0] = True
+                try:
+                    result = original(*args, **kwargs)
+                    exit_word = returned_word
+                    return result
+                finally:
+                    is_inside[0] = False
+                    if has_exit and self._handle != 0:
+                        mark_forward(self._handle,
+                                     exit_word if self._is_attached else exit_word | OPS_AFTER_EXIT_UNREAD)
+
+            return run_marked
+
+        run_eagerly = make_eager(plain_entry_word)
+        # The same with a watch, for a follow: a forward that reads other
+        # storages than its region is a divergence, also when they hold the
+        # same values.
+        run_watched = make_eager(plain_entry_word | WATCHED_ENTRY)
 
         def run_refused(*args: Any, **kwargs: Any) -> Any:
             """Run a call under no_grad that no replay can answer: the forward alone while the thread records nothing.
@@ -3810,7 +3827,10 @@ class CrucibleNative:
             outcome and verifies, as a call off the schedule does.  Else the
             eager forward must give the bits of the replay, require a gradient
             only when the replay does, and the counts of the Vigil must say
-            nothing against the plan (keeps_plan).  The
+            nothing against the plan (keeps_plan).  The Vigil also compares
+            the storages that the eager forward reads with those of the
+            region (run_watched), so a forward that reads another tensor with
+            the same values is a divergence.  The
             compare runs unrecorded, so its ops do not reach the Vigil.  The
             eager result is the result of the call.  A divergence drops the
             plan, and after FOLLOW_DIVERGENCES_TO_EAGER of them in a row the
@@ -3838,7 +3858,7 @@ class CrucibleNative:
             follows["follow_calls"] += 1
             region = module.region_of(self._handle, model_number)
             before = vessel.status(self._handle)
-            result = run_eagerly(*args)
+            result = run_watched(*args)
             if loan.left is not None and not has_generator_state(loan.left):
                 planned[0] = None
                 dispatch.replay_drop(plan)

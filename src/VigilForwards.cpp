@@ -112,13 +112,19 @@ void Vigil::mark_forward_exit(VigilFgCtx const& fg, IterationDetector::ModelNumb
     if (replay_.context().is_compiled()) {
         const bool is_at_end = replay_cursor(fg) == 0;
         if (!is_at_end && has_iteration_marks_) return;
-        if (is_at_end && exit == ForwardExit::returned)
+        const bool has_other_reads = op_record_stack_.has_watched_outputs() && watched_slots_.has_other_storage;
+        const bool is_whole = is_at_end && !has_other_reads;
+        if (is_whole && exit == ForwardExit::returned)
             regions_of_models_.set(place_of_model_(model), hash_in_context_());
-        if (is_at_end || exit == ForwardExit::raised) {
+        if (is_whole || exit == ForwardExit::raised) {
             replay_.pause();
         } else {
+            if (has_other_reads) end_region_of_running_model_();
             region_cache_.insert(held_regions_, replay_.context().active_lease());
-            replay_.deactivate();
+            if (has_other_reads)
+                replay_.stop_on_divergence();
+            else
+                replay_.deactivate();
             bg_.shared().request_mark(ring_total_produced());
         }
     }

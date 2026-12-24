@@ -52,6 +52,24 @@ enum class Flush : uint8_t {
     No,
 };
 
+// The three ways of the forward of run_reads to read its tensors.  Each one has
+// the same ops, and each op has the same schema and the same layout.
+enum class Reads : uint8_t {
+    // The last op reads the buffer that each op before it read.
+    OneBuffer,
+    // The last op reads a second buffer.
+    TwoBuffers,
+    // The third op reads the result of the second op, and not of the first.
+    OtherResult,
+};
+constexpr uint32_t READ_OPS = 4;
+
+// Whether the front end watches a forward, as it does for a prepare.
+enum class Watch : uint8_t {
+    Off,
+    On,
+};
+
 // A program that calls a wrapped module: forwards of make_op, and other ops
 // between them.  It gives each op its marks first, as the front end does.
 class Program {
@@ -120,6 +138,31 @@ public:
                        ? 1u
                        : 0u;
         return known;
+    }
+
+    // Runs a forward of READ_OPS ops that read their tensors in one of three
+    // ways, and one other op after it.  Gives how many of its ops replayed.
+    uint32_t run_reads(Reads reads, Watch watch = Watch::Off) {
+        const IterationDetector::ModelNumber model{0};
+        if (watch == Watch::On) vigil.start_output_watch(context());
+        vigil.mark_forward_entry(context(), model);
+        uint32_t compiled = 0;
+        for (uint32_t position = 0; position < READ_OPS; ++position) {
+            TraceRing::Entry entry{};
+            entry.schema_hash = SchemaHash{0x40000 + position};
+            entry.shape_hash = ShapeHash{0x400};
+            entry.num_inputs = 2;
+            entry.num_outputs = 1;
+            (void)vigil.take_entry_marks(context());
+            const DispatchResult result =
+                crucible::test::dispatch_synthetic(vigil, entry, metas_of_read(reads, position), 3);
+            compiled += result.is_compiled() ? 1u : 0u;
+        }
+        ++iteration_;
+        vigil.mark_forward_exit(context(), model, ForwardExit::returned);
+        if (watch == Watch::On) vigil.end_output_watch(context());
+        (void)run_other_ops(1);
+        return compiled;
     }
 
     // True when the next forward of the model replays a region.
@@ -210,6 +253,26 @@ private:
         op.metas = {make_meta(address_of(position)), make_meta(address_of(position + 1))};
         op.n_metas = 2;
         return op;
+    }
+
+    // The two inputs and the output of op position of run_reads.  Ops 0 and 1
+    // read the source and the buffer low.  Op 2 reads the result of op 0 and low.
+    // Op 3 reads the result of op 2, and a view of low at an offset.  So one
+    // storage has two data pointers.
+    [[nodiscard]] ::fixy::FixedArray<TensorMeta, 3> metas_of_read(Reads reads, uint32_t position) const {
+        // The place of the buffers past each iteration of the test, and the first
+        // place of the second buffer.  The view starts one place after the first
+        // byte of its buffer, and a place of fake_ptr holds 1,024 floats.
+        constexpr uint32_t BUFFERS = 4000;
+        constexpr uint32_t HIGH = 8;
+        const TensorMeta low = make_meta(fake_ptr(BUFFERS, 0));
+        const auto result_of = [this](uint32_t op) { return make_meta(fake_ptr(iteration_, op)); };
+        if (position < 2) return {make_meta(fake_ptr(iteration_, READ_OPS)), low, result_of(position)};
+        if (position == 2) return {result_of(reads == Reads::OtherResult ? 1 : 0), low, result_of(position)};
+        TensorMeta view = make_meta(fake_ptr(BUFFERS, (reads == Reads::TwoBuffers ? HIGH : 0) + 1));
+        view.storage_offset = 1024;
+        view.set_flags(crucible::meta_flags::IS_VIEW);
+        return {result_of(2), view, result_of(position)};
     }
 
     [[nodiscard]] DispatchResult give(OpData const& op) {
@@ -429,6 +492,42 @@ void test_a_model_that_changes_gets_a_new_region() {
         CRUCIBLE_TEST_ASSERT(kTest, program.vigil.diverged_count() == 2);
     }
     ::fixy::check::pass(kTest, "  test_a_model_that_changes_gets_a_new_region: PASSED\n");
+}
+
+// The guard of an op holds no storage, so a forward that reads other tensors
+// matches each op of the region.  A watched forward compares the storages.  A
+// second buffer in the place of the first one, and the result of another op,
+// are a divergence, and the next forward is recorded.  The same reads are none,
+// also of a view at an offset.
+void test_a_watched_forward_compares_its_reads() {
+    for (const Reads other : ::fixy::FixedArray<Reads, 2>{Reads::TwoBuffers, Reads::OtherResult}) {
+        Program program{};
+        for (uint32_t call = 0; call < 6; ++call)
+            (void)program.run_reads(Reads::OneBuffer);
+        CRUCIBLE_TEST_ASSERT(kTest, program.run_reads(Reads::OneBuffer, Watch::On) == READ_OPS);
+        CRUCIBLE_TEST_ASSERT(kTest, program.vigil.diverged_count() == 0 && program.has_region(0)
+                                        && "the same reads are no divergence");
+        CRUCIBLE_TEST_ASSERT(kTest, program.run_reads(other) == READ_OPS && program.has_region(0)
+                                        && "a forward with no watch compares its ops alone");
+        CRUCIBLE_TEST_ASSERT(kTest, program.run_reads(other, Watch::On) == READ_OPS);
+        CRUCIBLE_TEST_ASSERT(kTest, program.vigil.diverged_count() == 1 && !program.has_region(0)
+                                        && "other reads are a divergence, and the region leaves the model");
+        CRUCIBLE_TEST_ASSERT(kTest, program.run_reads(other, Watch::On) == 0 && "the next forward is recorded");
+        CRUCIBLE_TEST_ASSERT(kTest, program.vigil.diverged_count() == 1);
+    }
+    ::fixy::check::pass(kTest, "  test_a_watched_forward_compares_its_reads: PASSED\n");
+}
+
+// A region of two buffers serves a forward that reads one of them two times: a
+// plan of the region gets the tensor of the forward for each op.  So one storage
+// in two slots is no divergence.
+void test_one_storage_in_two_slots_is_no_divergence() {
+    Program program{};
+    for (uint32_t call = 0; call < 6; ++call)
+        (void)program.run_reads(Reads::TwoBuffers);
+    CRUCIBLE_TEST_ASSERT(kTest, program.run_reads(Reads::OneBuffer, Watch::On) == READ_OPS);
+    CRUCIBLE_TEST_ASSERT(kTest, program.vigil.diverged_count() == 0 && program.has_region(0));
+    ::fixy::check::pass(kTest, "  test_one_storage_in_two_slots_is_no_divergence: PASSED\n");
 }
 
 // Models take turns from their first forward on, and there are more of them than

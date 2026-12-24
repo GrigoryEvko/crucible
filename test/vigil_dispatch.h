@@ -84,6 +84,8 @@ void test_an_exit_inside_a_training_iteration_replays_on();
 void test_models_that_take_turns_keep_their_regions();
 void test_marks_right_after_an_exit_keep_the_region();
 void test_a_model_that_changes_gets_a_new_region();
+void test_a_watched_forward_compares_its_reads();
+void test_one_storage_in_two_slots_is_no_divergence();
 void test_many_models_in_turns_replay();
 void test_a_teacher_leaves_its_iteration_whole();
 void test_a_branch_switches_to_a_region_of_many_slots();

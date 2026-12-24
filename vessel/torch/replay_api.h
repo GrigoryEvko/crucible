@@ -112,15 +112,17 @@ CRUCIBLE_API ReplayStatus run_replay(CrucibleHandle handle, PlanPlace place, std
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
-// The state of the watch of the outputs of a Vigil (Vigil::start_output_watch).
+// The state of the watch of a Vigil over one forward (Vigil::start_output_watch).
+// A watched forward names its outputs to a prepare.  It is a divergence when it
+// reads other storages than its region.
 enum class OutputWatch : uint8_t {
     off,
     on,
 };
 
-// Starts or ends the watch of the outputs of the Vigil of handle, and gives
-// the handle status.  The caller starts it before the forward that a prepare
-// reads, and ends it after.
+// Starts or ends the watch of the Vigil of handle, and gives the handle status.
+// The caller starts it before the forward that a prepare reads, and ends it
+// after.
 CRUCIBLE_API uint32_t set_output_watch(CrucibleHandle handle, OutputWatch watch) noexcept;
 
 // The handle status, and the content hash of the region that the next forward
@@ -163,6 +165,10 @@ enum class OpsAfterExit : uint8_t {
 //
 // The mark forgotten calls Vigil::forget_model, and leaves the gate as it is.
 //
+// An entry with watch on starts the watch of the forward, and each exit ends a
+// watch.  The caller asks for it in a sampled follow, whose eager forward tells
+// whether the plan still holds.
+//
 // An entry opens the gate of the record of the thread: each op reaches the
 // Vigil.  An exit closes it when nobody reads the ops after it: after is
 // unread, and no region can hold them (Vigil::can_hold_ops).  The ops then run
@@ -175,7 +181,8 @@ enum class OpsAfterExit : uint8_t {
 // weight with another storage or another layout fails the compare of
 // run_replay, and the outcome is BINDING.  Another tensor in the place of a
 // weight is a write to a watched dict of the module, and the outcome is STALE.
-CRUCIBLE_API uint32_t mark_forward(CrucibleHandle handle, ForwardMark mark, uint8_t model, OpsAfterExit after) noexcept;
+CRUCIBLE_API uint32_t mark_forward(CrucibleHandle handle, ForwardMark mark, uint8_t model, OpsAfterExit after,
+                                   OutputWatch watch) noexcept;
 
 // The name of the op of a schema hash, such as the refused_op of a prepare,
 // which lives as long as the process, or none for a hash that no schema table

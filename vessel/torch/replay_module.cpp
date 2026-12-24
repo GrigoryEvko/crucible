@@ -60,8 +60,9 @@
 //       Marks the entry (0) of an eager forward of a wrapped module, or its
 //       exit with a result (1) or with an error (2), or the end of the wrap of
 //       the module (3) (ForwardMark).  The mark
-//       stands in the low two bits of word.  The next bit says that nobody
-//       reads the ops after an exit (OpsAfterExit), and the number of the module
+//       stands in the low two bits of word.  The next bit of an entry starts the
+//       watch of the forward (OutputWatch), and the next bit of an exit says that
+//       nobody reads the ops after it (OpsAfterExit).  The number of the module
 //       stands above it.  Gives the handle status: LIVE when the Vigil took the
 //       mark, and WRONG_THREAD on another thread than the one of the Vigil.
 //   region_of(handle, model) -> int
@@ -363,15 +364,18 @@ static void end_plan(PlanName name, Release&& release) {
 }
 
 // The handle status of the mark of a word of Python: the mark in its low two
-// bits (ForwardMark), the reader of the ops after an exit in the next bit
-// (OpsAfterExit), and the number of the module above them.
+// bits (ForwardMark), an option of the mark in the next bit, and the number of
+// the module above them.  The option of an entry is the watch of the forward
+// (OutputWatch), and the option of an exit is the reader of the ops after it
+// (OpsAfterExit).
 [[nodiscard]] static uint32_t mark_by_word(CrucibleHandle handle, uint64_t word) noexcept {
     return ::fixy::enum_from<replay::ForwardMark>(static_cast<uint8_t>(word & 3))
         .match(
             [handle, word](replay::ForwardMark mark) noexcept {
+                const bool has_option = (word & 4) != 0;
                 return replay::mark_forward(handle, mark, ::fixy::saturating_narrow<uint8_t>(word >> 3),
-                                            (word & 4) == 0 ? replay::OpsAfterExit::read
-                                                            : replay::OpsAfterExit::unread);
+                                            has_option ? replay::OpsAfterExit::unread : replay::OpsAfterExit::read,
+                                            has_option ? replay::OutputWatch::on : replay::OutputWatch::off);
             },
             [] noexcept { return uint32_t{CRUCIBLE_HANDLE_REFUSED}; });
 }

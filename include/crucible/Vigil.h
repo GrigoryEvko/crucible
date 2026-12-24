@@ -569,6 +569,10 @@ public:
     // it, as a store of an earlier session can give one.  It goes to the cache,
     // and the Vigil records, so the pipeline publishes the region of the
     // forward alone.
+    //
+    // A watched forward that read other storages than its region is a divergence
+    // (start_output_watch).  Its region goes to the cache, the model has no
+    // region, and the Vigil records.
     void mark_forward_exit(VigilFgCtx const& fg, IterationDetector::ModelNumber model, ForwardExit exit) noexcept;
 
     // Marks the end of the step of an optimizer: the next op that the front
@@ -914,13 +918,21 @@ public:
     // life of the process (StorageKey), so find_watched_slot answers for a
     // tensor that still lives, and never for a tensor of an earlier iteration.
     //
+    // The guard of an op compares its schema and the layout of its tensors, and
+    // not which tensors they are.  So two programs with the same ops match one
+    // region, also when they read their tensors in two ways, such as x - a and
+    // then / a, or / b.  The watch finds that by the identity of the storages
+    // (WatchedSlots), and never by a value.  An exit of a watched forward that
+    // read other storages than its region is a divergence (mark_forward_exit).
+    //
     // The hot path pays nothing for the watch: the mark shares the test of the
     // live tail (OpRecordStack::needs_cold_dispatch), and each op of a watch
-    // takes the cold dispatch.  The start mints one element for each output of
-    // the replayed region, and an entry of a forward that puts another region
-    // into the context starts the watch again (take_region_of_model_).  While
-    // the Vigil records, the watch keeps no output.
-    // Complexity: linear in the ops of the region.
+    // takes the cold dispatch.  The start mints one element for each output and
+    // for each slot of the replayed region, and an entry of a forward that puts
+    // another region into the context starts the watch again
+    // (take_region_of_model_).  While the Vigil records, the watch keeps
+    // nothing.
+    // Complexity: linear in the ops and the slots of the region.
     [[gnu::cold]] void start_output_watch(VigilFgCtx const& /*fg*/) noexcept {
         const uint32_t most_outputs = replay_.context()
                                           .with_active_region([](RegionNode const& region) noexcept {
@@ -930,6 +942,18 @@ public:
                                               return outputs;
                                           })
                                           .value_or(uint32_t{0});
+        const uint32_t slots = replay_.context()
+                                   .with_active_region([](RegionNode const& region) noexcept {
+                                       uint32_t slots_of_plan = 0;
+                                       for (DagRef<MemoryPlan const> const& plan : region.plan)
+                                           slots_of_plan = plan->num_slots();
+                                       return slots_of_plan;
+                                   })
+                                   .value_or(uint32_t{0});
+        watched_slots_ = WatchedSlots{.storages = ::fixy::mint_heap_array(
+                                          allocation_, ::fixy::HeapCount<::fixy::Option<StorageKey>>::of_width(slots),
+                                          ::fixy::Option<StorageKey>{::fixy::none}),
+                                      .has_other_storage = false};
         watched_outputs_ =
             WatchedOutputs{.outputs = ::fixy::mint_heap_array(
                                allocation_, ::fixy::HeapCount<WatchedOutput>::of_width(most_outputs), WatchedOutput{}),
@@ -1192,7 +1216,7 @@ private:
     // paths of dispatch_op with the tail, or with the empty tail of an op that
     // has none:
     //   - the compiled mode replays the op and binds each scalar of the tail
-    //     (bind_matched_op_), and the watch keeps the storages of its outputs
+    //     (bind_matched_op_), and the watch keeps the storages of its tensors
     //   - a divergence switches to a region that matches with the tail, or
     //     records nothing, as for each op
     //   - the record mode records the op with its tail (record_proven_tailed_)
@@ -1213,8 +1237,7 @@ private:
             [this, &fg, &op, &tail](ReplayStep step) -> DispatchResult {
                 return step.match(
                     [this, &op](MatchedStep matched) noexcept {
-                        if (op_record_stack_.has_watched_outputs())
-                            watched_outputs_.note(matched.op_index().value(), op);
+                        if (op_record_stack_.has_watched_outputs()) note_watched_op_(matched.op_index().value(), op);
                         return DispatchResult::compiled(matched);
                     },
                     [this, &fg, &op, &tail]() -> DispatchResult { return handle_divergence_(fg, op, tail); });
@@ -1225,6 +1248,16 @@ private:
                 (void)record_proven_tailed_(fg, op, scope_hash, callsite_hash, depth, tail);
                 return DispatchResult::record();
             });
+    }
+
+    // Keeps the storages of the live op, which matched the op of the region at
+    // matched, for the watch.  Linear in the tensors of the op.
+    [[gnu::cold]] void note_watched_op_(OpIndex matched, ValidatedOp const& op) noexcept {
+        watched_outputs_.note(matched, op);
+        static_cast<void>(replay_.context().with_active_region(
+            [matched, &op, &slots = watched_slots_](RegionNode const& region) noexcept {
+                slots.note(matched, region.op_at(matched.raw()), op);
+            }));
     }
 
     // The cold dispatch of a built op: the entry starts on the stack from the
@@ -1470,6 +1503,59 @@ private:
         }
     };
 
+    // The storage of each slot of the region in the iteration of a watch
+    // (start_output_watch).  A slot of a region is one storage of its iteration.
+    // So an iteration that brings two storages to one slot runs another program
+    // than the one of the region: an op reads another storage of the program, or
+    // the result of another op, than the region says.  A plan of the region
+    // would read one of the two storages in both places.
+    //
+    // The compare takes the key of the storage, so two views of one storage at
+    // two offsets are one storage.  The guard of the op holds the offset.  Two
+    // slots with one storage are no difference: each op of a plan then gets the
+    // tensor that the forward gave it.  Only the producer thread reads or writes
+    // the slots.
+    struct WatchedSlots {
+        ::fixy::HeapArray<::fixy::Option<StorageKey>> storages{};
+        bool has_other_storage = false;
+
+        // Keeps or compares the storage of each input and each output of the
+        // live op, which matched the op recorded of the region.  The first op of
+        // an iteration forgets the storages of the one before.  Linear in the
+        // tensors of the op, and in the slots for the first op.
+        void note(OpIndex matched, TraceEntry const& recorded, ValidatedOp const& live) noexcept {
+            if (matched == OpIndex{0}) {
+                for (std::size_t slot = 0; slot < storages.size(); ++slot)
+                    storages.set(slot, ::fixy::Option<StorageKey>{::fixy::none});
+            }
+            const uint32_t inputs = live.entry().num_inputs;
+            uint32_t record = 0;
+            for (TensorMeta const& meta : live.metas()) {
+                const bool is_input = record < inputs;
+                note_storage_(is_input ? recorded.input_slot_ids() : recorded.output_slot_ids(),
+                              is_input ? record : record - inputs, meta);
+                ++record;
+            }
+        }
+
+    private:
+        // A tensor with no memory has no slot, and the live op can have an output
+        // that the op of the region does not have.
+        void note_storage_(::fixy::View<const SlotId> slots, uint32_t position, TensorMeta const& meta) noexcept {
+            if (meta.data_ptr.is_none()) return;
+            const auto live = ::fixy::Option<StorageKey>::some(storage_key(meta));
+            for (auto const& slot : slots.get(position)) {
+                if (slot->raw() >= storages.size()) continue;
+                const ::fixy::Option<StorageKey> held =
+                    *storages.get(slot->raw()).expect("the slot is below the count of the slots");
+                if (held.is_none())
+                    storages.set(slot->raw(), live);
+                else if (!(held == live))
+                    has_other_storage = true;
+            }
+        }
+    };
+
     // Binds the inputs of the op that the replay matched to the live op: each
     // external tensor to the data of the live op, and each data slot to the
     // value of the live op.  An external is a tensor that no op of the region
@@ -1632,13 +1718,7 @@ private:
         if (is_region_waiting_) region_cache_.insert(held_regions_, taken_);
         is_region_waiting_ = false;
         is_forward_recorded_ = false;
-        // A model whose own region diverges has other ops now, so its next entry
-        // must not put the region back.  That forward would diverge too, and no
-        // forward would be recorded in full again.  A divergence of another
-        // region, such as one of a training iteration that calls the model,
-        // tells nothing of the ops of the model.
-        if (regions_of_models_.at(place_of_model_(running_model_)) == hash_in_context_())
-            regions_of_models_.set(place_of_model_(running_model_), ContentHash{});
+        end_region_of_running_model_();
 
         // Alignment state is foreground-only, and it describes a partial walk
         // into a region this reset abandons.  No path compiles the context
@@ -1836,6 +1916,17 @@ private:
     void take_region_of_model_(VigilFgCtx const& fg, IterationDetector::ModelNumber model) noexcept;
     // True when the hash is the one of the region of a model.  O(the models).
     [[nodiscard]] bool is_region_of_a_model_(ContentHash hash) const noexcept;
+    // Takes the region of the context from the model of the running forward.  A
+    // model whose own region diverges has other ops now, so its next entry must
+    // not put the region back.  That forward would diverge too, and no forward
+    // would be recorded in full again.  A divergence of another region, such as
+    // one of a training iteration that calls the model, tells nothing of the ops
+    // of the model.  The body is here, because a divergence of a dispatch calls
+    // it.
+    [[gnu::cold]] void end_region_of_running_model_() noexcept {
+        const ::fixy::Index<256> place = place_of_model_(running_model_);
+        if (regions_of_models_.at(place) == hash_in_context_()) regions_of_models_.set(place, ContentHash{});
+    }
     // The content hash of the region that the context replays, or zero.  The
     // body is here, because a divergence of a dispatch calls it.
     [[nodiscard]] ContentHash hash_in_context_() const noexcept {
@@ -2479,6 +2570,12 @@ private:
         // lease.
         void change_numerics(FoldableNumericsHash numerics) {
             numerics_ = numerics;
+            stop_on_divergence();
+        }
+
+        // Stops the replay at a divergence that no guard of an op saw, and
+        // counts it (CrucibleContext::deactivate_on_divergence).
+        void stop_on_divergence() {
             if (ctx_.deactivate_on_divergence()) publish_recording_();
         }
 
@@ -2537,8 +2634,9 @@ private:
     // (BoundScalars).
     BoundScalars bound_scalars_{};
 
-    // The outputs of the last watch (start_output_watch).
+    // The outputs and the slots of the last watch (start_output_watch).
     WatchedOutputs watched_outputs_{};
+    WatchedSlots watched_slots_{};
 
     // The slot of the entry of a built op that the compiled mode replays
     // (dispatch_built_op).  The entry of each such op starts here, so the

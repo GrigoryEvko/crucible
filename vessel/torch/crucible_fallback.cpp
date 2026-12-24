@@ -4058,9 +4058,10 @@ ModelRegion region_of_model(CrucibleHandle handle, uint8_t model) noexcept {
     return ModelRegion{.content_hash = content_hash, .handle_status = handle_status};
 }
 
-uint32_t mark_forward(CrucibleHandle handle, ForwardMark mark, uint8_t model, OpsAfterExit after) noexcept {
-    return call_on_vigil(handle, [mark, model, after](crucible::Vigil& vigil) noexcept {
-        return run_foreign_call([mark, model, after, &vigil]() -> uint32_t {
+uint32_t mark_forward(CrucibleHandle handle, ForwardMark mark, uint8_t model, OpsAfterExit after,
+                      OutputWatch watch) noexcept {
+    return call_on_vigil(handle, [mark, model, after, watch](crucible::Vigil& vigil) noexcept {
+        return run_foreign_call([mark, model, after, watch, &vigil]() -> uint32_t {
             const crucible::VigilFgCtx fg = vigil.mint_producer_context();
             if (mark == ForwardMark::forgotten) {
                 vigil.forget_model(fg, crucible::IterationDetector::ModelNumber{model});
@@ -4068,10 +4069,12 @@ uint32_t mark_forward(CrucibleHandle handle, ForwardMark mark, uint8_t model, Op
                 set_record_gate(RecordGate::open);
                 vigil.mark_forward_entry(fg, crucible::IterationDetector::ModelNumber{model});
                 observe_eager_numerics(vigil, fg);
+                if (watch == OutputWatch::on) vigil.start_output_watch(fg);
             } else {
                 vigil.mark_forward_exit(fg, crucible::IterationDetector::ModelNumber{model},
                                         mark == ForwardMark::raised ? crucible::ForwardExit::raised
                                                                     : crucible::ForwardExit::returned);
+                vigil.end_output_watch(fg);
                 if (after == OpsAfterExit::unread && !vigil.can_hold_ops()) set_record_gate(RecordGate::closed);
             }
             return CRUCIBLE_HANDLE_LIVE;
