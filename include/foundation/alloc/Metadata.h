@@ -511,6 +511,26 @@ public:
         return is_clean;
     }
 
+    // True for a chunk of small slabs whose each built slab is empty, so no block
+    // of the chunk is live (the empty chunks of foundation/alloc/HeapState.h).  A
+    // chunk with no built slab gives false.
+    [[nodiscard]] constexpr bool holds_only_empty_slabs() const noexcept {
+        auto const built = static_cast<std::uint32_t>(built_units_);
+        return built != 0 && ::foundation::core::popcount(built) == int{empty_slabs_};
+    }
+    // The count of the slabs of a chunk of small slabs in the slab heap of the
+    // empty slabs.  Only the owner heap counts, at each entry and at each exit.
+    constexpr void add_empty_slab() noexcept {
+        CRUCIBLE_FATAL_INVARIANT(empty_slabs_ < kUnitsPerChunk);
+        ++empty_slabs_;
+    }
+    constexpr void remove_empty_slab() noexcept {
+        CRUCIBLE_FATAL_INVARIANT(empty_slabs_ != 0);
+        --empty_slabs_;
+    }
+    // A new life of the chunk starts with no slab.
+    constexpr void clear_empty_slabs() noexcept { empty_slabs_ = 0; }
+
 private:
     friend class detail::BuiltUnitsMint;
     friend class detail::DirtyChunkDoor;
@@ -533,7 +553,9 @@ private:
     // The refused decommits of the chunk while it is dirty, which only the
     // purger and the take write (the back-off of the purge).
     PurgeRefusals purge_refusals_{};
-    std::uint8_t spare_[3]{};
+    // The slabs of a chunk of small slabs that are empty (add_empty_slab).
+    std::uint8_t empty_slabs_ = 0;
+    std::uint8_t spare_[2]{};
     // The aged and the clean units that no slab holds, which only the owner
     // heap and the take of the chunk write (the page sets).
     UnitBits aged_units_{};

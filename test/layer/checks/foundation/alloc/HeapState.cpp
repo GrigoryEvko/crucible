@@ -26,6 +26,10 @@ static_assert(::foundation::reflect::NamedBytes<HeapState> && HeapState::has_pro
 // or more, so a step ends, and it gives back at most one run (the page steps).
 static_assert(kPageSliceGap < kHeapTickPeriod && kPageSlice.runs == 1);
 static_assert(kPageSlice.chunks != 0 && kPageSlice.map_entries != 0);
+// A heap keeps two empty chunks, and one for each eight chunks from 24 on (the
+// empty chunks).
+static_assert(kept_empty_chunks(0) == 2 && kept_empty_chunks(23) == 2);
+static_assert(kept_empty_chunks(24) == 3 && kept_empty_chunks(800) == 100);
 // A pointer to the front of a claimed heap casts to a pointer to its state
 // (HeapState::behind), because the front is the first member of a class with a
 // standard layout.

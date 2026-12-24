@@ -103,6 +103,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 
 namespace foundation::alloc {
@@ -189,6 +190,22 @@ public:
     // Complexity: linear in the slabs of the heap.
     [[nodiscard]] ::foundation::core::ElementCount count(SlabView records) const noexcept;
 
+    // Calls visit with each slab of this heap one time, by the walk of count.  The
+    // order is the order of the links, which the takes and the inserts give, so it
+    // is no order of the addresses.  visit changes no heap.  Complexity: linear in
+    // the slabs of the heap, and one call for each.
+    template <class Visit>
+        requires std::is_nothrow_invocable_v<Visit const&, SlabBuilt>
+    void visit_each(SlabView records, Visit const& visit) const noexcept {
+        SlabLink slab = root_;
+        while (!slab.is_none()) {
+            SlabBuilt const current = slab.built().expect("a link of a slab heap that is not none names a built slab");
+            ::foundation::linear::call_lent(visit, current);
+            SlabLink const child = records.at(current)->heap_child();
+            slab = child.is_none() ? next_in_walk_(records, current) : child;
+        }
+    }
+
 private:
     // Melds two roots that have no sibling, and gives the root of the
     // result.  The two roots can swap with no change of meaning.  O(1).
@@ -198,7 +215,7 @@ private:
     // link of its root, or none for an empty list.
     [[nodiscard]] static SlabLink merge_siblings_(SlabView records, SlabLink first) noexcept;
 
-    // The slab of a walk of count after a slab with no child.
+    // The slab of a walk after a slab with no child.
     [[nodiscard]] static SlabLink next_in_walk_(SlabView records, SlabBuilt slab) noexcept;
 
     SlabLink root_{};

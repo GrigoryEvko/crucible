@@ -107,10 +107,17 @@
 //   again: it looks like the release of the new owner.
 //
 // Empty chunks
-//   A chunk with no live block stays with the heap of a live thread, whose
-//   next refill takes it.  The end of the thread gives each such chunk to the
-//   chunk source, as a dirty chunk of the node of the heap (the dirty chunks
-//   of foundation/alloc/Window.h).  A claim that adopts an orphan drains its
+//   A live thread keeps some chunks with no live block, whose next refill takes
+//   them: kLeastKeptChunks, or one for each kChunksPerKept chunks of the heap when
+//   that is more.  Each tick gives the other ones to the chunk source, the ones
+//   with the highest addresses, so the blocks pack toward the low chunks.  The
+//   heap counts its chunks and its empty chunks, so a tick with no surplus is one
+//   compare.  The count of the slow paths decides, and not a clock, so the same
+//   calls give the same chunks back.  A kept chunk loses its pages to the page
+//   steps.
+//   The end of the thread gives each empty chunk to the source.  Each chunk goes
+//   there as a dirty chunk of the node of the heap (the dirty chunks of
+//   foundation/alloc/Window.h).  A claim that adopts an orphan drains its
 //   inbox and does the same, because another thread can free the last blocks
 //   of a chunk after the end of its owner.  So the next heap of the node that
 //   needs a chunk takes resident pages, whatever orphan it adopted, and the
@@ -138,7 +145,8 @@
 //   outside the window, a chunk of another heap, an address that is not the
 //   first byte of a unit, a unit that starts no run of the class, and a run
 //   that is free already (a second release).  A chunk with each unit free
-//   stays with the heap, in the slab heap of the runs of 32 units.
+//   stays with the heap, in the slab heap of the runs of 32 units, until a tick
+//   finds a surplus of empty chunks.
 //   Complexity: a refill and a flush read 32 roots, and
 //   move one chunk between two slab heaps, O(log n) amortized for n chunks.
 //
@@ -315,6 +323,15 @@ inline constexpr bool kWordsPassTheBitmap = false;
 // paths from one slice to the next (the page steps).
 inline constexpr PageSliceBound kPageSlice{.map_entries = 512, .chunks = 1, .runs = 1};
 inline constexpr std::uint64_t kPageSliceGap = 16;
+
+// The empty chunks that a tick leaves with a heap (the empty chunks): at least
+// kLeastKeptChunks, and one for each kChunksPerKept chunks that the heap owns.
+inline constexpr std::uint32_t kLeastKeptChunks = 2;
+inline constexpr std::uint32_t kChunksPerKept = 8;
+[[nodiscard]] constexpr std::uint32_t kept_empty_chunks(std::uint32_t owned) noexcept {
+    std::uint32_t const share = owned / kChunksPerKept;
+    return share < kLeastKeptChunks ? kLeastKeptChunks : share;
+}
 
 // The classes of a heap with a refill or a flush in the period of a tick, at
 // the key of each class (the ticks).
@@ -535,6 +552,12 @@ public:
     [[nodiscard]] constexpr ::foundation::core::ElementCount chunks_with_taken_slots() const noexcept {
         return chunks_with_taken_slots_;
     }
+    // The counts that the heap keeps of its chunks and of its empty chunks and that
+    // do not agree with the walk of the census: none in a sound heap (the empty
+    // chunks).
+    [[nodiscard]] constexpr ::foundation::core::ElementCount wrong_chunk_counts() const noexcept {
+        return wrong_chunk_counts_;
+    }
     // The slabs whose bitmap does not agree with their free count or their
     // summary word, or holds a set bit past the slots of their class.
     [[nodiscard]] constexpr ::foundation::core::ElementCount slabs_with_wrong_bitmap() const noexcept {
@@ -586,6 +609,7 @@ private:
     ::foundation::core::ElementCount empty_heap_slabs_{std::size_t{0}};
     ::foundation::core::ElementCount partial_heap_slabs_{std::size_t{0}};
     ::foundation::core::ElementCount chunks_with_taken_slots_{std::size_t{0}};
+    ::foundation::core::ElementCount wrong_chunk_counts_{std::size_t{0}};
     ::foundation::core::ElementCount slabs_with_wrong_bitmap_{std::size_t{0}};
     ::foundation::core::ElementCount large_chunks_{std::size_t{0}};
     ::foundation::core::ElementCount large_runs_{std::size_t{0}};
@@ -805,10 +829,11 @@ private:
 
     // The tick (Remote.cpp): posts each open envelope of the outbox, gives each
     // envelope of the inbox and each waiting envelope back, gives half of each
-    // idle bin back to its slabs, and starts a new period with the active class
-    // alone.  It reads no clock and issues no system call.  Complexity:
-    // O(kOutboxSlots), O(n) for n words of the envelopes, and O(m) for m blocks
-    // of the idle bins.
+    // idle bin back to its slabs, gives the surplus of the empty chunks to the
+    // source, and starts a new period with the active class alone.  It reads no
+    // clock and issues no system call.  Complexity: O(kOutboxSlots), O(n) for n
+    // words of the envelopes, O(m) for m blocks of the idle bins, and
+    // give_surplus_chunks_ for a surplus.
     [[gnu::cold, gnu::noinline]] void tick_(::foundation::core::Option<SizeClass> active) noexcept;
 
     // Gives the older half of the blocks of each bin whose class had no
@@ -956,6 +981,27 @@ private:
         return (bin.empty_end - bin.full_begin) / sizeof(AddressWord) / 2;
     }
 
+    // Puts a slab whose last taken slot came back into the slab heap of the empty
+    // slabs of its kind, and counts its chunk when no block of it is live
+    // (Refill.cpp, the empty chunks).  Complexity: O(1).
+    void file_empty_slab_(DetachedSlab detached, SlabKind kind) noexcept;
+
+    // The count of a slab of the kind that left the slab heap of the empty slabs
+    // for a class (Refill.cpp, the empty chunks).  Complexity: O(1).
+    void count_started_slab_(SlabBuilt slab, SlabKind kind) noexcept;
+
+    // Takes each slab or the one large run chunk of a chunk with no live block out
+    // of its slab heap, so the chunk can go to the chunk source, and counts it out
+    // (Refill.cpp, the empty chunks).  Complexity: O(kUnitsPerChunk log n) for n
+    // empty slabs.
+    void detach_empty_chunk_(ChunkBuilt chunk) noexcept;
+
+    // Gives the empty chunks past kept_empty_chunks to the chunk source, the ones
+    // with the highest addresses (Refill.cpp, the empty chunks).  The tick calls it
+    // when the count of the empty chunks is past that number.  Complexity: for each
+    // batch of 64 chunks, O(n) for n empty slabs, and one push.
+    [[gnu::cold, gnu::noinline]] void give_surplus_chunks_(std::uint32_t kept) noexcept;
+
     // Takes the chunk with the lowest address of the chunks with no live block
     // out of the heap, for the chunk source, or gives none (Refill.cpp, the
     // empty chunks).  kept is an empty slab heap of the id kEmptySmallHeap at
@@ -1050,8 +1096,11 @@ private:
     // that step (the page steps).
     std::uint32_t page_epoch_ = 0;
     PageCursor page_cursor_{};
+    // The chunks of the heap with no live block and no block in a bin (the empty
+    // chunks).
+    std::uint32_t empty_chunks_ = 0;
     // The bytes to the end of the last cache line.
-    std::uint8_t tail_spare_[20]{};
+    std::uint8_t tail_spare_[16]{};
 };
 
 namespace detail {

@@ -25,6 +25,12 @@
 //     next tick on, and none with no flip.  The end of a task starts the step too.
 //   - Threads that each end before their first tick give the free pages of their
 //     heap back, one slice at the end of each thread.
+//   - A tick gives the empty chunks past the kept ones to the source, the highest
+//     ones, and the same takes lie in the same chunks again.
+//   - A chunk that comes back with the frames of its last owner loses the ones that
+//     no slab holds.
+//   - Flips, steps and ticks inside an open HeapScope leave the heap with its thread
+//     and each live block of the scope as it was.
 //
 // The test reads the frames of a page in /proc/self/pagemap: a page has a frame
 // when it is present or in the swap.  It looks only at pages that its blocks used,
@@ -38,6 +44,7 @@
 #include <foundation/alloc/Outbox.h>
 #include <foundation/alloc/Root.h>
 #include <foundation/alloc/Window.h>
+#include <foundation/heap/HeapScope.h>
 #include <foundation/heap/RawHeap.h>
 #include <foundation/heap/RootTesting.h>
 
@@ -241,7 +248,9 @@ public:
             }
         }
     }
-    // Runs slow paths until the last tick is some slow paths ago.
+    // Runs slow paths until the last tick is some slow paths ago.  A test with fewer
+    // slow paths than a period then runs with no tick, so no empty chunk leaves the
+    // heap in the middle of it.
     void run_to_the_next_tick() noexcept {
         run_slow_paths(alloc::kHeapTickPeriod - heap_.ticks().word() % alloc::kHeapTickPeriod);
     }
@@ -252,6 +261,18 @@ public:
     void settle() noexcept {
         run_slow_paths(kStepSlowPaths);
         run_to_the_next_tick();
+    }
+
+    // The counts of the heap.  The test ends when the heap counts its chunks or its
+    // empty chunks wrong.
+    [[nodiscard]] alloc::HeapCensus census() const noexcept {
+        alloc::HeapCensus const counts = heap_.census();
+        CRUCIBLE_TEST_ASSERT(test_ctx(), counts.wrong_chunk_counts().raw() == 0);
+        return counts;
+    }
+    [[nodiscard]] std::size_t count_empty_chunks() const noexcept {
+        alloc::HeapCensus const counts = census();
+        return counts.chunks().raw() - counts.chunks_with_taken_slots().raw();
     }
 
     // The flush of the outbox at a task boundary.
@@ -319,6 +340,28 @@ void run_with_notes(Body body) {
     });
     CRUCIBLE_TEST_ASSERT(test_ctx(), ended.is_ok());
 }
+
+// The purger of the host source in this process.  No part of the test starts the
+// purger of the process, and each flip runs on the one thread of a test, so the
+// purger makes the proof of the one purger at each flip.
+class TestPurger final {
+public:
+    // The steps of the purge of the host up to its next flip.
+    static void flip() noexcept {
+        RootTesting::with_host_source(::foundation::effects::testing::test(), [](alloc::ChunkSource& source) noexcept {
+            alloc::ChunkPurgeWriter<TestPurger> const writer{};
+            while (source.purge_step(writer).progress == alloc::PurgeProgress::carried) {}
+        });
+    }
+
+    // Purges each chunk that went to the source before the call.  A tick in the
+    // middle of a test can give an empty chunk to the source, and the steps of the
+    // heap do not look at it there.
+    static void purge_each_chunk() noexcept {
+        flip();
+        flip();
+    }
+};
 
 // The stamp of the block of an index: 1 to 251, so no stamp is the zero of a fresh
 // page.
@@ -402,12 +445,15 @@ void free_pages_of_each_class_go_back(TestRunnerCtx const& test) {
             heap.step();
             CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, true));
             heap.step();
+            TestPurger::purge_each_chunk();
             CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, false));
             CRUCIBLE_TEST_ASSERT(inner, live_blocks_hold(heap, notes, size_class, count, kLiveStep));
             release_marked(heap, notes, size_class, count, kLiveStep, true);
             heap.step();
             heap.step();
+            TestPurger::purge_each_chunk();
             CRUCIBLE_TEST_ASSERT(inner, count_used_frames(notes.uses) == 0);
+            static_cast<void>(heap.census());
         }
     });
     pass(test, "  free_pages_of_each_class_go_back: PASSED\n");
@@ -566,20 +612,6 @@ void admit_host_decommits() noexcept {
         ::fixy::pages::admit_decommits(test_ctx(), source);
     });
 }
-
-// The purger of the host source in this process.  No part of the test starts the
-// purger of the process, and each flip runs on the one thread of a test, so the
-// purger makes the proof of the one purger at each flip.
-class TestPurger final {
-public:
-    // The steps of the purge of the host up to its next flip.
-    static void flip() noexcept {
-        RootTesting::with_host_source(::foundation::effects::testing::test(), [](alloc::ChunkSource& source) noexcept {
-            alloc::ChunkPurgeWriter<TestPurger> const writer{};
-            while (source.purge_step(writer).progress == alloc::PurgeProgress::carried) {}
-        });
-    }
-};
 
 // The heap runs its own steps: one for each flip, at the next tick, and none with
 // no flip.  A heap that claimed after a flip starts a step at its first tick, so
@@ -799,6 +831,206 @@ void slices_of_a_step_give_one_run_each(TestRunnerCtx const& test) {
     pass(test, "  slices_of_a_step_give_one_run_each: PASSED\n");
 }
 
+// A class whose blocks fill a count of chunks.
+struct ChunkFill final {
+    alloc::SizeClass size_class;
+    std::size_t chunks;
+
+    [[nodiscard]] std::size_t count() const noexcept {
+        return chunks * alloc::kChunkBytes / alloc::slot_bytes(size_class).raw();
+    }
+};
+
+// Takes the blocks of the fill, releases each one with no tick between them, and runs
+// two ticks.  The first tick keeps one empty chunk for each eight chunks of the heap,
+// and the second one counts the chunks that are left.  notes hold the blocks.
+void take_and_give_the_surplus(TestHeap& heap, Notes& notes, ChunkFill fill) noexcept {
+    TestRunnerCtx const test = test_ctx();
+    std::size_t const count = fill.count();
+    for (std::size_t index = 0; index < count; ++index) {
+        notes.blocks.set(block_at(index), heap.take(fill.size_class));
+    }
+    heap.run_to_the_next_tick();
+    std::size_t const owned = heap.census().chunks().raw();
+    CRUCIBLE_TEST_ASSERT(test, owned >= fill.chunks);
+    for (std::size_t index = 0; index < count; ++index) {
+        heap.release(fill.size_class, notes.blocks.at(block_at(index)));
+    }
+    heap.flush();
+    CRUCIBLE_TEST_ASSERT(test, heap.census().chunks().raw() == owned);
+    CRUCIBLE_TEST_ASSERT(test, heap.count_empty_chunks() + 1 >= fill.chunks);
+    heap.run_to_the_next_tick();
+    CRUCIBLE_TEST_ASSERT(test, heap.count_empty_chunks()
+                                   <= alloc::kept_empty_chunks(core::wrapping_narrow<std::uint32_t>(owned)));
+    heap.run_to_the_next_tick();
+    CRUCIBLE_TEST_ASSERT(test, heap.count_empty_chunks() <= alloc::kLeastKeptChunks);
+}
+
+// The surplus of the empty chunks goes back at a tick.  The heap keeps the chunks
+// with the lowest addresses, and the source gives the other ones lowest first.  So
+// the same takes lie in the same chunks again, when the chunks of the round before
+// came in the order of their addresses.  The first two rounds make that order.
+void tick_gives_the_surplus_chunks_back(TestRunnerCtx const& test) {
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        // A class of the small slabs, one of the medium slabs, and a run of a whole
+        // chunk.  The releases of each fill take fewer slow paths than a period: a
+        // chunk of small blocks takes 256 flushes, because half a bin holds 8 KiB.
+        core::FixedArray<ChunkFill, 3> const fills{ChunkFill{class_of(alloc::kLastSmallClass), 3},
+                                                   ChunkFill{class_of(alloc::kLastMediumClass), 20},
+                                                   ChunkFill{class_of(alloc::kSizeClassCount), 40}};
+        for (ChunkFill const fill : fills) {
+            for (std::size_t round = 0; round < 3; ++round)
+                take_and_give_the_surplus(heap, notes, fill);
+            for (std::size_t index = 0; index < fill.count(); ++index) {
+                std::uint64_t const before = TestHeap::offset_of(notes.blocks.at(block_at(index)));
+                alloc::AddressWord const again = heap.take(fill.size_class);
+                CRUCIBLE_TEST_ASSERT(inner,
+                                     TestHeap::offset_of(again) >> alloc::kChunkShift == before >> alloc::kChunkShift);
+                notes.blocks.set(block_at(index), again);
+            }
+            for (std::size_t index = 0; index < fill.count(); ++index) {
+                heap.release(fill.size_class, notes.blocks.at(block_at(index)));
+            }
+            heap.flush();
+            heap.run_slow_paths(2 * alloc::kHeapTickPeriod);
+        }
+    });
+    pass(test, "  tick_gives_the_surplus_chunks_back: PASSED\n");
+}
+
+// A dirty chunk brings the frames of its last owner.  The heap writes each page of
+// eight chunks and gives the surplus back, and then it starts small slabs in one of
+// them.  Two steps give back the pages of the units that no slab holds.
+void frames_of_the_last_owner_go_back(TestRunnerCtx const& test) {
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        constexpr std::size_t kWritten = 8;
+        alloc::SizeClass const whole_chunk = class_of(alloc::kSizeClassCount);
+        take_write_and_release(heap, notes, whole_chunk, kWritten);
+        heap.run_slow_paths(2 * alloc::kHeapTickPeriod);
+        CRUCIBLE_TEST_ASSERT(inner, heap.count_empty_chunks() <= alloc::kLeastKeptChunks);
+        std::size_t const written_chunks = notes.uses.count;
+        // The blocks of the largest small class fill the units of the small chunk
+        // of the heap, and then they start a chunk that the test wrote.
+        alloc::SizeClass const small = class_of(alloc::kLastSmallClass);
+        std::size_t taken = 0;
+        std::size_t place = written_chunks;
+        while (place == written_chunks) {
+            CRUCIBLE_TEST_ASSERT(inner, taken < kMostBlocks);
+            alloc::AddressWord const block = heap.take(small);
+            notes.blocks.set(block_at(taken), block);
+            ++taken;
+            std::uint64_t const chunk = TestHeap::offset_of(block) >> alloc::kChunkShift;
+            for (place = 0; place < written_chunks; ++place) {
+                if (notes.uses.chunks.at(ChunkOrdinal::check(place).expect("a written chunk")) == chunk) break;
+            }
+        }
+        std::uint64_t const chunk = notes.uses.chunks.at(ChunkOrdinal::check(place).expect("a written chunk"));
+        // The slab of the block holds the first unit, and no slab holds the last
+        // one.
+        alloc::ChunkPageIndex const last_page{core::StaticIndex<alloc::kPagesPerChunk - 1>{}};
+        CRUCIBLE_TEST_ASSERT(inner, ChunkFrames{chunk}.has_frame(last_page));
+        heap.step();
+        CRUCIBLE_TEST_ASSERT(inner, ChunkFrames{chunk}.has_frame(last_page));
+        heap.step();
+        ChunkFrames const left{chunk};
+        for (alloc::ChunkPageIndex const page : core::IndexRange<alloc::kPagesPerChunk>{}) {
+            CRUCIBLE_TEST_ASSERT(inner, page.raw() < alloc::kPagesPerUnit || !left.has_frame(page));
+        }
+        for (std::size_t index = 0; index < taken; ++index)
+            heap.release(small, notes.blocks.at(block_at(index)));
+        heap.flush();
+    });
+    pass(test, "  frames_of_the_last_owner_go_back: PASSED\n");
+}
+
+// Flips, page steps and ticks inside an open HeapScope.  A block of a scope can go
+// back with a push into the heap that the cell of its thread names, with no test of
+// the owner.  So the heap stays with its thread while a scope is open, a live block
+// of the scope keeps its bytes, and a released block is the next one of its class.
+void open_scope_keeps_its_heap_over_a_step(TestRunnerCtx const& test) {
+    // The value of the local box: 1 KiB, a class that no other block here has.
+    struct BoxedWords final {
+        core::FixedArray<std::uint64_t, 128> words{};
+
+        [[nodiscard]] static BoxedWords numbered() noexcept {
+            BoxedWords result{};
+            for (core::Index<128> const index : core::IndexRange<128>{})
+                result.words.set(index, index.raw() + 1);
+            return result;
+        }
+        [[nodiscard]] bool is_numbered() const noexcept {
+            bool is_each_word_right = true;
+            for (core::Index<128> const index : core::IndexRange<128>{})
+                is_each_word_right = is_each_word_right && words.at(index) == index.raw() + 1;
+            return is_each_word_right;
+        }
+    };
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        constexpr alloc::SizeClass kPageClass =
+            alloc::class_for(alloc::Layout::of<core::FixedArray<std::uint8_t, 4096>>()).expect("a page fits a slot");
+        constexpr std::size_t kWritten = 6;
+        heap.run_to_the_next_tick();
+        take_write_and_release(heap, notes, class_of(alloc::kSizeClassCount), kWritten);
+        CRUCIBLE_TEST_ASSERT(inner, heap.count_empty_chunks() >= kWritten);
+        auto const body = [](auto& scope) noexcept {
+            TestRunnerCtx const in_scope = test_ctx();
+            // The claim gives a thread the heap that it holds.
+            TestHeap own_heap{};
+            alloc::ChunkOwner const own = alloc::current_heap().self();
+            auto live = scope.template allocate<kPageClass>();
+            own_heap.write(kPageClass, live.address(), stamp_of(1));
+            // A local box of the scope lives over the steps too.  In a build with a
+            // sanitizer its storage comes from the allocator of the sanitizer.
+            auto const count_live = [&scope]() noexcept {
+                alloc::HeapCensus const census = scope.census();
+                return census.taken_slots().raw() - census.binned_blocks().raw();
+            };
+            std::size_t const live_before = count_live();
+            {
+                auto const box = core::mint_box<BoxedWords>(scope.place(), BoxedWords::numbered());
+                std::size_t const live_with_box = live_before + (alloc::kWordsPassTheBitmap ? 0 : 1);
+                CRUCIBLE_TEST_ASSERT(in_scope, count_live() == live_with_box);
+                for (std::size_t flip = 0; flip < 2; ++flip) {
+                    TestPurger::flip();
+                    TestHeap::end_task();
+                    own_heap.run_slow_paths(kStepSlowPaths);
+                }
+                CRUCIBLE_TEST_ASSERT(in_scope, box->is_numbered() && count_live() == live_with_box);
+            }
+            CRUCIBLE_TEST_ASSERT(in_scope, count_live() == live_before);
+            // The ticks gave the surplus back while the scope was open.
+            CRUCIBLE_TEST_ASSERT(in_scope, own_heap.count_empty_chunks() <= alloc::kLeastKeptChunks);
+            CRUCIBLE_TEST_ASSERT(in_scope, alloc::current_heap().has_open_scope());
+            CRUCIBLE_TEST_ASSERT(in_scope, alloc::current_heap().self() == own);
+            CRUCIBLE_TEST_ASSERT(in_scope, own_heap.holds(kPageClass, live.address(), stamp_of(1)));
+            auto taken = scope.template allocate<kPageClass>();
+            alloc::AddressWord const word = taken.address();
+            CRUCIBLE_TEST_ASSERT(in_scope, alloc::current_heap().chunk_map().owner_of(word) == own);
+            own_heap.write(kPageClass, word, stamp_of(2));
+            scope.release(std::move(taken));
+            auto again = scope.template allocate<kPageClass>();
+            CRUCIBLE_TEST_ASSERT(in_scope, again.address() == word);
+            CRUCIBLE_TEST_ASSERT(in_scope, own_heap.holds(kPageClass, live.address(), stamp_of(1)));
+            scope.release(std::move(again));
+            scope.release(std::move(live));
+            return own;
+        };
+        alloc::ChunkOwner const owner =
+            ::foundation::heap::mint_heap_scope(::foundation::effects::testing::test().alloc, body);
+        CRUCIBLE_TEST_ASSERT(inner, alloc::current_heap().self() == owner);
+        CRUCIBLE_TEST_ASSERT(inner, !alloc::current_heap().has_open_scope());
+        // The steps gave the pages of the kept chunks back in the scope, and the
+        // purge takes the pages of the other ones.
+        TestPurger::purge_each_chunk();
+        CRUCIBLE_TEST_ASSERT(inner, count_used_frames(notes.uses) == 0);
+        static_cast<void>(heap.census());
+    });
+    pass(test, "  open_scope_keeps_its_heap_over_a_step: PASSED\n");
+}
+
 // The steps of the Philox order, the most blocks that it holds, and its key.
 constexpr std::size_t kSequenceSteps = 6000;
 constexpr std::size_t kMostHeld = 96;
@@ -869,6 +1101,7 @@ struct SequenceSteps final {
         if (steps.turns_per_slice != 0 && turn % steps.turns_per_slice == 0) cursor = heap.step_slice(cursor, kSlice);
         if (steps.turns_per_flip != 0 && turn % steps.turns_per_flip == 0) TestPurger::flip();
         if (turn % 10 == 0) TestHeap::end_task();
+        if (turn % 64 == 0) static_cast<void>(heap.census());
     }
     for (; held != 0; --held)
         release_held(heap, notes, held - 1, held - 1);
@@ -911,6 +1144,9 @@ int main() {
     tick_steps_one_time_for_each_flip(test);
     end_of_a_task_starts_a_step(test);
     short_threads_give_the_free_pages_back(test);
+    tick_gives_the_surplus_chunks_back(test);
+    frames_of_the_last_owner_go_back(test);
+    open_scope_keeps_its_heap_over_a_step(test);
     pass(test, "test_alloc_page_return: PASSED\n");
     return 0;
 }

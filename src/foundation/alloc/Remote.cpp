@@ -376,6 +376,9 @@ void HeapState::tick_(core::Option<SizeClass> active) noexcept {
     if (front_.open_envelopes_ != 0) flush_outbox();
     give_back_all_waiting_();
     shrink_idle_bins_();
+    // The blocks above went home, so their chunks can be empty now.
+    std::uint32_t const kept = kept_empty_chunks(front_.owned_chunks_);
+    if (empty_chunks_ > kept) give_surplus_chunks_(kept);
     active_classes_.clear();
     note_active_(active);
 }

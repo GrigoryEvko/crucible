@@ -461,6 +461,7 @@ OwnedChunk ChunkSource::restart_chunk_(ChunkBuilt chunk, StackKind kind, ChunkOw
     }
     auto const meta = view.at(chunk);
     clear_built_(*meta);
+    meta->clear_empty_slabs();
     meta->set_role(ChunkRole::slabs);
     meta->set_free_units(UnitMap{});
     meta->set_purge_refusals(PurgeRefusals{});

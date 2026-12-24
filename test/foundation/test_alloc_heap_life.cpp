@@ -11,7 +11,8 @@
 //   - Four threads live at one time, and in each round another one takes 16
 //     MiB.  The chunks of a round serve the next one, when the owner frees the
 //     blocks and when another thread frees them after its end.  The case says
-//     nothing about a live thread, which keeps its empty chunks.
+//     nothing about a live thread, which gives its empty chunks back only at a
+//     tick with a surplus of them.
 //   - A remote free into an orphan waits in its inbox.  The next thread on
 //     the CPU of the orphan adopts the heap and holds the block again.
 //   - The next thread on the CPU of an orphan counts the slow paths of the heap
@@ -505,7 +506,7 @@ void ended_threads_give_their_chunks_back(TestRunnerCtx const& test, FreedBy fre
     ::fixy::thread::ThreadOptions const pinned{.affinity = AffinityMask::single(first_cpu_of_caller())};
     // This thread claims its heap before the first round.  A claim after a
     // round would adopt the heap of an ended thread of the round, and a live
-    // thread keeps its empty chunks.
+    // thread keeps its empty chunks until a tick.
     alloc::HeapState& own = alloc::thread_heap(grant_alloc());
     std::uint64_t lowest = ~std::uint64_t{0};
     std::uint64_t highest = 0;

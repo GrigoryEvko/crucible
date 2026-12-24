@@ -329,7 +329,8 @@ private:
     // such chunk, so its count is full.
     std::uint32_t small_units_{kUnitsPerChunk};
     ChunkIndex small_chunk_{0};
-    std::uint32_t chunks_taken_{0};
+    // The chunks that the heap owns.
+    std::uint32_t owned_chunks_{0};
     // A copy of the base and of the bytes of the window, so a release and a
     // flush read no root.
     AddressWord window_base_{};

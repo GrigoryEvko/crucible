@@ -346,7 +346,7 @@ start_root_() noexcept;
 [[nodiscard, gnu::cold, gnu::noinline]] ::foundation::core::Result<::foundation::core::Unit, TakeRefusal>
 try_claim_calling_heap_() noexcept;
 
-// The three doors of the window of a claimed heap for the refill
+// The four doors of the window of a claimed heap for the refill
 // (src/foundation/alloc/Refill.cpp) and for the page step
 // (src/foundation/alloc/PageStep.cpp).  Each body reads the chunk source of the
 // host window through the proof read of foundation/core/Immortal.h.  No fast
@@ -365,11 +365,18 @@ try_claim_calling_heap_() noexcept;
 //                                    chunk of the heap back to the kernel, or
 //                                    false when the kernel refused (the free
 //                                    pages of foundation/alloc/FreePages.h)
+//   give_window_chunks_(claimed, chunks)
+//                                    chunks of the heap with no live block to
+//                                    the dirty chunks of the node of the heap,
+//                                    with one push that keeps their order.  A
+//                                    chunk with a live block ends the process
 [[nodiscard, gnu::cold]] ::foundation::core::Result<OwnedChunk, TakeRefusal>
 claim_window_chunk_(ClaimedHeap const& claimed) noexcept;
 [[nodiscard, gnu::cold]] SlabBuilt start_window_slab_(ClaimedHeap const& claimed, OwnedChunk chunk,
                                                       UnitIndex unit) noexcept;
 [[nodiscard, gnu::cold]] bool return_window_pages_(ClaimedHeap const& claimed, FreePages const& pages) noexcept;
+[[gnu::cold]] void give_window_chunks_(ClaimedHeap const& claimed,
+                                       ::foundation::core::View<OwnedChunk const> chunks) noexcept;
 
 }  // namespace detail
 

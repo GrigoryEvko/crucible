@@ -418,8 +418,7 @@ void detail::GiveBackDoor::add_free_slots_(HeapState& heap, RunFacts const& fact
         if (free_before == 0) meta->forget_page_marks();
         DetachedSlab detached =
             free_before != 0 ? partial.remove(records, slab) : SlabHeap::prove_detached(records, slab);
-        SlabHeap& empties = facts.is_small ? heap.empty_small_ : heap.empty_medium_;
-        empties.insert(records, std::move(detached));
+        heap.file_empty_slab_(std::move(detached), facts.is_small ? SlabKind::small : SlabKind::medium);
     } else if (free_before == 0) [[unlikely]] {
         meta->forget_page_marks();
         partial.insert(records, SlabHeap::prove_detached(records, slab));

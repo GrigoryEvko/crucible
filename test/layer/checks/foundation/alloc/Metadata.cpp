@@ -19,8 +19,8 @@ namespace foundation::alloc {
 // A ChunkMeta is one cache line, and each byte is a named member: owner,
 // placement, partition, page kind, role, one spare byte, the unit map, the
 // built units, the decay stamp, the source word, the mark stamp, the lease
-// cell of 8 bytes, the dirty link, the count of refused decommits, three spare
-// bytes, and the aged and the clean units.
+// cell of 8 bytes, the dirty link, the count of refused decommits, the count of
+// the empty slabs, two spare bytes, and the aged and the clean units.
 static_assert(sizeof(ChunkMeta) == kChunkMetaBytes && alignof(ChunkMeta) == 64);
 static_assert(::foundation::reflect::NamedBytes<ChunkMeta>);
 
@@ -71,6 +71,18 @@ static_assert([] consteval {
     bool const is_half_clean = meta.take_units(0x00000018U);
     return is_clean && !is_half_clean && meta.unit_set(PageSet::aged) == UnitBits{0xFFFFFFE4U}
         && meta.unit_set(PageSet::clean) == UnitBits{0x00000004U};
+}());
+
+// A chunk of small slabs with no built slab is not empty, because no slab of it is
+// in a slab heap.  The count of the empty slabs starts again with each life.
+static_assert([] consteval {
+    ChunkMeta meta{};
+    bool const is_empty_unbuilt = meta.holds_only_empty_slabs();
+    meta.add_empty_slab();
+    meta.remove_empty_slab();
+    meta.add_empty_slab();
+    meta.clear_empty_slabs();
+    return !is_empty_unbuilt && !meta.holds_only_empty_slabs();
 }());
 
 // A touch of pages removes them from both sets and no other page: the pages 3 to 5

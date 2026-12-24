@@ -6,10 +6,10 @@
 // file holds no variable: each word is a field of a HeapState or of a record
 // of the metadata region.
 //
-// The empty chunks go back only at the end of a thread and at the claim of an
-// orphan (the empty chunks of foundation/alloc/HeapState.h).  So two kinds of
-// memory stay resident:
-//   - The empty chunks of a live thread.  The tick of a heap gives none back.
+// The empty chunks go back at a tick with a surplus of them, at the end of a thread
+// and at the claim of an orphan (the empty chunks of foundation/alloc/HeapState.h).
+// Two kinds of memory stay resident:
+//   - The pages of a thread that sleeps, because it runs no tick and no page step.
 //   - The blocks that other threads freed into an orphan, until a claim
 //     adopts it.  The purge drains no orphan.
 //
@@ -48,6 +48,7 @@
 #include <foundation/core/Convert.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Index.h>
+#include <foundation/core/List.h>
 #include <foundation/core/NonZeroCount.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Report.h>
@@ -70,6 +71,10 @@ namespace {
 
 // The unit 0 of a chunk.
 constexpr UnitIndex kFirstUnit{core::StaticIndex<0>{}};
+
+// The most chunks of one push of the surplus of a heap (the empty chunks of
+// foundation/alloc/HeapState.h).
+constexpr std::size_t kSurplusBatch = 64;
 
 // Writes the bitmap of a slab of the class with each slot free: the first
 // slab_slots(class) bits set, and the summary bit of each word that holds
@@ -166,6 +171,25 @@ constexpr FirstSlots kFirstSlots = build_first_slots();
         free += static_cast<std::size_t>(core::popcount(bits));
     }
     return is_sound && free == meta.free_count().raw();
+}
+
+// Puts the slab into the list of the wanted slabs with the highest indexes, which
+// the list keeps in the order of the indexes.  A full list gives up its lowest slab
+// for a higher one.  wanted is at most kSurplusBatch.  Complexity: O(wanted).
+void offer_highest(core::FixedList<SlabBuilt, kSurplusBatch>& highest, std::size_t wanted, SlabBuilt slab) noexcept {
+    using Rank = core::Index<kSurplusBatch>;
+    auto const slab_at = [&highest](std::size_t rank) noexcept {
+        return *highest.get(rank).expect("a rank below the size holds a slab");
+    };
+    if (highest.size() == wanted) {
+        if (slab < slab_at(0)) return;
+        static_cast<void>(highest.remove(Rank{core::StaticIndex<0>{}}));
+    }
+    std::size_t rank = highest.size();
+    while (rank > 0 && slab < slab_at(rank - 1))
+        --rank;
+    highest.insert(Rank::check(rank).expect("a list with a free place has a rank for the slab"), slab)
+        .expect("the test above left a free place");
 }
 
 // The live runs of a chunk of large runs, and the fact of its unit map that
@@ -429,7 +453,10 @@ private:
     [[nodiscard]] static core::Result<SlabBuilt, TakeRefusal> start_large_chunk(HeapState& heap,
                                                                                 ClaimedHeap const& claimed) noexcept {
         CRUCIBLE_TRY(chunk, claim_window_chunk_(claimed));
-        ++heap.front_.chunks_taken_;
+        ++heap.front_.owned_chunks_;
+        // Each unit is free until the take of the run, which counts the chunk out
+        // again (file_large_chunk_).
+        ++heap.empty_chunks_;
         // Each record of the units starts in zero bytes: the class zero at
         // each unit, and no link at the unit 0.
         for (UnitIndex const unit : core::IndexRange<kUnitsPerChunk>{}) {
@@ -451,17 +478,21 @@ private:
     // bytes and so in no heap.
     [[nodiscard]] static core::Result<SlabBuilt, TakeRefusal> start_slab(HeapState& heap, ClaimedHeap const& claimed,
                                                                          SizeClass size_class) noexcept {
-        bool const is_small = slab_kind_of(size_class) == SlabKind::small;
+        SlabKind const kind = slab_kind_of(size_class);
+        bool const is_small = kind == SlabKind::small;
         SlabHeap& empties = is_small ? heap.empty_small_ : heap.empty_medium_;
-        CRUCIBLE_TRY(
-            detached,
-            empties.pop_min(heap.slab_records_)
-                .match([](DetachedSlab empty) noexcept -> core::Result<DetachedSlab, TakeRefusal> { return empty; },
-                       [&heap, &claimed, is_small]() noexcept -> core::Result<DetachedSlab, TakeRefusal> {
-                           CRUCIBLE_TRY(fresh,
-                                        is_small ? start_small_unit(heap, claimed) : start_medium_chunk(heap, claimed));
-                           return SlabHeap::prove_detached(heap.slab_records_, fresh);
-                       }));
+        CRUCIBLE_TRY(detached,
+                     empties.pop_min(heap.slab_records_)
+                         .match(
+                             [&heap, kind](DetachedSlab empty) noexcept -> core::Result<DetachedSlab, TakeRefusal> {
+                                 heap.count_started_slab_(empty.slab(), kind);
+                                 return empty;
+                             },
+                             [&heap, &claimed, is_small]() noexcept -> core::Result<DetachedSlab, TakeRefusal> {
+                                 CRUCIBLE_TRY(fresh, is_small ? start_small_unit(heap, claimed)
+                                                              : start_medium_chunk(heap, claimed));
+                                 return SlabHeap::prove_detached(heap.slab_records_, fresh);
+                             }));
         SlabBuilt const slab = detached.slab();
         start_bitmap(*heap.slab_records_.at(slab), size_class);
         heap.partial_.heaps[size_class.row().raw()].insert(heap.slab_records_, std::move(detached));
@@ -476,8 +507,10 @@ private:
             CRUCIBLE_TRY(fresh, claim_window_chunk_(claimed));
             heap.front_.small_chunk_ = fresh.chunk();
             heap.front_.small_units_ = 0;
-            ++heap.front_.chunks_taken_;
+            ++heap.front_.owned_chunks_;
         }
+        // A start of a unit comes only when the heap holds no empty slab, so the
+        // chunk is not in the count of the empty chunks, before or after it.
         UnitIndex const unit =
             UnitIndex::check(heap.front_.small_units_).expect("the units of a chunk of small slabs lie below 32");
         ++heap.front_.small_units_;
@@ -498,7 +531,7 @@ private:
     [[nodiscard]] static core::Result<SlabBuilt, TakeRefusal> start_medium_chunk(HeapState& heap,
                                                                                  ClaimedHeap const& claimed) noexcept {
         CRUCIBLE_TRY(chunk, claim_window_chunk_(claimed));
-        ++heap.front_.chunks_taken_;
+        ++heap.front_.owned_chunks_;
         SlabBuilt const slab = start_window_slab_(claimed, chunk, kFirstUnit);
         move_page_sets(heap, chunk, slab, SlabKind::medium, static_cast<std::uint32_t>(kEachUnit));
         return slab;
@@ -537,6 +570,9 @@ void HeapState::file_large_chunk_(SlabBuilt chunk, UnitMap before, UnitMap after
     std::size_t const longest_before = free_units_of(before).longest_run().raw();
     std::size_t const longest_after = free_units_of(after).longest_run().raw();
     if (longest_before == longest_after) return;
+    // A free run of each unit is a chunk with no live run (the empty chunks).
+    if (longest_before == kUnitsPerChunk) --empty_chunks_;
+    if (longest_after == kUnitsPerChunk) ++empty_chunks_;
     // A chunk with no free unit is in no slab heap.  A take of its last free
     // unit and a later give-back are two calls, so the record mint proves the
     // full chunk detached at the give-back.
@@ -547,6 +583,80 @@ void HeapState::file_large_chunk_(SlabBuilt chunk, UnitMap before, UnitMap after
         return;
     }
     large_chunks_.heaps[longest_after - 1].insert(slab_records_, std::move(detached));
+}
+
+void HeapState::file_empty_slab_(DetachedSlab detached, SlabKind kind) noexcept {
+    if (kind == SlabKind::medium) {
+        ++empty_chunks_;
+        empty_medium_.insert(slab_records_, std::move(detached));
+        return;
+    }
+    auto const chunk = chunk_records_.at(ChunkVoucher::chunk_of(detached.slab()));
+    chunk->add_empty_slab();
+    if (chunk->holds_only_empty_slabs()) ++empty_chunks_;
+    empty_small_.insert(slab_records_, std::move(detached));
+}
+
+void HeapState::count_started_slab_(SlabBuilt slab, SlabKind kind) noexcept {
+    if (kind == SlabKind::medium) {
+        --empty_chunks_;
+        return;
+    }
+    auto const chunk = chunk_records_.at(ChunkVoucher::chunk_of(slab));
+    if (chunk->holds_only_empty_slabs()) --empty_chunks_;
+    chunk->remove_empty_slab();
+}
+
+void HeapState::detach_empty_chunk_(ChunkBuilt chunk) noexcept {
+    constexpr core::TextView kReason{"the chunk of the slab goes to the source"};
+    SlabBuilt const first = ChunkVoucher::slab_of(chunk_records_, chunk, kFirstUnit)
+                                .expect("an empty chunk holds the record of its unit 0");
+    if (chunk_records_.at(chunk)->role() == ChunkRole::large_runs) {
+        large_chunks_.heaps[kUnitsPerChunk - 1].remove(slab_records_, first).end(kReason);
+    } else if (slab_records_.at(first)->heap_mark() == empty_medium_.id()) {
+        empty_medium_.remove(slab_records_, first).end(kReason);
+    } else {
+        for (UnitIndex const unit : core::IndexRange<kUnitsPerChunk>{}) {
+            for (SlabBuilt const slab : ChunkVoucher::slab_of(chunk_records_, chunk, unit)) {
+                empty_small_.remove(slab_records_, slab).end(kReason);
+            }
+        }
+        // The units of the chunk that no slab took go with it, so the next small
+        // slab starts a chunk.
+        if (chunk.index().raw() == front_.small_chunk_.raw()) front_.small_units_ = kUnitsPerChunk;
+    }
+    --empty_chunks_;
+    --front_.owned_chunks_;
+}
+
+void HeapState::give_surplus_chunks_(std::uint32_t kept) noexcept {
+    HeapId const self_id = heap_of(self()).expect("a claimed heap has the entry of a heap");
+    while (empty_chunks_ > kept) {
+        // The unit 0 of each chosen chunk, in the order of the addresses.
+        std::size_t const wanted = core::min(std::size_t{empty_chunks_ - kept}, kSurplusBatch);
+        core::FixedList<SlabBuilt, kSurplusBatch> highest{};
+        auto const offer = [&highest, wanted](SlabBuilt first) noexcept { offer_highest(highest, wanted, first); };
+        empty_medium_.visit_each(slab_records_, offer);
+        large_chunks_.heaps[kUnitsPerChunk - 1].visit_each(slab_records_, offer);
+        empty_small_.visit_each(slab_records_, [this, &offer](SlabBuilt slab) noexcept {
+            // The unit 0 of a chunk of small slabs starts first, so it names each
+            // empty chunk one time.
+            if (slab.index().raw() % kUnitsPerChunk != 0) return;
+            if (chunk_records_.at(ChunkVoucher::chunk_of(slab))->holds_only_empty_slabs()) offer(slab);
+        });
+        CRUCIBLE_FATAL_INVARIANT(highest.size() == wanted);
+        core::FixedList<OwnedChunk, kSurplusBatch> given{};
+        for (std::size_t rank = 0; rank < wanted; ++rank) {
+            SlabBuilt const first = *highest.get(rank).expect("a rank below the size holds a slab");
+            detach_empty_chunk_(ChunkVoucher::chunk_of(first));
+            AddressWord const first_byte{slab_first_byte(front_.window_base_, first)};
+            static_cast<void>(given
+                                  .append(OwnedChunk::check(chunk_map(), first_byte, front_.window_base_, self_id)
+                                              .expect("the heap owns the chunk of each of its slabs"))
+                                  .expect("the list holds each chunk of the batch"));
+        }
+        detail::give_window_chunks_(claimed_(), given.view());
+    }
 }
 
 core::Option<OwnedChunk> HeapState::take_empty_chunk_(SlabHeap& kept) noexcept {
@@ -562,45 +672,27 @@ core::Option<OwnedChunk> HeapState::take_empty_chunk_(SlabHeap& kept) noexcept {
     };
     // An empty medium slab is a whole chunk, and the last slab heap of the
     // large runs holds the chunks with each unit free.
-    SlabHeap& empty_large = large_chunks_.heaps[kUnitsPerChunk - 1];
+    SlabHeap const& empty_large = large_chunks_.heaps[kUnitsPerChunk - 1];
     while (is_before(empty_small_.min(), empty_medium_.min()) && is_before(empty_small_.min(), empty_large.min())) {
-        // A chunk of small slabs is empty when each of its built units is an
-        // empty slab.  The empty slabs of each other chunk go to kept, so the
-        // calls read each chunk one time.
         SlabBuilt const lowest = empty_small_.min().built().expect("a slab heap that is not empty names a built slab");
         ChunkBuilt const chunk = ChunkVoucher::chunk_of(lowest);
-        auto const is_empty = [this](SlabBuilt slab) noexcept {
-            return slab_records_.at(slab)->heap_mark() == empty_small_.id();
-        };
-        bool is_chunk_empty = true;
+        if (chunk_records_.at(chunk)->holds_only_empty_slabs()) {
+            detach_empty_chunk_(chunk);
+            return chunk_at(lowest);
+        }
+        // The empty slabs of a chunk with a live block go to kept, so the calls
+        // read each chunk one time.
         for (UnitIndex const unit : core::IndexRange<kUnitsPerChunk>{}) {
             for (SlabBuilt const slab : ChunkVoucher::slab_of(chunk_records_, chunk, unit)) {
-                is_chunk_empty = is_chunk_empty && is_empty(slab);
+                if (slab_records_.at(slab)->heap_mark() != empty_small_.id()) continue;
+                kept.insert(slab_records_, empty_small_.remove(slab_records_, slab));
             }
         }
-        for (UnitIndex const unit : core::IndexRange<kUnitsPerChunk>{}) {
-            for (SlabBuilt const slab : ChunkVoucher::slab_of(chunk_records_, chunk, unit)) {
-                if (!is_empty(slab)) continue;
-                DetachedSlab detached = empty_small_.remove(slab_records_, slab);
-                if (is_chunk_empty) {
-                    std::move(detached).end("the chunk of the slab goes to the source");
-                } else {
-                    kept.insert(slab_records_, std::move(detached));
-                }
-            }
-        }
-        if (!is_chunk_empty) continue;
-        // The units of the chunk that no slab took go with it, so the next
-        // small slab starts a chunk.
-        if (chunk.index().raw() == front_.small_chunk_.raw()) front_.small_units_ = kUnitsPerChunk;
-        return chunk_at(lowest);
     }
-    SlabHeap& whole = is_before(empty_medium_.min(), empty_large.min()) ? empty_medium_ : empty_large;
-    if (!whole.is_empty()) {
-        DetachedSlab detached = whole.pop_min(slab_records_).expect("the test above found a slab");
-        SlabBuilt const slab = detached.slab();
-        std::move(detached).end("the chunk of the slab goes to the source");
-        return chunk_at(slab);
+    SlabHeap const& whole = is_before(empty_medium_.min(), empty_large.min()) ? empty_medium_ : empty_large;
+    for (SlabBuilt const lowest : whole.min().built()) {
+        detach_empty_chunk_(ChunkVoucher::chunk_of(lowest));
+        return chunk_at(lowest);
     }
     while (!kept.is_empty()) {
         empty_small_.insert(slab_records_, kept.pop_min(slab_records_).expect("the test above found a slab"));
@@ -764,6 +856,9 @@ HeapCensus HeapState::census() const noexcept {
         core::ElementCount{empty_small_.count(slab_records_).raw() + empty_medium_.count(slab_records_).raw()};
     counts.partial_heap_slabs_ = core::ElementCount{partial_heaps};
     counts.chunks_with_taken_slots_ = core::ElementCount{chunks_with_taken};
+    std::size_t const wrong_owned = std::size_t{front_.owned_chunks_} == chunks ? 0 : 1;
+    std::size_t const wrong_empty = std::size_t{empty_chunks_} == chunks - chunks_with_taken ? 0 : 1;
+    counts.wrong_chunk_counts_ = core::ElementCount{wrong_owned + wrong_empty};
     counts.slabs_with_wrong_bitmap_ = core::ElementCount{wrong_bitmaps};
     counts.large_chunks_ = core::ElementCount{large_chunks};
     counts.large_runs_ = core::ElementCount{large_runs};

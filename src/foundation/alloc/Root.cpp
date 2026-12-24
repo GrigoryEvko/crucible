@@ -547,6 +547,19 @@ struct RootDoor {
         return root.host_source_.get(heap)->return_pages(pages);
     }
 
+    // The give-back of chunks of a live heap with no live block (the doors of the
+    // window of foundation/alloc/Root.h).
+    static void give_chunks(AllocRoot& root, ClaimedHeap const& heap, core::View<OwnedChunk const> chunks) noexcept {
+        os::NumaNodeId const node{
+            HeapStateDoor::node_of(*root.heap_slots_.get()->view().at(HeapSlotVoucher::built_of(heap.owner())))};
+        std::size_t next = 0;
+        root.host_source_.get(heap)->release_chunks(node, [&chunks, &next] noexcept {
+            using Next = core::Option<OwnedChunk>;
+            if (next == chunks.size()) return Next{core::none};
+            return Next::some(*chunks.get(next++).expect("a position below the count holds a chunk"));
+        });
+    }
+
     [[nodiscard]] static core::ElementCount claimed_chunks(AllocRoot& root, ClaimedHeap const& heap) noexcept {
         return root.host_source_.get(heap)->claimed_chunks();
     }
@@ -592,6 +605,10 @@ SlabBuilt start_window_slab_(ClaimedHeap const& claimed, OwnedChunk chunk, UnitI
 
 bool return_window_pages_(ClaimedHeap const& claimed, FreePages const& pages) noexcept {
     return RootDoor::return_pages(alloc_root_, claimed, pages);
+}
+
+void give_window_chunks_(ClaimedHeap const& claimed, core::View<OwnedChunk const> chunks) noexcept {
+    RootDoor::give_chunks(alloc_root_, claimed, chunks);
 }
 
 core::ElementCount claimed_window_chunks_(ClaimedHeap const& claimed) noexcept {

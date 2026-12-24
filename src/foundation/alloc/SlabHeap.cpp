@@ -107,13 +107,7 @@ SlabLink SlabHeap::next_in_walk_(SlabView records, SlabBuilt slab) noexcept {
 
 core::ElementCount SlabHeap::count(SlabView records) const noexcept {
     std::size_t total = 0;
-    SlabLink slab = root_;
-    while (!slab.is_none()) {
-        ++total;
-        SlabBuilt const current = built_of(slab);
-        SlabLink const child = records.at(current)->heap_child();
-        slab = child.is_none() ? next_in_walk_(records, current) : child;
-    }
+    visit_each(records, [&total](SlabBuilt) noexcept { ++total; });
     return core::ElementCount{total};
 }
 
