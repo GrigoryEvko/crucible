@@ -545,6 +545,32 @@ static_assert(std::is_same_v<carrier_brand_t<StatesNumber, NoMarker>, NoMarker>)
 static_assert(std::is_same_v<carrier_brand_t<StatesBrand, NoMarker>, CheckBrand>);
 static_assert(std::is_same_v<carrier_brand_t<StatesBrand const&, NoMarker>, CheckBrand>);
 
+// A class that states a scope brand tells the call of its objects and not the
+// place of one: a copy can be a local of an inner call.  So a door gives it a brand
+// that names the scope and is not the brand of the scope, also for a brand that
+// names a scope brand in an argument.  A borrow with that brand stays in the scope
+// and has no erasure, and no object of an arena of the scope keeps it.
+template <class Brand>
+struct StatesCall {
+    using brand_type = Brand;
+};
+template <class Outer>
+struct DerivedBrand final {};
+consteval bool gives_an_object_of_a_call_no_brand_of_the_call() {
+    using Scope = CRUCIBLE_SCOPE_BRAND;
+    using Derived = DerivedBrand<Scope>;
+    using Given = ScopedObjectBrand<Scope>;
+    return arena_brand_kind_(^^Scope) == ArenaBrandKind::call && arena_brand_kind_(^^Derived) == ArenaBrandKind::call
+        && brand_statement_v<StatesCall<Scope>> == BrandStatement::of_call
+        && std::is_same_v<carrier_brand_t<StatesCall<Scope>, NoMarker>, Given>
+        && std::is_same_v<carrier_brand_t<StatesCall<Scope> const&, NoMarker>, Given>
+        && std::is_same_v<carrier_brand_t<StatesCall<Derived>, NoMarker>, ScopedObjectBrand<Derived>>
+        && std::is_same_v<carrier_brand_t<StatesCall<CheckBrand>, NoMarker>, CheckBrand>
+        && std::is_same_v<stated_brand_t<Scope>, Given> && std::is_same_v<stated_brand_t<CheckBrand>, CheckBrand>
+        && !ErasableBrand<Given> && !LeavesScope<Ref<int, Given>, Scope>;
+}
+static_assert(gives_an_object_of_a_call_no_brand_of_the_call());
+
 // The target gate.
 static_assert(RefTarget<int>);
 static_assert(RefTarget<int const>);

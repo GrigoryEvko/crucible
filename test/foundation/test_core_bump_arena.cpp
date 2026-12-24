@@ -119,6 +119,48 @@ void test_make_builds_the_object() {
     });
 }
 
+// The class of the scope has one constructor, and it takes the build key of the
+// arena.  So only the arena builds an object of it, and its brand_type proves
+// the place of the object.  to() of the object gives the brand of the arena, and
+// the arena keeps that Ref.  to() of an object of each other class that states the
+// brand of the scope gives a ScopedObjectBrand, also when the object stands in the
+// arena.
+void test_ref_of_an_object_of_a_scope_has_the_brand_of_its_arena() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    ::foundation::core::with_bump_arena(alloc, Bytes{4096}, [alloc]<class Arena>(Arena& arena) noexcept {
+        using ScopeBrand = typename Arena::brand_type;
+        class BuiltByScope final {
+        public:
+            using brand_type [[maybe_unused]] = ScopeBrand;
+
+            BuiltByScope(::foundation::core::ArenaBuildKey<ScopeBrand, BuiltByScope> /*key*/,
+                         std::uint32_t number) noexcept
+                : number_{number} {}
+            BuiltByScope(BuiltByScope const&) = delete("an object of the arena stays in it");
+            BuiltByScope(BuiltByScope&&) = delete("an object of the arena stays in it");
+
+            [[nodiscard]] std::uint32_t number() const noexcept { return number_; }
+
+        private:
+            std::uint32_t number_ = 0;
+            [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+        };
+        using Loan = Ref<BuiltByScope, ScopeBrand>;
+        Loan const built = arena.template make<BuiltByScope>(alloc, 41U);
+        static_assert(std::is_same_v<decltype(::foundation::core::to(*built)), Loan>);
+        Ref<Loan, ScopeBrand> const kept = arena.template make<Loan>(alloc, ::foundation::core::to(*built));
+        CRUCIBLE_FATAL_INVARIANT((*kept)->number() == 41);
+
+        struct Plain final {
+            using brand_type [[maybe_unused]] = ScopeBrand;
+            std::uint32_t number = 0;
+        };
+        Ref<Plain, ScopeBrand> const plain = arena.template make<Plain>(alloc, Plain{.number = 43});
+        static_assert(!std::is_same_v<decltype(::foundation::core::to(*plain)), Ref<Plain, ScopeBrand>>);
+        CRUCIBLE_FATAL_INVARIANT(plain->number == 43);
+    });
+}
+
 void test_array_fills_each_element() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     ::foundation::core::with_bump_arena(alloc, Bytes{4096}, [alloc](auto& arena) noexcept {
@@ -799,6 +841,7 @@ void test_agrees_with_plain_model(::fixy::TestRunnerCtx const& test, PropertyPla
 
 int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPlan const& plan) {
     test_make_builds_the_object();
+    test_ref_of_an_object_of_a_scope_has_the_brand_of_its_arena();
     test_array_fills_each_element();
     test_window_keeps_the_run();
     test_empty_array_takes_no_bytes();

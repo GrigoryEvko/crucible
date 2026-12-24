@@ -479,7 +479,7 @@ that the axis does not apply to the row.
 
 | mint | site | nd | cx | ne | rq | cb | fit | HS14 |
 |---|---|---|---|---|---|---|---|---|
-| `mint_heap_scope` | `include/foundation/heap/HeapScope.h` | Y | - | Y | Y | token | · | HS14: 17 |
+| `mint_heap_scope` | `include/foundation/heap/HeapScope.h` | Y | - | Y | Y | token | · | HS14: 18 |
 
 ## include/foundation/os/
 

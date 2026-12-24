@@ -401,7 +401,8 @@ public:
 
     class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]] ProducerEnd {
         typename Channel::ProducerEnd inner_;
-        ::foundation::core::Ref<ParkedChannel, typename Channel::brand_type> channel_;
+        ::foundation::core::Ref<ParkedChannel, ::foundation::core::stated_brand_t<typename Channel::brand_type>>
+            channel_;
 
         [[nodiscard]] ProducerEnd(typename Channel::ProducerEnd&& inner, ParkedChannel& channel) noexcept
             : inner_{std::move(inner)}, channel_{::foundation::core::to(channel)} {}
@@ -646,7 +647,8 @@ public:
 
     class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]] ConsumerEnd {
         typename Channel::ConsumerEnd inner_;
-        ::foundation::core::Ref<ParkedChannel, typename Channel::brand_type> channel_;
+        ::foundation::core::Ref<ParkedChannel, ::foundation::core::stated_brand_t<typename Channel::brand_type>>
+            channel_;
 
         [[nodiscard]] ConsumerEnd(typename Channel::ConsumerEnd&& inner, ParkedChannel& channel) noexcept
             : inner_{std::move(inner)}, channel_{::foundation::core::to(channel)} {}

@@ -229,10 +229,12 @@ enum class SharePath : std::uint64_t {
 // from this class, and a guard holds a Ref of it.  A Ref of the whole pool
 // would complete the pool inside the guard, and the doors of the pool name an
 // Option of the guard, so each class would complete the other.  The class
-// states the brand of its pool, so the Ref of a guard carries that brand.  The
-// state gates nothing: only a pool makes a guard, and only the pool and its
-// guards reach the state of the pool.  So its constructor is public, and its
-// destructor is protected, so no object of it lives outside a pool.
+// states the brand of its pool, so the Ref of a guard names that brand.  A pool
+// of a scope can end before the scope, so the Ref is no loan of the scope
+// (stated_brand_t of foundation/core/Ref.h).  The state gates nothing: only a
+// pool makes a guard, and only the pool and its guards reach the state of the
+// pool.  So its constructor is public, and its destructor is protected, so no
+// object of it lives outside a pool.
 template <typename Tag, typename Brand>
 class SharedPoolState {
 public:
@@ -306,7 +308,8 @@ template <typename Tag, typename Brand>
 class [[nodiscard]][[= ::foundation::linear::scope_end_door{}]][[= ::foundation::transfer::sendable{}]]
                    [[= ::foundation::transfer::shareable{}]][[= ::foundation::linear::authority{}]]
                    [[= ::foundation::transfer::shares{}]] SharedPermissionGuard {
-    using StateRef = ::foundation::core::Ref<detail::SharedPoolState<Tag, Brand> const, Brand>;
+    using StateRef =
+        ::foundation::core::Ref<detail::SharedPoolState<Tag, Brand> const, ::foundation::core::stated_brand_t<Brand>>;
 
     // The state of the pool, through a Ref to const: the guard writes only
     // the count of its share, a word of the slot blocks or the mutable count

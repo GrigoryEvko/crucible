@@ -5,7 +5,10 @@
 // Ref<T, Brand> reaches one object of type T and is never null.  The brand
 // is the identity of the borrow (foundation/Brand.h).  to(object) is the one
 // door from an object: it gives a Ref with a fresh brand, or with the brand
-// of an object that has one.  The brand is the last template parameter of
+// of an object that has one.  An object that states a scope brand can be a
+// local of an inner call.  So it gets a brand that names the scope and is not the
+// brand of the scope (ScopedObjectBrand), unless only an arena of that call
+// builds the objects of its class.  The brand is the last template parameter of
 // to(), after a pack that refuses each explicit argument, so a caller cannot
 // claim a brand for an object by spelling it.  to() of a temporary is
 // deleted, because the Ref dangles at the end of the full expression.
@@ -256,15 +259,29 @@ namespace detail {
     return std::meta::has_template_arguments(bare) && std::meta::template_of(bare) == ^^ArenaBuildKey;
 }
 
-// True when brand is the brand of an arena: a member tag, a family tag or an
-// epoch brand of foundation/alloc/EpochArena.h, each of which carries its mark of
-// foundation/Brand.h.  A Ref of an arena keeps the brand of its arena, so a
-// store of the Ref names its arena, and no erased Ref of an arena exists.
-[[nodiscard]] consteval bool names_arena_brand_(std::meta::info brand) {
-    namespace brand_marks = ::foundation::brand;
-    return ::foundation::reflect::carries_annotation(brand, ^^brand_marks::arena_member_brand)
-        || ::foundation::reflect::carries_annotation(brand, ^^brand_marks::arena_family_brand)
-        || ::foundation::reflect::carries_annotation(brand, ^^brand_marks::epoch_brand);
+// The kind of a brand that an arena can have.  A Ref of an arena keeps the brand
+// of its arena, so a store of the Ref names its arena, and no erased Ref of an
+// arena exists.
+enum class ArenaBrandKind : unsigned char {
+    // No brand of an arena.
+    none,
+    // A member tag or a family tag (is_arena_tag_ of foundation/core/TypeParts.h).
+    named_tag,
+    // The brand of the bytes of an epoch of foundation/alloc/EpochArena.h.
+    epoch,
+    // The scope brand of a call.  The arena of with_bump_arena has it, and so has
+    // each other scope, such as a heap scope.
+    call,
+};
+
+// The one reader of the kinds of the brand of an arena.  Each gate that asks if a
+// brand can name an arena asks it here, so no gate forgets a kind.
+[[nodiscard]] consteval ArenaBrandKind arena_brand_kind_(std::meta::info brand) {
+    std::meta::info const stated = std::meta::dealias(brand);
+    if (!std::meta::is_class_type(stated)) return ArenaBrandKind::none;
+    if (is_arena_tag_(stated)) return ArenaBrandKind::named_tag;
+    if (is_epoch_brand_(stated)) return ArenaBrandKind::epoch;
+    return is_scope_brand_(stated) ? ArenaBrandKind::call : ArenaBrandKind::none;
 }
 
 // The constructors of one class for the build key of the class and one tag.  A
@@ -380,6 +397,11 @@ enum class BrandStatement : unsigned char {
     // The brand of the objects of an owner of the base, such as a BumpArena.  The
     // owner itself is an object of no arena, so a door gives it a fresh brand.
     of_owner,
+    // The scope brand of a call, stated by a class whose objects other code builds
+    // too, such as the place of a heap scope.  An object of it can be a local of an
+    // inner call, which ends before the call of the brand.  So a door gives the
+    // object a ScopedObjectBrand.
+    of_call,
     // The tag of an arena, stated by a class whose objects other code builds too.
     unproven,
 };
@@ -398,14 +420,15 @@ struct BuiltByStatedArenaTest final {
 // brand_type is the brand.  The read is a function and no template, so each
 // carrier costs the instantiation of brand_statement_v alone.
 [[nodiscard]] consteval BrandStatement read_brand_statement_(std::meta::info carrier, std::meta::info brand) {
-    std::meta::info const stated = std::meta::dealias(brand);
-    if (!std::meta::is_class_type(stated) || !names_arena_brand_(stated)) return BrandStatement::of_object;
+    ArenaBrandKind const kind = arena_brand_kind_(brand);
+    if (kind == ArenaBrandKind::none) return BrandStatement::of_object;
     bool const is_owner = ::foundation::reflect::carries_annotation(carrier, ^^::foundation::brand::branded_arena)
                        && ::foundation::reflect::is_class_of_the_base_(carrier);
     if (is_owner) return BrandStatement::of_owner;
-    return std::meta::is_convertible_type(std::meta::add_pointer(carrier), ^^BuiltByStatedArenaTest)
-             ? BrandStatement::of_object
-             : BrandStatement::unproven;
+    if (std::meta::is_convertible_type(std::meta::add_pointer(carrier), ^^BuiltByStatedArenaTest)) {
+        return BrandStatement::of_object;
+    }
+    return kind == ArenaBrandKind::call ? BrandStatement::of_call : BrandStatement::unproven;
 }
 
 // The kept statement of one carrier class, with no cv qualifier and no
@@ -416,11 +439,31 @@ inline constexpr BrandStatement brand_statement_v =
 
 }  // namespace detail
 
+// The brand of a borrow of an object whose class states the scope brand Scope,
+// when no proof tells the place of the object.  The brand names the scope in its
+// argument, so the borrow does not leave the scope and has no erasure (LeavesScope
+// and ErasableBrand).  It is not the brand of the scope, so no gate takes the
+// borrow for a loan of the scope.
+template <class Scope>
+struct ScopedObjectBrand final {};
+
+// The brand of a borrow of an object whose class states Brand and that code
+// outside an arena builds, such as a channel or the state of a pool.  It is
+// ScopedObjectBrand for a scope brand, and Brand for each other brand.  A holder
+// that keeps such a borrow in a member names its type with this alias, and to()
+// gives a Ref of that type (carrier_brand_t).
+template <class Brand>
+using stated_brand_t = std::conditional_t<detail::arena_brand_kind_(^^Brand) == detail::ArenaBrandKind::call,
+                                          ScopedObjectBrand<Brand>, Brand>;
+
 // The brand that a door gives for an object of Carrier: the brand that the class
 // states, when the statement proves it, and the fresh brand of the call for each
 // other class and for an owner of an arena tag.  A class that states an arena tag
 // as its brand_type must have only constructors that an arena of the tag calls
-// (ArenaBuildKey), because the tag tells that the object lives in an arena.
+// (ArenaBuildKey), because the tag tells that the object lives in an arena.  A
+// class that states a scope brand can have other constructors.  Then its brand
+// tells the call of its objects and not the place of one, so the door gives a
+// ScopedObjectBrand.
 template <class Carrier, class Fresh>
 struct carrier_brand {
     using type = Fresh;
@@ -436,8 +479,10 @@ struct carrier_brand<Carrier, Fresh> {
         "give each constructor the parameter ArenaBuildKey<Tag, Class> by value, delete the copy and the move, "
         "hold a byte_seal, and declare no constructor template, no default constructor and no inherited "
         "constructor that takes no such key (foundation/core/Ref.h)");
-    using type = std::conditional_t<statement == detail::BrandStatement::of_owner, Fresh,
-                                    ::foundation::brand::brand_of_t<Carrier>>;
+    using Stated = ::foundation::brand::brand_of_t<Carrier>;
+    using type = std::conditional_t<
+        statement == detail::BrandStatement::of_object, Stated,
+        std::conditional_t<statement == detail::BrandStatement::of_call, stated_brand_t<Stated>, Fresh>>;
 };
 
 template <class Carrier, class Fresh>
@@ -603,8 +648,8 @@ as_ref(Option<T> const& option) noexcept;
 // erasure.  A Ref of an arena keeps the brand of its arena, so a field that
 // stores it names the arena that holds its object.
 template <class Brand>
-concept ErasableBrand = ::foundation::brand::IsFreshBrand<Brand>
-                     && !detail::is_scope_brand_(std::meta::dealias(^^Brand)) && !detail::names_arena_brand_(^^Brand);
+concept ErasableBrand =
+    ::foundation::brand::IsFreshBrand<Brand> && detail::arena_brand_kind_(^^Brand) == detail::ArenaBrandKind::none;
 
 // The door that drops the brand of a Ref (the definition below).  RefDoor
 // names it as a friend, so this declaration stands before the door.

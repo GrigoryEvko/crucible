@@ -4570,6 +4570,11 @@ foundation_neg_compile_test(neg_raw_heap_write_with_a_background_context
 foundation_neg_compile_test(neg_heap_scope_release_into_other_brand
   "no matching function for call to .foundation::heap::HeapScope<.*>::release\\("
   "neg_heap_scope_release_into_other_brand\\.cpp:[0-9]+:[0-9]+: error:")
+# The class of a place states the brand of its scope, and a copy of the place can
+# be a local of an inner call.  So a Ref of the copy is no loan of the scope.
+foundation_neg_compile_test(neg_heap_scope_ref_of_a_local_place
+  "no matching function for call to .read_loan_of_scope\\(foundation::heap::HeapScope<foundation::heap::<lambda\\(\\)> >&, foundation::core::Ref<foundation::heap::HeapPlace<foundation::heap::<lambda\\(\\)> >, foundation::core::ScopedObjectBrand<foundation::heap::<lambda\\(\\)> > >\\)"
+  "neg_heap_scope_ref_of_a_local_place\\.cpp:[0-9]+:[0-9]+: error:")
 # A block owes its consume, so the drop door does not end it: only the release
 # of its scope does.
 foundation_neg_compile_test(neg_heap_scope_drop_of_a_block
@@ -5184,6 +5189,11 @@ foundation_neg_compile_test(neg_core_build_key_made_by_hand
 foundation_neg_compile_test(neg_core_bump_arena_keeps_a_ref_of_an_arena
   "could not convert .foundation::core::to<, .*BumpArena<Family> ?>\\(short_lived\\)"
   "neg_core_bump_arena_keeps_a_ref_of_an_arena\\.cpp:[0-9]+:[0-9]+: error:")
+# A class can state the scope brand of an arena, and a local object of it stands in
+# no arena.  So a Ref of the local is no loan of the arena.
+foundation_neg_compile_test(neg_core_bump_arena_keeps_a_ref_of_a_local
+  "no matching function for call to .foundation::core::BumpArena<foundation::core::<lambda\\(\\)> >::make<Loan>\\("
+  "neg_core_bump_arena_keeps_a_ref_of_a_local\\.cpp:[0-9]+:[0-9]+: error:")
 # The brands of an arena: the two mints take a named tag of one kind, a Ref
 # of one family does not fit a different family, an arena has no public
 # constructor, and the view-escape rule refuses a Ref of a local arena that

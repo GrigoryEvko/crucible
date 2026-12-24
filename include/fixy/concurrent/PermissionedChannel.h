@@ -2515,7 +2515,7 @@ public:
         }
 
     private:
-        ::foundation::core::Ref<PermissionedChannel, Brand> channel_;
+        ::foundation::core::Ref<PermissionedChannel, ::foundation::core::stated_brand_t<Brand>> channel_;
         // The consumer root of a pool, out of its pool while the claim lives
         // (the consumer side), and an empty value in each other form.  The
         // end of the claim deposits it.

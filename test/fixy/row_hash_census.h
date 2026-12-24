@@ -1808,6 +1808,8 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::StridedViewMut,
      "the unique borrow of the elements of the run of a frame at their strides: it owns nothing, it lives inside the "
      "body of the frame, and it makes no claim about what the elements hold"},
+    {^^::foundation::core::ScopedObjectBrand,
+     "the brand of a borrow of an object that states the brand of a scope: an empty tag, never a value"},
     // The walk of rows of foundation/core/StridedRows.h.
     {^^::foundation::core::RowViewBrand, "the brand of one view of one walk of rows: an empty tag, never a value"},
     {^^::foundation::core::RowIndex,

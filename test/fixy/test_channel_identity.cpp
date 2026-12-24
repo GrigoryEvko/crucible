@@ -16,6 +16,7 @@
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
+#include <fixy/OwnedRegion.h>
 #include <fixy/channels/SwmrSession.h>
 #include <fixy/check/Check.h>
 #include <fixy/concurrent/PermissionedChannel.h>
@@ -28,6 +29,7 @@
 #include <foundation/effects/Effect.h>
 #include <foundation/permissions/Permission.h>
 
+#include <cstddef>
 #include <optional>
 #include <type_traits>
 #include <utility>
@@ -48,6 +50,11 @@ struct WriterTag {
 };
 struct ReaderTag {
     using permission_row = foundation::effects::Row<>;
+};
+// The tag of a region of the region scope door.
+struct RegionTag {
+    using permission_row = foundation::effects::Row<>;
+    using scope_door = ::fixy::RegionScopeDoor;
 };
 
 // One call site for every root of each channel type.  Each call mints a
@@ -360,11 +367,32 @@ void attacks_end_the_process(::fixy::TestRunnerCtx const& test) {
     return 0;
 }
 
+// A channel can have the brand of a region of a scope.  The claim of its drain
+// keeps a Ref of the channel, and the channel ends before the scope.  So the Ref
+// names the scope and is no loan of it (stated_brand_t of foundation/core/Ref.h).
+// No door gives a token of a channel on such a brand, so the wire holds no item.
+[[nodiscard]] bool drains_a_wire_on_the_brand_of_a_scope() noexcept {
+    auto storage =
+        ::fixy::mint_heap_array_with<int>(::foundation::effects::testing::test().alloc,
+                                          ::fixy::HeapCount<int>::expect_fits(4, "the count of the test fits a layout"),
+                                          [](std::size_t) noexcept { return 7; });
+    auto const [drained, back] = ::fixy::with_region<RegionTag>(std::move(storage), [](auto region) noexcept {
+        using ScopeBrand = typename decltype(region)::brand_type;
+        using Whole = perm::Permission<c::channel_tag::Whole<c::ChannelForm::wire, LinkTag>, ScopeBrand>;
+        c::channel_t<int, 4, Whole> channel{};
+        int count = 0;
+        channel.claim_drain().drain([&count](int) noexcept { ++count; });
+        return ::fixy::Record{count, std::move(region)};
+    });
+    return drained == 0 && back.size() == 4;
+}
+
 }  // namespace
 
 int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
     attacks_end_the_process(test);
+    CRUCIBLE_TEST_ASSERT(test, drains_a_wire_on_the_brand_of_a_scope());
     CRUCIBLE_TEST_ASSERT(test, claims_come_back() == 0 && "a claim did not come back when its handle ended");
     CRUCIBLE_TEST_ASSERT(test,
                          pipeline_over_one_link_runs() == 0 && "a pipeline over one channel for each link did not run");

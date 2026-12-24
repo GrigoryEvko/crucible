@@ -518,6 +518,10 @@ static_assert(type_parts_v<Link<Plain, Family>>.owner_brand == ^^Family);
 static_assert(type_parts_v<View<int>>.owner_brand == std::meta::info{});
 static_assert(is_arena_tag_(^^Family) && is_arena_tag_(^^Owner::Member));
 static_assert(!is_arena_tag_(^^Unmarked));
+static_assert(arena_brand_kind_(^^Family) == ArenaBrandKind::named_tag
+              && arena_brand_kind_(^^Owner::Member) == ArenaBrandKind::named_tag);
+static_assert(arena_brand_kind_(^^Unmarked) == ArenaBrandKind::none
+              && arena_brand_kind_(^^int) == ArenaBrandKind::none);
 
 // Each door of an arena takes a type that it can keep, and no other one.
 template <class Arena, class T>
