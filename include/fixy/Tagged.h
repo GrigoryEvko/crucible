@@ -64,6 +64,7 @@
 #include <foundation/Platform.h>
 #include <foundation/algebra/Graded.h>
 #include <foundation/algebra/lattices/TrustLattice.h>
+#include <foundation/core/ByteMarks.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Equatable.h>
 #include <foundation/core/Text.h>
@@ -451,11 +452,14 @@ template <typename V, typename T, typename From, typename... Context>
 // boundary arrives under such a tag and is checked again.  A Tagged holds its
 // value and nothing else that borrows, so a Tagged<void*, Tag> is an address
 // that no reader follows (stated_address of foundation/core/TypeParts.h).
+// A Tagged is the one carrier of a source.  Its bytes come from outside the
+// process exactly when its tag is a BoundaryTag, so the record of its bytes
+// takes the source from the tag (outside_when of foundation/core/ByteMarks.h).
 template <typename T, typename Tag>
 class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]][[= ::foundation::core::equal_parts{}]]
-                   [[= ::foundation::core::stated_address{}]] Tagged
-    : public graded_facade<::foundation::algebra::ModalityKind::RelativeMonad,
-                           ::foundation::algebra::lattices::TrustLattice<Tag>, T> {
+                   [[= ::foundation::core::stated_address{}]][[= ::foundation::core::outside_when<BoundaryTag<Tag>>{}]]
+    Tagged : public graded_facade<::foundation::algebra::ModalityKind::RelativeMonad,
+                                  ::foundation::algebra::lattices::TrustLattice<Tag>, T> {
 public:
     using tag_type = Tag;
 

@@ -5,10 +5,12 @@
 #include <foundation/Brand.h>
 #include <foundation/alloc/EpochArena.h>
 #include <foundation/core/BumpArena.h>
+#include <foundation/core/ByteFacts.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/TypeParts.h>
 
+#include <cstdint>
 #include <utility>
 
 namespace fixy {
@@ -164,6 +166,29 @@ static_assert(std::is_trivially_copyable_v<Tagged<int, tags::source::External>>,
 static_assert(!::foundation::lifetime::ImplicitLifetimeThroughout<Tagged<int, tags::source::Sanitized>>
                   && !::foundation::lifetime::ImplicitLifetimeThroughout<Tagged<int, tags::source::External>>,
               "the checked lifetime start refuses a Tagged over bytes");
+
+// The record of the bytes of a value takes the source from the tag: outside for
+// each tag of a boundary, at each depth of a class that holds the value, and own
+// data for each other tag.  The check of a value ends that source.
+namespace detail::tagged_source_checks {
+
+namespace core = ::foundation::core;
+
+struct HoldsPeerLength {
+    std::uint64_t own = 0;
+    Tagged<std::uint32_t, tags::source::External> length = mint_tagged<tags::source::External>(std::uint32_t{0});
+};
+static_assert(core::OutsideData<Tagged<int, tags::source::External>> && core::OutsideData<HoldsPeerLength>);
+static_assert(core::OutsideData<Tagged<int, tags::source::FromUser>>
+              && core::OutsideData<Tagged<int, tags::source::ABIBoundary>>
+              && core::OutsideData<Tagged<int, tags::source::FromEnvPath>>);
+static_assert(!core::OutsideData<Tagged<int, tags::source::Sanitized>>
+              && !core::OutsideData<Tagged<int, tags::source::FromInternal>>
+              && !core::OutsideData<Tagged<int, tags::source::Vendor>> && !core::OutsideData<int>);
+static_assert(core::OutsideData<Tagged<Tagged<int, tags::source::External>, tags::source::Sanitized>>,
+              "a tag around a value does not check the value inside it");
+
+}  // namespace detail::tagged_source_checks
 
 // The catalog's discipline, derived from the namespace.  The count is
 // the one place a new edge must be acknowledged by hand: an edge is

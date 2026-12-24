@@ -1892,6 +1892,16 @@ fixy_neg_compile_test(neg_tagged_foreign_text_through_helper
   "no matching function for call to .mint_tagged<fixy::tags::source::FromInternal>\\(foundation::core::ForeignText&\\)."
   "required for the satisfaction of .BoundaryTag<Tag>. \\[with Tag = fixy::tags::source::FromInternal\\]")
 
+# The record of the bytes of a value takes its source from the tag of a Tagged.
+# A door at the boundary refuses a class that names no source, and a tag that
+# the catalog takes to no sanitizer, whatever the tag says about itself.
+fixy_neg_compile_test(neg_tagged_boundary_takes_own_data
+  "no matching function for call to .read_header_of_peer<PeerHeader>\\(\\)."
+  "required for the satisfaction of .OutsideData<Header>. \\[with Header = PeerHeader\\]")
+fixy_neg_compile_test(neg_tagged_own_tag_claims_outside
+  "no matching function for call to .read_length\\(const fixy::Tagged<unsigned int, FromMyPeer>&\\)."
+  "required for the satisfaction of .OutsideData<Value>. \\[with Value = fixy::Tagged<unsigned int, FromMyPeer>\\]")
+
 fixy_neg_compile_test(neg_tagged_default_earned_tag
   "no matching function for call to .fixy::Tagged<int, fixy::tags::trust::Verified>::Tagged\\(<brace-enclosed initializer list>\\)."
   "satisfaction of .MintableTag<Tag>.")
