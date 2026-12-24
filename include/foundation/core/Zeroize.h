@@ -26,9 +26,9 @@
 // each other type pays nothing.
 
 #include <foundation/Platform.h>
+#include <foundation/core/ByteFacts.h>
 #include <foundation/core/Equatable.h>
 #include <foundation/core/TypeParts.h>
-#include <foundation/core/TypeWalk.h>
 #include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/Members.h>
 
@@ -138,51 +138,19 @@ CRUCIBLE_INLINE constexpr void clear_value(T& object) noexcept {
 
 namespace detail {
 
-// True for a class that carries the annotation secret_payload of
-// foundation/core/Equatable.h.  Such a class has the shape of a holder of a
-// secret: no copy and no move of it is a plain copy of its bytes, and its end
-// clears its value.  A class of a secret with no such shape stops the build
-// here (check_secret_shape_ of foundation/core/TypeParts.h), so no reader of
-// HoldsSecret gets an answer for it.  Complexity: constant.
-[[nodiscard]] consteval bool is_secret_class_(std::meta::info type) {
-    if (!::foundation::reflect::carries_annotation(type, ^^secret_payload)) return false;
-    check_secret_shape_(type);
-    return true;
-}
-
-// The predicate "a value of the type holds a secret in its own bytes" on the
-// walk engine of foundation/core/TypeWalk.h: a hit is a class of a secret, and
-// the walk lists each value that a class holds (list_held_values_).  A pointer
-// holds no secret by value.  A plain class holds none at a depth (states_secret
-// of TypeParts), so it is clear with no walk and no kept answer.
-struct HoldsSecretValue {
-    static constexpr WalkRegion region = WalkRegion::first;
-
-    [[nodiscard]] consteval bool is_free(WalkNode const& node) const {
-        return node.may_read && is_class_or_union_(node.type) && is_plain_class_(node.type);
-    }
-
-    [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) const {
-        if (std::meta::is_array_type(node.type)) {
-            walk.push_reached(std::meta::remove_all_extents(node.type), node.region);
-            return false;
-        }
-        if (!is_class_or_union_(node.type)) return false;
-        if (is_secret_class_(node.type)) return true;
-        list_held_values_(walk, node, PlainPartRule::skips);
-        return false;
-    }
-};
-
-// True when a value of the type holds a secret, from the kept answers of the
-// walk engine.  A reference holds none, and neither does a class that the unit
-// only declares.  It is a function that is no template, so no unit can
-// specialize what a gate admits.
+// True when a value of the type holds a secret, from the record of its bytes
+// (foundation/core/ByteFacts.h).  A reference and a pointer hold none, and
+// neither does a class that the unit only declares.  A class with the mark
+// secret_payload has the shape of a holder of a secret: no copy and no move of
+// it is a plain copy of its bytes, and its end clears its value.  The record
+// stops the build at a class with no such shape (check_secret_shape_ of
+// foundation/core/TypeParts.h), so no reader gets an answer for it.  It is a
+// function that is no template, so no unit can specialize what a gate admits.
 [[nodiscard]] consteval bool holds_secret_(std::meta::info type) {
     if (std::meta::is_reference_type(type)) return false;
     std::meta::info const bare = std::meta::dealias(std::meta::remove_cv(std::meta::remove_all_extents(type)));
     if (!is_class_or_union_(bare) || !std::meta::is_complete_type(bare)) return false;
-    return !is_clear_named_root_<HoldsSecretValue>(bare, HoldsSecretValue::region);
+    return read_byte_facts_(bare).comes_from(ByteSource::secret);
 }
 
 }  // namespace detail
@@ -194,8 +162,7 @@ struct HoldsSecretValue {
 // release door of the base clears the bytes of a block of such a type before
 // the block goes back, so no byte of a secret stays in a free block.  The byte
 // doors and the compares of the base refuse such a type
-// (foundation/core/CopyElement.h, foundation/core/Equatable.h).  The walk runs
-// one time for each type in a unit.
+// (foundation/core/CopyElement.h, foundation/core/Equatable.h).
 template <class T>
 concept HoldsSecret = detail::holds_secret_(^^T);
 
