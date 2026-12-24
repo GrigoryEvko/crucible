@@ -299,6 +299,9 @@ private:
 
     // The last byte of the buffer stays zero, so a zero follows the text.
     static constexpr std::size_t capacity_ = 1024;
+    // The letters of one type in the text.  The type of the field, the longest cause
+    // and the type of the part that refuses fit the buffer together.
+    static constexpr std::size_t type_capacity_ = 256;
 
     consteval void append_(::foundation::core::TextView text) noexcept {
         for (char const letter : text)
@@ -367,9 +370,16 @@ private:
         append_(" of the pack)");
     }
 
+    // The text of a type.  A text that is longer than its limit gives its first
+    // letters and three dots, so the cause that follows it stays in the message.
     consteval void append_type_(std::meta::info type) noexcept {
-        append_chars_(
-            ::foundation::reflect::detail::static_name_chars_<^^ClosureVerdict>(std::meta::display_string_of(type)));
+        const ::foundation::reflect::detail::NameChars name =
+            ::foundation::reflect::detail::static_name_chars_<^^ClosureVerdict>(std::meta::display_string_of(type));
+        const bool is_cut = name.size > type_capacity_;
+        const std::size_t shown = is_cut ? type_capacity_ : name.size;
+        for (std::size_t index = 0; index < shown; ++index)
+            append_letter_(name.first[index]);
+        if (is_cut) append_("...");
     }
 
     // The head of the refusal of one field: the door, the field and its type.

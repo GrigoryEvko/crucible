@@ -328,6 +328,29 @@ static_assert(starts_with(check_closure(^^ReadsLimit, loop_policy, "loop"),
 static_assert(holds_text(check_closure(^^ReadsLimit, loop_policy, "loop"), "Give the run to the door in reads()"));
 static_assert(holds_text(check_closure(^^ReadsCallable, loop_policy, "loop"), "The first part that refuses it: "));
 
+// The text of a type of about 900 letters nearly fills the message.  It ends with three
+// dots, so the cause, the fix and the part that refuses stay in the message.
+template <class First, class Second>
+struct TwoNames final {
+    First first;
+};
+using TwoViews = TwoNames<View<int const>, View<int const>>;
+using EightViews = TwoNames<TwoNames<TwoViews, TwoViews>, TwoNames<TwoViews, TwoViews>>;
+struct HoldsALongType {
+    TwoNames<EightViews, TwoNames<TwoViews, View<int const>>> values;
+    void operator()() const noexcept;
+};
+consteval std::size_t count_letters_of_the_long_type() {
+    return ::foundation::reflect::detail::static_name_chars_<^^HoldsALongType>(
+               std::meta::display_string_of(std::meta::type_of(^^HoldsALongType::values)))
+        .size;
+}
+static_assert(count_letters_of_the_long_type() > 850 && count_letters_of_the_long_type() < 1000);
+static_assert(holds_text(check_closure(^^HoldsALongType, loop_policy, "loop"),
+                         "...).  The value can refer to a run that a second body of this door writes"));
+static_assert(holds_text(check_closure(^^HoldsALongType, loop_policy, "loop"), "Give the run to the door in reads()"));
+static_assert(holds_text(check_closure(^^HoldsALongType, loop_policy, "loop"), "The first part that refuses it: "));
+
 }  // namespace detail::closure_checks
 
 }  // namespace foundation::closure
