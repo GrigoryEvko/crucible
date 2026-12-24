@@ -963,16 +963,17 @@ target_link_libraries(crucible PUBLIC crucible_perf)
 # ── The Vigil runtime: src/Vigil.cpp, src/HeldRegions.cpp, src/BackgroundThread*.cpp, src/TraceGraph.cpp ──
 #
 # The cold bodies of crucible/Vigil.h, crucible/HeldRegions.h,
-# crucible/RegionCache.h, crucible/BackgroundThread.h and
-# crucible/TraceGraph.h: the construction of a Vigil, the leases of its
-# foreground, the background pipeline, the trace graph build and the memory
-# plan.  A translation unit
-# that includes the three headers then compiles no part of the pipeline.
+# crucible/RegionCache.h, crucible/CrucibleContext.h,
+# crucible/BackgroundThread.h and crucible/TraceGraph.h: the construction of a
+# Vigil, the leases of its foreground, the switch of region of its context, the
+# background pipeline, the trace graph build and the memory plan.  A translation
+# unit that includes these headers then compiles no part of the pipeline.
 # The pipeline, the trace graph build and the memory plan are three units,
 # so each compiles beside the others and stays below the limit of one
 # compile of the rule step-cost.  The dispatch library of the vessel needs
-# only the marks of a forward and the opaque op of a recorder, so
-# src/VigilForwards.cpp and src/VigilRecorder.cpp hold no other body.
+# only the marks of a forward, the opaque op of a recorder and the switch of
+# region, so src/VigilForwards.cpp, src/VigilRecorder.cpp and
+# src/CrucibleContext.cpp hold no other body.
 #
 # These bodies are a library of their own, and libcrucible.a does not hold
 # them.  The pipeline starts its threads through std::jthread, and the
@@ -992,6 +993,7 @@ add_library(crucible_vigil STATIC
   src/BackgroundThreadMemoryPlan.cpp
   src/BackgroundThreadPurge.cpp
   src/BackgroundThreadTraceBuild.cpp
+  src/CrucibleContext.cpp
   src/HeldRegions.cpp
   src/TraceGraph.cpp
   src/Vigil.cpp

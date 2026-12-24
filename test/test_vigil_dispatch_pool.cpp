@@ -89,14 +89,16 @@ void test_dispatch_pool_bounds() {
     flush_and_wait_region_published(kTest, vigil);
     align_and_activate(vigil, 3);
 
-    auto& pool = vigil.context().pool();
-    CRUCIBLE_TEST_ASSERT(kTest, pool.is_initialized());
-    CRUCIBLE_TEST_ASSERT(kTest, pool.pool_bytes() > 0);
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.context().pool().is_initialized());
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.context().pool().pool_bytes() > 0);
 
     for (uint32_t i = 0; i < NUM_OPS; i++) {
         auto d = make_op(4, i);
         auto r = crucible::test::dispatch_synthetic(vigil, d.entry, d.metas, d.n_metas);
         CRUCIBLE_TEST_ASSERT(kTest, r.is_compiled());
+        // A dispatch can switch the region and its pool, so the read takes the
+        // pool after it.
+        auto const& pool = vigil.context().pool();
 
         auto* p = crucible::test::host_ptr<uint8_t>(
             vigil.resolve_slot_address(vigil.mint_producer_context(), crucible::OutputPosition{0})
@@ -110,7 +112,7 @@ void test_dispatch_pool_bounds() {
     }
 
     CRUCIBLE_TEST_ASSERT(kTest, vigil.compiled_iterations() == 2);
-    CRUCIBLE_TEST_ASSERT(kTest, pool.num_external() == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.context().pool().num_external() == 0);
 
     ::fixy::check::pass(kTest, "  test_dispatch_pool_bounds: PASSED\n");
 }

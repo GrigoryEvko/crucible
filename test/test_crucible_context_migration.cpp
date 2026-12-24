@@ -1,6 +1,7 @@
-// A switch of region copies the slots of the shared prefix into the new pool,
-// for a plan of each count of slots that the pool takes.  A new slot smaller
-// than its old slot takes only the bytes that it holds.
+// A switch of region copies the live slots of the shared prefix into the new
+// pool, for a plan of each count of slots that the pool takes.  A new slot
+// smaller than its old slot takes only the bytes that it holds.  The programs of
+// test_region_switch.cpp compute through the pool across a switch.
 
 #include "context_rig.h"
 #include <crucible/CrucibleContext.h>

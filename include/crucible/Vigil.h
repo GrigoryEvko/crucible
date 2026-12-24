@@ -2087,8 +2087,8 @@ private:
         bound_scalars_.slots.replace(std::move(listed));
     }
 
-    // Verifies the prefix match, then delegates the pool detach, the slot
-    // migration and the engine advance.  Returns true when the switch
+    // Verifies the prefix match, then the context changes its pool, copies the
+    // live slots and moves the engine.  Returns true when the switch
     // succeeded and the engine sits at div_pos.  The entry of the cache in
     // slot leases the alternative region, and the guard of the context takes
     // a second lease of it at the switch.
@@ -2323,8 +2323,9 @@ private:
         // Moves the replay to the region of the entry of the cache in slot at
         // div_pos.  The guard of the context takes a lease of it before the
         // lease of the old region ends.  The context stays compiled, so the
-        // mode does not change.  A region of other numerics or with no memory
-        // plan gives false, and the context stays on its region.  A region
+        // mode does not change.  A region of other numerics, one with no memory
+        // plan, and one that reads a slot whose bytes the old pool lost give
+        // false, and the context stays on its region.  A region
         // whose pool the host refuses gives false too, and then the context
         // records (CrucibleContext::switch_region), so the mode becomes the
         // recording mode.

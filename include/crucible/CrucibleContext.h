@@ -217,11 +217,13 @@ enum class ExternalRefusal : uint8_t {
 };
 
 // Why activate or switch_region of a context refused a region.  After no_plan
-// the context is as it was before the call.  After storage_refused the
-// context records, as after deactivate (CrucibleContext::refuse_storage_).
+// and after lost_slot the context is as it was before the call.  After
+// storage_refused the context records, as after deactivate
+// (CrucibleContext::refuse_storage_).
 enum class ActivationRefusal : std::uint8_t {
     no_plan,  // the region has no memory plan, so it cannot replay
     storage_refused,  // the host gave no storage for the pool of the plan of the region
+    lost_slot,  // the region of a switch reads a slot whose bytes the old pool no longer holds
 };
 
 struct CrucibleContext;
@@ -467,103 +469,36 @@ public:
 
     // Moves the replay to the region of the entry of the cache in slot at
     // div_pos.  Safe to call part-way through an iteration.  The guard takes
-    // a second lease of the new region after the migration read the old one,
+    // a second lease of the new region after the copy read the old one,
     // and it ends the lease of the old region only then.  A region with no
     // memory plan cannot replay, so the context stays as it is and the call
     // gives no_plan.
+    //
+    // The new region reads some slots that the ops before div_pos wrote: each
+    // slot of its plan that was born before div_pos and dies there or later.
+    // Only these slots are alive across the switch, and only their bytes go
+    // from the old pool to the new one.  When no slot is alive, the old pool
+    // ends before the new one takes storage.
+    //
+    // The old pool can have lost the bytes of a slot that the new region still
+    // reads.  A slot that the old region read for the last time early can have
+    // given its bytes to a later slot of the old plan.  And two ops can write
+    // one slot of the old plan and two slots of the new one, such as an op with
+    // an output that its caller gives.  The bytes of the first output are then
+    // gone.  In each case the call gives lost_slot, and the context stays as it
+    // is.
     //
     // The plan of the new region can name a pool that the host cannot give.
     // Then the call gives storage_refused, and the context records with no
     // plan, no region and no lease of its guard, as after deactivate
     // (refuse_storage_).  The context does not go back to the old region: at
-    // each of the two sites below the replay of the old region stopped before
-    // the new pool asked for storage.
+    // each of the two sites of the body the replay of the old region stopped
+    // before the new pool asked for storage.
     //
-    // The switch is noexcept, because the vessel and an archive of the base
-    // each hold a copy of it.  The two copies then end the process on a raise
-    // in the same way, and the link can keep either one.
+    // The switch is cold, so its body is in src/CrucibleContext.cpp.
     [[nodiscard]] ::fixy::Result<::fixy::Unit, ActivationRefusal>
     switch_region(RegionCache const& cache, RegionCache::Slot slot, uint32_t div_pos) noexcept
-        CRUCIBLE_NO_THREAD_SAFETY {
-        CRUCIBLE_PRE(plan_.is_some());
-        const DagRef<RegionNode const> alt =
-            cache.region_of(*table_, slot).expect("the cache gives the slot of an entry that holds a lease");
-        CRUCIBLE_LET_ELSE(new_plan, alt->plan.option(), ::fixy::err(ActivationRefusal::no_plan));
-        // The lease change of the guard and the write of the plan state the
-        // pair of the new region on each path that gives a value, so the check
-        // of each path is an oracle of the test builds.
-
-        if (div_pos == 0) {
-            stop_replay_();
-            // A refusal here finds the plan gone, the old pool ended and the
-            // guard still on the old region.  The context records after it,
-            // with no plan, no region and no lease.  No op of the old region
-            // ran in this iteration before the position 0, so the old pool
-            // held nothing to keep.
-            if (pool_.init(allocation_, *new_plan).is_err()) [[unlikely]]
-                return ::fixy::err(refuse_storage_());
-            lend_guard_(cache, slot);
-            plan_ = ::fixy::some(new_plan);
-            CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, holds_pair_(alt, new_plan));
-            return ::fixy::Unit{};
-        }
-
-        // The engine lets the old region go, and the lease change below binds
-        // it to the new region.
-        engine_.clear_();
-        // Detaching empties the pool, which makes the view stale, but it goes
-        // out of scope before anything touches the pool again.
-        auto pv = pool_.initialized_view_();
-        const PoolBlock old_pool = pool_.detach(pv);
-        // The listed reads name slots of the old plan.
-        drop_external_reads_();
-        // A refusal here finds the engine clear, the pool empty, the plan and
-        // the guard still on the old region, and the bytes of the old pool in
-        // old_pool.  The context records after it, with no plan, no region and
-        // no lease, and the old bytes end with this call.  That is the state
-        // that a divergence with no alternative region gives: there the
-        // caller deactivates the context, and the pool of the old region ends
-        // too.  The front end ran each op before the divergence itself, so
-        // the record of the next ops reads no byte of the old pool.
-        if (pool_.init(allocation_, *new_plan).is_err()) [[unlikely]]
-            return ::fixy::err(refuse_storage_());
-        // The migration reads the slots of the plans of the two regions.  It
-        // reads the old region through the lease of the guard at the call, so
-        // the read names the region that the guard holds then: a lease change
-        // of the guard before the call gives the region of the new lease, and
-        // never a region whose lease ended.
-        migrate_prefix_slots_(
-            *table_->region_of(guard_).expect("a compiled context holds the lease of the region that it replays"), *alt,
-            old_pool.view(), div_pos,
-            ::fixy::mint_heap_bit_set<MigratedSlot>(
-                allocation_, ::fixy::Quantity<::fixy::unit::Element, uint32_t>{new_plan->num_slots()}));
-
-        // The guard takes the lease of the new region first, and then ends the
-        // lease of the old one (the life of a region of crucible/HeldRegions.h).
-        // The plan changes with the region.
-        lend_guard_(cache, slot);
-        plan_ = ::fixy::some(new_plan);
-
-        // Replay the prefix the two regions share, so the new region resumes
-        // where the old one diverged.
-        auto av = engine_.active_view_();
-        for (uint32_t i = 0; i < div_pos; i++) {
-            // The engine was just pointed at alt, and these are alt's own
-            // hashes read back in order, so a step with no match means that
-            // the cursor of the engine is out of step.  The data is not bad.
-            // The expect ends the process in each build, and it runs once for
-            // each op of the shared prefix, at the switch of a region only.
-            static_cast<void>(engine_.advance(alt->op_at(i).schema_hash, alt->op_at(i).shape_hash, av)
-                                  .matched()
-                                  .expect("the own hashes of a region match its ops at the switch of the region"));
-        }
-
-        // Leaving the region on the old region while the engine has moved to
-        // the new one is the torn pair the activation contract guards
-        // against.
-        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, holds_pair_(alt, new_plan));
-        return ::fixy::Unit{};
-    }
+        CRUCIBLE_NO_THREAD_SAFETY;
 
     // The context replays a region exactly when it holds the plan of that
     // region, so the mode is the presence of the plan.
@@ -645,11 +580,6 @@ private:
         auto pv = pool_.initialized_view_();
         return pool_.slot_view<T>(sid, pv);
     }
-
-    // The domain of the set of the slots that a migration copied: the slots of
-    // the plan of the new region (migrate_prefix_slots_).
-    struct MigratedSlot final {};
-    using MigratedSlots = ::fixy::HeapBitSet<MigratedSlot>;
 
     // The windows of the outputs of the matched op in the bytes of the pool,
     // one for each output, in the order of the outputs.
@@ -1024,79 +954,15 @@ private:
         }
     }
 
-    // Copies the bytes of each pooled slot that an op of the shared prefix
-    // wrote, from the pool of the old region into the slot of the new one.  Two
-    // ops can write one slot, so copied holds each slot of the new plan that the
-    // migration copied.  The caller gives the empty set of the slots of that
-    // plan, so each count of slots that the pool takes migrates.  A switch is
-    // cold, and it builds a pool before it, so the one allocation of the set
-    // adds no cost to the replay of an op.  Complexity: O(outputs of the prefix
-    // + slots / 64) and the copied bytes.
-    //
-    // The set ends in the caller.  A migration that ended it would free it with
-    // a tail call, and a raise passes through the tail call of a noexcept
-    // function (refuse_storage_).
-    void migrate_prefix_slots_(const RegionNode& old_region, const RegionNode& alt,
-                               ::fixy::View<const uint8_t> old_pool, uint32_t div_pos, MigratedSlots copied) noexcept
-        CRUCIBLE_NO_THREAD_SAFETY {
-        // The two regions are compiled regions, so each has a plan.  A region
-        // with no plan ends the process in each build.
-        const MemoryPlan& old_plan = *old_region.plan.expect("the region of a migration has a memory plan");
-        const MemoryPlan& new_plan = *alt.plan.expect("the region of a migration has a memory plan");
-        const uint32_t old_num_slots = old_plan.num_slots();
-        const uint32_t new_num_slots = new_plan.num_slots();
-
-        for (uint32_t i = 0; i < div_pos; i++) {
-            const auto& old_te = old_region.op_at(i);
-            const auto& new_te = alt.op_at(i);
-
-            // An op with no output slot ids has nothing to migrate.
-            const ::fixy::View<const SlotId> old_ids = old_te.output_slot_ids();
-            const ::fixy::View<const SlotId> new_ids = new_te.output_slot_ids();
-            if (old_ids.size() == 0 || new_ids.size() == 0) continue;
-
-            // Armed in a release build. The loop below pairs the output slot
-            // ids of the two ops. The prefix ops carry identical schema and
-            // shape hashes, which is exactly why unequal output counts mean
-            // the region pair is corrupt.
-            CRUCIBLE_FATAL_INVARIANT(old_te.num_outputs() == new_te.num_outputs());
-
-            for (auto [old_id, new_id] : old_ids.walk().try_zip(new_ids.walk()).expect("the output counts are equal")) {
-                const SlotId old_sid = *old_id;
-                const SlotId new_sid = *new_id;
-
-                if (!old_sid.is_valid() || !new_sid.is_valid()) continue;
-
-                // Each id indexes the slot array of its own plan on the next
-                // line, and the new id then names its place in the set.
-                CRUCIBLE_FATAL_INVARIANT(old_sid.raw() < old_num_slots);
-                CRUCIBLE_FATAL_INVARIANT(new_sid.raw() < new_num_slots);
-
-                const TensorSlot& old_slot = *old_plan.slots.view()
-                                                  .get(old_sid.raw())
-                                                  .expect("the check above keeps the old slot id below its count");
-                const TensorSlot& new_slot = *new_plan.slots.view()
-                                                  .get(new_sid.raw())
-                                                  .expect("the check above keeps the new slot id below its count");
-                if (old_slot.is_external || new_slot.is_external) continue;
-
-                const MigratedSlots::index_type copied_id{new_sid.raw()};
-                if (copied.test(copied_id)) continue;
-                copied.set(copied_id);
-
-                // The copy takes the bytes of the old slot that the new slot
-                // holds.  A new slot smaller than the old one gets its own
-                // size, so the copy never writes past it into a neighbor or
-                // past the end of the pool.  Each init checked its slots
-                // against its pool, so each window fits.
-                const uint64_t nbytes = ::fixy::min(old_slot.nbytes, new_slot.nbytes);
-                if (nbytes == 0) continue;
-                const ::fixy::View<const uint8_t> source =
-                    old_pool.window(old_slot.offset_bytes, nbytes).expect("the old init kept each slot in its pool");
-                pool_.copy_into_slot_(new_sid, source);
-            }
-        }
-    }
+    // Copies the bytes of each live slot from the old pool into its slot of the
+    // new pool, for switch_region.  The place of the id of a new slot in sources
+    // holds the slot of the old plan that has its bytes, or no slot.  A new slot
+    // smaller than the old one gets its own size, so the copy never writes past
+    // it into a neighbor or past the end of the pool.  Each init checked its
+    // slots against its pool, so each window fits.  The body is in
+    // src/CrucibleContext.cpp.  Complexity: O(slots) and the copied bytes.
+    void copy_live_slots_(::fixy::View<const TensorSlot> old_slots, ::fixy::View<const TensorSlot> new_slots,
+                          ::fixy::View<const uint8_t> old_pool, ::fixy::View<const SlotId> sources) noexcept;
 
     // The engine sits at offset zero, so its own hot cache line is this
     // object's hot cache line, and the plan that each dispatch reads as the

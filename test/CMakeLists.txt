@@ -561,6 +561,7 @@ crucible_test(test_pool_allocator)
 crucible_test(test_replay_engine)
 crucible_test(test_crucible_context)
 crucible_test(test_crucible_context_migration)
+crucible_test(test_region_switch)
 # The reset of a trace ring refuses the ends of two rings, under the contract
 # semantic of the preset and under the ignore semantic.
 crucible_test(test_reset_of_two_ends)
