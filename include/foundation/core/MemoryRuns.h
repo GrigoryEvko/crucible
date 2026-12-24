@@ -76,6 +76,16 @@
 //   (copy_short_ of foundation/core/MemoryForms.h).  The caller compares the
 //   count with Most.  A count past Most that GCC knows ends the build, and a
 //   build with the oracles ends the process at each other one
+//
+// Link
+//   A builtin that GCC does not expand is a call of memcpy, memmove or memset.  The
+//   C library has functions of these names, so a program that does not link
+//   src/foundation/os/Memory.cpp would take them with no error.  Thus each unit
+//   that includes this header names a variable of that file, and a program or a
+//   shared library with no such file does not link
+//   (test/shape/check_memory_link.py).  The rule artifact-symbols also refuses each
+//   program and each library of the build that takes one of these functions from
+//   the C library, or that exports one
 
 #include <foundation/core/CopyElement.h>
 #include <foundation/core/MemoryBodies.h>
@@ -85,6 +95,15 @@
 
 #include <cstddef>
 #include <cstdint>
+
+// The reference of each unit that includes the entries to a variable that only
+// src/foundation/os/Memory.cpp defines (the link).  Its section is not loaded, so
+// a program pays no byte of memory and no instruction for it.
+__asm__(".pushsection .foundation_memory_unit,\"\",%%progbits\n"
+        "\t.dc.a %cc0\n"
+        "\t.popsection\n"
+        :
+        : "-s"(&::foundation::os::detail::memory_starts_));
 
 namespace foundation::os {
 

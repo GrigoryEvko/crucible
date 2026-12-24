@@ -55,6 +55,9 @@ target_link_libraries(text_equal_probes PRIVATE crucible_dialect)
 add_library(run_door_probes OBJECT run_doors.cpp)
 target_include_directories(run_door_probes PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(run_door_probes PRIVATE crucible_dialect)
+add_library(memory_link_probe OBJECT memory_link.cpp)
+target_include_directories(memory_link_probe PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(memory_link_probe PRIVATE crucible_dialect)
 
 # The checks of the code of the optimizer.  Each one reads the code of -O2 or
 # -O3 and refuses a build at a different level, so only a release build has
@@ -108,6 +111,18 @@ if(CMAKE_BUILD_TYPE MATCHES "Release")
   # (test/shape/check_run_doors.py).
   crucible_script_test(NAME run_door_shapes
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_run_doors.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
+
+  # The link of the memory unit.  A program that includes the typed entries and
+  # holds no src/foundation/os/Memory.cpp would take memmove from the C library
+  # with no error.  The check links memory_link.cpp as a program and as a shared
+  # library without that file, and each link must fail at the reference of the
+  # entries to it (test/shape/check_memory_link.py).  The check reads the link
+  # commands of Ninja, so another generator registers no test.
+  if(CMAKE_GENERATOR MATCHES "Ninja")
+    crucible_script_test(NAME memory_unit_link
+      COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_memory_link.py ${CMAKE_BINARY_DIR} ${CMAKE_MAKE_PROGRAM}
+              $<TARGET_OBJECTS:memory_link_probe>)
+  endif()
 
   # The frames of the hot paths.  hot_frames.cpp holds one probe for each hot
   # path, and the check compiles it with its own command and reads the entry
