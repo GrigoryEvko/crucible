@@ -836,6 +836,8 @@ template <OpKind Kind>
     }
 }
 template <OpKind Kind>
+void side_ring(RowState&& state) = delete("the ring lives in the state of a row, so a temporary state has none");
+template <OpKind Kind>
 [[nodiscard]] auto& back_ring(RowState& state CRUCIBLE_LIFETIMEBOUND) noexcept {
     if constexpr (std::is_same_v<SideOwner<Kind>, StreamOwner>) {
         return state.stream_back;
@@ -843,6 +845,8 @@ template <OpKind Kind>
         return state.spsc_back;
     }
 }
+template <OpKind Kind>
+void back_ring(RowState&& state) = delete("the ring lives in the state of a row, so a temporary state has none");
 
 // The two positions of one thread of a trip: the producer of the ring that it
 // sends into, and the consumer of the ring that brings its numbers.  number is
