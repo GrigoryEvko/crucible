@@ -7357,6 +7357,22 @@ foundation_test(test_core_turn_lines)
 # The cells of a ring line by line, with the count in each line and with one count for
 # all lines.
 foundation_test(test_core_stream_lines)
+# The gate between an owner thread and a recall, and the slots behind it, on one thread
+# and with the barrier of the process on two.
+foundation_test(test_core_recall_gate)
+target_link_libraries(test_core_recall_gate PRIVATE fixy)
+foundation_neg_compile_test(neg_core_recall_gate_closed_gate_copied
+  "use of deleted function .foundation::core::ClosedGate<Gate>::ClosedGate\\(const foundation::core::ClosedGate<Gate>&\\)"
+  "one recall opens its gate one time")
+foundation_neg_compile_test(neg_core_recall_gate_body_gives_a_value
+  "no matching function for call to .foundation::core::RecallGate<>::own"
+  "GateBody<Body>")
+foundation_neg_compile_test(neg_core_recall_gate_last_step_of_a_name
+  "passing .foundation::core::ClosedGate<foundation::core::RecallGate<> >. as .this. argument discards qualifiers"
+  "bool foundation::core::ClosedGate<Gate>::recall\\(Body&&\\) &&")
+foundation_neg_compile_test(neg_core_recall_slots_of_a_raw_pointer
+  "template constraint failure for .template<class T, long unsigned int Count, class Light, foundation::core::SlotSpread Spread>"
+  "OtherValueHasOwnBits<T>. .with T = foundation::core::Option<int\\*>")
 foundation_neg_compile_test(neg_core_lend_count_lend_of_temporary
   "use of deleted function .foundation::core::LendCount<Word, Step>::Lend foundation::core::LendCount<Word, Step>::lend\\(\\) &&"
   "a lend of a temporary LendCount counts in an object that the full expression ends")

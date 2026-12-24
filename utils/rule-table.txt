@@ -1764,6 +1764,9 @@ witness <foundation/core/Strided.h> private | foundation::core::StridedViewMut<i
 witness <foundation/core/StreamLines.h> private | foundation::core::StreamLines<int, 2, foundation::core::CountPlace::in_the_line>::CellPlace | foundation::core::StreamLines<int, 2, foundation::core::CountPlace::in_the_line>::CellPlace{std::uint64_t{0}}
 witness <foundation/core/StreamLines.h> private | foundation::core::StreamLines<int, 2, foundation::core::CountPlace::in_the_line>::LinePlace | foundation::core::StreamLines<int, 2, foundation::core::CountPlace::in_the_line>::LinePlace{std::uint64_t{0}}
 witness <foundation/core/StreamLines.h> private | foundation::core::StreamLines<int, 2, foundation::core::CountPlace::in_the_line>::Span | foundation::core::StreamLines<int, 2, foundation::core::CountPlace::in_the_line>::Span{std::uint64_t{0}}
+# A closed gate comes only from the gate that it closed.  Its end opens that
+# gate, so a forged one would open it beside the recall that closed it.
+witness <foundation/core/RecallGate.h> private | foundation::core::ClosedGate<foundation::core::RecallGate<>> | foundation::core::ClosedGate<foundation::core::RecallGate<>>{forge::lvalue<foundation::core::RecallGate<>>()}
 # A row, its index, its count, its steps, the offset of a view and a view of a
 # walk of rows come only from mint_strided_rows, so no number becomes a
 # position or an offset of a walk, and no pointer becomes a view of it.

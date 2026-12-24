@@ -1493,6 +1493,15 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::StreamLines,
      "the cells of a ring line by line, with the count of its producer: process state that the protocol of the ring "
      "orders, never a value in a kernel signature"},
+    {^^::foundation::core::CompilerBarrier,
+     "the policy of the owner side of a gate, which only a template argument names, never a value"},
+    {^^::foundation::core::RecallGate,
+     "the two marks between an owner thread and a recall: process state, never a value in a kernel signature"},
+    {^^::foundation::core::ClosedGate,
+     "the right to the last step of one recall, which a thread holds for some instructions: process state, never a "
+     "value in a kernel signature"},
+    {^^::foundation::core::RecallSlots,
+     "slots of one owner thread behind a gate: process state, never a value in a kernel signature"},
     {^^::foundation::core::View,
      "a borrow of a run of elements: it owns nothing and makes no claim about what the elements hold"},
     {^^::foundation::core::ViewCursor,

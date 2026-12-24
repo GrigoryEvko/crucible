@@ -922,6 +922,11 @@
       "constructor": "(?<!~)\\bCheckedSegments\\("
     },
     {
+      "name": "neg_witness_core_closedgate_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bClosedGate\\("
+    },
+    {
       "name": "neg_witness_core_columnrows_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bColumnRows\\("
@@ -4677,6 +4682,10 @@
     {
       "type": "foundation::core::StreamLines<int, 2, foundation::core::CountPlace::in_the_line>::Span",
       "header": "foundation/core/StreamLines.h"
+    },
+    {
+      "type": "foundation::core::ClosedGate<foundation::core::RecallGate<>>",
+      "header": "foundation/core/RecallGate.h"
     },
     {
       "type": "foundation::core::RowIndex<forge::brand>",
