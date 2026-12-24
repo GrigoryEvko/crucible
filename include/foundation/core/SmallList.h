@@ -76,6 +76,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/ByteMarks.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Frame.h>
@@ -128,7 +129,7 @@ inline constexpr std::size_t small_slot_bytes_ = (Inline * sizeof(T) + 7) / 8 * 
 // count.  The slots are trivially copyable, so the core copies them with the
 // state.
 template <class T, std::size_t Inline>
-union SmallSlots {
+union[[= ::foundation::core::counted_slots{}]] SmallSlots {
 private:
     T elements_[Inline];
     unsigned char bytes_[small_slot_bytes_<T, Inline>];

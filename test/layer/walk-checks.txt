@@ -161,6 +161,7 @@ foundation/core/ArenaFrame.cpp | 1.1 | ::foundation::transfer::door_probe_contex
 foundation/core/Array.cpp | 4.2 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Atomic.cpp | 1.1 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/BumpArena.cpp | 4.6 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/core/ByteFacts.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/CaptureStore.cpp | 2.4 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/Choice.cpp | 11.3 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/ClassFamily.cpp | 0.3 | ::foundation::transfer::door_probe_contexts, unknown

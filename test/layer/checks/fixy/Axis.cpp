@@ -3,6 +3,7 @@
 #include <fixy/Axis.h>
 
 #include <foundation/core/BuildText.h>
+#include <foundation/core/ByteFacts.h>
 #include <foundation/reflect/ConstevalText.h>
 
 namespace fixy {
@@ -74,5 +75,34 @@ static_assert(axis_record(Axis::Observability).derived_from == Axis::Effect && H
 static_assert(axis_count == std::meta::enumerators_of(^^Axis).size(),
               "axis_count is a literal count of the enumerators of Axis, so that no includer of the header walks "
               "the enum.  Write the new count in its initializer.");
+
+// The axis of each fact of the record of the bytes of a type
+// (foundation/core/ByteFacts.h).  The record stands in foundation, which cannot
+// name an axis, so the two vocabularies meet here.  A new fact of the record has
+// no overload until this file gives it an axis.
+namespace detail::byte_axes {
+
+namespace core = ::foundation::core;
+
+[[nodiscard]] consteval Axis axis_of(core::ByteKind) { return Axis::Representation; }
+[[nodiscard]] consteval Axis axis_of(core::ByteSource source) {
+    return source == core::ByteSource::secret ? Axis::Security : Axis::Provenance;
+}
+[[nodiscard]] consteval Axis axis_of(core::ByteMovement) { return Axis::Usage; }
+[[nodiscard]] consteval Axis axis_of(core::OwnedStorage) { return Axis::Space; }
+
+// True when each fact of one part of the record has an axis with a row of its
+// own.
+template <class Fact>
+[[nodiscard]] consteval bool each_fact_has_an_axis() {
+    template for (constexpr auto fact : std::define_static_array(std::meta::enumerators_of(^^Fact))) {
+        if constexpr (!AxisIsClassified<axis_of([:fact:])>) return false;
+    }
+    return true;
+}
+static_assert(each_fact_has_an_axis<core::ByteKind>() && each_fact_has_an_axis<core::ByteSource>()
+              && each_fact_has_an_axis<core::ByteMovement>() && each_fact_has_an_axis<core::OwnedStorage>());
+
+}  // namespace detail::byte_axes
 
 }  // namespace fixy

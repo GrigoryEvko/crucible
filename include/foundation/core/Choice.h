@@ -112,6 +112,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
+#include <foundation/core/ByteMarks.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Fatal.h>
@@ -3423,15 +3424,16 @@ struct WordOf<8> {
 // make a balanced tree of two halves, so the depth of the instantiation is
 // the binary logarithm of Count, and a large storage stays below the
 // template depth limit of the compiler.  Complexity: at most two
-// instantiations for each level of the tree, O(log Count).
+// instantiations for each level of the tree, O(log Count).  The words name the
+// bytes after a shorter alternative (fills_union).
 template <class Word, std::size_t Count>
-struct ZeroWords {
+struct[[= ::foundation::core::fills_union{}]] ZeroWords {
     ZeroWords<Word, Count / 2> low_{};
     ZeroWords<Word, Count - Count / 2> high_{};
 };
 
 template <class Word>
-struct ZeroWords<Word, 1> {
+struct[[= ::foundation::core::fills_union{}]] ZeroWords<Word, 1> {
     Word first_ = 0;
 };
 

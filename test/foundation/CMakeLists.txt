@@ -4037,6 +4037,40 @@ foundation_neg_compile_test(neg_copy_element_wide_sum
   "no matching function for call to .copy_as_bytes\\(const foundation::core::OneOf<foundation::core::Record<"
   "CopyKind::byte_copy \\[with Kind = foundation::core::CopyKind::padded\\]. evaluated to .false.")
 
+# The record of the bytes of a type gives no default answer.  Each type with no
+# answer stops the build, and the messages name the class at fault: a union with
+# no tag, a class with the address of a table, a leaf type that no rule names, a
+# source that a class states by hand, slots whose holder is no class of the base
+# with a count, and a class with no definition.
+foundation_neg_compile_test(neg_core_byte_facts_open_union
+  "constexpr message: byte_facts_of: a value holds a union with no mark closed_tag"
+  "constexpr message: NumberOrReal"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
+foundation_neg_compile_test(neg_core_byte_facts_virtual_base
+  "constexpr message: byte_facts_of: a class of the value has a virtual function or a virtual base"
+  "constexpr message: WithVirtualBase"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
+foundation_neg_compile_test(neg_core_byte_facts_unruled_leaf
+  "static assertion failed: byte_facts_of: a value holds bytes of a type that no rule of foundation/core/ByteFacts\\.h names"
+  "static assertion failed: <unnamed-float:64>"
+  "static assertion failed: HoldsDecimal"
+  "static assertion failed: HoldsDecimal::amount")
+foundation_neg_compile_test(neg_core_byte_facts_source_by_hand
+  "constexpr message: outside_when: a class outside the base states the source of its bytes by hand"
+  "constexpr message: BytesOfAFile"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
+foundation_neg_compile_test(neg_core_byte_facts_slots_with_no_count
+  "constexpr message: counted_slots: a union of slots stands in no class of the base with a count of its own"
+  "constexpr message: OwnList"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
+foundation_neg_compile_test(neg_core_byte_facts_slots_by_hand
+  "constexpr message: counted_slots: a union outside the base states that a count tells which of its slots hold a value"
+  "constexpr message: NumberOrReal"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
+foundation_neg_compile_test(neg_core_byte_facts_unread_class
+  "static assertion failed: the walk of a gate reaches a class that it cannot read"
+  "static assertion failed: Later")
+
 foundation_neg_compile_test(neg_core_record_reference_part
   "template constraint failure for .template<class ... Ts>  requires \\(... && RecordElement<Ts>\\) struct foundation::core::Record."
   "the expression .\\(... && RecordElement<Ts>\\) \\[with Ts = \\{int&, int\\}\\]. evaluated to .false.")
@@ -7129,6 +7163,10 @@ foundation_neg_compile_test(neg_core_type_walk_kept_answer_forged
   "C\\+\\+ has no orphan rule, so a specialization in a different file changes what each gate that reads the template admits")
 foundation_neg_compile_test(neg_core_type_walk_clear_test_forged
   "neg_core_type_walk_clear_test_forged\\.cpp:14:[0-9]+: error: this file specializes the template .foundation::core::detail::ClearWalkTest. outside its home .include/foundation/core/TypeWalk\\.h."
+  "C\\+\\+ has no orphan rule, so a specialization in a different file changes what each gate that reads the template admits")
+# The same holds for the kept answer of a fold (foundation/core/TypeFold.h).
+foundation_neg_compile_test(neg_core_type_fold_kept_answer_forged
+  "neg_core_type_fold_kept_answer_forged\\.cpp:16:[0-9]+: error: this file specializes the template .foundation::core::detail::kept_fact_v. outside its home .include/foundation/core/TypeFold\\.h."
   "C\\+\\+ has no orphan rule, so a specialization in a different file changes what each gate that reads the template admits")
 foundation_neg_compile_test(neg_core_build_fixed_array_names_brand
   "no matching function for call to .build_fixed_array<int, 4, .anonymous.::HeldBrand>\\("

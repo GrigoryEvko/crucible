@@ -139,6 +139,7 @@
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/ByteMarks.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Frame.h>
@@ -203,7 +204,7 @@ namespace detail {
 // copies, moves and ends each element below its count itself.  The count of
 // the list is the tag of the union: no code reads a slot at or past it.
 template <class T, std::size_t N>
-union ListSlots {
+union[[= ::foundation::core::counted_slots{}]] ListSlots {
 private:
     // The active member before the first append of an element that is not
     // trivially default constructible.  It holds no value.

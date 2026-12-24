@@ -176,6 +176,8 @@
 #include <foundation/contracts/Post.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/ArenaFrame.h>
+#include <foundation/core/ByteFacts.h>
+#include <foundation/core/ByteMarks.h>
 #include <foundation/core/CallRef.h>
 #include <foundation/core/CyclicCursor.h>
 #include <foundation/core/Domain.h>
@@ -1354,6 +1356,15 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::owns_its_storage,
      "the annotation of an owner that holds its storage through pointers that no caller sets: it is empty and is "
      "never a value in a signature"},
+    {^^::foundation::core::outside_when,
+     "the annotation of the carrier of a source, which the record of the bytes of a type reads: it holds nothing"},
+    {^^::foundation::core::fills_union, "the annotation of a class whose bytes only fill a union: it holds nothing"},
+    {^^::foundation::core::counted_slots,
+     "the annotation of a union whose holder counts its live slots: it holds nothing"},
+    {^^::foundation::core::FactSet, "a set of facts of the record of a type, which lives in a constant evaluation"},
+    {^^::foundation::core::ByteRun, "one run of the record of a type, which lives in a constant evaluation"},
+    {^^::foundation::core::ByteFacts,
+     "the record of the bytes of a type, which lives in a constant evaluation and is never a value of the program"},
     {^^::foundation::core::clear_door,
      "the annotation of the clear door of a class that a holder of a secret clears: it is empty and is never a "
      "value in a signature"},

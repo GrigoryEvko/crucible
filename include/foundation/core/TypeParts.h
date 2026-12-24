@@ -48,10 +48,13 @@
 //   the depth of the class.
 
 #include <foundation/Brand.h>
+#include <foundation/ByteSeal.h>
 #include <foundation/Transfer.h>
+#include <foundation/core/ByteMarks.h>
 #include <foundation/core/LoanKeyTrait.h>
 #include <foundation/core/Owner.h>
 #include <foundation/reflect/Annotation.h>
+#include <foundation/reflect/Refusal.h>
 #include <foundation/reflect/TypeComponents.h>
 
 #include <cstddef>
@@ -307,6 +310,25 @@ struct TypeParts {
     // depth, and the walk of HoldsSecret (foundation/core/Zeroize.h) reads no
     // plain class.
     bool states_secret = false;
+    // The marks that only the record of the bytes of a class reads
+    // (foundation/core/ByteFacts.h).  A class of the base that states
+    // payload_cell{}, handoff_cell{} or owns_by_number{} of
+    // foundation/Transfer.h: its own words are shared between threads, go from
+    // one thread to another, or are the number of a resource of the kernel.
+    bool is_payload_cell = false;
+    bool is_handoff_cell = false;
+    bool owns_number = false;
+    // A class that states closed_tag{} or no_start_over_bytes{} of
+    // foundation/ByteSeal.h.
+    bool holds_closed_tag = false;
+    bool is_sealed = false;
+    // A class of the base that states a mark of foundation/core/ByteMarks.h:
+    // fills_union{}, counted_slots{}, or outside_when, which makes it the
+    // carrier of a source that can be outside the process.
+    bool is_union_fill = false;
+    bool has_counted_slots = false;
+    bool carries_source = false;
+    bool is_from_outside = false;
     bool is_plain = false;
 
     // The parts in their order.  The parts of a class with more than
@@ -701,23 +723,27 @@ struct HeldRawWordsTest final {
 
 [[nodiscard]] consteval bool is_plain_held_(std::meta::info type);
 
-// True for a type argument whose value the raw words of the holder can hold,
-// and that a gate of a borrow must read: no incomplete class (a tag), no class
-// that derives from the holder (the argument of a base in the form of CRTP),
-// no type larger than the holder, no class that holds the holder, which
-// cannot stand in its words, and no plain part (a leaf, a plain class, a
-// pointer to a function), which holds no borrow.  The test of a plain part
-// comes last, because it reads the parts of the argument, and the parts of an
-// argument that holds the holder read the holder.
+// True when a value of the type can stand in the bytes of the holder: no
+// incomplete class (a tag), no class that derives from the holder (the argument
+// of a base in the form of CRTP), no type larger than the holder, and no class
+// that holds the holder.  The type is bare and no leaf.
+[[nodiscard]] consteval bool fits_in_words_(std::meta::info type, std::meta::info holder) {
+    bool const is_class = is_class_or_union_(type);
+    if (is_class && !std::meta::is_complete_type(type)) return false;
+    if (is_class && std::meta::is_base_of_type(holder, type)) return false;
+    if (std::meta::size_of(type) > std::meta::size_of(holder)) return false;
+    return !is_class || !names_argument_(type, holder, 4);
+}
+
+// True for a type argument whose value the raw words of the holder can hold
+// (fits_in_words_), and that a gate of a borrow must read: no plain part (a
+// leaf, a plain class, a pointer to a function), which holds no borrow.  The
+// test of a plain part comes last, because it reads the parts of the argument,
+// and the parts of an argument that holds the holder read the holder.
 [[nodiscard]] consteval bool can_hold_a_value_(std::meta::info argument, std::meta::info holder) {
     std::meta::info const bare = std::meta::dealias(std::meta::remove_cvref(argument));
     if (is_leaf_(bare) || std::meta::is_function_type(bare)) return false;
-    bool const is_class = is_class_or_union_(bare);
-    if (is_class && !std::meta::is_complete_type(bare)) return false;
-    if (is_class && std::meta::is_base_of_type(holder, bare)) return false;
-    if (std::meta::size_of(bare) > std::meta::size_of(holder)) return false;
-    if (is_class && names_argument_(bare, holder, 4)) return false;
-    return !is_plain_held_(bare);
+    return fits_in_words_(bare, holder) && !is_plain_held_(bare);
 }
 
 // Stops the build for a specialization with raw words that states no
@@ -924,11 +950,47 @@ consteval void check_refers_number_statement_(std::meta::info type) {
     static_cast<void>(std::meta::extract<bool>(std::meta::substitute(^^number_borrow_refusal_, arguments)));
 }
 
+// Stops the build at a class that states secret_payload{} and has a trivial
+// copy, a trivial assignment or the trivial copy of its bytes, as a linear
+// class with no linear shape does (foundation/Linear.h).  Such a class leaves a
+// second secret behind.  So no reader of a secret gets an answer for it.
+consteval void check_secret_shape_(std::meta::info type) {
+    if (std::meta::is_trivially_copyable_type(type) || std::meta::is_trivially_copy_constructible_type(type)
+        || std::meta::is_trivially_copy_assignable_type(type)) {
+        ::foundation::reflect::refuse_at_compile_time(
+            u8"secret_payload: a class carries the annotation secret_payload and has a trivial copy, so a copy of its "
+            u8"bytes leaves a second secret in memory that no holder clears.  Delete its copy, and give it a move that "
+            u8"clears the source and a destructor that clears the value, as fixy::Secret does.",
+            type);
+    }
+}
+
+// Stops the build at a class outside the base that carries outside_when of
+// foundation/core/ByteMarks.h.
+consteval void refuse_source_outside_the_base_(std::meta::info type) {
+    ::foundation::reflect::refuse_at_compile_time(
+        u8"outside_when: a class outside the base states the source of its bytes by hand.  The source of a value "
+        u8"follows from its type: hold the value in a Tagged of fixy/Tagged.h, whose tag names the source.  The next "
+        u8"message names the class",
+        type);
+}
+
+// Stops the build at a union outside the base that carries counted_slots of
+// foundation/core/ByteMarks.h.
+consteval void refuse_slots_outside_the_base_(std::meta::info type) {
+    ::foundation::reflect::refuse_at_compile_time(
+        u8"counted_slots: a union outside the base states that a count tells which of its slots hold a value, and no "
+        u8"door of the base keeps that count.  Hold the values in a FixedList or a SmallList.  The next message names "
+        u8"the union",
+        type);
+}
+
 // Reads the marks of the class that a walk reads: is_borrow, borrow_target
 // and gives_const_access, is_storage_owner and the marks of an owner, the key
 // mark, keeps_own_borrows, filled_by_frame, refers_static, is_share, the
 // statement of synchronized_by_proof, owner_brand, states_stated_address,
-// states_class_family and states_secret.
+// states_class_family, states_secret, and the marks that only the record of
+// the bytes of the class reads (foundation/core/ByteFacts.h).
 consteval void read_marks_(TypeParts& parts, std::meta::info type) {
     namespace tr = ::foundation::transfer;
     bool states_owner = false;
@@ -939,6 +1001,10 @@ consteval void read_marks_(TypeParts& parts, std::meta::info type) {
     bool refers_static = false;
     bool names_owner = false;
     bool states_address = false;
+    bool is_handoff_cell = false;
+    bool owns_number = false;
+    bool fills = false;
+    bool counts_slots = false;
     std::vector<std::meta::info> const annotations = std::meta::annotations_of(type);
     std::meta::info const* const first = annotations.data();
     std::size_t const count = annotations.size();
@@ -955,6 +1021,11 @@ consteval void read_marks_(TypeParts& parts, std::meta::info type) {
         } else if (mark == ^^tr::synchronized || mark == ^^tr::payload_cell) {
             states_owner = true;
             parts.states_cell = true;
+            parts.is_payload_cell = parts.is_payload_cell || mark == ^^tr::payload_cell;
+        } else if (mark == ^^tr::handoff_cell) {
+            is_handoff_cell = true;
+        } else if (mark == ^^tr::owns_by_number) {
+            owns_number = true;
         } else if (mark == ^^owns_its_storage) {
             states_owner = true;
         } else if (mark == ^^loan_key_mark) {
@@ -977,6 +1048,17 @@ consteval void read_marks_(TypeParts& parts, std::meta::info type) {
             parts.states_class_family = true;
         } else if (mark == ^^secret_payload) {
             parts.states_secret = true;
+        } else if (mark == ^^closed_tag) {
+            parts.holds_closed_tag = true;
+        } else if (mark == ^^::foundation::lifetime::no_start_over_bytes) {
+            parts.is_sealed = true;
+        } else if (mark == ^^fills_union) {
+            fills = true;
+        } else if (mark == ^^counted_slots) {
+            counts_slots = true;
+        } else if (std::meta::has_template_arguments(mark) && std::meta::template_of(mark) == ^^outside_when) {
+            parts.carries_source = true;
+            parts.is_from_outside = mark == ^^outside_when<true>;
         }
     }
     if (parts.is_borrow) {
@@ -990,10 +1072,17 @@ consteval void read_marks_(TypeParts& parts, std::meta::info type) {
         }
     }
     if (!states_owner && !refers_deep && !keeps_own && !fills_by_frame && !refers_static && !names_owner
-        && !states_address) {
+        && !states_address && !is_handoff_cell && !owns_number && !fills && !counts_slots && !parts.carries_source) {
         return;
     }
     bool const is_of_the_base = ::foundation::reflect::is_class_of_the_base_(type);
+    parts.is_payload_cell = parts.is_payload_cell && is_of_the_base;
+    parts.is_handoff_cell = is_handoff_cell && is_of_the_base;
+    parts.owns_number = owns_number && is_of_the_base;
+    parts.is_union_fill = fills && is_of_the_base;
+    parts.has_counted_slots = counts_slots;
+    if (counts_slots && !is_of_the_base) refuse_slots_outside_the_base_(type);
+    if (parts.carries_source && !is_of_the_base) refuse_source_outside_the_base_(type);
     if (names_owner && is_of_the_base) parts.owner_brand = second_type_argument_(type);
     parts.states_stated_address = states_address && is_of_the_base;
     parts.is_storage_owner = states_owner && is_of_the_base && !parts.is_share;
@@ -1016,18 +1105,36 @@ consteval void read_marks_(TypeParts& parts, std::meta::info type) {
     return std::meta::extract<bool>(std::meta::substitute(^^ReleasesNothing, {state}));
 }
 
-// True when one of the bases is a public OwnerCore whose state owns its
-// storage.  Each owner of the base derives from OwnerCore in public.  A state
-// that releases nothing, such as the run of a region, names storage of another
-// owner, so its core owns no storage, and a walk reads its members.
-[[nodiscard]] consteval bool derives_from_storage_core_(std::vector<std::meta::info> const& bases) {
+// The state of the public OwnerCore among the bases, when it owns its storage,
+// or a null reflection.  Each owner of the base derives from OwnerCore in
+// public.  A state that releases nothing, such as the run of a region, names
+// storage of another owner, so its core owns no storage, and a walk reads its
+// members.
+[[nodiscard]] consteval std::meta::info storage_core_state_(std::vector<std::meta::info> const& bases) {
     for (std::size_t index = 0; index < bases.size(); ++index) {
         std::meta::info const base = std::meta::dealias(std::meta::type_of(bases[index]));
         bool const is_core = std::meta::has_template_arguments(base) && std::meta::template_of(base) == ^^OwnerCore;
         if (!is_core || !std::meta::is_public(bases[index])) continue;
-        return !releases_nothing_(std::meta::template_arguments_of(base)[0]);
+        std::meta::info const state = std::meta::dealias(std::meta::template_arguments_of(base)[0]);
+        return releases_nothing_(state) ? std::meta::info{} : state;
     }
-    return false;
+    return std::meta::info{};
+}
+
+// Reads the owner that no mark states: a class of the base that derives from a
+// core that owns its storage.  storage_state is the state of that core, or a
+// null reflection.  read_marks_ runs first.
+consteval void read_core_owner_(TypeParts& parts, std::meta::info type, std::meta::info storage_state) {
+    if (parts.is_storage_owner || parts.is_share || storage_state == std::meta::info{}) return;
+    parts.is_storage_owner = ::foundation::reflect::is_class_of_the_base_(type);
+}
+
+// True for a class that is not empty and whose state reflection does not show
+// (is_unreadable of TypeParts).
+[[nodiscard]] consteval bool shows_no_state_(std::meta::info type, std::vector<std::meta::info> const& bases,
+                                             std::vector<std::meta::info> const& members) {
+    return bases.size() == 0 && members.size() == 0 && !std::meta::has_template_arguments(type)
+        && !std::meta::is_empty_type(type);
 }
 
 // True for a part that a class holds by value and that is plain: a plain class,
@@ -1662,14 +1769,11 @@ consteval void list_parts_(TypeParts& parts, PartList<Room>& list, std::meta::in
     parts.hides_members = is_any_borrow;
     if (is_specialization && is_any_borrow && !lists_held_alone) return;
     std::vector<std::meta::info> const bases = std::meta::bases_of(type, unchecked);
-    if (!parts.is_storage_owner && !parts.is_share && derives_from_storage_core_(bases)) {
-        parts.is_storage_owner = ::foundation::reflect::is_class_of_the_base_(type);
-    }
+    read_core_owner_(parts, type, storage_core_state_(bases));
     parts.hides_members = is_any_borrow || parts.is_storage_owner;
     if (is_specialization && parts.is_storage_owner && !lists_held_alone) return;
     std::vector<std::meta::info> const members = std::meta::nonstatic_data_members_of(type, unchecked);
-    parts.is_unreadable =
-        !is_specialization && bases.size() == 0 && members.size() == 0 && !std::meta::is_empty_type(type);
+    parts.is_unreadable = shows_no_state_(type, bases, members);
     if (parts.hides_members && !lists_held_alone) return;
     bool const has_plain_bases = list_bases_(list, bases);
     bool const has_plain_members = list_members_(parts, list, members);

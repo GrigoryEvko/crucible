@@ -31,7 +31,6 @@
 #include <foundation/core/TypeWalk.h>
 #include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/Members.h>
-#include <foundation/reflect/Refusal.h>
 
 #include <cstddef>
 #include <meta>
@@ -142,20 +141,12 @@ namespace detail {
 // True for a class that carries the annotation secret_payload of
 // foundation/core/Equatable.h.  Such a class has the shape of a holder of a
 // secret: no copy and no move of it is a plain copy of its bytes, and its end
-// clears its value.  A class of a secret with a trivial copy, a trivial
-// assignment or the trivial copy of its bytes stops the build here, as a
-// linear class with no linear shape does (foundation/Linear.h).  So no reader
-// of HoldsSecret gets an answer for it.  Complexity: constant.
+// clears its value.  A class of a secret with no such shape stops the build
+// here (check_secret_shape_ of foundation/core/TypeParts.h), so no reader of
+// HoldsSecret gets an answer for it.  Complexity: constant.
 [[nodiscard]] consteval bool is_secret_class_(std::meta::info type) {
     if (!::foundation::reflect::carries_annotation(type, ^^secret_payload)) return false;
-    if (std::meta::is_trivially_copyable_type(type) || std::meta::is_trivially_copy_constructible_type(type)
-        || std::meta::is_trivially_copy_assignable_type(type)) {
-        ::foundation::reflect::refuse_at_compile_time(
-            u8"secret_payload: a class carries the annotation secret_payload and has a trivial copy, so a copy of its "
-            u8"bytes leaves a second secret in memory that no holder clears.  Delete its copy, and give it a move that "
-            u8"clears the source and a destructor that clears the value, as fixy::Secret does.",
-            type);
-    }
+    check_secret_shape_(type);
     return true;
 }
 
