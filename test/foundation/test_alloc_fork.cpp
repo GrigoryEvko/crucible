@@ -31,6 +31,8 @@
 
 #include <cstdint>
 
+#include "this_cpu.h"
+
 namespace {
 
 namespace alloc = ::foundation::alloc;
@@ -62,10 +64,12 @@ void child_of_a_fork_during_the_init_ends(TestRunnerCtx const& test) {
 [[nodiscard]] ::foundation::core::Alloc grant_alloc() noexcept { return ::foundation::effects::testing::test().alloc; }
 
 // Claims a heap on a thread of the thread door, which ends and leaves the heap
-// on the orphan stack of its node.
-[[nodiscard]] bool claim_on_an_ended_thread() noexcept {
+// on the orphan stack of its node.  The options name one CPU for the parent and its
+// child, so a claim of the child finds each orphan of the parent that a repair
+// forgot.
+[[nodiscard]] bool claim_on_an_ended_thread(::fixy::thread::ThreadOptions const& one_cpu) noexcept {
     ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
-    auto const values = ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, [] noexcept {
+    auto const values = ::fixy::thread::run_joined(bg, one_cpu, [] noexcept {
                             return !alloc::is_sentinel(alloc::claim_thread_heap(grant_alloc()));
                         }).expect("the host starts the thread of the test");
     return values.at(::fixy::index<0>());
@@ -75,16 +79,18 @@ void child_of_a_fork_during_the_init_ends(TestRunnerCtx const& test) {
 // holds its own heap alone, and a thread of the child takes a fresh slot, not
 // the orphan that a thread of the parent left.
 void child_hook_repairs_at_the_fork(TestRunnerCtx const& test) {
+    ::fixy::thread::ThreadOptions const one_cpu = options_on_this_cpu();
     CRUCIBLE_TEST_ASSERT(test, !alloc::is_sentinel(alloc::claim_thread_heap(grant_alloc())));
-    CRUCIBLE_TEST_ASSERT(test, claim_on_an_ended_thread());
+    CRUCIBLE_TEST_ASSERT(test, claim_on_an_ended_thread(one_cpu));
     std::uint32_t const taken = alloc::alloc_root_.claimed_heaps();
     CRUCIBLE_TEST_ASSERT(test, alloc::alloc_root_.repairs() == 0);
     expect_dies(
         test,
-        [taken] noexcept {
+        [taken, one_cpu] noexcept {
             TestRunnerCtx const child{::foundation::effects::testing::test()};
             CRUCIBLE_TEST_ASSERT(child, alloc::alloc_root_.repairs() == 1 && alloc::alloc_root_.live_heaps() == 1);
-            CRUCIBLE_TEST_ASSERT(child, claim_on_an_ended_thread() && alloc::alloc_root_.claimed_heaps() == taken + 1);
+            CRUCIBLE_TEST_ASSERT(child, claim_on_an_ended_thread(one_cpu));
+            CRUCIBLE_TEST_ASSERT(child, alloc::alloc_root_.claimed_heaps() == taken + 1);
             ::foundation::core::fatal("the child repaired at the fork");
         },
         "the child repaired at the fork");
@@ -94,16 +100,21 @@ void child_hook_repairs_at_the_fork(TestRunnerCtx const& test) {
 // A child that reads a wiped canary, as a fork with no hook leaves it, repairs
 // at its next claim.
 void wiped_canary_repairs_at_the_next_claim(TestRunnerCtx const& test) {
+    ::fixy::thread::ThreadOptions const one_cpu = options_on_this_cpu();
     std::uint32_t const taken = alloc::alloc_root_.claimed_heaps();
     expect_dies(
         test,
-        [taken] noexcept {
+        [taken, one_cpu] noexcept {
             TestRunnerCtx const child{::foundation::effects::testing::test()};
+            // The orphan of the first thread is there when the canary reads wiped, so
+            // the claim of the second one must not get it.
+            CRUCIBLE_TEST_ASSERT(child, claim_on_an_ended_thread(one_cpu));
+            CRUCIBLE_TEST_ASSERT(child, alloc::alloc_root_.claimed_heaps() == taken + 1);
             ::foundation::heap::RootTesting::wipe_canary(::foundation::effects::testing::test());
             CRUCIBLE_TEST_ASSERT(child, alloc::alloc_root_.repairs() == 1);
-            CRUCIBLE_TEST_ASSERT(child, claim_on_an_ended_thread());
+            CRUCIBLE_TEST_ASSERT(child, claim_on_an_ended_thread(one_cpu));
             CRUCIBLE_TEST_ASSERT(child,
-                                 alloc::alloc_root_.repairs() == 2 && alloc::alloc_root_.claimed_heaps() == taken + 1);
+                                 alloc::alloc_root_.repairs() == 2 && alloc::alloc_root_.claimed_heaps() == taken + 2);
             ::foundation::core::fatal("the child repaired at its claim");
         },
         "the child repaired at its claim");
