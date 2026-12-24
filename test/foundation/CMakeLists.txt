@@ -7372,6 +7372,17 @@ foundation_neg_compile_test(neg_core_oracle_cell_check_with_temporary_site
   "use of deleted function .void foundation::core::detail::OracleCellOf<T, (IsChecked|false)>::require\\(Holds&&, foundation::core::OracleKind, foundation::core::Site&&\\) const"
   "a check of an oracle takes no Site that its call builds")
 
+# The take of cache lines by the last reader: it changes no byte, and it takes neither a
+# view of const elements nor a view of atomic cells.
+foundation_test(test_core_own_lines)
+target_link_libraries(test_core_own_lines PRIVATE fixy)
+foundation_neg_compile_test(neg_core_own_lines_of_a_const_view
+  "no matching function for call to .own_lines\\(foundation::core::View<const int, 4>\\)"
+  ".foundation::core::View<const int, 4>. is not derived from .foundation::core::ViewMut<T, Brand, Extent>")
+foundation_neg_compile_test(neg_core_own_lines_of_atomic_cells
+  "no matching function for call to .own_lines\\(.anonymous.::Cells\\)"
+  "required for the satisfaction of .OwnableElement<T>. .with T = foundation::core::Atomic<long unsigned int, void>")
+
 # The count of the lends of an owner: the lends nest, and a word of one byte
 # ends the process at the lend that it cannot count.  A lend comes from a named
 # count, and it does not copy.

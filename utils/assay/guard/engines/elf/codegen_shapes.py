@@ -1550,6 +1550,10 @@ PROBES: tuple[Probe, ...] = (
         "for each element, with no call and no loop",
     ),
     Probe(
+        "own_lines_run",
+        "the take of the lines of a run is a loop with one load, one store and the step to the next line, with no call",
+    ),
+    Probe(
         "memory_equal_fixed",
         "equal_fixed of a constant count joins the bits that differ in each pair of units and takes one test",
     ),

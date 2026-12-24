@@ -53,6 +53,7 @@
 #include <foundation/core/Immortal.h>
 #include <foundation/core/Keyed.h>
 #include <foundation/core/MemoryRuns.h>
+#include <foundation/core/OwnLines.h>
 #include <foundation/core/Paired.h>
 #include <foundation/core/RecallGate.h>
 #include <foundation/core/RecallSlots.h>
@@ -2122,6 +2123,11 @@ using ::foundation::core::foreign_first;
                                                                      from.size());
 }
 
+// The take of the lines of a run is one load, one store and the step to the next line.
+[[gnu::used]] void own_lines_run(fixy::ViewMut<std::uint32_t, ShapeRunBrand>& run) noexcept {
+    ::foundation::core::own_lines(std::move(run));
+}
+
 // A copy of a short run is one test for each power of two in the count and one
 // move for each element, with no call and no loop.
 [[gnu::used]] void memory_copy_short(fixy::View<std::uint32_t> to, fixy::View<std::uint32_t const> from) noexcept {
@@ -3928,6 +3934,20 @@ typedef std::uint16_t RawStoredWord __attribute__((aligned(1), may_alias));
 
 [[gnu::used]] void memory_copy_run_raw(RawHeap to, RawWindow from) noexcept {
     std::memcpy(to.first, from.first, from.count * sizeof(std::uint32_t));
+}
+
+// One byte of each line, by one load and one store that GCC keeps.
+[[gnu::used]] void own_lines_run_raw(RawHeap& run) noexcept {
+    // The door takes the run by move, which leaves an empty run behind.
+    RawHeap const taken = run;
+    run = RawHeap{nullptr, 0};
+    unsigned char volatile* const first = reinterpret_cast<unsigned char*>(taken.first);
+    std::uintptr_t const address = reinterpret_cast<std::uintptr_t>(taken.first);
+    std::size_t const bytes = taken.count * sizeof(std::uint32_t);
+    for (std::size_t offset = 0; offset < bytes; offset += 64 - (address + offset) % 64) {
+        unsigned char const kept = first[offset];
+        first[offset] = kept;
+    }
 }
 
 // One word, by one load and one store.  GCC joins no volatile access with its
