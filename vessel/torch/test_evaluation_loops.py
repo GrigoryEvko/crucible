@@ -19,7 +19,9 @@ with a twin that no session knows, and counts the replays.
     training   a loop with a backward and a step has a region, with a wrapped
                model and with none, and the calls with no grad after it replay
     teacher    the forwards of a teacher under no_grad belong to the region of
-               the training iteration, with each wrap of the two models
+               the training iteration, with each wrap of the two models.  So
+               do those of a teacher that has a plan from an evaluation loop,
+               and the plan answers the evaluation loop after the training
 """
 
 from __future__ import annotations
@@ -35,7 +37,7 @@ from torch.nn import functional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from crucible_native import CrucibleNative, ReplayOutcome
+from crucible_native import CrucibleNative, ReplayFollow, ReplayOutcome
 
 WIDTH = 8
 CALLS = 60
@@ -337,12 +339,75 @@ def judge_teacher() -> list[str]:
     return problems
 
 
+def distill_in_rounds(is_first: bool, is_wrapped: bool) -> tuple[list[int], list[str]]:
+    """Evaluate a teacher, and train a student on its results, two times.
+
+    Args:
+        is_first: True for a teacher that runs before the student in each iteration
+        is_wrapped: Whether the session wraps the teacher.  A follow then comes
+            after each few calls, and none may take the ops of the training for
+            a divergence of the plan
+
+    Returns:
+        The ops of the region of each training, or 0 for one that the Vigil
+        does not replay, and one line for each problem
+    """
+    student, teacher, twin = Net(3), Net(4), Net(4)
+    optimizer = torch.optim.SGD(student.parameters(), lr=0.01)
+    region_ops, problems = [], []
+
+    def call_teacher(source: torch.Tensor) -> torch.Tensor:
+        """The result of the teacher, compared with the one of its twin."""
+        with torch.no_grad():
+            target = teacher(source)
+            with ctx.unrecorded():
+                if not torch.equal(target, twin(source)):
+                    problems.append("the teacher gives a wrong result")
+        return target
+
+    with CrucibleNative() as ctx:
+        if is_wrapped:
+            ctx.enable_region_replay(teacher, ReplayFollow(every=4))
+        for _ in range(2):
+            replays = ctx.replay_outcomes[ReplayOutcome.DONE]
+            for source in INPUTS:
+                call_teacher(source)
+                ctx.flush()
+            # Each fourth call is a follow.
+            if is_wrapped and ctx.replay_outcomes[ReplayOutcome.DONE] - replays < (CALLS - WARM_CALLS) * 3 // 4:
+                problems.append("the teacher does not replay in an evaluation loop")
+            for source in INPUTS[:20]:
+                target = call_teacher(source) if is_first else None
+                result = student(source)
+                functional.mse_loss(result, call_teacher(source) if target is None else target).backward()
+                optimizer.step()
+                optimizer.zero_grad()
+                ctx.flush()
+            region_ops.append(ctx.active_num_ops() if ctx.is_compiled() else 0)
+        if ctx.follow_counts["follow_divergences"] != 0:
+            problems.append(f"{ctx.follow_counts['follow_divergences']} follows diverge")
+        if ctx.prepare_outcomes[ReplayOutcome.DONE] != int(is_wrapped):
+            problems.append(f"the session prepares {ctx.prepare_outcomes[ReplayOutcome.DONE]} plans for one teacher")
+    return region_ops, problems
+
+
+def judge_planned_teacher(is_first: bool) -> list[str]:
+    """Compare the regions of a training with a teacher that has a plan with those of a teacher that no one wrapped."""
+    plain, _ = distill_in_rounds(is_first, is_wrapped=False)
+    found, problems = distill_in_rounds(is_first, is_wrapped=True)
+    if found != plain or 0 in found:
+        problems.append(f"the regions of the training have {found} ops, not {plain}")
+    return problems
+
+
 def main(names: list[str]) -> int:
     """Run the named cases, or each case, and return 0 when no case has a problem and each name is a case."""
     torch.set_num_threads(1)
     judges: dict[str, Callable[[], list[str]]] = {name: lambda case=case: judge_loop(case) for name, case in CASES.items()}
     judges |= {"wrapped model in a wrapped model": judge_wrapped_parts, "training": judge_training,
-               "teacher": judge_teacher}
+               "teacher": judge_teacher,
+               "teacher with a plan, before the student": lambda: judge_planned_teacher(is_first=True),
+               "teacher with a plan, after the student": lambda: judge_planned_teacher(is_first=False)}
     chosen = {name: judge for name, judge in judges.items() if not names or name in names}
     has_problem = not chosen.keys() >= set(names)
     if has_problem:

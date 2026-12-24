@@ -1240,14 +1240,14 @@ class ReplayPins:
 
     __slots__ = ("owners", "sizes", "modules", "training", "hooks", "bound", "dicts", "names", "globals", "types",
                  "functions", "codes", "unwatched", "bindings", "cells", "objects", "computes_names", "known",
-                 "reached", "state")
+                 "reached", "plan")
 
     def __init__(self, model: nn.Module, session_hooks: frozenset[int], learned: frozenset[str] = frozenset()) -> None:
         """Pin the state of model, with the ids of the scope hooks that the session owns, and the names that the
         recorders of its earlier forwards learned (NameRecorder)."""
-        # The pinned state that the prepare got (pinned_state), or None before
-        # it.  Each replay gives it back, so it names the plan of the caller.
-        self.state: tuple[tuple[Any, ...], ...] | None = None
+        # The plan of the replay module that a prepare built with these pins, or
+        # None before it.
+        self.plan: Any = None
         self.owners: list[tuple[dict, str, Any]] = []
         # The count of the entries of each owner dict, so an added entry, such
         # as a layer appended to a Sequential, fails the check too.

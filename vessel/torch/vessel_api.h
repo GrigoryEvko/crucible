@@ -490,11 +490,15 @@ enum {
     // class torch.Tensor that is a known value of the region, such as a tuple,
     // a dict, a parameter or a tensor that the module kept.
     CRUCIBLE_REPLAY_OUTPUT = 5,
-    // The cursor of the Vigil is not at the start of its region, so the
-    // forward does not start where the region starts.
+    // The call is a part of an iteration that began before it, such as the
+    // forward of a teacher in a training loop, so its ops belong to the region
+    // of the iteration.  Or the forward before it raised an error, and the
+    // Vigil still stands inside its region.  The plan stays, and it can answer a
+    // later call.
     CRUCIBLE_REPLAY_PHASE = 6,
-    // No plan of the Vigil is the plan of its active region: the caller runs
-    // the forward eagerly and prepares a plan again.
+    // The plan can answer no more: a watched object changed after its prepare,
+    // or the plan ended.  The caller runs the forward eagerly and prepares a
+    // plan again.
     CRUCIBLE_REPLAY_STALE = 7,
     // A state of the thread changes the ops that PyTorch runs: a mode of
     // __torch_function__ or __torch_dispatch__, autocast, a transform of
@@ -533,7 +537,11 @@ enum {
     // No follow compared the plan on other inputs than those of its prepare,
     // and the input bytes of the call are other ones.  No op ran, and the
     // caller sends the call to a follow.
-    CRUCIBLE_REPLAY_UNPROVEN = 15
+    CRUCIBLE_REPLAY_UNPROVEN = 15,
+    // The process holds the most plans that it can hold (kPlanPlaces of
+    // replay_api.h).  The end of a plan gives its place back, so a later
+    // prepare can build one.
+    CRUCIBLE_REPLAY_NO_PLACE = 16
 };
 
 // Extended dispatch with scalar arguments and op flags, with its arguments in

@@ -134,9 +134,10 @@ program that ran it.
                   bytes finds it, and the caller gets the eager result
     follow after ops of the script
                   ops of the script between two forwards leave the region of the
-                  Vigil as it is.  An op after a forward in grad mode makes the
-                  Vigil replay no region for a time.  A follow in that time
-                  compares the bits alone and counts no divergence
+                  Vigil as it is.  A forward in grad mode has no exit, so the
+                  next call can belong to its iteration: it runs eagerly and
+                  keeps the plan.  The call after it is a follow with no
+                  divergence
     batch norm    batch_norm in training mode on the buffers of the module
                   writes the running statistics through native_batch_norm,
                   whose schema states no write, so the prepare refuses with
@@ -978,8 +979,9 @@ print("the child ended", flush=True)
 
 # Ops of the script right before a follow belong to no forward, so the Vigil
 # keeps its region.  A forward in grad mode has no exit, so the Vigil diverges at
-# an op after it, and it replays no region while the eager forward of the next
-# follow runs.
+# an op after it.  The next call can then be the one of a teacher in the same
+# iteration, so it runs eagerly with the outcome PHASE and keeps the plan.  The
+# call after it is a follow again.
 FOLLOW_AFTER_OPS = PRELUDE + """
 class Net(Linear):
     def forward(self, x):
@@ -998,8 +1000,11 @@ with CrucibleNative() as ctx:
             model(inputs).exp()
         print(f"the Vigil replays no region: {not ctx.is_compiled()}", flush=True)
         model(inputs)
+        print(f"the next call has the outcome PHASE: {ctx.replay_outcomes[ReplayOutcome.PHASE] == 1}", flush=True)
+        model(inputs)
     after = ctx.replay_counts()
-    print(f"the two calls are follows: {after['follow_calls'] - before['follow_calls'] == 2}", flush=True)
+    print(f"the two other calls are follows: {after['follow_calls'] - before['follow_calls'] == 2}", flush=True)
+    print(f"the plan stays: {ctx.prepare_outcomes[ReplayOutcome.DONE] == 1}", flush=True)
     print(f"no follow diverged: {after['follow_divergences'] == 0}", flush=True)
 print("the child ended", flush=True)
 """
@@ -1719,7 +1724,9 @@ CASES = {
                                 "the follow finds the wrong plan: True")),
     "follow after ops of the script": (FOLLOW_AFTER_OPS, ("the Vigil keeps its region: True",
                                                           "the Vigil replays no region: True",
-                                                          "the two calls are follows: True",
+                                                          "the next call has the outcome PHASE: True",
+                                                          "the two other calls are follows: True",
+                                                          "the plan stays: True",
                                                           "no follow diverged: True")),
     "batch norm eval": (BATCH_NORM_EVAL, ("the session replays: True", "the outcome is DONE: True",
                                           "the replay gives the bits of eager: True")),

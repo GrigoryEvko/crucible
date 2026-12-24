@@ -1,0 +1,485 @@
+#!/usr/bin/env python3
+"""Each wrapped model has a plan of its own, and the plan ends with the model.
+
+The plan is an object of the replay module that the forward of the model owns,
+and the garbage collector of Python sees what it holds (PlanObject of
+replay_module.cpp).
+
+    turns      models of different depths take turns, each one replays, and
+               each result is the one of a twin that no session knows.  More
+               models than the cache of the Vigil holds regions get a plan too.
+               A model whose region left the cache replays, because its plan
+               holds copies
+    dropped    a model that the program drops goes at the next collection, with
+               its weights and its plan: with a plan and with none, refused,
+               attached, and in a cycle of the program
+    after      600 models one after the other in one session each replay, and no
+               result is the one of an earlier model
+    running    the kernel of a replay runs Python code that drops the model,
+               ends its wrap, or collects the garbage, also on another thread.
+               The replay gives the right result, and the plan goes after it
+    threads    a collection on another thread ends the watch there, and the
+               thread of the session drops the plan at its next prepare, or at
+               the end of the session
+    ended      disable_region_replay ends the plan at once, and a kept forward
+               of the session runs eagerly
+    full       a session wraps 255 models, and the process holds 256 plans.  A
+               model past each limit is refused, with its reason and no record,
+               and a wrap after the end of another one gets its place
+"""
+
+from __future__ import annotations
+
+import gc
+import sys
+import threading
+import weakref
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import torch
+from torch import nn
+from torch.nn import functional
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from crucible_native import MOST_WRAPPED_MODELS, CrucibleNative, ReplayOutcome, attach
+
+WIDTH = 8
+WARM_CALLS = 24
+CALLS = 48
+# The most plans of a process (kPlanPlaces of replay_api.h).
+PLACES = 256
+# The models that a session wraps one after the other, and the calls of each one.
+SERIAL_MODELS = 600
+SERIAL_CALLS = 8
+INPUTS = [torch.randn(4, WIDTH, generator=torch.Generator().manual_seed(700 + call)) for call in range(CALLS)]
+
+
+class HookKernel:
+    """The kernel of the op hook::call, which gives the negative of its source.
+
+    Its call is a function of C++, so the trace of a verify sees no Python code
+    in it, and a model with the op gets a plan.  set_hook puts Python code in
+    its place for one call.
+    """
+
+    __call__ = staticmethod(torch.neg)
+
+    @classmethod
+    def set_hook(cls, act: Callable[[], None]) -> None:
+        """Let the next call run act first."""
+
+        def run(source: torch.Tensor) -> torch.Tensor:
+            """Put the function of C++ back, run act, and give the negative of the source."""
+            cls.end_hook()
+            act()
+            return torch.neg(source)
+
+        cls.__call__ = staticmethod(run)
+
+    @classmethod
+    def end_hook(cls) -> None:
+        """Put the function of C++ back."""
+        cls.__call__ = staticmethod(torch.neg)
+
+
+LIBRARY = torch.library.Library("hook", "DEF")
+LIBRARY.define("call(Tensor source) -> Tensor")
+LIBRARY.impl("call", HookKernel(), "CPU")
+
+
+class Net(nn.Module):
+    """Some linear layers with a relu after each one but the last."""
+
+    def __init__(self, seed: int, depth: int = 2) -> None:
+        """Make the layers from the seed."""
+        super().__init__()
+        torch.manual_seed(seed)
+        self.layers = nn.ModuleList(nn.Linear(WIDTH, WIDTH) for _ in range(depth))
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """Run the layers."""
+        for layer in self.layers[:-1]:
+            source = functional.relu(layer(source))
+        return self.layers[-1](source)
+
+
+class HookedNet(Net):
+    """A net that runs the op with the hook between its layers."""
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """Run the first layer, the op and the last layer."""
+        return self.layers[1](torch.ops.hook.call(self.layers[0](source)))
+
+
+class RefusedNet(Net):
+    """A net that a replay refuses, because its forward writes a number."""
+
+    calls = 0
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """Count the call, and run the layers."""
+        self.calls += 1
+        return super().forward(source)
+
+
+def watch_memory(model: Net) -> weakref.ref[Any]:
+    """Put a weight on the memory of an array into the model, and give a weak reference to the array.
+
+    A weak reference to a parameter dies with the collection, also when a plan
+    of the library still holds its tensor.  The array goes only when the storage
+    of the weight goes.
+    """
+    array = model.layers[0].weight.detach().numpy().copy()
+    model.layers[0].weight = nn.Parameter(torch.from_numpy(array))
+    return weakref.ref(array)
+
+
+def count_plans(ctx: CrucibleNative) -> int:
+    """The plans of the process."""
+    return ctx.replay_counts()["plans"]
+
+
+def warm(ctx: CrucibleNative, model: nn.Module, calls: int = WARM_CALLS) -> None:
+    """Call the model until it can replay."""
+    for source in INPUTS[:calls]:
+        model(source)
+        ctx.flush()
+
+
+def judge_turns(depths: tuple[int, ...]) -> list[str]:
+    """Call some models in turns, compare each result, and count the replays of the second half."""
+    models, twins = [Net(seed, depth) for seed, depth in enumerate(depths)], [
+        Net(seed, depth) for seed, depth in enumerate(depths)]
+    problems = []
+    with CrucibleNative() as ctx, torch.no_grad():
+        for model in models:
+            ctx.enable_region_replay(model)
+        for call, source in enumerate(INPUTS):
+            if call == CALLS // 2:
+                replays = ctx.replay_outcomes[ReplayOutcome.DONE]
+            for model, twin in zip(models, twins, strict=True):
+                result = model(source)
+                result.argmax(-1)
+                ctx.flush()
+                if not torch.equal(result, twin(source)):
+                    problems.append("a call gives a wrong result")
+        replays = ctx.replay_outcomes[ReplayOutcome.DONE] - replays
+        if count_plans(ctx) != len(models):
+            problems.append(f"{count_plans(ctx)} plans for {len(models)} models")
+        if replays != len(models) * CALLS // 2:
+            problems.append(f"{replays} replays in {len(models) * CALLS // 2} calls")
+        if ctx.follow_counts["follow_divergences"] != 0:
+            problems.append("a follow diverges")
+    return problems
+
+
+def judge_left_region() -> list[str]:
+    """Replay a model after ten other models filled the cache of the Vigil with their regions."""
+    model, twin = Net(1, 2), Net(1, 2)
+    others = [Net(seed, 3 + seed) for seed in range(10)]
+    problems = []
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        warm(ctx, model)
+        for other in others:
+            ctx.enable_region_replay(other)
+            warm(ctx, other)
+        replays = ctx.replay_outcomes[ReplayOutcome.DONE]
+        for source in INPUTS:
+            if not torch.equal(model(source), twin(source)):
+                problems.append("a call gives a wrong result")
+        if ctx.replay_outcomes[ReplayOutcome.DONE] - replays < CALLS - 2:
+            problems.append("the model does not replay after its region left the cache")
+    return problems
+
+
+def judge_dropped(make: Callable[[], nn.Module], calls: int = WARM_CALLS, has_cycle: bool = False,
+                  is_attached: bool = False, is_wrapped: bool = True) -> list[str]:
+    """Drop a model, collect the garbage, and look for the model, a weight and the plan."""
+    model = make()
+    if has_cycle:
+        model.__dict__["owner"] = {"model": model}
+    held, weight = weakref.ref(model), watch_memory(model)
+    problems = []
+    session = attach(model) if is_attached else CrucibleNative()
+    with session as ctx, torch.no_grad():
+        plans = count_plans(ctx)
+        if is_wrapped:
+            ctx.enable_region_replay(model)
+        warm(ctx, model, calls)
+        has_plan = count_plans(ctx) > plans
+        if has_plan != (is_wrapped and calls == WARM_CALLS and not isinstance(model, RefusedNet)):
+            problems.append(f"the model {'has' if has_plan else 'has no'} plan before the drop")
+        del model
+        gc.collect()
+        if held() is not None:
+            problems.append("the model lives after the collection")
+        if weight() is not None:
+            problems.append("the memory of a weight lives after the collection")
+        if count_plans(ctx) != plans:
+            problems.append("the plan lives after the collection")
+        # The session goes on with another model.
+        other, twin = Net(5), Net(5)
+        ctx.enable_region_replay(other)
+        for source in INPUTS:
+            if not torch.equal(other(source), twin(source)):
+                problems.append("a later model gives a wrong result")
+            ctx.flush()
+    return problems
+
+
+def judge_running(act: Callable[[CrucibleNative, list[nn.Module]], None], ends_plan: bool) -> list[str]:
+    """Run act in a kernel of a replay, compare the result, and look for the plan after it."""
+    models, twin = [HookedNet(1)], HookedNet(1)
+    problems = []
+    with CrucibleNative() as ctx, torch.no_grad():
+        plans = count_plans(ctx)
+        ctx.enable_region_replay(models[0])
+        warm(ctx, models[0])
+        right = twin(INPUTS[0])
+        forward = models[0].forward
+        replays = ctx.replay_outcomes[ReplayOutcome.DONE]
+        runs = []
+
+        def hook() -> None:
+            """Run act, and note it."""
+            runs.append(True)
+            act(ctx, models)
+
+        HookKernel.set_hook(hook)
+        result = forward(INPUTS[0])
+        HookKernel.end_hook()
+        if not runs or ctx.replay_outcomes[ReplayOutcome.DONE] != replays + 1:
+            problems.append("the act does not run in a replay")
+        if not torch.equal(result, right):
+            problems.append("the replay gives a wrong result")
+        del forward
+        gc.collect()
+        if (count_plans(ctx) == plans) != ends_plan:
+            problems.append(f"the plan {'lives' if ends_plan else 'is gone'} after the replay")
+        if not torch.equal(HookedNet(1)(INPUTS[1]), twin(INPUTS[1])):
+            problems.append("a later forward gives a wrong result")
+    return problems
+
+
+def drop_model(_ctx: CrucibleNative, models: list[nn.Module]) -> None:
+    """Drop the model, and collect the garbage."""
+    models.clear()
+    gc.collect()
+
+
+def end_wrap(ctx: CrucibleNative, models: list[nn.Module]) -> None:
+    """End the replay of the model."""
+    ctx.disable_region_replay(models[0])
+
+
+def call_and_end_wrap(ctx: CrucibleNative, models: list[nn.Module]) -> None:
+    """Call the model inside its own replay, and then end its replay."""
+    result = models[0](INPUTS[1])
+    if not torch.equal(result, HookedNet(1)(INPUTS[1])):
+        raise AssertionError("a call of the model inside its replay gives a wrong result")
+    ctx.disable_region_replay(models[0])
+
+
+def collect_elsewhere(_ctx: CrucibleNative, _models: list[nn.Module]) -> None:
+    """Collect the garbage on another thread."""
+    thread = threading.Thread(target=gc.collect)
+    thread.start()
+    thread.join()
+
+
+def judge_one_after_the_other() -> list[str]:
+    """Wrap, call and drop many more models than a session has numbers, and look at each result and each replay.
+
+    The program collects no garbage itself.  Two models in a row have other
+    weights, and half of them have another depth.  So an output, a plan or a
+    region of an old model shows as a wrong result or as a missing replay.
+    """
+    problems = []
+    with CrucibleNative() as ctx, torch.no_grad():
+        plans = count_plans(ctx)
+        for seed in range(SERIAL_MODELS):
+            model, twin = Net(seed, 2 + seed % 2), Net(seed, 2 + seed % 2)
+            ctx.enable_region_replay(model)
+            replays = ctx.replay_outcomes[ReplayOutcome.DONE]
+            for call, source in enumerate(INPUTS[:SERIAL_CALLS]):
+                if not torch.equal(model(source), twin(source)):
+                    problems.append(f"model {seed} gives a wrong result")
+                # Half of the models end with their last ops still in the ring.
+                if seed % 4 < 2 or call < SERIAL_CALLS - 1:
+                    ctx.flush()
+            if ctx.replay_outcomes[ReplayOutcome.DONE] == replays:
+                problems.append(f"model {seed} does not replay")
+            del model
+        gc.collect()
+        if count_plans(ctx) != plans or ctx.follow_counts["follow_divergences"] != 0:
+            problems.append(f"{count_plans(ctx) - plans} plans live after their models, and "
+                            f"{ctx.follow_counts['follow_divergences']} follows diverge")
+        if ctx.diverged_count() != 0:
+            problems.append(f"the Vigil diverges {ctx.diverged_count()} times")
+    return problems
+
+
+def judge_other_thread(has_later_model: bool) -> list[str]:
+    """Drop a model, collect it on another thread, and prepare a plan of another model, or end the session."""
+    model, other, twin = Net(1), Net(2), Net(2)
+    held, weight = weakref.ref(model), watch_memory(model)
+    problems = []
+    with CrucibleNative() as ctx, torch.no_grad():
+        plans = count_plans(ctx)
+        ctx.enable_region_replay(model)
+        warm(ctx, model)
+        gc.disable()
+        try:
+            del model
+            collect_elsewhere(ctx, [])
+        finally:
+            gc.enable()
+        if held() is not None:
+            problems.append("the model lives after the collection")
+        if count_plans(ctx) != plans + 1 or weight() is None:
+            problems.append("another thread drops the plan of the library")
+        if has_later_model:
+            ctx.enable_region_replay(other)
+            for source in INPUTS:
+                if not torch.equal(other(source), twin(source)):
+                    problems.append("a later model gives a wrong result")
+                ctx.flush()
+            gc.collect()
+            if count_plans(ctx) != plans + 1:
+                problems.append("the thread of the session keeps the place of the dropped model")
+    if weight() is not None or count_plans(ctx) != plans:
+        problems.append("the thread of the session keeps the plan of the dropped model")
+    return problems
+
+
+def judge_ended() -> list[str]:
+    """End the replay of one of two models, and call both, one also through a kept forward."""
+    models, twins = [Net(1), Net(2)], [Net(1), Net(2)]
+    names = set(vars(twins[0]))
+    problems = []
+    with CrucibleNative() as ctx, torch.no_grad():
+        plans = count_plans(ctx)
+        for model in models:
+            ctx.enable_region_replay(model)
+            warm(ctx, model)
+        kept = models[0].forward
+        ctx.disable_region_replay(models[0])
+        ctx.disable_region_replay(models[0])
+        if count_plans(ctx) != plans + 1 or set(vars(models[0])) != names:
+            problems.append("the end of the wrap leaves a plan or an entry")
+        for source in INPUTS:
+            replays = ctx.replay_outcomes[ReplayOutcome.DONE]
+            results = [models[0](source), kept(source)]
+            if ctx.replay_outcomes[ReplayOutcome.DONE] != replays:
+                problems.append("a model with no wrap replays")
+            if not all(torch.equal(result, twins[0](source)) for result in results):
+                problems.append("a model with no wrap gives a wrong result")
+            if not torch.equal(models[1](source), twins[1](source)):
+                problems.append("the other model gives a wrong result")
+        if ctx.replay_outcomes[ReplayOutcome.DONE] < CALLS:
+            problems.append("the end of one wrap stops the replays of the other model")
+        ctx.enable_region_replay(models[0])
+        warm(ctx, models[0])
+        if count_plans(ctx) != plans + 2:
+            problems.append("a new wrap of the model gets no plan")
+    return problems
+
+
+def judge_past_limit(ctx: CrucibleNative, make: Callable[[], Net], reason: str) -> list[str]:
+    """Wrap a model past a limit, and look at its results, its gate of the record and its reason."""
+    late, twin = make(), make()
+    problems = []
+    ctx.enable_region_replay(late)
+    for call, source in enumerate(INPUTS):
+        if not torch.equal(late(source), twin(source)):
+            problems.append("the model past the limit gives a wrong result")
+        ctx.flush()
+        if call >= WARM_CALLS and torch._C._dispatch_tls_is_dispatch_key_included(ctx._dispatch_key):
+            problems.append("the session records the model past the limit")
+    if ctx.replay_refusal is None or reason not in ctx.replay_refusal:
+        problems.append(f"the refusal is {ctx.replay_refusal!r}")
+    return problems
+
+
+def judge_full() -> list[str]:
+    """Wrap one model more than a session has numbers, and one more than the process has plans, and end a wrap."""
+    problems = []
+    with CrucibleNative() as ctx, torch.no_grad():
+        models = [Net(seed) for seed in range(MOST_WRAPPED_MODELS)]
+        for model in models:
+            ctx.enable_region_replay(model)
+            warm(ctx, model, 8)
+        if count_plans(ctx) != MOST_WRAPPED_MODELS:
+            problems.append(f"{count_plans(ctx)} plans, not {MOST_WRAPPED_MODELS}")
+        problems += judge_past_limit(ctx, lambda: Net(999), f"wraps {MOST_WRAPPED_MODELS} other models")
+
+        # The end of a wrap gives its number to the next one.
+        ctx.disable_region_replay(models[0])
+        late, twin = Net(999), Net(999)
+        ctx.enable_region_replay(late)
+        warm(ctx, late, 8)
+        replays = ctx.replay_outcomes[ReplayOutcome.DONE]
+        if not torch.equal(late(INPUTS[0]), twin(INPUTS[0])) or ctx.replay_outcomes[ReplayOutcome.DONE] == replays:
+            problems.append("the model gets no plan after the end of another wrap")
+        if not torch.equal(models[-1](INPUTS[0]), Net(MOST_WRAPPED_MODELS - 1)(INPUTS[0])):
+            problems.append("the last model gives a wrong result")
+
+        # A second session takes the last plans of the process.
+        with CrucibleNative() as other:
+            for seed in range(PLACES - MOST_WRAPPED_MODELS):
+                models.append(Net(2000 + seed))
+                other.enable_region_replay(models[-1])
+                warm(other, models[-1], 8)
+            if count_plans(other) != PLACES:
+                problems.append(f"{count_plans(other)} plans, not {PLACES}")
+            problems += judge_past_limit(other, lambda: Net(998), f"holds {PLACES} plans")
+    return problems
+
+
+CASES: dict[str, Callable[[], list[str]]] = {
+    "two models in turns": lambda: judge_turns((2, 3)),
+    "models of one architecture in turns": lambda: judge_turns((2, 2, 2)),
+    "9 models in turns": lambda: judge_turns(tuple(range(2, 11))),
+    "17 models in turns": lambda: judge_turns(tuple(range(2, 19))),
+    "24 models in turns": lambda: judge_turns(tuple(range(2, 26))),
+    "region that left the cache": judge_left_region,
+    "dropped with a plan": lambda: judge_dropped(lambda: Net(1)),
+    "dropped with no plan": lambda: judge_dropped(lambda: Net(1), calls=1),
+    "dropped before a call": lambda: judge_dropped(lambda: Net(1), calls=0),
+    "dropped after a refusal": lambda: judge_dropped(lambda: RefusedNet(1)),
+    "dropped in a cycle": lambda: judge_dropped(lambda: Net(1), has_cycle=True),
+    "dropped after an attach": lambda: judge_dropped(lambda: Net(1), is_attached=True, is_wrapped=False),
+    "dropped after an attach and a wrap": lambda: judge_dropped(lambda: Net(1), is_attached=True),
+    "model dropped in its replay": lambda: judge_running(drop_model, ends_plan=True),
+    "models one after the other": judge_one_after_the_other,
+    "wrap ended in its replay": lambda: judge_running(end_wrap, ends_plan=True),
+    "call and end of the wrap in a replay": lambda: judge_running(call_and_end_wrap, ends_plan=True),
+    "collection on another thread in a replay": lambda: judge_running(collect_elsewhere, ends_plan=False),
+    "collection on another thread": lambda: judge_other_thread(has_later_model=True),
+    "collection on another thread before the end of the session": lambda: judge_other_thread(has_later_model=False),
+    "end of a wrap": judge_ended,
+    "full process": judge_full,
+}
+
+
+def main(names: list[str]) -> int:
+    """Run the named cases, or each case, and return 0 when no case has a problem."""
+    torch.set_num_threads(1)
+    chosen: dict[str, Any] = {name: judge for name, judge in CASES.items() if not names or name in names}
+    has_problem = False
+    for name, judge in chosen.items():
+        for problem in dict.fromkeys(judge()):
+            has_problem = True
+            print(f"  FAIL: {name}: {problem}", flush=True)
+        gc.collect()
+    if not has_problem:
+        print(f"test_model_plans: each of the {len(chosen)} cases passed", flush=True)
+    return int(has_problem)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

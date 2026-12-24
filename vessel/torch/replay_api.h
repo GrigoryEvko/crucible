@@ -30,6 +30,7 @@
 
 #include <ATen/core/Tensor.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
 
@@ -58,6 +59,14 @@ struct ReplayStatus {
     uint32_t pad2 = 0;
 };
 
+// The most plans of a process at one time.  A plan holds a reference of each
+// weight of its model, so the count bounds the models and not their memory.
+inline constexpr std::size_t kPlanPlaces = 256;
+
+// The place of a plan among the plans of the process.  The replay module gives
+// a place to one plan at a time.
+using PlanPlace = ::fixy::Index<kPlanPlaces>;
+
 // What the followed forward did with the default generator of the CPU.  The
 // caller compares the state of the generator before the forward with the state
 // after it, and equal states give none.
@@ -85,19 +94,20 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[replay-calls-aten-kernels-region]: the replay
 // gave the returned tensor during the watch of its outputs.  draws tells what
 // that forward did with the generator, and an op that can draw gives the outcome
 // RANDOM for a forward that drew.  The plan keeps a reference of each bound
-// tensor.  Each outcome other than DONE leaves the handle with no plan.
-CRUCIBLE_API ReplayStatus prepare_replay(CrucibleHandle handle, std::span<at::Tensor const> bound,
+// tensor.  Each outcome other than DONE leaves the place with no plan.
+CRUCIBLE_API ReplayStatus prepare_replay(CrucibleHandle handle, PlanPlace place, std::span<at::Tensor const> bound,
                                          std::span<at::Tensor const> args, at::Tensor const& returned,
                                          ForwardDraws draws) noexcept;
 
-// One forward through the plan of handle for the tensor arguments args.  With
+// One forward through the plan at place for the tensor arguments args.  A place
+// with no plan, or with the plan of another handle, gives STALE.  With
 // the outcome DONE, result holds the tensor of the value that the followed
 // forward returned.  Each other outcome leaves result undefined, and wrote no
 // argument, no parameter and no buffer.  A plan that no follow proved gives
 // UNPROVEN for the use answer when the input bytes are not those of the
 // prepare.
-CRUCIBLE_API ReplayStatus run_replay(CrucibleHandle handle, std::span<at::Tensor const> args, ReplayUse use,
-                                     at::Tensor& result) noexcept;
+CRUCIBLE_API ReplayStatus run_replay(CrucibleHandle handle, PlanPlace place, std::span<at::Tensor const> args,
+                                     ReplayUse use, at::Tensor& result) noexcept;
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
@@ -112,12 +122,26 @@ enum class OutputWatch : uint8_t {
 // reads, and ends it after.
 CRUCIBLE_API uint32_t set_output_watch(CrucibleHandle handle, OutputWatch watch) noexcept;
 
+// The handle status, and the content hash of the region that the next forward
+// of a wrapped module replays in the Vigil, or 0 when the Vigil records it.
+struct ModelRegion {
+    uint64_t content_hash = 0;
+    uint32_t handle_status = 0;
+    uint32_t pad0 = 0;
+};
+
+// The region of the wrapped module with the number model
+// (Vigil::find_region_of_model).  The caller stands between two forwards.
+CRUCIBLE_API ModelRegion region_of_model(CrucibleHandle handle, uint8_t model) noexcept;
+
 // The mark that an eager call of a wrapped module gives the Vigil: its entry,
-// or its exit with a result or with an error.
+// or its exit with a result or with an error.  The mark forgotten tells that the
+// wrap of the module ended, so its number can go to another module.
 enum class ForwardMark : uint8_t {
     entry,
     returned,
     raised,
+    forgotten,
 };
 
 // Who reads the ops of the program between the exit of a forward and the next
@@ -135,6 +159,8 @@ enum class OpsAfterExit : uint8_t {
 // handle status.  An entry also gives the Vigil the eager word of the thread,
 // because a region that the last exit paused goes on at it.  The caller gives
 // no exit to a forward whose iteration goes on after it.
+//
+// The mark forgotten calls Vigil::forget_model, and leaves the gate as it is.
 //
 // An entry opens the gate of the record of the thread: each op reaches the
 // Vigil.  An exit closes it when nobody reads the ops after it: after is
@@ -167,8 +193,11 @@ schema_name_of(crucible::SchemaHash schema_hash) noexcept;
 // one of its prepare.
 CRUCIBLE_API bool has_plain_dispatch_state() noexcept;
 
-// Drops the plan of handle, and gives the handle status.
-CRUCIBLE_API uint32_t drop_replay(CrucibleHandle handle) noexcept;
+// Drops the plan at place, which a prepare for handle put there, and gives the
+// handle status.  LIVE and STALE mean that the plan is gone: a plan whose Vigil
+// ended belongs to no thread.  Each other status, such as WRONG_THREAD, leaves
+// the plan where it is.  The caller holds the GIL.
+CRUCIBLE_API uint32_t drop_replay(CrucibleHandle handle, PlanPlace place) noexcept;
 
 // Drops each plan, also the plan of a Vigil that ended, so no plan holds a
 // tensor after the interpreter ends.  The caller holds the GIL.

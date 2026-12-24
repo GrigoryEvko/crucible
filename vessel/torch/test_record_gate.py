@@ -17,6 +17,8 @@ closed gate an op takes the path of a program with no session.
                unrecorded() still records nothing
     refused    a refused model runs with a closed gate, and the log says that
                the session finds no new region of it
+    unanswered a call with a keyword argument, and one under autocast, run with
+               a closed gate, and later plain calls of the model replay
     training   the first iteration of a training loop after an evaluation loop
                is whole, a step of an optimizer keeps the gate open, and a
                refused teacher is a part of the iteration
@@ -306,6 +308,43 @@ def judge_refused() -> list[str]:
     return problems
 
 
+def call_under_autocast(model: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Call the model with the ops of a lower precision."""
+    with torch.autocast("cpu", torch.bfloat16):
+        return model(source)
+
+
+def judge_unanswered() -> list[str]:
+    """Call a model in the ways that no replay answers, read the gate in its forward, and then let it replay."""
+    calls: dict[str, Callable[[nn.Module, torch.Tensor], torch.Tensor]] = {
+        "with a keyword": lambda model, source: model(source=source),
+        "under autocast": call_under_autocast,
+    }
+    problems = []
+    for name, call in calls.items():
+        with CrucibleNative() as ctx, torch.no_grad():
+            model, twin, gates = Net(1), Net(1), []
+            hook = model.first.register_forward_hook(lambda *_: gates.append(is_gate_open(ctx)))
+            ctx.enable_region_replay(model)
+            for source in INPUTS:
+                if not torch.equal(call(model, source), call(twin, source)):
+                    problems.append(f"a call {name} gives a wrong result")
+                ctx.flush()
+            # The gate is open before the first exit of the session.
+            if any(gates[1:]) or ctx.bg_iterations() != 0:
+                problems.append(f"the session records the calls {name}, with the gates {gates}")
+            if not ctx.replay_refusals:
+                problems.append(f"the session gives no reason for the calls {name}")
+            hook.remove()
+            for source in INPUTS:
+                if not torch.equal(model(source), twin(source)):
+                    problems.append(f"a plain call after the calls {name} gives a wrong result")
+                ctx.flush()
+            if ctx.replay_outcomes[ReplayOutcome.DONE] < LATE_CALLS:
+                problems.append(f"the model does not replay after the calls {name}")
+    return problems
+
+
 def train(model: nn.Module, teacher: nn.Module | None, ctx: CrucibleNative, steps: int) -> list[bool]:
     """Train the model for some steps, with the results of a teacher as the target, and read the gate in the first one."""
     optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
@@ -450,8 +489,9 @@ def main(names: list[str]) -> int:
                                                   for name, write in WRITES.items()}
     judges |= {
         "swap of two tensors": judge_swap, "loop that replays": judge_replays, "inference mode": judge_inference_mode,
-        "unrecorded body": judge_unrecorded, "refused model": judge_refused, "training": judge_training,
-        "teacher": judge_teacher, "attached model": judge_attached, "threads": judge_threads}
+        "unrecorded body": judge_unrecorded, "refused model": judge_refused, "unanswered calls": judge_unanswered,
+        "training": judge_training, "teacher": judge_teacher, "attached model": judge_attached,
+        "threads": judge_threads}
     chosen = {name: judge for name, judge in judges.items() if not names or name in names}
     has_problem = not chosen.keys() >= set(names)
     if has_problem:

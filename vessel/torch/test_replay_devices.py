@@ -47,6 +47,7 @@ from crucible_native import (  # noqa: E402
     CrucibleMeta,
     CrucibleNative,
     DispatchAction,
+    ForwardMark,
     ReplayOutcome,
     SchemaNameResult,
 )
@@ -105,9 +106,14 @@ def prepare_region(region: Region) -> tuple[ReplayOutcome, str | None]:
         if register_name(ctx, region.name, region.name) != SchemaNameResult.REGISTERED:
             raise RuntimeError(f"the C entry refuses the name of {region}")
         dispatch_op = ctx._vessel._lib.crucible_dispatch_op
+        module: Any = ctx._dispatch.replay_module()
         for _ in range(MAX_ITERATIONS):
+            # Each op is one forward of the model with the number 0, because a
+            # plan stands only for whole forwards.
+            module.mark_forward(ctx._handle, int(ForwardMark.ENTRY))
             result = dispatch_op(ctx._handle, schema_hash(region.name), region.num_inputs, region.num_outputs, records,
                                  len(records))
+            module.mark_forward(ctx._handle, int(ForwardMark.RETURNED))
             if result.action == DispatchAction.REFUSED:
                 raise RuntimeError(f"the C entry refuses a record of {region}")
             ctx.flush()
@@ -115,7 +121,7 @@ def prepare_region(region: Region) -> tuple[ReplayOutcome, str | None]:
                 break
         else:
             raise RuntimeError(f"the loop of {region} does not replay after {MAX_ITERATIONS} iterations")
-        prepared: Any = ctx._dispatch.replay_module().prepare(ctx._handle, NO_PINS, (), (), None, False)
+        prepared = module.prepare(ctx._handle, NO_PINS, (), (), None, False)
         return ReplayOutcome(prepared[0]), prepared[1]
 
 

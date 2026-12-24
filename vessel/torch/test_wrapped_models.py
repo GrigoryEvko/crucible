@@ -145,8 +145,7 @@ def halve(model: nn.Module) -> None:
             weight.mul_(0.5)
 
 
-def judge_order(order: Callable[[int], bool], first_model: Callable[[int], nn.Module] = Net,
-                *, must_replay: bool = True) -> list[str]:
+def judge_order(order: Callable[[int], bool], first_model: Callable[[int], nn.Module] = Net) -> list[str]:
     """Call two wrapped models in an order, and return one line for each problem.
 
     order is True for a call of the second model.  Each input goes to two
@@ -169,7 +168,7 @@ def judge_order(order: Callable[[int], bool], first_model: Callable[[int], nn.Mo
     problems = [f"{count} calls of the model {which} give a wrong result" for which, count in enumerate(wrong) if count]
     if divergences:
         problems.append(f"{divergences} follows diverged")
-    if must_replay and not replays:
+    if not replays:
         problems.append("no call replays")
     return problems
 
@@ -482,10 +481,12 @@ def judge_order_of_ends() -> list[str]:
     """End two session forwards of one model in the order in which they began."""
     model, twin = Net(1), Net(1)
     names = set(vars(model))
+    outside = model.forward
     first = SessionForward(model)
-    first.install(lambda *args: first.original(*args))
+    first.install(model, lambda *args: outside(*args))
+    between = model.forward
     second = SessionForward(model)
-    second.install(lambda *args: second.original(*args))
+    second.install(model, lambda *args: between(*args))
     first.remove()
     copied = copy.deepcopy(model)
     problems = [] if set(vars(copied)) == names else [f"a copy holds {sorted(set(vars(copied)) - names)}"]
@@ -537,7 +538,7 @@ def write_pickle(model: nn.Module, data: io.BytesIO) -> None:
 
 CASES: dict[str, Callable[[], list[str]]] = {
     "blocks of 20 calls": lambda: judge_order(lambda call: call // 20 % 2 == 1),
-    "turns": lambda: judge_order(lambda call: call % 2 == 1, must_replay=False),
+    "turns": lambda: judge_order(lambda call: call % 2 == 1),
     "second model one time": lambda: judge_order(lambda call: call == 61),
     "refused beside a replay": lambda: judge_order(lambda call: call // 20 % 2 == 1, DrawingNet),
     "copy before a plan": lambda: judge_copy(0),

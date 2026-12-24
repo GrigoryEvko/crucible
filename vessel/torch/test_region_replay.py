@@ -212,7 +212,7 @@ with torch.no_grad():
 with CrucibleNative() as ctx:
     wrap_and_verify(ctx, model, inputs)
     with torch.enable_grad():
-        outcome = ctx._dispatch.replay_module().replay(ctx._handle, ctx._replay_planned[0].state, inputs)
+        outcome = ctx._dispatch.replay_module().replay(ctx._replay_planned[0].plan, inputs)
         result = model(inputs)
     print(f"the entry refuses grad mode: {outcome == ReplayOutcome.GRAD_MODE}", flush=True)
     print(f"grad mode runs eagerly: {torch.equal(result.detach(), eager) and result.requires_grad}", flush=True)
