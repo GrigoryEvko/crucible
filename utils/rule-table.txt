@@ -619,7 +619,7 @@ home trait foundation::contracts::armed_cell include/foundation/ include/fixy/ |
 home trait foundation::contracts::armed_instances include/foundation/ include/fixy/ | an extension point: the instances of a templated gate that the armed roster walks, beside the gate
 home trait foundation::diag::row_hash_contribution include/foundation/ include/fixy/ | an extension point: a carrier states its row identity beside its definition.  A fold outside the two layers can make two carriers share one cache key
 home trait foundation::diag::insight_provider include/foundation/ include/fixy/ | an extension point: the diagnostic text of a category.  It changes a message and gives no authority
-home trait fixy::concurrent::is_stage_inline_safe bench/ | an extension point: a stage author claims inline dispatch beside the stage.  Pipeline.h refuses the claim unless the stage states its working set
+home trait fixy::concurrent::is_stage_inline_safe bench/bench_pipeline_dispatch.cpp | an extension point: a stage author claims inline dispatch beside the stage.  Pipeline.h refuses the claim unless the stage states its working set
 
 # The hashing path: content_hash and merkle_hash, the IR whose shape the hashes
 # read, the memory plan, the deterministic RNG, the choice of a BITEXACT recipe,

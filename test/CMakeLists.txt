@@ -6380,6 +6380,34 @@ endforeach()
 crucible_build_rule_tests(${CRUCIBLE_CHECK_WARNINGS_DIR} NO_CHECK reconfigure-noop)
 set_tests_properties(guard_parse_builds PROPERTIES FIXTURES_REQUIRED tsast_trees)
 set_property(TEST guard_session_oracle APPEND PROPERTY LABELS session_oracle)
+# The record of the cells of the allocator, in the one build whose cells have rows (CMakeLists.txt, bench_alloc_cells).
+# The rules alloc-memory and alloc-work judge the record, so their tests wait for it.  The test measures the cells on
+# each call of `loop test`, because the kernel and the processor of the host change the values too.  The cells run at
+# the same time on the free slots of the jobserver of ctest (utils/assay/loop/cells.py).  The launcher does not trace
+# the test, because the program has a tracer of its own that counts the system calls.
+if(TARGET bench_alloc_cells AND NOT CRUCIBLE_BENCH)
+  crucible_script_test(NAME alloc_cells_record TRACE never
+    COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/loop cells ${CMAKE_BINARY_DIR})
+  set_tests_properties(alloc_cells_record PROPERTIES LABELS "ci_guard;build" FIXTURES_SETUP alloc_cells)
+  set_tests_properties(guard_alloc_memory guard_alloc_work PROPERTIES FIXTURES_REQUIRED alloc_cells)
+endif()
+# Stop the configure step of a build whose cells have rows when no test writes the record.  A target that stands after
+# this directory gives no such test and no message, and the two rules can then judge a record of an earlier build.  The
+# rules read the name of the configuration from the same file.  A host with no python3 has no such file and no test of
+# the rules.  The call comes after the one of cmake/BuildLauncher.cmake, which writes the file.
+function(crucible_require_cell_record)
+  if(NOT EXISTS "${CMAKE_BINARY_DIR}/build-configuration.txt")
+    return()
+  endif()
+  file(STRINGS "${CMAKE_BINARY_DIR}/build-configuration.txt" _configuration)
+  get_property(_tests DIRECTORY "${CMAKE_SOURCE_DIR}/test" PROPERTY TESTS)
+  if(_configuration STREQUAL "x86_64-release-v3" AND NOT "alloc_cells_record" IN_LIST _tests)
+    message(FATAL_ERROR "The configuration ${_configuration} has no test alloc_cells_record, so the rules alloc-memory "
+                        "and alloc-work have no record of this build.  Define the target bench_alloc_cells in "
+                        "CMakeLists.txt before add_subdirectory(test)")
+  endif()
+endfunction()
+cmake_language(DEFER DIRECTORY ${CMAKE_SOURCE_DIR} CALL crucible_require_cell_record)
 function(crucible_order_census_checks)
   get_property(_fixtures GLOBAL PROPERTY CRUCIBLE_NEG_FIXTURE_TESTS)
   set_tests_properties(guard_instruction_total guard_plugin

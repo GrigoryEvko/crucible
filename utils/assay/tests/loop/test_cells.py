@@ -26,6 +26,7 @@ from unittest import mock
 
 from assay.core import cells as cell_record
 from assay.core import jobserver, paths, proc, testing
+from assay.core import meter as cost_meter
 from assay.core.exit import ExitCode
 from assay.loop import cells, heavy
 
@@ -370,13 +371,26 @@ def order_cases(expect: testing.Expect) -> None:
             "two cells in the share of the memory run together",
             most_at_one_time(build, 4.0, 2, testing.WAIT_LIMIT_S) >= 2,
         )
-    with testing.environment_variable(jobserver.VARIABLE, None), heavy.private_pool():
+    with (
+        testing.environment_variable(jobserver.VARIABLE, None),
+        testing.environment_variable(cost_meter.TEST_JOBSERVER_ENV, None),
+        heavy.private_pool(),
+    ):
         with (
             mock.patch.object(heavy, "step_leased", wraps=heavy.step_leased) as spy,
             cells.slots_of_host(2) as client,
             cells.held_slots(client, 1),
         ):
             expect("a call with no jobserver takes a lease of the pool", spy.call_args.args[1] == 2)
+        with (
+            mock.patch.object(heavy, "step_leased", wraps=heavy.step_leased) as spy,
+            jobserver.serving(3) as server,
+            testing.environment_variable(cost_meter.TEST_JOBSERVER_ENV, server.makeflags),
+            cells.slots_of_host(2) as client,
+            cells.held_slots(client, 2),
+            jobserver.valve(server.path) as valve,
+        ):
+            expect("a test of ctest takes the slots of its jobserver", not spy.called and valve.idle() == 1)
         with mock.patch.object(heavy, "step_leased", return_value=contextlib.nullcontext()):
             refused = ""
             try:

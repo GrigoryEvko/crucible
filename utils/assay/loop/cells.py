@@ -32,8 +32,8 @@ A run
 The room
     The values do not follow the load of the host, so cells run side by side.
       * The slots.  A cell takes one slot of a jobserver for each of its
-        threads.  With a jobserver in MAKEFLAGS, such as in a round of the
-        gate, the command takes the slots of its caller.  With none, it takes
+        threads.  With a jobserver in MAKEFLAGS, or as a test of ctest, the
+        command takes the slots of its caller.  With none, it takes
         a lease of the pool of the host (the pool of assay.loop.heavy).  A
         cell waits only for its first slot.  It takes each other slot that is
         free, so two large cells never wait for each other.
@@ -77,6 +77,7 @@ from pathlib import Path
 
 from assay.core import cells as cell_record
 from assay.core import cli, jobserver, paths, proc
+from assay.core import meter as cost_meter
 from assay.core import report as check_report
 from assay.core.exit import ExitCode
 from assay.loop import heavy
@@ -166,11 +167,14 @@ def held_slots(client: jobserver.Client, count: int) -> Iterator[None]:
 def slots_of_host(jobs: int) -> Iterator[jobserver.Client]:
     """Give the jobserver of the caller, or of a new lease of the pool of the host with `jobs` slots (the room).
 
+    The launcher of a test gives the jobserver of ctest in TEST_JOBSERVER_ENV and not in MAKEFLAGS.
+
     Raises:
         jobserver.JobserverError: If the jobserver cannot be used
         OSError: If the pool cannot be written
     """
-    with jobserver.client_of(os.environ) as client:
+    given = os.environ.get(jobserver.VARIABLE) or os.environ.get(cost_meter.TEST_JOBSERVER_ENV, "")
+    with jobserver.client_of({jobserver.VARIABLE: given}) as client:
         if client is not None:
             yield client
             return
