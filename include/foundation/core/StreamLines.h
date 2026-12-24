@@ -63,6 +63,7 @@
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/FreshCopy.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/MemoryRuns.h>
 #include <foundation/core/Region.h>
@@ -299,7 +300,7 @@ public:
 
     // Writes one item.
     [[gnu::always_inline]] void store_item(CellPlace cell, T const& value) noexcept {
-        detail::store_cell_(static_cast<T*>(static_cast<void*>(bytes_of_lines_() + cell.bytes_)), value);
+        detail::copy_fresh_bytes_(bytes_of_lines_() + cell.bytes_, value);
     }
 
     // Reads one item.
@@ -393,13 +394,23 @@ public:
     }
 
 private:
-    // The line of a place, one add away.  An index of the line would divide the place
-    // and multiply it again, and the address then takes a register of its own.
-    [[nodiscard, gnu::always_inline]] Line& at_(LinePlace line) noexcept {
-        return *static_cast<Line*>(static_cast<void*>(bytes_of_lines_() + line.bytes_));
-    }
-    [[nodiscard, gnu::always_inline]] Line const& at_(LinePlace line) const noexcept {
-        return *static_cast<Line const*>(static_cast<void const*>(bytes_of_lines_() + line.bytes_));
+    // The line of a place, of a const ring or of a plain one.  A line whose bytes are a power of
+    // two is an element of the array, and its address takes one mask.  For each other line, such
+    // as the 192 bytes of 8 items of 24, the index needs a division, and GCC makes it from
+    // multiplies.  With the index, a ring with pushes of 16 such items and single pops gave 7 to
+    // 12 % fewer items per second on an EPYC 9754.  So the address of such a line is the first
+    // byte and the bytes of the place.  Only the lines make a place, and they make it at the
+    // start of a line, so an element of the array lies there.
+    template <class Self>
+    [[nodiscard, gnu::always_inline]] auto& at_(this Self& self, LinePlace line) noexcept {
+        if constexpr ((line_bytes_ & (line_bytes_ - 1)) == 0) {
+            return self.lines_[line.bytes_ / line_bytes_];
+        } else {
+            using Seen = std::conditional_t<std::is_const_v<Self>, Line const, Line>;
+            using Storage = std::conditional_t<std::is_const_v<Self>, void const, void>;
+            Storage* const first_byte = self.bytes_of_lines_() + line.bytes_;
+            return *__builtin_launder(static_cast<Seen*>(first_byte));
+        }
     }
 
     // The bytes of the lines.  An item is a copy of bytes (RingCellValue), so the

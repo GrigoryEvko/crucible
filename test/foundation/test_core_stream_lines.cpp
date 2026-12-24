@@ -28,12 +28,41 @@ struct Pair final {
     std::uint64_t square = 0;
 };
 
+// An item of 24 bytes and an item of 40: eight of them fill a line of 192 or of 320 bytes of its
+// own.  Neither count of bytes is a power of two.
+struct Triple final {
+    std::uint64_t number = 0;
+    std::uint64_t square = 0;
+    std::uint64_t cube = 0;
+
+    [[nodiscard]] bool operator==(Triple const&) const noexcept = default;
+};
+struct Five final {
+    std::uint64_t number = 0;
+    std::uint64_t second = 0;
+    std::uint64_t third = 0;
+    std::uint64_t fourth = 0;
+    std::uint64_t square = 0;
+
+    [[nodiscard]] bool operator==(Five const&) const noexcept = default;
+};
+
 [[nodiscard]] std::uint64_t number_of(std::uint64_t item) noexcept { return item; }
 [[nodiscard]] std::uint64_t number_of(Pair const& item) noexcept { return item.number; }
+[[nodiscard]] std::uint64_t number_of(Triple const& item) noexcept { return item.number; }
+[[nodiscard]] std::uint64_t number_of(Five const& item) noexcept { return item.number; }
 template <class T>
 [[nodiscard]] T item_of(std::uint64_t number) noexcept {
     if constexpr (std::is_same_v<T, Pair>) {
         return Pair{.number = number, .square = number * number};
+    } else if constexpr (std::is_same_v<T, Triple>) {
+        return Triple{.number = number, .square = number * number, .cube = number * number * number};
+    } else if constexpr (std::is_same_v<T, Five>) {
+        return Five{.number = number,
+                    .second = number + 2,
+                    .third = number + 3,
+                    .fourth = number + 4,
+                    .square = number * number};
     } else {
         return T{number};
     }
@@ -130,6 +159,66 @@ void test_each_door_reads_what_a_store_wrote() {
     }
 }
 
+// The three ways to name the line that comes steps lines after the first one.
+enum class Way : std::uint8_t {
+    by_count,
+    by_next,
+    by_after
+};
+template <class Lines>
+[[nodiscard]] typename Lines::LinePlace line_at(Way way, std::size_t steps) {
+    typename Lines::LinePlace line = Lines::line_of(0);
+    if (way == Way::by_count) return Lines::line_of(steps * Lines::line_items);
+    if (way == Way::by_after) return line.after(steps);
+    for (std::size_t step = 0; step < steps; ++step)
+        line = line.next();
+    return line;
+}
+
+// The doors of one item reach a cell through the bytes of the lines, and the doors of a line go
+// through the line.  Both must meet in the same cells of the same line, for each way to name it.
+// The test writes each line before it reads one, so two lines with a common byte show too.  Each
+// field of an item depends on its number, so a shifted item is a wrong item.
+template <class T, class Lines>
+void test_an_item_and_its_line_meet_in_the_same_cells() {
+    for (Way const written : {Way::by_count, Way::by_next, Way::by_after}) {
+        for (Way const read : {Way::by_count, Way::by_next, Way::by_after}) {
+            Lines lines{};
+            auto const number_at = [](std::size_t steps, std::uint64_t slot) noexcept {
+                return 1000 + steps * Lines::line_items + slot;
+            };
+            // Each item by itself, and then each line as a whole.
+            for (std::size_t steps = 0; steps < kLines; ++steps) {
+                typename Lines::Span span = Lines::Span::over(line_at<Lines>(written, steps), 0, Lines::line_items);
+                for (; !span.is_done(); span.step())
+                    lines.store_item(span.cell(), item_of<T>(number_at(steps, span.slot())));
+            }
+            for (std::size_t steps = 0; steps < kLines; ++steps) {
+                std::uint64_t slot = 0;
+                bool is_right = true;
+                lines.lend_line(line_at<Lines>(read, steps), [&](::fixy::View<T const> run) noexcept {
+                    for (T const& item : run)
+                        is_right = is_right && item == item_of<T>(number_at(steps, slot++));
+                });
+                CRUCIBLE_TEST_ASSERT(kTest, is_right && slot == Lines::line_items);
+            }
+            // Each line as a whole, in the opposite order of numbers, and then each item by itself.
+            for (std::size_t steps = 0; steps < kLines; ++steps) {
+                ::fixy::FixedArray<T, Lines::line_items> items{};
+                for (auto const slot : items.indices())
+                    items.set(slot, item_of<T>(number_at(kLines - 1 - steps, slot.raw())));
+                lines.store_line(line_at<Lines>(written, steps), items.view());
+            }
+            for (std::size_t steps = 0; steps < kLines; ++steps) {
+                typename Lines::Span span = Lines::Span::over(line_at<Lines>(read, steps), 0, Lines::line_items);
+                for (; !span.is_done(); span.step())
+                    CRUCIBLE_TEST_ASSERT(kTest, lines.load_item(span.cell())
+                                                    == item_of<T>(number_at(kLines - 1 - steps, span.slot())));
+            }
+        }
+    }
+}
+
 // A count in the line belongs to that line, and a count in its own line to all.
 template <class Lines, CountPlace Where>
 void test_a_line_shows_the_published_count() {
@@ -145,6 +234,9 @@ void test_a_line_shows_the_published_count() {
     CRUCIBLE_TEST_ASSERT(kTest, lines.published_count(first)
                                     == (Where == CountPlace::in_the_line ? 1 : Lines::line_items + 2));
 }
+
+template <class T>
+using Lines = core::StreamLines<T, kLines, CountPlace::in_its_own_line>;
 
 template <class T, CountPlace Where>
 void test_lines() {
@@ -162,5 +254,10 @@ int main() {
     test_lines<std::uint64_t, CountPlace::in_its_own_line>();
     test_lines<Pair, CountPlace::in_the_line>();
     test_lines<Pair, CountPlace::in_its_own_line>();
+    test_lines<Triple, CountPlace::in_its_own_line>();
+    test_lines<Five, CountPlace::in_its_own_line>();
+    test_an_item_and_its_line_meet_in_the_same_cells<std::uint64_t, Lines<std::uint64_t>>();
+    test_an_item_and_its_line_meet_in_the_same_cells<Triple, Lines<Triple>>();
+    test_an_item_and_its_line_meet_in_the_same_cells<Five, Lines<Five>>();
     return 0;
 }

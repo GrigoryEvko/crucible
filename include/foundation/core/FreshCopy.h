@@ -207,13 +207,26 @@ template <class T>
     }
 }
 
+// Copies value into the bytes of a cell at to, which share no byte with it.  Storage that
+// names its cells by their bytes calls it, such as foundation/core/StreamLines.h.  T holds no
+// tag of a sum, because only a constructor of the sum writes that tag.
+template <class T>
+    requires(!holds_sum_tag_v<T>)
+[[gnu::always_inline]] inline void copy_fresh_bytes_(unsigned char* to, T const& value) noexcept {
+    if constexpr (has_fresh_parts_<T>()) {
+        void const* const source = __builtin_addressof(value);
+        copy_fresh_words_<T, 0>(to, static_cast<unsigned char const*>(source));
+    } else {
+        __builtin_memcpy(to, __builtin_addressof(value), sizeof(T));
+    }
+}
+
 // Copies value into the object at to, which shares no byte with it.
 template <class T>
 [[gnu::always_inline]] inline void copy_fresh_value_(T* to, T const& value) noexcept {
     if constexpr (has_fresh_parts_<T>()) {
         void* const target = to;
-        void const* const source = __builtin_addressof(value);
-        copy_fresh_words_<T, 0>(static_cast<unsigned char*>(target), static_cast<unsigned char const*>(source));
+        copy_fresh_bytes_(static_cast<unsigned char*>(target), value);
     } else {
         *to = value;
     }
