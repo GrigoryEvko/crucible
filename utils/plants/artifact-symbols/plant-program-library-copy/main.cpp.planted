@@ -1,0 +1,12 @@
+#include <cstddef>
+#include <cstring>
+
+[[gnu::noipa]] void copy_run(char* target, char const* source, std::size_t size) {
+    std::memcpy(target, source, size);
+}
+
+int main(int count, char** arguments) {
+    char target[8] = {};
+    copy_run(target, arguments[0], static_cast<std::size_t>(count) % sizeof(target));
+    return target[0] == 0;
+}

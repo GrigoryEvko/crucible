@@ -1,0 +1,7 @@
+# A program of the tests that copies a count of the caller and does not link the memory symbols of the base.  The C
+# library has the name memcpy, so the link gives no error, and no row admits the import.
+flags -std=c++17 -O1 -ffunction-sections
+library planted_tree externs.cpp
+library foundation base.cpp
+library crucible base.cpp
+program test planted_program main.cpp

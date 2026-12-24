@@ -213,8 +213,26 @@ Programs
     runs in place of the base form.  The rule reads the dynamic symbols of
     each program of the target all, the tests and the benches too, and it
     refuses each checked form of a memory or text function (CHECKED_MEMORY).
-    Such a finding has the kind checked-memory, and no row admits it.  The
-    rule reads no other import of a program.
+    Such a finding has the kind checked-memory, and no row admits it.
+
+Memory functions
+    Each program and each shared library of the base holds memcpy, memmove,
+    memset and memcmp of foundation_memory as hidden symbols
+    (MEMORY_FUNCTIONS).  The C library has functions of these names, so a
+    link without that archive gives no error, and the bodies of the C library
+    run.  A typed entry that calls a builtin of GCC relies on the symbols of
+    the base (foundation/core/MemoryForms.h).  So the rule reads the dynamic
+    symbols of each program, shared library and module of the target all, the
+    tests and the benches too, and it refuses two things:
+      memory-import  the artifact takes one of the names from another file
+      memory-export  the artifact gives one of the names to the process.  A
+                     library of the process that loads it, such as PyTorch,
+                     could then run the function of the base
+    No row admits one of the two.  The rule does not read a target of utils,
+    which the compiler loads and which holds no code of the base.  It also
+    leaves out the library that calls the C library as the reference of
+    bench_memory (REFERENCE_LIBRARIES).  The rule reads no other import of a
+    program.
 
 Doors
     Decision D12 of the plan keeps some calls of the C library in the base,
@@ -404,6 +422,11 @@ CHECKED_MEMORY = frozenset(
         *("strcpy", "strncpy", "stpcpy", "stpncpy", "strcat", "strncat", "strlcpy", "strlcat"),
     )
 )
+# The functions that each linked artifact holds in foundation_memory, the folder of the targets that hold no code of the
+# base, and the libraries that call the C library as a reference (the memory functions).
+MEMORY_FUNCTIONS = frozenset({"memcpy", "memmove", "memset", "memcmp"})
+TOOL_FOLDER = "utils"
+REFERENCE_LIBRARIES = frozenset({"libbench_memory_glibc.so"})
 # The marks of an import (the marks).
 ALLOW = "allow"
 RATCHET = "ratchet"
@@ -438,6 +461,10 @@ ALLOW_MARKS = (ALLOW, LIBC_ALLOW, CRT_ALLOW)
 # The kind of an import that no provider gives (the providers).  No row admits it.
 UNKNOWN_PROVIDER = "unknown-provider"
 CHECKED_IMPORT = "checked-memory"
+# The kinds of a memory function that an artifact takes from another file, and that it gives to the process (the memory
+# functions).  No row admits them.
+MEMORY_IMPORT = "memory-import"
+MEMORY_EXPORT = "memory-export"
 # The kind of an import that no record of the library code explains (the hidden imports).  No row admits it.
 HIDDEN_IMPORT = "hidden-import"
 # The sections of the type tables of the exceptions.  Their relocations name the typeinfo of each catch clause.
@@ -1288,29 +1315,72 @@ def shared_artifacts(context: runner.ElfContext) -> list[runner.LinkedArtifact]:
     return found
 
 
-def program_findings(context: runner.ElfContext) -> tuple[int, list[check_report.Finding]]:
-    """Return the count of the programs that the build made, and one finding for each checked form that one imports.
+def checked_findings(program: SharedLibrary) -> list[check_report.Finding]:
+    """Return one finding for each checked form of a memory or text function that a program imports (the programs)."""
+    return [
+        finding(
+            f"{LIBRARY_PREFIX}{program.name}",
+            CHECKED_IMPORT,
+            symbol,
+            f"the program {program.name} imports {symbol}, the checked form of the C library that _FORTIFY_SOURCE "
+            f"puts in place of a memory call with a known size of its object.  The body of the C library runs then, "
+            f"and not the hidden symbol of src/foundation/os/Memory.cpp.  Call the typed door of the base, or "
+            f"compile a pinned reference with -U_FORTIFY_SOURCE",
+        )
+        for symbol in sorted(CHECKED_MEMORY.intersection(program.imports))
+    ]
 
-    The programs of the tests and of the benches count too (the programs).  A build of some targets, such as the
-    vessel build of the gate, makes no other program of the target all, so the rule reads only the programs that the
-    build made.  Complexity: linear in the dynamic symbols of the programs.
+
+def memory_findings(image: SharedLibrary) -> list[check_report.Finding]:
+    """Return one finding for each memory function that an artifact imports or exports (the memory functions)."""
+    if image.name in REFERENCE_LIBRARIES:
+        return []
+    path = f"{LIBRARY_PREFIX}{image.name}"
+    taken = [
+        finding(
+            path,
+            MEMORY_IMPORT,
+            symbol,
+            f"{image.name} takes {symbol} from another file, so the body of the C library runs and not the hidden "
+            f"symbol of src/foundation/os/Memory.cpp.  Link the target with foundation.  A target that compiles the "
+            f"sources of the base with its own flags compiles that file too, with the flags of foundation_memory",
+        )
+        for symbol in sorted(MEMORY_FUNCTIONS.intersection(image.imports))
+    ]
+    given = [
+        finding(
+            path,
+            MEMORY_EXPORT,
+            symbol,
+            f"{image.name} exports {symbol}, so another library of the process can run the function of the base in "
+            f"place of its own.  Keep the hidden visibility of src/foundation/os/Memory.cpp, and define no function of "
+            f"this name in a different file",
+        )
+        for symbol in sorted(MEMORY_FUNCTIONS.intersection(image.exported))
+    ]
+    return [*taken, *given]
+
+
+def linked_findings(context: runner.ElfContext) -> tuple[int, int, list[check_report.Finding]]:
+    """Return the count of the programs and of the linked artifacts that the build made, and the findings of each one.
+
+    The artifacts of the tests and of the benches count too, and those of TOOL_FOLDER do not (the programs, the
+    memory functions).  A build of some targets, such as the vessel build of the gate, makes no other artifact of the
+    target all, so the rule reads only the artifacts that the build made.  Complexity: linear in the dynamic symbols
+    of the artifacts.
 
     Raises:
         runner.NotApplicable: If the generator of the build is not Ninja
-        runner.BuildError: If the code model, the inputs of all or a program cannot be read
+        runner.BuildError: If the code model, the inputs of all or an artifact cannot be read
     """
-    programs = [item.path for item in context.linked_artifacts() if item.is_executable and item.path.is_file()]
+    made = [item for item in context.linked_artifacts() if item.path.is_file() and item.directory != TOOL_FOLDER]
     found: list[check_report.Finding] = []
-    for program in programs:
-        for symbol in sorted(CHECKED_MEMORY.intersection(read_shared(program).imports)):
-            said = (
-                f"the program {program.name} imports {symbol}, the checked form of the C library that _FORTIFY_SOURCE "
-                f"puts in place of a memory call with a known size of its object.  The body of the C library runs then, "
-                f"and not the hidden symbol of src/foundation/os/Memory.cpp.  Call the typed door of the base, or "
-                f"compile a pinned reference with -U_FORTIFY_SOURCE"
-            )
-            found.append(finding(f"{LIBRARY_PREFIX}{program.name}", CHECKED_IMPORT, symbol, said))
-    return len(programs), found
+    for item in made:
+        image = read_shared(item.path)
+        if item.is_executable:
+            found += checked_findings(image)
+        found += memory_findings(image)
+    return sum(item.is_executable for item in made), len(made), found
 
 
 def made_libraries(root: Path, build: Path) -> frozenset[str]:
@@ -1755,7 +1825,8 @@ def examine(rule: rule_registry.Rule, context: runner.ElfContext) -> one_set.Ins
     helpers = helper_findings(artifacts, base_archives, names)
     loaded = frozenset().union(*(item.exported for item in shared))
     shared_imports, shared_unknown = shared_findings(shared, loaded, providers, names)
-    programs, checked = program_findings(context)
+    programs, made, linked_calls = linked_findings(context)
+    checked = sum(item.kind == CHECKED_IMPORT for item in linked_calls)
     symbols = [*imports, *helpers, *shared_imports]
     verdict = rule_ledger.compare(rule, ledger, [*classes, *symbols])
     summary = (
@@ -1763,10 +1834,11 @@ def examine(rule: rule_registry.Rule, context: runner.ElfContext) -> one_set.Ins
         f"{counted['allocation']} throws of the allocator, {len(helpers)} references to throw helpers outside the "
         f"base), {len(imports)} imports: {symbol_classes(imports)}, {len(hidden)} hidden imports, {len(shared)} shared "
         f"libraries with {len(shared_imports)} imports outside PyTorch, Python and the tree, judged against the set of "
-        f"the ledger, {programs} programs with {len(checked)} checked memory calls"
+        f"the ledger, {programs} programs with {checked} checked memory calls, {made} linked artifacts with "
+        f"{len(linked_calls) - checked} memory functions outside of the base"
     )
     return one_set.Inspection(
-        (*row_problems(ledger), *unknown, *shared_unknown, *hidden, *checked, *verdict),
+        (*row_problems(ledger), *unknown, *shared_unknown, *hidden, *linked_calls, *verdict),
         ledger,
         Counter(rule_ledger.key_of(item) for item in symbols),
         summary,

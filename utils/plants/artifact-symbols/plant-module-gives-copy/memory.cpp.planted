@@ -1,0 +1,8 @@
+#include <cstddef>
+
+extern "C" void* memcpy(void* __restrict target, void const* __restrict source, std::size_t size) noexcept {
+    unsigned char volatile* const to = static_cast<unsigned char*>(target);
+    unsigned char const* const from = static_cast<unsigned char const*>(source);
+    for (std::size_t index = 0; index < size; ++index) to[index] = from[index];
+    return target;
+}

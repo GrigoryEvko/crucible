@@ -1,0 +1,6 @@
+# A shared library of the vessel that defines memcpy with the default visibility.  A library that the process loads
+# after it, such as one of PyTorch, can then run this function, and no row admits the export.
+library planted_tree externs.cpp
+library foundation base.cpp
+library crucible base.cpp
+module vessel libplanted.so memory.cpp

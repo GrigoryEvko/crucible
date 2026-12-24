@@ -1,0 +1,13 @@
+#include <cstddef>
+
+// The memcpy of the program, hidden as the one of src/foundation/os/Memory.cpp.  The name in C++ is another one,
+// because GCC gives the builtin name a visibility that no attribute changes.
+extern "C" [[gnu::visibility("hidden")]] void* held_copy(void* target, void const* source, std::size_t size) noexcept
+    __asm__("memcpy");
+
+void* held_copy(void* target, void const* source, std::size_t size) noexcept {
+    unsigned char volatile* const to = static_cast<unsigned char*>(target);
+    unsigned char const* const from = static_cast<unsigned char const*>(source);
+    for (std::size_t index = 0; index < size; ++index) to[index] = from[index];
+    return target;
+}

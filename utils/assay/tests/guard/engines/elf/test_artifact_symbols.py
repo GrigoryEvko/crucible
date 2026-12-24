@@ -11,6 +11,8 @@ Cases
         of the quarantine plugin with an asm statement (HIDDEN_FIXTURES)
       * The run and the write of the rule on a planted build directory, also
         for two build kinds that one set of rows judges
+      * The memory functions that a linked artifact takes from the C library
+        or gives to the process
       * The calls that GCC emits itself and the functions of its support
         library, which get a row of their count: a new member of memcpy in
         an archive that imports it, which raises nothing, a first memcpy in
@@ -201,6 +203,14 @@ SHARED_UNITS = {
     "unsigned long vessel_entry(const char* text) { return strnlen(text, 64); }\n"
     "int vessel_torch_entry(int value) { return crucible_torch_call(value); }\n",
     "fixture": "#include <cstring>\nunsigned long fixture_entry(const char* text) { return strnlen(text, 8); }\n",
+    # A move with a count that only the run knows, which takes memmove of the C library.
+    "taker": "void move_entry(char* to, const char* from, unsigned long size) { __builtin_memmove(to, from, size); }\n",
+    # A memmove of the library, first with the visibility of each function and then hidden, as the base defines it.
+    "giver": 'extern "C" void* memmove(void* to, const void*, unsigned long) noexcept { return to; }\n',
+    "holder": 'extern "C" [[gnu::visibility("hidden")]] void* held_move(void*, const void*, unsigned long) noexcept\n'
+    '    __asm__("memmove");\n'
+    "void* held_move(void* to, const void*, unsigned long) noexcept { return to; }\n"
+    "void hold_entry(char* to, const char* from, unsigned long size) { __builtin_memmove(to, from, size); }\n",
 }
 # The planted ninja: `-t inputs all` prints the file planted-inputs.txt of the build directory, one path for each line.
 INPUTS_NINJA = """
@@ -1282,6 +1292,51 @@ def shared_cases(expect: testing.Expect, scratch: Scratch) -> None:
     scratch.ledger.write_text(good, encoding="utf-8")
 
 
+def memory_cases(expect: testing.Expect, scratch: Scratch) -> None:
+    """Hold the memory functions of each linked artifact: the ones that it takes and the ones that it gives.
+
+    An artifact of the folder test counts too, and one of the folder utils does not.
+    """
+
+    def found_of(unit: str, folder: str) -> list[tuple[str, str]]:
+        """Return the kind and the entity of each memory finding of one planted library."""
+        name = scratch.shared_library(unit, folder)
+        context = runner.ElfContext(scratch.root, scratch.build)
+        found = [
+            (item.kind, item.entity)
+            for item in artifact_symbols.linked_findings(context)[2]
+            if item.path == f"@build/{name}"
+        ]
+        scratch.shared = {}
+        scratch.plant()
+        return found
+
+    scratch.links = [str(scratch.torch)]
+    taken = [(artifact_symbols.MEMORY_IMPORT, "memmove")]
+    expect(
+        "a library of the folder test that takes memmove from the C library gives a memory-import",
+        found_of("taker", "test/fixtures") == taken,
+    )
+    expect("a library of the folder bench gives it too", found_of("taker", "bench") == taken)
+    expect("a tool of utils that takes memmove gives no finding", found_of("taker", "utils/tools") == [])
+    expect(
+        "a library that exports memmove gives a memory-export",
+        found_of("giver", "vessel/torch") == [(artifact_symbols.MEMORY_EXPORT, "memmove")],
+    )
+    expect("a library with a hidden memmove of its own gives no finding", found_of("holder", "vessel/torch") == [])
+    scratch.shared_library("taker", "test/fixtures")
+    status, _, text = scratch.run()
+    expect(
+        "the rule fails on a memory-import, and no row can admit it",
+        status == 1
+        and "takes memmove from another file" in text
+        and "with 1 memory functions outside of the base" in text,
+    )
+    scratch.shared = {}
+    scratch.links = []
+    scratch.plant()
+
+
 def build_cases(expect: testing.Expect) -> None:
     """Run each case of the planted build directory, in sequence."""
     compiler = runner.plant_compiler()
@@ -1299,6 +1354,7 @@ def build_cases(expect: testing.Expect) -> None:
         door_cases(expect, scratch)
         emitted_cases(expect, scratch)
         shared_cases(expect, scratch)
+        memory_cases(expect, scratch)
 
 
 def main(argv: list[str]) -> int:
