@@ -70,7 +70,8 @@ void wait_for_pipeline(BackgroundThread const& bt, TraceRig const& rig) {
 
 // The content hashes of the regions of the uncompiled queue, the newest
 // first.  A slot of the queue is state of the publish stage, so the read
-// runs in a job.
+// runs in a job.  The last published region is the newest one of the queue, and
+// the stage has no last region while the queue is empty.
 using QueuedHashes = ::fixy::FixedArray<crucible::ContentHash, crucible::PipelineLimits::DEFAULT_UNCOMPILED_QUEUE>;
 
 template <class Stopped>
@@ -88,6 +89,11 @@ QueuedHashes queued_hashes(Stopped& stopped) {
                 ::fixy::Index<QueuedHashes::size()>::check(age).expect("the queue holds at most its default capacity");
             hashes.set(position, hash);
         }
+        ::fixy::Option<crucible::ContentHash> const last = view.with_active_region(
+            stage, [](crucible::RegionNode const& region) noexcept { return region.content_hash; });
+        CRUCIBLE_TEST_ASSERT(kTest, last.is_some() == (queue.size() > 0));
+        for (crucible::ContentHash const hash : last)
+            CRUCIBLE_TEST_ASSERT(kTest, hash == *hashes.get(0).expect("the array holds the newest region"));
     });
     return hashes;
 }

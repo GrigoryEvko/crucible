@@ -2371,8 +2371,8 @@ public:
         template <class Body>
             requires RegionReadBody<Body>
         [[nodiscard]] RegionReadAnswer<Body> with_active_region(PublishStage const& stage, Body&& body) const noexcept {
-            BackgroundThread const& owner = owner_;
-            return owner.last_published_.match(
+            // The arm reaches the owner, so the match reads a copy of the key.
+            return ::fixy::Option<RegionKey>{owner_.last_published_}.match(
                 [this, &stage, &body](RegionKey last) noexcept {
                     return with_region(stage, last, static_cast<Body&&>(body));
                 },
