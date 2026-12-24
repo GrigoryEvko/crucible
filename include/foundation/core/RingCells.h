@@ -252,16 +252,20 @@ public:
     // Writes the items into the cells from first on, and reads such a run.  The run ends at
     // the end of the cells or before it, and the cells hold at most two lines of items.  So
     // the copy always stands in line, with no wrap and no call.
+    //
+    // The check ends the path in each contract semantic.  Under the observe semantic the
+    // compiler goes on after a CRUCIBLE_PRE, and it then finds a copy past the cells on a
+    // path that never runs.  copy_fixed ends the build for such a copy.
     [[gnu::always_inline]] void store_few(Index<Capacity> first, View<T const> items) noexcept
         requires(short_run_ == Capacity)
     {
-        CRUCIBLE_PRE(items.size() <= room_to_end_(first));
+        CRUCIBLE_FATAL_INVARIANT(items.size() <= room_to_end_(first));
         copy_few_<bit_floor(Capacity)>(&cells_[first.raw()], first_of_(detail::BaseLayerRead{}, items), items.size());
     }
     [[gnu::always_inline]] void load_few(Index<Capacity> first, View<T> out) const noexcept
         requires(short_run_ == Capacity)
     {
-        CRUCIBLE_PRE(out.size() <= room_to_end_(first));
+        CRUCIBLE_FATAL_INVARIANT(out.size() <= room_to_end_(first));
         copy_few_<bit_floor(Capacity)>(first_of_(detail::BaseLayerRead{}, out), &cells_[first.raw()], out.size());
     }
 

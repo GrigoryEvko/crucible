@@ -672,7 +672,10 @@ private:
             slot += part;
             publish_line();
         }
-        while (count - done >= line_items) {
+        // The sum tells the compiler that a batch of fewer items than a line has no whole
+        // line.  It does not see that count - done cannot wrap, and it would then refuse the
+        // copy of a line out of a smaller array.
+        while (done + line_items <= count) {
             line = line.next();
             slot = line_items_;
             lines_.store_line(line, whole_line_(items, done));
@@ -710,6 +713,9 @@ private:
                         lines_.load_part(spot.line, slot_(spot.slot), out.prefix_up_to(done));
                         spot.line = spot.line.next();
                     }
+                    // The batch holds more items than a line here, so the difference needs no
+                    // other form.  With the sum of the push, batches of 16 items of 8 bytes
+                    // gave 7 % fewer items per second.
                     for (; wanted - done > line_items; done += line_items) {
                         lines_.load_line(spot.line, whole_line_(out, done));
                         spot.line = spot.line.next();
