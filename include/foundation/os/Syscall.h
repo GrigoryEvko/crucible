@@ -287,8 +287,8 @@ namespace detail {
 // with no context: the pages, the child door, the guarded region, the file
 // and directory doors, the door of the paths of the process, the root set,
 // the report of the primitive, the report sink, the wake word, the vDSO door,
-// the door of the auxiliary vector and the barrier of the process.  Each one is
-// defined only in its own door file.
+// the door of the auxiliary vector, the barrier of the process and the mark of
+// the place of a move.  Each one is defined only in its own door file.
 class PageSourceKey;
 class ChildProcessKey;
 class GuardedRegionKey;
@@ -302,6 +302,7 @@ class WakeWordKey;
 class VdsoDoorKey;
 class AuxiliaryDoorKey;
 class ProcessBarrierKey;
+class PlaceMarkKey;
 
 }  // namespace detail
 
@@ -332,6 +333,7 @@ private:
     friend class detail::VdsoDoorKey;
     friend class detail::AuxiliaryDoorKey;
     friend class detail::ProcessBarrierKey;
+    friend class detail::PlaceMarkKey;
 
     // A copy of bytes builds no key (foundation/ByteSeal.h).
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};

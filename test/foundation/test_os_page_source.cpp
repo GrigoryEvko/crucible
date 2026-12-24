@@ -20,7 +20,9 @@
 // range of a different reservation ends the process, also of an ended one at
 // the address of a new reservation of the same size, a range of the place that
 // a grow left ends the process, and a range of a moved reservation ends the
-// process under the old name.
+// process under the old name.  A grow whose move the kernel refuses keeps each
+// byte.  It unmaps the new place when the place kept its map, and it leaves a map
+// that another thread put there.
 //
 // The census of a test: a census that a test states names the huge units of
 // the test, and the door refuses a range of no whole units.
@@ -57,6 +59,7 @@
 #include <utility>
 
 #include "../door_keys.h"
+#include "../filtered_call.h"
 #include "smaps_record.h"
 
 namespace {
@@ -698,6 +701,51 @@ void test_grow_refusals(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::pass(test, "a grow refuses a smaller count and a reservation of two kinds of access\n");
 }
 
+// The exit code of a child on a host that refuses a filter of its system calls.
+constexpr std::uint8_t kNoFilter = 4;
+
+// The body of a child whose kernel refuses the move of a grow.  The reservation keeps its
+// bytes, the door gives a place of its own back, and it ends no map of another thread.
+void grow_with_a_refused_move(::fixy::TestRunnerCtx const& test, ::crucible::test::RefusedPlace left) {
+    os::Reservation reservation = reserve_or_end(ByteCount{4 * kMebibyte}, os::ReserveAlignment::huge_page);
+    os::CommittedRange const committed = commit_whole(reservation);
+    write_each_page(reservation.bytes_of(committed), 0x37);
+    if (!::crucible::test::refuse_moves(left)) fp::exit_now(test, kNoFilter);
+    os::Errno const refusal = reservation.grow(ByteCount{8 * kMebibyte}).err().value_or(os::Errno::eio);
+    CRUCIBLE_TEST_ASSERT(test, refusal == os::Errno::enomem);
+    ::crucible::test::RefusedMove const move = ::crucible::test::last_refused_move();
+    CRUCIBLE_TEST_ASSERT(test, move.first != 0 && move.bytes == 8 * kMebibyte);
+    if (left == ::crucible::test::RefusedPlace::foreign) {
+        CRUCIBLE_TEST_ASSERT(test, ::crucible::test::holds_foreign_word(move));
+    } else {
+        CRUCIBLE_TEST_ASSERT(test, ::crucible::test::record_of_mapping(test, move.first).is_none());
+    }
+    CRUCIBLE_TEST_ASSERT(test, reservation.size() == ByteCount{4 * kMebibyte});
+    CRUCIBLE_TEST_ASSERT(test, holds_each_page(reservation.bytes_of(committed), 0x37));
+}
+
+// The kernel leaves each of the three things at the new place of a refused move.
+void test_refused_move_of_a_grow(::fixy::TestRunnerCtx const& test) {
+    using ::crucible::test::RefusedPlace;
+    ::fixy::FixedArray<RefusedPlace, 3> const places{RefusedPlace::kept, RefusedPlace::hole, RefusedPlace::foreign};
+    for (RefusedPlace const left : places) {
+        fp::Child child = fp::spawn_child(test, [test, left] noexcept {
+                              grow_with_a_refused_move(test, left);
+                          }).expect("the test starts a child");
+        fp::ChildReport const report = fp::wait(std::move(child)).expect("the test waits for its child");
+        if (report.is_exit_with(kNoFilter)) {
+            ::fixy::report(::fixy::Sink::Err, "[skipped] the host refuses a filter of the system calls of a child\n");
+            return;
+        }
+        if (!report.is_exit_with(0)) {
+            ::fixy::report(::fixy::Sink::Err, "the child of the place {} wrote:\n{}\n", static_cast<std::uint8_t>(left),
+                           report.output());
+        }
+        CRUCIBLE_TEST_ASSERT(test, report.is_exit_with(0));
+    }
+    ::fixy::check::pass(test, "a refused move of a grow keeps each byte, and it ends no foreign map\n");
+}
+
 }  // namespace
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[child-reads-reserved]: the child reads a reserved page that no commit opened, which faults")
@@ -1157,6 +1205,7 @@ int main() {
     test_current_node(test);
     test_grow_keeps_each_byte(test);
     test_grow_refusals(test);
+    test_refused_move_of_a_grow(test);
     test_reserved_page_faults(test);
     test_read_write_reserve(test);
     test_range_of_another_reservation_dies(test);

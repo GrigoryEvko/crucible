@@ -27,6 +27,8 @@
 #include <cstdint>
 #include <utility>
 
+#include "PlaceMark.h"
+
 #if !defined(__x86_64__)
 #include <foundation/os/Auxiliary.h>
 #endif
@@ -578,14 +580,26 @@ core::Result<core::Unit, Errno> Reservation::grow(ByteCount bytes) noexcept {
     }
     // A move of the kernel keeps only the alignment of a page.  So the door
     // maps an aligned place of the new size, and the move replaces that place
-    // with the map of the reservation, which keeps its own count.  A refused
-    // move leaves the reservation as it was, and the door unmaps the place.
+    // with the map of the reservation, which keeps its own count.
     CRUCIBLE_TRY(place, map_at(size, start_rule_of(alignment_, size, page_bytes_), page_bytes_, kProtectNone,
                                CommitCount::none));
+    // The mark needs one page with access.  No huge page fits in it, so its
+    // write takes one page of the base size.
+    core::Result<core::Unit, Errno> const opened =
+        unit_of(raw_syscall(key_of<Syscall::mprotect>(), place, page_bytes_, kProtectReadWrite));
+    if (opened.is_err()) [[unlikely]] {
+        unmap_mapped(place, size);
+        return opened;
+    }
+    PlaceMark const mark{*this, word_of(place)};
+    mark.write();
     core::Result<std::uint64_t, Errno> moved =
         result_of(raw_syscall(key_of<Syscall::mremap>(), first_, bytes_, size, kRemapMayMove | kRemapFixed, place));
-    if (moved.is_err()) {
-        unmap_mapped(place, size);
+    if (moved.is_err()) [[unlikely]] {
+        // A refused move leaves the reservation as it was.  The kernel can have
+        // ended the map of the place, and another thread can have a map there
+        // since.  So the door unmaps only a place that holds its mark.
+        if (mark.is_there()) unmap_mapped(place, size);
         return core::err(moved.err().value_or(Errno::enomem));
     }
     first_ = place;

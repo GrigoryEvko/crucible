@@ -487,6 +487,7 @@ add_library(foundation STATIC
   src/foundation/os/MemoryReport.cpp
   src/foundation/os/NullPage.cpp
   src/foundation/os/PageSource.cpp
+  src/foundation/os/PlaceMark.cpp
   src/foundation/os/Poison.cpp
   src/foundation/os/ProcessBarrier.cpp
   src/foundation/os/ProcessPath.cpp

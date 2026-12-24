@@ -731,8 +731,10 @@ public:
     // reservation is committed, and no access when none is.  A reservation of
     // two kinds of access gives efault, and a smaller count gives einval.
     // The first byte can move, and a reservation of the alignment of a huge
-    // page keeps its alignment.  Complexity: one move of the page table
-    // entries, and no copy of a byte.
+    // page keeps its alignment.  A refusal leaves the reservation as it was, and
+    // it ends no map of another thread (src/foundation/os/PlaceMark.h).
+    // Complexity: one move of the page table entries, and no copy of a byte.  A
+    // move to an aligned place also takes one page fault.
     [[nodiscard]] core::Result<core::Unit, Errno> grow(ByteCount bytes) noexcept;
 
 private:
