@@ -79,7 +79,9 @@ main thread around its loop.  The thread CPU time of the kernel leaves out the
 steal of the hypervisor, so the difference is the time that the main thread
 lost: steal, interrupts and waits behind another thread of its core.  A run
 that lost more than LOST_BOUND_NS is not valid.  The arm prints it, and its
-report gives the count of such runs and the largest loss.
+report gives the count of such runs and the largest loss.  On a virtual machine
+the p99 of a loop rises with the steal of its host, and the p50 stays, so
+compare the p99 only of runs with no steal.
 
 Usage
 
