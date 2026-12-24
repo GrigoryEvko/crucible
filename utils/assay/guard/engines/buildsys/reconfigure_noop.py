@@ -25,11 +25,15 @@ Rule
        configured again during the build.  A glob with CONFIGURE_DEPENDS or a
        configure dependency changed, and no source changed.
     6. It reads the dependency log of Ninja with missing_dependencies() of
-       assay.guard.engines.buildsys.build_graph.  Each file of the log must be
-       on the disk.  A file that is not there makes its edge dirty on each
-       build.  A compiler launcher that gives the dependency file of a
-       different build directory records such a path.  An example is ccache
-       with a base_dir above the compiler.
+       assay.guard.engines.buildsys.build_graph.  Each file of the list of an
+       edge that ran in step 5 must be on the disk.  A file that is not there
+       makes its edge dirty on each build.  A compiler launcher that gives the
+       dependency file of a different build directory records such a path.  An
+       example is ccache with a base_dir above the compiler.
+       The log keeps the list of an output that the default build does not
+       make, such as an object of a target that is not in all.  The list names
+       deleted files after some time, and no build runs its edge.  So a list of
+       an output that did not run gives no finding.
 
     The rule reads the build log of builds that ran, and not the output of
     `ninja -n`.  A glob with CONFIGURE_DEPENDS makes the build manifest wait
@@ -44,8 +48,8 @@ Rule
       `reconfigured`        a build after the second configure that ran CMake
                             again.  The entity is build.ninja
       `missing-dependency`  a file of the dependency log that is not on the
-                            disk.  The path and the entity are the output of
-                            its list
+                            disk, in the list of an edge that ran.  The path and
+                            the entity are the output of the list
       `step-fails`          the build, the second configure or a build after it
                             fails, or runs for more time than its limit.  The
                             entity is the step
@@ -236,8 +240,11 @@ def relinked(
 
 def dirty_edges(
     context: BuildContext, tree: BuildDir, log: dict[str, ninja_reader.LogRecord], explained: list[str]
-) -> list[check_report.Finding]:
-    """Build the directory two times, and return one error for each edge that ran and for a build that fails.
+) -> tuple[list[check_report.Finding], frozenset[str]]:
+    """Build the directory two times, and judge each edge that ran.
+
+    Returns:
+        One error for each edge that ran and for a build that fails, and the outputs of the edges that ran
 
     Complexity: linear in the records of the build log, for each build.
     """
@@ -246,6 +253,7 @@ def dirty_edges(
     allowed = os.path.normpath(build / GLOB_CHECK)
     manifest = os.path.normpath(ninja_reader.graph_file(build))
     found: list[check_report.Finding] = []
+    ran: set[str] = set()
     for attempt in ATTEMPTS:
         step = build_once(tree)
         if not step.has_passed:
@@ -267,6 +275,7 @@ def dirty_edges(
             )
             break
         edges = [edge for edge in ninja_reader.ran_outputs(log, after) if edge != allowed]
+        ran.update(edges)
         log = after
         for edge in edges:
             if edge == manifest:
@@ -293,11 +302,12 @@ def dirty_edges(
                 )
         if edges:
             explained.append(f"--- the {attempt} build ---\n{step.output}")
-    return found
+    return found, frozenset(ran)
 
 
-def missing_findings(context: BuildContext, build: Path) -> list[check_report.Finding]:
-    """Return one error for each output when its list in the dependency log names a file that is not on the disk."""
+def missing_findings(context: BuildContext, build: Path, ran: frozenset[str]) -> list[check_report.Finding]:
+    """Return one error for each output that ran when its list in the dependency log names a file that is not on the
+    disk."""
     try:
         missing = build_graph.missing_dependencies(build)
     except ninja_reader.NinjaError as problem:
@@ -311,6 +321,8 @@ def missing_findings(context: BuildContext, build: Path) -> list[check_report.Fi
         ]
     found: list[check_report.Finding] = []
     for target, dependencies in sorted(missing.items()):
+        if target not in ran:
+            continue
         shown = context.shown(target)
         found.append(
             error(
@@ -369,8 +381,9 @@ def evaluate(context: BuildContext, explained: list[str]) -> list[check_report.F
     except ninja_reader.NinjaError as problem:
         return [error(place, f"the build log of Ninja cannot be read: {problem}", "input", ninja_reader.LOG_NAME)]
     found = relinked(context, links_before, read_links(build))
-    found += dirty_edges(context, tree, log, explained)
-    found += missing_findings(context, build)
+    dirty, ran = dirty_edges(context, tree, log, explained)
+    found += dirty
+    found += missing_findings(context, build, ran)
     return found
 
 
