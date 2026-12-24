@@ -5,6 +5,10 @@
 //
 //   word.wake_if_parked()   the notifier, after its own fence: one load, and
 //                           the cold wake only when the word holds parked
+//   word.wake_if_reached(position)
+//                           the notifier of a stream, after its own fence: the
+//                           cold wake only when the consumer parks and the
+//                           stream reached the position of its park
 //   word.wake()             a wake from any thread, for a cause that the
 //                           caller stored first: a sequentially consistent
 //                           fence, then the load of wake_if_parked
@@ -36,10 +40,29 @@
 //   defines, is the one door of the consumer to the word.  A notifier stores
 //   its condition, runs the light side of the fence, and calls
 //   wake_if_parked.  A notifier with no fence of its own calls wake.  The cold
-//   wake exchanges the word to running and issues one futex wake when the
-//   word held parked.  So many notifiers that race one park issue at most one
-//   futex wake, and a notifier that finds the word running issues no system
-//   call.
+//   wake takes the word back to running, and it issues one futex wake when the
+//   word still held the mark that the notifier read.  So many notifiers that
+//   race one park issue at most one futex wake, and a notifier that finds the
+//   word running issues no system call.
+//
+// Position of a park
+//   A consumer of a stream can park until the stream reaches a position, such
+//   as the position at which a full batch waits.  The word then holds the mark
+//   of that position, and the notifier compares it with the position of its
+//   publish.  So a publish before the position reads the mark and issues no
+//   wake.  A park for a cause with no position holds the mark of the position
+//   0, and each notifier of such a word calls wake_if_parked.  A mark is odd, so
+//   no mark is running, and it holds the low 31 bits of the position.  The
+//   compare reads the distance of the two positions as a signed number, so it
+//   is right while they are at most kMostDistance apart.  The owner of the
+//   stream bounds that distance: a ring refuses an item past its capacity.
+//
+// Late notifier
+//   A park can end by a deadline between the load of a notifier and its cold
+//   wake, and the consumer can park again at a later position.  The cold wake
+//   takes only the mark that the notifier read, so the late notifier leaves the
+//   later park.  No wake is lost: the notifier stored its cause before it read
+//   the old mark, so the test of the later park reads the cause.
 //
 // Parked and asleep
 //   "Parked" means that the consumer marked the word.  The consumer marks the
@@ -64,6 +87,7 @@
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/Id.h>
 
 #include <cstdint>
 
@@ -75,17 +99,38 @@ namespace foundation::os {
 // utils/rule-table.txt names that header as its one home.
 class WakeWordDoor;
 
+// A position of a stream: the count of the items that its producer published
+// (the position of a park).
+struct WakePositionTag final {};
+using WakePosition = ::foundation::core::Id<WakePositionTag, std::uint64_t>;
+
 // The word of a parked consumer and its cold wake (the protocol).  It does not
 // copy or move, because the consumer waits on its address.
 class WakeWord final : ::foundation::Pinned<WakeWord> {
 public:
     constexpr WakeWord() noexcept = default;
 
+    // The most that the position of a publish and the position of a park can be
+    // apart (the position of a park).
+    static constexpr std::uint64_t kMostDistance = (std::uint64_t{1} << 30) - 1;
+
     // The notifier after the store of its condition and its own fence.
     // Complexity: one load, and the cold wake only when the word holds parked.
     CRUCIBLE_INLINE void wake_if_parked() const noexcept {
-        if (word_.load_acquire() == kParked) [[unlikely]]
-            wake_parked_();
+        std::uint32_t const mark = word_.load_acquire();
+        if (mark != kRunning) [[unlikely]]
+            wake_parked_(mark);
+    }
+
+    // The notifier of a stream, after the publish that moved the stream to the
+    // position and its own fence.  Complexity: one load, one compare of two
+    // positions while the consumer parks, and the cold wake only when the
+    // stream reached the position of the park.
+    CRUCIBLE_INLINE void wake_if_reached(WakePosition position) const noexcept {
+        std::uint32_t const mark = word_.load_acquire();
+        if (mark != kRunning) [[unlikely]] {
+            if (is_reached_(mark, position)) wake_parked_(mark);
+        }
     }
 
     // Wakes a parked consumer for a cause that the caller stored first, from
@@ -102,7 +147,7 @@ public:
     // True when the word holds parked, with acquire order: the consumer marked
     // the word, and it waits or is about to test its condition (parked and
     // asleep), for a test.
-    [[nodiscard]] bool is_parked() const noexcept { return word_.load_acquire() == kParked; }
+    [[nodiscard]] bool is_parked() const noexcept { return word_.load_acquire() != kRunning; }
 
     // The futex wakes that the word issued, modulo 2^32, with acquire order: a
     // test reads that a notifier that found the word running issued no system
@@ -117,12 +162,24 @@ private:
     friend class WakeWordDoor;
 
     static constexpr std::uint32_t kRunning = 0;
-    static constexpr std::uint32_t kParked = 1;
 
-    // The cold wake: the exchange to running, and one futex wake when the word
-    // held parked.  A futex wake on a word of the process does not fail.
-    CRUCIBLE_COLD void wake_parked_() const noexcept {
-        if (word_.exchange_acq_rel(kRunning) == kParked) issue_wake_();
+    // The mark of a park at the position (the position of a park).
+    [[nodiscard]] static constexpr std::uint32_t mark_of_(WakePosition position) noexcept {
+        return static_cast<std::uint32_t>((position.raw() << 1) & 0xFFFFFFFFU) | 1U;
+    }
+
+    // True when a stream at the position reached the position of the mark: the
+    // sign of the distance of the two marks.
+    [[nodiscard]] static constexpr bool is_reached_(std::uint32_t mark, WakePosition position) noexcept {
+        return ((mark_of_(position) - mark) & 0x80000000U) == 0;
+    }
+
+    // The cold wake: the word goes from the mark that the notifier read to
+    // running, and then one futex wake.  A word that holds another mark
+    // belongs to a later park, and the notifier leaves it (the late notifier).
+    // A futex wake on a word of the process does not fail.
+    CRUCIBLE_COLD void wake_parked_(std::uint32_t mark) const noexcept {
+        if (word_.cas_acq_rel(mark, kRunning).is_ok()) issue_wake_();
     }
 
     // The futex wake of one waiter of the word, and the count of the wake

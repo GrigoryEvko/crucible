@@ -19,6 +19,10 @@
 // The raced wake: a notify between the parked mark and the test of the
 // consumer pays one wake, and the park reports it as raced_a_wake.
 //
+// The position: a notify at a position wakes a park at that position or before
+// it, also past the wrap of the bits that the word holds, and a notify before
+// the position issues no wake.
+//
 // The deadline: a park with no notify ends at its deadline and leaves the
 // word running, a park whose condition holds ends at once, and a notify ends
 // a park before a deadline far away.  The race runs again with a consumer
@@ -61,6 +65,7 @@ constexpr std::uint64_t kMillisecond = 1000000U;
 constexpr std::uint64_t kMinute = 60000U * kMillisecond;
 
 using ::fixy::concurrent::ParkEnd;
+using ::foundation::os::WakePosition;
 
 // The deadline BOUND_NANOS after now.
 [[nodiscard]] ::fixy::futex::Deadline deadline_after(RaceCtx const& ctx, std::uint64_t bound_nanos) noexcept {
@@ -285,6 +290,59 @@ void test_a_notify_in_the_window_is_a_raced_wake(RaceCtx const& ctx) {
     ::fixy::check::pass(kTestRunner, "a notify in the window of the test is a raced wake\n");
 }
 
+// The futex wakes that a notify at the position reached issues for a park at the
+// position parked.  The notify runs in the window of the test of the consumer, as
+// in the raced wake, so one thread decides each case.
+[[nodiscard]] std::uint32_t wakes_at(RaceCtx const& ctx, WakePosition parked, WakePosition reached) {
+    ::fixy::concurrent::ParkWord const word{
+        ::fixy::concurrent::mint_park_seed(ctx, ::fixy::concurrent::mint_asymmetric_fence(ctx))};
+    ParkEnd const end = word.park_at(ctx, parked, ::foundation::core::none, [&word, reached]() noexcept {
+        word.notify_at(reached);
+        return true;
+    });
+    CRUCIBLE_TEST_ASSERT(kTestRunner, (end == ParkEnd::raced_a_wake) == (word.count_wakes() == 1U));
+    return word.count_wakes();
+}
+
+// A notify at a position wakes a park at that position or before it, and no park
+// at a later one.  The word holds 31 bits of a position, so the cases cross the
+// wrap of those bits, and they go to the longest distance of two positions.
+void test_a_notify_wakes_a_park_that_its_position_reached(RaceCtx const& ctx) {
+    constexpr std::uint64_t kFar = ::foundation::os::WakeWord::kMostDistance;
+    constexpr std::uint64_t kWrap = std::uint64_t{1} << 31;
+    using ::foundation::core::FixedArray;
+    constexpr FixedArray<std::uint64_t, 7> kPositions{kFar + 1,      kWrap - 1, kWrap,    kWrap + 1,
+                                                      2 * kWrap - 1, 2 * kWrap, 9 * kWrap};
+    for (std::uint64_t const position : kPositions) {
+        WakePosition const parked{position};
+        for (std::uint64_t const distance : FixedArray<std::uint64_t, 3>{1, 4096, kFar}) {
+            CRUCIBLE_TEST_ASSERT(kTestRunner, wakes_at(ctx, parked, WakePosition{position - distance}) == 0U);
+            CRUCIBLE_TEST_ASSERT(kTestRunner, wakes_at(ctx, parked, WakePosition{position + distance}) == 1U);
+        }
+        CRUCIBLE_TEST_ASSERT(kTestRunner, wakes_at(ctx, parked, parked) == 1U);
+    }
+    ::fixy::check::pass(kTestRunner, "a notify wakes a park that its position reached, and no later park\n");
+}
+
+// A notify before the position leaves the park to its deadline, and a wake from
+// any thread ends a park at each position.
+void test_a_park_at_a_position_ends_at_its_deadline_or_a_wake(RaceCtx const& ctx) {
+    ::fixy::concurrent::ParkWord const word{
+        ::fixy::concurrent::mint_park_seed(ctx, ::fixy::concurrent::mint_asymmetric_fence(ctx))};
+    auto const deadline = ::foundation::core::some(deadline_after(ctx, kMillisecond));
+    ParkEnd const passed = word.park_at(ctx, WakePosition{8}, deadline, [&word]() noexcept {
+        word.notify_at(WakePosition{7});
+        return false;
+    });
+    CRUCIBLE_TEST_ASSERT(kTestRunner, passed == ParkEnd::deadline_passed && word.count_wakes() == 0U);
+    ParkEnd const woken = word.park_at(ctx, WakePosition{8}, ::foundation::core::none, [&word]() noexcept {
+        word.wake();
+        return false;
+    });
+    CRUCIBLE_TEST_ASSERT(kTestRunner, woken == ParkEnd::woken && word.count_wakes() == 1U);
+    ::fixy::check::pass(kTestRunner, "a park at a position ends at its deadline or at a wake\n");
+}
+
 // A park with no work counts one sleep before its wait.  A notifier that
 // waits for the rise of the count finds the word parked, and its notify
 // issues exactly one futex wake, which ends the park before its deadline.
@@ -317,6 +375,8 @@ int main() {
     const RaceCtx ctx{eff::testing::bg()};
     test_park_with_work_counts_no_sleep(ctx);
     test_a_notify_in_the_window_is_a_raced_wake(ctx);
+    test_a_notify_wakes_a_park_that_its_position_reached(ctx);
+    test_a_park_at_a_position_ends_at_its_deadline_or_a_wake(ctx);
     test_park_with_no_work_counts_one_sleep(ctx);
     test_deadline_ends_a_park_with_no_notify(ctx);
     test_notify_ends_a_park_before_its_deadline(ctx);

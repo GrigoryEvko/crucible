@@ -54,6 +54,16 @@
 //   notifier reads running and issues no wake.  So many notifiers that race
 //   one park issue at most one futex wake, with or without a deadline.
 //
+// Position
+//   The consumer of a stream parks at a position with park_at, such as the
+//   position at which a full batch waits, and the producer calls notify_at
+//   with the position of each publish (the position of a park of
+//   foundation/os/WakeWord.h).  A publish before that position issues no wake,
+//   so a slow producer pays one wake for some items and not one for each.  The
+//   items before the position wait until the park ends, so such a park takes a
+//   deadline.  A cause that cannot wait, such as a flush, is stored first, and
+//   wake() then ends the park.
+//
 // Seed
 //   A parked consumer waits on the address of the word, so the word does not
 //   copy or move, and its owner builds it in place.  mint_park_seed takes the
@@ -106,6 +116,14 @@ template <class Ctx>
 concept CtxMayParkOnWord = ::fixy::futex::CtxMayUseFutex<Ctx>
                         && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Alloc>;
 
+// The test of a park: a call with the parts of the caller that gives a bool and
+// does not throw.
+template <class HasWork, class... Parts>
+concept ParkCheck = requires(HasWork&& check, Parts&... parts) {
+    { static_cast<HasWork&&>(check)(parts...) } noexcept;
+    static_cast<bool>(static_cast<HasWork&&>(check)(parts...));
+};
+
 // How a park with a deadline ended (the deadline).
 enum class ParkEnd : std::uint8_t {
     had_work,  // the condition held after the heavy side, and no wait ran
@@ -145,11 +163,12 @@ class WordParker;
 class foundation::os::WakeWordDoor final : ::foundation::NoObject<WakeWordDoor> {
     friend class ::fixy::concurrent::WordParker;
 
-    static constexpr std::uint32_t kParked = WakeWord::kParked;
-
-    static void mark_parked_(WakeWord const& word) noexcept { word.word_.store_release(WakeWord::kParked); }
-    [[nodiscard]] static bool is_parked_(WakeWord const& word) noexcept {
-        return word.word_.load_acquire() == WakeWord::kParked;
+    // Marks the word for a park at the position, and gives the mark for the
+    // futex wait.
+    [[nodiscard]] static std::uint32_t mark_parked_(WakeWord const& word, WakePosition position) noexcept {
+        std::uint32_t const mark = WakeWord::mark_of_(position);
+        word.word_.store_release(mark);
+        return mark;
     }
 
     // Counts one sleep: the test of the consumer failed, and the consumer
@@ -168,7 +187,7 @@ class foundation::os::WakeWordDoor final : ::foundation::NoObject<WakeWordDoor> 
     // its condition or at its deadline: true when the word still held parked,
     // so no notifier took the word and paid a futex wake.
     [[nodiscard]] static bool take_back_(WakeWord const& word) noexcept {
-        return word.word_.exchange_acq_rel(WakeWord::kRunning) == WakeWord::kParked;
+        return word.word_.exchange_acq_rel(WakeWord::kRunning) != WakeWord::kRunning;
     }
 };
 
@@ -191,6 +210,17 @@ public:
         word.wake_if_parked();
     }
 
+    // The light side of the producer of a stream, after the publish that moved
+    // the stream to the position (the position).  Complexity: the light side
+    // of the fence, one load, one compare of two positions while the consumer
+    // parks, and the cold wake only when the stream reached the position of
+    // the park.
+    CRUCIBLE_INLINE void notify_at(::foundation::os::WakeWord const& word,
+                                   ::foundation::os::WakePosition position) const noexcept {
+        fence_.light();
+        word.wake_if_reached(position);
+    }
+
     // The consumer: parks on the word until a notify or a wake, unless
     // has_work(parts...) holds after the heavy side of the fence (the
     // protocol).  The park ends with had_work when the condition held and no
@@ -200,12 +230,37 @@ public:
     // caller owns, such as the end of a channel, so the check captures no such
     // end.
     template <class Ctx, class HasWork, class... Parts>
-        requires CtxMayParkOnWord<Ctx> && requires(HasWork&& check, Parts&... parts) {
-            { static_cast<HasWork&&>(check)(parts...) } noexcept;
-            static_cast<bool>(static_cast<HasWork&&>(check)(parts...));
-        }
+        requires CtxMayParkOnWord<Ctx> && ParkCheck<HasWork, Parts...>
     [[nodiscard]] ParkEnd park_unless(Ctx const& ctx, ::foundation::os::WakeWord const& word, HasWork&& has_work,
                                       Parts&... parts) const noexcept {
+        return park_at(ctx, word, ::foundation::os::WakePosition{0}, ::foundation::core::none,
+                       static_cast<HasWork&&>(has_work), parts...);
+    }
+
+    // The consumer: parks on the word as park_unless does, until a notify, a
+    // wake or the deadline (the deadline).
+    template <class Ctx, class HasWork, class... Parts>
+        requires CtxMayParkOnWord<Ctx> && ParkCheck<HasWork, Parts...>
+    [[nodiscard]] ParkEnd park_unless_until(Ctx const& ctx, ::foundation::os::WakeWord const& word,
+                                            ::fixy::futex::Deadline deadline, HasWork&& has_work,
+                                            Parts&... parts) const noexcept {
+        return park_at(ctx, word, ::foundation::os::WakePosition{0}, ::foundation::core::some(deadline),
+                       static_cast<HasWork&&>(has_work), parts...);
+    }
+
+    // The consumer of a stream: parks on the word as park_unless does, until
+    // notify_at gives a position at or past the position, a wake, or the
+    // deadline when there is one (the position).  The check reads the stream
+    // too, and it holds when the stream reached the position.  The word holds
+    // running after each return.  A handler of a signal does not move the
+    // deadline.  The futex door gives no other error for a word of the process
+    // and a deadline of its clock, so an error ends the process.
+    template <class Ctx, class HasWork, class... Parts>
+        requires CtxMayParkOnWord<Ctx> && ParkCheck<HasWork, Parts...>
+    [[nodiscard]] ParkEnd park_at(Ctx const& ctx, ::foundation::os::WakeWord const& word,
+                                  ::foundation::os::WakePosition position,
+                                  ::foundation::core::Option<::fixy::futex::Deadline> deadline, HasWork&& has_work,
+                                  Parts&... parts) const noexcept {
         using Door = ::foundation::os::WakeWordDoor;
         // The consumer posts its open envelopes before it can park, so no
         // remote free waits in its outbox while it sleeps
@@ -213,44 +268,15 @@ public:
         ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(
             ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
         static_cast<void>(flushed);
-        Door::mark_parked_(word);
+        std::uint32_t const mark = Door::mark_parked_(word, position);
         fence_.heavy();
         if (static_cast<bool>(::foundation::linear::call_lent(static_cast<HasWork&&>(has_work), parts...))) {
             return Door::take_back_(word) ? ParkEnd::had_work : ParkEnd::raced_a_wake;
         }
         Door::count_sleep_(word);
-        while (Door::is_parked_(word)) {
-            static_cast<void>(::fixy::futex::wait(ctx, Door::futex_word_(word), Door::kParked));
-        }
-        return ParkEnd::woken;
-    }
-
-    // The consumer: parks on the word as park_unless does, until a notify, a
-    // wake or the deadline (the deadline).  The word holds running after each
-    // return.  A handler of a signal does not move the deadline.  The futex
-    // door gives no other error for a word of the process and a deadline of
-    // its clock, so an error ends the process.
-    template <class Ctx, class HasWork, class... Parts>
-        requires CtxMayParkOnWord<Ctx> && requires(HasWork&& check, Parts&... parts) {
-            { static_cast<HasWork&&>(check)(parts...) } noexcept;
-            static_cast<bool>(static_cast<HasWork&&>(check)(parts...));
-        }
-    [[nodiscard]] ParkEnd park_unless_until(Ctx const& ctx, ::foundation::os::WakeWord const& word,
-                                            ::fixy::futex::Deadline deadline, HasWork&& has_work,
-                                            Parts&... parts) const noexcept {
-        using Door = ::foundation::os::WakeWordDoor;
-        ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(
-            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
-        static_cast<void>(flushed);
-        Door::mark_parked_(word);
-        fence_.heavy();
-        if (static_cast<bool>(::foundation::linear::call_lent(static_cast<HasWork&&>(has_work), parts...))) {
-            return Door::take_back_(word) ? ParkEnd::had_work : ParkEnd::raced_a_wake;
-        }
-        Door::count_sleep_(word);
-        while (Door::is_parked_(word)) {
+        while (word.is_parked()) {
             bool const has_passed =
-                ::fixy::futex::wait(ctx, Door::futex_word_(word), Door::kParked, ::foundation::core::some(deadline))
+                ::fixy::futex::wait(ctx, Door::futex_word_(word), mark, deadline)
                     .match(
                         [](::fixy::futex::WaitEnd end) noexcept {
                             return end == ::fixy::futex::WaitEnd::deadline_passed;
@@ -294,6 +320,12 @@ public:
     // only when the consumer parks.
     CRUCIBLE_INLINE void notify() const noexcept { parker_.notify(word_); }
 
+    // The light side of the producer of a stream, after the publish that moved
+    // the stream to the position (WordParker::notify_at).
+    CRUCIBLE_INLINE void notify_at(::foundation::os::WakePosition position) const noexcept {
+        parker_.notify_at(word_, position);
+    }
+
     // Wakes a parked consumer for a cause that the caller stored first, from
     // any thread (wake from any thread).
     void wake() const noexcept { word_.wake(); }
@@ -301,10 +333,7 @@ public:
     // The consumer: parks until a notify or a wake, unless has_work(parts...)
     // holds after the heavy side of the fence (WordParker::park_unless).
     template <class Ctx, class HasWork, class... Parts>
-        requires CtxMayParkOnWord<Ctx> && requires(HasWork&& check, Parts&... parts) {
-            { static_cast<HasWork&&>(check)(parts...) } noexcept;
-            static_cast<bool>(static_cast<HasWork&&>(check)(parts...));
-        }
+        requires CtxMayParkOnWord<Ctx> && ParkCheck<HasWork, Parts...>
     [[nodiscard]] ParkEnd park_unless(Ctx const& ctx, HasWork&& has_work, Parts&... parts) const noexcept {
         return parker_.park_unless(ctx, word_, static_cast<HasWork&&>(has_work), parts...);
     }
@@ -312,13 +341,20 @@ public:
     // The consumer: parks as park_unless does, until a notify, a wake or the
     // deadline (WordParker::park_unless_until).
     template <class Ctx, class HasWork, class... Parts>
-        requires CtxMayParkOnWord<Ctx> && requires(HasWork&& check, Parts&... parts) {
-            { static_cast<HasWork&&>(check)(parts...) } noexcept;
-            static_cast<bool>(static_cast<HasWork&&>(check)(parts...));
-        }
+        requires CtxMayParkOnWord<Ctx> && ParkCheck<HasWork, Parts...>
     [[nodiscard]] ParkEnd park_unless_until(Ctx const& ctx, ::fixy::futex::Deadline deadline, HasWork&& has_work,
                                             Parts&... parts) const noexcept {
         return parker_.park_unless_until(ctx, word_, deadline, static_cast<HasWork&&>(has_work), parts...);
+    }
+
+    // The consumer of a stream: parks until the stream reaches the position, a
+    // wake, or the deadline when there is one (WordParker::park_at).
+    template <class Ctx, class HasWork, class... Parts>
+        requires CtxMayParkOnWord<Ctx> && ParkCheck<HasWork, Parts...>
+    [[nodiscard]] ParkEnd park_at(Ctx const& ctx, ::foundation::os::WakePosition position,
+                                  ::foundation::core::Option<::fixy::futex::Deadline> deadline, HasWork&& has_work,
+                                  Parts&... parts) const noexcept {
+        return parker_.park_at(ctx, word_, position, deadline, static_cast<HasWork&&>(has_work), parts...);
     }
 
     // The futex wakes that the word issued, for a test.
