@@ -430,9 +430,13 @@ struct RemoteDoor;
 //                          forms no reference to the HeapState
 //   push_run_to_inbox_(owner, newest, oldest)
 //                          the same for a run of freed blocks with no envelope
+//
+// The view and the push of an envelope are not cold.  Each post and each take of a
+// waiting envelope calls them, and GCC takes a function that always calls a cold one
+// for cold code too.  The post of an envelope would then be code for size.
 [[nodiscard, gnu::cold]] ::foundation::core::Option<EnvelopeBuilt> claim_envelope_() noexcept;
-[[nodiscard, gnu::cold]] EnvelopeView envelope_view_() noexcept;
-[[gnu::cold]] void push_to_inbox_(ChunkOwner owner, EnvelopeLease envelope) noexcept;
+[[nodiscard]] EnvelopeView envelope_view_() noexcept;
+void push_to_inbox_(ChunkOwner owner, EnvelopeLease envelope) noexcept;
 [[gnu::cold]] void push_run_to_inbox_(ChunkOwner owner, ReturnedBlock newest, AddressWord oldest) noexcept;
 
 // The chunks below the claim index of the window of a claimed heap, for the
