@@ -10,6 +10,9 @@ replay_module.cpp).
                models than the cache of the Vigil holds regions get a plan too.
                A model whose region left the cache replays, because its plan
                holds copies.  A write to one model stops no replay of another
+    programs   two programs with the same ops in the same order, which read
+               their tensors in two ways, give each result right, in one model
+               that switches between them and in two models
     dropped    a model that the program drops goes at the next collection, with
                its weights and its plan: with a plan and with none, refused,
                attached, and in a cycle of the program
@@ -126,6 +129,44 @@ class RefusedNet(Net):
         return super().forward(source)
 
 
+class SwitchNet(nn.Module):
+    """A net that runs one of two programs with the same ops in the same order, which read their tensors in two ways."""
+
+    def __init__(self, programs: tuple[Callable[..., torch.Tensor], Callable[..., torch.Tensor]], which: int) -> None:
+        """Keep the two programs, the place of the one that runs, and two buffers."""
+        super().__init__()
+        self.programs = programs
+        self.which = which
+        self.register_buffer("low", torch.linspace(0.5, 1.5, WIDTH))
+        self.register_buffer("high", torch.linspace(2.0, 3.0, WIDTH))
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """Run the program."""
+        return self.programs[self.which](self, source)
+
+
+def scale_by_std(_net: SwitchNet, source: torch.Tensor) -> torch.Tensor:
+    """Subtract the mean of each row, and divide by its deviation."""
+    std, mean = torch.std_mean(source, -1, keepdim=True)
+    return (source - mean) / std
+
+
+def scale_by_mean(_net: SwitchNet, source: torch.Tensor) -> torch.Tensor:
+    """Subtract the deviation of each row, and divide by its mean."""
+    std, mean = torch.std_mean(source, -1, keepdim=True)
+    return (source - std) / mean
+
+
+def read_one_buffer(net: SwitchNet, source: torch.Tensor) -> torch.Tensor:
+    """Read one buffer two times."""
+    return functional.relu(source).sub(net.low).mul(net.low)
+
+
+def read_two_buffers(net: SwitchNet, source: torch.Tensor) -> torch.Tensor:
+    """Read two buffers one time each."""
+    return functional.relu(source).sub(net.low).mul(net.high)
+
+
 def watch_memory(model: Net) -> weakref.ref[Any]:
     """Put a weight on the memory of an array into the model, and give a weak reference to the array.
 
@@ -230,6 +271,33 @@ def judge_readers() -> list[str]:
                     problems.append(f"a change of {name} makes {stale} plans stale, not {readers}")
         finally:
             del HookedNet.mark, globals()["mark"]
+    return problems
+
+
+def judge_programs(first: Callable[..., torch.Tensor], second: Callable[..., torch.Tensor]) -> list[str]:
+    """Run two programs with the same ops, in one model that switches between them and in two models, and compare each
+    result with the one of a twin.
+
+    A plan of the wrong program can come from the region of the other one.  No
+    call may return its result.
+    """
+    problems = []
+    for is_one_model in (True, False):
+        models = [SwitchNet((first, second), which) for which in (0, 1)]
+        twins = [SwitchNet((first, second), which) for which in (0, 1)]
+        with CrucibleNative() as ctx, torch.no_grad():
+            for model in models[:1] if is_one_model else models:
+                ctx.enable_region_replay(model)
+            for call, source in enumerate(INPUTS + INPUTS):
+                which = call // 12 % 2
+                model = models[0] if is_one_model else models[which]
+                if model.which != which:
+                    model.which = which
+                if not torch.equal(model(source), twins[which](source)):
+                    problems.append(f"call {call} gives a wrong result with {'one model' if is_one_model else 'two'}")
+                ctx.flush()
+            if ctx.replay_outcomes[ReplayOutcome.DONE] == 0:
+                problems.append("no call replays")
     return problems
 
 
@@ -505,6 +573,8 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "24 models in turns": lambda: judge_turns(tuple(range(2, 26))),
     "write to one of two models": judge_write,
     "change that some of 20 models read": judge_readers,
+    "two results of one op, read in two orders": lambda: judge_programs(scale_by_std, scale_by_mean),
+    "one buffer or two buffers": lambda: judge_programs(read_one_buffer, read_two_buffers),
     "region that left the cache": judge_left_region,
     "dropped with a plan": lambda: judge_dropped(lambda: Net(1)),
     "dropped with no plan": lambda: judge_dropped(lambda: Net(1), calls=1),
