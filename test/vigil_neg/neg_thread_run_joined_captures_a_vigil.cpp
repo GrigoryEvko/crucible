@@ -10,10 +10,8 @@
 #include <fixy/Ctx.h>
 #include <fixy/os/ThreadTasks.h>
 
-int main() {
-    crucible::Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
-    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+// The caller gives the Vigil, because the attack needs no mint of one.
+[[maybe_unused]] static void release_claim_beside(crucible::Vigil& vigil, ::fixy::BgLoadCtx const& bg) {
     auto body = [&vigil]() noexcept { vigil.release_producer_claim(); };
     [[maybe_unused]] auto started = ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, std::move(body));
-    return 0;
 }
