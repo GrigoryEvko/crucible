@@ -21,12 +21,22 @@
 //       Sets error as the error of the thread, puts value at key into the dict,
 //       and raises the error that the thread then holds.  None means that a
 //       watcher of the dict lost the error.
+//
+// The last entry is for test_storage_generation.py, because no function of Python
+// gives a storage a block through this door of PyTorch:
+//
+//   share_external_pointer(tensor) -> None
+//       Gives the storage of the tensor a new block of the same size through
+//       TensorImpl::ShareExternalPointer.  Another tensor must not share the
+//       storage: else PyTorch gives the tensor a new storage.
 
 #include <Python.h>
 
 #include "../vessel/torch/thp_variable.h"
 
 #include <torch/csrc/autograd/python_variable.h>
+
+#include <c10/core/CPUAllocator.h>
 
 #include <foundation/Quarantine.h>
 
@@ -89,18 +99,32 @@ PyObject* set_item_with_error(PyObject* /*module*/, PyObject* args) {
     return PyErr_Occurred() == nullptr ? Py_NewRef(Py_None) : nullptr;
 }
 
-std::array<PyMethodDef, 5> methods{{
+// The size 0 tells PyTorch to take the size of the elements.  Null raises the error of the read.  For an object that is
+// no tensor no error is set, so the interpreter raises a SystemError.
+PyObject* share_external_pointer(PyObject* /*module*/, PyObject* object) {
+    const bool has_new_block = crucible::vessel::read_thp_variable(object).match(
+        [](at::Tensor const& tensor) {
+            tensor.unsafeGetTensorImpl()->ShareExternalPointer(c10::GetCPUAllocator()->allocate(tensor.nbytes()),
+                                                               tensor.dtype(), 0);
+            return true;
+        },
+        [] noexcept { return false; }, [] noexcept { return false; });
+    return has_new_block ? Py_NewRef(Py_None) : nullptr;
+}
+
+std::array<PyMethodDef, 6> methods{{
     {"is_tensor_by_copy", is_tensor_by_copy, METH_O, "The answer of read_thp_variable, or its error."},
     {"is_tensor_by_pytorch", is_tensor_by_pytorch, METH_O, "The answer of THPVariable_Check, or its error."},
     {"has_same_tensor", has_same_tensor, METH_O, "True when the two unpacks read the same tensor."},
     {"set_item_with_error", set_item_with_error, METH_VARARGS, "Change a dict while an error is set, and raise it."},
+    {"share_external_pointer", share_external_pointer, METH_O, "Give the storage of a tensor a block from outside."},
     {nullptr, nullptr, 0, nullptr},
 }};
 
 PyModuleDef module_def{
     PyModuleDef_HEAD_INIT,
     "_crucible_thp_variable_check",
-    "The answers of the copies of thp_variable.h and of PyTorch, and a change of a dict while an error is set.",
+    "The answers of the copies of thp_variable.h and of PyTorch, and two steps that no Python code can make.",
     0,
     methods.data(),
     nullptr,

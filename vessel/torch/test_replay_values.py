@@ -60,10 +60,11 @@ the prepare that refuses it.  A refused forward runs eagerly.
                         because the kernel at the CPU key does not apply the
                         bit.  A linear layer applies the bit of its argument
     modes               a call under a mode of __torch_function__ or of
-                        __torch_dispatch__, under the default device, with an
-                        argument of a subclass or a parameter that takes the
-                        class of a subclass runs eagerly.  A mode keeps the
-                        plan, so the next call without it replays
+                        __torch_dispatch__, under the fake mode of C++, under
+                        the default device, with an argument of a subclass or a
+                        parameter that takes the class of a subclass runs
+                        eagerly.  A mode keeps the plan, so the next call
+                        without it replays
     write               a write in place into a parameter between two calls.  A
                         replay reads the live bytes, so it sees the write also
                         for a parameter that tracks no version: one of
@@ -104,6 +105,13 @@ the prepare that refuses it.  A refused forward runs eagerly.
     kinds of tensors    a sparse and a quantized argument give BINDING, and a
                         call through torch.vmap gives DISPATCH_STATE.  Two
                         arguments that are views of one storage replay
+    key                 the ops _philox_uniform_ and its family draw from a key,
+                        a tensor of the element type uint64, which the record
+                        does not name.  So the prepare refuses the forward, and
+                        another key gives the numbers of eager
+    convolution         PyTorch picks the kernel of a convolution by the sizes
+                        and the flags of each call: oneDNN, or a matrix product
+                        when oneDNN is off.  A replay takes the kernel of eager
     flags of kernels    deterministic kernels, the count of the threads and
                         oneDNN are flags that a kernel reads at each call, so
                         a replay under another flag gives the bits of eager
@@ -128,6 +136,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import torch  # noqa: E402
 import torch.nn as nn  # noqa: E402
+from torch._subclasses.fake_tensor import CppFakeTensorMode  # noqa: E402
 from torch.autograd import forward_ad  # noqa: E402
 from torch.overrides import TorchFunctionMode  # noqa: E402
 from torch.utils._python_dispatch import TorchDispatchMode  # noqa: E402
@@ -792,6 +801,23 @@ def clamp_views(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
     return source.relu().view(-1).reshape(source.shape).relu().relu()
 
 
+def convolve_batch(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Convolve 16 images with a kernel of 4 by 4, a shape whose kernel function PyTorch picks at each call."""
+    return nn.functional.conv2d(source, lin.weight.view(4, 1, 4, 4), padding=1)
+
+
+def draw_from_key(lin: nn.Module, source: torch.Tensor, key: torch.Tensor) -> torch.Tensor:
+    """Draw random numbers from a key, which is an argument, between two tensors.  No generator has a part in it."""
+    low = lin(source).amin()
+    return torch.empty_like(source)._philox_uniform_(key, low, low + 1.0) * source
+
+
+def make_keys(shape: tuple[int, ...]) -> tuple[tuple[torch.Tensor, ...], tuple[torch.Tensor, ...]]:
+    """Return an input with a key, and then another input with another key."""
+    keys = [torch.tensor([seed, 0], dtype=torch.uint64) for seed in (3, 5)]
+    return (torch.randn(shape), keys[0]), (torch.randn(shape), keys[1])
+
+
 def make_one_storage(shape: tuple[int, ...]) -> tuple[tuple[torch.Tensor, ...], tuple[torch.Tensor, ...]]:
     """Return two inputs, and then two views of one storage."""
     source = torch.randn(shape)
@@ -924,6 +950,7 @@ CASES = {
                                   prepare=ReplayOutcome.ARGUMENT_KIND),
     "function mode": Case(activate, around=TanhFunctionMode, outcome=ReplayOutcome.DISPATCH_STATE),
     "dispatch mode": Case(activate, around=TanhDispatchMode, outcome=ReplayOutcome.DISPATCH_STATE),
+    "fake mode of C++": Case(activate, around=CppFakeTensorMode, outcome=ReplayOutcome.DISPATCH_STATE),
     "default device": Case(activate, around=lambda: torch.device("cpu"), outcome=ReplayOutcome.DISPATCH_STATE),
     "subclass argument": Case(activate, make_inputs=make_subclass, outcome=ReplayOutcome.BINDING),
     "subclass parameter": Case(activate, change=give_weight_a_subclass, outcome=ReplayOutcome.STALE),
@@ -970,6 +997,10 @@ CASES = {
     "deterministic kernels": Case(activate, around=deterministic_algorithms),
     "threads of the kernels": Case(activate, around=two_threads),
     "oneDNN off": Case(activate, around=lambda: torch.backends.mkldnn.flags(enabled=False)),
+    "random numbers from a key": Case(draw_from_key, make_inputs=make_keys, prepare=ReplayOutcome.ARGUMENT_KIND),
+    "convolution of a batch": Case(convolve_batch, (16, 1, 12, 12)),
+    "convolution of a batch, oneDNN off": Case(convolve_batch, (16, 1, 12, 12),
+                                               around=lambda: torch.backends.mkldnn.flags(enabled=False)),
 }
 
 
@@ -992,10 +1023,13 @@ def has_same_bits(result: Any, eager: Any) -> bool:
 
 
 def result_of(case: Case, model: Net, inputs: tuple[torch.Tensor, ...]) -> Any:
-    """Return the result of the judged call, dense and not quantized, or the error of PyTorch that it raises."""
+    """Return the result of the judged call, dense and not quantized, or the error of PyTorch that it raises.
+
+    The fake mode of C++ raises an AssertionError for a tensor that is not fake.
+    """
     try:
         result = case.call(model, inputs)
-    except (RuntimeError, IndexError) as error:
+    except (RuntimeError, IndexError, AssertionError) as error:
         return error
     if isinstance(result, torch.Tensor) and result.is_quantized:
         return result.int_repr()
@@ -1032,7 +1066,8 @@ def with_other_bytes(tensor: torch.Tensor) -> torch.Tensor:
     It has the sizes, the strides and the storage offset of the tensor, such as
     those of an imaginary part, so a replay binds it.
     """
-    values = tensor + 0.5 if tensor.is_floating_point() or tensor.is_complex() else (tensor + 1) % WIDTH
+    # PyTorch has no add for uint64, the element type of a key of random numbers.
+    values = tensor + 0.5 if tensor.is_floating_point() or tensor.is_complex() else (tensor.long() + 1) % WIDTH
     storage = torch.empty(tensor.untyped_storage().nbytes() // tensor.element_size(), dtype=tensor.dtype)
     return storage.as_strided(tensor.size(), tensor.stride(), tensor.storage_offset()).copy_(values)
 

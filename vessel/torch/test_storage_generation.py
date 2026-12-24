@@ -18,6 +18,9 @@ checks:
                     generation, and a resize that keeps the block keeps it
     lazy clone      a copy-on-write clone has a generation of its own, and
                     its first write gives it a new block and a new generation
+    external block  a program in C++ gives a storage another block through
+                    TensorImpl::ShareExternalPointer, and the storage takes a
+                    new generation
     no session      a storage made before a session, and one made with no
                     session, have known generations
     replay          a storage that a replayed op makes has a known generation
@@ -41,6 +44,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import torch  # noqa: E402
 from crucible_native import STORAGE_GENERATION_UNKNOWN_BIT, CrucibleNative, _DispatchLib  # noqa: E402
+from test_thp_variable import load_module  # noqa: E402
 
 torch.set_num_threads(1)
 torch.set_num_interop_threads(1)
@@ -121,6 +125,27 @@ def check_lazy_clone(lib: _DispatchLib) -> list[str]:
     return problems
 
 
+def check_external_pointer(lib: _DispatchLib) -> list[str]:
+    """A block that a program in C++ gives a storage from outside gives it a new generation.
+
+    The storage object must be the one of before.  Else PyTorch took a new storage, whose constructor gives the
+    generation, and the check saw no change of the block.  A read of the generation makes a Python object that owns the
+    storage too, and PyTorch then takes a new storage.  So the check reads no generation before the change.  The
+    counter only rises, so a generation past the one of a later tensor comes from the change.
+    """
+    problems = []
+    tensor = torch.ones(64)
+    storage = torch._C._storage_address(tensor)
+    later = lib.storage_generation(torch.empty(1))
+    load_module().share_external_pointer(tensor)
+    if torch._C._storage_address(tensor) != storage:
+        problems.append("the tensor has a new storage, so the check saw no change of the block")
+    word = lib.storage_generation(tensor)
+    if not is_known(word) or word <= later:
+        problems.append(f"a block from outside kept the generation of the storage: {word:#x} is not past {later:#x}")
+    return problems
+
+
 def check_replay(lib: _DispatchLib) -> list[str]:
     """A storage of a replayed op has a known generation of its own, and the CPU allocator stays."""
     problems = []
@@ -155,6 +180,7 @@ def main() -> int:
     problems += check_reuse(lib)
     problems += check_resize(lib)
     problems += check_lazy_clone(lib)
+    problems += check_external_pointer(lib)
     problems += check_replay(lib)
     for line in problems:
         print(f"  FAIL: {line}")

@@ -279,7 +279,7 @@ test/ | opted-out | 3 | ABI[dlsym-finds-slot] | test_process_wide_across_librari
 test/ | opted-out | 1 | ABI[ffi-records-read] | -
 test/ | opted-out | 2 | ABI[meta-encode-inverts-decode] | -
 test/ | opted-out | 1 | ABI[reads-address-weak] | the test of the proof of the GIL reads the address of the weak symbol of the interpreter, so it knows that the mint gives none through its null arm
-test/ | opted-out | 69 | ABI[thp-variable-check] | the check module of test_thp_variable.py includes the header of PyTorch beside the copies of thp_variable.h, and gives CPython the answers of both for the comparison.  One entry changes a dict while an error is set, which Python code cannot do, for the test that the watch keeps the error of the program
+test/ | opted-out | 84 | ABI[thp-variable-check] | the check module of test_thp_variable.py includes the header of PyTorch beside the copies of thp_variable.h, and gives CPython the answers of both for the comparison.  One entry changes a dict while an error is set, which Python code cannot do, for the test that the watch keeps the error of the program.  One entry gives the storage of a tensor a block through TensorImpl::ShareExternalPointer, which no Python code reaches
 test/ | opted-out | 3 | ABI[unwind-raises-pytorch] | the C++ test of the unwind of the record of one op raises a c10::Error of PyTorch through run_recorded_op with at::mm of two shapes that do not fit, and catches it, so it names the ATen calls and the error type of PyTorch
 test/ | opted-out | 13 | ORACLE[block-std-philox4x32] | -
 test/ | opted-out | 10 | ORACLE[libbpf-open-and-names] | libbpf is the oracle of the model and of the relocated instructions, and it gives its object, its error and its names as raw pointers of C
