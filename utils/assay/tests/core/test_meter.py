@@ -1,11 +1,13 @@
 """The test of the read of the instruction counter and of its stable count (assay.core.meter, a lost count).
 
 `guard selftest tests.core.test_meter` runs the test.  Each case reads a
-scripted record of the kernel or counts scripted runs, and writes one line.
-Exit 0 when each case holds, else 1.
+scripted record of the kernel, counts scripted runs, or counts a run beside
+the counters of a different program, and writes one line.  Exit 0 when each
+case holds, else 1.
 """
 
 import os
+import sys
 from collections.abc import Callable, Sequence
 
 from assay.core import meter, testing
@@ -14,6 +16,14 @@ from assay.core import meter, testing
 # the land run-005084, 0.38 G under its work.
 WORK = 4_462_350_476
 LOST = WORK - 380_000_000
+# A run of some hundred million instructions.
+LOOP = [sys.executable, "-I", "-S", "-c", "for _ in range(1_000_000): pass"]
+# The least part of the work that a count with no loss holds.  Two runs of LOOP differ by up to 4 %, because the
+# interpreter takes different addresses in each run.  A counter that finds no place counts almost nothing.
+LEAST_PART = 0.8
+# The counters of the different program.  With the one of the meter they fill the six counters of an EPYC guest, whose
+# host keeps one of them.
+OTHER_COUNTERS = 5
 
 
 class RunFailed(Exception):
@@ -95,6 +105,48 @@ def record_cases(expect: testing.Expect) -> None:
     expect("a short record gives no count", count_of_record((WORK, 900)) is None)
 
 
+def count_beside(others: int) -> int | None:
+    """Return the user instructions of one run of LOOP, with counters of a different program open at the same time.
+
+    Args:
+        others: The number of the other counters.  Each one counts the same run, and none is pinned, as the counters
+            of a profiler
+
+    Raises:
+        RunFailed: If the run does not end with the status 0
+    """
+    own_flags = meter.PERF_ATTR_FLAGS
+    meter.PERF_ATTR_FLAGS = own_flags & ~meter.PERF_PINNED
+    try:
+        held = [meter.open_instruction_counter() for _ in range(others)]
+    finally:
+        meter.PERF_ATTR_FLAGS = own_flags
+    counter = meter.open_instruction_counter()
+    child = os.posix_spawn(LOOP[0], LOOP, {})
+    _, status = os.waitpid(child, 0)
+    count = None if counter is None else meter.read_instruction_counter(counter)
+    for other in held:
+        if other is not None:
+            os.close(other)
+    if status != 0:
+        raise RunFailed(f"the loop ended with the status {status}")
+    return count
+
+
+def crowded_cases(expect: testing.Expect) -> None:
+    """Check that a count holds the work of its run beside the counters of a different program (a lost count)."""
+    if not meter.host_gives_counter():
+        expect("the host gives no counter, so no program can take one", True)
+        return
+    alone = count_beside(0)
+    crowded = count_beside(OTHER_COUNTERS)
+    expect(
+        f"a count beside {OTHER_COUNTERS} counters of a different program holds the work: {alone} alone and {crowded} "
+        f"beside them, at least {LEAST_PART} of it",
+        alone is not None and crowded is not None and crowded >= LEAST_PART * alone,
+    )
+
+
 def main(argv: list[str]) -> int:
     """Run each case, and write one line for each."""
-    return testing.run(__name__.removeprefix("assay."), argv, (record_cases, stable_cases))
+    return testing.run(__name__.removeprefix("assay."), argv, (record_cases, stable_cases, crowded_cases))

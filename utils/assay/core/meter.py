@@ -109,6 +109,20 @@ A lost count
     loss, so such a check counts each run through stable_count(): the run
     repeats until two of its counts agree, and the count is the larger one.
 
+    A cause of the loss is a guest that uses more counters than the host
+    gives it.  An EPYC 9754 guest sees six counters for each CPU, and its host keeps
+    one.  With six counters open on one task, the sixth one counted nothing
+    in 273 of 273 runs, and it told that it ran for the full time.  With five
+    counters, no count of 278 runs was lost.  The kernel places a counter
+    with the flag pinned before each counter with no such flag, also before
+    one that counts a whole CPU for a different program.  So the counters of
+    this module are pinned, and the loss goes to a counter that is not.  In
+    48 of 48 runs with six open counters, the pinned one kept its count.  A
+    pinned counter that finds no free place goes into an error state.  Its
+    read then gives no bytes, and the count is None and not a low number.
+    With seven open counters, one of 80 pinned counts still lost 0.15 G of
+    5.5 G, so stable_count() stays necessary for a small difference.
+
 A compile through ccache
     On a miss, ccache runs the preprocessor and then the compiler.  On a hit,
     it runs neither.  The count of the full step then holds the preprocessor
@@ -305,11 +319,13 @@ PERF_ATTR_SIZE = 64
 PERF_TYPE_HARDWARE = 0
 PERF_COUNT_HW_INSTRUCTIONS = 1
 PERF_READ_TIMES = 0x1 | 0x2
-# disabled, inherit, exclude_kernel, exclude_hv, enable_on_exec.
-PERF_ATTR_FLAGS = (1 << 0) | (1 << 1) | (1 << 5) | (1 << 6) | (1 << 12)
-# inherit, exclude_kernel, exclude_hv: a counter of this process from the open on, and of its new processes (the own
-# run).
-PERF_OWN_FLAGS = (1 << 1) | (1 << 5) | (1 << 6)
+# pinned: the kernel places the counter before each counter that is not pinned (a lost count).
+PERF_PINNED = 1 << 2
+# disabled, inherit, pinned, exclude_kernel, exclude_hv, enable_on_exec.
+PERF_ATTR_FLAGS = (1 << 0) | (1 << 1) | PERF_PINNED | (1 << 5) | (1 << 6) | (1 << 12)
+# inherit, pinned, exclude_kernel, exclude_hv: a counter of this process from the open on, and of its new processes
+# (the own run).
+PERF_OWN_FLAGS = (1 << 1) | PERF_PINNED | (1 << 5) | (1 << 6)
 PERF_FLAG_FD_CLOEXEC = 8
 # The variable that names the file of the counts of the compiler runs of one ccache call, the suffix of that file
 # beside the object, and the line of a run whose count is not exact (a compile through ccache).
