@@ -4067,7 +4067,7 @@ uint32_t mark_forward(CrucibleHandle handle, ForwardMark mark, uint8_t model, Op
             const crucible::VigilFgCtx fg = vigil.mint_producer_context();
             if (mark == ForwardMark::entry) {
                 set_record_gate(RecordGate::open);
-                vigil.mark_forward_entry(fg);
+                vigil.mark_forward_entry(fg, crucible::IterationDetector::ModelNumber{model});
                 observe_eager_numerics(vigil, fg);
             } else {
                 vigil.mark_forward_exit(fg, crucible::IterationDetector::ModelNumber{model},

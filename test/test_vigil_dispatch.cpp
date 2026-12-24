@@ -186,6 +186,9 @@ int main() {
     test_a_forward_that_raises_keeps_its_region();
     test_a_region_past_the_exit_gives_way();
     test_an_exit_inside_a_training_iteration_replays_on();
+    test_models_that_take_turns_keep_their_regions();
+    test_marks_right_after_an_exit_keep_the_region();
+    test_a_model_that_changes_gets_a_new_region();
     test_a_teacher_leaves_its_iteration_whole();
     test_a_branch_switches_to_a_region_of_many_slots();
     test_a_change_of_the_eager_word_ends_a_pause();

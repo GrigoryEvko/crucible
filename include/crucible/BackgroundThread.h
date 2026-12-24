@@ -673,6 +673,8 @@ struct BgBuildWork {
     // ops.  The detect stage copies each from the log, and the column of the
     // tails names each.
     ::fixy::HeapArray<ScalarTail> tails{};
+    // The model whose forward the iteration is (IterationDetector::end_forward).
+    IterationDetector::ForwardOwner forward{};
 };
 
 // Lifetime: a Box owns each message.  The producing stage owns the Box until
@@ -714,6 +716,8 @@ struct BgGraphPublish {
     // lands while the build stage is mid-graph is still caught here, one stage
     // later.
     StreamPoint reset_point{};
+    // The model of the BgBuildWork this came from.
+    IterationDetector::ForwardOwner forward{};
 };
 
 // The key that a BackgroundThread takes at its construction (the definition
@@ -875,6 +879,8 @@ struct[[= ::foundation::transfer::synchronized{}]] BackgroundThread {
         RegionKey key;
         DagRef<RegionNode const> region;
         StreamPoint reset_point{};
+        // The model whose forward the region is (BgBuildWork::forward).
+        IterationDetector::ForwardOwner forward{};
     };
 
 private:
@@ -2216,9 +2222,10 @@ public:
     // publish stage allocates the node and the plan, and is handed to the
     // region callback, which runs on the same thread.  After the callback, the
     // sweep releases each region that no holder names.  The record of the
-    // region carries reset_point, the point of its work.
+    // region carries reset_point and forward, the point and the model of its
+    // work.
     void publish_region(MakeRegionCtx const& ctx, PublishStage const& stage, BuiltRegion::Parts parts,
-                        StreamPoint reset_point) CRUCIBLE_NO_THREAD_SAFETY;
+                        StreamPoint reset_point, IterationDetector::ForwardOwner forward) CRUCIBLE_NO_THREAD_SAFETY;
 
 private:
     // The start of a Stopped handle or of a holder.  It seals the global schema
@@ -2406,8 +2413,9 @@ public:
         }
 
         void publish_region(MakeRegionCtx const& ctx, PublishStage const& stage, BuiltRegion::Parts parts,
-                            StreamPoint reset_point) CRUCIBLE_NO_THREAD_SAFETY {
-            owner_.publish_region(ctx, stage, std::move(parts), reset_point);
+                            StreamPoint reset_point, IterationDetector::ForwardOwner forward)
+            CRUCIBLE_NO_THREAD_SAFETY {
+            owner_.publish_region(ctx, stage, std::move(parts), reset_point, forward);
         }
 
         void release_meta_log(PublishStage const& stage, MetaIndex meta_floor) CRUCIBLE_NO_THREAD_SAFETY {

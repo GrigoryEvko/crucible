@@ -753,26 +753,31 @@ BackgroundThread::DetectState::prepare_iteration_build_work(DetectStage const& /
                                                      [log, first_tail](size_t position) noexcept -> ScalarTail {
                                                          return log->copy_tail(TailRecord{first_tail + position});
                                                      });
-        built = ::fixy::some(::fixy::mint_box_built<BgBuildWork>(alloc, [&held, alloc, completed_len, reset_point,
-                                                                         numerics, &tails, first_tail]() noexcept {
-            return BgBuildWork{.reset_point = reset_point,
-                               .numerics = numerics,
-                               .ops = ::fixy::mint_heap_columns(
-                                   alloc, ::fixy::ElementCount{completed_len},
-                                   [&held](size_t index) noexcept -> TraceRing::Entry { return held.entry(index); },
-                                   [&held](size_t index) noexcept -> MetaIndex { return held.meta_start(index); },
-                                   [&held](size_t index) noexcept -> ScopeHash { return held.scope_hash(index); },
-                                   [&held](size_t index) noexcept -> CallsiteHash { return held.callsite_hash(index); },
-                                   [&held](size_t index) noexcept -> OpDepth { return held.depth(index); },
-                                   [&held, first_tail](size_t index) noexcept -> OpTail {
-                                       const HeldTail tail = held.tail(index);
-                                       if (!tail.has_tail) return OpTail{};
-                                       return OpTail::at(
-                                           ::fixy::narrow<uint32_t>(::fixy::bit_cast<uint64_t>(tail.start) - first_tail)
-                                               .expect("an iteration holds fewer tails than 2^32"));
-                                   }),
-                               .tails = std::move(tails)};
-        }));
+        // The exit of a forward leaves no op past the iteration.
+        const IterationDetector::ForwardOwner forward =
+            ops_past == 0 ? detector.last_forward() : IterationDetector::ForwardOwner{};
+        built = ::fixy::some(::fixy::mint_box_built<BgBuildWork>(
+            alloc, [&held, alloc, completed_len, reset_point, numerics, &tails, first_tail, forward]() noexcept {
+                return BgBuildWork{
+                    .reset_point = reset_point,
+                    .numerics = numerics,
+                    .ops = ::fixy::mint_heap_columns(
+                        alloc, ::fixy::ElementCount{completed_len},
+                        [&held](size_t index) noexcept -> TraceRing::Entry { return held.entry(index); },
+                        [&held](size_t index) noexcept -> MetaIndex { return held.meta_start(index); },
+                        [&held](size_t index) noexcept -> ScopeHash { return held.scope_hash(index); },
+                        [&held](size_t index) noexcept -> CallsiteHash { return held.callsite_hash(index); },
+                        [&held](size_t index) noexcept -> OpDepth { return held.depth(index); },
+                        [&held, first_tail](size_t index) noexcept -> OpTail {
+                            const HeldTail tail = held.tail(index);
+                            if (!tail.has_tail) return OpTail{};
+                            return OpTail::at(
+                                ::fixy::narrow<uint32_t>(::fixy::bit_cast<uint64_t>(tail.start) - first_tail)
+                                    .expect("an iteration holds fewer tails than 2^32"));
+                        }),
+                    .tails = std::move(tails),
+                    .forward = forward};
+            }));
     }
 
     // The ops past the iteration begin the next one, and the ring keeps them.
@@ -860,7 +865,8 @@ void BackgroundThread::release_tails(PublishStage const& stage, TailRecord tail_
 //
 // Complexity: O(1) for the insert, and the sweep (sweep_regions_).
 void BackgroundThread::publish_region(MakeRegionCtx const& ctx, PublishStage const& stage,
-                                      BuiltRegion::Parts built_parts, StreamPoint reset_point) {
+                                      BuiltRegion::Parts built_parts, StreamPoint reset_point,
+                                      IterationDetector::ForwardOwner forward) {
     if (is_store_full_(stage)) [[unlikely]] {
         sweep_regions_(stage, (*region_marks_)(PublishStage{}));
     }
@@ -909,13 +915,14 @@ void BackgroundThread::publish_region(MakeRegionCtx const& ctx, PublishStage con
     // the queue.  The build captures the queue and no part of this object, so
     // it reaches no map of the store (the gate of insert_with_key).
     ::fixy::Option<RegionKey> pushed_out{};
-    auto build_memory = [&queue = uncompiled_regions_, &stage, &pushed_out, &parts, region,
-                         reset_point](RegionKey own) noexcept {
+    auto build_memory = [&queue = uncompiled_regions_, &stage, &pushed_out, &parts, region, reset_point,
+                         forward](RegionKey own) noexcept {
         QueuePush<RegionKey> pushed = queue.push(stage, region, own);
         pushed_out = pushed.pushed_out;
-        return RegionMemory{.parts = std::move(parts),
-                            .queued = std::move(pushed.queued),
-                            .published = PublishedRegion{.key = own, .region = region, .reset_point = reset_point}};
+        return RegionMemory{
+            .parts = std::move(parts),
+            .queued = std::move(pushed.queued),
+            .published = PublishedRegion{.key = own, .region = region, .reset_point = reset_point, .forward = forward}};
     };
     // The test of a full store above runs before the build of the node, so
     // the insert finds a free slot.  A NoFreeSlot discards the region as the
@@ -1416,22 +1423,23 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         TraceBuildState& build_state = build.trace;
         const MetaLogConsumerView meta_log = owner.meta_log_->owner_view();
         ::foundation::effects::Alloc const alloc = ctx.cap().alloc;
-        build.scratch.arena.with_epoch<TraceGraphPlan>(
-            [&build_state, meta_log, alloc, &work, &publish, &is_refused,
-             &refused](TraceScratch::Epoch& epoch, TraceGraphSlot graph_slot) noexcept {
-                BackgroundThread::build_trace_(build_state, meta_log, alloc, epoch, std::move(graph_slot),
-                                               work.ops.view(), work.tails.view(), work.numerics)
-                    .match(
-                        [&](BuiltTrace trace) noexcept {
-                            publish = ::fixy::some(::fixy::mint_box<BgGraphPublish>(
-                                alloc,
-                                BgGraphPublish{.payload = std::move(trace.region), .reset_point = work.reset_point}));
-                        },
-                        [&is_refused, &refused](BuildRefusal refusal) noexcept {
-                            is_refused = true;
-                            refused = refusal;
-                        });
-            });
+        build.scratch.arena.with_epoch<TraceGraphPlan>([&build_state, meta_log, alloc, &work, &publish, &is_refused,
+                                                        &refused](TraceScratch::Epoch& epoch,
+                                                                  TraceGraphSlot graph_slot) noexcept {
+            BackgroundThread::build_trace_(build_state, meta_log, alloc, epoch, std::move(graph_slot), work.ops.view(),
+                                           work.tails.view(), work.numerics)
+                .match(
+                    [&](BuiltTrace trace) noexcept {
+                        publish = ::fixy::some(
+                            ::fixy::mint_box<BgGraphPublish>(alloc, BgGraphPublish{.payload = std::move(trace.region),
+                                                                                   .reset_point = work.reset_point,
+                                                                                   .forward = work.forward}));
+                    },
+                    [&is_refused, &refused](BuildRefusal refusal) noexcept {
+                        is_refused = true;
+                        refused = refusal;
+                    });
+        });
 
         // A built work counts in works_built, and a refused work counts in
         // the counter of its kind of refusal (works_refused).  A refused work
@@ -1475,10 +1483,11 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
         // alone.
         BgGraphPublish message = std::move(item).consume();
         const StreamPoint reset_point = message.reset_point;
+        const IterationDetector::ForwardOwner forward = message.forward;
 
         return std::move(message.payload)
             .match(
-                [&owner, &ctx, reset_point](BuiltRegion::Parts parts) noexcept {
+                [&owner, &ctx, reset_point, forward](BuiltRegion::Parts parts) noexcept {
                     // The producer requested a reset at a point after the ops of
                     // this region, so the region describes the shape that failed
                     // to replay.  Publishing it would hand that shape back to a
@@ -1491,7 +1500,7 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
                     // takes a region.  The region memory frees when its parts end
                     // here.
                     if (reset_point != owner.requested_reset()) return StageStep::Next;
-                    owner.publish_region(ctx, PublishStage{}, std::move(parts), reset_point);
+                    owner.publish_region(ctx, PublishStage{}, std::move(parts), reset_point, forward);
                     return StageStep::Next;
                 },
                 [&owner, &ctx](BgGraphCommit commit) noexcept {

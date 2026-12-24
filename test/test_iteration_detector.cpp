@@ -958,6 +958,42 @@ void test_exits_compare_forwards_of_one_model() {
     ::fixy::check::pass(kTest, "  test_exits_compare_forwards:     PASSED\n");
 }
 
+// The caller can give the exit of a forward and the marks after it at one point
+// of the stream, before it asks whose forward the iteration is.  A mark of a step
+// clears the held forwards, and the answer stays.  So it does after the exit of a
+// forward of another model with no op.  In the other order, the step comes before
+// the exit, and the exit gives no iteration.
+void test_a_mark_after_an_exit_keeps_the_owner() {
+    using ModelNumber = ForwardLoop::ModelNumber;
+    const auto body = marked_mlp_body();
+    const auto run_model = [&body](ForwardLoop& loop, ForwardExit exit) {
+        return loop.run_forward(body.view(), exit, ForwardEntry::Given, ModelNumber{3});
+    };
+    const auto end_of = [](uint32_t length, ModelNumber model) {
+        IterationDetector::ForwardEnd end{};
+        end.length = length;
+        end.model = model;
+        end.is_whole = true;
+        return end;
+    };
+    for (const MarkKind mark : ::fixy::FixedArray<MarkKind, 2>{MarkKind::iteration_entry, MarkKind::forward_entry}) {
+        ForwardLoop loop{};
+        CRUCIBLE_TEST_ASSERT(kTest, run_model(loop, ForwardExit::Whole) == 0);
+        CRUCIBLE_TEST_ASSERT(kTest, run_model(loop, ForwardExit::Whole) == kMlpOps);
+        loop.detector.note_mark(mark, loop.next_op(), loop.next_op());
+        CRUCIBLE_TEST_ASSERT(kTest, !loop.detector.end_forward(end_of(0, ModelNumber{5})));
+        const IterationDetector::ForwardOwner owner = loop.detector.last_forward();
+        CRUCIBLE_TEST_ASSERT(kTest, owner.is_forward && owner.model == ModelNumber{3});
+        CRUCIBLE_TEST_ASSERT(kTest, loop.detector.last_completed_len == kMlpOps);
+    }
+    ForwardLoop step_first{};
+    CRUCIBLE_TEST_ASSERT(kTest, run_model(step_first, ForwardExit::Whole) == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, run_model(step_first, ForwardExit::Missing) == 0);
+    step_first.detector.note_mark(MarkKind::iteration_entry, step_first.next_op(), step_first.next_op());
+    CRUCIBLE_TEST_ASSERT(kTest, !step_first.detector.end_forward(end_of(kMlpOps, ModelNumber{3})));
+    ::fixy::check::pass(kTest, "  test_a_mark_keeps_the_owner:     PASSED\n");
+}
+
 // A forward that ended with an error, one whose entry was lost and one whose
 // exit was lost give no iteration, and no later exit joins the ops of two
 // forwards.  Whole forwards after them give their iteration again.
@@ -1586,6 +1622,7 @@ int main() {
     test_exits_cut_the_forwards();
     test_exits_cut_short_forwards();
     test_exits_compare_forwards_of_one_model();
+    test_a_mark_after_an_exit_keeps_the_owner();
     test_a_broken_forward_and_a_lost_mark_join_nothing();
     test_forwards_with_no_exit_go_on_to_the_next_entry();
     test_iteration_marks_are_stronger_than_exits();

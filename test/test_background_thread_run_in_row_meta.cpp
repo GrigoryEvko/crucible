@@ -206,7 +206,7 @@ auto with_idle_thread(crucible::test::RigLog& metalog, crucible::PipelineLimits 
             stopped.run_on_publish_stage([&](BackgroundThread::PublishStageView& owner,
                                              BackgroundThread::PublishStage const& stage) noexcept {
                 owner.publish_region(test_background_thread_run_in_row::make_region_ctx(), stage, std::move(region),
-                                     StreamPoint{});
+                                     StreamPoint{}, {});
                 CRUCIBLE_TEST_ASSERT(kTest, owner.region_count(stage) == 1u && "the store holds the published region");
                 bytes.stored = owner.region_bytes(stage);
             });
@@ -662,7 +662,7 @@ static void check_publish_stage_releases_in_order(crucible::test::RigLog& log, S
     stopped.run_on_publish_stage(
         [&](BackgroundThread::PublishStageView& owner, BackgroundThread::PublishStage const& stage) noexcept {
             owner.publish_region(test_background_thread_run_in_row::make_region_ctx(), stage, std::move(first_region),
-                                 StreamPoint{});
+                                 StreamPoint{}, {});
         });
     CRUCIBLE_TEST_ASSERT(kTest, log.total_released() == MetaIndex{0} && "the publish of a region moved the tail");
     const auto release_to = [&stopped](MetaIndex meta_floor) {
@@ -821,7 +821,7 @@ static void check_built_graph_owns_its_metadata(crucible::test::RigLog& metalog,
     const crucible::ConstRegionLink published = stopped.run_on_publish_stage(
         [&](BackgroundThread::PublishStageView& owner, BackgroundThread::PublishStage const& stage) noexcept {
             owner.publish_region(test_background_thread_run_in_row::make_region_ctx(), stage, std::move(parts),
-                                 StreamPoint{});
+                                 StreamPoint{}, {});
             owner.release_meta_log(stage, MetaIndex{OPS});
             return owner.keep_active_region(stage);
         });
@@ -888,7 +888,7 @@ static void check_build_and_release_pass_two_to_the_32(crucible::test::RigLog& m
     stopped.run_on_publish_stage(
         [&](BackgroundThread::PublishStageView& owner, BackgroundThread::PublishStage const& stage) noexcept {
             owner.publish_region(test_background_thread_run_in_row::make_region_ctx(), stage, std::move(parts),
-                                 StreamPoint{});
+                                 StreamPoint{}, {});
             owner.release_meta_log(stage, MetaIndex{run_end});
         });
     CRUCIBLE_TEST_ASSERT(kTest, metalog.total_released() == MetaIndex{run_end}
@@ -1090,7 +1090,7 @@ static void check_store_releases_what_left_the_queue(crucible::test::RigLog& met
         const auto publish_and_check = [&](BackgroundThread::PublishStageView& owner,
                                            BackgroundThread::PublishStage const& stage) noexcept {
             owner.publish_region(test_background_thread_run_in_row::make_region_ctx(), stage, std::move(region),
-                                 StreamPoint{});
+                                 StreamPoint{}, {});
             const uint32_t published = static_cast<uint32_t>(publish.raw()) + 1u;
             const uint32_t queued = ::fixy::min(published, capacity);
             if (publish.raw() == 0 && capacity != 0) first_key = ::fixy::some(owner.uncompiled_regions().at(stage, 0));

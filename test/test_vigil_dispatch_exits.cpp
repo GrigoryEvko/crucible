@@ -34,6 +34,18 @@ enum class Branch : uint8_t {
 };
 constexpr uint32_t BRANCH_OPS = 600;
 
+// What the program marks right after the exit of a forward, before its next op.
+enum class AfterExit : uint8_t {
+    // The step of an optimizer: an evaluation ended before a training step.
+    Step,
+    // The entry of another model.
+    Entry,
+    // A forward of another model with no op, and then a step.
+    EmptyForwardAndStep,
+    // The end of the Vigil, while the exit waits for an op.
+    End,
+};
+
 // A program that calls a wrapped module: forwards of make_op, and other ops
 // between them.  It gives each op its marks first, as the front end does.
 class Program {
@@ -44,7 +56,7 @@ public:
     // replayed.
     uint32_t run_forward(uint32_t count = NUM_OPS, ForwardExit exit = ForwardExit::returned,
                          Exits exits = Exits::Marked) {
-        vigil.mark_forward_entry(context());
+        vigil.mark_forward_entry(context(), IterationDetector::ModelNumber{0});
         uint32_t compiled = 0;
         for (uint32_t position = 0; position < count; ++position)
             compiled += give(forward_op(position)).is_compiled() ? 1u : 0u;
@@ -57,13 +69,34 @@ public:
     // Runs a forward of BRANCH_OPS common ops and BRANCH_OPS ops of a branch,
     // and gives how many of them replayed.  Each op writes a tensor of its own.
     uint32_t run_branch(Branch branch) {
-        vigil.mark_forward_entry(context());
+        vigil.mark_forward_entry(context(), IterationDetector::ModelNumber{0});
         uint32_t compiled = 0;
         for (uint32_t position = 0; position < 2 * BRANCH_OPS; ++position)
             compiled += give(branch_op(branch, position)).is_compiled() ? 1u : 0u;
         ++iteration_;
         vigil.mark_forward_exit(context(), IterationDetector::ModelNumber{0}, ForwardExit::returned);
         flush();
+        return compiled;
+    }
+
+    // Runs a forward of a model with a number, and one other op after it.  The
+    // flush after that op covers the exit too, and a flush right after an exit
+    // does not (BackgroundThread::note_exit).  So the region of the forward is
+    // there in the next round.  kind names the ops of the model, so two models of
+    // one kind have one architecture.  Gives how many of the ops of the forward
+    // replayed.
+    uint32_t run_model(uint8_t number, uint32_t kind, uint32_t count) {
+        const IterationDetector::ModelNumber model{number};
+        vigil.mark_forward_entry(context(), model);
+        uint32_t compiled = 0;
+        for (uint32_t position = 0; position < count; ++position) {
+            OpData op = forward_op(position);
+            op.entry.schema_hash = SchemaHash{op.entry.schema_hash.raw() + 0x1000 * kind};
+            compiled += give(op).is_compiled() ? 1u : 0u;
+        }
+        ++iteration_;
+        vigil.mark_forward_exit(context(), model, ForwardExit::returned);
+        (void)run_other_ops(1);
         return compiled;
     }
 
@@ -274,6 +307,78 @@ void test_an_exit_inside_a_training_iteration_replays_on() {
     ::fixy::check::pass(kTest, "  test_an_exit_inside_a_training_iteration_replays_on: PASSED\n");
 }
 
+// Models that take turns each get their region, and each entry goes on with the
+// region of its model.  Two of the models have one architecture, so they share
+// a region.  A model that comes later gets its region too, and no forward is a
+// divergence.
+void test_models_that_take_turns_keep_their_regions() {
+    Program program{};
+    const auto run_round = [&program](uint32_t model_count) {
+        const ::fixy::FixedArray<uint32_t, 4> kinds{1u, 2u, 1u, 3u};
+        uint32_t replayed = 0;
+        for (uint32_t model = 0; model < model_count; ++model) {
+            const uint32_t kind = kinds.at(::fixy::Index<4>::check(model).expect("a model of the test"));
+            replayed += program.run_model(::fixy::narrow<uint8_t>(model).expect("four models"), kind, NUM_OPS - kind);
+            (void)program.run_other_ops(model);
+        }
+        return replayed;
+    };
+    uint32_t replayed = 0;
+    for (uint32_t round = 0; round < 16; ++round)
+        replayed = run_round(3);
+    CRUCIBLE_TEST_ASSERT(kTest, replayed == 3 * NUM_OPS - 4 && program.vigil.diverged_count() == 0);
+    for (uint32_t round = 0; round < 16; ++round)
+        replayed = run_round(4);
+    CRUCIBLE_TEST_ASSERT(kTest, replayed == 4 * NUM_OPS - 7 && program.vigil.diverged_count() == 0);
+    ::fixy::check::pass(kTest, "  test_models_that_take_turns_keep_their_regions: PASSED\n");
+}
+
+// The detect stage can take the exit of a forward and the marks after it at one
+// point of the stream.  The region of the forward is still one of its model.  The
+// exit asks the drain for a batch, so the stage can also take the exit alone.
+// test_a_mark_after_an_exit_keeps_the_owner of test_iteration_detector.cpp gives
+// the detector the marks at one point each time.
+void test_marks_right_after_an_exit_keep_the_region() {
+    const IterationDetector::ModelNumber model{0};
+    const IterationDetector::ModelNumber other{1};
+    for (const AfterExit after : ::fixy::FixedArray<AfterExit, 4>{AfterExit::Step, AfterExit::Entry,
+                                                                  AfterExit::EmptyForwardAndStep, AfterExit::End}) {
+        Program program{};
+        (void)program.run_forward();
+        (void)program.run_other_ops(1);
+        (void)program.run_forward(NUM_OPS, ForwardExit::returned, Exits::Unmarked);
+        program.vigil.mark_forward_exit(program.context(), model, ForwardExit::returned);
+        if (after == AfterExit::End) continue;
+        if (after != AfterExit::Step) program.vigil.mark_forward_entry(program.context(), other);
+        if (after == AfterExit::EmptyForwardAndStep)
+            program.vigil.mark_forward_exit(program.context(), other, ForwardExit::returned);
+        if (after != AfterExit::Entry) program.vigil.mark_iteration_entry(program.context());
+        program.run_loss(1);
+        CRUCIBLE_TEST_ASSERT(kTest, program.region_ops() == NUM_OPS && program.vigil.diverged_count() == 0);
+    }
+    ::fixy::check::pass(kTest, "  test_marks_right_after_an_exit_keep_the_region: PASSED\n");
+}
+
+// A model whose ops change for good, such as one that goes from training to
+// evaluation, gets a region of its new ops.  The entry must not put the region
+// of the old ops back after the divergence, else no forward is recorded in full
+// again.  A second model that takes turns with it keeps its region.
+void test_a_model_that_changes_gets_a_new_region() {
+    for (const bool has_second_model : ::fixy::FixedArray<bool, 2>{false, true}) {
+        Program program{};
+        uint32_t replayed = 0;
+        for (const uint32_t kind : ::fixy::FixedArray<uint32_t, 3>{1u, 2u, 1u}) {
+            for (uint32_t call = 0; call < 10; ++call) {
+                replayed = program.run_model(0, kind, NUM_OPS);
+                if (has_second_model) replayed += program.run_model(1, 3, NUM_OPS);
+            }
+            CRUCIBLE_TEST_ASSERT(kTest, replayed == (has_second_model ? 2 : 1) * NUM_OPS);
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, program.vigil.diverged_count() == 2);
+    }
+    ::fixy::check::pass(kTest, "  test_a_model_that_changes_gets_a_new_region: PASSED\n");
+}
+
 // A training iteration runs the ops of a student, the forward of a teacher with
 // an exit, and the ops of a loss.  The background cuts an iteration at the first
 // op of the next one, so its region comes in the middle of an iteration.  The
@@ -289,7 +394,8 @@ void test_a_teacher_leaves_its_iteration_whole() {
             const uint32_t iteration_ops = 8 + 6 + teacher_calls * NUM_OPS;
             for (uint32_t step = 0; step < 16; ++step) {
                 program.vigil.mark_iteration_entry(program.context());
-                if (is_student_wrapped) program.vigil.mark_forward_entry(program.context());
+                if (is_student_wrapped)
+                    program.vigil.mark_forward_entry(program.context(), IterationDetector::ModelNumber{1});
                 program.run_loss(2);
                 program.run_loss(6);
                 for (uint32_t call = 0; call < teacher_calls; ++call)

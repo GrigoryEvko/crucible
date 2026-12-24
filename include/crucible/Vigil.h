@@ -517,7 +517,13 @@ public:
     // before that op changes nothing.  A region that an exit paused goes on,
     // and a region that waits for an entry starts its alignment.  The body is in
     // src/VigilForwards.cpp, because a forward gives one call and each op none.
-    void mark_forward_entry(VigilFgCtx const& fg) noexcept;
+    //
+    // The front end gives the number of the model.  When the paused region is
+    // the one of another model, the replay goes on with the region that the last
+    // whole forward of this model ended, from the cache.  With no such region,
+    // the Vigil records the forward.  Neither one is a divergence, so models
+    // that take turns keep the history of the detector and their regions.
+    void mark_forward_entry(VigilFgCtx const& fg, IterationDetector::ModelNumber model) noexcept;
 
     // Marks the exit of a forward of a wrapped module, after its last op, for
     // a forward that mark_forward_entry marked.  The front end gives the
@@ -1603,6 +1609,13 @@ private:
         if (is_region_waiting_) region_cache_.insert(held_regions_, taken_);
         is_region_waiting_ = false;
         is_forward_recorded_ = false;
+        // A model whose own region diverges has other ops now, so its next entry
+        // must not put the region back.  That forward would diverge too, and no
+        // forward would be recorded in full again.  A divergence of another
+        // region, such as one of a training iteration that calls the model,
+        // tells nothing of the ops of the model.
+        if (regions_of_models_.at(place_of_model_(running_model_)) == hash_in_context_())
+            regions_of_models_.set(place_of_model_(running_model_), ContentHash{});
 
         // Alignment state is foreground-only, and it describes a partial walk
         // into a region this reset abandons.  No path compiles the context
@@ -1742,6 +1755,7 @@ private:
         RegionWord word;
         DagRef<RegionNode const> region;
         StreamPoint reset_point{};
+        IterationDetector::ForwardOwner forward{};
     };
 
     // Takes the record out of the publication slot, or none.  The record is
@@ -1758,8 +1772,10 @@ private:
         const PendingRegion taken = pending_region_.exchange_acq_rel(::fixy::none);
         return taken.match(
             [](::fixy::Ref<const BackgroundThread::PublishedRegion> const& record) noexcept {
-                return ::fixy::Option<TakenRecord>::some(TakenRecord{
-                    .word = record->key.word(), .region = record->region, .reset_point = record->reset_point});
+                return ::fixy::Option<TakenRecord>::some(TakenRecord{.word = record->key.word(),
+                                                                     .region = record->region,
+                                                                     .reset_point = record->reset_point,
+                                                                     .forward = record->forward});
             },
             [] noexcept { return ::fixy::Option<TakenRecord>{::fixy::none}; });
     }
@@ -1789,6 +1805,25 @@ private:
         take_record_().match([this](TakenRecord taken) noexcept { take_published_region_(taken); }, [] noexcept {});
     }
 
+    // Puts the region of a model into the context before the first op of its
+    // forward (mark_forward_entry).  A region of another model goes to the
+    // cache, and the context records when the cache holds no region of this
+    // model.  This body and the next one are in src/VigilForwards.cpp.
+    void take_region_of_model_(VigilFgCtx const& fg, IterationDetector::ModelNumber model) noexcept;
+    // True when the hash is the one of the region of a model.  O(the models).
+    [[nodiscard]] bool is_region_of_a_model_(ContentHash hash) const noexcept;
+    // The content hash of the region that the context replays, or zero.  The
+    // body is here, because a divergence of a dispatch calls it.
+    [[nodiscard]] ContentHash hash_in_context_() const noexcept {
+        return replay_.context()
+            .with_active_region([](RegionNode const& region) noexcept { return region.content_hash; })
+            .value_or(ContentHash{});
+    }
+    // The place of a model in regions_of_models_.
+    [[nodiscard]] static constexpr ::fixy::Index<256> place_of_model_(IterationDetector::ModelNumber model) noexcept {
+        return ::fixy::Index<256>::check(::fixy::bit_cast<uint8_t>(model)).expect("a byte is below 256");
+    }
+
     // Takes a published region and an open alignment off the path of the ops
     // between two forwards: each dispatch tests the slot and the lease of the
     // alignment, so one op moves the region and the later ones find nothing.
@@ -1813,6 +1848,15 @@ private:
         held_regions_.hold_new(taken_, Origin{taken.word}, taken.region);
         const RegionNode& region = *taken.region;
         if (region.num_ops() == 0) return;
+
+        // The region of a model starts at the entry of its forward, so it needs
+        // no alignment.  The next entry of the model takes it from the cache,
+        // and the forward that runs now keeps its record.
+        if (taken.forward.is_forward) {
+            regions_of_models_.set(place_of_model_(taken.forward.model), region.content_hash);
+            region_cache_.insert(held_regions_, taken_);
+            return;
+        }
 
         // A newer region that holds the ops of an open walk takes the walk
         // over, and the walk keeps its position.  The background publishes
@@ -2229,6 +2273,14 @@ private:
     // marks before it (mark_forward_exit).
     uint32_t exits_since_step_ = 0;
     uint32_t exits_of_iteration_ = 0;
+    // The model of the last forward entry.
+    IterationDetector::ModelNumber running_model_{};
+    // The content hash of the last region of each model, by the number of the
+    // model, or zero for none: the last one that the pipeline published for it
+    // (take_published_region_), or that a whole forward of it ended
+    // (mark_forward_exit).  A divergence of this region takes the hash away
+    // (handle_divergence_).
+    ::fixy::FixedArray<ContentHash, 256> regions_of_models_{};
     // The count of the ops of the ring at the entry of the last forward.
     uint64_t forward_start_ = 0;
     // The eager word of the front end that the regions record under.  The

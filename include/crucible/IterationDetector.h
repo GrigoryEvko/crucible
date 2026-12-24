@@ -200,6 +200,14 @@ struct IterationDetector {
     enum class ModelNumber : uint8_t {
     };
 
+    // Which model an iteration belongs to.  An iteration that no exit of a
+    // forward ended, such as one of a training loop, is no forward of a model.
+    // It is no Option, because the pipeline uses the storage of a work again.
+    struct ForwardOwner {
+        ModelNumber model{};
+        bool is_forward = false;
+    };
+
     // The exit of a forward.  The length is the count of the ops of the
     // forward in the recorded stream.  is_whole is false for a forward that
     // ended with an error, and for one with an op that the stream does not
@@ -408,6 +416,9 @@ struct IterationDetector {
     ForwardTrack forwards_{};
     bool cuts_forwards_ = false;
     bool is_between_forwards_ = false;
+    // The owner of the last forward that was an iteration (last_forward).  It is
+    // no read of forwards_, which the mark of a step clears.
+    ForwardOwner last_forward_{};
 
     // The source whose boundaries the detector takes, and the source of the
     // newest boundary that it reported.
@@ -550,6 +561,7 @@ struct IterationDetector {
         current_period_reported_ = true;
         ++periods_reported_;
         boundary_source_ = BoundarySource::forward_mark;
+        last_forward_ = ForwardOwner{.model = end.model, .is_forward = true};
         last_completed_len = end.length;
         ops_since_boundary.reset_under_quiescence(0u);
         boundaries_detected.bump();
@@ -560,6 +572,14 @@ struct IterationDetector {
     // the iterations.  The ops of that time are part of no iteration, so the
     // caller gives none of them to check().
     [[nodiscard]] bool is_between_forwards() const noexcept { return is_between_forwards_; }
+
+    // The owner of the last forward that end_forward reported as an iteration.
+    // The answer stays after later marks, because the caller can give the marks
+    // at one point of the stream in one walk, and ask after them.
+    [[nodiscard]] ForwardOwner last_forward() const noexcept {
+        CRUCIBLE_PRE(last_forward_.is_forward);
+        return last_forward_;
+    }
 
     // The source of the newest boundary that check() reported.
     [[nodiscard]] BoundarySource boundary_source() const noexcept { return boundary_source_; }
@@ -617,6 +637,7 @@ struct IterationDetector {
         iteration_marks_ = MarkTrack{};
         cuts_forwards_ = false;
         is_between_forwards_ = false;
+        last_forward_ = ForwardOwner{};
         source_ = BoundarySource::periodicity;
         boundary_source_ = BoundarySource::periodicity;
         refuted_count_ = 0;
