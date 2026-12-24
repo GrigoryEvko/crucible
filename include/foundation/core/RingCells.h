@@ -267,14 +267,26 @@ public:
 
     // Writes each cell from items.  The type of items holds the count, so the size
     // of the copy is a constant.
+    //
+    // A count that is no power of two goes in with two copies that overlap (copy_few_).
+    // The next reader of the cells is another thread.  It loads them from the cache after
+    // both copies are there, so no load waits for the overlap.  A line of seven words
+    // then costs two stores, and a copy in pieces costs three.
     [[gnu::always_inline]] void store_all(View<T const, Capacity> items) noexcept
         requires(has_short_run_)
     {
-        ::foundation::os::copy_fixed<Capacity * sizeof(T), ::foundation::os::RunRelation::apart>(
-            &cells_[0], first_of_(detail::BaseLayerRead{}, items));
+        constexpr std::size_t power = bit_floor(Capacity);
+        T const* const from = first_of_(detail::BaseLayerRead{}, items);
+        if constexpr (power == Capacity) {
+            ::foundation::os::copy_fixed<Capacity * sizeof(T), ::foundation::os::RunRelation::apart>(&cells_[0], from);
+        } else {
+            copy_few_<power>(&cells_[0], from, Capacity);
+        }
     }
 
-    // Reads each cell into out, with a copy of a constant size.
+    // Reads each cell into out, with a copy of a constant size.  The next reader of out is
+    // often this thread, a moment later.  So the pieces of the copy do not overlap, and a
+    // load of an item finds its bytes in one store.
     [[gnu::always_inline]] void load_all(View<T, Capacity> out) const noexcept
         requires(has_short_run_)
     {

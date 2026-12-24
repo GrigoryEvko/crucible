@@ -4267,7 +4267,9 @@ struct RawAsker final {
 }
 
 // The lines of a stream by hand: the pair of cache lines of the one count, and 128 lines of eight
-// items.  A place is the bytes from the first line, and the next line lies before it.
+// items.  A place is the bytes from the first line, and the next line lies before it.  Both
+// sides copy a line with copy_fixed, because these pairs compare the walk over the lines.  The
+// pairs of MemoryRuns compare the copies.
 struct RawWideItem final {
     std::uint64_t first;
     std::uint64_t second;
@@ -4313,7 +4315,8 @@ struct RawLinePlace final {
 [[gnu::used]] void stream_lines_pop_raw(RawWideLines const& lines, RawLinePlace place, std::size_t count,
                                         RawWideLine& out) noexcept {
     for (std::size_t left = count; left != 0; --left) {
-        out = line_at_raw(lines, place);
+        ::foundation::os::copy_fixed<192, ::foundation::os::RunRelation::apart>(out.items,
+                                                                                line_at_raw(lines, place).items);
         place = next_line_raw(place);
     }
 }
@@ -4321,7 +4324,8 @@ struct RawLinePlace final {
 [[gnu::used]] void stream_lines_push_raw(RawWideLines& lines, RawLinePlace place, std::size_t count,
                                          RawWideLine const& items) noexcept {
     for (std::size_t left = count; left != 0; --left) {
-        line_at_raw(lines, place) = items;
+        ::foundation::os::copy_fixed<192, ::foundation::os::RunRelation::apart>(line_at_raw(lines, place).items,
+                                                                                items.items);
         place = next_line_raw(place);
     }
 }
@@ -4366,7 +4370,8 @@ struct alignas(128) RawCountedLines final {
 [[gnu::used]] void counted_lines_pop_raw(RawCountedLines const& lines, RawLinePlace place,
                                          RawSevenItems& out) noexcept {
     while (line_at_raw(lines, place).count.load(std::memory_order_acquire) != 0) {
-        out = line_at_raw(lines, place).seven;
+        RawSevenItems const& seven = line_at_raw(lines, place).seven;
+        ::foundation::os::copy_fixed<56, ::foundation::os::RunRelation::apart>(out.items, seven.items);
         place = next_counted_line_raw(place);
     }
 }
@@ -4374,7 +4379,9 @@ struct alignas(128) RawCountedLines final {
 [[gnu::used]] void counted_lines_push_raw(RawCountedLines& lines, RawLinePlace place, std::size_t count,
                                           RawSevenItems const& items) noexcept {
     for (std::size_t left = count; left != 0; --left) {
-        line_at_raw(lines, place).seven = items;
+        RawSevenItems& seven = line_at_raw(lines, place).seven;
+        ::foundation::os::copy_fixed<32, ::foundation::os::RunRelation::apart>(seven.items, items.items);
+        ::foundation::os::copy_fixed<32, ::foundation::os::RunRelation::apart>(seven.items + 3, items.items + 3);
         line_at_raw(lines, place).count.store(left, std::memory_order_release);
         place = next_counted_line_raw(place);
     }

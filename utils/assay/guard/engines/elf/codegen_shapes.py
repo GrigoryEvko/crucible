@@ -623,8 +623,8 @@ PROBES: tuple[Probe, ...] = (
     ),
     Probe(
         "counted_lines_push",
-        "a push of whole lines with a count in each line is one copy of 56 bytes and the release store of the count, "
-        "with no mask in the address of a line",
+        "a push of whole lines with a count in each line is two copies of 32 bytes, which hold the 56 bytes of a line, "
+        "and the release store of the count, with no mask in the address of a line",
     ),
     Probe(
         "word_option_load",
