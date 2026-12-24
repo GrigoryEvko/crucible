@@ -7,6 +7,7 @@
 
 #include <foundation/Platform.h>
 #include <foundation/alloc/ChunkMap.h>
+#include <foundation/alloc/FreePages.h>
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Orphans.h>
@@ -490,8 +491,8 @@ struct RootDoor {
                            HeapSlotVoucher::built_of(HeapStateDoor::owner_entry(heap)));
     }
 
-    // The take of a chunk of the host window for the claimed heap (the two
-    // doors of the window of foundation/alloc/Root.h), in the order of a
+    // The take of a chunk of the host window for the claimed heap (the doors
+    // of the window of foundation/alloc/Root.h), in the order of a
     // claim of foundation/alloc/Orphans.h: a dirty chunk of the node of the
     // heap, else a chunk past the claim index, else a dirty chunk of another
     // node.  A dirty chunk is committed, so it also serves a claim whose
@@ -517,11 +518,17 @@ struct RootDoor {
             });
     }
 
-    // The start of the record of a unit of a chunk of a heap (the two doors
-    // of the window of foundation/alloc/Root.h).
+    // The start of the record of a unit of a chunk of a heap (the doors of the
+    // window of foundation/alloc/Root.h).
     [[nodiscard]] static SlabBuilt start_slab(AllocRoot& root, ClaimedHeap const& heap, OwnedChunk chunk,
                                               UnitIndex unit) noexcept {
         return root.host_source_.get(heap)->start_slab(chunk, unit);
+    }
+
+    // The give-back of a run of free pages of a chunk of a heap (the doors of
+    // the window of foundation/alloc/Root.h).
+    [[nodiscard]] static bool return_pages(AllocRoot& root, ClaimedHeap const& heap, FreePages const& pages) noexcept {
+        return root.host_source_.get(heap)->return_pages(pages);
     }
 
     [[nodiscard]] static core::ElementCount claimed_chunks(AllocRoot& root, ClaimedHeap const& heap) noexcept {
@@ -565,6 +572,10 @@ core::Result<OwnedChunk, TakeRefusal> claim_window_chunk_(ClaimedHeap const& cla
 
 SlabBuilt start_window_slab_(ClaimedHeap const& claimed, OwnedChunk chunk, UnitIndex unit) noexcept {
     return RootDoor::start_slab(alloc_root_, claimed, chunk, unit);
+}
+
+bool return_window_pages_(ClaimedHeap const& claimed, FreePages const& pages) noexcept {
+    return RootDoor::return_pages(alloc_root_, claimed, pages);
 }
 
 core::ElementCount claimed_window_chunks_(ClaimedHeap const& claimed) noexcept {

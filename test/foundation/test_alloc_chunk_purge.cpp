@@ -5,6 +5,8 @@
 //     the second gives its pages back and makes it purged.  A purge here is
 //     the steps of one generation up to its flip.  The take of the
 //     purged chunk ends its life, and the chunk reads zero.
+//   - A fresh chunk and a purged one start with each unit clean, and a dirty one
+//     with none.
 //   - Adjacent dirty chunks go back in one run, and a gap starts a new run.
 //   - A run at the start of an extent and a run at its end each go back in
 //     one call, and a run stops at the guard chunk of the extent.
@@ -149,6 +151,35 @@ void young_chunk_waits_one_generation(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, meta->live_generation() == alloc::LiveGeneration{1U});
     CRUCIBLE_TEST_ASSERT(test, read_first_byte(test, source, taken) == 0);
     pass(test, "  young_chunk_waits_one_generation: PASSED\n");
+}
+
+// The clean units of a chunk at the start of a life are the units with no frame:
+// each unit of a fresh chunk and of a purged one, and no unit of a dirty one, whose
+// owner wrote it.  No unit is aged, because no step looked at the chunk in this life
+// (the page sets of foundation/alloc/Metadata.h).
+void chunk_starts_with_the_frames_that_it_has(TestRunnerCtx const& test) {
+    alloc::ChunkSource source{reserve_test_window()};
+    alloc::OwnedChunk const fresh = start_next_chunk(source, alloc::HeapId{3});
+    auto const meta = source.chunk_view().at(alloc::ChunkVoucher::chunk_of(fresh));
+    auto const has_clean_units = [&meta](alloc::UnitBits clean) noexcept {
+        return meta->unit_set(alloc::PageSet::clean) == clean
+            && meta->unit_set(alloc::PageSet::aged) == alloc::UnitBits{};
+    };
+    CRUCIBLE_TEST_ASSERT(test, has_clean_units(alloc::kEachUnit));
+    write_first_byte(test, source, fresh);
+    meta->set_unit_set(alloc::PageSet::aged, alloc::kEachUnit);
+    source.release_chunk(fresh, kNodeZero).expect("a new chunk holds no slab");
+    alloc::OwnedChunk const dirty =
+        source.take_dirty_chunk(kNodeZero, owner_of_test()).expect("the dirty stack holds the chunk");
+    CRUCIBLE_TEST_ASSERT(test, dirty.chunk() == fresh.chunk() && has_clean_units(alloc::UnitBits{}));
+    meta->set_unit_set(alloc::PageSet::aged, alloc::kEachUnit);
+    source.release_chunk(dirty, kNodeZero).expect("a chunk with no slab");
+    static_cast<void>(TestPurger::purge(source));
+    CRUCIBLE_TEST_ASSERT(test, TestPurger::purge(source).purged_chunks.raw() == 1);
+    alloc::OwnedChunk const purged =
+        source.take_dirty_chunk(kNodeZero, owner_of_test()).expect("the purged stack holds the chunk");
+    CRUCIBLE_TEST_ASSERT(test, purged.chunk() == fresh.chunk() && has_clean_units(alloc::kEachUnit));
+    pass(test, "  chunk_starts_with_the_frames_that_it_has: PASSED\n");
 }
 
 void adjacent_chunks_go_back_in_one_run(TestRunnerCtx const& test) {
@@ -417,6 +448,7 @@ void threads_cycle_chunks_beside_a_purger(TestRunnerCtx const& test) {
 int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
     young_chunk_waits_one_generation(test);
+    chunk_starts_with_the_frames_that_it_has(test);
     adjacent_chunks_go_back_in_one_run(test);
     runs_at_each_end_of_an_extent(test);
     node_with_many_chunks_purges_each(test);

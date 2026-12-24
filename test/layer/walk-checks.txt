@@ -153,6 +153,7 @@ foundation/Platform.cpp | 51.2 | ::, unknown
 foundation/Transfer.cpp | 10.9 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/algebra/net/Reflect.cpp | 2.4 | unknown
 foundation/alloc/EpochArena.cpp | 2.5 | ::foundation::transfer::door_probe_contexts, unknown
+foundation/alloc/FreePages.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/alloc/HeapSeat.cpp | 0.1 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/alloc/Metadata.cpp | 0.4 | unknown
 foundation/alloc/RecordLease.cpp | 0.1 | unknown

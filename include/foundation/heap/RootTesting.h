@@ -14,6 +14,10 @@
 //                                   puts count dirty chunks into the host
 //                                   source, each a run of its own, for a test
 //                                   of the purge of the host
+//   RootTesting::with_host_source(test, body)
+//                                   calls body with the host source of a ready
+//                                   root, for the test doors of a chunk source
+//                                   in fixy/os/ChunkSourceTesting.h
 //   RootTesting::purge_with_no_root(test)
 //                                   one step of the purge of the host in a
 //                                   process with no ready root
@@ -63,6 +67,7 @@
 // This header is in the layer F1_rest of utils/rule-table.txt, above
 // foundation/effects.
 
+#include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Metadata.h>
@@ -115,6 +120,12 @@ class RootTestingDoor final : ::foundation::NoObject<RootTestingDoor> {
             static_cast<void>(start_host_chunk_(source, owner));
             source.release_chunk(released, node_zero).expect("a new chunk of the host holds no slab");
         }
+    }
+
+    // The chunk source of the host window of a ready root.
+    [[nodiscard]] static ChunkSource& host_source_() noexcept {
+        CRUCIBLE_PRE(alloc_root_.is_ready());
+        return *alloc_root_.host_source_.get();
     }
 
     // One step of the purge of the host while no root is ready, so the step
@@ -182,6 +193,16 @@ public:
     static void release_host_chunks(::foundation::effects::Test const& test, std::uint32_t count) noexcept {
         static_cast<void>(test);
         ::foundation::alloc::detail::RootTestingDoor::release_host_chunks_(count);
+    }
+
+    // Calls body with the host source of a ready root.  A test of a heap refuses
+    // the decommits of its window and reads the bytes of its chunks through the
+    // test doors of a source, which take the source.  The body keeps no reference
+    // to it.  Complexity: the body.
+    template <class Body>
+    static void with_host_source(::foundation::effects::Test const& test, Body const& body) noexcept {
+        static_cast<void>(test);
+        ::foundation::linear::call_lent(body, ::foundation::alloc::detail::RootTestingDoor::host_source_());
     }
 
     // One step of the purge of the host in a process with no ready root.  The

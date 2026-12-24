@@ -245,6 +245,7 @@
 #include <foundation/Linear.h>
 #include <foundation/SoleWriterProof.h>
 #include <foundation/alloc/ChunkMap.h>
+#include <foundation/alloc/FreePages.h>
 #include <foundation/alloc/Metadata.h>
 #include <foundation/alloc/Orphans.h>
 #include <foundation/alloc/Purge.h>
@@ -408,6 +409,10 @@ private:
 //                            write the owner of one built record and one
 //                            entry of the chunk map, and link one record
 //                            on a dirty stack of the source, or off it
+//   return_pages             gives the frames of free pages of an owned chunk
+//                            back with MADV_DONTNEED.  Each page stays mapped
+//                            with its access and reads zero, and its proof
+//                            holds that no live block uses one of them
 //   purge_step               gives the frames of dirty chunks back with
 //                            MADV_DONTNEED.  Each page stays mapped with
 //                            its access and reads zero, and no borrow of a
@@ -491,6 +496,17 @@ public:
     // one time for a unit, at the start of its slab: a unit whose bit is set
     // already ends the process.  Complexity: one record.
     [[nodiscard]] SlabBuilt start_slab(OwnedChunk chunk, UnitIndex unit) noexcept;
+
+    // Gives the frames of a run of free pages of an owned chunk back to the
+    // kernel, with one madvise(MADV_DONTNEED) of a part of the range of its
+    // extent (the free pages of foundation/alloc/FreePages.h).  The proof names
+    // pages that no live block uses, and only the page step of the owner heap
+    // makes one, on the thread of the heap.  The chunk stays owned, and each page
+    // stays mapped with its access and reads zero.  False when the kernel refused
+    // the call, and then each page keeps its frame.  Heaps on different threads
+    // call it at the same time, each for its own chunks, because the call writes
+    // no word of the source.  Complexity: one madvise call.
+    [[nodiscard]] bool return_pages(FreePages const& pages) noexcept;
 
     // Gives an owned chunk to another heap: writes the owner into the record
     // of the chunk and into its entry in the map (the writers of an entry).
@@ -691,10 +707,12 @@ private:
                                         ::foundation::os::NumaNodeId node, std::uint32_t epoch, PurgeCensus& census,
                                         std::size_t& runs_left) noexcept;
 
-    // The pages of the run of count chunks from first given back: one
-    // madvise of a part of the range of the extent, or false when the kernel
-    // refused it or the extent holds no range yet (the purge).
-    [[nodiscard]] bool decommit_run_(ChunkIndex first, std::size_t count) noexcept;
+    // The pages of a range of the window given back, which starts at the offset
+    // from the first byte of the chunk and stays in its extent: one madvise of a
+    // part of the range of the extent, or false when the kernel refused it or
+    // the extent holds no range yet (the purge, return_pages).
+    [[nodiscard]] bool decommit_range_(ChunkIndex chunk, ::foundation::core::ByteCount offset,
+                                       ::foundation::core::ByteCount bytes) noexcept;
 
     // A chunk of the node, or of the first other node, from one stack of the
     // kind, as a new life of the owner.

@@ -9,6 +9,9 @@
 //                              units, the decay stamp, the source word, the
 //                              mark stamp, the lease cell and the dirty link
 //                              of one chunk: one cache line
+//   PageSet, PageBits, UnitBits
+//                              the aged and the clean set, a word of a set of
+//                              pages, and a set of units (the page sets)
 //   ChunkFree, ChunkOwned, ChunkDirty, ChunkPurged
 //                              the states of a chunk record, which the leases
 //                              of foundation/alloc/RecordLease.h hold (the
@@ -112,6 +115,35 @@
 //   the class at the first unit of its address, and the class zero there
 //   names no live run.  The SlabMeta of the unit 0 also holds the links of
 //   the chunk in a slab heap of its heap, apart from its class.
+//
+// Page sets
+//   A heap gives the free pages of a chunk back to the kernel while the chunk
+//   holds live blocks (the free pages of foundation/alloc/FreePages.h).  Two
+//   sets tell which pages it can give:
+//     aged    the page was free at the last step over its chunk, and no take
+//             gave a block of it out since then
+//     clean   the page has no frame: no take gave a block of it out since the
+//             kernel gave the chunk or took the page back
+//   A take that leaves a free slot in its slab removes each page of its blocks
+//   from both sets (touch_pages).  A take that fills its slab leaves the sets as
+//   they are, so a refill over many slabs asks for marks at most one time.  The
+//   sets of a full slab have no meaning, and the give-back that frees its first
+//   slot removes each page (forget_page_marks).  Each other give-back changes no
+//   set.  A wrong bit costs memory or one call and never a live byte, because a
+//   step gives only pages that the bitmap holds free.  So a page past the last
+//   slot of a slab costs one call more after each time that the slab was full.
+//
+//   A small slab holds the two sets of its 16 pages in the header of its
+//   record.  A medium slab has 512 pages.  Its slots use at most the first
+//   kMediumBitmapWords words of the bitmap, so its two sets are the words from
+//   there on.  One word of the header says for each slab if a set can hold a page
+//   (has_page_marks), so a take asks one word.  While it is zero, the words of a
+//   medium slab have no meaning, and both sets are empty.  A take from a medium
+//   slab does not look if its sets went empty, and the next step does.  The record
+//   of a chunk holds the two sets of its 32 units, for the units that no slab
+//   holds: the free units of a chunk of large runs, and the units of a chunk of
+//   small slabs whose slab did not start.  A fresh chunk and a purged chunk start
+//   with each unit clean, and a dirty chunk with none.
 //
 // This header is in the layer F0_primitives of utils/rule-table.txt.  It
 // holds plain arrays and includes no core/Array.h, because core/Array.h
@@ -269,6 +301,39 @@ enum class MarkStamp : std::uint64_t {
 enum class BuiltUnits : std::uint32_t {
 };
 
+// The base page of the host, and its count in a unit and in a chunk (the page
+// sets).
+inline constexpr std::uint32_t kPageShift = 12;
+inline constexpr std::uint32_t kPagesPerUnit = std::uint32_t{1} << (kUnitShift - kPageShift);
+inline constexpr std::uint32_t kPagesPerChunk = std::uint32_t{1} << (kChunkShift - kPageShift);
+
+// A page of a chunk, and a page of a slab, which counts from the first byte of
+// the slab.
+using ChunkPageIndex = ::foundation::core::Index<kPagesPerChunk>;
+
+// The two sets of the pages of a slab and of the units of a chunk (the page
+// sets).
+enum class PageSet : std::uint8_t {
+    aged = 0,
+    clean = 1,
+};
+
+// One word of a set of pages: bit k is the page k of the word.
+enum class PageBits : std::uint64_t {
+};
+
+// The words of a set of the pages of a medium slab, and the index of one.  A
+// small slab has the word 0 only, with 16 bits.
+inline constexpr std::size_t kPageSetWords = kPagesPerChunk / 64;
+using PageWordIndex = ::foundation::core::Index<kPageSetWords>;
+
+// A set of the units of a chunk: bit k is the unit k.
+enum class UnitBits : std::uint32_t {
+};
+
+// The set with each unit.
+inline constexpr UnitBits kEachUnit{~std::uint32_t{0}};
+
 class ChunkMeta;
 class SlabMeta;
 class ChunkVoucher;
@@ -410,6 +475,10 @@ public:
     [[nodiscard]] constexpr PurgeRefusals purge_refusals() const noexcept { return purge_refusals_; }
     [[nodiscard]] constexpr SourceWord source_word() const noexcept { return source_word_; }
     [[nodiscard]] constexpr MarkStamp mark_stamp() const noexcept { return mark_stamp_; }
+    // The aged or the clean units that no slab holds (the page sets).
+    [[nodiscard]] constexpr UnitBits unit_set(PageSet set) const noexcept {
+        return set == PageSet::aged ? aged_units_ : clean_units_;
+    }
 
     // The state word of the record (the chunk states), for LeasedRecord of
     // foundation/alloc/RecordLease.h.  A reader asks it is_in<State>().
@@ -430,6 +499,17 @@ public:
     constexpr void set_purge_refusals(PurgeRefusals purge_refusals) noexcept { purge_refusals_ = purge_refusals; }
     constexpr void set_source_word(SourceWord source_word) noexcept { source_word_ = source_word; }
     constexpr void set_mark_stamp(MarkStamp mark_stamp) noexcept { mark_stamp_ = mark_stamp; }
+    constexpr void set_unit_set(PageSet set, UnitBits units) noexcept {
+        (set == PageSet::aged ? aged_units_ : clean_units_) = units;
+    }
+    // Removes the units of a run or of a slab that starts from both sets, and
+    // tells if each of them was clean (the page sets).  Complexity: O(1).
+    constexpr bool take_units(std::uint32_t units) noexcept {
+        bool const is_clean = (static_cast<std::uint32_t>(clean_units_) & units) == units;
+        aged_units_ = UnitBits{static_cast<std::uint32_t>(aged_units_) & ~units};
+        clean_units_ = UnitBits{static_cast<std::uint32_t>(clean_units_) & ~units};
+        return is_clean;
+    }
 
 private:
     friend class detail::BuiltUnitsMint;
@@ -453,7 +533,11 @@ private:
     // The refused decommits of the chunk while it is dirty, which only the
     // purger and the take write (the back-off of the purge).
     PurgeRefusals purge_refusals_{};
-    std::uint8_t spare_[11]{};
+    std::uint8_t spare_[3]{};
+    // The aged and the clean units that no slab holds, which only the owner
+    // heap and the take of the chunk write (the page sets).
+    UnitBits aged_units_{};
+    UnitBits clean_units_{};
 };
 
 constexpr void detail::BuiltUnitsMint::mark_built_(ChunkMeta& meta, UnitIndex unit) noexcept {
@@ -474,6 +558,21 @@ inline constexpr std::size_t kSlabBitmapWords = kSlabUnitBytes / kSlotStepBytes 
 
 // The index of a word of the bitmap of a slab.
 using BitmapWordIndex = ::foundation::core::Index<kSlabBitmapWords>;
+
+// The words of the bitmap that the slots of a medium slab can use.  The two page
+// sets of the slab follow them (the page sets).  The check file of this header
+// holds that each medium class has at most this many words of slots.
+inline constexpr std::size_t kMediumBitmapWords = 8;
+
+// The words of the bitmap that hold the slots of a slab of the class.
+[[nodiscard]] constexpr std::size_t slot_words_of(SizeClass size_class) noexcept {
+    return slab_kind_of(size_class) == SlabKind::small ? kSlabBitmapWords : kMediumBitmapWords;
+}
+
+// The words of a page set of a slab of the kind small or medium.
+[[nodiscard]] constexpr std::size_t page_words_of(SlabKind kind) noexcept {
+    return kind == SlabKind::small ? std::size_t{1} : kPageSetWords;
+}
 
 // The free slots of a slab: at most 4096.
 using SlabSlotCount = ::foundation::core::Quantity<::foundation::core::unit::Element, std::uint16_t>;
@@ -535,6 +634,21 @@ public:
     [[nodiscard]] constexpr SlabLink heap_next() const noexcept { return heap_next_; }
     [[nodiscard]] constexpr SlabLink heap_prev() const noexcept { return heap_prev_; }
     [[nodiscard]] constexpr SlabHeapId heap_mark() const noexcept { return heap_mark_; }
+    // The word of the aged or of the clean pages of a slab of the kind (the page
+    // sets).  A small slab has the word 0 only.
+    [[nodiscard]] constexpr PageBits page_word(PageSet set, SlabKind kind, PageWordIndex word) const noexcept {
+        if (kind == SlabKind::small) {
+            std::uint32_t const pages =
+                set == PageSet::aged ? page_marks_ & kEachSmallPage : page_marks_ >> kPagesPerUnit;
+            return PageBits{std::uint64_t{pages}};
+        }
+        if (page_marks_ == 0) return PageBits{};
+        return PageBits{static_cast<std::uint64_t>(bitmap_[page_word_place_(set, word)])};
+    }
+    // False only when both page sets of the slab are empty, so a take has no page to
+    // remove (the page sets).  A slab in steady use has both empty until the next
+    // step of its heap.  Complexity: O(1), one load.
+    [[nodiscard]] constexpr bool has_page_marks() const noexcept { return page_marks_ != 0; }
 
     constexpr void set_size_class(SizeClass size_class) noexcept { size_class_ = size_class.number; }
     // Writes the byte zero, which names no class: the unit of a free run.
@@ -545,6 +659,50 @@ public:
     constexpr void set_heap_child(SlabLink child) noexcept { heap_child_ = child; }
     constexpr void set_heap_next(SlabLink next) noexcept { heap_next_ = next; }
     constexpr void set_heap_prev(SlabLink prev) noexcept { heap_prev_ = prev; }
+    constexpr void set_page_word(PageSet set, SlabKind kind, PageWordIndex word, PageBits pages) noexcept {
+        if (kind == SlabKind::small) {
+            auto const bits = ::foundation::core::wrapping_narrow<std::uint16_t>(static_cast<std::uint64_t>(pages));
+            std::uint32_t const shift = set == PageSet::aged ? 0 : kPagesPerUnit;
+            page_marks_ = (page_marks_ & ~(kEachSmallPage << shift)) | (std::uint32_t{bits} << shift);
+            return;
+        }
+        if (page_marks_ == 0) {
+            for (std::size_t place = kMediumBitmapWords; place < kMediumBitmapWords + 2 * kPageSetWords; ++place) {
+                bitmap_[place] = SlotBits{};
+            }
+        }
+        bitmap_[page_word_place_(set, word)] = SlotBits{static_cast<std::uint64_t>(pages)};
+        settle_medium_marks_();
+    }
+    // Makes both page sets empty: each page of the slab held a block since the last
+    // step (the page sets).  Complexity: O(1), one store.
+    constexpr void forget_page_marks() noexcept { page_marks_ = 0; }
+
+    // Removes the pages from first to last from both sets: a take gives out a
+    // block that lies in them (the page sets).  first is at most last.
+    // Complexity: O(1) for a small slab, and one turn for each word of the pages for a
+    // medium one.
+    constexpr void touch_pages(SlabKind kind, ChunkPageIndex first, ChunkPageIndex last) noexcept {
+        std::uint32_t const low = ::foundation::core::wrapping_narrow<std::uint32_t>(first.raw());
+        std::uint32_t const high = ::foundation::core::wrapping_narrow<std::uint32_t>(last.raw());
+        if (kind == SlabKind::small) {
+            // The pages of a small slab lie below 16, so the shift stays below 32,
+            // and the bits of the pages lie in the half of the aged set.  The
+            // product puts them into both halves.
+            std::uint32_t const touched = (std::uint32_t{2} << (high & 15U)) - (std::uint32_t{1} << (low & 15U));
+            page_marks_ &= ~(touched * ((std::uint32_t{1} << kPagesPerUnit) + 1));
+            return;
+        }
+        if (page_marks_ == 0) return;
+        for (std::uint32_t word = low >> 6; word <= high >> 6; ++word) {
+            std::uint64_t touched = ~std::uint64_t{0};
+            if (word == low >> 6) touched &= ~std::uint64_t{0} << (low & 63U);
+            if (word == high >> 6) touched &= ~std::uint64_t{0} >> (63U - (high & 63U));
+            PageWordIndex const index = PageWordIndex::mask(word);
+            keep_pages_(PageSet::aged, index, ~touched);
+            keep_pages_(PageSet::clean, index, ~touched);
+        }
+    }
 
 private:
     // The slab heap of foundation/alloc/SlabHeap.h, the one writer of the
@@ -553,6 +711,29 @@ private:
     friend class SlabHeap;
 
     constexpr void set_heap_mark(SlabHeapId heap) noexcept { heap_mark_ = heap; }
+
+    // The place of a word of a page set of a medium slab in the bitmap: the aged
+    // pages after the words of the slots, and then the clean pages.
+    [[nodiscard]] static constexpr std::size_t page_word_place_(PageSet set, PageWordIndex word) noexcept {
+        return kMediumBitmapWords + (set == PageSet::aged ? 0 : kPageSetWords) + word.raw();
+    }
+    // Keeps only the pages of kept in the word of a page set of a medium slab.
+    constexpr void keep_pages_(PageSet set, PageWordIndex word, std::uint64_t kept) noexcept {
+        SlotBits& pages = bitmap_[page_word_place_(set, word)];
+        pages = SlotBits{static_cast<std::uint64_t>(pages) & kept};
+    }
+    // Writes into the marks of a medium slab if one of its two sets holds a page.
+    // Complexity: 2 * kPageSetWords loads.
+    constexpr void settle_medium_marks_() noexcept {
+        std::uint64_t held = 0;
+        for (std::size_t word = kMediumBitmapWords; word < kMediumBitmapWords + 2 * kPageSetWords; ++word) {
+            held |= static_cast<std::uint64_t>(bitmap_[word]);
+        }
+        page_marks_ = held != 0 ? 1 : 0;
+    }
+
+    // The bits of each page of a small slab in the low half of the marks.
+    static constexpr std::uint32_t kEachSmallPage = (std::uint32_t{1} << kPagesPerUnit) - 1;
 
     // The number of the class of the slab, or zero for none (size_class).
     std::uint8_t size_class_{0};
@@ -564,7 +745,13 @@ private:
     SlabLink heap_next_{};
     SlabLink heap_prev_{};
     SlabHeapId heap_mark_{SlabHeapId::none};
-    std::uint8_t spare_[35]{};
+    std::uint8_t mark_padding_[3]{};
+    // The marks of the pages (the page sets).  A small slab holds its aged pages in
+    // the low half and its clean pages in the high half, one bit for each page.  A
+    // medium slab holds its sets in the bitmap, and 1 here while one of them can hold
+    // a page, else 0.  So one load tells a take that no page has a mark.
+    std::uint32_t page_marks_{0};
+    std::uint8_t spare_[28]{};
     SlotBits bitmap_[kSlabBitmapWords]{};
 };
 

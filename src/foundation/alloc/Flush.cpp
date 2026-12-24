@@ -410,14 +410,18 @@ void detail::GiveBackDoor::add_free_slots_(HeapState& heap, RunFacts const& fact
         core::narrow<std::uint16_t>(free_sum).expect("the slots of a slab fit the free count");
     meta->set_free_count(SlabSlotCount{free_after});
     // A full slab is in no slab heap: the take of its last free slot was an
-    // earlier call, so the record mint proves it detached here.
+    // earlier call, so the record mint proves it detached here.  That take left the
+    // page marks as they were, and each page of the slab held a block after it, so
+    // the marks go here (the page sets of foundation/alloc/Metadata.h).
     SlabHeap& partial = heap.partial_.heaps[facts.size_class.row().raw()];
     if (free_after == slab_slots) [[unlikely]] {
+        if (free_before == 0) meta->forget_page_marks();
         DetachedSlab detached =
             free_before != 0 ? partial.remove(records, slab) : SlabHeap::prove_detached(records, slab);
         SlabHeap& empties = facts.is_small ? heap.empty_small_ : heap.empty_medium_;
         empties.insert(records, std::move(detached));
     } else if (free_before == 0) [[unlikely]] {
+        meta->forget_page_marks();
         partial.insert(records, SlabHeap::prove_detached(records, slab));
     }
 }

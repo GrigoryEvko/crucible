@@ -4279,6 +4279,12 @@ target_link_libraries(test_alloc_heap_state PRIVATE fixy)
 # of two threads, and the bad releases of a run die in a child process.
 foundation_test(test_alloc_large_runs)
 target_link_libraries(test_alloc_large_runs PRIVATE fixy)
+# The give-back of the free pages of a heap (foundation/alloc/FreePages.h): for each
+# class, the second step gives back each page that only free blocks used, a live
+# block keeps its bytes, a refused page goes back later, and the steps change no
+# address that a later take gives.
+foundation_test(test_alloc_page_return)
+target_link_libraries(test_alloc_page_return PRIVATE fixy)
 # The addresses of the blocks of a heap: random takes and releases of all 64
 # classes mix the chunks, and after each take the block lies at the alignment
 # of its class and overlaps no live block.
@@ -4544,6 +4550,15 @@ foundation_neg_compile_test(neg_claimed_heap_made_for_the_sentinel
 foundation_neg_compile_test(neg_claimed_heap_from_bytes
   "__builtin_bit_cast.*foundation::alloc::ClaimedHeap.*is not trivially copyable"
   "neg_claimed_heap_from_bytes\\.cpp:[0-9]+:[0-9]+: error:")
+# A run of free pages holds in the frame of the step that found it, and the door
+# that gives it back takes the proof of the claim of its heap
+# (foundation/alloc/FreePages.h).
+foundation_neg_compile_test(neg_alloc_free_pages_copied
+  "use of deleted function .foundation::alloc::FreePages::FreePages\\(const foundation::alloc::FreePages&\\).: a run of free pages holds in the frame of the step that found it"
+  "neg_alloc_free_pages_copied\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_alloc_window_pages_returned_with_no_claim
+  "invalid initialization of reference of type .const foundation::alloc::ClaimedHeap&. from expression of type .const foundation::alloc::HeapState."
+  "neg_alloc_window_pages_returned_with_no_claim\\.cpp:[0-9]+:[0-9]+: error:")
 # The inbox of a heap has one consumer: only a HeapState makes the token,
 # and a take of an intrusive queue needs the token of its consumer.
 foundation_neg_compile_test(neg_heap_inbox_consumer_made_outside_the_heap

@@ -74,11 +74,15 @@ constexpr UnitIndex kFirstUnit{core::StaticIndex<0>{}};
 // Writes the bitmap of a slab of the class with each slot free: the first
 // slab_slots(class) bits set, and the summary bit of each word that holds
 // one.  A slab that held another class can hold more set bits, so the call
-// writes each word.  Complexity: kSlabBitmapWords words.
+// writes each word of the slots of its kind.  The page sets keep their value,
+// because the start of a class changes no frame (the page sets of
+// foundation/alloc/Metadata.h).  Complexity: slot_words_of(class) words.
 void start_bitmap(SlabMeta& meta, SizeClass size_class) noexcept {
     std::uint32_t const slots = detail::slot_facts_of(size_class).slab_slots;
+    std::size_t const words = slot_words_of(size_class);
     std::uint64_t summary = 0;
-    for (BitmapWordIndex const word : core::IndexRange<kSlabBitmapWords>{}) {
+    for (std::size_t raw = 0; raw < words; ++raw) {
+        BitmapWordIndex const word = BitmapWordIndex::mask(raw);
         auto const first = static_cast<std::uint32_t>(word.raw() * 64);
         std::uint64_t bits = 0;
         if (first + 64 <= slots) {
@@ -95,8 +99,8 @@ void start_bitmap(SlabMeta& meta, SizeClass size_class) noexcept {
     meta.set_summary(SummaryBits{summary});
 }
 
-// The bytes of a base page, and its cache lines.
-constexpr std::size_t kPageBytes = 4096;
+// The bytes of a base page, and of a cache line.
+constexpr std::size_t kPageBytes = std::size_t{1} << kPageShift;
 constexpr std::size_t kLineBytes = 64;
 
 // The slot that the first refill from a slab with each slot free gives out
@@ -135,14 +139,20 @@ struct FirstSlots final {
 constexpr FirstSlots kFirstSlots = build_first_slots();
 
 // True when the bitmap of a slab agrees with its free count and its summary
-// word, and holds no set bit past the slots of its class (the census).
-// Complexity: kSlabBitmapWords words.
+// word, and holds no set bit past the slots of its class (the census).  The
+// words after the slots of a medium slab hold its page sets, so no bit of the
+// summary names one.  Complexity: kSlabBitmapWords words.
 [[nodiscard]] bool is_bitmap_sound(SlabMeta const& meta) noexcept {
     std::uint32_t const slots = detail::slot_facts_of(meta.size_class()).slab_slots;
+    // A unit with no class has no slot, and each word of its bitmap is zero.
+    std::size_t slot_words = kSlabBitmapWords;
+    for (SizeClass const size_class : meta.size_class())
+        slot_words = slot_words_of(size_class);
     auto const summary = static_cast<std::uint64_t>(meta.summary());
     std::size_t free = 0;
-    bool is_sound = true;
-    for (BitmapWordIndex const word : core::IndexRange<kSlabBitmapWords>{}) {
+    bool is_sound = slot_words == kSlabBitmapWords || (summary >> slot_words) == 0;
+    for (std::size_t raw = 0; raw < slot_words; ++raw) {
+        BitmapWordIndex const word = BitmapWordIndex::mask(raw);
         auto const bits = static_cast<std::uint64_t>(meta.bitmap_word(word));
         auto const first = static_cast<std::uint32_t>(word.raw() * 64);
         std::uint64_t allowed = 0;
@@ -302,6 +312,24 @@ struct RefillDoor {
         return *top;
     }
 
+    // Removes the pages of the taken blocks at first from both page sets of the slab
+    // (the page sets of foundation/alloc/Metadata.h).  The slots of a take come in the
+    // order of their addresses, and each slot between the first and the last one was
+    // taken before or comes from this take.  So each page between them holds a taken
+    // block.  It is out of line, and it reads the class and the base of the slab again,
+    // so the loop of HeapState::take_slots_ keeps no value for it.
+    [[gnu::noinline]] static void touch_taken_pages(HeapState& heap, SlabBuilt slab, AddressWord const* first,
+                                                    std::size_t taken) noexcept {
+        auto const record = heap.slab_records_.at(slab);
+        SizeClass const size_class = record->size_class().expect("a slab with a taken block has a class");
+        std::uint64_t const base = slab_first_byte(heap.front_.window_base_, slab);
+        std::uint64_t const first_byte = static_cast<std::uint64_t>(first[0]) - base;
+        std::uint64_t const last_byte =
+            static_cast<std::uint64_t>(first[taken - 1]) - base + slot_facts_of(size_class).slot_bytes - 1;
+        record->touch_pages(slab_kind_of(size_class), ChunkPageIndex::mask(first_byte >> kPageShift),
+                            ChunkPageIndex::mask(last_byte >> kPageShift));
+    }
+
 private:
     // The stack of a bin ends at its last word, so the blocks of a short
     // refill move up to it, the last one first.  The result is the new first
@@ -388,6 +416,7 @@ private:
         UnitIndex const start = first_aligned_run(before, units).expect("the chunk of the search holds the run");
         UnitMap const after{static_cast<std::uint32_t>(before) & ~run_bits(start, units)};
         chunk->set_free_units(after);
+        static_cast<void>(chunk->take_units(run_bits(start, units)));
         heap.file_large_chunk_(first_unit, before, after);
         SlabBuilt const run = ChunkVoucher::slab_of(heap.chunk_records_, chunk_built, start)
                                   .expect("a chunk of large runs has the record of each unit built");
@@ -460,7 +489,9 @@ private:
             OwnedChunk::check(heap.chunk_map(), first_byte, heap.front_.window_base_,
                               heap_of(heap.self()).expect("a heap that starts a slab has the entry of a heap"))
                 .expect("the heap owns its chunk of small slabs");
-        return start_window_slab_(claimed, chunk, unit);
+        SlabBuilt const slab = start_window_slab_(claimed, chunk, unit);
+        move_page_sets(heap, chunk, slab, SlabKind::small, run_bits(unit, 1));
+        return slab;
     }
 
     // A fresh medium slab of a whole chunk.
@@ -468,7 +499,22 @@ private:
                                                                                  ClaimedHeap const& claimed) noexcept {
         CRUCIBLE_TRY(chunk, claim_window_chunk_(claimed));
         ++heap.front_.chunks_taken_;
-        return start_window_slab_(claimed, chunk, kFirstUnit);
+        SlabBuilt const slab = start_window_slab_(claimed, chunk, kFirstUnit);
+        move_page_sets(heap, chunk, slab, SlabKind::medium, static_cast<std::uint32_t>(kEachUnit));
+        return slab;
+    }
+
+    // Moves the clean fact of the units of a slab that starts from the record of
+    // the chunk into the record of the slab, which starts with no aged page and
+    // no clean one (the page sets of foundation/alloc/Metadata.h).  Complexity:
+    // O(1), at most kPageSetWords stores.
+    static void move_page_sets(HeapState const& heap, OwnedChunk chunk, SlabBuilt slab, SlabKind kind,
+                               std::uint32_t units) noexcept {
+        if (!heap.chunk_records_.at(ChunkVoucher::chunk_of(chunk))->take_units(units)) return;
+        auto const record = heap.slab_records_.at(slab);
+        for (std::size_t raw = 0; raw < page_words_of(kind); ++raw) {
+            record->set_page_word(PageSet::clean, kind, PageWordIndex::mask(raw), PageBits{~std::uint64_t{0}});
+        }
     }
 };
 
@@ -600,10 +646,16 @@ core::ElementCount HeapState::take_slots_(SizeClass size_class, SlabBuilt slab, 
         core::narrow<std::uint16_t>(std::size_t{free_before} - taken).expect("a take leaves at most the free slots");
     meta->set_summary(SummaryBits{summary});
     meta->set_free_count(SlabSlotCount{free_after});
+    // The page marks of a full slab stay as they are, and the give-back that frees
+    // its first slot removes them (the page sets of foundation/alloc/Metadata.h).
+    // A refill leaves at most one of its slabs with a free slot, so only that slab
+    // pays the test for a mark.
     if (free_after == 0) {
         partial_.heaps[size_class.row().raw()]
             .remove(slab_records_, slab)
             .end("a full slab is in no slab heap until a give-back frees a slot");
+    } else if (meta->has_page_marks()) [[unlikely]] {
+        detail::RefillDoor::touch_taken_pages(*this, slab, first, taken);
     }
     return core::ElementCount{taken};
 }

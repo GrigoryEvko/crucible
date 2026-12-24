@@ -220,14 +220,15 @@
 // This header is in the layer F0_primitives of utils/rule-table.txt, and it
 // includes nothing above foundation/alloc/SlabHeap.h.  The door layer
 // foundation/alloc/Root.h holds the root, and src/foundation/alloc/Root.cpp
-// holds the claim and the four doors of the window.
-// src/foundation/alloc/Refill.cpp and src/foundation/alloc/Flush.cpp hold the
-// cold bodies.
+// holds the claim and the doors of the window.
+// src/foundation/alloc/Refill.cpp, src/foundation/alloc/Flush.cpp and
+// src/foundation/alloc/PageStep.cpp hold the cold bodies.
 
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Envelope.h>
+#include <foundation/alloc/FreePages.h>
 #include <foundation/alloc/HeapFront.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Metadata.h>
@@ -442,8 +443,8 @@ void push_to_inbox_(ChunkOwner owner, EnvelopeLease envelope) noexcept;
 // The chunks below the claim index of the window of a claimed heap, for the
 // census.  src/foundation/alloc/Root.cpp holds the body, which reads the chunk
 // source of the host window in the root through the proof read of
-// foundation/core/Immortal.h.  No fast path calls it.  The two doors of the
-// window for the refill are in foundation/alloc/Root.h.
+// foundation/core/Immortal.h.  No fast path calls it.  The doors of the
+// window for the refill and for the page step are in foundation/alloc/Root.h.
 [[nodiscard, gnu::cold]] ::foundation::core::ElementCount claimed_window_chunks_(ClaimedHeap const& claimed) noexcept;
 
 // The cold bodies of the refill that a refusal can end (the fast paths):
@@ -644,6 +645,7 @@ private:
     friend class detail::AmbientBlockDoor;
     friend class detail::RawHeapDoor;
     friend struct detail::GiveBackDoor;
+    friend struct detail::PageStepDoor;
     friend struct detail::RefillDoor;
     friend struct detail::RemoteDoor;
 
@@ -930,6 +932,15 @@ private:
     // slabs, and O(kUnitsPerChunk) for each chunk of them.
     [[nodiscard, gnu::cold, gnu::noinline]] ::foundation::core::Option<OwnedChunk>
     take_empty_chunk_(SlabHeap& kept) noexcept;
+
+    // One slice of a step over the pages of the heap from the cursor, with at
+    // most the work of the bound (PageStep.cpp, the free pages of
+    // foundation/alloc/FreePages.h).  Gives the cursor of the rest, or a cursor with
+    // no rest when the step looked at each chunk.  It moves no block and no slab, so
+    // it changes no address that a later take gives.  Only the owner thread of a
+    // claimed heap calls it.  Complexity: the bound of the slice, with at most
+    // kPagesPerChunk pages for each chunk.
+    [[nodiscard, gnu::cold, gnu::noinline]] PageCursor step_pages_(PageCursor from, PageSliceBound bound) noexcept;
 
     // Moves the chunk of the record of its unit 0 from the slab heap of the
     // longest free run of the map before to the one of the map after.  A

@@ -112,6 +112,11 @@
       "constructor": "(?<!~)\\bEpochSlot\\("
     },
     {
+      "name": "neg_witness_alloc_freepages_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bFreePages\\("
+    },
+    {
       "name": "neg_witness_alloc_heapinboxconsumer_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bHeapInboxConsumer\\("
@@ -3474,6 +3479,10 @@
     {
       "type": "foundation::alloc::ClaimedHeap",
       "header": "foundation/alloc/HeapState.h"
+    },
+    {
+      "type": "foundation::alloc::FreePages",
+      "header": "foundation/alloc/FreePages.h"
     },
     {
       "type": "foundation::alloc::HeapInboxConsumer",

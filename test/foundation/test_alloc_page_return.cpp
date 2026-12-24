@@ -1,0 +1,700 @@
+// The give-back of the free pages of a heap whose chunks hold live blocks (the
+// free pages of foundation/alloc/FreePages.h), through the testing door of the
+// page step.
+//
+//   - For each of the 64 classes, one block of ten stays live.  The first step
+//     gives no page back.  After the second step, no page that only free blocks
+//     used has a frame, and each page of a live block has one and holds its
+//     bytes.  After the release of the live blocks and two more steps, no page of
+//     the class has a frame.
+//   - A live block on each second page keeps its bytes over four steps, and only
+//     the pages between them go back.
+//   - A page that a take used between two steps waits one more step, and it goes
+//     back again after a later use.  The same holds for each page of a slab that
+//     goes full between the two steps, also when another thread gives each block of
+//     it back in one envelope.
+//   - A refused decommit keeps its page, and the step after the refusal gives it
+//     back.
+//   - A slice gives back at most the runs of its bound, and the slices of one step
+//     end where one step with no bound ends, also while the kernel refuses.
+//   - A step that stops in the first area of the first chunk goes on from there.
+//   - The same Philox order of takes and releases gives the same addresses with
+//     steps in the middle and with none, and each live block keeps its bytes.
+//
+// The test reads the frames of a page in /proc/self/pagemap: a page has a frame
+// when it is present or in the swap.  It looks only at pages that its blocks used,
+// so a host that gives huge pages with no advice changes no answer.
+
+#include <foundation/alloc/ChunkMap.h>
+#include <foundation/alloc/FreePages.h>
+#include <foundation/alloc/HeapState.h>
+#include <foundation/alloc/Layout.h>
+#include <foundation/alloc/Metadata.h>
+#include <foundation/alloc/Root.h>
+#include <foundation/alloc/Window.h>
+#include <foundation/heap/RawHeap.h>
+#include <foundation/heap/RootTesting.h>
+
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <fixy/os/ChunkSourceTesting.h>
+#include <fixy/os/Fs.h>
+#include <fixy/os/Path.h>
+#include <fixy/os/ThreadTasks.h>
+#include <foundation/core/Philox.h>
+#include <foundation/effects/Effect.h>
+
+#include "../scratch_dir.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+namespace {
+
+namespace alloc = ::foundation::alloc;
+namespace core = ::foundation::core;
+namespace fs = ::fixy::fs;
+
+using ::fixy::TestRunnerCtx;
+using ::fixy::check::pass;
+using ::foundation::heap::RawHeap;
+using ::foundation::heap::RootTesting;
+
+[[nodiscard]] TestRunnerCtx test_ctx() noexcept { return TestRunnerCtx{::foundation::effects::testing::test()}; }
+
+constexpr std::uint64_t kPageBytes = std::uint64_t{1} << alloc::kPageShift;
+
+// The blocks of one class in a test: about kClassBytes of them, at least
+// kFewestBlocks and at most kMostBlocks.
+constexpr std::size_t kClassBytes = std::size_t{512} << 10;
+constexpr std::size_t kFewestBlocks = 6;
+constexpr std::size_t kMostBlocks = 8192;
+// The chunks that the blocks of one class can lie in.
+constexpr std::size_t kMostChunks = 32;
+
+using BlockIndex = core::Index<kMostBlocks>;
+using ChunkOrdinal = core::Index<kMostChunks>;
+
+// The class of a value of 1 to 64.
+[[nodiscard]] alloc::SizeClass class_of(std::uint32_t value) noexcept {
+    return alloc::SizeClass::check(core::narrow<std::uint8_t>(value).expect("a class of the test fits a byte"))
+        .expect("a class of the test lies in 1 to 64");
+}
+
+[[nodiscard]] std::size_t blocks_of(alloc::SizeClass size_class) noexcept {
+    return core::clamp(kClassBytes / alloc::slot_bytes(size_class).raw(), core::bounds<kFewestBlocks, kMostBlocks>());
+}
+
+[[nodiscard]] std::uint64_t window_base() noexcept {
+    return static_cast<std::uint64_t>(alloc::alloc_root_.window(alloc::kHostWindow).base());
+}
+
+// What the blocks of a test do with a page of a chunk.
+struct PageUse final {
+    bool is_used = false;
+    bool is_live = false;
+};
+
+// The uses of the pages of the chunks of a test.
+struct PageUses final {
+    core::FixedArray<std::uint64_t, kMostChunks> chunks{};
+    core::FixedArray<core::FixedArray<PageUse, alloc::kPagesPerChunk>, kMostChunks> pages{};
+    std::size_t count = 0;
+
+    // The place of a chunk, which the first call for it takes.  Complexity: O(n)
+    // for n chunks.
+    [[nodiscard]] ChunkOrdinal ordinal_of(std::uint64_t chunk) noexcept {
+        for (std::size_t raw = 0; raw < count; ++raw) {
+            ChunkOrdinal const ordinal = ChunkOrdinal::check(raw).expect("an ordinal below the count");
+            if (chunks.at(ordinal) == chunk) return ordinal;
+        }
+        ChunkOrdinal const added = ChunkOrdinal::check(count).expect("the blocks of a class lie in few chunks");
+        chunks.set(added, chunk);
+        pages.set(added, core::FixedArray<PageUse, alloc::kPagesPerChunk>{});
+        ++count;
+        return added;
+    }
+
+    // Marks each page of a block.
+    void mark(std::uint64_t offset, std::uint64_t bytes, bool is_live) noexcept {
+        ChunkOrdinal const ordinal = ordinal_of(offset >> alloc::kChunkShift);
+        core::FixedArray<PageUse, alloc::kPagesPerChunk> uses = pages.at(ordinal);
+        std::uint64_t const last_page = (offset + bytes - 1) >> alloc::kPageShift;
+        for (std::uint64_t page = offset >> alloc::kPageShift; page <= last_page; ++page) {
+            alloc::ChunkPageIndex const index = alloc::ChunkPageIndex::mask(page);
+            uses.set(index, PageUse{.is_used = true, .is_live = is_live || uses.at(index).is_live});
+        }
+        pages.set(ordinal, uses);
+    }
+};
+
+// The notes of a test.  Their storage can come from the heap under test, so the
+// notes are larger than each slot, and their storage is a span of its own.
+struct Notes final {
+    core::FixedArray<alloc::AddressWord, kMostBlocks> blocks{};
+    core::FixedArray<std::uint8_t, kMostBlocks> classes{};
+    core::FixedArray<std::uint8_t, kMostBlocks> stamps{};
+    PageUses uses{};
+    core::FixedArray<std::uint8_t, alloc::kLargestSlotBytes> more_than_a_slot{};
+};
+
+[[nodiscard]] BlockIndex block_at(std::size_t raw) noexcept {
+    return BlockIndex::check(raw).expect("a block of the test lies below kMostBlocks");
+}
+
+// The frames of the pages of one chunk: the entries of /proc/self/pagemap.  An
+// entry has 8 bytes, and its bits 63 and 62 say present and in the swap, so both
+// lie in its last byte.
+class ChunkFrames final {
+public:
+    explicit ChunkFrames(std::uint64_t chunk) noexcept {
+        TestRunnerCtx const test = test_ctx();
+        fs::RootHandle<fs::read_root_rights> const proc =
+            ::crucible::test::open_planned_root<fs::read_root_rights>(
+                test, ::fixy::sanitize_absolute_path(
+                          ::fixy::mint_tagged<::fixy::tags::source::External>(::fixy::TextView{"/proc"}))
+                          .expect("the path /proc is an absolute path"))
+                .expect("the host mounts the proc file system");
+        fs::FileOf<fs::read_only> const pagemap = fs::mint_file_at<fs::read_only>(test, proc.ref(), "self/pagemap")
+                                                      .expect("a process opens its own page map")
+                                                      .consume();
+        std::uint64_t const first_page = (window_base() + (chunk << alloc::kChunkShift)) >> alloc::kPageShift;
+        auto [read, entries] = ::fixy::build_fixed_array<std::byte, kEntryBytes * alloc::kPagesPerChunk>(
+            [&test, &pagemap, first_page](auto run) noexcept {
+                return fs::read_full_at(test, pagemap.ref(), std::move(run),
+                                        fs::FileOffset{core::narrow<std::int64_t>(first_page * kEntryBytes)
+                                                           .expect("the page map has fewer than 2^63 bytes")});
+            });
+        CRUCIBLE_TEST_ASSERT(test, std::move(read).value_or(0) == kEntryBytes * alloc::kPagesPerChunk);
+        entries_ = entries;
+    }
+
+    [[nodiscard]] bool has_frame(alloc::ChunkPageIndex page) const noexcept {
+        auto const last = EntryByte::check(page.raw() * kEntryBytes + kEntryBytes - 1).expect("a page of the chunk");
+        return (static_cast<std::uint8_t>(entries_.at(last)) & 0xC0U) != 0;
+    }
+
+private:
+    static constexpr std::size_t kEntryBytes = 8;
+    using EntryByte = core::Index<kEntryBytes * alloc::kPagesPerChunk>;
+
+    core::FixedArray<std::byte, kEntryBytes * alloc::kPagesPerChunk> entries_{};
+};
+
+// The heap of the calling thread, with the raw doors of the engine.
+class TestHeap final {
+public:
+    TestHeap() noexcept : heap_{alloc::claim_thread_heap(::foundation::effects::testing::test().alloc)} {}
+
+    // The offset of a block from the base of the window.
+    [[nodiscard]] static std::uint64_t offset_of(alloc::AddressWord block) noexcept {
+        return static_cast<std::uint64_t>(block) - window_base();
+    }
+
+    [[nodiscard]] alloc::AddressWord take(alloc::SizeClass size_class) noexcept {
+        return RawHeap::allocate(::foundation::effects::testing::test(), heap_, size_class);
+    }
+    void release(alloc::SizeClass size_class, alloc::AddressWord block) noexcept {
+        RawHeap::release(::foundation::effects::testing::test(), heap_, size_class, block);
+    }
+    // A block of any heap, back to the heap of its chunk.
+    void release_any(alloc::SizeClass size_class, alloc::AddressWord block) noexcept {
+        RawHeap::release_any(::foundation::effects::testing::test(), heap_, size_class, block);
+    }
+    void flush() noexcept { heap_.flush_bins(); }
+
+    // One slice of a step.
+    [[nodiscard]] alloc::PageCursor step_slice(alloc::PageCursor from, alloc::PageSliceBound bound) noexcept {
+        return RawHeap::step_pages(::foundation::effects::testing::test(), heap_, from, bound);
+    }
+    // One step with no bound.
+    void step() noexcept {
+        CRUCIBLE_TEST_ASSERT(test_ctx(), !step_slice(alloc::PageCursor{}, alloc::kWholePageStep).has_rest());
+    }
+
+    // Writes the stamp into the first byte of the block, into its last one, and
+    // into the first byte of each page of it, so each of its pages has a frame.
+    void write(alloc::SizeClass size_class, alloc::AddressWord block, std::uint8_t stamp) const noexcept {
+        with_marked_bytes(size_class, block, [stamp](std::uint8_t& byte) noexcept { byte = stamp; });
+    }
+
+    // True when each of those bytes holds the stamp.
+    [[nodiscard]] bool holds(alloc::SizeClass size_class, alloc::AddressWord block, std::uint8_t stamp) const noexcept {
+        bool is_same = true;
+        with_marked_bytes(size_class, block,
+                          [stamp, &is_same](std::uint8_t const& byte) noexcept { is_same = is_same && byte == stamp; });
+        return is_same;
+    }
+
+private:
+    // Calls visit with the first byte of the block, its last one, and the first
+    // byte of each page of it.  The bytes come from the test door of the source.
+    template <class Visit>
+    void with_marked_bytes(alloc::SizeClass size_class, alloc::AddressWord block, Visit const& visit) const noexcept {
+        alloc::HeapId const self = alloc::heap_of(heap_.self()).expect("a claimed heap has the entry of a heap");
+        alloc::OwnedChunk const chunk =
+            alloc::OwnedChunk::check(heap_.chunk_map(), block, alloc::AddressWord{window_base()}, self)
+                .expect("the heap owns the chunk of its block");
+        std::uint64_t const first = offset_of(block) & (alloc::kChunkBytes - 1);
+        std::uint64_t const last = first + alloc::slot_bytes(size_class).raw() - 1;
+        RootTesting::with_host_source(
+            ::foundation::effects::testing::test(), [chunk, first, last, &visit](alloc::ChunkSource& source) noexcept {
+                ::fixy::View<std::uint8_t> const bytes =
+                    ::fixy::pages::bytes_of_chunk(test_ctx(), source, chunk).expect("an owned chunk is committed");
+                visit(*bytes.get(first).expect("a block lies in its chunk"));
+                for (std::uint64_t at = (first | (kPageBytes - 1)) + 1; at <= last; at += kPageBytes) {
+                    visit(*bytes.get(at).expect("a block lies in its chunk"));
+                }
+                visit(*bytes.get(last).expect("a block lies in its chunk"));
+            });
+    }
+
+    alloc::HeapState& heap_;
+};
+
+// Runs body on a second thread, which has a heap of its own, with notes, and joins
+// the thread.  The body holds the asserts.
+template <class Body>
+void run_with_notes(Body body) {
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    auto const ended = ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, [body]() noexcept {
+        core::Box<Notes> notes = core::mint_box<Notes>(::foundation::effects::testing::test().alloc);
+        notes = core::with_mut(std::move(notes), [&body](Notes& held) noexcept {
+            TestHeap heap{};
+            body(heap, held);
+        });
+        return true;
+    });
+    CRUCIBLE_TEST_ASSERT(test_ctx(), ended.is_ok());
+}
+
+// The stamp of the block of an index: 1 to 251, so no stamp is the zero of a fresh
+// page.
+[[nodiscard]] std::uint8_t stamp_of(std::size_t index) noexcept {
+    return core::wrapping_narrow<std::uint8_t>(index % 251 + 1);
+}
+
+// True when each page that a live block uses has a frame, and each page that only
+// free blocks used has a frame as free_pages_have_one says.
+[[nodiscard]] bool frames_agree(PageUses const& uses, bool free_pages_have_one) noexcept {
+    for (std::size_t raw = 0; raw < uses.count; ++raw) {
+        ChunkOrdinal const ordinal = ChunkOrdinal::check(raw).expect("an ordinal below the count");
+        ChunkFrames const frames{uses.chunks.at(ordinal)};
+        core::FixedArray<PageUse, alloc::kPagesPerChunk> const pages = uses.pages.at(ordinal);
+        for (alloc::ChunkPageIndex const page : core::IndexRange<alloc::kPagesPerChunk>{}) {
+            PageUse const use = pages.at(page);
+            if (use.is_used && frames.has_frame(page) != (use.is_live || free_pages_have_one)) return false;
+        }
+    }
+    return true;
+}
+
+// The pages with a frame that a block of the test used.  A chunk can hold frames of
+// an earlier owner too, and the count leaves them out.
+[[nodiscard]] std::size_t count_used_frames(PageUses const& uses) noexcept {
+    std::size_t found = 0;
+    for (std::size_t raw = 0; raw < uses.count; ++raw) {
+        ChunkOrdinal const ordinal = ChunkOrdinal::check(raw).expect("an ordinal below the count");
+        ChunkFrames const frames{uses.chunks.at(ordinal)};
+        core::FixedArray<PageUse, alloc::kPagesPerChunk> const pages = uses.pages.at(ordinal);
+        for (alloc::ChunkPageIndex const page : core::IndexRange<alloc::kPagesPerChunk>{}) {
+            if (pages.at(page).is_used && frames.has_frame(page)) ++found;
+        }
+    }
+    return found;
+}
+
+// Takes and writes count blocks of the class.  The block k stays live when k is a
+// whole count of live_step, and the notes mark the pages of each block.
+void take_and_mark(TestHeap& heap, Notes& notes, alloc::SizeClass size_class, std::size_t count,
+                   std::size_t live_step) noexcept {
+    notes.uses.count = 0;
+    std::uint64_t const bytes = alloc::slot_bytes(size_class).raw();
+    for (std::size_t index = 0; index < count; ++index) {
+        alloc::AddressWord const block = heap.take(size_class);
+        heap.write(size_class, block, stamp_of(index));
+        notes.blocks.set(block_at(index), block);
+        notes.uses.mark(TestHeap::offset_of(block), bytes, index % live_step == 0);
+    }
+}
+
+// Releases the blocks that take_and_mark did not keep live, or the live ones, and
+// gives the blocks of the bins back.
+void release_marked(TestHeap& heap, Notes const& notes, alloc::SizeClass size_class, std::size_t count,
+                    std::size_t live_step, bool releases_live) noexcept {
+    for (std::size_t index = 0; index < count; ++index) {
+        if ((index % live_step == 0) == releases_live) heap.release(size_class, notes.blocks.at(block_at(index)));
+    }
+    heap.flush();
+}
+
+[[nodiscard]] bool live_blocks_hold(TestHeap const& heap, Notes const& notes, alloc::SizeClass size_class,
+                                    std::size_t count, std::size_t live_step) noexcept {
+    for (std::size_t index = 0; index < count; index += live_step) {
+        if (!heap.holds(size_class, notes.blocks.at(block_at(index)), stamp_of(index))) return false;
+    }
+    return true;
+}
+
+// Each class: one block of ten stays live, and then none.
+void free_pages_of_each_class_go_back(TestRunnerCtx const& test) {
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        constexpr std::size_t kLiveStep = 10;
+        for (std::uint32_t value = 1; value <= alloc::kSizeClassCount; ++value) {
+            alloc::SizeClass const size_class = class_of(value);
+            std::size_t const count = blocks_of(size_class);
+            take_and_mark(heap, notes, size_class, count, kLiveStep);
+            release_marked(heap, notes, size_class, count, kLiveStep, false);
+            heap.step();
+            CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, true));
+            heap.step();
+            CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, false));
+            CRUCIBLE_TEST_ASSERT(inner, live_blocks_hold(heap, notes, size_class, count, kLiveStep));
+            release_marked(heap, notes, size_class, count, kLiveStep, true);
+            heap.step();
+            heap.step();
+            CRUCIBLE_TEST_ASSERT(inner, count_used_frames(notes.uses) == 0);
+        }
+    });
+    pass(test, "  free_pages_of_each_class_go_back: PASSED\n");
+}
+
+// The class of 4096 bytes, whose slot is one page.
+[[nodiscard]] alloc::SizeClass page_class_of_test() noexcept {
+    return alloc::class_for(alloc::Layout::of<core::FixedArray<std::uint8_t, 4096>>()).expect("a page fits a slot");
+}
+
+// A class of the small slabs, one of the medium slabs and one of the large runs:
+// one for each kind of area.
+[[nodiscard]] core::FixedArray<alloc::SizeClass, 3> class_of_each_kind() noexcept {
+    return core::FixedArray<alloc::SizeClass, 3>{page_class_of_test(), class_of(alloc::kLastMediumClass),
+                                                 class_of(alloc::kLastMediumClass + 1)};
+}
+
+void live_page_between_free_ones_stays(TestRunnerCtx const& test) {
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        constexpr std::size_t kLiveStep = 2;
+        alloc::SizeClass const page_class = page_class_of_test();
+        std::size_t const count = blocks_of(page_class);
+        take_and_mark(heap, notes, page_class, count, kLiveStep);
+        release_marked(heap, notes, page_class, count, kLiveStep, false);
+        for (std::size_t steps = 0; steps < 4; ++steps)
+            heap.step();
+        CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, false));
+        CRUCIBLE_TEST_ASSERT(inner, live_blocks_hold(heap, notes, page_class, count, kLiveStep));
+        release_marked(heap, notes, page_class, count, kLiveStep, true);
+    });
+    pass(test, "  live_page_between_free_ones_stays: PASSED\n");
+}
+
+// No block stays live: the live step is more than the count, and the caller
+// releases the block 0 with the others.
+void take_write_and_release(TestHeap& heap, Notes& notes, alloc::SizeClass size_class, std::size_t count) noexcept {
+    notes.uses.count = 0;
+    for (std::size_t index = 0; index < count; ++index) {
+        alloc::AddressWord const block = heap.take(size_class);
+        heap.write(size_class, block, stamp_of(index));
+        notes.blocks.set(block_at(index), block);
+        notes.uses.mark(TestHeap::offset_of(block), alloc::slot_bytes(size_class).raw(), false);
+    }
+    for (std::size_t index = 0; index < count; ++index)
+        heap.release(size_class, notes.blocks.at(block_at(index)));
+    heap.flush();
+}
+
+void used_page_waits_one_more_step(TestRunnerCtx const& test) {
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        for (alloc::SizeClass const size_class : class_of_each_kind()) {
+            take_write_and_release(heap, notes, size_class, kFewestBlocks);
+            heap.step();
+            // The same blocks again, between the two steps.
+            alloc::AddressWord const first = notes.blocks.at(block_at(0));
+            take_write_and_release(heap, notes, size_class, kFewestBlocks);
+            CRUCIBLE_TEST_ASSERT(inner, notes.blocks.at(block_at(0)) == first);
+            heap.step();
+            CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, true));
+            heap.step();
+            CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, false));
+            // The use of a page that went back gives it a frame, which goes back too.
+            take_write_and_release(heap, notes, size_class, kFewestBlocks);
+            CRUCIBLE_TEST_ASSERT(inner, notes.blocks.at(block_at(0)) == first);
+            CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, true));
+            heap.step();
+            heap.step();
+            CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, false));
+        }
+    });
+    pass(test, "  used_page_waits_one_more_step: PASSED\n");
+}
+
+// Who gives the blocks of a full slab back.  A bin holds at most a quarter of the
+// slots of a slab, so the own thread gives them back in some runs, and the slab is
+// partial between them.  An envelope of another thread holds each block of a slab of
+// one unit, so the slab goes from full to empty in one run.
+enum class WayBack : std::uint8_t {
+    own_thread,
+    other_thread
+};
+
+// Takes and writes each block of one slab, and gives them back.
+void fill_and_empty_a_slab(TestHeap& heap, Notes& notes, alloc::SizeClass size_class, WayBack way) noexcept {
+    std::size_t const slots = alloc::slab_slots(size_class);
+    take_and_mark(heap, notes, size_class, slots, kMostBlocks);
+    // The block 0 is no live block here, so its pages count as free ones.
+    notes.uses.count = 0;
+    for (std::size_t index = 0; index < slots; ++index) {
+        std::uint64_t const offset = TestHeap::offset_of(notes.blocks.at(block_at(index)));
+        notes.uses.mark(offset, alloc::slot_bytes(size_class).raw(), false);
+    }
+    CRUCIBLE_TEST_ASSERT(test_ctx(), notes.uses.count == 1);
+    if (way == WayBack::own_thread) {
+        for (std::size_t index = 0; index < slots; ++index)
+            heap.release(size_class, notes.blocks.at(block_at(index)));
+    } else {
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        auto const ended =
+            ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, [&notes, size_class, slots]() noexcept {
+                TestHeap other{};
+                for (std::size_t index = 0; index < slots; ++index)
+                    other.release_any(size_class, notes.blocks.at(block_at(index)));
+                return true;
+            });
+        CRUCIBLE_TEST_ASSERT(test_ctx(), ended.is_ok());
+    }
+    // The flush also gives back the blocks of the envelopes that came in.
+    heap.flush();
+}
+
+// The same for a slab that goes full between two steps, for each way back.
+void full_slab_forgets_its_pages(TestRunnerCtx const& test) {
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        core::FixedArray<alloc::SizeClass, 2> const classes{page_class_of_test(), class_of(alloc::kLastMediumClass)};
+        for (alloc::SizeClass const size_class : classes) {
+            for (WayBack const way : core::FixedArray<WayBack, 2>{WayBack::own_thread, WayBack::other_thread}) {
+                heap.flush();
+                fill_and_empty_a_slab(heap, notes, size_class, way);
+                alloc::AddressWord const first = notes.blocks.at(block_at(0));
+                heap.step();
+                fill_and_empty_a_slab(heap, notes, size_class, way);
+                CRUCIBLE_TEST_ASSERT(inner, notes.blocks.at(block_at(0)) == first);
+                heap.step();
+                CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, true));
+                heap.step();
+                CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, false));
+                fill_and_empty_a_slab(heap, notes, size_class, way);
+                CRUCIBLE_TEST_ASSERT(inner, notes.blocks.at(block_at(0)) == first);
+                CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, true));
+                heap.step();
+                heap.step();
+                CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, false));
+            }
+        }
+    });
+    pass(test, "  full_slab_forgets_its_pages: PASSED\n");
+}
+
+void refuse_host_decommits() noexcept {
+    RootTesting::with_host_source(::foundation::effects::testing::test(), [](alloc::ChunkSource& source) noexcept {
+        ::fixy::pages::refuse_decommits(test_ctx(), source);
+    });
+}
+void admit_host_decommits() noexcept {
+    RootTesting::with_host_source(::foundation::effects::testing::test(), [](alloc::ChunkSource& source) noexcept {
+        ::fixy::pages::admit_decommits(test_ctx(), source);
+    });
+}
+
+// The bound of a slice that gives back at most one run.
+constexpr alloc::PageSliceBound kOneRun{.map_entries = 64, .chunks = 1, .runs = 1};
+
+// The slices of one step from its start to its end, each with at most one run.
+[[nodiscard]] std::size_t count_slices(TestHeap& heap) noexcept {
+    std::size_t slices = 0;
+    alloc::PageCursor cursor{};
+    do {
+        cursor = heap.step_slice(cursor, kOneRun);
+        ++slices;
+    } while (cursor.has_rest());
+    return slices;
+}
+
+// Six runs of five units fill the units 0 to 29 of a chunk, and the release of each
+// second one leaves three free runs in the one area of the units.  In a process
+// whose first block this is, the chunk is the chunk 0, so the first two slices stop
+// at the first area of the first chunk, and the step goes on from there.
+void rest_in_the_first_area_goes_on(TestRunnerCtx const& test) {
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        constexpr std::size_t kRuns = 6;
+        constexpr std::size_t kLiveStep = 2;
+        alloc::SizeClass const run_class = class_of(alloc::kLastMediumClass + 1);
+        CRUCIBLE_TEST_ASSERT(inner, alloc::large_run_units(run_class) == 5);
+        take_and_mark(heap, notes, run_class, kRuns, kLiveStep);
+        release_marked(heap, notes, run_class, kRuns, kLiveStep, false);
+        heap.step();
+        CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, true));
+        CRUCIBLE_TEST_ASSERT(inner, count_slices(heap) >= kRuns / kLiveStep);
+        CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, false));
+        CRUCIBLE_TEST_ASSERT(inner, live_blocks_hold(heap, notes, run_class, kRuns, kLiveStep));
+        release_marked(heap, notes, run_class, kRuns, kLiveStep, true);
+    });
+    pass(test, "  rest_in_the_first_area_goes_on: PASSED\n");
+}
+
+void refused_page_goes_back_later(TestRunnerCtx const& test) {
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        for (alloc::SizeClass const size_class : class_of_each_kind()) {
+            take_write_and_release(heap, notes, size_class, kFewestBlocks);
+            heap.step();
+            refuse_host_decommits();
+            heap.step();
+            CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, true));
+            // Slices of one run each go on past a refused run, so the step ends.
+            CRUCIBLE_TEST_ASSERT(inner, count_slices(heap) != 0);
+            CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, true));
+            admit_host_decommits();
+            heap.step();
+            CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, false));
+        }
+    });
+    pass(test, "  refused_page_goes_back_later: PASSED\n");
+}
+
+// Each second page of the class of one page is a free run of its own.
+void slices_of_a_step_give_one_run_each(TestRunnerCtx const& test) {
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        constexpr std::size_t kLiveStep = 2;
+        alloc::SizeClass const page_class = page_class_of_test();
+        std::size_t const count = blocks_of(page_class);
+        take_and_mark(heap, notes, page_class, count, kLiveStep);
+        release_marked(heap, notes, page_class, count, kLiveStep, false);
+        heap.step();
+        std::size_t frames = count_used_frames(notes.uses);
+        std::size_t slices = 0;
+        alloc::PageCursor cursor{};
+        do {
+            cursor = heap.step_slice(cursor, kOneRun);
+            ++slices;
+            std::size_t const left = count_used_frames(notes.uses);
+            CRUCIBLE_TEST_ASSERT(inner, left <= frames && frames - left <= 1);
+            frames = left;
+        } while (cursor.has_rest());
+        CRUCIBLE_TEST_ASSERT(inner, slices >= count / kLiveStep);
+        CRUCIBLE_TEST_ASSERT(inner, frames_agree(notes.uses, false));
+        CRUCIBLE_TEST_ASSERT(inner, live_blocks_hold(heap, notes, page_class, count, kLiveStep));
+        release_marked(heap, notes, page_class, count, kLiveStep, true);
+    });
+    pass(test, "  slices_of_a_step_give_one_run_each: PASSED\n");
+}
+
+// The steps of the Philox order, the most blocks that it holds, and its key.
+constexpr std::size_t kSequenceSteps = 6000;
+constexpr std::size_t kMostHeld = 96;
+constexpr std::uint64_t kSequenceKey = 0x50414745ULL;
+
+[[nodiscard]] std::uint32_t draw_of(std::size_t index) noexcept {
+    core::Philox4x32::Counter const words = core::Philox4x32::generate(std::uint64_t{index / 4}, kSequenceKey);
+    return words.at(core::Index<4>::check(index % 4).expect("a word of a block lies below 4"));
+}
+
+// The FNV-1a hash of the words of a trace.
+struct TraceHash final {
+    std::uint64_t value = 0xcbf29ce484222325ULL;
+
+    void add(std::uint64_t word) noexcept { value = (value ^ word) * 0x100000001b3ULL; }
+};
+
+// Releases the block at the position after a read of its bytes, and puts the last
+// block at its place.
+void release_held(TestHeap& heap, Notes& notes, std::size_t position, std::size_t last) noexcept {
+    BlockIndex const freed = block_at(position);
+    alloc::SizeClass const size_class = class_of(notes.classes.at(freed));
+    CRUCIBLE_TEST_ASSERT(test_ctx(), heap.holds(size_class, notes.blocks.at(freed), notes.stamps.at(freed)));
+    heap.release(size_class, notes.blocks.at(freed));
+    alloc::AddressWord const moved = notes.blocks.at(block_at(last));
+    std::uint8_t const moved_class = notes.classes.at(block_at(last));
+    std::uint8_t const moved_stamp = notes.stamps.at(block_at(last));
+    notes.blocks.set(freed, moved);
+    notes.classes.set(freed, moved_class);
+    notes.stamps.set(freed, moved_stamp);
+}
+
+// The hash of the class, the ordinal of the chunk and the offset in the chunk of
+// each block of the order.  A slice of a page step runs after each turns_per_slice
+// turns, or never for zero.
+[[nodiscard]] std::uint64_t run_sequence(TestHeap& heap, Notes& notes, std::size_t turns_per_slice) noexcept {
+    constexpr alloc::PageSliceBound kSlice{.map_entries = 64, .chunks = 2, .runs = 3};
+    TraceHash hash{};
+    alloc::PageCursor cursor{};
+    std::size_t held = 0;
+    notes.uses.count = 0;
+    for (std::size_t turn = 0; turn < kSequenceSteps; ++turn) {
+        std::uint32_t const word = draw_of(turn);
+        if (held == 0 || ((word & 1) != 0 && held < kMostHeld)) {
+            // Small and medium classes, so that few chunks hold the order.
+            alloc::SizeClass const size_class = class_of(1 + (word >> 8) % alloc::kLastMediumClass);
+            alloc::AddressWord const block = heap.take(size_class);
+            heap.write(size_class, block, stamp_of(turn));
+            notes.blocks.set(block_at(held), block);
+            notes.classes.set(block_at(held), size_class.number);
+            notes.stamps.set(block_at(held), stamp_of(turn));
+            ++held;
+            std::uint64_t const offset = TestHeap::offset_of(block);
+            hash.add(size_class.number);
+            hash.add(notes.uses.ordinal_of(offset >> alloc::kChunkShift).raw());
+            hash.add(offset & (alloc::kChunkBytes - 1));
+        } else {
+            release_held(heap, notes, (word >> 8) % held, held - 1);
+            --held;
+        }
+        if (turns_per_slice != 0 && turn % turns_per_slice == 0) cursor = heap.step_slice(cursor, kSlice);
+    }
+    for (; held != 0; --held)
+        release_held(heap, notes, held - 1, held - 1);
+    heap.flush();
+    return hash.value;
+}
+
+void steps_change_no_address(TestRunnerCtx const& test) {
+    core::Atomic<std::uint64_t> with_none{0};
+    core::Atomic<std::uint64_t> with_some{0};
+    core::Atomic<std::uint64_t> with_many{0};
+    run_with_notes(
+        [&with_none](TestHeap& heap, Notes& notes) noexcept { with_none.store_release(run_sequence(heap, notes, 0)); });
+    run_with_notes([&with_some](TestHeap& heap, Notes& notes) noexcept {
+        with_some.store_release(run_sequence(heap, notes, 97));
+    });
+    run_with_notes(
+        [&with_many](TestHeap& heap, Notes& notes) noexcept { with_many.store_release(run_sequence(heap, notes, 1)); });
+    CRUCIBLE_TEST_ASSERT(test, with_none.load_acquire() == with_some.load_acquire());
+    CRUCIBLE_TEST_ASSERT(test, with_none.load_acquire() == with_many.load_acquire());
+    pass(test, "  steps_change_no_address: PASSED\n");
+}
+
+}  // namespace
+
+int main() {
+    TestRunnerCtx const test = test_ctx();
+    // The first test wants the chunk 0, and it gives that one chunk back.  Then come
+    // the addresses.  Each heap of that test takes its chunks in the order of their
+    // addresses: from the fresh window, or from the one batch of the heap before it.
+    // The chunks of a different test could break that order.
+    rest_in_the_first_area_goes_on(test);
+    steps_change_no_address(test);
+    free_pages_of_each_class_go_back(test);
+    live_page_between_free_ones_stays(test);
+    used_page_waits_one_more_step(test);
+    full_slab_forgets_its_pages(test);
+    refused_page_goes_back_later(test);
+    slices_of_a_step_give_one_run_each(test);
+    pass(test, "test_alloc_page_return: PASSED\n");
+    return 0;
+}

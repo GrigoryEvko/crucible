@@ -219,6 +219,7 @@
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/alloc/ChunkMap.h>
+#include <foundation/alloc/FreePages.h>
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Orphans.h>
 #include <foundation/alloc/RecordTable.h>
@@ -345,8 +346,9 @@ start_root_() noexcept;
 [[nodiscard, gnu::cold, gnu::noinline]] ::foundation::core::Result<::foundation::core::Unit, TakeRefusal>
 try_claim_calling_heap_() noexcept;
 
-// The two doors of the window of a claimed heap for the refill
-// (src/foundation/alloc/Refill.cpp).  Each body reads the chunk source of the
+// The three doors of the window of a claimed heap for the refill
+// (src/foundation/alloc/Refill.cpp) and for the page step
+// (src/foundation/alloc/PageStep.cpp).  Each body reads the chunk source of the
 // host window through the proof read of foundation/core/Immortal.h.  No fast
 // path calls one.
 //   claim_window_chunk_(claimed)     a chunk of the window for the claimed
@@ -358,10 +360,16 @@ try_claim_calling_heap_() noexcept;
 //                                    the record of a unit of a chunk of the
 //                                    heap, built in zero bytes and marked
 //                                    built
+//   return_window_pages_(claimed, pages)
+//                                    the frames of a run of free pages of a
+//                                    chunk of the heap back to the kernel, or
+//                                    false when the kernel refused (the free
+//                                    pages of foundation/alloc/FreePages.h)
 [[nodiscard, gnu::cold]] ::foundation::core::Result<OwnedChunk, TakeRefusal>
 claim_window_chunk_(ClaimedHeap const& claimed) noexcept;
 [[nodiscard, gnu::cold]] SlabBuilt start_window_slab_(ClaimedHeap const& claimed, OwnedChunk chunk,
                                                       UnitIndex unit) noexcept;
+[[nodiscard, gnu::cold]] bool return_window_pages_(ClaimedHeap const& claimed, FreePages const& pages) noexcept;
 
 }  // namespace detail
 

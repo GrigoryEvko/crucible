@@ -13,6 +13,9 @@
 //   RawHeap::write_first_word(test, block, word)
 //                                          a write into the first 8 bytes of a
 //                                          block, also of one that is free
+//   RawHeap::step_pages(test, heap, cursor, bound)
+//                                          one slice of a step over the pages of
+//                                          the heap (foundation/alloc/FreePages.h)
 //
 // Raw doors
 //   The tests of the engine drive the bins with raw words, also bad ones that
@@ -29,6 +32,7 @@
 
 #include <foundation/NoObject.h>
 #include <foundation/alloc/ChunkMap.h>
+#include <foundation/alloc/FreePages.h>
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/effects/Effect.h>
@@ -59,6 +63,10 @@ class RawHeapDoor final : ::foundation::NoObject<RawHeapDoor> {
 
     [[gnu::always_inline]] static void release_any_(HeapState& heap, SizeClass size_class, AddressWord block) noexcept {
         HeapState::release_any(heap.front_, size_class, block);
+    }
+
+    [[nodiscard]] static PageCursor step_pages_(HeapState& heap, PageCursor from, PageSliceBound bound) noexcept {
+        return heap.step_pages_(from, bound);
     }
 };
 
@@ -105,6 +113,16 @@ public:
                                  std::uint64_t word) noexcept {
         static_cast<void>(test);
         *__builtin_bit_cast(std::uint64_t*, block) = word;
+    }
+
+    // One slice of a step over the pages of the heap, and the cursor of the next
+    // one (the free pages of foundation/alloc/FreePages.h).  The heap belongs to
+    // the calling thread and is not the sentinel.  Complexity: the bound.
+    [[nodiscard]] static ::foundation::alloc::PageCursor
+    step_pages(::foundation::effects::Test const& test, ::foundation::alloc::HeapState& heap,
+               ::foundation::alloc::PageCursor from, ::foundation::alloc::PageSliceBound bound) noexcept {
+        static_cast<void>(test);
+        return ::foundation::alloc::detail::RawHeapDoor::step_pages_(heap, from, bound);
     }
 };
 

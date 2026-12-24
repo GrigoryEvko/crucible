@@ -19,8 +19,8 @@ namespace foundation::alloc {
 // A ChunkMeta is one cache line, and each byte is a named member: owner,
 // placement, partition, page kind, role, one spare byte, the unit map, the
 // built units, the decay stamp, the source word, the mark stamp, the lease
-// cell of 8 bytes, the dirty link, the count of refused decommits and 11
-// spare bytes.
+// cell of 8 bytes, the dirty link, the count of refused decommits, three spare
+// bytes, and the aged and the clean units.
 static_assert(sizeof(ChunkMeta) == kChunkMetaBytes && alignof(ChunkMeta) == 64);
 static_assert(::foundation::reflect::NamedBytes<ChunkMeta>);
 
@@ -34,8 +34,7 @@ static_assert(backoff_flips(PurgeRefusals{2}) == 2 && backoff_flips(PurgeRefusal
 // A SlabMeta is a header of one cache line and a bitmap of 512 bytes, and
 // each byte of the header is a named member: the class, its padding, the free
 // count, its padding, the summary, the three links and the mark of the slab
-// heap, 35 spare bytes and the bitmap.  The mark takes a spare byte, so the
-// size and each offset before it stay.
+// heap, its padding, the marks of the pages, 28 spare bytes and the bitmap.
 static_assert(sizeof(SlabMeta) == kSlabMetaBytes && alignof(SlabMeta) == 64);
 static_assert(kSlabBitmapWords == 64);
 static_assert(::foundation::reflect::NamedBytes<SlabMeta>);
@@ -49,6 +48,110 @@ static_assert(::foundation::reflect::ZeroImage<ChunkMeta> && ::foundation::refle
 static_assert(ChunkMeta{}.owner() == ChunkOwner::none);
 static_assert(ChunkMeta{}.role() == ChunkRole::slabs && ChunkMeta{}.free_units() == UnitMap{});
 static_assert(ChunkMeta{}.built_units() == BuiltUnits{});
+
+// The pages of a unit and of a chunk (the page sets).  A page of the slot facts and
+// a page of the sets is the same 4096 bytes.
+static_assert(kPagesPerUnit == 16 && kPagesPerChunk == 512 && kPageSetWords == 8);
+
+// The slots of each medium class fit the words before its page sets, and both sets
+// fit the bitmap after them.
+static_assert([] consteval {
+    for (std::uint32_t value = kLastSmallClass + 1; value <= kLastMediumClass; ++value) {
+        if (detail::kSlotFacts.rows[value].slab_slots > kMediumBitmapWords * 64) return false;
+    }
+    return kMediumBitmapWords + 2 * kPageSetWords <= kSlabBitmapWords;
+}());
+
+// A take of units removes them from both sets, and tells if each one was clean.
+static_assert([] consteval {
+    ChunkMeta meta{};
+    meta.set_unit_set(PageSet::aged, kEachUnit);
+    meta.set_unit_set(PageSet::clean, UnitBits{0x0000000FU});
+    bool const is_clean = meta.take_units(0x00000003U);
+    bool const is_half_clean = meta.take_units(0x00000018U);
+    return is_clean && !is_half_clean && meta.unit_set(PageSet::aged) == UnitBits{0xFFFFFFE4U}
+        && meta.unit_set(PageSet::clean) == UnitBits{0x00000004U};
+}());
+
+// A touch of pages removes them from both sets and no other page: the pages 3 to 5
+// and the last page of a small slab, and the pages 60 to 130 and the last page of a
+// medium one, which lie in four words.  The words of the slots stay.
+namespace page_set_check {
+[[nodiscard]] consteval ChunkPageIndex page(std::size_t raw) { return ChunkPageIndex::mask(raw); }
+[[nodiscard]] consteval bool has_pages(SlabMeta const& meta, SlabKind kind, std::size_t word, std::uint64_t pages) {
+    PageWordIndex const index = PageWordIndex::mask(word);
+    return meta.page_word(PageSet::aged, kind, index) == PageBits{pages}
+        && meta.page_word(PageSet::clean, kind, index) == PageBits{pages};
+}
+}  // namespace page_set_check
+static_assert([] consteval {
+    using namespace page_set_check;
+    constexpr PageWordIndex kFirstWord = PageWordIndex::mask(0);
+    SlabMeta meta{};
+    meta.set_page_word(PageSet::aged, SlabKind::small, kFirstWord, PageBits{0xFFFFU});
+    meta.set_page_word(PageSet::clean, SlabKind::small, kFirstWord, PageBits{0xFFFFU});
+    meta.touch_pages(SlabKind::small, page(3), page(5));
+    meta.touch_pages(SlabKind::small, page(15), page(15));
+    return has_pages(meta, SlabKind::small, 0, 0x7FC7U);
+}());
+// One word says if a set of the slab can hold a page, for each kind.  It stays true
+// for one page in one set.  The touch of the last page makes it false for a small
+// slab, and the next word of a step does so for a medium one.
+namespace page_set_check {
+[[nodiscard]] consteval bool marks_follow_the_pages(PageSet set, SlabKind kind) {
+    SlabMeta meta{};
+    if (meta.has_page_marks()) return false;
+    meta.set_page_word(set, kind, PageWordIndex::mask(0), PageBits{std::uint64_t{0x8001U}});
+    if (!meta.has_page_marks()) return false;
+    meta.touch_pages(kind, page(0), page(14));
+    if (!meta.has_page_marks()) return false;
+    meta.touch_pages(kind, page(15), page(15));
+    if (!has_pages(meta, kind, 0, 0)) return false;
+    if (kind == SlabKind::medium) meta.set_page_word(PageSet::aged, kind, PageWordIndex::mask(0), PageBits{});
+    return !meta.has_page_marks();
+}
+}  // namespace page_set_check
+static_assert(page_set_check::marks_follow_the_pages(PageSet::aged, SlabKind::small));
+static_assert(page_set_check::marks_follow_the_pages(PageSet::clean, SlabKind::small));
+static_assert(page_set_check::marks_follow_the_pages(PageSet::aged, SlabKind::medium));
+static_assert(page_set_check::marks_follow_the_pages(PageSet::clean, SlabKind::medium));
+// A slab that forgets its marks has both sets empty, for each kind.  Words that a
+// medium slab held before it do not come back with the next page of a set.
+namespace page_set_check {
+[[nodiscard]] consteval bool forgets_each_page(SlabKind kind) {
+    constexpr PageWordIndex kFirstWord = PageWordIndex::mask(0);
+    SlabMeta meta{};
+    meta.set_page_word(PageSet::aged, kind, kFirstWord, PageBits{std::uint64_t{0x00F0U}});
+    meta.set_page_word(PageSet::clean, kind, kFirstWord, PageBits{std::uint64_t{0x00F0U}});
+    meta.forget_page_marks();
+    if (meta.has_page_marks() || !has_pages(meta, kind, 0, 0)) return false;
+    meta.touch_pages(kind, page(0), page(0));
+    if (meta.has_page_marks()) return false;
+    meta.set_page_word(PageSet::aged, kind, kFirstWord, PageBits{std::uint64_t{0x0001U}});
+    return meta.page_word(PageSet::aged, kind, kFirstWord) == PageBits{std::uint64_t{0x0001U}}
+        && meta.page_word(PageSet::clean, kind, kFirstWord) == PageBits{};
+}
+}  // namespace page_set_check
+static_assert(page_set_check::forgets_each_page(SlabKind::small));
+static_assert(page_set_check::forgets_each_page(SlabKind::medium));
+static_assert([] consteval {
+    using namespace page_set_check;
+    constexpr std::uint64_t kEach = ~std::uint64_t{0};
+    SlabMeta meta{};
+    for (std::size_t word = 0; word < kPageSetWords; ++word) {
+        meta.set_page_word(PageSet::aged, SlabKind::medium, PageWordIndex::mask(word), PageBits{kEach});
+        meta.set_page_word(PageSet::clean, SlabKind::medium, PageWordIndex::mask(word), PageBits{kEach});
+    }
+    meta.touch_pages(SlabKind::medium, page(60), page(130));
+    meta.touch_pages(SlabKind::medium, page(511), page(511));
+    bool has_slots = false;
+    for (std::size_t word = 0; word < kMediumBitmapWords; ++word) {
+        has_slots = has_slots || meta.bitmap_word(BitmapWordIndex::mask(word)) != SlotBits{};
+    }
+    return !has_slots && has_pages(meta, SlabKind::medium, 0, kEach >> 4) && has_pages(meta, SlabKind::medium, 1, 0)
+        && has_pages(meta, SlabKind::medium, 2, kEach << 3) && has_pages(meta, SlabKind::medium, 3, kEach)
+        && has_pages(meta, SlabKind::medium, 7, kEach >> 1);
+}());
 
 // The runs of a unit map (the large runs).  A run of 32 units covers each
 // bit, and a run ends at the last unit of the chunk.

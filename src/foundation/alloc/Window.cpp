@@ -7,6 +7,7 @@
 
 #include <foundation/Platform.h>
 #include <foundation/alloc/ChunkMap.h>
+#include <foundation/alloc/FreePages.h>
 #include <foundation/alloc/Metadata.h>
 #include <foundation/alloc/RecordLease.h>
 #include <foundation/alloc/RecordTable.h>
@@ -365,6 +366,9 @@ OwnedChunk ChunkSource::start_chunk(ClaimedChunk claimed, ChunkOwner owner) noex
     ChunkBuilt const chunk_built = chunk_records_.build(RecordIndex{chunk.raw()});
     ChunkView const view = chunk_records_.view();
     view.at(chunk_built)->set_owner(owner);
+    // No page of a fresh chunk has a frame (the page sets of
+    // foundation/alloc/Metadata.h).
+    view.at(chunk_built)->set_unit_set(PageSet::clean, kEachUnit);
     // The first life of the chunk starts, and the owner heap keeps the chunk
     // by its address, so the owned lease parks in the record (the chunk
     // states of foundation/alloc/Metadata.h).
@@ -460,6 +464,10 @@ OwnedChunk ChunkSource::restart_chunk_(ChunkBuilt chunk, StackKind kind, ChunkOw
     meta->set_role(ChunkRole::slabs);
     meta->set_free_units(UnitMap{});
     meta->set_purge_refusals(PurgeRefusals{});
+    // The purge took the frames of a purged chunk, and a dirty chunk can hold
+    // each of its frames (the page sets of foundation/alloc/Metadata.h).
+    meta->set_unit_set(PageSet::aged, UnitBits{});
+    meta->set_unit_set(PageSet::clean, kind == StackKind::purged ? kEachUnit : UnitBits{});
     meta->set_owner(owner);
     mint_record_lease<ChunkOwned>(detail::RecordLeaseKey{}, view, chunk).park(detail::RecordLeaseKey{});
     ChunkIndex const index{chunk.index().raw()};
@@ -514,13 +522,18 @@ core::Option<core::View<std::uint8_t>> ChunkSource::bytes_of_chunk_(OwnedChunk c
         window_.window_.bytes_of(std::move(part).expect("the test above found the part")));
 }
 
-bool ChunkSource::decommit_run_(ChunkIndex first, std::size_t count) noexcept {
-    core::Option<os::CommittedRange> extent = committed_extent_of_(first);
+bool ChunkSource::return_pages(FreePages const& pages) noexcept {
+    return decommit_range_(pages.chunk(), core::ByteCount{pages.first().raw() << kPageShift},
+                           core::ByteCount{std::size_t{pages.count()} << kPageShift});
+}
+
+bool ChunkSource::decommit_range_(ChunkIndex chunk, core::ByteCount offset, core::ByteCount bytes) noexcept {
+    core::Option<os::CommittedRange> extent = committed_extent_of_(chunk);
     if (extent.is_none()) return false;
-    std::size_t const offset = std::size_t{first.raw()} << kChunkShift;
+    std::size_t const start = (std::size_t{chunk.raw()} << kChunkShift) + offset.raw();
     core::Option<os::CommittedRange> run =
         window_.window_.part_of(std::move(extent).expect("the test above found the range of the extent"),
-                                start_at(core::ByteCount{offset}), core::ByteCount{count * kChunkBytes});
+                                start_at(core::ByteCount{start}), bytes);
     if (run.is_none()) return false;
     return window_.window_.decommit(std::move(run).expect("the test above found the run"), os::PurgeKind::dont_need)
         .is_ok();
@@ -568,7 +581,8 @@ ChunkSource::BatchEnd ChunkSource::purge_batch_(NodeStacks<ChunkMeta, ChunkRecor
             ++length;
         }
         --runs_left;
-        bool const is_returned = decommit_run_(ChunkIndex{first}, length);
+        bool const is_returned =
+            decommit_range_(ChunkIndex{first}, core::ByteCount{0}, core::ByteCount{length * kChunkBytes});
         if (is_returned) {
             census.runs = core::ElementCount{census.runs.raw() + 1};
             census.purged_chunks = core::ElementCount{census.purged_chunks.raw() + length};
