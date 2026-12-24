@@ -547,7 +547,8 @@ struct[[= ::fixy::derive_protocol{}]][[= ::foundation::lifetime::no_start_over_b
             strides = TensorDimArray{};
             return false;
         }
-        ndim = TensorRank{::fixy::mint_refined<::fixy::bounded_above<kMaxTensorNDim>>(static_cast<uint8_t>(rank))};
+        ndim = TensorRank{::fixy::mint_refined<::fixy::bounded_above<kMaxTensorNDim>>(
+            ::fixy::narrow<uint8_t>(rank).expect("a rank of at most kMaxTensorNDim fits in 8 bits"))};
         return true;
     }
 
