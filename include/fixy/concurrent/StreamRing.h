@@ -66,6 +66,20 @@
 //   when the consumer is as far as the producer, so the hint of the branch favors the
 //   stream.
 //
+// Trip
+//   A trip is one item to the other side and one item back (the trip of
+//   fixy/concurrent/SpscRing.h).  The numbers are medians over four pairs of cores in one
+//   L3 group of an EPYC 9754, with items of 8 bytes, 1024 cells and answers of changing
+//   length.  They stand against the same trip over two SpscRings:
+//     - The work of the answer starts from the item: 234 ns against 236 ns with a pause
+//       after each empty pop, and 252 ns against 283 ns with no pause.
+//     - The work does not need the item, so the core does it ahead: 185 ns against 166 ns
+//       with a pause, and 250 ns against 244 ns with no pause.
+//   With no work at all and a pause, a trip took 172 ns against 116 ns.  A pause takes about
+//   29 ns, so that row shows the place of the pauses.  So a wire takes this ring only when
+//   its tag states a stream (the traffic of fixy/concurrent/WireRing.h), and a dialog that
+//   speaks in turn has the wire of fixy/concurrent/TurnWire.h.
+//
 // Lines ahead
 //   A consumer that pops single items does not ask for many lines at one time.  So
 //   its refill asks the cache for the line that lies 8 lines ahead, or 4 lines in a
