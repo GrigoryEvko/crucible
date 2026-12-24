@@ -165,6 +165,38 @@ void RegionCache::insert(HeldRegions& held, HeldRegions::Origin const& origin,
     add_entry_(held, ::fixy::some(held.insert_(origin, region)), region->content_hash);
 }
 
+bool RegionCache::insert_beside(HeldRegions& held, HeldRegions::Holder const& source,
+                                ::fixy::View<const ContentHash> waited) {
+    // Most models wait for no region, and the hash of such a wait is zero, which
+    // no entry holds.  So one walk over the waits marks the entries, and it
+    // compares only the hash of a real wait with them.
+    ::fixy::FixedArray<bool, CAP> is_waited{};
+    const auto mark_waited = [this, waited, &is_waited]() noexcept {
+        for (ContentHash const wanted : waited) {
+            if (!wanted) continue;
+            for (const Slot slot : ::fixy::IndexRange<CAP>{})
+                if (content_hashes_.at(slot) == wanted) is_waited.set(slot, true);
+        }
+    };
+    for (const DagRef<RegionNode const> region : held.region_of(source)) {
+        const ContentHash hash = region->content_hash;
+        if (holds_hash_(hash)) return true;
+        if (count_.get() == CAP) mark_waited();
+        if (count_.get() < CAP || !is_waited.at(prove_slot_(head_.index()))) {
+            add_entry_(held, held.lease_again_(source), hash);
+            return true;
+        }
+        for (uint32_t age = CAP - 1; age > 0; --age) {
+            const Slot slot = prove_slot_(head_.index_back(age - 1));
+            if (is_waited.at(slot)) continue;
+            put_entry_(held, slot, held.lease_again_(source), hash);
+            return true;
+        }
+        return false;
+    }
+    return true;
+}
+
 ::fixy::Option<RegionCache::Slot> RegionCache::find_alternate(HeldRegions const& held, uint32_t pos, SchemaHash schema,
                                                               ShapeHash shape, ConstRegionLink exclude) const {
     for (uint32_t i = 0; i < count_.get(); i++) {
@@ -209,10 +241,14 @@ bool RegionCache::holds_hash_(ContentHash hash) const noexcept {
     return false;
 }
 
-void RegionCache::add_entry_(HeldRegions& held, ::fixy::Option<HeldRegions::LeaseKey> key, ContentHash hash) noexcept {
-    const Slot slot = prove_slot_(head_.index());
+void RegionCache::put_entry_(HeldRegions& held, Slot slot, ::fixy::Option<HeldRegions::LeaseKey> key,
+                             ContentHash hash) noexcept {
     held.end_(leases_.exchange(slot, key));
     content_hashes_.set(slot, hash);
+}
+
+void RegionCache::add_entry_(HeldRegions& held, ::fixy::Option<HeldRegions::LeaseKey> key, ContentHash hash) noexcept {
+    put_entry_(held, prove_slot_(head_.index()), key, hash);
     head_.advance();
     // The counter does not saturate on its own. Its increment carries a
     // precondition that the value is below the bound, so this guard is

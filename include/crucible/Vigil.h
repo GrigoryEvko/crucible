@@ -525,6 +525,19 @@ public:
     // that take turns keep the history of the detector and their regions.
     void mark_forward_entry(VigilFgCtx const& fg, IterationDetector::ModelNumber model) noexcept;
 
+    // The content hash of the region that the next forward of a model replays,
+    // or zero when the Vigil records it.  The caller stands between two
+    // forwards, so the call takes a region that the pipeline published since the
+    // last op.  Its complexity is O(RegionCache::CAP).
+    [[nodiscard]] ContentHash find_region_of_model(VigilFgCtx const& fg, IterationDetector::ModelNumber model) noexcept;
+
+    // Ends the use of the number of a model, whose wrap ended or which the
+    // program dropped, so the number can go to another model.  Its region
+    // leaves the context, and it leaves the cache when another one needs the
+    // place.  A region that the pipeline publishes for it later waits as one of
+    // a model that never comes (waited_regions_).  O(the models).
+    void forget_model(VigilFgCtx const& fg, IterationDetector::ModelNumber model) noexcept;
+
     // Marks the exit of a forward of a wrapped module, after its last op, for
     // a forward that mark_forward_entry marked.  The front end gives the
     // number of the model.  A forward whose iteration goes on after it, such
@@ -896,7 +909,9 @@ public:
     // The hot path pays nothing for the watch: the mark shares the test of the
     // live tail (OpRecordStack::needs_cold_dispatch), and each op of a watch
     // takes the cold dispatch.  The start mints one element for each output of
-    // the replayed region.  While the Vigil records, the watch keeps no output.
+    // the replayed region, and an entry of a forward that puts another region
+    // into the context starts the watch again (take_region_of_model_).  While
+    // the Vigil records, the watch keeps no output.
     // Complexity: linear in the ops of the region.
     [[gnu::cold]] void start_output_watch(VigilFgCtx const& /*fg*/) noexcept {
         const uint32_t most_outputs = replay_.context()
@@ -1802,7 +1817,8 @@ private:
     // this read cannot race it.  A region that is not stale is the region
     // that the producer took last (active_region).
     [[gnu::cold]] void consume_pending_region_() {
-        take_record_().match([this](TakenRecord taken) noexcept { take_published_region_(taken); }, [] noexcept {});
+        for (TakenRecord const taken : take_record_())
+            take_published_region_(taken);
     }
 
     // Puts the region of a model into the context before the first op of its
@@ -1822,6 +1838,28 @@ private:
     // The place of a model in regions_of_models_.
     [[nodiscard]] static constexpr ::fixy::Index<256> place_of_model_(IterationDetector::ModelNumber model) noexcept {
         return ::fixy::Index<256>::check(::fixy::bit_cast<uint8_t>(model)).expect("a byte is below 256");
+    }
+
+    // Puts the region of source into the cache, and keeps the regions that a
+    // model waits for (waited_regions_).  Models that take turns call for their
+    // regions in the order of the publications, so a cache that drops its oldest
+    // region would drop each one before its model comes.  With no place, the
+    // region does not enter, and its model records again.
+    [[gnu::cold]] void keep_region_(HeldRegions::Holder const& source) noexcept {
+        static_cast<void>(region_cache_.insert_beside(held_regions_, source, waited_regions_.view()));
+    }
+
+    // Puts the published region of taken_ into the cache for the model at place,
+    // which waits for it from now on.  With no free place, each wait ends that is
+    // older than the publication before this one for the same model.  That model
+    // ran again since then, so the models of the older waits skipped a turn: the
+    // program dropped them, or their front end needs no region.  O(the models).
+    [[gnu::cold]] void keep_waited_region_(::fixy::Index<256> place) noexcept {
+        const uint64_t last_publication = waited_since_.exchange(place, ++waits_begun_);
+        if (region_cache_.insert_beside(held_regions_, taken_, waited_regions_.view())) return;
+        for (const ::fixy::Index<256> other : ::fixy::IndexRange<256>{})
+            if (waited_since_.at(other) < last_publication) waited_regions_.set(other, ContentHash{});
+        keep_region_(taken_);
     }
 
     // Takes a published region and an open alignment off the path of the ops
@@ -1853,8 +1891,10 @@ private:
         // no alignment.  The next entry of the model takes it from the cache,
         // and the forward that runs now keeps its record.
         if (taken.forward.is_forward) {
-            regions_of_models_.set(place_of_model_(taken.forward.model), region.content_hash);
-            region_cache_.insert(held_regions_, taken_);
+            const ::fixy::Index<256> place = place_of_model_(taken.forward.model);
+            regions_of_models_.set(place, region.content_hash);
+            waited_regions_.set(place, region.content_hash);
+            keep_waited_region_(place);
             return;
         }
 
@@ -2281,6 +2321,27 @@ private:
     // (mark_forward_exit).  A divergence of this region takes the hash away
     // (handle_divergence_).
     ::fixy::FixedArray<ContentHash, 256> regions_of_models_{};
+    // The content hash of the published region that each model waits for, or
+    // zero.  The next entry of the model ends its wait (take_region_of_model_),
+    // and so does the end of the model (forget_model).
+    //
+    // The cache holds RegionCache::CAP regions, which is 8, for at most 256
+    // models.  When N models take turns from their first forward on, the
+    // second round publishes their regions, and each later round lets 8 models
+    // more replay.  So each model replays in one of the first 2 + N/8 rounds,
+    // with N/8 rounded up, when the pipeline publishes the regions of a round
+    // before the next one.  The front end then has a plan for the model, which
+    // needs no region.
+    //
+    // The front end cannot tell of each model that does not come, such as one that
+    // the garbage collector ends on another thread, or one that replays through
+    // a plan.  So a wait also ends when another model needs its place two times
+    // in a row (keep_waited_region_).
+    ::fixy::FixedArray<ContentHash, 256> waited_regions_{};
+    // The count of the waits at the start of the last wait of each model, and the
+    // count of now.
+    ::fixy::FixedArray<uint64_t, 256> waited_since_{};
+    uint64_t waits_begun_ = 0;
     // The count of the ops of the ring at the entry of the last forward.
     uint64_t forward_start_ = 0;
     // The eager word of the front end that the regions record under.  The

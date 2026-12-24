@@ -100,6 +100,27 @@ public:
         return compiled;
     }
 
+    // Runs a forward of a model as run_model does, with a watch of its outputs
+    // that starts before the entry.  Gives how many of its outputs the watch
+    // knows.
+    uint32_t run_watched_model(uint8_t number, uint32_t kind, uint32_t count) {
+        const uint32_t iteration = iteration_;
+        vigil.start_output_watch(context());
+        (void)run_model(number, kind, count);
+        vigil.end_output_watch(context());
+        uint32_t known = 0;
+        for (uint32_t position = 0; position < count; ++position)
+            known += vigil.find_watched_slot(context(), storage_key(make_meta(fake_ptr(iteration, position)))).is_some()
+                       ? 1u
+                       : 0u;
+        return known;
+    }
+
+    // True when the next forward of the model replays a region.
+    [[nodiscard]] bool has_region(uint8_t number) {
+        return bool{vigil.find_region_of_model(context(), IterationDetector::ModelNumber{number})};
+    }
+
     // Runs count ops that no earlier op equals, and gives how many of them went
     // to the ring.
     uint64_t run_other_ops(uint32_t count) {
@@ -330,6 +351,20 @@ void test_models_that_take_turns_keep_their_regions() {
     for (uint32_t round = 0; round < 16; ++round)
         replayed = run_round(4);
     CRUCIBLE_TEST_ASSERT(kTest, replayed == 4 * NUM_OPS - 7 && program.vigil.diverged_count() == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, program.has_region(0) && program.has_region(3) && !program.has_region(4));
+
+    // The last model has the shortest region.  A watch that starts before the
+    // entry of a longer one still knows each output.
+    CRUCIBLE_TEST_ASSERT(kTest, program.run_watched_model(0, 1, NUM_OPS - 1) == NUM_OPS - 1);
+    CRUCIBLE_TEST_ASSERT(kTest, program.vigil.diverged_count() == 0);
+
+    // The number of a model that ended goes to a model of another kind.  Its
+    // first forward meets no region of the old one.
+    program.vigil.forget_model(program.context(), IterationDetector::ModelNumber{0});
+    CRUCIBLE_TEST_ASSERT(kTest, !program.has_region(0));
+    for (uint32_t call = 0; call < 3; ++call)
+        replayed = program.run_model(0, 5, NUM_OPS);
+    CRUCIBLE_TEST_ASSERT(kTest, replayed == NUM_OPS && program.vigil.diverged_count() == 0);
     ::fixy::check::pass(kTest, "  test_models_that_take_turns_keep_their_regions: PASSED\n");
 }
 
@@ -377,6 +412,54 @@ void test_a_model_that_changes_gets_a_new_region() {
         CRUCIBLE_TEST_ASSERT(kTest, program.vigil.diverged_count() == 2);
     }
     ::fixy::check::pass(kTest, "  test_a_model_that_changes_gets_a_new_region: PASSED\n");
+}
+
+// Models take turns from their first forward on, and there are more of them than
+// the cache holds regions.  Each one replays a whole forward in the rounds that
+// waited_regions_ of Vigil.h states: 2, and one for each 8 models.
+void test_many_models_in_turns_replay() {
+    // Runs some rounds of the models from the model first on, and gives how many
+    // of the models replayed a whole forward.
+    const auto run_rounds = [](Program& program, uint32_t first, uint32_t models, uint32_t rounds) {
+        ::fixy::FixedArray<bool, 24> has_replayed{};
+        for (uint32_t round = 0; round < rounds; ++round) {
+            for (const ::fixy::Index<24> place : ::fixy::IndexRange<24>{}) {
+                if (place.raw() >= models) break;
+                const uint32_t model = first + ::fixy::narrow<uint32_t>(place.raw()).expect("a model of the test");
+                const uint8_t number = ::fixy::narrow<uint8_t>(model).expect("a model of the test");
+                if (program.run_model(number, model, NUM_OPS) == NUM_OPS) has_replayed.set(place, true);
+            }
+        }
+        uint32_t replayed = 0;
+        for (const bool did_replay : has_replayed)
+            replayed += did_replay ? 1u : 0u;
+        return replayed;
+    };
+    for (const uint32_t models : ::fixy::FixedArray<uint32_t, 3>{9u, 17u, 24u}) {
+        Program program{};
+        const uint32_t rounds = 2 + (models + RegionCache::CAP - 1) / RegionCache::CAP;
+        CRUCIBLE_TEST_ASSERT(kTest, run_rounds(program, 0, models, rounds) == models);
+        CRUCIBLE_TEST_ASSERT(kTest, program.vigil.diverged_count() == 0);
+    }
+
+    // Models that wait for their regions come no more, because the program dropped
+    // them or their front end has a plan of them.  The end of a model gives its
+    // place back at once.  With no word of the end, a later model gets the place
+    // when its region finds no place for the second time, one round later.
+    for (const uint32_t models : ::fixy::FixedArray<uint32_t, 2>{1u, 24u}) {
+        for (const bool tells_the_end : ::fixy::FixedArray<bool, 2>{true, false}) {
+            Program program{};
+            CRUCIBLE_TEST_ASSERT(kTest, run_rounds(program, 0, RegionCache::CAP, 2) == 0);
+            if (tells_the_end) {
+                for (uint8_t model = 0; model < RegionCache::CAP; ++model)
+                    program.vigil.forget_model(program.context(), IterationDetector::ModelNumber{model});
+            }
+            const uint32_t rounds = 2 + (models + RegionCache::CAP - 1) / RegionCache::CAP + (tells_the_end ? 0u : 1u);
+            CRUCIBLE_TEST_ASSERT(kTest, run_rounds(program, RegionCache::CAP, models, rounds) == models);
+            CRUCIBLE_TEST_ASSERT(kTest, program.vigil.diverged_count() == 0);
+        }
+    }
+    ::fixy::check::pass(kTest, "  test_many_models_in_turns_replay: PASSED\n");
 }
 
 // A training iteration runs the ops of a student, the forward of a teacher with

@@ -24,6 +24,8 @@ void Vigil::take_region_of_model_(VigilFgCtx const& fg, IterationDetector::Model
     if (pending_region_.load_acquire().is_some()) consume_pending_region_();
     const ContentHash active = hash_in_context_();
     const ContentHash wanted = regions_of_models_.at(place_of_model_(model));
+    // The model waits up to the search, so no insert before it drops its region.
+    waited_regions_.set(place_of_model_(model), active == wanted ? ContentHash{} : wanted);
     if (active == wanted) {
         // The active region of the readers is the one that replays.
         if (active) held_regions_.hold(taken_, replay_.context().active_lease());
@@ -36,24 +38,45 @@ void Vigil::take_region_of_model_(VigilFgCtx const& fg, IterationDetector::Model
             ? held_regions_.with_region(taken_, [](RegionNode const& region) noexcept { return region.content_hash; })
                   .value_or(ContentHash{})
             : ContentHash{};
-    // The cache takes its lease of each region that leaves its place, before
-    // the search, because an insert can drop the oldest entry.
+    // The cache takes its lease of each region that leaves its place.
     if (wanted || is_region_of_a_model_(waiting)) {
-        if (is_region_waiting_) region_cache_.insert(held_regions_, taken_);
+        if (is_region_waiting_) keep_region_(taken_);
         is_region_waiting_ = false;
     }
     if (active && (wanted || is_region_of_a_model_(active))) {
-        region_cache_.insert(held_regions_, replay_.context().active_lease());
+        keep_region_(replay_.context().active_lease());
         replay_.deactivate();
     }
     if (!wanted) return;
+    waited_regions_.set(place_of_model_(model), ContentHash{});
     for (RegionCache::Slot const slot : region_cache_.find(wanted)) {
         region_cache_.lend(held_regions_, slot, taken_);
         if (!replay_.activate(held_regions_, taken_)) return;
         register_inputs_from_region_(
             fg, *held_regions_.region_of(replay_.context().active_lease()).expect("an active context holds a region"),
             0);
+        // A watch that started before the entry has the size of the region that
+        // the context held then.
+        if (op_record_stack_.has_watched_outputs()) start_output_watch(fg);
     }
+}
+
+ContentHash Vigil::find_region_of_model(VigilFgCtx const& /*fg*/, IterationDetector::ModelNumber model) noexcept {
+    if (is_between_forwards_ && pending_region_.load_acquire().is_some()) consume_pending_region_();
+    const ContentHash wanted = regions_of_models_.at(place_of_model_(model));
+    const bool is_kept = wanted && (wanted == hash_in_context_() || region_cache_.find(wanted).is_some());
+    return is_kept ? wanted : ContentHash{};
+}
+
+void Vigil::forget_model(VigilFgCtx const& /*fg*/, IterationDetector::ModelNumber model) noexcept {
+    if (is_between_forwards_ && pending_region_.load_acquire().is_some()) consume_pending_region_();
+    const ContentHash own = regions_of_models_.exchange(place_of_model_(model), ContentHash{});
+    waited_regions_.set(place_of_model_(model), ContentHash{});
+    waited_since_.set(place_of_model_(model), 0);
+    // The next model would start on the region of this one, and diverge.
+    if (!is_between_forwards_ || !own || own != hash_in_context_() || is_region_of_a_model_(own)) return;
+    keep_region_(replay_.context().active_lease());
+    replay_.deactivate();
 }
 
 void Vigil::mark_forward_entry(VigilFgCtx const& fg, IterationDetector::ModelNumber model) noexcept {

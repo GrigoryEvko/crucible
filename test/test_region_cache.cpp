@@ -185,6 +185,51 @@ void test_cache_dedup_and_cap() {
     ::fixy::check::pass(kTest, "  test_cache_dedup_and_cap: PASSED\n");
 }
 
+// insert_beside drops the oldest entry that nobody waits for, and adds nothing
+// when each entry is waited for.
+void test_insert_beside_keeps_the_waited_entries() {
+    auto test = ::foundation::effects::testing::test();
+    HeldRegions held{test.alloc};
+    RegionCache cache;
+    HeldRegions::Holder source{};
+    ::fixy::BumpArena<DagArena> arena =
+        ::fixy::mint_bump_arena<DagArena>(::fixy::Quantity<::fixy::unit::Byte, size_t>{8192});
+    const auto insert_hash = [&](uint32_t hash, ::fixy::View<const ContentHash> waited) {
+        held.hold_new(source, origin_at(hash), make_hashed_region(test.alloc, arena, ContentHash{hash}));
+        const bool is_kept = cache.insert_beside(held, source, waited);
+        held.drop(source);
+        return is_kept;
+    };
+    ::fixy::FixedArray<ContentHash, RegionCache::CAP> waited{};
+    for (const RegionCache::Slot slot : ::fixy::IndexRange<RegionCache::CAP>{}) {
+        const uint32_t hash = 1 + ::fixy::narrow<uint32_t>(slot.raw()).expect("a slot of the cache");
+        waited.set(slot, ContentHash{hash});
+        CRUCIBLE_TEST_ASSERT(kTest, insert_hash(hash, waited.view()));
+    }
+
+    // Each entry is waited for, so a new region does not enter and an old one
+    // takes no second place.
+    CRUCIBLE_TEST_ASSERT(kTest, !insert_hash(100, waited.view()) && insert_hash(3, waited.view()));
+    CRUCIBLE_TEST_ASSERT(kTest, cache.find(ContentHash{100}).is_none() && cache.size() == RegionCache::CAP);
+    CRUCIBLE_TEST_ASSERT(kTest, held.lease_count() == RegionCache::CAP);
+
+    // The entries 4 and 6 are free, and the older one goes first.
+    waited.set(::fixy::index<3>(), ContentHash{});
+    waited.set(::fixy::index<5>(), ContentHash{});
+    CRUCIBLE_TEST_ASSERT(kTest, insert_hash(100, waited.view()));
+    CRUCIBLE_TEST_ASSERT(kTest, cache.find(ContentHash{4}).is_none() && cache.find(ContentHash{6}).is_some());
+    waited.set(::fixy::index<3>(), ContentHash{100});
+    CRUCIBLE_TEST_ASSERT(kTest, insert_hash(101, waited.view()));
+    CRUCIBLE_TEST_ASSERT(kTest, cache.find(ContentHash{6}).is_none() && cache.find(ContentHash{100}).is_some());
+    CRUCIBLE_TEST_ASSERT(kTest, cache.find(ContentHash{1}).is_some() && held.lease_count() == RegionCache::CAP);
+
+    // With no waited entry the oldest one leaves, as in insert.
+    CRUCIBLE_TEST_ASSERT(kTest, insert_hash(102, {}));
+    CRUCIBLE_TEST_ASSERT(kTest, cache.find(ContentHash{1}).is_none() && cache.find(ContentHash{2}).is_some());
+
+    ::fixy::check::pass(kTest, "  test_insert_beside_keeps_the_waited_entries: PASSED\n");
+}
+
 // find_alternate reads the plan off the region, not off a snapshot taken
 // when the region was inserted.
 //
@@ -287,6 +332,7 @@ int main() {
     test_refused_pool_at_an_alignment_records(kTest);
     test_refused_pool_at_a_switch_records(kTest);
     test_cache_dedup_and_cap();
+    test_insert_beside_keeps_the_waited_entries();
     test_find_alternate_tracks_live_plan();
     test_cache_miss_fallback();
     test_cache_switch_mid_iter();

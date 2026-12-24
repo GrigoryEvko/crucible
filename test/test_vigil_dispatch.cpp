@@ -189,6 +189,7 @@ int main() {
     test_models_that_take_turns_keep_their_regions();
     test_marks_right_after_an_exit_keep_the_region();
     test_a_model_that_changes_gets_a_new_region();
+    test_many_models_in_turns_replay();
     test_a_teacher_leaves_its_iteration_whole();
     test_a_branch_switches_to_a_region_of_many_slots();
     test_a_change_of_the_eager_word_ends_a_pause();

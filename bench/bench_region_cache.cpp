@@ -4,6 +4,7 @@
 //   find_alternate() hit at MRU (i=0) / LRU (i=7) / miss (all 8 checked)
 //   find() exact lookup hit / miss
 //   insert() cold / dedup / steady-state
+//   insert_beside() with 256 waited hashes: the last entry is free / none is
 //
 // Uses a shared TestFixture of 10 RegionNodes so scenarios can compare
 // against each other (e.g., a dedup miss scan from a 2-entry cache vs
@@ -93,6 +94,10 @@ struct CacheRow {
     ShapeHash shape{};
     crucible::ConstRegionLink excl{};
     ContentHash hash{};
+    // The hashes that insert_beside keeps, one for each model of a Vigil.
+    ::fixy::FixedArray<ContentHash, 256> waited{};
+    // The lease of the region that insert_beside takes.
+    HeldRegions::Holder offered{};
 
     // Asks for the op at pos of the region source, and excludes the region
     // excluded.
@@ -100,6 +105,18 @@ struct CacheRow {
         schema = fix.region(source).op_at(pos).schema_hash;
         shape = fix.region(source).op_at(pos).shape_hash;
         excl = crucible::ConstRegionLink::some(::fixy::to(fix.region(excluded)));
+    }
+
+    // True when the next insert of a row takes region 8, and not region 9.
+    bool turn = false;
+
+    // Waits for the first Count regions of the fixture, in the last places of
+    // the table of the models.
+    template <std::size_t Count>
+    void wait_for() noexcept {
+        for (::fixy::Index<Count> const r : ::fixy::IndexRange<Count>{})
+            waited.set(::fixy::Index<256>::check(255 - r.raw()).expect("a place of the table"),
+                       fix.region(r).content_hash);
     }
 
     // Inserts region r of the fixture into the cache.
@@ -140,7 +157,7 @@ int main() {
         bench::do_not_optimize(r);
     };
 
-    ::fixy::FixedArray<bench::Report, 10> reports{
+    ::fixy::FixedArray<bench::Report, 12> reports{
         // ── insert ────────────────────────────────────────────────────
         // Cold: every body call starts from an empty cache and an empty table
         // of leases, so no lease of an earlier call fills the table.  The row
@@ -237,6 +254,34 @@ int main() {
             });
             insert_first<RegionCache::CAP>(home->state);
             return bench::run("find: miss (all 8 checked)", *home);
+        }(),
+
+        // ── insert_beside ─────────────────────────────────────────────
+        // The cache is full.  Each scan of an entry that nobody waits for
+        // reads all 256 hashes.
+        [] {
+            auto home = make_cache_row([](CacheRow& row) noexcept {
+                auto is_kept = row.cache.insert_beside(row.held, row.offered, row.waited.view());
+                bench::do_not_optimize(is_kept);
+            });
+            insert_first<RegionCache::CAP>(home->state);
+            home->state.wait_for<RegionCache::CAP>();
+            home->state.held.hold_new(home->state.offered, origin_of(::fixy::index<8>()),
+                                      home->state.fix.regions.at(::fixy::index<8>()));
+            return bench::run("insert_beside: refused (all 8 waited)", *home);
+        }(),
+
+        [] {
+            auto home = make_cache_row([](CacheRow& row) noexcept {
+                const RegionIndex next = row.turn ? RegionIndex{::fixy::index<8>()} : RegionIndex{::fixy::index<9>()};
+                row.turn = !row.turn;
+                row.held.hold_new(row.offered, origin_of(next), row.fix.regions.at(next));
+                auto is_kept = row.cache.insert_beside(row.held, row.offered, row.waited.view());
+                bench::do_not_optimize(is_kept);
+            });
+            insert_first<RegionCache::CAP>(home->state);
+            home->state.wait_for<RegionCache::CAP - 1>();
+            return bench::run("insert_beside: the last entry is free", *home);
         }(),
     };
 

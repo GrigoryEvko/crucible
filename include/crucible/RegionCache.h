@@ -53,6 +53,14 @@ struct RegionCache {
     [[gnu::cold]] void insert(HeldRegions& held, HeldRegions::Origin const& origin,
                               DagRef<RegionNode const> region CRUCIBLE_LIFETIMEBOUND) CRUCIBLE_NO_THREAD_SAFETY;
 
+    // Takes a second lease of the region of source for a new entry, as insert
+    // does, and keeps each entry whose content hash is among waited: a full
+    // cache drops its oldest other entry.  A hash of zero in waited names no
+    // region.  Gives false, and adds nothing, when each entry is among waited.
+    // Complexity: O(the count of waited), and CAP for each hash that is not zero.
+    [[nodiscard, gnu::cold]] bool insert_beside(HeldRegions& held, HeldRegions::Holder const& source,
+                                                ::fixy::View<const ContentHash> waited) CRUCIBLE_NO_THREAD_SAFETY;
+
     // The excluded region is the one that just diverged. The scan runs from
     // the most recently inserted entry backwards, because a shape that
     // matched recently is the one most likely to match again.
@@ -120,8 +128,12 @@ private:
     // True when an entry holds a region of the hash.
     [[nodiscard]] bool holds_hash_(ContentHash hash) const noexcept;
 
-    // Puts the lease of key in the entry at the head, and then ends the lease
-    // of the entry that the slot held before.
+    // Puts the lease of key in the entry of a slot, and then ends the lease of
+    // the entry that the slot held before.
+    void put_entry_(HeldRegions& held, Slot slot, ::fixy::Option<HeldRegions::LeaseKey> key, ContentHash hash) noexcept;
+
+    // Puts the lease of key in the entry at the head, which is the oldest one
+    // of a full cache, and makes it the newest entry.
     void add_entry_(HeldRegions& held, ::fixy::Option<HeldRegions::LeaseKey> key, ContentHash hash) noexcept;
 
     // One array per field rather than one array of records, so that the
