@@ -266,6 +266,7 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Immortal.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
@@ -799,12 +800,13 @@ private:
     ::foundation::core::FixedArray<::foundation::core::Atomic<std::uint32_t>, kMostExtents> extent_states_{};
     // The CommittedRange of each extent, which the commit of the extent gave.
     // One writer: the thread whose claim took the word of the extent.  It
-    // writes the slot before its release store of committed, and a reader
+    // fills the slot before its release store of committed, and a reader
     // reads the slot only after it read committed with acquire.  So no read
-    // meets the write, and each read sees the whole range.  About 40 KiB for
-    // the 1024 extents of a window of 1 TiB.
-    ::foundation::core::FixedArray<::foundation::core::Option<::foundation::os::CommittedRange>, kMostExtents>
-        extent_ranges_{};
+    // meets the write, and each read sees the whole range.  The threads of
+    // many heaps read one slot at one time, so the slot is an Immortal, whose
+    // read writes nothing.  The match of an Option counts its lend for one
+    // thread.  About 40 KiB for the 1024 extents of a window of 1 TiB.
+    ::foundation::core::Immortal<::foundation::os::CommittedRange> extent_ranges_[kMostExtents]{};
     // The chunk records and the slab records of the region of the window.
     RecordTable<ChunkMeta, ChunkRecordTag> const chunk_records_;
     RecordTable<SlabMeta, SlabRecordTag> const slab_records_;

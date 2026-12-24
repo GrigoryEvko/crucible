@@ -18,6 +18,7 @@
 #include <foundation/core/Convert.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Format.h>
+#include <foundation/core/Immortal.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/List.h>
 #include <foundation/core/Quantity.h>
@@ -310,8 +311,18 @@ core::Result<core::Unit, os::Errno> ChunkSource::commit_claimed_extent_(ExtentIn
         end_extent_claim_(extent, kExtentFree);
         return core::err(committed.err().value_or(os::Errno::enomem));
     }
-    extent_ranges_.set(extent, core::Option<os::CommittedRange>::some(
-                                   std::move(committed).expect("the test above found the committed range")));
+    os::CommittedRange const whole = std::move(committed).expect("the test above found the committed range");
+    core::Immortal<os::CommittedRange>& slot = extent_ranges_[extent.raw()];
+    if (!slot.is_filled()) {
+        static_cast<void>(slot.fill(whole));
+    } else {
+        // A fork came between the fill and the store of committed of a thread of the parent, and
+        // this child took the claim over.  Each commit of an extent gives the same range.
+        os::CommittedRange const& held = *slot.get();
+        os::RangeStart const held_start = held.start();
+        os::RangeStart const start = whole.start();
+        CRUCIBLE_FATAL_INVARIANT(held_start.value() == start.value() && held.size() == whole.size());
+    }
     end_extent_claim_(extent, kExtentCommitted);
     return core::Unit{};
 }
@@ -351,9 +362,7 @@ void ChunkSource::free_extent_claim_(ChunkIndex chunk) noexcept { end_extent_cla
 
 core::Option<os::CommittedRange> ChunkSource::committed_extent_of_(ChunkIndex chunk) const noexcept {
     if (!is_extent_committed(chunk)) return core::none;
-    return extent_ranges_.at(extent_of(chunk))
-        .match([](os::CommittedRange const& range) noexcept { return core::Option<os::CommittedRange>::some(range); },
-               []() noexcept { return core::Option<os::CommittedRange>{core::none}; });
+    return core::Option<os::CommittedRange>::some(*extent_ranges_[extent_of(chunk).raw()].get());
 }
 
 OwnedChunk ChunkSource::start_chunk(ClaimedChunk claimed, ChunkOwner owner) noexcept {

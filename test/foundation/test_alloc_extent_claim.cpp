@@ -6,7 +6,8 @@
 //     the extent, and its commit succeeds.
 //   - A child of a fork in the middle of a claim finds the mark of its
 //     parent, which no thread of the child ends.  Its commit takes the claim
-//     over that mark and succeeds, and does not wait for ever.
+//     over that mark and succeeds, and does not wait for ever.  The same holds
+//     when the thread of the parent wrote the range of the extent already.
 
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Window.h>
@@ -118,12 +119,33 @@ void child_takes_over_a_stopped_claim(TestRunnerCtx const& test) {
     pass(test, "  child_takes_over_a_stopped_claim: PASSED\n");
 }
 
+// A fork can come after a thread wrote the range of its extent, and before the word of the
+// extent says so.  The child then finds the range and the mark of its parent, and its commit
+// succeeds over both.
+void child_takes_over_a_claim_with_a_range(TestRunnerCtx const& test) {
+    os::arm_fork_epoch().expect("the C library registers the fork handlers of the base");
+    alloc::ChunkSource source{reserve_test_window()};
+    CRUCIBLE_TEST_ASSERT(test, source.commit_extent_of(kFirstChunk).is_ok());
+    ::fixy::pages::mark_extent_claimed(test, source, kFirstChunk);
+    CRUCIBLE_TEST_ASSERT(test, !source.is_extent_committed(kFirstChunk));
+    expect_dies(
+        test,
+        [&source] noexcept {
+            if (source.commit_extent_of(kFirstChunk).is_ok() && source.is_extent_committed(kFirstChunk)) {
+                core::fatal("the child committed over the stopped claim of its parent");
+            }
+        },
+        kChildCommitted);
+    pass(test, "  child_takes_over_a_claim_with_a_range: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
     freed_claim_wakes_the_waiter(test);
     child_takes_over_a_stopped_claim(test);
+    child_takes_over_a_claim_with_a_range(test);
     pass(test, "test_alloc_extent_claim: PASSED\n");
     return 0;
 }

@@ -12,7 +12,7 @@
 //                        Ref to the T: the view that reads it
 //   holder.get()         a Ref to the T, with the fresh brand of the call.
 //                        In product code, only the root of the allocator
-//                        reads through it
+//                        and its chunk source read through it
 //   holder.get(proof)    the same Ref with no test of the fill (the proof
 //                        read)
 //   holder.is_filled()   true after the fill
@@ -136,11 +136,12 @@ public:
     // the process (the rules).  The pack refuses each explicit argument, so
     // no caller names the brand.
     //
-    // In product code, one owner reads through this door: the root of the
-    // allocator, after the acquire load of its state word, at its init, at
-    // the claim of a heap and at the purge of its host source.  The window
-    // doors of a claimed heap take the proof read.  Each other holder keeps
-    // the Ref of its fill.
+    // In product code, two owners read through this door.  The root of the
+    // allocator reads after the acquire load of its state word, at its init,
+    // at the claim of a heap and at the purge of its host source.  The chunk
+    // source reads the range of an extent after the acquire load of the word
+    // of the extent.  The window doors of a claimed heap take the proof read.
+    // Each other holder keeps the Ref of its fill.
     template <class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
         requires(sizeof...(Refused) == 0)
     [[nodiscard]] Ref<T, ::foundation::brand::undeducible_brand_t<Fresh>> get() noexcept {

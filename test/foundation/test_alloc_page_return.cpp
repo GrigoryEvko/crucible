@@ -33,6 +33,8 @@
 //     and each live block of the scope as it was.
 //   - After a phase of many blocks ends in a random order, three flips give each page of
 //     it back, also the pages of a chunk that the heap gives up between two flips.
+//   - Four heaps with their chunks in one extent give pages back at the same time.  The tsan
+//     preset runs it with no suppression.
 //
 // The test reads the frames of a page in /proc/self/pagemap: a page has a frame
 // when it is present or in the swap.  It looks only at pages that its blocks used,
@@ -812,6 +814,38 @@ void slices_of_a_step_give_one_run_each(TestRunnerCtx const& test) {
     pass(test, "  slices_of_a_step_give_one_run_each: PASSED\n");
 }
 
+// Four heaps give pages back at the same time.  Their chunks lie in the first extent of the
+// window, so each give-back reads the one committed range of that extent.  Each second page of
+// a round is a run of its own, so a round has many reads.
+void heaps_give_pages_of_one_extent_back(TestRunnerCtx const& test) {
+    auto const make_body = []() noexcept {
+        return []() noexcept {
+            constexpr std::size_t kPages = 64;
+            constexpr std::size_t kRounds = 50;
+            using PageIndex = core::Index<kPages>;
+            alloc::SizeClass const page_class = page_class_of_test();
+            TestHeap heap{};
+            core::FixedArray<alloc::AddressWord, kPages> blocks{};
+            for (std::size_t round = 0; round < kRounds; ++round) {
+                for (PageIndex const index : core::IndexRange<kPages>{})
+                    blocks.set(index, heap.take(page_class));
+                for (std::size_t const released : {std::size_t{1}, std::size_t{0}}) {
+                    for (PageIndex const index : core::IndexRange<kPages>{})
+                        if (index.raw() % 2 == released) heap.release(page_class, blocks.at(index));
+                    heap.flush();
+                    heap.step();
+                    heap.step();
+                }
+            }
+        };
+    };
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    auto const ended = ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, make_body(), make_body(),
+                                                  make_body(), make_body());
+    CRUCIBLE_TEST_ASSERT(test, ended.is_ok());
+    pass(test, "  heaps_give_pages_of_one_extent_back: PASSED\n");
+}
+
 // A class whose blocks fill a count of chunks.
 struct ChunkFill final {
     alloc::SizeClass size_class;
@@ -1168,6 +1202,7 @@ int main() {
     frames_of_the_last_owner_go_back(test);
     open_scope_keeps_its_heap_over_a_step(test);
     ended_phase_goes_back_in_three_flips(test);
+    heaps_give_pages_of_one_extent_back(test);
     pass(test, "test_alloc_page_return: PASSED\n");
     return 0;
 }
