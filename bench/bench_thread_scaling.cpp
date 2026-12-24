@@ -92,6 +92,10 @@
 //                      Rigtorp (utils/pins.txt)
 //   spsc trip          one number to the other thread and its answer back, over
 //                      two rings of fixy/concurrent/SpscRing.h (the trip)
+//   stream push, stream batch push, stream trip
+//                      the same three over fixy/concurrent/StreamRing.h, the
+//                      ring that a wire channel takes when its tag states a
+//                      stream (fixy/concurrent/WireRing.h)
 //   mpmc push          try_push of fixy/concurrent/MpmcRing.h from the first
 //                      half of the threads of the row, and try_pop on the last
 //                      half (the mpmc rows)
@@ -253,6 +257,7 @@
 #include <fixy/concurrent/MpscRing.h>
 #include <fixy/concurrent/PermissionedChannel.h>
 #include <fixy/concurrent/SpscRing.h>
+#include <fixy/concurrent/StreamRing.h>
 #include <fixy/os/Args.h>
 #include <fixy/os/Pages.h>
 #include <fixy/os/ThreadTasks.h>
@@ -270,6 +275,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <thread>
+#include <type_traits>
 #include <utility>
 
 #include "bench_harness.h"
@@ -522,6 +528,9 @@ enum class OpKind : std::uint8_t {
     SpscBatchPush,
     SpscReferencePush,
     SpscTrip,
+    StreamPush,
+    StreamBatchPush,
+    StreamTrip,
     MpmcPush,
     MpmcPackedPush,
     MpmcBatchPush,
@@ -535,6 +544,15 @@ enum class OpKind : std::uint8_t {
 // wire makes it for its handles.
 struct SpscOwner final {
     using Ring = ::fixy::concurrent::SpscRing<Item, kRingCapacity, SpscOwner>;
+
+    [[nodiscard]] static constexpr auto producer() noexcept { return Ring::producer_proof{}; }
+    [[nodiscard]] static constexpr auto consumer() noexcept { return Ring::consumer_proof{}; }
+};
+
+// The owner of the stream ring of the rows, whose doors are those of the SPSC ring.  A wire
+// channel whose tag states a stream takes this ring (fixy/concurrent/WireRing.h).
+struct StreamOwner final {
+    using Ring = ::fixy::concurrent::StreamRing<Item, kRingCapacity, StreamOwner>;
 
     [[nodiscard]] static constexpr auto producer() noexcept { return Ring::producer_proof{}; }
     [[nodiscard]] static constexpr auto consumer() noexcept { return Ring::consumer_proof{}; }
@@ -583,10 +601,25 @@ inline constexpr bool kHasConsumer =
     && Kind != OpKind::PoolUpgrade && Kind != OpKind::IdentityMint && Kind != OpKind::FpScope
     && Kind != OpKind::ClockRead && Kind != OpKind::RegionRegister;
 
-// True for an op of the SPSC ring or of its reference.
+// True for an op of a ring of one producer and one consumer: a single push, a batch push and a
+// trip, over the SPSC ring or over the stream ring.
 template <OpKind Kind>
-inline constexpr bool kIsSpsc = Kind == OpKind::SpscPush || Kind == OpKind::SpscBatchPush
-                             || Kind == OpKind::SpscReferencePush || Kind == OpKind::SpscTrip;
+inline constexpr bool kIsSidePush = Kind == OpKind::SpscPush || Kind == OpKind::StreamPush;
+template <OpKind Kind>
+inline constexpr bool kIsSideBatch = Kind == OpKind::SpscBatchPush || Kind == OpKind::StreamBatchPush;
+template <OpKind Kind>
+inline constexpr bool kIsTrip = Kind == OpKind::SpscTrip || Kind == OpKind::StreamTrip;
+
+// The owner of the ring of such an op.
+template <OpKind Kind>
+using SideOwner =
+    std::conditional_t<Kind == OpKind::StreamPush || Kind == OpKind::StreamBatchPush || Kind == OpKind::StreamTrip,
+                       StreamOwner, SpscOwner>;
+
+// True for an op of such a ring or of its reference.
+template <OpKind Kind>
+inline constexpr bool kIsSpsc =
+    kIsSidePush<Kind> || kIsSideBatch<Kind> || kIsTrip<Kind> || Kind == OpKind::SpscReferencePush;
 
 // True for an op of a pinned reference.
 template <OpKind Kind>
@@ -616,7 +649,7 @@ inline constexpr bool kIsMergeRing = Kind == OpKind::MergeBatchPush;
 // The items of one op.
 template <OpKind Kind>
 inline constexpr std::uint64_t kItemsPerOp =
-    Kind == OpKind::MpscBatchPush || Kind == OpKind::SpscBatchPush || Kind == OpKind::MpmcBatchPush
+    Kind == OpKind::MpscBatchPush || kIsSideBatch<Kind> || Kind == OpKind::MpmcBatchPush
             || Kind == OpKind::MergeBatchPush || Kind == OpKind::MergeReferenceBatchPush
             || Kind == OpKind::MergePermissionedBatchPush
         ? kBatch
@@ -744,6 +777,8 @@ struct RowState : RowControl {
     SpscOwner::Ring spsc{};
     // The way back of a trip.
     SpscOwner::Ring spsc_back{};
+    StreamOwner::Ring stream{};
+    StreamOwner::Ring stream_back{};
     // The items of each batch push.  No thread writes them after the start.
     ::fixy::FixedArray<Item, kBatch> batch{};
     // The histogram of the hdr record, whose counts are Atomic.
@@ -790,12 +825,32 @@ template <class Push>
     }
 }
 
+// The ring of an op of one producer and one consumer, and the ring of the way back
+// of a trip.
+template <OpKind Kind>
+[[nodiscard]] auto& side_ring(RowState& state CRUCIBLE_LIFETIMEBOUND) noexcept {
+    if constexpr (std::is_same_v<SideOwner<Kind>, StreamOwner>) {
+        return state.stream;
+    } else {
+        return state.spsc;
+    }
+}
+template <OpKind Kind>
+[[nodiscard]] auto& back_ring(RowState& state CRUCIBLE_LIFETIMEBOUND) noexcept {
+    if constexpr (std::is_same_v<SideOwner<Kind>, StreamOwner>) {
+        return state.stream_back;
+    } else {
+        return state.spsc_back;
+    }
+}
+
 // The two positions of one thread of a trip: the producer of the ring that it
 // sends into, and the consumer of the ring that brings its numbers.  number is
 // the next number that the main thread sends.
+template <class Owner>
 struct TripSide final {
-    SpscOwner::Ring::ProducerPosition out;
-    SpscOwner::Ring::ConsumerPosition in;
+    typename Owner::Ring::ProducerPosition out;
+    typename Owner::Ring::ConsumerPosition in;
     Item number = 1;
 };
 
@@ -806,13 +861,14 @@ struct TripSide final {
 // no value for another op.
 template <OpKind Kind>
 [[nodiscard]] auto open_producer_side(RowState& state, Seat const& seat) noexcept {
-    if constexpr (Kind == OpKind::SpscPush || Kind == OpKind::SpscBatchPush) {
+    using Owner = SideOwner<Kind>;
+    if constexpr (kIsSidePush<Kind> || kIsSideBatch<Kind>) {
         static_cast<void>(seat);
-        return state.spsc.open_producer(SpscOwner::producer());
-    } else if constexpr (Kind == OpKind::SpscTrip) {
+        return side_ring<Kind>(state).open_producer(Owner::producer());
+    } else if constexpr (kIsTrip<Kind>) {
         static_cast<void>(seat);
-        return TripSide{.out = state.spsc.open_producer(SpscOwner::producer()),
-                        .in = state.spsc_back.open_consumer(SpscOwner::consumer())};
+        return TripSide<Owner>{.out = side_ring<Kind>(state).open_producer(Owner::producer()),
+                               .in = back_ring<Kind>(state).open_consumer(Owner::consumer())};
     } else if constexpr (Kind == OpKind::LanesPush || Kind == OpKind::LanesSlowPush) {
         return state.lanes.open_lane(LanesOwner::lane(seat.lane));
     } else {
@@ -826,11 +882,12 @@ template <OpKind Kind>
 // ring, the two positions of a trip, and no value for another op.
 template <OpKind Kind>
 [[nodiscard]] auto open_consumer_side(RowState& state) noexcept {
-    if constexpr (Kind == OpKind::SpscPush || Kind == OpKind::SpscBatchPush) {
-        return state.spsc.open_consumer(SpscOwner::consumer());
-    } else if constexpr (Kind == OpKind::SpscTrip) {
-        return TripSide{.out = state.spsc_back.open_producer(SpscOwner::producer()),
-                        .in = state.spsc.open_consumer(SpscOwner::consumer())};
+    using Owner = SideOwner<Kind>;
+    if constexpr (kIsSidePush<Kind> || kIsSideBatch<Kind>) {
+        return side_ring<Kind>(state).open_consumer(Owner::consumer());
+    } else if constexpr (kIsTrip<Kind>) {
+        return TripSide<Owner>{.out = back_ring<Kind>(state).open_producer(Owner::producer()),
+                               .in = side_ring<Kind>(state).open_consumer(Owner::consumer())};
     } else {
         static_cast<void>(state);
         return ::fixy::Unit{};
@@ -839,12 +896,14 @@ template <OpKind Kind>
 
 // One trip of the main thread: it sends its number and waits for the answer, which
 // is its next number (the trip).
-[[gnu::always_inline]] inline void make_trip(RowState& state, TripSide& side) noexcept {
+template <OpKind Kind>
+[[gnu::always_inline]] inline void make_trip(RowState& state, TripSide<SideOwner<Kind>>& side) noexcept {
+    using Owner = SideOwner<Kind>;
     push_waiting(state, [&state, &side]() noexcept {
-        return state.spsc.try_push_proven(SpscOwner::producer(), side.out, side.number);
+        return side_ring<Kind>(state).try_push_proven(Owner::producer(), side.out, side.number);
     });
     while (true) {
-        for (Item const answer : state.spsc_back.try_pop_proven(SpscOwner::consumer(), side.in)) {
+        for (Item const answer : back_ring<Kind>(state).try_pop_proven(Owner::consumer(), side.in)) {
             side.number = answer;
             return;
         }
@@ -855,26 +914,30 @@ template <OpKind Kind>
 
 // The answer of the other thread to one number, or false when none waits (the
 // trip).
-[[gnu::always_inline]] inline bool answer_trip(RowState& state, TripSide& side) noexcept {
-    for (Item const question : state.spsc.try_pop_proven(SpscOwner::consumer(), side.in)) {
+template <OpKind Kind>
+[[gnu::always_inline]] inline bool answer_trip(RowState& state, TripSide<SideOwner<Kind>>& side) noexcept {
+    using Owner = SideOwner<Kind>;
+    for (Item const question : side_ring<Kind>(state).try_pop_proven(Owner::consumer(), side.in)) {
         Item number = question;
         for (std::uint64_t left = (question >> 59) + 1; left != 0; --left)
             number = number * 6364136223846793005U + 1442695040888963407U;
         push_waiting(state, [&state, &side, number]() noexcept {
-            return state.spsc_back.try_push_proven(SpscOwner::producer(), side.out, number);
+            return back_ring<Kind>(state).try_push_proven(Owner::producer(), side.out, number);
         });
         return true;
     }
     return false;
 }
 
-// The batch push of the SPSC ring, which can take a part of the batch: it
+// The batch push of a ring of one producer, which can take a part of the batch: it
 // pushes the rest until the whole batch went in, or the row stops.
-[[gnu::always_inline]] inline void push_spsc_batch(RowState& state, SpscOwner::Ring::ProducerPosition& own) noexcept {
+template <OpKind Kind>
+[[gnu::always_inline]] inline void push_side_batch(RowState& state,
+                                                   typename SideOwner<Kind>::Ring::ProducerPosition& own) noexcept {
     std::size_t pushed = 0;
     while (pushed < kBatch) {
-        std::size_t const taken = state.spsc.try_push_batch_proven(
-            SpscOwner::producer(), own,
+        std::size_t const taken = side_ring<Kind>(state).try_push_batch_proven(
+            SideOwner<Kind>::producer(), own,
             state.batch.view().window(pushed, kBatch - pushed).expect("the rest of a batch lies inside it"));
         pushed += taken;
         if (taken != 0) continue;
@@ -1044,14 +1107,14 @@ template <OpKind Kind, class Line, class Side>
         // bulk push is all or nothing.
         push_waiting(state,
                      [&home, line]() noexcept { return home.references.merge.try_push_batch(slot_of_line(line)); });
-    } else if constexpr (Kind == OpKind::SpscPush) {
+    } else if constexpr (kIsSidePush<Kind>) {
         push_waiting(state, [&state, &side]() noexcept {
-            return state.spsc.try_push_proven(SpscOwner::producer(), side, Item{1});
+            return side_ring<Kind>(state).try_push_proven(SideOwner<Kind>::producer(), side, Item{1});
         });
-    } else if constexpr (Kind == OpKind::SpscBatchPush) {
-        push_spsc_batch(state, side);
-    } else if constexpr (Kind == OpKind::SpscTrip) {
-        make_trip(state, side);
+    } else if constexpr (kIsSideBatch<Kind>) {
+        push_side_batch<Kind>(state, side);
+    } else if constexpr (kIsTrip<Kind>) {
+        make_trip<Kind>(state, side);
     } else {
         push_waiting(state, [&home]() noexcept { return home.references.spsc.try_push(Item{1}); });
     }
@@ -1175,13 +1238,13 @@ template <OpKind Kind, class Side, class Items>
         });
         out = std::move(back);
         return take_batch(count);
-    } else if constexpr (Kind == OpKind::SpscPush) {
-        return take_one(state.spsc.try_pop_proven(SpscOwner::consumer(), side));
-    } else if constexpr (Kind == OpKind::SpscTrip) {
-        return answer_trip(state, side);
-    } else if constexpr (Kind == OpKind::SpscBatchPush) {
+    } else if constexpr (kIsSidePush<Kind>) {
+        return take_one(side_ring<Kind>(state).try_pop_proven(SideOwner<Kind>::consumer(), side));
+    } else if constexpr (kIsTrip<Kind>) {
+        return answer_trip<Kind>(state, side);
+    } else if constexpr (kIsSideBatch<Kind>) {
         auto [count, back] = ::fixy::reborrow(std::move(out), [&state, &side](auto lent) noexcept {
-            return state.spsc.try_pop_batch_proven(SpscOwner::consumer(), side, std::move(lent));
+            return side_ring<Kind>(state).try_pop_batch_proven(SideOwner<Kind>::consumer(), side, std::move(lent));
         });
         out = std::move(back);
         return take_batch(count);
@@ -1375,6 +1438,9 @@ template <OpKind Kind>
     if constexpr (Kind == OpKind::SpscPush) return ::fixy::TextView{"spsc push"};
     if constexpr (Kind == OpKind::SpscBatchPush) return ::fixy::TextView{"spsc batch push"};
     if constexpr (Kind == OpKind::SpscTrip) return ::fixy::TextView{"spsc trip"};
+    if constexpr (Kind == OpKind::StreamPush) return ::fixy::TextView{"stream push"};
+    if constexpr (Kind == OpKind::StreamBatchPush) return ::fixy::TextView{"stream batch push"};
+    if constexpr (Kind == OpKind::StreamTrip) return ::fixy::TextView{"stream trip"};
     if constexpr (Kind == OpKind::MpmcPush) return ::fixy::TextView{"mpmc push"};
     if constexpr (Kind == OpKind::MpmcPackedPush) return ::fixy::TextView{"mpmc packed push"};
     if constexpr (Kind == OpKind::MpmcBatchPush) return ::fixy::TextView{"mpmc batch push"};
@@ -2253,6 +2319,10 @@ void run_groups(bench::Spread const& spread, ::fixy::View<ThreadCount const> cou
         run_op_rows<OpKind::SpscTrip>(
             spread, counts, "spsc trip: one number to the other thread and its answer back, with work between",
             reports);
+        run_op_rows<OpKind::StreamPush>(spread, counts, "stream push: the spsc push over lines of items", reports);
+        run_op_rows<OpKind::StreamBatchPush>(spread, counts,
+                                             "stream batch push: the spsc batch push over lines of items", reports);
+        run_op_rows<OpKind::StreamTrip>(spread, counts, "stream trip: the spsc trip over lines of items", reports);
     }
     if (has_group(OpGroup::Mpmc)) {
         run_op_rows<OpKind::MpmcPush>(
