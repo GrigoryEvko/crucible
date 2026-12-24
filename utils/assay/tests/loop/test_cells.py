@@ -27,6 +27,7 @@ from unittest import mock
 
 from assay.core import cells as cell_record
 from assay.core import jobserver, paths, proc, testing
+from assay.core import ledger as rule_ledger
 from assay.core import meter as cost_meter
 from assay.core.exit import ExitCode
 from assay.loop import cells, heavy
@@ -260,6 +261,29 @@ def fault_cases(expect: testing.Expect) -> None:
         "a line for each pass gives the count of its runs",
         [text.count(f" {count} runs go again") for count in (7, 4, 3)] == [1, 1, 2],
     )
+    rows = {"beside/1KiB/1KiB/1t": 130.0, "crowded/1KiB/1KiB/1t": 100.0}
+    with (
+        planted_build(program_of("beside", "crowded")) as build,
+        mock.patch.object(cells, "read_fault_rows", return_value=rows),
+    ):
+        _, text = testing.captured(lambda: cells.main([str(build), "-j", "1"]))
+        found = cell_record.read_record(build)
+    expect(
+        "a cell whose smallest count is equal to its row runs no more, and one above its row does",
+        found is not None
+        and found.values["beside/1KiB/1KiB/1t"][cell_record.FAULTS] == (130, 130, 130)
+        and len(found.values["crowded/1KiB/1KiB/1t"][cell_record.FAULTS]) == most
+        and "0 failed, 1 with page faults that do not stand, in " in text,
+    )
+    with tempfile.TemporaryDirectory() as scratch:
+        ledger = rule_ledger.ledger_path(cells.FAULT_RULE, Path(scratch))
+        ledger.parent.mkdir(parents=True)
+        head, reason = f"format 1\nrule {cells.FAULT_RULE}\n", "the measure of the landing gate"
+        expect("a tree with no ledger gives no row", cells.read_fault_rows(Path(scratch)) == {})
+        ledger.write_text(f"{head}- | work.faults | 9 | a | {reason}\n- | work.system-calls | 3 | b | {reason}\n")
+        expect("a ledger gives the row of the page faults of a cell", cells.read_fault_rows(Path(scratch)) == {"a": 9})
+        ledger.write_text("no ledger")
+        expect("a damaged ledger gives no row", cells.read_fault_rows(Path(scratch)) == {})
     counts = iter((1, 2, 3, 3, 4))
     with mock.patch.object(cells, "compacted_pages", lambda: next(counts)), mock.patch.object(cells, "CALM_S", 0.0):
         cells.wait_for_calm()
@@ -423,7 +447,7 @@ def most_at_one_time(build: Path, available_gb: float, awaited: int, wait_s: flo
         mock.patch.object(heavy, "available_gb", return_value=available_gb),
         mock.patch.object(cells, "run_cell", watched),
     ):
-        cells.measure(program, cell_record.digest_of(program), [cell], 3, 3)
+        cells.measure(program, cell_record.digest_of(program), [cell], 3, 3, {})
     return most
 
 
@@ -440,7 +464,7 @@ def order_cases(expect: testing.Expect) -> None:
     with planted_build() as build:
         program = build / cells.PROGRAM
         with mock.patch.object(cells, "run_cell", noted):
-            cells.measure(program, cell_record.digest_of(program), given, 2, 1)
+            cells.measure(program, cell_record.digest_of(program), given, 2, 1, {})
         expect(
             "the longest cell starts first, and the larger one of two equal cells",
             order == ["long-large", "long-large", "long", "long", "short", "short"],

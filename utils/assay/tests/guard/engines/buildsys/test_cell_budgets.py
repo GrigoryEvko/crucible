@@ -288,8 +288,10 @@ def unsettled_cases(expect: testing.Expect) -> None:
     status, rows, _ = written(replace(moved, rows={faults: "15"}), WORK)
     expect("a write does not lower a row to such a count", status == 0 and rows[faults] == ("15", MEASURED))
     removed = f"removed by {OWNER}"
-    status, rows, _ = written(replace(moved, rows={faults: "10"}, reason=removed), WORK)
-    expect("a write keeps a removed row with such a count", status == 0 and rows[faults] == ("10", removed))
+    status, rows, _ = written(replace(moved, rows={faults: "9"}, reason=removed), WORK)
+    expect("a write keeps a removed row with such a count", status == 0 and rows[faults] == ("9", removed))
+    comes_back = written(replace(moved, rows={faults: "10"}, reason=OWNER), WORK)
+    expect("a count that is equal to its row stands, and it changes no row", comes_back[1][faults] == ("10", OWNER))
     found, _ = findings_of(replace(moved, rows={faults: "5"}), WORK)
     expect(
         "such a count above its row is worse, and the finding gives the counts",

@@ -931,6 +931,7 @@ from assay.guard import counts_file
 from assay.guard.engines.buildsys import cell_budgets
 from assay.guard.engines.buildsys.parse_builds import COUNTED_RULES
 from assay.loop import affected, heavy, tiers
+from assay.loop import cells as cell_command
 from assay.loop import inputs as guard_inputs
 from assay.readers import cmake as cmake_reader
 from assay.readers import ctest as ctest_reader
@@ -2291,7 +2292,7 @@ def unsettled_lines(tree: Path) -> list[str]:
         cells = cell_record.read_record(build_directory(tree, CELLS))
     except cell_record.CellError:
         return []
-    moved = cell_record.unsettled(cells) if cells is not None else {}
+    moved = cell_record.unsettled(cells, cell_command.read_fault_rows(tree)) if cells is not None else {}
     if not moved:
         return []
     head = (

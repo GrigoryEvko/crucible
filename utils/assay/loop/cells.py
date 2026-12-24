@@ -33,10 +33,13 @@ The page faults
     A compaction of the memory of the host adds page faults to the runs beside
     it (the page faults of assay.core.cells).  The kernel counts the pages of
     each compaction in COMPACTION_COUNTER, and the command reads the counter
-    before and after each run.  Each cell gets as many runs with no compaction
-    as the command has runs for each cell.  A run beside a compaction goes
-    again after all the others, in at most SETTLE_PASSES passes.  Each pass
-    first waits for the end of the compaction, for at most CALM_LIMIT_S.
+    before and after each run.  A cell whose smallest count is equal to its row
+    in the ledger FAULT_RULE of the tree needs no more.  Each other cell gets as
+    many runs with no compaction as the command has runs for each cell.  A run
+    beside a compaction goes again after all the others, in at most
+    SETTLE_PASSES passes.  Each pass first waits for the end of the compaction,
+    for at most CALM_LIMIT_S.  So a change that keeps the page faults never
+    waits, and a compaction costs time only for a cell that differs.
 
     The record holds the values of each run.  A run that skips in such a pass
     changes nothing, because the cell has its values.  A cell whose count does
@@ -84,13 +87,14 @@ import os
 import signal
 import threading
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from concurrent import futures
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from assay.core import cells as cell_record
 from assay.core import cli, jobserver, paths, proc
+from assay.core import ledger as rule_ledger
 from assay.core import meter as cost_meter
 from assay.core import report as check_report
 from assay.core.exit import ExitCode
@@ -107,6 +111,8 @@ COMPACTION_COUNTER = "compact_isolated"
 SETTLE_PASSES = 4
 CALM_S = 0.25
 CALM_LIMIT_S = 15.0
+# The rule whose ledger holds the row of the page faults of each cell.
+FAULT_RULE = "alloc-work"
 # The exit code of the program for a cell that the host cannot run.
 SKIPPED = 77
 # The part of the available memory that the cells of one moment can take, and the room of a host that gives no count.
@@ -253,6 +259,26 @@ def read_list(program: Path) -> list[Cell]:
     return found
 
 
+def fault_rows(ledger: rule_ledger.Ledger) -> dict[str, float]:
+    """Return the page faults of the row of each cell in the ledger of FAULT_RULE (the page faults)."""
+    return {
+        key.entity: float(entry.value)
+        for key, entry in ledger.base.items()
+        if key.kind == cell_record.FAULTS and not isinstance(entry.value, str)
+    }
+
+
+def read_fault_rows(root: Path) -> dict[str, float]:
+    """Return fault_rows() of the ledger of a tree, or no row for a ledger that does not read.
+
+    The rule itself refuses such a ledger.  With no row, each cell gets its runs with no compaction.
+    """
+    try:
+        return fault_rows(rule_ledger.read(rule_ledger.rule_of(FAULT_RULE), root))
+    except ValueError, OSError:
+        return {}
+
+
 def compacted_pages() -> int:
     """Return the pages that the kernel took for a compaction since its start (the page faults).
 
@@ -337,7 +363,9 @@ def merged(program: str, runs: int, outcomes: Sequence[Outcome]) -> cell_record.
     return cell_record.Cells(program, runs, values, notes, only_skipped, failed)
 
 
-def measure(program: Path, digest: str, cells: Sequence[Cell], runs: int, jobs: int) -> cell_record.Cells:
+def measure(
+    program: Path, digest: str, cells: Sequence[Cell], runs: int, jobs: int, rows: Mapping[str, float]
+) -> cell_record.Cells:
     """Run each cell `runs` times in the room, the longest first, and join the runs (the room).
 
     Complexity: one process for each cell and run, one more for each skipped run, and at most SETTLE_PASSES more for
@@ -349,6 +377,7 @@ def measure(program: Path, digest: str, cells: Sequence[Cell], runs: int, jobs: 
         cells: The cells to run
         runs: The count of the runs of each cell
         jobs: The most cells at one time
+        rows: The page faults of the row of each cell that has one
 
     Raises:
         cell_record.CellError: If the program is a different file after the last run (the record)
@@ -376,9 +405,10 @@ def measure(program: Path, digest: str, cells: Sequence[Cell], runs: int, jobs: 
                     check_report.write_line(f"loop cells: {line}", is_error=True)
                 outcomes[index] = outcome
             for _ in range(SETTLE_PASSES):
+                record = merged(digest, runs, outcomes)
                 calm = {
-                    name: kinds.get(cell_record.COMPACTED, ()).count(0)
-                    for name, kinds in merged(digest, runs, outcomes).values.items()
+                    name: record.values[name].get(cell_record.COMPACTED, ()).count(0)
+                    for name in cell_record.unsettled(record, rows)
                 }
                 again = [cell for cell in ordered for _ in range(runs - calm.get(cell.name, runs))]
                 if not again:
@@ -409,11 +439,10 @@ def value_lines(cells: cell_record.Cells) -> list[str]:
     return lines
 
 
-def state_lines(cells: cell_record.Cells) -> list[str]:
-    """Return one line for each skipped cell, each failed cell and each cell whose page faults do not stand."""
+def state_lines(cells: cell_record.Cells, moved: Mapping[str, str]) -> list[str]:
+    """Return one line for each skipped cell, each failed cell and each cell of `moved`, whose page faults do not stand."""
     lines = [f"loop cells: skipped {name}: {reason}" for name, reason in sorted(cells.skipped.items())]
     lines += [f"loop cells: failed {name}: {reason}" for name, reason in sorted(cells.failed.items())]
-    moved = cell_record.unsettled(cells)
     return lines + [f"loop cells: the page faults of {name} do not stand: {text}" for name, text in moved.items()]
 
 
@@ -438,7 +467,7 @@ def main(argv: list[str]) -> int:
         parser.error(
             f"the build has no program {program}.  A build has it with the preset release-v3 or with CRUCIBLE_BENCH=ON"
         )
-    started = time.monotonic()
+    started, rows = time.monotonic(), read_fault_rows(paths.REPO_ROOT)
     try:
         with heavy.stop_signals_handled(signal.default_int_handler):
             if not options.names:
@@ -450,10 +479,10 @@ def main(argv: list[str]) -> int:
                 parser.error(f"the program has no cell {unknown[0]}")
             if options.names:
                 named = [cell for cell in cells if cell.name in options.names]
-                found = measure(program, digest, named, options.runs, options.jobs)
+                found = measure(program, digest, named, options.runs, options.jobs, rows)
                 check_report.write_line("\n".join(value_lines(found)))
             else:
-                found = measure(program, digest, cells, options.runs, options.jobs)
+                found = measure(program, digest, cells, options.runs, options.jobs, rows)
                 cell_record.write_record(build, found)
     except KeyboardInterrupt:
         check_report.write_line("loop cells: a signal stopped the command.  Its programs ended first", is_error=True)
@@ -461,11 +490,12 @@ def main(argv: list[str]) -> int:
     except (cell_record.CellError, jobserver.JobserverError, proc.ToolFailed, OSError) as problem:
         check_report.write_line(f"loop cells: {problem}", is_error=True)
         return ExitCode.FINDINGS
-    for line in state_lines(found):
+    moved = cell_record.unsettled(found, rows)
+    for line in state_lines(found, moved):
         check_report.write_line(line, is_error=True)
     check_report.write_line(
         f"loop cells: {len(found.values)} cells measured with {found.runs} runs each, {len(found.skipped)} skipped, "
-        f"{len(found.failed)} failed, {len(cell_record.unsettled(found))} with page faults that do not stand, in "
+        f"{len(found.failed)} failed, {len(moved)} with page faults that do not stand, in "
         f"{time.monotonic() - started:.0f} s"
     )
     return ExitCode.FINDINGS if found.failed else ExitCode.OK

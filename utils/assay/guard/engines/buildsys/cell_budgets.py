@@ -137,7 +137,7 @@ from assay.core import report as check_report
 from assay.core import rows as rows_grammar
 from assay.guard.engines.buildsys.runner import BuildContext
 from assay.guard.engines.meta import runner as meta_runner
-from assay.loop.cells import PROGRAM, RUNS
+from assay.loop.cells import PROGRAM, RUNS, fault_rows
 
 MEMORY_RULE = "alloc-memory"
 WORK_RULE = "alloc-work"
@@ -362,7 +362,7 @@ def broken_rows(
     Raises:
         Refusal: If a row does not have its form
     """
-    values, moved = row_values(rule_id, ledger), cell_record.unsettled(record)
+    values, moved = row_values(rule_id, ledger), cell_record.unsettled(record, fault_rows(ledger))
     found: list[Broken] = []
     for key in sorted(values, key=lambda item: (item.entity, item.kind)):
         entry, row, cell, cost = ledger.base[key], number_text(values[key]), key.entity, KINDS[rule_id][key.kind]
@@ -492,7 +492,7 @@ def cell_written(
     if reason is not None:
         raise rule_ledger.LedgerError(f"a reason belongs to the rows that the owner names: give {OWNER_FORM}")
     record, _ = record_for_write(rule_id, context, ledger)
-    base, moved = dict(ledger.base), cell_record.unsettled(record)
+    base, moved = dict(ledger.base), cell_record.unsettled(record, fault_rows(ledger))
     for key, (value, cost) in measured_values(rule_id, record).items():
         if key.kind == cell_record.FAULTS and key.entity in moved:
             continue

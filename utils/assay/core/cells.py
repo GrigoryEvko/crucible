@@ -43,7 +43,9 @@ The page faults
     kernel took for a compaction from the start to the end of the run.
 
     The smallest count of a cell stands when at least `runs` runs with no such
-    page give it (unsettled()).  A count that does not stand has one of two
+    page give it (unsettled()).  It also stands when it is equal to the row of
+    the cell, because a compaction only adds faults, and the row came from a
+    count that stood.  A count that does not stand has one of two
     causes.  The host compacted its memory beside too many runs, and then the
     count can be too high.  Or the runs with no compaction differ, and then
     the program or the allocator has a defect.
@@ -94,17 +96,21 @@ class Cells:
     failed: Mapping[str, str] = field(default_factory=dict)
 
 
-def unsettled(cells: Cells) -> dict[str, str]:
+def unsettled(cells: Cells, rows: Mapping[str, float]) -> dict[str, str]:
     """Return the text of the counts of each cell whose smallest count of page faults does not stand (the page faults).
 
     The cells are in the order of their names.  A run with no count of its compacted pages proves nothing.  Complexity:
     O(v log v) for the v values of the page faults.
+
+    Args:
+        cells: The record
+        rows: The page faults of the row of each cell that has one
     """
     found: dict[str, str] = {}
     for name, kinds in sorted(cells.values.items()):
         counts = kinds.get(FAULTS, ())
         calm = [count for count, pages in zip(counts, kinds.get(COMPACTED, ()), strict=False) if pages == 0]
-        if counts and calm.count(min(counts)) < cells.runs:
+        if counts and min(counts) != rows.get(name) and calm.count(min(counts)) < cells.runs:
             shown = ", ".join(f"{count:,}" for count in sorted(counts))
             found[name] = (
                 f"{calm.count(min(counts))} of its {len(calm)} runs with no compaction beside them give the smallest "
