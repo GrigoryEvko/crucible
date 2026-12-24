@@ -124,16 +124,23 @@ struct WorkOf {
             ops.append(entry, index, crucible::ScopeHash{}, crucible::CallsiteHash{}, depth, std::move(tail)).is_ok());
     }
 
+    // An op that reads the inputs and writes the outputs, with a tail of the one
+    // scalar last.
+    void push_with_tail(crucible::test::RigLog& log, uint32_t op, ::fixy::View<const TensorMeta> inputs,
+                        ::fixy::View<const TensorMeta> outputs, crucible::ScalarTailSlot const& last) {
+        const uint32_t place = ::fixy::narrow<uint32_t>(tails.size()).expect("a work of the test holds one tail");
+        crucible::ScalarTail tail{};
+        CRUCIBLE_TEST_ASSERT(kTest, tail.try_append_slot(last) && tails.append(tail).is_ok());
+        push_op(log, op, inputs, outputs, {}, crucible::OpTail::at(place));
+    }
+
     // An op that reads the tensor input and writes the tensor output, with a
     // tail of the one scalar last.
     void push_unary_with_tail(crucible::test::RigLog& log, uint32_t op, const TensorMeta& input,
                               const TensorMeta& output, crucible::ScalarTailSlot const& last) {
-        const uint32_t place = ::fixy::narrow<uint32_t>(tails.size()).expect("a work of the test holds one tail");
-        crucible::ScalarTail tail{};
-        CRUCIBLE_TEST_ASSERT(kTest, tail.try_append_slot(last) && tails.append(tail).is_ok());
         const ::fixy::FixedArray<TensorMeta, 1> inputs{input};
         const ::fixy::FixedArray<TensorMeta, 1> outputs{output};
-        push_op(log, op, inputs.view(), outputs.view(), {}, crucible::OpTail::at(place));
+        push_with_tail(log, op, inputs.view(), outputs.view(), last);
     }
 
     // An op of the schema with no tensor, at the depth.  The opaque op of an
@@ -641,12 +648,52 @@ void test_op_with_a_tensor_left_out_holds_each_slot_born_before_it() {
     CRUCIBLE_TEST_ASSERT(kTest, slot_of(left_out, output_slot(left_out, 0, 0)).death_op == crucible::OpIndex{2}
                                     && "a slot born before the op lives until it");
     CRUCIBLE_TEST_ASSERT(kTest, slot_of(left_out, output_slot(left_out, 1, 0)).death_op == crucible::OpIndex{2});
-    CRUCIBLE_TEST_ASSERT(kTest, slot_of(left_out, output_slot(left_out, 2, 0)).birth_op == crucible::OpIndex{2}
-                                    && slot_of(left_out, output_slot(left_out, 2, 0)).death_op == crucible::OpIndex{3}
-                                    && "a slot born at the op keeps its life");
+    CRUCIBLE_TEST_ASSERT(kTest, slot_of(left_out, output_slot(left_out, 2, 0)).death_op == crucible::OpIndex{3}
+                                    && "a slot that lives past the op keeps its death");
+    CRUCIBLE_TEST_ASSERT(kTest, slot_of(left_out, output_slot(left_out, 3, 0)).birth_op == crucible::OpIndex{3}
+                                    && slot_of(left_out, output_slot(left_out, 3, 0)).death_op == crucible::OpIndex{3}
+                                    && "a slot born after the op keeps its life");
     CRUCIBLE_TEST_ASSERT(kTest, slot_of(complete, output_slot(complete, 0, 0)).death_op == crucible::OpIndex{1}
                                     && "with a record for each tensor, a slot dies at its last read");
     ::fixy::check::pass(kTest, "  test_op_with_a_tensor_left_out_holds_each_slot_born_before_it: PASSED\n");
+}
+
+// An op with a tensor that has no record can give a result on the storage of
+// that tensor, as set_ gives a tensor on the storage of its argument.  Op 0
+// writes X, and op 1 reads Y, hides a storage and gives a result at X and one
+// at Z.  X has no generation, and op 1 shows no read of it.  The result at X is
+// the storage of X, so it keeps the slot of X, and the read of op 2 finds it.
+// The result at Z can be a storage that lived before op 1, so its slot is
+// external.  With no hidden storage, the two results are new storages.
+void test_result_on_a_hidden_storage_keeps_the_storage() {
+    const auto build = [](Rig& rig, crucible::TailRole role) {
+        const ::fixy::FixedArray<TensorMeta, 1> source{vector_at(kY)};
+        const ::fixy::FixedArray<TensorMeta, 2> results{vector_at(kX), vector_at(kZ)};
+        rig.work.push_source(rig.log, 0, vector_at(kX));
+        const bool is_left_out = role == crucible::TailRole::LEFT_OUT;
+        rig.work.push_with_tail(
+            rig.log, 1, source.view(), results.view(),
+            crucible::ScalarTailSlot{.value = is_left_out ? 1 : 0,
+                                     .position = is_left_out ? uint8_t{0} : crucible::kSaturatedLengths,
+                                     .role = role});
+        rig.work.push_unary(rig.log, 2, vector_at(kX), vector_at(kW));
+        return rig.build();
+    };
+    Rig hidden_rig;
+    Rig plain_rig;
+    const BuiltRegion hidden = build(hidden_rig, crucible::TailRole::LEFT_OUT);
+    const BuiltRegion plain = build(plain_rig, crucible::TailRole::LENGTH);
+
+    const crucible::SlotId x_slot = output_slot(hidden, 0, 0);
+    CRUCIBLE_TEST_ASSERT(kTest, output_slot(hidden, 1, 0) == x_slot && input_slot(hidden, 2, 0) == x_slot
+                                    && slot_of(hidden, x_slot).death_op == crucible::OpIndex{2}
+                                    && "the result on the hidden storage is the storage");
+    CRUCIBLE_TEST_ASSERT(kTest, !slot_of(hidden, x_slot).is_external);
+    CRUCIBLE_TEST_ASSERT(kTest, slot_of(hidden, output_slot(hidden, 1, 1)).is_external
+                                    && "a result that can be an older storage takes no bytes of the pool");
+    CRUCIBLE_TEST_ASSERT(kTest, output_slot(plain, 1, 0) != output_slot(plain, 0, 0));
+    CRUCIBLE_TEST_ASSERT(kTest, !slot_of(plain, output_slot(plain, 1, 1)).is_external);
+    ::fixy::check::pass(kTest, "  test_result_on_a_hidden_storage_keeps_the_storage: PASSED\n");
 }
 
 // A work that reads more external storages than two times its outputs.  Each
@@ -730,6 +777,7 @@ int main() {
     test_each_storage_of_a_work_with_few_outputs_has_one_slot();
     test_opaque_op_holds_each_slot_born_before_it();
     test_op_with_a_tensor_left_out_holds_each_slot_born_before_it();
+    test_result_on_a_hidden_storage_keeps_the_storage();
     ::fixy::check::pass(kTest, "test_build_address_reuse: ALL PASSED\n");
     return 0;
 }

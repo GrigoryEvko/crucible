@@ -671,6 +671,13 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
             }
         }
 
+        // An op with a tensor that has no record can give a result on the
+        // storage of that tensor, as set_ gives a tensor on the storage of its
+        // argument.  So its output at a key of the map is the same storage, and
+        // its output at another key can be a storage that lived before the op.
+        // Such a storage takes an external slot, and the plan gives it no bytes
+        // of the pool.
+        const bool hides_a_tensor = last_hidden_read == OpIndex{i};
         for (uint16_t j = 0; j < te.num_outputs(); j++) {
             const TensorMeta& output_meta = *output_metas.get(j).expect("the window holds each output of the op");
             SlotId& output_slot = *output_slot_ids.get(j).expect("the window holds each output of the op");
@@ -712,7 +719,7 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
                 const PtrSlot entry = state.scratch_map_.read_masked(position);
                 return entry.slot_id.is_valid()
                     && (output_key.generation.is_known() || entry.reader == OpIndex{i}
-                        || (output_meta.flags & meta_flags::IS_VIEW) != 0 || is_written_in_the_nest);
+                        || (output_meta.flags & meta_flags::IS_VIEW) != 0 || is_written_in_the_nest || hides_a_tensor);
             });
             bool const is_same_storage = same_storage.match(
                 [&](uint64_t position) noexcept {
@@ -733,7 +740,7 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
                         // is born at its first sight.
                         const bool is_made_in_the_nest = slot_info->is_external && entry.reader != OpIndex{i}
                                                       && slot_info->birth_op.raw() >= nest_start;
-                        if (is_made_in_the_nest) slot_info->is_external = false;
+                        if (is_made_in_the_nest && !hides_a_tensor) slot_info->is_external = false;
                     }
                     if (entry.op_index.is_valid() && entry.op_index != OpIndex{i}) {
                         // The same bound as the data-flow edge above, with the
@@ -762,7 +769,7 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
                 const SlotId new_slot{next_slot_raw++};
                 slot_info->birth_op = OpIndex{i};
                 slot_info->death_op = OpIndex{i};
-                slot_info->is_external = false;
+                slot_info->is_external = hides_a_tensor;
                 slot_info->nbytes = output_span;
                 slot_info->dtype = output_meta.dtype;
                 slot_info->device_type = output_meta.device_type;
