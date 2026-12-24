@@ -15,9 +15,10 @@ Claim
 Group
     One test runs the rows of one group, so each test stays below the limit of
     the cost of a test.  The group reads has the rows whose check is in
-    READ_CHECKS, the phases of the functions that only read.  The group writes
-    has each other row.  The two groups have no row in common, and together
-    they have each row.
+    READ_CHECKS, the phases of the functions that only read.  The group doors
+    has the rows of the phase DOOR_CHECK, which runs the forms of a constant
+    count and of a short run.  The group writes has each other row.  So each
+    row is in one group (group_of).
 
 Copy
     The text of a row must stand in the header one time, so a row that no
@@ -123,9 +124,10 @@ PROGRAM = "test/foundation/test_os_memory.cpp"
 FENCES = "test/shape/store_fences.cpp"
 # The check of the store fence, beside the phases of the harness.
 FENCE_CHECK = "store-fence"
-# The groups of the rows, and the checks of the rows of the group reads (the group).
-READS, WRITES = "reads", "writes"
+# The groups of the rows, the checks of the rows of the group reads, and the check of the group doors (the group).
+READS, WRITES, DOORS = "reads", "writes", "doors"
 READ_CHECKS = ("compare", "places")
+DOOR_CHECK = "doors apart"
 WORKERS = 8
 # The directory of the copies of the groups in the build directory (the copy).
 SCRATCH = "test/foundation/memory-mutants"
@@ -511,10 +513,17 @@ def check_row(build: Path, row: Row, scratch: Path) -> list[str]:
     ]
 
 
+def group_of(check: str) -> str:
+    """Return the group of the rows of a check (the group)."""
+    if check in READ_CHECKS:
+        return READS
+    return DOORS if check == DOOR_CHECK else WRITES
+
+
 def rows_of(header: str, group: str) -> tuple[list[Row], list[str]]:
     """Return the rows of the mutants of a group and of the control at each of their levels, and each text that does not
     stand in the header one time (the group, the copy)."""
-    mutants = [mutant for mutant in MUTANTS if (mutant.check in READ_CHECKS) == (group == READS)]
+    mutants = [mutant for mutant in MUTANTS if group_of(mutant.check) == group]
     problems = [
         f"{mutant.name}: its text stands in {HEADER} {header.count(mutant.text)} times, and not one time"
         for mutant in mutants
@@ -547,7 +556,7 @@ def main(arguments: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(prog="check_memory_mutants.py")
     parser.add_argument("build", type=Path)
     parser.add_argument("root", type=Path)
-    parser.add_argument("group", choices=(READS, WRITES))
+    parser.add_argument("group", choices=(READS, WRITES, DOORS))
     try:
         options = parser.parse_args(arguments)
     except SystemExit:
