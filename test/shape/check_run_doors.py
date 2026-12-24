@@ -56,6 +56,11 @@ DOORS = (
     Door("copy_two_frames_through_caches", 3, BODIES + "copy_apart_through_caches_out_"),
     Door("copy_two_frames_past_caches", 9, BODIES + "copy_apart_past_caches_out_"),
     Door("copy_view_into_frame", 13, "memmove"),
+    Door("copy_inside_run", 48, "memmove"),
+    Door("copy_into_small_array", 10),
+    Door("copy_window_into_array", 19, "memmove"),
+    Door("copy_prefix_into_array", 19, "memmove"),
+    Door("put_run_into_lease", 25, "memmove"),
 )
 
 

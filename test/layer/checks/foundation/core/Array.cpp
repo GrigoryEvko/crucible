@@ -242,6 +242,24 @@ static_assert(CopiesPrefixAt<FixedArray<int, 4>, Ranged<0, 3>> && CopiesPrefixAt
 static_assert(!CopiesPrefixAt<FixedArray<int, 4>, std::size_t> && !CopiesPrefixAt<FixedArray<int, 4>, Ranged<0, 4>>);
 static_assert(HasValueDoors<FixedArray<int, 4>&>);
 static_assert(HasNoValueDoor<FixedArray<int, 4> const&> && HasNoValueDoor<FixedArray<int, 4>>);
+
+// The copies run in a constant evaluation, also when the source is a View of the
+// array and overlaps the window.
+[[nodiscard]] consteval bool copies_into_an_array() {
+    FixedArray<int, 4> const source{1, 2, 3, 4};
+    FixedArray<int, 4> whole{};
+    whole.copy_from(source.view());
+    FixedArray<int, 4> shifted{1, 2, 3, 4};
+    View<int const> const run{shifted.view()};
+    bool const is_copied = shifted.copy_window(1, run.window(0, 3).expect("three elements")).is_ok();
+    bool const is_refused = shifted.copy_window(2, run.window(0, 3).expect("three elements")).is_err();
+    FixedArray<int, 4> cut{};
+    Index<4> const start = index<2>();
+    std::size_t const count = cut.copy_prefix_at(start, source.view()).raw();
+    return whole == source && is_copied && is_refused && shifted == FixedArray<int, 4>{1, 1, 2, 3} && count == 2
+        && cut == FixedArray<int, 4>{0, 0, 1, 2};
+}
+static_assert(copies_into_an_array());
 // The four doors that copy or fill bytes refuse an element that is no
 // CopyElement, such as a class with a gap.  set still takes it, because it
 // assigns the element.

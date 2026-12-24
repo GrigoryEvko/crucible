@@ -8134,6 +8134,9 @@ foundation_neg_compile_test(neg_core_copy_stream_one_brand
 foundation_neg_compile_test(neg_core_copy_stream_from_view
   "neg_core_copy_stream_from_view\\.cpp:14:[0-9]+: error: use of deleted function .void foundation::core::copy\\(const ViewMut<T, Brand, Extent>&, View<U, Width>, StoreFact<Store>\\)"
   "a store fact needs two runs apart, and a View has no brand, so it proves no difference of the two runs")
+foundation_neg_compile_test(neg_core_copy_stream_within_run
+  "neg_core_copy_stream_within_run\\.cpp:14:[0-9]+: error: use of deleted function .void foundation::core::copy_within\\(ViewMut<T, Brand, Extent>&, CopySource, ElementCount, CopyTarget, StoreFact<Store>\\)"
+  "a store fact needs two runs apart, and two windows of one run can overlap")
 foundation_neg_compile_test(neg_core_copy_store_class_from_bool
   "neg_core_copy_store_class_from_bool\\.cpp:13:[0-9]+: error: no matching function for call to .copy\\("
   "types .foundation::core::StoreFact<Store>. and .bool. have incompatible cv-qualifiers|mismatched types .foundation::core::StoreFact<Store>. and .bool.")

@@ -274,6 +274,7 @@
 #include <foundation/core/Heap.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/KeyedMint.h>
+#include <foundation/core/MemoryRuns.h>
 #include <foundation/core/Oracle.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Record.h>
@@ -1162,15 +1163,16 @@ namespace detail {
 // Copies the elements of source into run from the position start, as the
 // value door copy_window of an array does.  A source that does not fit gives
 // LengthMismatch, and the function then writes nothing.  A View has no brand,
-// so the source can be a View of run, and the copy is one memmove.
-// Complexity: O(source.size()).
+// so the source can be a View of run, and the copy is the one of two runs that
+// can overlap (copy_run of foundation/core/MemoryRuns.h).  Complexity:
+// O(source.size()).
 template <class T, std::size_t N>
     requires CopyElement<T> && (N != dynamic_extent)
-[[nodiscard]] CRUCIBLE_INLINE Result<Unit, LengthMismatch> copy_into_window_(View<T, N> run, std::size_t start,
-                                                                             View<T const> source) noexcept {
+[[nodiscard]] CRUCIBLE_INLINE constexpr Result<Unit, LengthMismatch>
+copy_into_window_(View<T, N> run, std::size_t start, View<T const> source) noexcept {
     if (start > N || source.size() > N - start) return err(LengthMismatch{});
-    __builtin_memmove(first_of_(BaseLayerRead{}, run) + start, first_of_(BaseLayerRead{}, source),
-                      source.size() * sizeof(T));
+    ::foundation::os::copy_run<::foundation::os::RunRelation::may_overlap>(
+        first_of_(BaseLayerRead{}, run) + start, first_of_(BaseLayerRead{}, source), source.size());
     return Unit{};
 }
 
@@ -1435,11 +1437,10 @@ public:
     // The value doors of the run: fill, copy_from of a run of N elements, and
     // copy_window of a run that fits from start.  The two copies give the
     // array the values that the source held before the copy, also when the
-    // source is a View of the same array.  A constant evaluation copies each
-    // element, because it takes no copy of bytes.  The source of a run of N
-    // elements of this array is this array, so the order of the elements does
-    // not change the result.  A window copy always inlines, so an append of a
-    // ring costs no call.  Complexity: O(N), and O(source.size()) for a window.
+    // source is a View of the same array.  Each door stands in line in its
+    // caller, and a copy of at most 256 bytes whose count GCC knows does too.
+    // Each other copy is one call after the test of the window.  Complexity:
+    // O(N), and O(source.size()) for a window.
     //
     // Each door is a template over the kind of its element, so only a call
     // walks the parts of T for the kind (foundation/core/CopyElement.h).  A
@@ -1453,18 +1454,12 @@ public:
     template <CopyKind Kind = copy_kind_v<T>>
         requires(Kind == CopyKind::byte_copy)
     CRUCIBLE_INLINE constexpr void copy_from(this Owner& self, View<T const, N> source) noexcept {
-        View<T, N> const run = run_of_(self);
-        if consteval {
-            for (Index<N> const index : IndexRange<N>{})
-                run.at(index) = source.at(index);
-        } else {
-            ::foundation::core::copy(run, source);
-        }
+        ::foundation::core::copy(run_of_(self), source);
     }
     template <CopyKind Kind = copy_kind_v<T>>
         requires(Kind == CopyKind::byte_copy)
-    [[nodiscard]] CRUCIBLE_INLINE Result<Unit, LengthMismatch> copy_window(this Owner& self, std::size_t start,
-                                                                           View<T const> source) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE constexpr Result<Unit, LengthMismatch>
+    copy_window(this Owner& self, std::size_t start, View<T const> source) noexcept {
         return detail::copy_into_window_(run_of_(self), start, source);
     }
 
@@ -1473,20 +1468,19 @@ public:
     // the elements from start to the end.  The Ranged proves start below N, so
     // the elements from start are a window of the run, and the door has no
     // Result.  A View has no brand, so the source can be a View of this array,
-    // and the copy is one memmove.  Complexity: O(count).  Use it where a
+    // and the copy is the one of copy_window.  Complexity: O(count).  Use it where a
     // source that does not fit has a meaning, and read the count.  Where a
     // test bounds the source, use copy_window with a check, so a defect of
     // that test stops the process and copies no short run.
     template <CopyKind Kind = copy_kind_v<T>>
         requires(Kind == CopyKind::byte_copy) && CopyElement<T>
-    [[nodiscard]] CRUCIBLE_INLINE ElementCount copy_prefix_at(this Owner& self,
-                                                              Ranged<0, static_cast<std::int64_t>(N) - 1> start,
-                                                              View<T const> source) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE constexpr ElementCount
+    copy_prefix_at(this Owner& self, Ranged<0, static_cast<std::int64_t>(N) - 1> start, View<T const> source) noexcept {
         std::size_t const at = start.raw();
         std::size_t const room = N - at;
         std::size_t const count = source.size() < room ? source.size() : room;
-        __builtin_memmove(first_of_(detail::BaseLayerRead{}, run_of_(self)) + at,
-                          first_of_(detail::BaseLayerRead{}, source), count * sizeof(T));
+        ::foundation::os::copy_run<::foundation::os::RunRelation::may_overlap>(
+            first_of_(detail::BaseLayerRead{}, run_of_(self)) + at, first_of_(detail::BaseLayerRead{}, source), count);
         return ElementCount{count};
     }
 
@@ -2577,18 +2571,18 @@ public:
     }
 
     // Writes each element of run into the next elements, in order: one
-    // move of bytes.  run is no part of this lease, because the array does
-    // not exist before the mint returns.  A run longer than remaining()
-    // writes nothing.  Complexity: O(run.size()).
-    void put_run(View<T const> run) & noexcept {
+    // copy of bytes.  run is no part of this lease, because the array does
+    // not exist before the mint returns.  No type tells the entry of the copy
+    // so, thus it takes two runs that can overlap.  A run longer than
+    // remaining() writes nothing.  Complexity: O(run.size()).
+    CRUCIBLE_INLINE void put_run(View<T const> run) & noexcept {
         std::size_t const count = run.size();
         if (count > remaining_) [[unlikely]] {
             refused_ += count;
             return;
         }
-        if (count != 0) {
-            __builtin_memmove(static_cast<void*>(next_), first_of_(detail::BaseLayerRead{}, run), count * sizeof(T));
-        }
+        ::foundation::os::copy_run<::foundation::os::RunRelation::may_overlap>(
+            next_, first_of_(detail::BaseLayerRead{}, run), count);
         next_ += count;
         remaining_ -= count;
     }

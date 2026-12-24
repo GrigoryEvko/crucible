@@ -2236,16 +2236,19 @@ using CopyTarget = Side<side::CopyTarget, ElementCount>;
 // offset target of the same run, or gives LengthMismatch and writes nothing
 // when the count elements from source or from target do not fit in the run.
 // The two windows can overlap: the target gets the values that the source
-// held before the copy, as one memmove gives them.  A count of zero copies
-// nothing, and it fits at each offset up to the count of the run.  The fit
-// test is the test of window() of a View, with no sum of an offset and a
-// count, so no argument wraps.  The door borrows the ViewMut by its name for
-// the call, as swap_at does, and it is a free function for the same reason.
-// Complexity: O(count).
+// held before the copy.  A count of zero copies nothing, and it fits at each
+// offset up to the count of the run.  The fit test is the test of window() of
+// a View, with no sum of an offset and a count, so no argument wraps.  The
+// door borrows the ViewMut by its name for the call, as swap_at does, and it is
+// a free function for the same reason.  The fit test and a copy of at most 256
+// bytes whose count GCC knows stand in line in the caller, and each other copy is
+// one call.  The entry of the copy reads the width of the target, so the door is
+// in the target namespace.  Complexity: O(count).
+inline namespace CRUCIBLE_SIMD_TARGET {
 template <class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
     requires CopyElement<T>
-[[nodiscard]] Result<Unit, LengthMismatch> copy_within(ViewMut<T, Brand, Extent>& view, CopySource source,
-                                                       ElementCount count, CopyTarget target) noexcept {
+[[nodiscard]] CRUCIBLE_INLINE constexpr Result<Unit, LengthMismatch>
+copy_within(ViewMut<T, Brand, Extent>& view, CopySource source, ElementCount count, CopyTarget target) noexcept {
     std::size_t const held = view.size();
     std::size_t const from = source.value().raw();
     std::size_t const to = target.value().raw();
@@ -2254,11 +2257,10 @@ template <class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
         return err(LengthMismatch{});
     }
     T* const run = first_of_(detail::BaseLayerRead{}, view);
-    void* const written = run + to;
-    void const* const read = run + from;
-    __builtin_memmove(written, read, moved * sizeof(T));
+    ::foundation::os::copy_run<::foundation::os::RunRelation::may_overlap>(run + to, run + from, moved);
     return Unit{};
 }
+}  // namespace CRUCIBLE_SIMD_TARGET
 
 // A const ViewMut writes nothing, and a temporary ViewMut ends with the call,
 // as for swap_at.
@@ -2275,6 +2277,12 @@ template <class T, ::foundation::brand::IsBrand Brand, std::size_t Extent, CopyK
     requires(Kind != CopyKind::byte_copy)
 void copy_within(ViewMut<T, Brand, Extent>&, CopySource, ElementCount,
                  CopyTarget) = delete(CRUCIBLE_COPY_ELEMENT_REFUSAL);
+
+// A store fact binds to this overload, so the refusal gives its reason, as for
+// copy.
+template <class T, ::foundation::brand::IsBrand Brand, std::size_t Extent, ::foundation::os::StoreClass Store>
+void copy_within(ViewMut<T, Brand, Extent>&, CopySource, ElementCount, CopyTarget, StoreFact<Store>) =
+    delete("a store fact needs two runs apart, and two windows of one run can overlap");
 
 namespace detail {
 
