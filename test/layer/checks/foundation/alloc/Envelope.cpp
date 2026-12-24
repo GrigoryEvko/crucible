@@ -4,6 +4,7 @@
 
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Layout.h>
+#include <foundation/core/Bits.h>
 #include <foundation/core/Domain.h>
 #include <foundation/reflect/NamedBytes.h>
 #include <foundation/reflect/ZeroImage.h>
@@ -62,6 +63,31 @@ static_assert(std::is_trivially_destructible_v<Envelope>);
 static_assert(sizeof(OutboxSlot) == 32);
 static_assert(kOutboxSlots.value() == 64 && kOutboxSlots.low_mask() == 63);
 
+// The slots that the 20 waiting classes of some neighbour owners use (the outbox
+// slot).  The keys of two neighbours have a slot each, for each first owner, and
+// the 80 keys of four neighbours use 61 of the 64 slots.
+namespace outbox_slot_check {
+[[nodiscard]] consteval int count_slots(std::uint32_t first_owner, std::uint32_t owners) {
+    std::uint64_t used = 0;
+    for (std::uint32_t owner = first_owner; owner < first_owner + owners; ++owner) {
+        ChunkOwner const entry =
+            owner_entry_of(HeapId{core::narrow<std::uint16_t>(owner).expect("a check names an owner below 128")});
+        for (std::uint8_t value = 1; value <= 20; ++value) {
+            SizeClass const size_class = SizeClass::check(value).expect("a check names a class of 1 to 64");
+            used |= std::uint64_t{1} << outbox_slot_of(entry, size_class);
+        }
+    }
+    return core::popcount(used);
+}
+[[nodiscard]] consteval bool gives_each_first_owner(std::uint32_t owners, int slots) {
+    for (std::uint32_t owner = 1; owner <= 64; ++owner)
+        if (count_slots(owner, owners) != slots) return false;
+    return true;
+}
+}  // namespace outbox_slot_check
+static_assert(outbox_slot_check::gives_each_first_owner(2, 40));
+static_assert(outbox_slot_check::gives_each_first_owner(4, 61));
+
 // The key holds the owner entry and the class, and no key of a heap is none.
 static_assert(owner_of_key(envelope_key_of(ChunkOwner{std::uint16_t{0x1234}}, SizeClass::constant<7>()))
               == ChunkOwner{std::uint16_t{0x1234}});
@@ -97,11 +123,11 @@ inline constexpr auto keeps_each_class_of_a_span = [](std::uint8_t raw) noexcept
 constexpr auto each_class_of_a_span = core::for_each_value<std::uint8_t, keeps_each_class_of_a_span>();
 static_assert(each_class_of_a_span.holds(), each_class_of_a_span.report());
 
-// The pairs (1, 2) and (2, 1) share a slot of the outbox, and their keys
+// The pairs (1, 22) and (2, 1) share a slot of the outbox, and their keys
 // differ, so a post compares the key of the slot and not only the slot.
-static_assert(outbox_slot_of(ChunkOwner{std::uint16_t{1}}, SizeClass::constant<2>())
+static_assert(outbox_slot_of(ChunkOwner{std::uint16_t{1}}, SizeClass::constant<22>())
               == outbox_slot_of(ChunkOwner{std::uint16_t{2}}, SizeClass::constant<1>()));
-static_assert(envelope_key_of(ChunkOwner{std::uint16_t{1}}, SizeClass::constant<2>())
+static_assert(envelope_key_of(ChunkOwner{std::uint16_t{1}}, SizeClass::constant<22>())
               != envelope_key_of(ChunkOwner{std::uint16_t{2}}, SizeClass::constant<1>()));
 
 // A drain reads the words of a key of the host kind and of a class of the
@@ -109,10 +135,10 @@ static_assert(envelope_key_of(ChunkOwner{std::uint16_t{1}}, SizeClass::constant<
 static_assert(is_host_key(envelope_key_of(ChunkOwner{std::uint16_t{1}}, SizeClass::constant<1>())));
 static_assert(is_host_key(envelope_key_of(ChunkOwner{std::uint16_t{0xFFFE}}, SizeClass::constant<64>())));
 
-// The slot of (owner, class) is (owner + class) & 63, so the next owner of a
-// class takes the next slot.
-static_assert(outbox_slot_of(ChunkOwner{std::uint16_t{1}}, SizeClass::constant<1>()) == 2);
-static_assert(outbox_slot_of(ChunkOwner{std::uint16_t{63}}, SizeClass::constant<1>()) == 0);
+// The slot of (owner, class) is (owner * 21 + class) & 63, so the next owner of a
+// class takes a slot 21 places on.
+static_assert(outbox_slot_of(ChunkOwner{std::uint16_t{1}}, SizeClass::constant<1>()) == 22);
+static_assert(outbox_slot_of(ChunkOwner{std::uint16_t{3}}, SizeClass::constant<1>()) == 0);
 static_assert(outbox_slot_of(ChunkOwner{std::uint16_t{2}}, SizeClass::constant<1>())
               != outbox_slot_of(ChunkOwner{std::uint16_t{1}}, SizeClass::constant<1>()));
 

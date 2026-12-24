@@ -18,7 +18,7 @@
 //   envelope_key_of    the key of (owner, class), the one door to a key
 //   OutboxSlot         an open envelope of the outbox of a freeing heap: the
 //                      cursor and the end of its words, its key and its link
-//   outbox_slot_of     the slot of (owner, class): (owner + class) & 63
+//   outbox_slot_of     the slot of (owner, class): (owner * 21 + class) & 63
 //
 // Envelope
 //   A free of a block of another heap writes the address into the open
@@ -61,14 +61,20 @@
 //   A lease of an envelope gives its Built back through its link to itself.
 //
 // Outbox slot
-//   The slot of (owner, class) is (owner + class) & 63, so a change of the
+//   The slot of (owner, class) is (owner * 21 + class) & 63, so a change of the
 //   owner moves to another slot and posts no part-full envelope, as a slot of
-//   the class alone would (design 6, PF3).  A slot is 32 bytes, so its index
-//   is a shift.  The cursor and the end are addresses of the words of the
-//   open envelope, which a free writes, and the link names the envelope for
-//   its post.  A slot with the key none holds no envelope: each slot of a new
-//   heap and of the sentinel, so the first remote free of a slot takes the
-//   cold post.
+//   the class alone would (design 6, PF3).  Heaps get their numbers in order, so
+//   threads that start together have neighbour owners.  The stride keeps the 20
+//   waiting classes of two neighbours on slots of their own, and those of four
+//   neighbours on 61 of the 64 slots.  With a stride of one, the class c + 1 of an
+//   owner and the class c of the next one would share a slot, and a thread that
+//   frees both in turns would post an envelope for each block.
+//
+//   A slot is 32 bytes, so its index is a shift.  The cursor and the end are
+//   addresses of the words of the open envelope, which a free writes, and the
+//   link names the envelope for its post.  A slot with the key none holds no
+//   envelope: each slot of a new heap and of the sentinel, so the first remote
+//   free of a slot takes the cold post.
 //
 // This header is in the layer F0_primitives of utils/rule-table.txt, so
 // foundation/alloc/HeapState.h can hold the outbox and the inbox.
@@ -209,9 +215,14 @@ private:
     return !key.is_device_kind() && class_of_key(key).is_some();
 }
 
+// The slots from the keys of one owner to the keys of the next one (the outbox
+// slot).
+inline constexpr std::uint32_t kOutboxOwnerStride = 21;
+
 // The slot of the outbox of (owner, class) (the outbox slot).
 [[nodiscard]] constexpr std::uint32_t outbox_slot_of(ChunkOwner owner, SizeClass size_class) noexcept {
-    return kOutboxSlots.remainder(std::uint32_t{static_cast<std::uint16_t>(owner)} + std::uint32_t{size_class.number});
+    return kOutboxSlots.remainder(std::uint32_t{static_cast<std::uint16_t>(owner)} * kOutboxOwnerStride
+                                  + std::uint32_t{size_class.number});
 }
 
 struct Envelope;
