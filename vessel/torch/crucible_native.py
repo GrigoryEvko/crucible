@@ -1181,7 +1181,7 @@ DISPATCH_LIBRARY = "libcrucible_dispatch.so"
 class DispatchAction(enum.IntEnum):
     """The action of a CrucibleDispatchResult (CRUCIBLE_ACTION_* of vessel_api.h)."""
 
-    # The C entry refused the op, and the Vigil holds no record of it.
+    # The C entry refused the op, and the Vigil holds the opaque op in its place.
     REFUSED = 0
     # The Vigil recorded the op.
     RECORD = 1

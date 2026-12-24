@@ -332,9 +332,11 @@ CRUCIBLE_VESSEL_API uint64_t crucible_hash_string(const char* s) CRUCIBLE_VESSEL
 // and from its scalars, as the native recording paths do.  The caller gives no
 // guard word.
 // An op that the checks of the thunk refuse gives the action REFUSED, such as
-// a pair of metas and n_metas that breaks the rule of the arrays above.  A
-// handle that names no live Vigil that this thread holds gives the action
-// REFUSED and its status in handle_status.
+// a pair of metas and n_metas that breaks the rule of the arrays above.  The
+// Vigil then records the opaque op in its place (kOpaqueOpSchema of
+// crucible/Types.h), because the caller ran the op and its reads are in no
+// record.  A handle that names no live Vigil that this thread holds gives the
+// action REFUSED and its status in handle_status, and no Vigil records an op.
 CRUCIBLE_VESSEL_API CrucibleDispatchResult crucible_dispatch_op(CrucibleHandle h, uint64_t schema_hash,
                                                                 uint16_t num_inputs, uint16_t num_outputs,
                                                                 const CrucibleMeta* metas,

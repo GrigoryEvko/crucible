@@ -533,17 +533,31 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         depth, marks, lists);
 }
 
+// Gives the opaque op in the place of an op that a C entry refused.  The caller
+// ran the op, so its reads belong to the trace, and the op opens no nest that
+// would give the opaque op (VigilRecorder::with_op_nest).  Cold: a refused op is
+// rare.
+CRUCIBLE_COLD static void give_refused_op(crucible::Vigil& vigil) noexcept {
+    const crucible::VigilFgCtx fg = vigil.mint_producer_context();
+    vigil.give_opaque_op(vigil.op_record_stack(fg).depth());
+}
+
 // The answer of an entry of a dispatch on the Vigil of a handle: the answer
 // that body gives on the live Vigil that the calling thread holds, or the
 // action REFUSED with the status of the refusal of the table.  The check of
 // the handle comes first, so a result with the status LIVE names a live
-// handle.
+// handle.  For an op that body refuses, the Vigil gets the opaque op, so the
+// trace never misses an op with no sign.
 template <class Body>
 [[nodiscard]] static CrucibleDispatchResult on_dispatch_vigil(CrucibleHandle handle, Body&& body) noexcept {
     return crucible::vessel::vigil_handles.mint_held_vigil(crucible::vessel::VigilHandle{handle})
         .match(
             [&body](crucible::vessel::HeldVigil held) noexcept -> CrucibleDispatchResult {
-                return body(*crucible::vessel::vigil_handles.vigil_of(held));
+                crucible::Vigil& vigil = *crucible::vessel::vigil_handles.vigil_of(held);
+                const CrucibleDispatchResult result = body(vigil);
+                if (result.action == CRUCIBLE_ACTION_REFUSED) [[unlikely]]
+                    give_refused_op(vigil);
+                return result;
             },
             [](crucible::vessel::HandleRefusal refused) noexcept { return refused_dispatch_result(refused); });
 }
@@ -552,7 +566,7 @@ template <class Body>
 // entry comes from a caller this process does not control, so the Entry
 // starts at the first tag and reaches the second only by passing the checks.
 // An op that a check refuses gives the action REFUSED, so the caller knows
-// that the Vigil holds no record of it.
+// that the Vigil holds the opaque op in its place (on_dispatch_vigil).
 //
 // The calling thread holds the Vigil, so it holds the producer role, and the
 // mint of the context takes its fast path.  The mint runs before the decode,
