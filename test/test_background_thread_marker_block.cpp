@@ -8,19 +8,25 @@
 //     canonical fold of its ops, and the marker of a batch comes after the
 //     regions of that batch.
 //
-// The test records one op and then waits for its marker, so each op is a batch of
-// its own, and the count of the batches does not depend on the schedule.  The
+// The test records one op and then flushes, so each op is a batch of its own.  A
+// record wakes only an idle drain stage, and a deadline makes one idle.  So the
+// test of the blocks takes the deadline from the drain and makes it leave its idle
+// state first.  Then only the ask of a flush ends a wait, each flush gives one
+// batch, and the count of the batches does not depend on the schedule.  The
 // wrappers of foundation/heap_call_counts.h count the takes of each thread.
 
 #include "foundation/heap_call_counts.h"
 #include "trace_rig.h"
 
 #include <crucible/BackgroundThread.h>
+#include <crucible/IterationDetector.h>
 #include <crucible/MerkleDag.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/Time.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/WaitBudget.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -32,6 +38,25 @@ namespace eff = ::foundation::effects;
 using crucible::BackgroundThread;
 
 constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
+
+// Waits until the drain stage sleeps on the word of the ring.  Each wake of the
+// test before the first op meets a drain that sleeps, so the drain sleeps when it
+// began one sleep more than the ring counts wakes.
+void wait_for_drain_sleep(crucible::test::TraceRig const& rig) noexcept {
+    constexpr std::uint64_t kPollNanos = 100000;
+    auto const pause = ::fixy::time::mint_bounded_sleep<kPollNanos>(kTest);
+    while (rig.ring_consumer_sleeps() - rig.ring_consumer_wakes() != 1)
+        static_cast<void>(pause.sleep_for(kPollNanos));
+}
+
+// Makes the drain stage leave its idle state, in which one record ends its wait.
+// The exit of a forward asks the drain, and the drain answers with one batch that
+// holds no op.  It then waits for more ops, for an ask or for a stop.
+void end_idle_wait(crucible::test::TraceRig const& rig, BackgroundThread const& bt) noexcept {
+    wait_for_drain_sleep(rig);
+    bt.note_exit({.length = 1, .model = crucible::IterationDetector::ModelNumber{1}, .is_whole = true, .pad = {}}, 0);
+    wait_for_drain_sleep(rig);
+}
 
 // Records one op and waits until the publish stage counted it, so the drain
 // stage pops this op alone.
@@ -59,7 +84,9 @@ constexpr std::size_t kTakesOfABatch = 2;
     crucible::with_background_thread(
         eff::testing::test().alloc, rig.ring_side(), rig.log_side(), {},
         [&rig, batches](BackgroundThread const& bt, auto stopped) noexcept {
+            stopped.fix_drain_budget(kTest, ::foundation::os::WaitBudget::zero());
             auto running = std::move(stopped).start(::fixy::InitLoadCtx{eff::testing::init()});
+            end_idle_wait(rig, bt);
             for (std::uint64_t batch = 0; batch < batches; ++batch) {
                 record_one_batch(rig, bt, crucible::SchemaHash{0x1000 + batch}, crucible::ShapeHash{0x2000 + batch});
             }
