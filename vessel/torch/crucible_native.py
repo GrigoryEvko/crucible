@@ -3412,7 +3412,8 @@ class CrucibleNative:
         row the module runs eagerly for the rest of the session.  So does one
         that returns a tensor that requires a gradient, or a view of a weight
         or of an argument, because a replay gives a tensor with no link to
-        autograd.
+        autograd.  A forward that returns the argument itself replays, and
+        gives the same object back.
         The end of the session gives model its forward back and drops the
         plan.
 

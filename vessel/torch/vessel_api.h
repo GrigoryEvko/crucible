@@ -493,6 +493,8 @@ enum {
     // a dict, a parameter or a tensor that the module kept.  Or the tensor
     // requires a gradient, or it is a view of a parameter, of a buffer or of an
     // argument: a replay gives a tensor with no link to autograd and to a base.
+    // A forward that returns the argument itself replays, because the replay
+    // gives the same object back.
     CRUCIBLE_REPLAY_OUTPUT = 5,
     // The call is a part of an iteration that began before it, such as the
     // forward of a teacher in a training loop, so its ops belong to the region

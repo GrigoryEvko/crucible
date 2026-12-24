@@ -90,12 +90,14 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[replay-calls-aten-kernels-region]: the replay
 // The plan of the replayed region of the Vigil of handle for the parameters
 // and the buffers bound, the tensor arguments args and the tensor returned of
 // the last followed forward.  An undefined tensor returned stands for a result
-// that is no plain tensor.  The outcome OUTPUT tells that no op of the region
-// gave the returned tensor during the watch of its outputs, that it requires a
-// gradient, or that it views a tensor of bound or of args.  draws tells what
-// that forward did with the generator, and an op that can draw gives the outcome
-// RANDOM for a forward that drew.  The plan keeps a reference of each bound
-// tensor.  Each outcome other than DONE leaves the place with no plan.
+// that is no plain tensor.  A returned tensor that is a tensor of bound or of
+// args itself is the result of each replay.  The outcome OUTPUT tells that no op
+// of the region gave another returned tensor during the watch of its outputs,
+// that it requires a gradient, or that it views a tensor of bound or of args.
+// draws tells what that forward did with the generator, and an op that can draw
+// gives the outcome RANDOM for a forward that drew.  The plan keeps a reference
+// of each bound tensor.  Each outcome other than DONE leaves the place with no
+// plan.
 CRUCIBLE_API ReplayStatus prepare_replay(CrucibleHandle handle, PlanPlace place, std::span<at::Tensor const> bound,
                                          std::span<at::Tensor const> args, at::Tensor const& returned,
                                          ForwardDraws draws) noexcept;

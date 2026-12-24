@@ -2001,14 +2001,18 @@ struct BoundSources {
 };
 
 // The tensor that the followed forward returned: the slot of its storage and
-// its view.  is_known is false for a result that no op of the region gave
+// its view.  slot is none for a result that no op of the region gave
 // (Vigil::find_watched_slot), such as a tuple, a dict, a parameter or a tensor
 // that the module kept from an earlier call, and for a tensor that requires a
 // gradient, because a replay gives none that does.
+//
+// call_position is the position of a result that is a tensor of the call
+// itself, such as the argument.  The other members then hold nothing, because a
+// replay gives the same object back.
 struct ReturnedTensor {
     crucible::TensorMeta view{};
-    uint32_t slot = 0;
-    bool is_known = false;
+    ::fixy::Option<crucible::SlotId> slot{};
+    ::fixy::Option<uint32_t> call_position{};
 };
 
 // The place of one tensor argument of an op: its position in the boxed
@@ -2075,6 +2079,12 @@ public:
         for (uint32_t const value : find(slot, view))
             return value;
         return add(slot, view);
+    }
+
+    // Adds a value that no find gives, so no op reads it or makes it again.
+    [[nodiscard]] uint32_t add_hidden() noexcept {
+        CRUCIBLE_FATAL_INVARIANT(count_ < values_.size());
+        return count_++;
     }
 
     [[nodiscard]] uint32_t count() const noexcept { return count_; }
@@ -2893,10 +2903,11 @@ static void list_released_values(CopiedRegion const& region, BoundSources& sourc
 // such tensor gives BINDING, such as a view that an op made below depth zero
 // or outside of the record.  Two tensors of the storage give AMBIGUOUS, such
 // as a buffer that views a parameter.  Each argument of the call must be a
-// source.  returned must be a value of the region, and a result that is none
-// gives OUTPUT.  So does a view of a tensor of the call: eager gives a view that
-// shares the version counter of its base, and the view of a replay has a counter
-// of its own, so autograd would not see a later write into the base.
+// source.  returned must be a source itself or a value that an op made, and a
+// result that is neither gives OUTPUT.  So does a view of a tensor of the call:
+// eager gives a view that shares the version counter of its base, and the view
+// of a replay has a counter of its own, so autograd would not see a later write
+// into the base.
 //
 // live_key_of gives the key of the address that the Vigil gives for a slot,
 // storage_at the storage key of the tensor at a position of the call, and
@@ -2914,17 +2925,21 @@ bind_sources_with(CopiedRegion const& region, uint32_t n_bound, uint32_t n_tenso
         input_total += pod.num_inputs;
         output_total += pod.num_outputs;
     }
+    // A returned tensor of the call adds one source and one value.
     BoundSources bound{
-        .sources = ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<SlotSource>::of_width(input_total), SlotSource{}),
+        .sources =
+            ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<SlotSource>::of_width(input_total + 1), SlotSource{}),
         .ops = ::fixy::mint_heap_array(
             alloc, ::fixy::HeapCount<OpValues>::expect_fits(region.ops.size(), "the values of the ops fit a layout"),
             OpValues{}),
         .count = 0,
         .value_count = 0,
         .result_value = 0};
-    RegionValues values{alloc, region.slot_count, input_total + output_total};
+    RegionValues values{alloc, region.slot_count, input_total + output_total + 1};
     // True when the returned tensor views the storage of a tensor of the call.
     bool is_returned_outside = false;
+    // The source that is the returned tensor itself.
+    ::fixy::Option<SlotSource> returned_source{};
     const uint32_t n_args = n_tensors - n_bound;
     ::fixy::HeapArray<uint8_t> is_arg_used =
         ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<uint8_t>::of_width(n_args), uint8_t{0});
@@ -2963,15 +2978,16 @@ bind_sources_with(CopiedRegion const& region, uint32_t n_bound, uint32_t n_tenso
             if ((facts.place.scalars.grad_bits & grad_state::HAS_TANGENT) != 0) return CRUCIBLE_REPLAY_BINDING;
             const bool is_bound = found < n_bound;
             if (!is_bound) is_arg_used.set(found - n_bound, uint8_t{1});
-            is_returned_outside = is_returned_outside || slot == returned.slot;
+            is_returned_outside = is_returned_outside || returned.slot == ::fixy::some(crucible::SlotId{slot});
             const uint32_t value = values.add(slot, view);
             op_values.inputs.set(tensor_index(position), value);
-            bound.sources.set(bound.count,
-                              SlotSource{.value = value,
-                                         .position = found,
-                                         .place = facts.place,
-                                         .storage = is_bound ? ::fixy::Option<::fixy::AddressKey>::some(live_key)
-                                                             : ::fixy::Option<::fixy::AddressKey>{::fixy::none}});
+            const SlotSource source{.value = value,
+                                    .position = found,
+                                    .place = facts.place,
+                                    .storage = is_bound ? ::fixy::Option<::fixy::AddressKey>::some(live_key)
+                                                        : ::fixy::Option<::fixy::AddressKey>{::fixy::none}};
+            if (returned.call_position == ::fixy::some(found)) returned_source = ::fixy::some(source);
+            bound.sources.set(bound.count, source);
             ++bound.count;
         }
         for (uint32_t position = 0; position < pod.num_outputs; ++position)
@@ -2983,9 +2999,21 @@ bind_sources_with(CopiedRegion const& region, uint32_t n_bound, uint32_t n_tenso
     for (uint8_t const is_used : is_arg_used) {
         if (is_used == 0) return CRUCIBLE_REPLAY_BINDING;
     }
-    if (!returned.is_known || is_returned_outside || returned.slot >= region.slot_count) return CRUCIBLE_REPLAY_OUTPUT;
-    CRUCIBLE_LET_ELSE(result_value, values.find(returned.slot, returned.view), uint32_t{CRUCIBLE_REPLAY_OUTPUT});
-    bound.result_value = result_value;
+    if (returned.call_position.is_some()) {
+        // An op can make a view with the view of its argument, which takes the
+        // value of the argument.  So the result has a value of its own, and the
+        // replay gives the tensor of the call back.
+        CRUCIBLE_LET_ELSE(result, std::move(returned_source), uint32_t{CRUCIBLE_REPLAY_OUTPUT});
+        result.value = values.add_hidden();
+        bound.sources.set(bound.count, result);
+        ++bound.count;
+        bound.result_value = result.value;
+    } else {
+        CRUCIBLE_LET_ELSE(slot, ::fixy::Option<crucible::SlotId>{returned.slot}, uint32_t{CRUCIBLE_REPLAY_OUTPUT});
+        if (is_returned_outside || slot.raw() >= region.slot_count) return CRUCIBLE_REPLAY_OUTPUT;
+        CRUCIBLE_LET_ELSE(result_value, values.find(slot.raw(), returned.view), uint32_t{CRUCIBLE_REPLAY_OUTPUT});
+        bound.result_value = result_value;
+    }
     bound.value_count = values.count();
     list_released_values(region, bound, alloc);
     out = std::move(bound);
@@ -3019,6 +3047,16 @@ template <class Holds>
         if (!holds(position)) return false;
     }
     return true;
+}
+
+// The first position below count for which holds gives true, or none.  Linear in
+// count.
+template <class Holds>
+[[nodiscard]] static ::fixy::Option<uint32_t> find_position(uint32_t count, Holds&& holds) {
+    for (uint32_t position = 0; position < count; ++position) {
+        if (holds(position)) return ::fixy::some(position);
+    }
+    return ::fixy::none;
 }
 
 // The outcome of a call for its input bytes: run() for a proven plan.  A call
@@ -3749,19 +3787,21 @@ static void drop_plan(PlanPlace place) noexcept {
         static_cast<void>(replay_plans.exchange(place.raw(), ::fixy::Option<ReplayPlan>{::fixy::none}));
 }
 
-// What the watch of the followed forward tells of the tensor that the
-// forward returned: the slot that holds its storage, and its view.  An
-// undefined tensor stands for a result that is no plain tensor.  A tensor with a
-// function of autograd requires a gradient too.  Linear in the outputs of the
-// region.
-[[nodiscard]] static ReturnedTensor returned_tensor_of(at::Tensor const& returned, crucible::Vigil& vigil,
+// The tensor that the followed forward of a call returned: its position in the
+// call, or the slot that holds its storage and its view, as the watch of the
+// forward tells them.  An undefined tensor stands for a result that is no plain
+// tensor.  A tensor with a function of autograd requires a gradient too.  Linear
+// in the tensors of the call and the outputs of the region.
+[[nodiscard]] static ReturnedTensor returned_tensor_of(CallTensors const& call, crucible::Vigil& vigil,
                                                        crucible::VigilFgCtx const& fg) {
-    ReturnedTensor facts{};
-    if (!returned.defined() || returned.requires_grad() || !fill_meta(facts.view, returned)) return facts;
-    for (crucible::SlotId const slot : vigil.find_watched_slot(fg, crucible::storage_key(facts.view))) {
-        facts.slot = slot.raw();
-        facts.is_known = true;
-    }
+    // Each tensor of a call is defined, so no position holds an undefined result.
+    ReturnedTensor facts{.call_position = find_position(call.n_tensors(), [&call](uint32_t position) {
+                             return tensor_of_call(call, position).is_same(call.returned);
+                         })};
+    if (facts.call_position.is_some() || !call.returned.defined() || call.returned.requires_grad()
+        || !fill_meta(facts.view, call.returned))
+        return facts;
+    facts.slot = vigil.find_watched_slot(fg, crucible::storage_key(facts.view));
     return facts;
 }
 
@@ -3773,8 +3813,8 @@ static void drop_plan(PlanPlace place) noexcept {
                                            crucible::VigilFgCtx const& fg, ::foundation::effects::Alloc alloc,
                                            BoundSources& out) {
     return bind_sources_with(
-        region, block.n_bound(), block.n_tensors(), returned_tensor_of(block.returned, vigil, fg), vigil, fg, alloc,
-        out, [](crucible::TensorData const& live) noexcept { return key_of(live); },
+        region, block.n_bound(), block.n_tensors(), returned_tensor_of(block, vigil, fg), vigil, fg, alloc, out,
+        [](crucible::TensorData const& live) noexcept { return key_of(live); },
         [&block](uint32_t position) noexcept { return storage_key_at(block, position); },
         [&block](uint32_t position) noexcept {
             CallTensorFacts facts{};

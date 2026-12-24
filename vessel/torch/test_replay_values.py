@@ -23,15 +23,17 @@ the prepare that refuses it.  A refused forward runs eagerly.
     returned value      a forward returns an activation and not the result of
                         its last op, or a view that it made earlier.  The
                         replay gives the value that the forward returned
-    link to autograd    a forward returns its argument, a view of the argument
-                        or of the weight, a leaf that requires a gradient, or a
-                        tensor with a graph.  A replay gives a tensor with no
-                        link to autograd or to a base, so the prepare refuses
-                        them with OUTPUT
-    unknown result      a tuple, a dict, a parameter, an argument that no op
-                        views and a tensor that the module kept are no known
-                        value of the region, so the prepare refuses them with
+    returned argument   a forward returns its argument.  The replay gives the
+                        same object back, also after an op made a view with the
+                        sizes and the strides of the argument
+    link to autograd    a forward returns a view of the argument or of the
+                        weight, a leaf that requires a gradient, or a tensor
+                        with a graph.  A replay gives a tensor with no link to
+                        autograd or to a base, so the prepare refuses them with
                         OUTPUT
+    unknown result      a tuple, a dict, a parameter and a tensor that the
+                        module kept are no known value of the region, so the
+                        prepare refuses them with OUTPUT
     ops of the script   ops between two forwards make the Vigil diverge.  The
                         plan holds no part of the Vigil, so the next call
                         replays
@@ -260,6 +262,12 @@ def return_parameter(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
 def return_argument(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
     """Return the argument, which the layer views inside, so the argument is a value that the region knows."""
     (lin(source) * 2.0).relu()
+    return source
+
+
+def return_argument_after_equal_view(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Return the argument after an op read another tensor object with the same storage, sizes and strides."""
+    (lin(source.view(source.size())) * 2.0).relu()
     return source
 
 
@@ -785,12 +793,13 @@ CASES = {
     "return of a tuple": Case(return_tuple, prepare=ReplayOutcome.OUTPUT),
     "return of a dict": Case(return_dict, prepare=ReplayOutcome.OUTPUT),
     "return of a parameter": Case(return_parameter, prepare=ReplayOutcome.OUTPUT),
-    "return of the argument": Case(return_argument, prepare=ReplayOutcome.OUTPUT),
+    "return of the argument": Case(return_argument),
+    "return of the argument after an equal view": Case(return_argument_after_equal_view),
     "return of a view of the argument": Case(return_view_of_argument, prepare=ReplayOutcome.OUTPUT),
     "return of a view of the weight": Case(return_view_of_weight, prepare=ReplayOutcome.OUTPUT),
     "return of a leaf that requires a gradient": Case(return_leaf, prepare=ReplayOutcome.OUTPUT),
     "return of a tensor with a graph": Case(return_graph, prepare=ReplayOutcome.OUTPUT),
-    "return of an argument that no op views": Case(return_unviewed_argument, prepare=ReplayOutcome.OUTPUT),
+    "return of an argument that no op views": Case(return_unviewed_argument),
     "return of a kept tensor": Case(return_kept_tensor, make_inputs=make_zero_warm, prepare=ReplayOutcome.OUTPUT),
     "ops of the script between two forwards": Case(base_after_view, change=run_ops_of_script),
     "argument of another size": Case(scale, make_inputs=make_longer, outcome=ReplayOutcome.BINDING),
@@ -951,6 +960,10 @@ def judge_case(case: Case) -> list[str]:
         problems.append(f"{divergences} follows diverged")
     if not has_same_bits(result, eager):
         problems.append("the result differs from the eager forward")
+    # A replay gives the argument object back exactly when the eager forward does.
+    returned, expected_return = ([value is argument for argument in live] for value in (result, eager))
+    if returned != expected_return:
+        problems.append(f"the result is the argument: {returned} in the call, {expected_return} in the eager forward")
     return problems
 
 
