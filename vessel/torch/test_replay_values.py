@@ -21,9 +21,13 @@ the prepare that refuses it.  A refused forward runs eagerly.
     changed view        t_ and squeeze_ change the view of their own argument,
                         so the prepare refuses them with ARGUMENT_KIND
     returned value      a forward returns an activation and not the result of
-                        its last op, a view that it made earlier, or an
-                        argument that the layer views.  The replay gives the
-                        value that the forward returned
+                        its last op, or a view that it made earlier.  The
+                        replay gives the value that the forward returned
+    link to autograd    a forward returns its argument, a view of the argument
+                        or of the weight, a leaf that requires a gradient, or a
+                        tensor with a graph.  A replay gives a tensor with no
+                        link to autograd or to a base, so the prepare refuses
+                        them with OUTPUT
     unknown result      a tuple, a dict, a parameter, an argument that no op
                         views and a tensor that the module kept are no known
                         value of the region, so the prepare refuses them with
@@ -257,6 +261,29 @@ def return_argument(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
     """Return the argument, which the layer views inside, so the argument is a value that the region knows."""
     (lin(source) * 2.0).relu()
     return source
+
+
+def return_view_of_argument(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Return a view of the argument that an op of the forward made."""
+    (lin(source) * 2.0).relu()
+    return source[:, :4]
+
+
+def return_view_of_weight(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Return a view of the weight, as a table of positions does for the length of its argument."""
+    (lin(source) * 2.0).relu()
+    return lin.weight[:source.size(0)]
+
+
+def return_leaf(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Return a leaf for a later gradient, as a search over a latent value does."""
+    return (lin(source) * 2.0).relu().requires_grad_()
+
+
+def return_graph(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Return a tensor with a graph of autograd, although the caller turned grad mode off."""
+    with torch.enable_grad():
+        return (lin(source) * 2.0).relu()
 
 
 def return_unviewed_argument(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
@@ -758,7 +785,11 @@ CASES = {
     "return of a tuple": Case(return_tuple, prepare=ReplayOutcome.OUTPUT),
     "return of a dict": Case(return_dict, prepare=ReplayOutcome.OUTPUT),
     "return of a parameter": Case(return_parameter, prepare=ReplayOutcome.OUTPUT),
-    "return of the argument": Case(return_argument),
+    "return of the argument": Case(return_argument, prepare=ReplayOutcome.OUTPUT),
+    "return of a view of the argument": Case(return_view_of_argument, prepare=ReplayOutcome.OUTPUT),
+    "return of a view of the weight": Case(return_view_of_weight, prepare=ReplayOutcome.OUTPUT),
+    "return of a leaf that requires a gradient": Case(return_leaf, prepare=ReplayOutcome.OUTPUT),
+    "return of a tensor with a graph": Case(return_graph, prepare=ReplayOutcome.OUTPUT),
     "return of an argument that no op views": Case(return_unviewed_argument, prepare=ReplayOutcome.OUTPUT),
     "return of a kept tensor": Case(return_kept_tensor, make_inputs=make_zero_warm, prepare=ReplayOutcome.OUTPUT),
     "ops of the script between two forwards": Case(base_after_view, change=run_ops_of_script),
@@ -825,7 +856,7 @@ CASES = {
 def has_same_bits(result: Any, eager: Any) -> bool:
     """Return True when two results of a forward have one class and the same bits in each tensor and in its tangent.
 
-    Two errors are equal when they have one class and one text.
+    Two tensors also require a gradient both or not at all.  Two errors are equal when they have one class and one text.
     """
     if type(result) is not type(eager):
         return False
@@ -836,7 +867,8 @@ def has_same_bits(result: Any, eager: Any) -> bool:
     if isinstance(result, tuple):
         return len(result) == len(eager) and all(map(has_same_bits, result, eager))
     tangents = (forward_ad.unpack_dual(result).tangent, forward_ad.unpack_dual(eager).tangent)
-    return same_bits(result, eager) and (tangents == (None, None) or has_same_bits(*tangents))
+    return (result.requires_grad == eager.requires_grad and same_bits(result, eager)
+            and (tangents == (None, None) or has_same_bits(*tangents)))
 
 
 def result_of(case: Case, model: Net, inputs: tuple[torch.Tensor, ...]) -> Any:

@@ -101,7 +101,8 @@ program that ran it.
     gap           a constant of the standard library that the program replaces,
                   such as math.pi, is a known gap of the pins.  A follow sees
                   the change within every calls and logs an error that calls it
-                  a defect, and each result after it is the eager result
+                  a defect, and each result after it is the eager result.  A
+                  change of the gradient state alone is such a change too
     warning       the first plan of a session writes one warning to the log
     eager after   when each follow diverges, the third divergence in a row
                   sets the module eager for the rest of the session
@@ -608,14 +609,27 @@ def torch_change(body: str, change: str, replays: int, shape: str = "8, 16") -> 
 ATTENTION = ("heads = self.lin(x).view(1, 2, -1, 16)\n"
              "return nn.functional.scaled_dot_product_attention(heads, heads, heads)")
 
-# A constant of a module of the standard library is a known gap of the pins: the
-# walk follows no library, and a program can put another number in its place.
-GAP = PRELUDE + """
+
+def gap_source(result: str, eager: str) -> str:
+    """The script of a case with a gap: a forward that reads math.pi, which the script then replaces with 3.0.
+
+    A constant of a module of the standard library is a known gap of the pins:
+    the walk follows no library, and a program can put another number in its
+    place.
+
+    Args:
+        result: The result of the forward for x, which reads math.pi
+        eager: The result for inputs after the change, which the script computes with model.lin
+    """
+    return PRELUDE + GAP.replace("RESULT", result).replace("EAGER", eager)
+
+
+GAP = """
 import math
 
 class Net(Linear):
     def forward(self, x):
-        return self.lin(x).relu() if math.pi > 3.0 else self.lin(x).sigmoid()
+        return RESULT
 
 model = Net().eval()
 inputs = torch.randn(8, 16)
@@ -628,7 +642,7 @@ with CrucibleNative() as ctx:
         model(inputs)
     math.pi = 3.0
     with ctx.unrecorded(), torch.no_grad():
-        eager = model.lin(inputs).sigmoid()
+        eager = EAGER
     seen_at = None
     is_each_eager_after = True
     for call in range(64):
@@ -639,7 +653,8 @@ with CrucibleNative() as ctx:
             seen_at = call
         elif seen_at is not None:
             with ctx.unrecorded():
-                is_each_eager_after = is_each_eager_after and torch.equal(result, eager)
+                is_each_eager_after = (is_each_eager_after and torch.equal(result, eager)
+                                       and result.requires_grad == eager.requires_grad)
     print(f"a follow sees the change within every calls: {seen_at is not None and seen_at < follow.every}",
           flush=True)
     print(f"each result after the divergence is eager: {is_each_eager_after}", flush=True)
@@ -647,6 +662,8 @@ with CrucibleNative() as ctx:
     print(f"the follow reports a defect: {len(errors) == 1}", flush=True)
 print("the child ended", flush=True)
 """
+GAP_LINES = ("the first plan warns one time: True", "a follow sees the change within every calls: True",
+             "each result after the divergence is eager: True", "the follow reports a defect: True")
 
 NUMBER = PRELUDE + """
 class Net(Linear):
@@ -1697,8 +1714,10 @@ CASES = {
         "    return Counting()\n\nmodel = make()"),
     "write of a counter": state_refusal("COUNTS['calls'] += 1\nreturn self.lin(x) * 2.0", "wrote the global COUNTS",
                                         "COUNTS = {'calls': 0}\nmodel = Net()"),
-    "gap": (GAP, ("the first plan warns one time: True", "a follow sees the change within every calls: True",
-                  "each result after the divergence is eager: True", "the follow reports a defect: True")),
+    "gap": (gap_source("self.lin(x).relu() if math.pi > 3.0 else self.lin(x).sigmoid()",
+                       "model.lin(inputs).sigmoid()"), GAP_LINES),
+    "gap in the gradient": (gap_source("self.lin(x).relu().requires_grad_(math.pi <= 3.0)",
+                                       "model.lin(inputs).relu().requires_grad_()"), GAP_LINES),
     "eager after": (EAGER_AFTER, ("three divergences in a row: True", "the module then runs eagerly: True",
                                   "the reason counts the follows: True")),
     "line of an operator": refused_line("y = y * 2.0\nif y.sum() > 0:\n    y = y + 1.0", 3),

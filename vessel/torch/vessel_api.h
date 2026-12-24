@@ -488,7 +488,9 @@ enum {
     CRUCIBLE_REPLAY_BINDING = 4,
     // The followed forward returned something other than one tensor of the
     // class torch.Tensor that is a known value of the region, such as a tuple,
-    // a dict, a parameter or a tensor that the module kept.
+    // a dict, a parameter or a tensor that the module kept.  Or the tensor
+    // requires a gradient, or it is a view of a parameter, of a buffer or of an
+    // argument: a replay gives a tensor with no link to autograd and to a base.
     CRUCIBLE_REPLAY_OUTPUT = 5,
     // The call is a part of an iteration that began before it, such as the
     // forward of a teacher in a training loop, so its ops belong to the region

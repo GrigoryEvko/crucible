@@ -2017,7 +2017,8 @@ struct BoundSources {
 // The tensor that the followed forward returned: the slot of its storage and
 // its view.  is_known is false for a result that no op of the region gave
 // (Vigil::find_watched_slot), such as a tuple, a dict, a parameter or a tensor
-// that the module kept from an earlier call.
+// that the module kept from an earlier call, and for a tensor that requires a
+// gradient, because a replay gives none that does.
 struct ReturnedTensor {
     crucible::TensorMeta view{};
     uint32_t slot = 0;
@@ -2906,11 +2907,15 @@ static void list_released_values(CopiedRegion const& region, BoundSources& sourc
 // or outside of the record.  Two tensors of the storage give AMBIGUOUS, such
 // as a buffer that views a parameter.  Each argument of the call must be a
 // source.  returned must be a value of the region, and a result that is none
-// gives OUTPUT.  live_key_of gives the key of the address that the Vigil gives
-// for a slot, storage_at the storage key of the tensor at a position of the
-// call, and facts_at its facts.  The call holds n_bound parameters and
-// buffers, then its arguments, n_tensors in all.  Linear in the inputs of the
-// ops times the tensors of the call and the views of one slot.
+// gives OUTPUT.  So does a view of a tensor of the call: eager gives a view that
+// shares the version counter of its base, and the view of a replay has a counter
+// of its own, so autograd would not see a later write into the base.
+//
+// live_key_of gives the key of the address that the Vigil gives for a slot,
+// storage_at the storage key of the tensor at a position of the call, and
+// facts_at its facts.  The call holds n_bound parameters and buffers, then its
+// arguments, n_tensors in all.  Linear in the inputs of the ops times the
+// tensors of the call and the views of one slot.
 template <class LiveKeyOf, class StorageAt, class FactsAt>
 [[nodiscard]] static uint32_t
 bind_sources_with(CopiedRegion const& region, uint32_t n_bound, uint32_t n_tensors, ReturnedTensor const& returned,
@@ -2931,6 +2936,8 @@ bind_sources_with(CopiedRegion const& region, uint32_t n_bound, uint32_t n_tenso
         .value_count = 0,
         .result_value = 0};
     RegionValues values{alloc, region.slot_count, input_total + output_total};
+    // True when the returned tensor views the storage of a tensor of the call.
+    bool is_returned_outside = false;
     const uint32_t n_args = n_tensors - n_bound;
     ::fixy::HeapArray<uint8_t> is_arg_used =
         ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<uint8_t>::of_width(n_args), uint8_t{0});
@@ -2969,6 +2976,7 @@ bind_sources_with(CopiedRegion const& region, uint32_t n_bound, uint32_t n_tenso
             if ((facts.place.scalars.grad_bits & grad_state::HAS_TANGENT) != 0) return CRUCIBLE_REPLAY_BINDING;
             const bool is_bound = found < n_bound;
             if (!is_bound) is_arg_used.set(found - n_bound, uint8_t{1});
+            is_returned_outside = is_returned_outside || slot == returned.slot;
             const uint32_t value = values.add(slot, view);
             op_values.inputs.set(tensor_index(position), value);
             bound.sources.set(bound.count,
@@ -2988,7 +2996,7 @@ bind_sources_with(CopiedRegion const& region, uint32_t n_bound, uint32_t n_tenso
     for (uint8_t const is_used : is_arg_used) {
         if (is_used == 0) return CRUCIBLE_REPLAY_BINDING;
     }
-    if (!returned.is_known || returned.slot >= region.slot_count) return CRUCIBLE_REPLAY_OUTPUT;
+    if (!returned.is_known || is_returned_outside || returned.slot >= region.slot_count) return CRUCIBLE_REPLAY_OUTPUT;
     CRUCIBLE_LET_ELSE(result_value, values.find(returned.slot, returned.view), uint32_t{CRUCIBLE_REPLAY_OUTPUT});
     bound.result_value = result_value;
     bound.value_count = values.count();
@@ -3756,12 +3764,13 @@ static void drop_plan(PlanPlace place) noexcept {
 
 // What the watch of the followed forward tells of the tensor that the
 // forward returned: the slot that holds its storage, and its view.  An
-// undefined tensor stands for a result that is no plain tensor.  Linear in
-// the outputs of the region.
+// undefined tensor stands for a result that is no plain tensor.  A tensor with a
+// function of autograd requires a gradient too.  Linear in the outputs of the
+// region.
 [[nodiscard]] static ReturnedTensor returned_tensor_of(at::Tensor const& returned, crucible::Vigil& vigil,
                                                        crucible::VigilFgCtx const& fg) {
     ReturnedTensor facts{};
-    if (!returned.defined() || !fill_meta(facts.view, returned)) return facts;
+    if (!returned.defined() || returned.requires_grad() || !fill_meta(facts.view, returned)) return facts;
     for (crucible::SlotId const slot : vigil.find_watched_slot(fg, crucible::storage_key(facts.view))) {
         facts.slot = slot.raw();
         facts.is_known = true;

@@ -7,9 +7,10 @@
 //       parameters and the buffers bound, the tensor arguments args and the
 //       object returned that the last followed forward gave.  A returned
 //       object that is no tensor of the class torch.Tensor, or that no op of
-//       the armed forward gave, gives OUTPUT.  has_drawn tells whether that
-//       forward changed the state of the default generator of the CPU, and an
-//       op that can draw then gives RANDOM.
+//       the armed forward gave, gives OUTPUT.  So does a tensor that requires a
+//       gradient, and a view of a tensor of bound or of args.  has_drawn tells
+//       whether that forward changed the state of the default generator of the
+//       CPU, and an op that can draw then gives RANDOM.
 //       pinned is the pinned Python state of the bound module that a replay
 //       skips, the tuple (dicts, globals, types, functions, cells, objects,
 //       sets).
@@ -119,6 +120,14 @@
 //   - A side effect of the forward, such as print.  Only an eager call has it.
 //   - A result that the forward makes under its own inference mode.  A replay
 //     gives an ordinary tensor with the same bits.
+//   - The base of a returned view of a tensor that the forward itself made.  A
+//     replay gives a tensor with the same bits and no base.  So a write into it
+//     with grad mode on runs, where PyTorch raises an error for a view that
+//     no_grad made.
+//
+//   The prepare refuses a result that requires a gradient, and a view of a
+//   parameter, of a buffer or of an argument.  The follow compares whether the
+//   two results require a gradient.
 //
 // The module assumes the GIL: the counts, the watches and the plans have no
 // lock.  A free-threaded interpreter refuses the import.  A refused handle

@@ -3399,7 +3399,10 @@ class CrucibleNative:
         verified forward returned.  So a forward that returns a tuple, a dict,
         a parameter or a tensor that no op of the forward gave has the outcome
         OUTPUT and no plan, and after UNKNOWN_RESULTS_TO_EAGER of them in a
-        row the module runs eagerly for the rest of the session.
+        row the module runs eagerly for the rest of the session.  So does one
+        that returns a tensor that requires a gradient, or a view of a weight
+        or of an argument, because a replay gives a tensor with no link to
+        autograd.
         The end of the session gives model its forward back and drops the
         plan.
 
@@ -3697,7 +3700,8 @@ class CrucibleNative:
                 unknown_results_in_row[0] += 1
                 if unknown_results_in_row[0] >= UNKNOWN_RESULTS_TO_EAGER:
                     refuse(Refusal(f"the forward returns an object of {type(result).__name__}, and a replay gives one "
-                                   f"tensor of the class torch.Tensor with no attribute, which one of its ops gave"))
+                                   f"tensor of the class torch.Tensor with no attribute and no gradient, which one of "
+                                   f"its ops gave and which is no view of a weight or of an argument"))
             else:
                 unknown_results_in_row[0] = 0
             if outcome in REFUSED_OP_REASONS:
@@ -3804,8 +3808,9 @@ class CrucibleNative:
             The replay runs first.  An outcome other than DONE, such as STALE
             after a write to a watched dict, is no follow: the call counts the
             outcome and verifies, as a call off the schedule does.  Else the
-            eager forward must give the bits of the replay, and the counts of
-            the Vigil must say nothing against the plan (keeps_plan).  The
+            eager forward must give the bits of the replay, require a gradient
+            only when the replay does, and the counts of the Vigil must say
+            nothing against the plan (keeps_plan).  The
             compare runs unrecorded, so its ops do not reach the Vigil.  The
             eager result is the result of the call.  A divergence drops the
             plan, and after FOLLOW_DIVERGENCES_TO_EAGER of them in a row the
@@ -3840,7 +3845,8 @@ class CrucibleNative:
                 refuse(Refusal("the forward draws random numbers and puts the state of the generator back, which a "
                                "replay does not do"))
                 return result
-            is_same = isinstance(result, torch.Tensor) and keeps_plan(region, before, vessel.status(self._handle))
+            is_same = (isinstance(result, torch.Tensor) and result.requires_grad == replayed.requires_grad
+                       and keeps_plan(region, before, vessel.status(self._handle)))
             if is_same:
                 with self.unrecorded():
                     is_same = same_bits(replayed, result)
