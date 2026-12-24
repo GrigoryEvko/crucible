@@ -532,8 +532,8 @@ private:
     // constructor mints the box with the allocation capability of its caller.
     alignas(64)::foundation::alloc::PageBox<Slots> slots_;
 
-    // The word on which the consumer parks with no deadline when the ring is
-    // empty (fixy/concurrent/ParkWord.h).  The producer reads it with one load
+    // The word on which the consumer parks until the ring holds the entries that
+    // it waits for (fixy/concurrent/ParkWord.h).  The producer reads it with one load
     // after each publish of the head, on its own cache line, which only a park
     // or a wake writes.
     alignas(64)::fixy::concurrent::ParkWord park_;
@@ -700,42 +700,58 @@ public:
             [] noexcept { return ReservedEnd::full; });
     }
 
-    // Parks the consumer with no deadline while the ring holds no published
-    // entry and stop() does not hold (fixy/concurrent/ParkWord.h, the
-    // protocol).  Each publish of the producer reads the word of the park,
-    // and a cause that no publish carries, such as a stop, ends the park
-    // through wake_consumer.  The end tells whether the consumer waited, and
-    // whether a notifier paid a futex wake that the test of the consumer
-    // raced (ParkEnd of fixy/concurrent/ParkWord.h).
+    // A count of entries that a park of the consumer waits for.
+    using ParkEntries = ::foundation::core::Ranged<1, CAPACITY>;
+
+    // What ends a park of the consumer: the count of the entries that wait in
+    // the ring, and the deadline, or none.  Entries before the count wait in
+    // the ring until the park ends, so a park for more than one entry takes a
+    // deadline, or each cause that cannot wait calls wake_consumer.
+    struct ParkBound {
+        ParkEntries entries = ParkEntries::constant<1>();
+        ::fixy::Option<::fixy::futex::Deadline> deadline = ::fixy::none;
+    };
+
+    // Parks the consumer while the ring holds fewer published entries than the
+    // bound names, its deadline did not pass, and stop() does not hold
+    // (fixy/concurrent/ParkWord.h, the position).  Each publish of the producer
+    // reads the word of the park, and only the publish that reaches the count
+    // wakes the consumer.  A cause that no publish carries, such as a stop,
+    // ends the park through wake_consumer.  The end tells whether the consumer
+    // waited, and whether a notifier paid a futex wake that the test of the
+    // consumer raced (ParkEnd of fixy/concurrent/ParkWord.h).
     template <class Ctx, class Stop>
         requires ::fixy::concurrent::CtxMayParkOnWord<Ctx>
     [[nodiscard]] static ::fixy::concurrent::ParkEnd park_consumer(Consumer& consumer, Ctx const& ctx,
-                                                                   Stop&& stop) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+                                                                   ParkBound const& bound, Stop&& stop) noexcept
+        CRUCIBLE_NO_THREAD_SAFETY {
         TraceRing& ring = *consumer.owner_;
-        uint64_t const own_tail = consumer.state_.own_tail.get();
-        return ring.park_.park_unless(
-            ctx, [&ring, own_tail, &stop]() noexcept { return ring.head_.get() != own_tail || stop(); });
+        uint64_t const position = consumer.state_.own_tail.get() + bound.entries.raw();
+        return ring.park_.park_at(
+            ctx, ::foundation::os::WakePosition{position}, bound.deadline,
+            [&consumer, &bound, &stop]() noexcept { return has_published_entries(consumer, bound.entries) || stop(); });
     }
 
-    // True when the ring holds a published entry that the consumer did not
-    // take: the test of the spin of the consumer before its park.  The read
+    // True when the ring holds at least so many published entries that the
+    // consumer did not take: the test of a consumer before its park.  The read
     // of the head acquires, as the test of park_consumer does.
-    [[nodiscard]] static bool has_published_entry(Consumer const& consumer) noexcept CRUCIBLE_NO_THREAD_SAFETY {
-        return consumer.owner_->head_.get() != consumer.state_.own_tail.get();
+    [[nodiscard]] static bool has_published_entries(Consumer const& consumer, ParkEntries entries) noexcept
+        CRUCIBLE_NO_THREAD_SAFETY {
+        return consumer.owner_->head_.get() - consumer.state_.own_tail.get() >= entries.raw();
     }
 
     // Wakes a parked consumer for a cause that the caller stored first, such
     // as a stop, from any thread.
     void wake_consumer() const noexcept { park_.wake(); }
 
+    // The futex wakes that the notifiers of the consumer paid, for a test
+    // (count_wakes of fixy/concurrent/ParkWord.h).
+    [[nodiscard]] uint32_t consumer_wakes() const noexcept { return park_.count_wakes(); }
+
     // The parks of the consumer that passed their test and waited, for a test
     // that records an op only after the consumer sleeps (count_sleeps of
     // fixy/concurrent/ParkWord.h).
     [[nodiscard]] uint32_t consumer_sleeps() const noexcept { return park_.count_sleeps(); }
-
-    // The futex wakes that the notifiers of the consumer paid, for a test
-    // (count_wakes of fixy/concurrent/ParkWord.h).
-    [[nodiscard]] uint32_t consumer_wakes() const noexcept { return park_.count_wakes(); }
 
     // The seed of the word of the parked consumer, for a second parked word of
     // the owner of the ring (fixy/concurrent/ParkWord.h, the seed).
@@ -937,14 +953,16 @@ private:
         ring.head_.advance_sole_writer_by_wide_step(prove_head_writer_(), producer.state_.own_head,
                                                     ::fixy::WideStep<1>::one());
         // The light side of the parked consumer: one load of its word after
-        // the publish, and the cold wake only when the consumer parks.  The
-        // wake is the one system call of the record path.  Only the first
-        // record after the drain parks pays it, with one futex wake, and no
-        // other record does.  The drain spins kRecordPathWakeWeight wake
-        // costs before it parks (src/BackgroundThread.cpp), so a stream of
-        // ops that come some microseconds apart finds the drain awake, and
-        // the drain counts the wakes of the records (drain_record_wakes).
-        ring.park_.notify();
+        // the publish, one compare of the head with the position of the park
+        // while the consumer parks, and the cold wake only when the head
+        // reached that position.  The wake is the one system call of the
+        // record path.  A drain that takes ops parks for some hundred ops, and
+        // an idle drain parks for one op (DrainWait of
+        // src/BackgroundThread.cpp).  So only the first op after a pause and
+        // the op that fills such a run pay a futex wake, and the drain counts
+        // those wakes (drain_record_wakes).  The head is the copy of the
+        // producer, so the compare loads no line of the consumer.
+        ring.park_.notify_at(::foundation::os::WakePosition{producer.state_.own_head.get()});
     }
 
     // The proofs of the writers of the two counters.  The doors of a side

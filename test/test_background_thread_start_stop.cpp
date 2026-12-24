@@ -236,12 +236,13 @@ void test_start_again_continues_the_stream() {
                                     && "the second start moved the cursor of the log");
 }
 
-// Sleeps for ten polls, a time longer than the spin of a stage, so each stage
-// of an idle pipeline parks with no deadline before the sleep ends.
+// Sleeps for 30 polls, a time longer than the spin of a stage and the longest
+// wait of the drain stage for more ops, so each stage of an idle pipeline parks
+// with no deadline before the sleep ends.
 void sleep_past_the_spin() {
     const fixy::TestRunnerCtx runner{foundation::effects::testing::test()};
     const auto pause = fixy::time::mint_bounded_sleep<kPollNanos>(runner);
-    for (uint32_t poll = 0; poll < 10; ++poll)
+    for (uint32_t poll = 0; poll < 30; ++poll)
         (void)pause.sleep_for(kPollNanos);
 }
 

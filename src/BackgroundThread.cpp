@@ -14,6 +14,7 @@
 #include <crucible/CKernel.h>
 #include <crucible/HostPurgeTurn.h>
 #include <crucible/SchemaTable.h>
+#include <crucible/ValidatedOp.h>
 #include <fixy/Core.h>
 #include <fixy/Refined.h>
 #include <fixy/concurrent/ChannelEnd.h>
@@ -79,20 +80,23 @@ struct GraphPublishTag {};
 // each core: a PAUSE takes from about 10 cycles to about 140 cycles across
 // x86_64 cores.  80 microseconds are about 2048 pauses of an AMD Zen 4 core.
 // The end of the spin decides only when the stage parks, and each item comes
-// out of its channel in the same order.  No stage waits with a deadline:
+// out of its channel in the same order.  Only the drain stage waits with a
+// deadline:
 //   - The drain stage spins kRecordPathWakeWeight wake costs on the engine of
 //     foundation/os/WaitEngine.h, and then it parks on the word of the trace
-//     ring (TraceRing::park_consumer, fixy/concurrent/ParkWord.h).  The record
-//     of each op reads that word with one load after its publish, and only
-//     the record that finds the stage parked makes a system call, which wakes
-//     it.  The drain counts such wakes (BackgroundThread::drain_record_wakes).
+//     ring (TraceRing::park_consumer, fixy/concurrent/ParkWord.h).  While ops
+//     come, it parks for kWaitOps ops with a deadline, and an idle drain parks
+//     for one op with none (DrainWait).  The record of each op reads the word
+//     with one load after its publish, and only the record that reaches the
+//     position of the park makes a system call, which wakes the stage.  The
+//     drain counts such wakes (BackgroundThread::drain_record_wakes).
+//   - The exit of a forward and a flush ask the drain stage for the ops of the
+//     ring, and they wake it at once (BackgroundThread::ask_drain_).
 //   - The detect stage and the build stage receive with receive_waiting of
 //     StagePolicy, so they park until the stage before them pushes or closes.
 //   - The publish stage parks on publish_park_ of BackgroundThread.  The build
 //     stage notifies the word after each push and after its close, and the post
 //     of an owner job notifies it after the post.
-//   - The exit of a forward asks the drain stage for its ops, and it wakes the
-//     stage at once (BackgroundThread::ask_drain_).
 //   - A stop wakes the drain stage (BackgroundThread::signal_stop), and the
 //     close of each stage wakes the stage after it.
 // A producer stage that finds its output channel full parks by StagePolicy
@@ -104,19 +108,17 @@ struct GraphPublishTag {};
 // a count that no notify reaches.  Each door takes the context of its stage,
 // which the stage gives to its body (fixy/concurrent/StageShape.h).
 //
-// The drain stage parks only after a spin that found no op, so a steady
-// stream of records, whose ops come less than the spin of the drain apart,
-// never meets a park.  A burst that starts in a park wakes
-// the stage at its first record, and it fills the ring only for the time of
-// the wake of a thread.  A foreground that records one op in each 10 ns puts
-// 6500 ops into the ring in 65 microseconds, a tenth of the CAPACITY of the
-// ring.  But the scheduler can run the drain stage late when each core has
-// work.  A burst of more than CAPACITY ops then meets a full ring, and the
-// ring refuses the ops past it.  A refused op is the degrade path of the
-// record.  The op leaves no mark in the ring, so the stream that the detect
-// stage reads has a gap.  The pipeline builds no region that holds the gap,
-// and the whole iterations after it give regions again
-// (test_background_thread_refused_ops).
+// A steady stream of records wakes the drain stage at most one time for
+// kWaitOps ops.  A burst wakes the stage at one of its first kWaitOps
+// records, and it fills the ring only for the time of the wake of a thread.  A
+// foreground that records one op in each 10 ns puts 6500 ops into the ring in
+// 65 microseconds, a tenth of the CAPACITY of the ring.  But the scheduler can
+// run the drain stage late when each core has work.  A burst of more than
+// CAPACITY ops then meets a full ring, and the ring refuses the ops past it.
+// A refused op is the degrade path of the record.  The op leaves no mark in the
+// ring, so the stream that the detect stage reads has a gap.  The pipeline
+// builds no region that holds the gap, and the whole iterations after it give
+// regions again (test_background_thread_refused_ops).
 //
 // The wait policy of a stage: a spin of 80 microseconds, then a park.  The
 // load context of each stage owns Block and Nondet, so it takes the policy.
@@ -164,12 +166,12 @@ private:
 namespace {
 
 // The weight of the record path in the spin of the drain stage (the wake
-// weight of foundation/os/WaitBudget.h).  A record that finds the drain
-// parked pays the futex wake on the record path, and the ops of PyTorch come
-// 5 to 20 microseconds apart.  A spin of one wake cost, about 3
-// microseconds, would park the drain between most such ops.  So the drain
-// spins 32 wake costs, about 96 microseconds at the default wake cost, before
-// it parks.  The drain counts the wakes of the records
+// weight of foundation/os/WaitBudget.h).  A drain with a core of its own takes
+// each op at once while it spins, and the ops of PyTorch come 5 to 20
+// microseconds apart.  A spin of one wake cost, about 3 microseconds, would end
+// between most such ops.  So the drain spins 32 wake costs, about 96
+// microseconds at the default wake cost, before it parks for kWaitOps ops.  The
+// drain counts the wakes of the records
 // (BackgroundThread::drain_record_wakes), so a measure can set the weight
 // again.
 inline constexpr ::foundation::os::WakeWeight kRecordPathWakeWeight{std::uint32_t{32}};
@@ -191,6 +193,64 @@ inline constexpr ::foundation::os::WakeWeight kRecordPathWakeWeight{std::uint32_
                                ::foundation::os::tick_rate_of_process(nondet));
                        });
 }
+
+// The most time that an op waits in the ring for more ops.  Each end of a park
+// costs one round of wakes through the four stages, some tens of microseconds
+// of processor time, so one round in each millisecond is some percent of a
+// core.  A program with no exit of a forward gets its region later by at most
+// this time and the wake of the drain.
+inline constexpr uint64_t kOpAgeLimitNanos = 1000000;
+
+// The most ops that wait in the ring for a drain that takes ops.  Ops that all
+// hold the most tensors then fill at most one segment of the metadata log.
+// That is half of the smallest log, and it is less than the lead of the
+// provisioner of the log, so no wait of the drain fills the log or passes its
+// resident part.  A larger count saves no wake at a pace of 2 microseconds an
+// op or more, because the age limit ends the wait first, and a fast program
+// gets its regions later, because the stages start later.
+inline constexpr uint32_t kWaitOps = 512;
+static_assert(uint64_t{kWaitOps} * kMaxOpRecords <= MetaLog::SEGMENT_RECORDS
+                  && MetaLog::SEGMENT_RECORDS <= MetaLog::MIN_CAPACITY / 2,
+              "the ops of one wait of the drain fill at most half of the smallest metadata log");
+
+// The wait of the drain stage after a pop.
+//   ops come    kWaitOps ops, or kOpAgeLimitNanos.  A slow program then pays one
+//               round of the four stages for many ops, and its records pay no
+//               wake.  A burst wakes the stage at its kWaitOps-th op, so the ring
+//               keeps the rest of its room for the time of that wake
+//   idle        one op, with no deadline.  A drain is idle when its last pop
+//               found no op and no ask, so a program that pauses for longer
+//               than the age limit pays one wake at its next op, and a program
+//               that records nothing costs no processor time
+class DrainWait {
+public:
+    // A test that fixes the budget of the drain gets waits with no deadline, so
+    // no clock ends a wait of that test.
+    explicit DrainWait(bool has_deadline) noexcept : has_deadline_{has_deadline} {}
+
+    // The entries that end a wait.
+    [[nodiscard]] static TraceRing::ParkEntries entries(bool takes_one) noexcept {
+        return takes_one ? TraceRing::ParkEntries::constant<1>() : TraceRing::ParkEntries::constant<kWaitOps>();
+    }
+
+    // The bound of one park.  A clock that does not read gives a park for one
+    // op, so no op waits with no bound.  Complexity: one read of the clock.
+    [[nodiscard]] TraceRing::ParkBound bound(auto const& ctx, bool is_idle) const noexcept {
+        if (is_idle || !has_deadline_) return {.entries = entries(is_idle), .deadline = ::fixy::none};
+        return ::fixy::futex::Deadline::after(
+                   ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(ctx),
+                   ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx),
+                   kOpAgeLimitNanos)
+            .match(
+                [](::fixy::futex::Deadline deadline) noexcept {
+                    return TraceRing::ParkBound{.entries = entries(false), .deadline = ::fixy::some(deadline)};
+                },
+                [](::foundation::os::Errno) noexcept { return TraceRing::ParkBound{}; });
+    }
+
+private:
+    bool has_deadline_ = true;
+};
 
 }  // namespace
 
@@ -1112,12 +1172,12 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
         owner.drain_budget_, can_spin,
         ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx));
 
-    // After its spin, the stage parks on the word of the ring with no deadline
-    // (TraceRing::park_consumer).  A record wakes it, and an ask (ask_drain_) or
-    // a stop (signal_stop) wakes it, so the stage reads the request at once.
-    // The stage opens the consumer side of the ring for each pop, each test and
-    // each park with its proof, which lives for the loop on the thread of the
-    // stage.
+    // After its spin, the stage parks on the word of the ring
+    // (TraceRing::park_consumer), for the bound of the wait of the drain
+    // (DrainWait).  The record that reaches the bound wakes it, and an ask
+    // (ask_drain_) or a stop (signal_stop) wakes it at once.  The stage opens
+    // the consumer side of the ring for each pop, each test and each park
+    // with its proof, which lives for the loop on the thread of the stage.
     TraceRingSide& ring_side = *owner.ring_;
     DrainStage const stage{};
     auto const pop = [&](BgTraceBatch& into) noexcept {
@@ -1125,33 +1185,43 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
             return detail::bg_pipeline::pop_trace_batch(ring, into);
         });
     };
-    // A cause that no record carries: a stop, or an ask that the stage did not
-    // answer.  asks_taken is the count of the asks that the stage answered.
+    // The state of the wait between two pops.  An idle drain found no op and
+    // no ask.  asks_taken is the count of the asks that the stage answered.
+    bool is_idle = false;
     uint64_t asks_taken = 0;
+    const detail::bg_pipeline::DrainWait wait{owner.drain_budget_.is_none()};
+    // A cause that no record carries: a stop, or an ask that the stage did not
+    // answer.
     ::fixy::handle::OneShotFlag const& stop = owner.stop_requested;
     ::fixy::Atomic<uint64_t> const& asks = owner.drain_asks_;
     auto const is_called = [&stop, &asks, &asks_taken]() noexcept {
         return stop.peek() || asks.load_acquire() != asks_taken;
     };
-    // The test of the spin and of each park: a published entry, or a call.
-    auto const has_work = [&ring_side, &stage, &is_called]() noexcept {
-        return is_called() || ring_side.with_end(stage, [](TraceRing::Consumer& ring) noexcept {
-            return TraceRing::has_published_entry(ring);
+    // The test of the spin and of each park: the entries that the stage waits
+    // for, or a call.  A stage that spins takes the first entry.
+    const bool takes_each_op = budget.spin_ticks().raw() != 0;
+    auto const has_work = [&ring_side, &stage, &is_called, &is_idle, takes_each_op]() noexcept {
+        TraceRing::ParkEntries const entries = detail::bg_pipeline::DrainWait::entries(is_idle || takes_each_op);
+        return is_called() || ring_side.with_end(stage, [entries](TraceRing::Consumer& ring) noexcept {
+            return TraceRing::has_published_entries(ring, entries);
         });
     };
     // One park on the word of the ring.  A park that slept, or whose test
     // raced a wake (the race of a wake of fixy/concurrent/ParkWord.h), and
     // that ends with no call, cost a record one futex wake, so the stage
     // counts it (drain_record_wakes).  A record that races a call counts no
-    // wake.
-    auto const park = [&ring_side, &stage, &ctx, &is_called, &owner]() noexcept {
+    // wake.  The deadline of the bound ends the wait, and the stage then takes
+    // the ops that the ring holds.
+    auto const park = [&ring_side, &stage, &ctx, &is_called, &wait, &is_idle, &owner]() noexcept {
+        TraceRing::ParkBound const bound = wait.bound(ctx, is_idle);
         ::fixy::concurrent::ParkEnd const end =
-            ring_side.with_end(stage, [&ctx, &is_called](TraceRing::Consumer& ring) noexcept {
-                return TraceRing::park_consumer(ring, ctx, is_called);
+            ring_side.with_end(stage, [&ctx, &bound, &is_called](TraceRing::Consumer& ring) noexcept {
+                return TraceRing::park_consumer(ring, ctx, bound, is_called);
             });
-        bool const was_woken_by_a_record =
+        if (end == ::fixy::concurrent::ParkEnd::deadline_passed) return ::foundation::os::ParkOutcome::gave_up;
+        bool const was_woken =
             end == ::fixy::concurrent::ParkEnd::woken || end == ::fixy::concurrent::ParkEnd::raced_a_wake;
-        if (was_woken_by_a_record && !is_called()) static_cast<void>(owner.drain_record_wakes_.bump());
+        if (was_woken && !is_called()) static_cast<void>(owner.drain_record_wakes_.bump());
         return ::foundation::os::ParkOutcome::woke;
     };
     // The body of the frame of the batch: it fills the free rows of the batch
@@ -1171,18 +1241,19 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
         auto [count, filled] = ::fixy::with_mut(std::move(batch), fill);
         batch = std::move(filled);
         if (count < BATCH_SIZE) asks_taken = asks_now;
+        is_idle = count == 0 && !was_asked;
 
         // An ask gets a batch, also one with no op: the detect stage takes the
         // exit of a forward at the end of a batch.
-        if (count == 0 && !was_asked) {
-            // The spin of the budget, then the parks, until the ring holds an
-            // entry or a call holds (foundation/os/WaitEngine.h).
-            static_cast<void>(::foundation::os::WaitEngine::spin_then_park(budget, has_work, park));
-            continue;
+        if (!is_idle) {
+            detail::bg_pipeline::push_item(ctx, out, std::move(batch), can_spin);
+            batch = ::fixy::mint_box<BgTraceBatch>(alloc);
         }
 
-        detail::bg_pipeline::push_item(ctx, out, std::move(batch), can_spin);
-        batch = ::fixy::mint_box<BgTraceBatch>(alloc);
+        // The spin of the budget, then the parks, until the ring holds the
+        // entries of the wait, a deadline passes, or a call holds
+        // (foundation/os/WaitEngine.h).
+        static_cast<void>(::foundation::os::WaitEngine::spin_then_park(budget, has_work, park));
     }
 
     // The last batch of a run: the ops of the ring, and an ask that came before

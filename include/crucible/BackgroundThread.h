@@ -1611,8 +1611,10 @@ private:
     // reference can signal it.
     alignas(64) mutable ::fixy::handle::OneShotFlag stop_requested;
 
-    // The count of the asks of the drain stage.  The exit of a forward adds one
-    // ask after the producer published its ops and its mark.  The stage reads
+    // The count of the asks of the drain stage.  The stage waits for a run of
+    // ops while ops come (DrainWait of src/BackgroundThread.cpp).
+    // A caller that cannot wait, such as the exit of a forward or a flush,
+    // adds one ask after it published its ops and its mark.  The stage reads
     // the count before each pop, so a pop after an ask takes each op that the
     // ring held at the ask, and the stage sends a batch for each ask that it
     // reads, also one with no op.  The count is mutable, because a shared
@@ -1718,6 +1720,9 @@ public:
             return count_processed_ring_ops() >= target_produced
                 || pipeline_run_.load_acquire() != PipelineRun::running;
         };
+        // The drain stage can wait for more ops, so the flush asks it for the
+        // ops that the ring holds.
+        if (count_processed_ring_ops() < target_produced) ask_drain_();
         ::fixy::concurrent::wait_for<FlushPolicy>(ctx, processed_events_, is_settled);
         if (count_processed_ring_ops() >= target_produced) return ::fixy::Unit{};
         return ::fixy::err(FlushRefusal::pipeline_stopped);
@@ -1733,11 +1738,11 @@ public:
     }
 
     // The parks of the drain stage that a record ended.  Each one cost the
-    // record that found the drain parked one futex wake on the record path
-    // (TraceRing::commit_columns_), so the count over the ops of the ring is
-    // the count of the wakes of the record path for each op, the measure of
-    // the weight of the spin of the drain.  The count depends on the schedule
-    // of the threads, so the read takes the bare tag of Nondet.
+    // record that reached the position of the park one futex wake on the
+    // record path (TraceRing::commit_columns_), so the count over the ops of
+    // the ring is the count of the wakes of the record path for each op.  A
+    // park that an ask or a stop ended counts none.  The count depends on the
+    // schedule of the threads, so the read takes the bare tag of Nondet.
     [[nodiscard]] uint64_t drain_record_wakes(::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
         return drain_record_wakes_.get();
     }
@@ -3193,7 +3198,9 @@ public:
 
     // Fixes the budget of the spin of the drain stage for a test, before a
     // start: the test of the wakes of the record path gives the drain a spin
-    // that outlasts each gap of its producer.  The door takes a context that
+    // that outlasts each gap of its producer.  The waits of the drain then have
+    // no deadline, so no clock ends one: ops that wait for more ops wait for an
+    // ask, such as a flush, or for a stop.  The door takes a context that
     // owns Test, so no product code shortens or lengthens the spin of the
     // drain.  Each later start keeps the budget.
     template <class Ctx>
