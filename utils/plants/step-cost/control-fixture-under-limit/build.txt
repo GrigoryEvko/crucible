@@ -1,4 +1,4 @@
-# The last cold compile of one negative fixture ran 10 G user instructions, under the limit 45 G of the kind fixture.
+# The last cold compile of one negative fixture ran 10 G user instructions, below the limit of the kind fixture.
 # A second fixture took 16 s of user time with no instruction count, and no rule judges it.  The fixture driver gives
 # no finding.  A light compile gives the kind compile an input.
 format 1

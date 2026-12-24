@@ -61,7 +61,7 @@ format 1
 kind {KIND}
 compile CMakeFiles/lib.dir/small.cpp.o src/small.cpp cpu=1 instructions=1
 fixture neg_slow test/neg/slow.cpp user=19 system=1
-fixture neg_heavy test/neg/heavy.cpp user=1 system=0 instructions=70
+fixture neg_heavy test/neg/heavy.cpp user=1 system=0 instructions=90
 fixture neg_counted test/neg/counted.cpp user=19 system=1 instructions=10
 fixture neg_fast test/neg/fast.cpp user=1 system=0 instructions=1
 """
@@ -303,9 +303,9 @@ def fixture_cases(expect: testing.Expect) -> None:
         written = cost_budgets.budget_written("step-cost", context, empty, "a planted reason")
         values = {(key.kind, key.entity): (entry.value, entry.reason) for key, entry in written.base.items()}
         expect(
-            "step-cost writes a row of the kind fixture for the fixture over 60 G, and no row for a fixture with no "
-            "count",
-            values == {("fixture", "neg_heavy"): (70.0, "a planted reason")},
+            "step-cost writes a row of the kind fixture for the fixture over the limit, and no row for a fixture with "
+            "no count",
+            values == {("fixture", "neg_heavy"): (90.0, "a planted reason")},
         )
         again = cost_budgets.budget_written("step-cost", context, written, "a different reason")
         expect("a second write keeps the row of a fixture that the row keeps", again.base == written.base)
