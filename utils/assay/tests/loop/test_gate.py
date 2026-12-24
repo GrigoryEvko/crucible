@@ -3307,7 +3307,7 @@ def vessel_run_cases(expect: testing.Expect) -> None:
     if vessel is None:
         expect("this tree gives the preset vessel", False)
         return
-    named, other = gate.TORCH_VENVS
+    named, other, *rest = gate.TORCH_VENVS
     with tempfile.TemporaryDirectory(prefix="gate-vessel-") as work_text:
         work = Path(work_text)
         root = work / "repo"
@@ -3321,7 +3321,8 @@ def vessel_run_cases(expect: testing.Expect) -> None:
         )
         torch = root / named
         torch.mkdir()
-        (root / other).mkdir()
+        for name in (other, *rest):
+            (root / name).mkdir()
         notes = commit_change(root, "notes.txt", "a change of the notes\n")
         script = "vessel/torch/crucible_mode.py"
         moded = commit_change(root, script, "MODE = 1\n", "Change a script of the vessel")

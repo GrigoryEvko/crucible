@@ -1010,7 +1010,7 @@ ON_REQUEST = frozenset({"release"})
 # The preset of the vessel, the targets that the gate builds in its build, the label of the vessel tests, and the
 # prefix of the paths of the vessel (the vessel).  TORCH_DIR of the preset names a directory in one name of TORCH_VENVS
 # of the source tree, which holds the patched PyTorch.  The gate links each name, so a commit can move the preset from
-# one name to the other.
+# one name to a different one.
 VESSEL = "vessel"
 VESSEL_TARGETS = ("crucible_vessel", "crucible_dispatch", "crucible_vessel_tests", "crucible_vessel_modules")
 # The counted plugin rules that the vessel step checks over VESSEL_TARGETS, and whose reduce reads the vessel build
@@ -1045,7 +1045,7 @@ VESSEL_LIBRARY_RULES = ("artifact-symbols", "static-tls")
 VESSEL_UNREAD_LIBRARY_RULES = ("artifacts", "codegen-shapes")
 VESSEL_LABEL = "vessel"
 VESSEL_PREFIX = "vessel/"
-TORCH_VENVS = (".venv-torch", ".venv-torch-gen")
+TORCH_VENVS = (".venv-torch", ".venv-torch-gen", ".venv-torch-216")
 # The cache variable of the preset VESSEL that names the patched PyTorch, and the prefix of a path in the source tree.
 TORCH_DIR = "TORCH_DIR"
 SOURCE_DIR_PREFIX = "${sourceDir}/"

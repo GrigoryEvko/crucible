@@ -43,6 +43,7 @@ __pycache__/
 # no slash, so they also match the links that the gate puts in a warm tree.
 .venv-torch
 .venv-torch-gen
+.venv-torch-216
 
 # Recorded traces. The record scripts in vessel/torch/examples write .crtrace
 # files here. A trace is data from one run on one machine, not source.
