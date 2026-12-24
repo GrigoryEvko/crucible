@@ -842,7 +842,7 @@ inline constexpr std::uint64_t layout_name_id = has_stable_identity(Type) ? stab
     static_cast<void>(any_part_(plain, [&state](std::meta::info part) consteval {
         const bool is_base = std::meta::is_base(part);
         state = combine_ids(state, is_base ? layout_mark_base : layout_mark_member);
-        state = combine_ids(state, static_cast<std::uint64_t>(std::meta::offset_of(part).total_bits()));
+        state = combine_ids(state, bit_offset_of(part));
         if (!is_base) {
             state = combine_ids(state, std::meta::is_bit_field(part) ? std::meta::bit_size_of(part) : 0);
             state = combine_ids(state, std::meta::has_identifier(part) ? hash_name(read_identifier_chars(part))

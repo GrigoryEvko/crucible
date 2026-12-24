@@ -22,6 +22,20 @@ static_assert(!has_identifier_named(^^::, ""));
 static_assert(member_named_in(^^Named, std::meta::access_context::unprivileged(), "other") == ^^Named::other);
 static_assert(member_named_in(^^Named, std::meta::access_context::unprivileged(), "absent") == std::meta::info{});
 
+// The place of a base, of a member and of a bit-field that starts in the middle
+// of a byte.
+struct Placed : Named {
+    int low : 3 = 0;
+    int high : 5 = 0;
+    char last = 0;
+};
+static_assert(byte_offset_of(^^Named::count) == 0 && byte_offset_of(^^Named::other) == sizeof(int));
+static_assert(byte_offset_of(std::meta::bases_of(^^Placed, std::meta::access_context::unprivileged())[0]) == 0);
+static_assert(byte_offset_of(^^Placed::high) == sizeof(Named)
+              && bit_offset_of(^^Placed::high) == 8 * sizeof(Named) + 3);
+static_assert(bit_offset_of(^^Placed::last) == 8 * byte_offset_of(^^Placed::last)
+              && byte_offset_of(^^Placed::last) == sizeof(Named) + 1);
+
 // A local class of a function of the base is a class of the base too.
 consteval std::meta::info local_class_of_the_base() {
     struct Local {};

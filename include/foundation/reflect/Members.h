@@ -18,12 +18,17 @@
 //                                          in the namespace foundation or
 //                                          fixy, or in a namespace inside
 //                                          them
+//   byte_offset_of(part)                   the whole bytes of a class before a
+//                                          base or a data member of it
+//   bit_offset_of(part)                    the same place in bits, which also
+//                                          tells the start of a bit-field
 //
 // A visitor that gives false for each member visits each member, so a reader
 // that collects reads the scope through find_member too.  A namespace has no
 // access control, so an access context sees each member of a namespace.
 // Complexity: linear in the members of the scope.
 
+#include <cstddef>
 #include <meta>
 
 namespace foundation::reflect {
@@ -75,6 +80,16 @@ template <class Name>
     }
     return std::meta::is_namespace(outermost)
         && (has_identifier_named(outermost, "foundation") || has_identifier_named(outermost, "fixy"));
+}
+
+// The place of a base or of a data member in its class.  std::meta gives the
+// place as a signed number, and no part lies before its class, so the bits of
+// the number are its value as a size.  A virtual base has no such place.
+[[nodiscard]] consteval std::size_t byte_offset_of(std::meta::info part) {
+    return __builtin_bit_cast(std::size_t, std::meta::offset_of(part).bytes);
+}
+[[nodiscard]] consteval std::size_t bit_offset_of(std::meta::info part) {
+    return __builtin_bit_cast(std::size_t, std::meta::offset_of(part).total_bits());
 }
 
 // The walk of the parameters of a function, in their order.  Complexity:

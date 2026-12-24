@@ -178,10 +178,9 @@ namespace detail {
     return std::meta::type_of(std::meta::bases_of(type, std::meta::access_context::unchecked())[index]);
 }
 
-// An offset is never negative.
 [[nodiscard]] consteval std::size_t base_offset_at(std::meta::info type, std::size_t index) {
-    return static_cast<std::size_t>(
-        std::meta::offset_of(std::meta::bases_of(type, std::meta::access_context::unchecked())[index]).bytes);
+    return ::foundation::reflect::byte_offset_of(
+        std::meta::bases_of(type, std::meta::access_context::unchecked())[index]);
 }
 
 [[nodiscard]] consteval std::size_t member_count(std::meta::info type) {
@@ -194,9 +193,8 @@ namespace detail {
 }
 
 [[nodiscard]] consteval std::size_t member_offset_at(std::meta::info type, std::size_t index) {
-    return static_cast<std::size_t>(
-        std::meta::offset_of(std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked())[index])
-            .bytes);
+    return ::foundation::reflect::byte_offset_of(
+        std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked())[index]);
 }
 
 [[nodiscard]] consteval bool member_is_bit_field_at(std::meta::info type, std::size_t index) {
