@@ -72,6 +72,7 @@
 //                     its map                  whose pages keep their address)
 //   NodeSpan          view                     none (the end and the moves     none         flow_kind       agrees
 //                                              give the span back)
+//   UnwrittenSpan     nothing                  none (zeroed takes an rvalue)   none         no_borrow       agrees
 //
 // Classes that own no storage
 //   A Link, a FrameLink and a BrandedView hold a borrow and own nothing.  A
@@ -253,6 +254,7 @@ using KeyedBlock = ::foundation::KeyedBytes<RowBrand, 64>;
 using Chunks = ::foundation::alloc::ChunkSource;
 using Span = ::foundation::alloc::ResidentSpan;
 using NodeSpanOwner = ::foundation::alloc::NodeSpan;
+using UnwrittenSpanOwner = ::foundation::alloc::UnwrittenSpan;
 
 // The instances of the classes that own no storage.
 using Arrow = Link<int, Family>;
@@ -581,6 +583,12 @@ static_assert(GivesView<NodeSpanOwner> && !GivesCursor<NodeSpanOwner> && !GivesE
               && !GivesMaskedElement<NodeSpanOwner>);
 static_assert(holds_row<NodeSpanOwner>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
 
+// An UnwrittenSpan gives no borrow of its bytes, which hold no value.  Its door zeroed
+// takes the span by an rvalue and gives a NodeSpan.
+static_assert(!GivesBorrowOut<UnwrittenSpanOwner>);
+static_assert(holds_row<UnwrittenSpanOwner>(LendClass::gives_nothing, StorageMark::bare, LendStep::no_borrow,
+                                            LendRule::agrees));
+
 // The classes that own no storage.  A Link and a FrameLink give the Ref that
 // they hold and a cursor of it, and a BrandedView gives the View that it
 // holds.  Each states no storage mark, and its end frees nothing.
@@ -601,7 +609,7 @@ using Roster =
     LendRoster<Words, Heap, Masked, FixedHeap, Frozen, Characters, KeyedWords, KeyedTable, KeyedLine, KeyedHeapLine,
                List, Map, Bytes, AnyBytes, Small, Grown, Seated, Segments, Live, Arena, Epochs, Unique, Bits, Boxed,
                Holed, Line, Table, PlainOption, NicheOption, OwningOption, EmptiedOption, PlainResult, OwningResult,
-               Sum, Frame, Windows, Parcel, Unwritten, KeyedBlock, Chunks, Span, NodeSpanOwner>;
+               Sum, Frame, Windows, Parcel, Unwritten, KeyedBlock, Chunks, Span, NodeSpanOwner, UnwrittenSpanOwner>;
 
 // The count of the owner states of the home namespace that no owner of the
 // roster covers.  An owner of the roster with no state on OwnerCore counts as

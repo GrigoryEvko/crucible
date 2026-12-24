@@ -138,8 +138,8 @@ pop_ready_block_(std::size_t bytes, std::size_t alignment) noexcept {
 
 // True when a slot holds the block of a request.  A slot keeps the bytes of
 // its last owner, so a zeroed door writes zero into them.  A larger block is a
-// span, and SpanSource::take promises zero in each byte of the request, also
-// for a span that an owner wrote and gave back (foundation/alloc/Spans.h).
+// span, which knows its old bytes, so its own zeroed take clears those alone
+// (zero and poison of foundation/alloc/Spans.h).
 [[nodiscard, gnu::always_inline]] inline bool is_slot_request_(std::size_t bytes, std::size_t alignment) noexcept {
     return rounded_request_(bytes, alignment).raw() <= ::foundation::alloc::kLargestSlotBytes;
 }
@@ -150,7 +150,8 @@ pop_ready_block_(std::size_t bytes, std::size_t alignment) noexcept {
 // the test of null, and -fharden-compares doubles the compound condition.
 [[nodiscard, gnu::always_inline]] inline void* take_zeroed_or_null_(std::size_t bytes, std::size_t alignment) noexcept {
     if (!is_slot_request_(bytes, alignment)) [[unlikely]] {
-        return take_or_null_(bytes, alignment);
+        return __builtin_bit_cast(
+            void*, ::foundation::alloc::detail::AmbientBlockDoor::take_zeroed_span(rounded_request_(bytes, alignment)));
     }
     void* const storage = take_or_null_(bytes, alignment);
     if (storage == nullptr) [[unlikely]] {
@@ -170,8 +171,13 @@ pop_ready_block_(std::size_t bytes, std::size_t alignment) noexcept {
 
 [[nodiscard, gnu::cold, gnu::noinline]] Result<void*, Refusal> ask_zeroed_storage_(std::size_t bytes,
                                                                                    std::size_t alignment) noexcept {
+    if (!is_slot_request_(bytes, alignment)) {
+        CRUCIBLE_TRY(first, ::foundation::alloc::detail::AmbientBlockDoor::take_zeroed_span_or_refusal(
+                                rounded_request_(bytes, alignment)));
+        return __builtin_bit_cast(void*, first);
+    }
     CRUCIBLE_TRY(storage, ask_storage_(bytes, alignment));
-    if (is_slot_request_(bytes, alignment)) zeroize_storage_(storage, bytes);
+    zeroize_storage_(storage, bytes);
     return storage;
 }
 

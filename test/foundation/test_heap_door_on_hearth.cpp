@@ -10,7 +10,9 @@
 //     zeroed block reads zero.
 //   - An owner writes each byte of a large block and gives it back, on its own
 //     thread or on another one.  The next zeroed block of the same span reads
-//     zero in each byte.
+//     zero in each byte.  So do the next bit set and the next buffer of a hash
+//     table.
+//   - A plain take of a span that an owner wrote writes no byte of it.
 //   - A block that one thread takes ends on another thread, a slot and a span.
 //   - A child of a fork ends the spans that its parent took.
 //   - After each test, the process holds no live span.
@@ -32,10 +34,12 @@
 
 #include <foundation/AlignedBytes.h>
 #include <foundation/Linear.h>
+#include <foundation/SwissTableBuffer.h>
 #include <foundation/alloc/HeapFront.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Spans.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/BitSet.h>
 #include <foundation/core/FixedHeapArray.h>
 #include <foundation/core/Grow.h>
 #include <foundation/core/Heap.h>
@@ -51,6 +55,7 @@
 #include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/heap/HeapScope.h>
+#include <foundation/heap/RawHeap.h>
 
 #include "limited_child.h"
 
@@ -221,9 +226,69 @@ void take_zeroed_from_a_written_span(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, block.size() == Bytes && bytes_not_zero(block) == 0);
 }
 
-// The door fills no zeroed block of more than 2 MiB, because the span source
-// promises zero in it.  An owner writes each byte of such a block and gives it
-// back.  The next zeroed block of the same span reads zero in each byte.
+// The bytes that the owners below take, and the words of them.
+constexpr std::size_t kSpanBytes = 3 * kUnitBytes;
+constexpr std::size_t kSpanWords = kSpanBytes / sizeof(std::uint64_t);
+
+// A plain take of a span that an owner wrote writes no byte: each word of the block
+// still holds the stamp.  A block that nobody wrote gives no read, so the test keeps the
+// address of the owner before.  A stack gives its last span first, so the block has that
+// address.
+void plain_door_writes_no_byte(TestRunnerCtx const& test) {
+    constexpr std::uint64_t kStampWord = 0x0101010101010101ULL * kStamp;
+    std::uint64_t start = 0;
+    {
+        alloc::NodeSpan span =
+            alloc::mint_node_span(alloc_of_test(), alloc::SpanRequest{core::ByteCount{kSpanBytes}, {}})
+                .expect("a span of the process");
+        core::fill(span.view(), kStamp);
+        start = span.address();
+    }
+    std::uint64_t const reused = spans_from_a_stack();
+    auto const block = ::foundation::mint_aligned_bytes(alloc_of_test(), alloc::BlockBytes<64>::constant<kSpanBytes>());
+    CRUCIBLE_TEST_ASSERT(test, spans_from_a_stack() == reused + 1 && block.size() == kSpanBytes);
+    std::size_t kept = 0;
+    for (std::size_t word = 0; word < kSpanWords; ++word) {
+        alloc::AddressWord const place{start + word * sizeof(std::uint64_t)};
+        kept += std::size_t{::foundation::heap::RawHeap::read_first_word(test.cap(), place) == kStampWord};
+    }
+    CRUCIBLE_TEST_ASSERT(test, kept == kSpanWords);
+}
+
+// The tag of the bit set of the test.
+struct SetTag final {};
+
+// The other owners that promise zeros, each one on a span that an owner wrote: the
+// empty set of a bit set, and a hash table buffer whose control bytes are empty and
+// whose slots are null.  Each take is a span from a stack.
+void owners_of_zeros_on_a_written_span(TestRunnerCtx const& test) {
+    using Count = core::Quantity<core::unit::Element, std::uint32_t>;
+    static_cast<void>(written_block<kSpanBytes>());
+    {
+        std::uint64_t const reused = spans_from_a_stack();
+        auto const set = core::mint_heap_bit_set<SetTag>(alloc_of_test(), Count{std::uint32_t{kSpanBytes * 8}});
+        CRUCIBLE_TEST_ASSERT(test, spans_from_a_stack() == reused + 1 && set.is_empty());
+    }
+    static_cast<void>(written_block<kSpanBytes>());
+    {
+        using Buffer = ::foundation::SwissTableBuffer<std::uint64_t>;
+        constexpr std::size_t kCapacity = std::size_t{1} << 19;
+        std::uint64_t const reused = spans_from_a_stack();
+        Buffer const buffer = Buffer::allocate(alloc_of_test(), kCapacity);
+        CRUCIBLE_TEST_ASSERT(test, spans_from_a_stack() == reused + 1 && buffer.alloc_bytes() > 2 * kUnitBytes);
+        std::uint64_t seen = 0;
+        for (std::uint64_t const slot : buffer.slots())
+            seen |= slot;
+        std::size_t empty = 0;
+        for (std::int8_t const control : buffer.ctrl())
+            empty += std::size_t{control == ::foundation::swiss_table_empty_control};
+        CRUCIBLE_TEST_ASSERT(test, seen == 0 && empty == kCapacity);
+    }
+}
+
+// The door fills no zeroed block of more than 2 MiB, because the span knows its
+// old bytes and clears those alone.  An owner writes each byte of such a block and
+// gives it back.  The next zeroed block of the same span reads zero in each byte.
 //   - The same thread gives the block back, and another thread does.
 //   - A smaller zeroed block of the same span comes between, so the bytes past
 //     it keep the stamp.  The next block of the whole span reads zero there.
@@ -258,7 +323,7 @@ void reuse_written_blocks(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, bytes_not_zero(slot) == 0 && live_spans() == spans);
 }
 
-// Runs the case above on a thread that stays on the CPU where this thread runs
+// Runs the cases above on a thread that stays on the CPU where this thread runs
 // at the call, so the kernel moves it to no other node.
 void written_blocks_come_back_zeroed(TestRunnerCtx const& test) {
     ::foundation::algebra::lattices::AffinityMask const one_cpu =
@@ -268,7 +333,10 @@ void written_blocks_come_back_zeroed(TestRunnerCtx const& test) {
     ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
     auto const values =
         ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{.affinity = one_cpu}, []() noexcept {
-            reuse_written_blocks(TestRunnerCtx{::foundation::effects::testing::test()});
+            TestRunnerCtx const own{::foundation::effects::testing::test()};
+            plain_door_writes_no_byte(own);
+            owners_of_zeros_on_a_written_span(own);
+            reuse_written_blocks(own);
             return true;
         }).expect("the host starts the thread of the test");
     CRUCIBLE_TEST_ASSERT(test, values.at(::fixy::index<0>()));

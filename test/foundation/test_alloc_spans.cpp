@@ -30,6 +30,9 @@
 //     table gives the error span_table_refused, and it keeps no mapping.
 //   - Eight threads map and unmap spans at the same time, and each fresh span
 //     finds the entry of its unit empty.
+//   - take_unwritten gives an UnwrittenSpan and writes no byte of a span from a
+//     stack.  Its count of the old bytes is the whole request there, and zero for a
+//     fresh span.  zeroed() gives a NodeSpan whose bytes read zero.
 
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Spans.h>
@@ -39,6 +42,7 @@
 #include <fixy/check/Check.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/heap/RawHeap.h>
 #include <foundation/os/MemoryLevel.h>
 #include <foundation/os/PageSource.h>
 #include <foundation/os/Poison.h>
@@ -405,6 +409,40 @@ void refused_unit_table_gives_an_error(TestRunnerCtx const& test) {
     pass(test, "  refused_unit_table_gives_an_error: PASSED\n");
 }
 
+// A plain take writes no byte.  The bytes of the owner before stay, and the span tells
+// how many of its bytes can be such ones.  zeroed() clears them, and a clear of a fresh
+// span has nothing to do.  An UnwrittenSpan gives its span back as a NodeSpan does.
+void plain_take_writes_no_byte(TestRunnerCtx const& test) {
+    constexpr std::uint64_t kOldWord = 0xA5A5A5A5A5A5A5A5;
+    ::foundation::effects::Test const grant = ::foundation::effects::testing::test();
+    // The words of the request that still hold the old word.  Complexity: linear in the bytes.
+    auto const old_words_in = [&grant](alloc::UnwrittenSpan const& span) noexcept {
+        std::size_t found = 0;
+        for (std::size_t offset = 0; offset < span.size().raw(); offset += sizeof(kOldWord)) {
+            alloc::AddressWord const place{std::uint64_t{span.address()} + offset};
+            found += std::size_t{::foundation::heap::RawHeap::read_first_word(grant, place) == kOldWord};
+        }
+        return found;
+    };
+    alloc::SpanSource source{fresh_registry()};
+    {
+        alloc::UnwrittenSpan fresh = source.take_unwritten(request_of(8 * kMiB)).expect("a span of 8 MiB");
+        CRUCIBLE_TEST_ASSERT(test, fresh.old_bytes().raw() == 0 && fresh.size().raw() == 8 * kMiB);
+        alloc::NodeSpan span = std::move(fresh).zeroed();
+        CRUCIBLE_TEST_ASSERT(test, reads_zero(span.view()));
+        core::fill(span.view(), std::uint8_t{0xA5});
+    }
+    for (std::size_t const bytes : core::FixedArray<std::size_t, 2>{8 * kMiB, 5 * kMiB}) {
+        alloc::UnwrittenSpan const again = source.take_unwritten(request_of(bytes)).expect("a span of the class");
+        CRUCIBLE_TEST_ASSERT(test, again.old_bytes().raw() == bytes);
+        CRUCIBLE_TEST_ASSERT(test, old_words_in(again) == bytes / sizeof(kOldWord));
+    }
+    alloc::NodeSpan cleared = source.take_unwritten(request_of(8 * kMiB)).expect("a span of 8 MiB").zeroed();
+    CRUCIBLE_TEST_ASSERT(test, reads_zero(cleared.view()));
+    CRUCIBLE_TEST_ASSERT(test, source.counts().fresh_maps == 1 && source.counts().stack_takes == 3);
+    pass(test, "  plain_take_writes_no_byte: PASSED\n");
+}
+
 // Two spans go onto the stack.  The test reads the head, takes the top span
 // and the one below it, and gives the top span back: the head names the same
 // record again, with another tag.  One step of a take from the head of before
@@ -572,6 +610,7 @@ int main() {
     sizes_past_the_classes(test);
     address_names_its_record(test);
     refused_unit_table_gives_an_error(test);
+    plain_take_writes_no_byte(test);
     tag_refuses_a_stale_head(test);
     threads_map_the_ranges_of_each_other(test);
     threads_share_one_stack(test);

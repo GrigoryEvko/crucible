@@ -28,11 +28,14 @@
 //                                  their spans (the unit table)
 //   SpanSource                     the registry of the records, the node
 //                                  stacks and the counts of one source
-//     source.take(request)         a NodeSpan of the request: a free span of
-//                                  its class on its node, or a fresh mapping.
-//                                  The end of the NodeSpan puts the span back
+//     source.take_unwritten(request)
+//                                  an UnwrittenSpan of the request: a free
+//                                  span of its class on its node, or a fresh
+//                                  mapping.  The end of the span puts it back
 //                                  onto the stack of its class on its node, or
 //                                  unmaps it
+//     source.take(request)         the same span as a NodeSpan, whose bytes
+//                                  read zero
 //     source.record_at(first)      the proof of the record of the span that
 //                                  starts at an address, or none
 //     source.has_unit_table()      whether a first span reserved the table
@@ -42,9 +45,13 @@
 //                                  the one step of a take from a stack, from
 //                                  a head that the caller read (the testing
 //                                  door of the tag)
-//   NodeSpan                       the owner of one span: the View of its
-//                                  bytes, the units that a census measured
-//                                  huge (huge_units), and the give at its end
+//   UnwrittenSpan                  the owner of one span whose bytes hold no
+//                                  value, so it has no view.  Its door zeroed()
+//                                  gives the span as a NodeSpan
+//   NodeSpan                       the owner of one span whose bytes read zero
+//                                  at its start: the View of its bytes, the
+//                                  units that a census measured huge
+//                                  (huge_units), and the give at its end
 //   mint_node_span(alloc, request) a NodeSpan of the span source of the
 //                                  process, or the AllocError of the request
 //   process_span_counts()          the counts of the span source of the
@@ -107,13 +114,21 @@
 //   exists, a stack keeps each span that the give hands it.
 //
 // Zero and poison
-//   A fresh span reads zero: the kernel gives zero pages.  A span from a
-//   stack holds the bytes of its last owner, so the take writes zero over the
-//   bytes of the request, on the thread of the take.  A request of two times
-//   the cache of level 3 or more is cleared past the caches, and a smaller one
-//   through them (the rule of a clear of foundation/os/StreamStart.h).  A span
-//   on a stack is poisoned for AddressSanitizer (foundation/os/Poison.h), so
-//   a read through a View of a span after its end dies with a report.
+//   The type of a span tells what its bytes hold.  A plain take gives an
+//   UnwrittenSpan and writes no byte.  Its bytes can be those of the last owner,
+//   so it has no view.  The caller of a plain take writes each byte that it
+//   reads, so a clear would only write the block twice.
+//
+//   The span counts its old bytes: the bytes from its start that can hold data.
+//   A fresh span has none, because the kernel gives zero pages.  In a span from
+//   a stack, each byte of the request can be old.  zeroed() writes zero over the
+//   old bytes alone, on the calling thread, so a zeroed take of a fresh span
+//   touches no page.  A clear of two times the cache of level 3 or more goes past
+//   the caches, and a smaller one through them (the rule of a clear of
+//   foundation/os/StreamStart.h).
+//
+//   A span on a stack is poisoned for AddressSanitizer (foundation/os/Poison.h),
+//   so a read through a View of a span after its end dies with a report.
 //
 // Registry
 //   A source holds one record of 128 bytes for each span that it mapped: the
@@ -330,7 +345,7 @@ using StackHead = TaggedLink<SpanRecord, SpanRegistryTag>;
 enum class SpanOrigin : std::uint8_t {
     // A fresh mapping, whose bytes read zero.
     fresh,
-    // A stack of its class, whose bytes the take wrote zero.
+    // A stack, so each byte can be one of the owner before.
     stack,
 };
 
@@ -569,14 +584,33 @@ struct NodeSpanState {
     static void release(NodeSpanState const& state) noexcept;
 };
 
+// The fields of a span whose bytes hold no value: the fields of its span, and the
+// count of the bytes of the request from the first one on that can hold the data of
+// an owner before.
+struct UnwrittenSpanState {
+    using owner_state_mark = OwnerStateMark;
+    using facts = NoHeapStorage;
+    static constexpr bool runs_element_code = false;
+
+    NodeSpanState span{};
+    std::size_t old_bytes = 0;
+
+    [[nodiscard]] static constexpr UnwrittenSpanState emptied(UnwrittenSpanState const& /*state*/) noexcept {
+        return UnwrittenSpanState{};
+    }
+
+    // Gives the span back to its source (the node stacks).
+    static void release(UnwrittenSpanState const& state) noexcept { NodeSpanState::release(state.span); }
+};
+
 }  // namespace foundation::core::detail::owner
 
 namespace foundation::alloc {
 
 // The owner of one span (the spans).  The core of foundation/core/Owner.h
 // gives the moves and the end, and the end gives the span back to its
-// source.  The span holds the bytes of its request, each one zero at the
-// take.
+// source.  The span holds the bytes of its request, each one zero at its
+// start (zero and poison).
 // sendable{}: a move-only owner of a span that the give of a source takes from each thread (the node stacks).
 class [[nodiscard]][[= ::foundation::transfer::sendable{}]] NodeSpan final
     : public ::foundation::core::OwnerCore<::foundation::core::detail::owner::NodeSpanState, NodeSpan> {
@@ -627,6 +661,58 @@ private:
 
     NodeSpan(SpanSource* source, std::uint8_t* first, std::size_t bytes, SpanBuilt record) noexcept
         : Core{State{source, first, bytes, record.index().raw() + 1}} {}
+};
+
+// The owner of one span whose bytes hold no value (zero and poison).  It has no view
+// and no read, so no code reads a byte of an owner before.  The core of
+// foundation/core/Owner.h gives the moves and the end, and the end gives the span back
+// to its source.
+// sendable{}: a move-only owner of a span that the give of a source takes from each thread (the node stacks).
+class [[nodiscard]][[= ::foundation::transfer::sendable{}]] UnwrittenSpan final
+    : public ::foundation::core::OwnerCore<::foundation::core::detail::owner::UnwrittenSpanState, UnwrittenSpan> {
+    using State = ::foundation::core::detail::owner::UnwrittenSpanState;
+    using Core = ::foundation::core::OwnerCore<State, UnwrittenSpan>;
+
+public:
+    UnwrittenSpan(UnwrittenSpan const&) =
+        delete("an UnwrittenSpan owns its span alone: a copy would give it back two times");
+    UnwrittenSpan& operator=(UnwrittenSpan const&) =
+        delete("an UnwrittenSpan owns its span alone: a copy would give it back two times");
+    UnwrittenSpan(UnwrittenSpan&&) noexcept = default;
+    UnwrittenSpan& operator=(UnwrittenSpan&&) noexcept = default;
+    ~UnwrittenSpan() = default;
+
+    // The count of the bytes of the request.
+    [[nodiscard]] ::foundation::core::ByteCount size() const noexcept {
+        return ::foundation::core::ByteCount{state_.span.bytes};
+    }
+
+    // The count of the old bytes: the bytes of the request from the first one on that
+    // can hold the data of an owner before.  Each byte past them reads zero.
+    [[nodiscard]] ::foundation::core::ByteCount old_bytes() const noexcept {
+        return ::foundation::core::ByteCount{state_.old_bytes};
+    }
+
+    // The first byte, as a number that holds no borrow.  It is a whole count
+    // of 2 MiB.
+    [[nodiscard]] std::uintptr_t address() const noexcept {
+        return __builtin_bit_cast(std::uintptr_t, state_.span.first);
+    }
+
+    // Writes zero over the old bytes, and gives the span with a zero in each byte.
+    // Complexity: linear in the old bytes, so O(1) for a fresh span.
+    [[nodiscard]] NodeSpan zeroed() && noexcept;
+    void zeroed() & = delete("zeroed gives the span away as a NodeSpan: call it on std::move(span)");
+
+    void view() const = delete("the bytes of an UnwrittenSpan hold no value: take a NodeSpan from zeroed()");
+
+private:
+    friend struct detail::NodeSpanDoor;
+
+    UnwrittenSpan(SpanSource* source, std::uint8_t* first, std::size_t bytes, SpanBuilt record,
+                  std::size_t old_bytes) noexcept
+        : Core{State{::foundation::core::detail::owner::NodeSpanState{source, first, bytes, record.index().raw() + 1},
+                     old_bytes}} {}
 };
 
 // The voucher of the registry tag (the vouchers of foundation/alloc/Records.h).
@@ -685,9 +771,14 @@ public:
     // Bytes past kMaxBlockBytes give layout_too_large with no call, a
     // registry with no free record gives out_of_memory, and a reserve or a
     // commit that the kernel refuses gives out_of_memory.  A refused reserve
-    // of the unit table gives span_table_refused.  Complexity: one
-    // pop of a stack, or the calls of a fresh mapping, and the memset of the
-    // bytes of the request for a span from a stack.
+    // of the unit table gives span_table_refused.  The take writes no byte of
+    // the span.  Complexity: one pop of a stack, or the calls of a fresh
+    // mapping.
+    [[nodiscard]] ::foundation::core::Result<UnwrittenSpan, AllocError>
+    take_unwritten(SpanRequest const& request) noexcept;
+
+    // The span of take_unwritten() with a zero in each byte.  Complexity: the take,
+    // and one write over the old bytes.
     [[nodiscard]] ::foundation::core::Result<NodeSpan, AllocError> take(SpanRequest request) noexcept;
 
     // The counts of the source, each one read with acquire.
@@ -763,10 +854,16 @@ private:
                                                                   StackHead observed) noexcept;
     void push_(::foundation::core::Atomic<StackHead>& head, SpanBuilt record) noexcept;
     [[nodiscard]] ::foundation::core::Result<SpanBuilt, AllocError> fresh_record_() noexcept;
-    [[nodiscard]] ::foundation::core::Result<NodeSpan, AllocError>
-    map_fresh_(SpanRequest request, ::foundation::core::ByteCount mapped_bytes,
-               ::foundation::core::Option<SpanStack> stack) noexcept;
-    [[nodiscard]] NodeSpan span_of_(SpanBuilt record, ::foundation::core::ByteCount bytes, SpanOrigin origin) noexcept;
+    // A free span of the class from the stacks of one node, the huge stack first, or none.
+    [[nodiscard]] ::foundation::core::Option<SpanBuilt> pop_free_(NodeStacks& stacks, SpanClass span_class) noexcept;
+    // The record of a fresh mapping of the bytes at the placement, which span_of_ turns into
+    // the span of its owner.
+    [[nodiscard]] ::foundation::core::Result<SpanBuilt, AllocError>
+    map_fresh_(::foundation::os::Placement const& placement, ::foundation::core::ByteCount mapped_bytes,
+               ::foundation::core::Option<SpanStack> const& stack) noexcept;
+    // The span of a record that a take popped or mapped, with the start of its life.
+    [[nodiscard]] UnwrittenSpan span_of_(SpanBuilt record, ::foundation::core::ByteCount bytes,
+                                         SpanOrigin origin) noexcept;
 
     // The units that the census of the span of the record measured huge.
     [[nodiscard]] ::foundation::os::SpanUnitSet huge_units_of_(SpanBuilt record) const noexcept;
@@ -838,10 +935,16 @@ namespace detail {
 // blocks calls them (foundation/alloc/AmbientBlock.h).  The bytes are the
 // rounded bytes of a layout.  take_block_span_ gives the refusal of the root
 // or of the source, and try_take_block_span_ gives the address 0 in its place.
+// Their span can hold old bytes, and the two zeroed forms give one whose bytes
+// read zero (zero and poison).
 // src/foundation/alloc/Spans.cpp holds the bodies.
 [[nodiscard, gnu::cold, gnu::noinline]] ::foundation::core::Result<AddressWord, TakeRefusal>
 take_block_span_(::foundation::core::ByteCount bytes) noexcept;
 [[nodiscard, gnu::cold, gnu::noinline]] AddressWord try_take_block_span_(::foundation::core::ByteCount bytes) noexcept;
+[[nodiscard, gnu::cold, gnu::noinline]] ::foundation::core::Result<AddressWord, TakeRefusal>
+take_zeroed_block_span_(::foundation::core::ByteCount bytes) noexcept;
+[[nodiscard, gnu::cold, gnu::noinline]] AddressWord
+try_take_zeroed_block_span_(::foundation::core::ByteCount bytes) noexcept;
 [[gnu::cold, gnu::noinline]] void give_block_span_(AddressWord first, ::foundation::core::ByteCount bytes) noexcept;
 
 }  // namespace detail

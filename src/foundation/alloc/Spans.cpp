@@ -30,13 +30,39 @@
 
 namespace foundation::alloc {
 
+namespace {
+
+// Writes zero over the old bytes of a span, through the caches below the start
+// of a clear of the host, and past them from the start on.  The owner takes the
+// bytes next, so the start is later than the one of a copy (the rule of a clear
+// of foundation/os/StreamStart.h).  Fields that hold no span end the process.
+// Complexity: linear in the old bytes.
+void clear_old_bytes(core::detail::owner::UnwrittenSpanState const& held) noexcept {
+    CRUCIBLE_FATAL_INVARIANT(held.span.source != nullptr && held.span.record != 0);
+    if (held.old_bytes == 0) return;
+    if (held.old_bytes < os::memory_clear_bytes()) {
+        os::fill_run<os::StoreClass::through_caches>(held.span.first, std::uint8_t{0}, held.old_bytes);
+    } else {
+        os::fill_run<os::StoreClass::past_caches>(held.span.first, std::uint8_t{0}, held.old_bytes);
+    }
+}
+
+}  // namespace
+
 namespace detail {
 
-// The one builder of a NodeSpan, and the one caller of the give of a source.
+// The one builder of a NodeSpan and of an UnwrittenSpan, and the one caller of the
+// give of a source.
 struct NodeSpanDoor {
-    [[nodiscard]] static NodeSpan make(SpanSource& source, std::uint8_t* first, core::ByteCount bytes,
-                                       SpanBuilt record) noexcept {
-        return NodeSpan{&source, first, bytes.raw(), record};
+    // The span of a take, whose first old bytes can hold the data of an owner before.
+    [[nodiscard]] static UnwrittenSpan make(SpanSource& source, std::uint8_t* first, core::ByteCount bytes,
+                                            SpanBuilt record, core::ByteCount old) noexcept {
+        return UnwrittenSpan{&source, first, bytes.raw(), record, old.raw()};
+    }
+
+    // The span of the fields of an UnwrittenSpan whose old bytes the caller cleared.
+    [[nodiscard]] static NodeSpan make_zeroed(core::detail::owner::NodeSpanState const& span) noexcept {
+        return NodeSpan{span.source, span.first, span.bytes, SpanVoucher::built_of_word_(span.record)};
     }
 
     // The give of the span of the word of the record that the state of a
@@ -45,16 +71,23 @@ struct NodeSpanDoor {
         source.give_(SpanVoucher::built_of_word_(word));
     }
 
-    // The address of a span of the request, whose owner keeps no record.  The
-    // NodeSpan of the take gives its state up, so its end gives nothing back,
-    // and only give_address() does.
+    // The address of a span of the request, whose owner keeps no record.  The span
+    // gives its state up, so its end gives nothing back, and only give_address()
+    // does.  The second form clears the old bytes, so each byte of its span reads
+    // zero.  It builds no NodeSpan, because only the address leaves it.
     [[nodiscard]] static core::Result<AddressWord, AllocError> take_address(SpanSource& source,
-                                                                            SpanRequest request) noexcept {
-        CRUCIBLE_TRY(span, source.take(request));
-        return AddressWord{__builtin_bit_cast(std::uint64_t, span.take_state_().first)};
+                                                                            SpanRequest const& request) noexcept {
+        CRUCIBLE_TRY(span, source.take_unwritten(request));
+        return AddressWord{__builtin_bit_cast(std::uint64_t, span.take_state_().span.first)};
+    }
+    [[nodiscard]] static core::Result<AddressWord, AllocError>
+    take_zeroed_address(SpanSource& source, SpanRequest const& request) noexcept {
+        CRUCIBLE_TRY(span, source.take_unwritten(request));
+        clear_old_bytes(span.state_);
+        return AddressWord{__builtin_bit_cast(std::uint64_t, span.take_state_().span.first)};
     }
 
-    // The give of a span that take_address() gave.
+    // The give of a span whose address one of the two takes gave.
     static void give_address(SpanSource& source, AddressWord first, core::ByteCount bytes) noexcept {
         source.give_at_(first, bytes);
     }
@@ -75,40 +108,54 @@ struct NodeSpanDoor {
 
 namespace {
 
-// The node of the stacks of a placement, and the placement of a fresh span
-// (the node stacks).  An interleaved placement has no node.  An unknown
-// placement takes the node of the calling thread, and node 0 on a host that
-// tells no node.
-struct NodeOfRequest final {
-    core::Option<NodeStackIndex> slot{};
-    os::Placement placement{};
-};
+// The node of a placement (the node stacks).  An interleaved placement has no
+// node.  An unknown placement takes the node of the calling thread, and node 0
+// on a host that tells no node.
+[[nodiscard]] core::Option<os::NumaNodeId> node_of(os::Placement const& placement) noexcept {
+    if (placement.kind() == os::PlacementKind::node) return core::some(placement.node());
+    if (placement.kind() == os::PlacementKind::interleaved) return core::none;
+    return core::some(os::current_node().match([](os::NumaNodeId found) noexcept { return found; },
+                                               [](os::Errno) noexcept { return os::NumaNodeId::constant<0>(); }));
+}
 
-[[nodiscard]] NodeOfRequest node_of(os::Placement placement) noexcept {
-    if (placement.kind() == os::PlacementKind::node) {
-        return NodeOfRequest{node_stack_of(placement.node()), placement};
+// The position of the stacks of a node, or none for no node and for a node with
+// no stacks.
+[[nodiscard]] core::Option<NodeStackIndex> slot_of(core::Option<os::NumaNodeId> const& node) noexcept {
+    for (os::NumaNodeId const found : node)
+        return node_stack_of(found);
+    return core::none;
+}
+
+// The stack of a fresh span, or none for a request past the classes and for a
+// node with no stacks (the spans).
+[[nodiscard]] core::Option<SpanStack> stack_of(core::Option<SpanClass> const& span_class,
+                                               core::Option<os::NumaNodeId> const& node) noexcept {
+    for (SpanClass const chosen : span_class) {
+        for (NodeStackIndex const slot : slot_of(node))
+            return core::some(SpanStack{slot, chosen});
     }
-    if (placement.kind() == os::PlacementKind::interleaved) return NodeOfRequest{core::none, placement};
-    os::NumaNodeId const node =
-        os::current_node().match([](os::NumaNodeId found) noexcept { return found; },
-                                 [](os::Errno) noexcept { return os::NumaNodeId::constant<0>(); });
-    return NodeOfRequest{node_stack_of(node), os::Placement::on_node(node)};
+    return core::none;
+}
+
+// The placement of a fresh span: its node, or the asked placement when that one
+// has no node.
+[[nodiscard]] os::Placement fresh_placement_of(os::Placement const& asked,
+                                               core::Option<os::NumaNodeId> const& node) noexcept {
+    for (os::NumaNodeId const found : node)
+        return os::Placement::on_node(found);
+    return asked;
+}
+
+// The bytes of a fresh mapping: those of the class of its stack, or the units of
+// the request for a span with no stack.
+[[nodiscard]] core::ByteCount mapped_bytes_of(core::Option<SpanStack> const& stack, std::size_t units) noexcept {
+    for (SpanStack const own : stack)
+        return span_class_bytes(own.span_class);
+    return core::ByteCount{units * core::kHugePageBytes.raw()};
 }
 
 [[nodiscard]] std::uint8_t* bytes_at(std::uintptr_t address) noexcept {
     return __builtin_bit_cast(std::uint8_t*, address);
-}
-
-// Writes zero over count bytes that a stack gave, through the caches below the
-// start of a clear of the host, and past them from the start on.  The owner
-// takes the bytes next, so the start is later than the one of a copy (the rule
-// of a clear of foundation/os/StreamStart.h).  Complexity: linear in count.
-void clear_taken_bytes(std::uint8_t* first, std::size_t count) noexcept {
-    if (count < os::memory_clear_bytes()) {
-        os::fill_run<os::StoreClass::through_caches>(first, std::uint8_t{0}, count);
-    } else {
-        os::fill_run<os::StoreClass::past_caches>(first, std::uint8_t{0}, count);
-    }
 }
 
 // The units of a span of the class.
@@ -287,22 +334,27 @@ core::Result<SpanBuilt, AllocError> SpanSource::fresh_record_() noexcept {
     return records_.build(RecordIndex{index});
 }
 
-NodeSpan SpanSource::span_of_(SpanBuilt record, core::ByteCount bytes, SpanOrigin origin) noexcept {
+UnwrittenSpan SpanSource::span_of_(SpanBuilt record, core::ByteCount bytes, SpanOrigin origin) noexcept {
     auto taken = records_.view().at(record);
     CRUCIBLE_FATAL_INVARIANT(bytes <= taken->mapped_bytes_);
-    // A life of the record starts, and the NodeSpan keeps the record by its
-    // word, so the live lease parks in the record (the lives of a span).
+    // A life of the record starts, and the span keeps the record by its word,
+    // so the live lease parks in the record (the lives of a span).
     mint_record_lease<SpanLive>(detail::RecordLeaseKey{}, records_.view(), record).park(detail::RecordLeaseKey{});
     std::uint8_t* const first = bytes_at(taken->first_);
-    if (origin == SpanOrigin::stack) {
-        os::unpoison_bytes(first, taken->mapped_bytes_.raw());
-        clear_taken_bytes(first, bytes.raw());
+    if (origin == SpanOrigin::fresh) {
+        return detail::NodeSpanDoor::make(*this, first, bytes, record, core::ByteCount{std::size_t{0}});
     }
-    return detail::NodeSpanDoor::make(*this, first, bytes, record);
+    os::unpoison_bytes(first, taken->mapped_bytes_.raw());
+    return detail::NodeSpanDoor::make(*this, first, bytes, record, bytes);
 }
 
-core::Result<NodeSpan, AllocError> SpanSource::map_fresh_(SpanRequest request, core::ByteCount mapped_bytes,
-                                                          core::Option<SpanStack> stack) noexcept {
+NodeSpan UnwrittenSpan::zeroed() && noexcept {
+    clear_old_bytes(state_);
+    return detail::NodeSpanDoor::make_zeroed(take_state_().span);
+}
+
+core::Result<SpanBuilt, AllocError> SpanSource::map_fresh_(os::Placement const& placement, core::ByteCount mapped_bytes,
+                                                           core::Option<SpanStack> const& stack) noexcept {
     CRUCIBLE_TRY(record, fresh_record_());
     // The caller asked for each byte of the span, so the kernel counts them, and
     // the commit below fails for more bytes than the host has.  The window of
@@ -318,8 +370,8 @@ core::Result<NodeSpan, AllocError> SpanSource::map_fresh_(SpanRequest request, c
     os::ReservedRange const whole = reservation.whole();
     // A refused bind keeps the policy of the thread (the fallbacks of
     // foundation/os/PageSource.h).
-    if (request.placement.kind() != os::PlacementKind::unknown) {
-        static_cast<void>(reservation.bind(whole, request.placement));
+    if (placement.kind() != os::PlacementKind::unknown) {
+        static_cast<void>(reservation.bind(whole, placement));
     }
     if (reservation.commit(whole).is_err()) {
         push_(free_records_, record);
@@ -344,7 +396,7 @@ core::Result<NodeSpan, AllocError> SpanSource::map_fresh_(SpanRequest request, c
     // The entry comes before the span leaves the source (the unit table).
     units_.enter_(word_of(filled->first_), record);
     tallies_->fresh_maps.add(1U);
-    return span_of_(record, request.bytes, SpanOrigin::fresh);
+    return record;
 }
 
 os::SpanUnitSet SpanSource::huge_units_of_(SpanBuilt record) const noexcept {
@@ -411,37 +463,46 @@ core::Option<os::BookedSpan> SpanSource::feed_(os::BookedSpan&& span, os::SpanCe
 }
 
 core::Result<NodeSpan, AllocError> SpanSource::take(SpanRequest request) noexcept {
+    CRUCIBLE_TRY(span, take_unwritten(request));
+    return std::move(span).zeroed();
+}
+
+core::Option<SpanBuilt> SpanSource::pop_free_(NodeStacks& stacks, SpanClass span_class) noexcept {
+    // A huge class takes a span of huge pages first, and a miss raises the
+    // demand of its stack for a broker (the demand).
+    for (HugeSpanClass const huge : huge_class_of(span_class)) {
+        core::Option<SpanBuilt> booked = pop_(stacks.huge_heads[huge.raw()]);
+        if (booked.is_some()) {
+            tallies_->huge_takes.add(1U);
+            return booked;
+        }
+        note_huge_miss_(stacks, huge);
+    }
+    core::Option<SpanBuilt> popped = pop_(stacks.heads[span_class.raw()]);
+    if (popped.is_some()) tallies_->stack_takes.add(1U);
+    return popped;
+}
+
+core::Result<UnwrittenSpan, AllocError> SpanSource::take_unwritten(SpanRequest const& request) noexcept {
     std::size_t const bytes = request.bytes.raw();
     CRUCIBLE_FATAL_INVARIANT(bytes != 0);
     if (bytes > kMaxBlockBytes) return core::err(AllocError::layout_too_large);
     std::size_t const unit_bytes = core::kHugePageBytes.raw();
     std::size_t const units = (bytes + (unit_bytes - 1)) / unit_bytes;
-    core::Option<SpanClass> span_class = span_class_of(
+    core::Option<SpanClass> const span_class = span_class_of(
         core::NonZeroCount::check(core::ElementCount{units}).expect("a request of one byte or more takes one unit"));
-    NodeOfRequest node = node_of(request.placement);
-    SpanRequest const placed{request.bytes, node.placement};
-    bool const is_classed = span_class.is_some() && node.slot.is_some();
-    if (!is_classed) return map_fresh_(placed, core::ByteCount{units * unit_bytes}, core::none);
-    SpanClass const chosen = std::move(span_class).expect("a classed request has a class");
-    NodeStackIndex const slot = std::move(node.slot).expect("a classed request has a node");
-    // A huge class takes a span of huge pages first, and a miss raises the
-    // demand of its stack for a broker (the demand).
-    core::Option<HugeSpanClass> huge_class = huge_class_of(chosen);
-    if (huge_class.is_some()) {
-        HugeSpanClass const huge = std::move(huge_class).expect("a huge class");
-        core::Option<SpanBuilt> booked = pop_(nodes_[slot.raw()].huge_heads[huge.raw()]);
-        if (booked.is_some()) {
-            tallies_->huge_takes.add(1U);
-            return span_of_(std::move(booked).expect("a popped record"), request.bytes, SpanOrigin::stack);
+    core::Option<os::NumaNodeId> const node = node_of(request.placement);
+    for (SpanClass const chosen : span_class) {
+        for (NodeStackIndex const slot : slot_of(node)) {
+            for (SpanBuilt const free : pop_free_(nodes_[slot.raw()], chosen)) {
+                return span_of_(free, request.bytes, SpanOrigin::stack);
+            }
         }
-        note_huge_miss_(nodes_[slot.raw()], huge);
     }
-    core::Option<SpanBuilt> popped = pop_(nodes_[slot.raw()].heads[chosen.raw()]);
-    if (popped.is_some()) {
-        tallies_->stack_takes.add(1U);
-        return span_of_(std::move(popped).expect("a popped record"), request.bytes, SpanOrigin::stack);
-    }
-    return map_fresh_(placed, span_class_bytes(chosen), core::Option<SpanStack>::some(SpanStack{slot, chosen}));
+    // Only a request that needs a mapping pays for the words of one.
+    core::Option<SpanStack> const stack = stack_of(span_class, node);
+    CRUCIBLE_TRY(fresh, map_fresh_(fresh_placement_of(request.placement, node), mapped_bytes_of(stack, units), stack));
+    return span_of_(fresh, request.bytes, SpanOrigin::fresh);
 }
 
 void SpanSource::give_(SpanBuilt record) noexcept {
@@ -553,24 +614,40 @@ core::Option<NodeSpan> SpanSource::try_take_from(NodeStackIndex node, SpanClass 
     if (popped.is_none()) return core::none;
     tallies_->stack_takes.add(1U);
     return core::Option<NodeSpan>::some(
-        span_of_(std::move(popped).expect("a popped record"), bytes, SpanOrigin::stack));
+        span_of_(std::move(popped).expect("a popped record"), bytes, SpanOrigin::stack).zeroed());
 }
+
+namespace {
+
+// The refusal of the source for the bytes of a layout.  They are at most
+// kMaxBlockBytes, so the source refuses only its memory or its table.
+[[nodiscard]] TakeRefusal refusal_of_source(AllocError error) noexcept {
+    TakePart const part = error == AllocError::span_table_refused ? TakePart::span_table : TakePart::span_memory;
+    return TakeRefusal{part, os::Errno::enomem};
+}
+
+}  // namespace
 
 core::Result<AddressWord, TakeRefusal> detail::take_block_span_(core::ByteCount bytes) noexcept {
     CRUCIBLE_TRY(started, try_ensure_root());
     static_cast<void>(started);
-    // The bytes come from a layout, so they are at most kMaxBlockBytes, and
-    // the source refuses only its memory or its table.
     return NodeSpanDoor::take_address(process_span_source_(), SpanRequest{bytes, os::Placement{}})
-        .map_err([](AllocError error) noexcept {
-            TakePart const part =
-                error == AllocError::span_table_refused ? TakePart::span_table : TakePart::span_memory;
-            return TakeRefusal{part, os::Errno::enomem};
-        });
+        .map_err([](AllocError error) noexcept { return refusal_of_source(error); });
+}
+
+core::Result<AddressWord, TakeRefusal> detail::take_zeroed_block_span_(core::ByteCount bytes) noexcept {
+    CRUCIBLE_TRY(started, try_ensure_root());
+    static_cast<void>(started);
+    return NodeSpanDoor::take_zeroed_address(process_span_source_(), SpanRequest{bytes, os::Placement{}})
+        .map_err([](AllocError error) noexcept { return refusal_of_source(error); });
 }
 
 AddressWord detail::try_take_block_span_(core::ByteCount bytes) noexcept {
     return take_block_span_(bytes).value_or(AddressWord{0});
+}
+
+AddressWord detail::try_take_zeroed_block_span_(core::ByteCount bytes) noexcept {
+    return take_zeroed_block_span_(bytes).value_or(AddressWord{0});
 }
 
 void detail::give_block_span_(AddressWord first, core::ByteCount bytes) noexcept {

@@ -100,6 +100,23 @@ static_assert(each_class.holds(), each_class.report());
 static_assert(!std::is_copy_constructible_v<NodeSpan> && !std::is_copy_assignable_v<NodeSpan>);
 static_assert(std::is_nothrow_move_constructible_v<NodeSpan> && std::is_nothrow_move_assignable_v<NodeSpan>);
 
+// An UnwrittenSpan owns its span alone too.  It lends no byte, and only its door
+// zeroed(), on an rvalue, turns it into a NodeSpan.
+template <class Span>
+concept GivesAView = requires(Span& span) { span.view(); };
+template <class Span>
+concept GivesZeroedByRvalue = requires(Span&& span) {
+    { static_cast<Span&&>(span).zeroed() } -> std::same_as<NodeSpan>;
+};
+template <class Span>
+concept GivesZeroedByLvalue = requires(Span& span) { span.zeroed(); };
+static_assert(!std::is_copy_constructible_v<UnwrittenSpan> && !std::is_copy_assignable_v<UnwrittenSpan>);
+static_assert(std::is_nothrow_move_constructible_v<UnwrittenSpan> && std::is_nothrow_move_assignable_v<UnwrittenSpan>);
+static_assert(GivesAView<NodeSpan> && !GivesAView<UnwrittenSpan>);
+static_assert(GivesZeroedByRvalue<UnwrittenSpan> && !GivesZeroedByLvalue<UnwrittenSpan>);
+static_assert(!std::is_convertible_v<UnwrittenSpan&&, NodeSpan> && !std::is_constructible_v<NodeSpan, UnwrittenSpan&&>);
+static_assert(!std::is_constructible_v<UnwrittenSpan, NodeSpan&&>);
+
 // A source holds atomic words that other threads reach at their address.
 static_assert(!std::is_copy_constructible_v<SpanSource> && !std::is_move_constructible_v<SpanSource>);
 

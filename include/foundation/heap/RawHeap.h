@@ -13,6 +13,9 @@
 //   RawHeap::write_first_word(test, block, word)
 //                                          a write into the first 8 bytes of a
 //                                          block, also of one that is free
+//   RawHeap::read_first_word(test, block)  the first 8 bytes of a live block, or
+//                                          of a part of it, also of one that no
+//                                          owner wrote
 //   RawHeap::step_pages(test, heap, cursor, bound)
 //                                          one slice of a step over the pages of
 //                                          the heap (foundation/alloc/FreePages.h)
@@ -113,6 +116,14 @@ public:
                                  std::uint64_t word) noexcept {
         static_cast<void>(test);
         *__builtin_bit_cast(std::uint64_t*, block) = word;
+    }
+
+    // The first 8 bytes of the block, for a test of what a plain take leaves in them.
+    // The block is live or a part of a live span.  Complexity: O(1).
+    [[nodiscard]] static std::uint64_t read_first_word(::foundation::effects::Test const& test,
+                                                       ::foundation::alloc::AddressWord block) noexcept {
+        static_cast<void>(test);
+        return *__builtin_bit_cast(std::uint64_t const*, block);
     }
 
     // One slice of a step over the pages of the heap, and the cursor of the next

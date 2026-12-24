@@ -10,6 +10,10 @@
 //   detail::AmbientBlockDoor::take_or_refusal(bytes)
 //                     the address of a block that holds the bytes, or the
 //                     TakeRefusal
+//   detail::AmbientBlockDoor::take_zeroed_span(bytes),
+//   detail::AmbientBlockDoor::take_zeroed_span_or_refusal(bytes)
+//                     the same two takes for a block of more than 2 MiB, whose
+//                     bytes read zero
 //   detail::AmbientBlockDoor::try_release(first, bytes)
 //                     true when the block went back with no cold step
 //   detail::AmbientBlockDoor::release(first, bytes)
@@ -24,7 +28,10 @@
 //                thread, at an alignment that divides the bytes
 //     past it    a span of the source of the process, at 2 MiB, the largest
 //                alignment of a layout (foundation/alloc/Spans.h)
-//   A slot holds the bytes of its last owner.  A span reads zero.
+//   A slot and a span each hold the bytes of their last owner, and the two plain
+//   takes write none of them.  For bytes that read zero, the caller clears a slot.
+//   A span knows which of its bytes can be old, so its zeroed takes clear those
+//   alone (zero and poison of foundation/alloc/Spans.h).
 //
 // Release
 //   A slot of the heap of the calling thread goes into the bin of its class,
@@ -101,6 +108,17 @@ public:
         ::foundation::core::Option<SizeClass> const size_class = class_of_rounded_bytes(bytes);
         if (size_class.is_none()) return take_block_span_(bytes);
         return take_slot_(::foundation::core::Option<SizeClass>{size_class}.expect("the test above found a class"));
+    }
+
+    // The two takes for a block of more than 2 MiB whose bytes read zero: the address,
+    // or the address 0, and the address, or the refusal (the bytes).  Complexity: the
+    // take of a span, and one write over its old bytes.
+    [[nodiscard]] static AddressWord take_zeroed_span(::foundation::core::ByteCount bytes) noexcept {
+        return try_take_zeroed_block_span_(bytes);
+    }
+    [[nodiscard]] static ::foundation::core::Result<AddressWord, TakeRefusal>
+    take_zeroed_span_or_refusal(::foundation::core::ByteCount bytes) noexcept {
+        return take_zeroed_block_span_(bytes);
     }
 
     // The release of a slot that needs no cold step (try_release_any of

@@ -4423,6 +4423,12 @@ foundation_neg_compile_test(neg_node_span_copy
 foundation_neg_compile_test(neg_node_span_view_of_temporary
   "use of deleted function .void foundation::alloc::NodeSpan::view\\(\\) &&."
   "neg_node_span_view_of_temporary\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_unwritten_span_view
+  "use of deleted function .void foundation::alloc::UnwrittenSpan::view\\(\\) const."
+  "neg_unwritten_span_view\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_unwritten_span_as_node_span
+  "conversion from .foundation::alloc::UnwrittenSpan. to non-scalar type .const foundation::alloc::NodeSpan. requested"
+  "neg_unwritten_span_as_node_span\\.cpp:[0-9]+:[0-9]+: error:")
 # The allocation door on the allocator of the base in each build
 # (cmake/HeapDoor.cmake).  heap_door_of_the_other_arm holds the object of
 # src/foundation/os/Heap.cpp with the arm that the library foundation of this

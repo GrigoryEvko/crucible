@@ -862,6 +862,34 @@ static void test_columns_past_the_room_refuse_the_init(::fixy::TestRunnerCtx con
     ::fixy::check::pass(test, "  test_columns_past_the_room_refuse_the_init: PASSED\n");
 }
 
+// A pool promises zero in each of its bytes, also when the allocator gives it a block
+// that an owner wrote.  An owner writes each byte of a block of more than 2 MiB and
+// ends, and the pool of the same bytes comes after it.  The allocator of the base keeps
+// such a block, and it gives it to the next request of its size.
+static void test_pool_on_a_written_block_reads_zero() {
+    constexpr std::size_t kPoolBytes = std::size_t{6} << 20;
+    auto const alloc = ::foundation::effects::testing::test().alloc;
+    ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
+    TensorSlot whole{kFirstSlot};
+    whole.nbytes = kPoolBytes;
+    auto const slots_run = arena.array(alloc, 1, whole);
+    const crucible::DagRef<MemoryPlan const> plan = make_manual_plan(arena, slots_run.view(), kPoolBytes, 0);
+    static_cast<void>(::foundation::mint_aligned_bytes(alloc, ::fixy::BlockBytes<64>::constant<kPoolBytes>())
+                          .fill(std::uint8_t{0xA5}));
+
+    PoolAllocator pool;
+    pool.init(alloc, *plan).expect("the host gives the pool");
+    auto const pv = pool.mint_initialized_view(kVigilForeground);
+    CRUCIBLE_TEST_ASSERT(kTest, pool.slot_view<std::uint64_t>(SlotId{0}, pv)
+                                    .is_some_and([](::fixy::View<std::uint64_t const> const& words) noexcept {
+                                        std::uint64_t seen = 0;
+                                        for (std::uint64_t const word : words)
+                                            seen |= word;
+                                        return seen == 0 && words.size() == kPoolBytes / sizeof(std::uint64_t);
+                                    }));
+    ::fixy::check::pass(kTest, "  test_pool_on_a_written_block_reads_zero: PASSED\n");
+}
+
 int main() {
     ::fixy::report(::fixy::Sink::Out, "test_pool_allocator:\n");
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
@@ -878,6 +906,7 @@ int main() {
     test_device_of_slots();
     test_slot_views();
     test_lent_pool_refuses_a_change();
+    test_pool_on_a_written_block_reads_zero();
     test_slot_bounds_guard_is_armed(test);
     ::fixy::check::pass(test, "test_pool_allocator: all tests passed\n");
     return 0;
