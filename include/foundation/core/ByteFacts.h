@@ -53,8 +53,9 @@
 //
 // Source
 //   secret   a class with the mark secret_payload holds the byte
-//   sealed   a class with the mark no_start_over_bytes holds the byte, so only
-//            a door of that class makes the value
+//   sealed   a class with the mark no_start_over_bytes holds the byte, or the
+//            value holds an empty class that not each code can build, such as a
+//            token.  So only a door makes the value
 //   outside  the byte comes from outside the process, and no check has passed
 //            it.  The carrier of a source says so (outside_when of
 //            foundation/core/ByteMarks.h)
@@ -88,7 +89,8 @@
 //   A gate that must answer for each type, such as copy_kind_v of
 //   foundation/core/CopyElement.h, reads detail::read_byte_facts_.  It gives the
 //   union and the table pointer as facts and goes on.  The others stop the
-//   build there too.
+//   build there too.  The gates of foundation/core/Scalar.h answer no at a class
+//   that hides its state, so they read detail::read_each_byte_facts_.
 //
 // Runs
 //   A run is some bytes of one kind set in their order: a base, a member, the
@@ -191,8 +193,16 @@ enum class OwnedStorage : unsigned char {
 
 // Why the bytes of a class have no answer, where a gate can still go on.
 enum class ByteStop : unsigned char {
+    hidden_state,  // the class is not empty, and reflection shows no part of it
     open_union,
     table_pointer,
+};
+
+// What a class holds that a reader of its runs does not see as a value at a byte
+// of its own (the shapes).
+enum class ByteShape : unsigned char {
+    bit_field,  // a named bit-field, which has no byte offset
+    empty_member,  // a member of an empty class, whose value is its type alone
 };
 
 // Some bytes of a value (the runs).  part is the class of the bytes, or a null
@@ -238,7 +248,9 @@ struct ByteFacts final {
     ByteSources sources{};
     FactSet<OwnedStorage> storage{};
     ByteMovement movement = ByteMovement::stays;
-    // The reasons of a stop at each depth, and the class of the first one.
+    FactSet<ByteShape> shapes{};
+    // The reasons of a stop at each depth, and the class of the first one.  A
+    // class that hides its state comes before each other one.
     FactSet<ByteStop> stops{};
     std::meta::info stop_class{};
     // An array of bytes or a word cell at a depth, whose words can hold a value
@@ -534,7 +546,10 @@ struct ByteFold final {
     static consteval void join_summary_(ByteFacts& facts, ByteFacts const& inner) {
         facts.sources.add(inner.sources);
         facts.storage.add(inner.storage);
-        if (facts.stops.is_empty()) facts.stop_class = inner.stop_class;
+        facts.shapes.add(inner.shapes);
+        bool const hides_first =
+            inner.stops.meets(ByteStop::hidden_state) && !facts.stops.meets(ByteStop::hidden_state);
+        if (facts.stops.is_empty() || hides_first) facts.stop_class = inner.stop_class;
         facts.stops.add(inner.stops);
         facts.has_raw_words = facts.has_raw_words || inner.has_raw_words;
     }
@@ -576,6 +591,7 @@ struct ByteFold final {
         close_gap_(state, place.first_bit);
         std::size_t const first = place.first_bit / 8;
         std::size_t const end = (place.first_bit + place.bit_count + 7) / 8;
+        state.facts.shapes.add(ByteShape::bit_field);
         if (state.ends_in_bit_field) {
             widen_last_run_(state, end, kinds);
         } else {
@@ -610,6 +626,26 @@ struct ByteFold final {
                  ByteRun{place.first, place.bytes, place.count, kinds, is_class ? place.type : std::meta::info{}});
         std::size_t const end = (place.first + place.bytes * place.count) * 8;
         if (end > state.bit_end) state.bit_end = end;
+    }
+
+    // The record of a class that hides its state: no byte of it has a name, and
+    // each one can come from each source.  So a gate that asks for a secret, for a
+    // value that only a door makes or for a value from outside stays closed, also
+    // after the stop of the build.
+    [[nodiscard]] static consteval Kept answer_for_hidden_state(std::meta::info type) {
+        if constexpr (keeps_rows_alone) {
+            return Kept{};
+        } else {
+            ByteFacts facts{};
+            facts.movement = movement_of_(type);
+            facts.kinds = ByteKind::unnamed_padding;
+            facts.sources = ByteSources{ByteSource::secret} | ByteSource::sealed | ByteSource::outside;
+            facts.stops = ByteStop::hidden_state;
+            facts.stop_class = type;
+            facts.runs = 1;
+            put_run_(facts.near, 0, ByteRun{0, std::meta::size_of(type), 1, facts.kinds, {}});
+            return facts;
+        }
     }
 
     static consteval void open_class(State& state) {
@@ -658,7 +694,12 @@ struct ByteFold final {
             state.facts.kinds.add(inner.kinds | ByteKind::address);
             return;
         }
-        if (std::meta::is_empty_type(place.type) && !place.is_array) {
+        bool const is_empty = std::meta::is_empty_type(place.type);
+        if (is_empty && !place.is_base) state.facts.shapes.add(ByteShape::empty_member);
+        // Only a door gives a value of such a class, so only a door gives a value
+        // of its holder.
+        if (is_empty && !is_free_empty_class_at(place.type)) state.facts.sources.add(ByteSource::sealed);
+        if (is_empty && !place.is_array) {
             // While the empty member of a union lives, no byte of a longer one
             // has a name.
             if (state.is_union) state.is_each_member_full = false;
@@ -741,9 +782,10 @@ struct ByteFold final {
     }
 };
 
-// The record of a type, for a gate that answers for each type (the types with no
-// answer).  The movement is that of the type as it is spelled.
-[[nodiscard]] consteval ByteFacts read_byte_facts_(std::meta::info spelled) {
+// The record of a type, also of a class that hides its state, for a gate that
+// answers no at such a class.  The movement is that of the type as it is
+// spelled.
+[[nodiscard]] consteval ByteFacts read_each_byte_facts_(std::meta::info spelled) {
     std::meta::info const named = std::meta::dealias(spelled);
     std::meta::info const element =
         std::meta::dealias(std::meta::remove_cv(std::meta::remove_all_extents(std::meta::remove_cv(named))));
@@ -760,6 +802,15 @@ struct ByteFold final {
     std::size_t const bytes = std::meta::is_reference_type(element) ? sizeof(void*) : std::meta::size_of(element);
     facts.runs = 1;
     put_run_(facts.near, 0, ByteRun{0, bytes, 1, facts.kinds, {}});
+    return facts;
+}
+
+// The record of a type, for a gate that answers for each other type (the types
+// with no answer).  A class that hides its state stops the build, with the
+// message of the walk engine: it can hide a secret or an address.
+[[nodiscard]] consteval ByteFacts read_byte_facts_(std::meta::info spelled) {
+    ByteFacts const facts = read_each_byte_facts_(spelled);
+    if (facts.stops.meets(ByteStop::hidden_state)) stop_at_unread_class_(facts.stop_class);
     return facts;
 }
 

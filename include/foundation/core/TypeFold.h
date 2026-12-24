@@ -25,6 +25,8 @@
 //     join_class(state, place, inner) a part that is a class or a union, with
 //                                     its answer
 //     close_class(state)              the answer after the last part
+//     answer_for_hidden_state(type)   the answer for a class that is not empty
+//                                     and shows no part to reflection
 //
 //   A fact reads the marks of the class (TypeParts) and the place of a part.
 //   It reads no base and no member, and it names no class of a caller.
@@ -38,7 +40,9 @@
 //
 // Rules of the engine
 //   The rules are those of a walk, with the same messages:
-//     - A class that reflection cannot read stops the build.
+//     - A class that the unit only declares stops the build.  For a class that
+//       hides its state, the fact gives the answer, as the predicate of a walk
+//       does at such a class (UnreadClassRule).
 //     - A closure has no kept answer, because its type is new in each unit.
 //       The fold of the class that holds it reads the closure again.
 //     - A fact that reads no brand keeps one answer for all brands of a class
@@ -105,10 +109,10 @@ struct FoldedClass final {
     TypeParts marks{};
     std::meta::info storage_state{};
 
-    // Reads the lists and the marks of a class.  A class that reflection cannot
-    // read stops the build, and the answer is then false, so the fold reads no
-    // more of it.  The read fills the object in place, because the compiler
-    // evaluates the copy of each field of a returned one.
+    // Reads the lists and the marks of a complete class, and gives false for a
+    // class that is not empty and shows no part, such as one that holds only an
+    // unnamed bit-field.  The read fills the object in place, because the
+    // compiler evaluates the copy of each field of a returned one.
     //
     // It reads a class and never a namespace.  `loop derive walk-units` follows
     // no member call in a header, so the read is a member, as the read of the
@@ -116,17 +120,10 @@ struct FoldedClass final {
     // record would join the walk units.
     [[nodiscard]] consteval bool read(std::meta::info read_type) {
         type = read_type;
-        if (!std::meta::is_complete_type(type)) {
-            stop_at_unread_class_(type);
-            return false;
-        }
         std::meta::access_context const unchecked = std::meta::access_context::unchecked();
         bases = std::meta::bases_of(type, unchecked);
         members = std::meta::nonstatic_data_members_of(type, unchecked);
-        if (shows_no_state_(type, bases, members)) {
-            stop_at_unread_class_(type);
-            return false;
-        }
+        if (bases.empty() && members.empty() && !std::meta::is_empty_type(type)) return false;
         storage_state = storage_core_state_(bases);
         read_marks_(marks, type);
         read_core_owner_(marks, type, storage_state);
@@ -206,8 +203,12 @@ consteval void join_place_(typename Fact::State& state, PartPlace const& place) 
 // The fold of one class.
 template <class Fact>
 [[nodiscard]] consteval typename Fact::Answer fold_class_(std::meta::info type) {
+    if (!std::meta::is_complete_type(type)) {
+        stop_at_unread_class_(type);
+        return typename Fact::Answer{};
+    }
     FoldedClass folded{};
-    if (!folded.read(type)) return typename Fact::Answer{};
+    if (!folded.read(type)) return Fact::answer_for_hidden_state(type);
     typename Fact::State state{folded};
     Fact::open_class(state);
     std::meta::info const* const bases = folded.bases.data();

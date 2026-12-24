@@ -401,4 +401,57 @@ static_assert(facts_of<WithTable>.stops.meets(ByteStop::table_pointer) && facts_
 static_assert(facts_of<WithVirtualBase>.stops.meets(ByteStop::table_pointer), "a virtual base needs a table too");
 static_assert(!std::meta::is_polymorphic_type(^^byte_facts_caller::WithVirtualBase));
 
+// ── What the runs do not show ──────────────────────────────────────────
+
+static_assert(facts_of<FullWord>.shapes == ByteShape::bit_field && facts_of<WithGap>.shapes.is_empty());
+// An empty member tells its type alone.  An empty base holds nothing.
+struct WithDoors : Empty {
+    std::uint64_t word = 0;
+};
+static_assert(facts_of<WithEmptyParts>.shapes == ByteShape::empty_member && facts_of<WithDoors>.shapes.is_empty());
+static_assert(facts_of<FixedArray<Empty, 2>>.shapes == ByteShape::empty_member);
+// Only a door gives a token, so only a door gives a value that holds one, also
+// as a base and in an array.
+class Token {
+    constexpr Token() noexcept {}
+    friend struct TokenDoor;
+};
+struct WithToken {
+    [[no_unique_address]] Token token;
+    std::uint64_t word = 0;
+};
+struct FromToken : Token {
+    std::uint64_t word = 0;
+};
+static_assert(std::meta::is_empty_type(^^Token) && facts_of<WithToken>.sources == ByteSource::sealed);
+static_assert(facts_of<FromToken>.sources == ByteSource::sealed && facts_of<WithEmptyParts>.sources.is_empty());
+static_assert(facts_of<ListSlots<Token, 2>>.sources.meets(ByteSource::sealed));
+
+// A class that hides its state, also a specialization, gives a stop that the
+// gates of Scalar.h read as no.  The name of the class stays with it, whatever
+// other stop comes before it.
+struct OnlyUnnamedBits {
+    std::uint32_t : 32;
+};
+template <class Tag>
+struct TaggedUnnamedBits {
+    std::uint32_t : 32;
+};
+struct HidesDeeper {
+    Untagged part{};
+    OnlyUnnamedBits hidden{};
+};
+template <class T>
+inline constexpr ByteFacts each_facts_of = read_each_byte_facts_(^^T);
+static_assert(each_facts_of<OnlyUnnamedBits>.stops == ByteStop::hidden_state
+              && each_facts_of<OnlyUnnamedBits>.kinds == unnamed_padding);
+static_assert(each_facts_of<HidesDeeper>.comes_from(ByteSource::secret)
+                  && each_facts_of<HidesDeeper>.comes_from(ByteSource::sealed)
+                  && each_facts_of<HidesDeeper>.comes_from(ByteSource::outside),
+              "what a class hides can have each source, so each gate stays closed");
+static_assert(each_facts_of<TaggedUnnamedBits<int>>.stops == ByteStop::hidden_state);
+static_assert(each_facts_of<HidesDeeper>.stops.meets(ByteStop::hidden_state)
+              && each_facts_of<HidesDeeper>.stops.meets(ByteStop::open_union)
+              && each_facts_of<HidesDeeper>.stop_class == ^^OnlyUnnamedBits);
+
 }  // namespace foundation::core::detail::byte_facts_checks
