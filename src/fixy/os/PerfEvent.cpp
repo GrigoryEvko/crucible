@@ -30,6 +30,13 @@ constexpr int kEachTask = -1;
 constexpr int kFirstCpu = 0;
 constexpr int kNoGroup = -1;
 
+// The words of a read with the format kReadTimes, in the order of the kernel.
+struct CountWords final {
+    std::uint64_t count = 0;
+    std::uint64_t enabled = 0;
+    std::uint64_t running = 0;
+};
+
 using OpenKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::perf_event_open>;
 
 // Opens the event of attributes for task on cpu, each a word of perf_event_open.
@@ -51,20 +58,21 @@ core::Result<int, os::Errno> open_event_of_each_task_(OpenKey key, EventAttribut
     return open_on(key, attributes, kEachTask, kFirstCpu);
 }
 
-core::Result<std::uint64_t, os::Errno> read_count_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::read> key,
-                                                   os::OpenNumber number) noexcept {
-    using Count = core::Result<std::uint64_t, os::Errno>;
+core::Result<TimedCount, os::Errno> read_count_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::read> key,
+                                                os::OpenNumber number) noexcept {
+    using Count = core::Result<TimedCount, os::Errno>;
     int const descriptor = number.raw();
-    std::uint64_t count = 0;
-    // The kernel writes the whole word or gives an error, so a shorter read
+    CountWords words{};
+    // The kernel writes the three words or gives an error, so a shorter read
     // is no count.
     auto const call = ::fixy::granted_call(key);
-    return os::result_of_restarted([call, descriptor, &count] {
-               return os::raw_syscall(call, descriptor, static_cast<void const*>(&count), sizeof(count));
+    return os::result_of_restarted([call, descriptor, &words] {
+               return os::raw_syscall(call, descriptor, static_cast<void const*>(&words), sizeof(words));
            })
-        .and_then([&count](std::uint64_t bytes) noexcept -> Count {
-            if (bytes != sizeof(count)) return core::err(os::Errno::eio);
-            return count;
+        .and_then([&words](std::uint64_t bytes) noexcept -> Count {
+            if (bytes != sizeof(words)) return core::err(os::Errno::eio);
+            return TimedCount{
+                .count = words.count, .enabled = EventTime{words.enabled}, .running = EventTime{words.running}};
         });
 }
 

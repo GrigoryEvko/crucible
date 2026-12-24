@@ -9700,6 +9700,9 @@ fixy_neg_compile_test(neg_os_tracepoint_event_has_no_count
 fixy_neg_compile_test(neg_os_perf_event_read_count_ctx_lacks_block
   "no matching function for call"
   "read_count\\(\\{anonymous\\}::IoOnlyCtx&, fixy::os::HandleRef<fixy::os::kind::PerfEvent, ")
+fixy_neg_compile_test(neg_os_perf_event_read_timed_count_ctx_lacks_block
+  "no matching function for call"
+  "read_timed_count\\(\\{anonymous\\}::IoOnlyCtx&, fixy::os::HandleRef<fixy::os::kind::PerfEvent, ")
 
 # The tree removal under a directory.  The setup test makes the fixture tree
 # with two links in the directory of the test before each run.  The test opens

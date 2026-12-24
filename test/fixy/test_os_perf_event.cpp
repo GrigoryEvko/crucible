@@ -8,7 +8,8 @@
 // setting refuses it, so the check accepts the refusal of the kernel.  A
 // type that no PMU has is refused on each host.  A counter that includes the
 // children of the thread counts a thread that starts after the open, and a
-// counter of the thread alone does not.
+// counter of the thread alone does not.  The times of a count tell an event
+// that had to wait for a counter from one that did not.
 
 #include <fixy/Core.h>
 #include <fixy/os/PerfEvent.h>
@@ -71,6 +72,11 @@ static_assert(perf::cache_read_miss(perf::Cache::data_tlb).config.raw()
               == (PERF_COUNT_HW_CACHE_DTLB | (PERF_COUNT_HW_CACHE_OP_READ << 8U)
                   | (PERF_COUNT_HW_CACHE_RESULT_MISS << 16U)));
 
+// A count is whole only when its event had a counter for the whole enabled time.
+// The test of the kernel below needs a host with a counter, and these need none.
+static_assert(!perf::TimedCount{.count = 0, .enabled = perf::EventTime{2}, .running = perf::EventTime{1}}.is_whole());
+static_assert(perf::TimedCount{.count = 0, .enabled = perf::EventTime{2}, .running = perf::EventTime{2}}.is_whole());
+
 // The record of the attributes has the first published layout of the kernel
 // struct.
 static_assert(sizeof(perf::detail::EventAttributes) == PERF_ATTR_SIZE_VER0);
@@ -100,6 +106,7 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[kernel-header-library]: the kernel header 
     kernel.size = PERF_ATTR_SIZE_VER0;
     kernel.config = event.config.raw();
     kernel.sample_period = period.raw();
+    kernel.read_format = PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING;
     kernel.inherit = children == perf::Children::included ? 1 : 0;
     kernel.exclude_kernel = 1;
     kernel.exclude_hv = 1;
@@ -264,10 +271,59 @@ void run_counted_steps() noexcept {
         [](Errno error) -> int { return is_refusal(error) ? 0 : 61; });
 }
 
+// A software event needs no counter of the processor, so no other event takes its
+// turn, and its count is whole.
+[[nodiscard]] int check_whole_count() noexcept {
+    IoBlockCtx ctx{eff::testing::test()};
+    perf::Event const migrations = perf::software_event(perf::SoftwareEvent::cpu_migrations);
+    return perf::mint_perf_event(ctx, migrations, perf::SamplePeriod{0}, process::current_thread(ctx))
+        .match(
+            [&ctx](fixy::Linear<perf::PerfEventHandle> opened) -> int {
+                perf::PerfEventHandle const handle = std::move(opened).consume();
+                run_counted_steps();
+                auto const read = perf::read_timed_count(ctx, handle.ref()).expect("the read gives a count");
+                if (read.enabled == perf::EventTime{0}) return 81;
+                return read.is_whole() ? 0 : 82;
+            },
+            [](Errno error) -> int { return is_refusal(error) ? 0 : 83; });
+}
+
+// The events of one thread that ask for a counter at the same time.  No PMU has
+// as many counters for one event.
+constexpr std::size_t kSharedEvents = 64;
+
+// Some event of kSharedEvents waits for a counter, and its times tell it: the time
+// with a counter is less than the enabled time.  No event has more time with a
+// counter than it was enabled.
+[[nodiscard]] int check_shared_count() noexcept {
+    IoBlockCtx ctx{eff::testing::test()};
+    perf::Event const misses = perf::hardware_event(perf::HardwareEvent::branch_misses);
+    fixy::FixedArray<perf::PerfEventHandle, kSharedEvents> events{};
+    for (fixy::Index<kSharedEvents> const index : fixy::IndexRange<kSharedEvents>{}) {
+        Errno const refusal = perf::mint_perf_event(ctx, misses, perf::SamplePeriod{0}, process::current_thread(ctx))
+                                  .match(
+                                      [&events, index](fixy::Linear<perf::PerfEventHandle> opened) -> Errno {
+                                          events.set(index, std::move(opened).consume());
+                                          return Errno{};
+                                      },
+                                      [](Errno error) -> Errno { return error; });
+        if (refusal != Errno{}) return is_refusal(refusal) ? 0 : 91;
+    }
+    run_counted_steps();
+    std::size_t waiting = 0;
+    for (perf::PerfEventHandle const& event : events) {
+        auto const read = perf::read_timed_count(ctx, event.ref()).expect("the read gives a count");
+        if (read.running.raw() > read.enabled.raw()) return 92;
+        if (!read.is_whole()) ++waiting;
+    }
+    return waiting != 0 ? 0 : 93;
+}
+
 // The borrow of an empty handle has no count.
 [[nodiscard]] int check_read_of_a_closed_handle() noexcept {
     IoBlockCtx ctx{eff::testing::test()};
     perf::PerfEventHandle const closed{};
+    if (perf::read_timed_count(ctx, closed.ref()).err().value_or(Errno{}) != Errno::ebadf) return 52;
     return perf::read_count(ctx, closed.ref()).err().value_or(Errno{}) == Errno::ebadf ? 0 : 51;
 }
 
@@ -316,6 +372,8 @@ int main() {
     if (failed == 0) failed = check_open_or_refusal();
     if (failed == 0) failed = check_instruction_counter();
     if (failed == 0) failed = check_children();
+    if (failed == 0) failed = check_whole_count();
+    if (failed == 0) failed = check_shared_count();
     if (failed == 0) failed = check_read_of_a_closed_handle();
     if (failed == 0) failed = check_refusal_of_an_unknown_type();
     if (failed == 0) failed = check_refusal_of_an_unknown_tracepoint();

@@ -14,6 +14,16 @@
 // read_count gives its count.  The event starts enabled, so the door sends no
 // ioctl.  The descriptor does not survive execve (PERF_FLAG_FD_CLOEXEC).
 //
+// Times of a count
+//   A processor has few counters.  When more events ask for one, the kernel
+//   gives it to them in turns, and an event with no counter counts nothing.
+//   Its count is then too small, and the count alone does not tell it.
+//   read_timed_count gives the count with the time that the event was enabled
+//   and the time that it had a counter.  is_whole() is true when the two are
+//   equal, so the event had a counter from its open to the read.  The kernel
+//   knows only its own turns: the host of a virtual machine can take the events
+//   of some time away with no sign.
+//
 // The door file src/fixy/os/PerfEvent.cpp issues the calls with the raw
 // primitive of foundation/os/Syscall.h, so this header includes no system
 // header.  detail::EventAttributes holds the first published layout of the
@@ -132,6 +142,8 @@ inline constexpr std::uint64_t kInherit = std::uint64_t{1} << 1;  // the bit-fie
 inline constexpr std::uint64_t kExcludeKernel = std::uint64_t{1} << 5;  // the bit-field exclude_kernel
 inline constexpr std::uint64_t kExcludeHypervisor = std::uint64_t{1} << 6;  // the bit-field exclude_hv
 inline constexpr std::uint64_t kCloseOnExec = std::uint64_t{1} << 3;  // PERF_FLAG_FD_CLOEXEC
+// PERF_FORMAT_TOTAL_TIME_ENABLED and PERF_FORMAT_TOTAL_TIME_RUNNING.
+inline constexpr std::uint64_t kReadTimes = 3;
 
 // The first published layout of struct perf_event_attr (PERF_ATTR_SIZE_VER0).
 // The kernel reads the size word, and it takes each field after these 64
@@ -154,7 +166,7 @@ struct EventAttributes final {
 // The attributes of event in user space, with one sample each period events,
 // or no sample for a period of zero.  The event starts enabled, and it counts
 // no event of the kernel and of the hypervisor.  An event whose children are
-// included has the inherit bit.
+// included has the inherit bit.  A read gives the count and its two times.
 [[nodiscard]] constexpr EventAttributes user_sample_attributes(Event event, SamplePeriod period,
                                                                Children children) noexcept {
     std::uint64_t const inherit = children == Children::included ? kInherit : 0;
@@ -162,9 +174,28 @@ struct EventAttributes final {
         .type = event.type.raw(),
         .config = event.config.raw(),
         .sample_period = period.raw(),
+        .read_format = kReadTimes,
         .flags = kExcludeKernel | kExcludeHypervisor | inherit,
     };
 }
+
+}  // namespace detail
+
+// A time of an event on the clock of the kernel.
+using EventTime = ::foundation::core::Quantity<::foundation::core::unit::Nanosecond, std::uint64_t>;
+
+// The count of an event and its two times (the times of a count).
+struct TimedCount final {
+    std::uint64_t count = 0;
+    // The time that the event was enabled, and the time that it had a counter.
+    EventTime enabled{0};
+    EventTime running{0};
+
+    // True when the event had a counter from its open to the read.
+    [[nodiscard]] constexpr bool is_whole() const noexcept { return enabled == running; }
+};
+
+namespace detail {
 
 // The attributes of the event of tracepoint, with no sample.
 [[nodiscard]] constexpr EventAttributes tracepoint_attributes(TracepointId tracepoint) noexcept {
@@ -186,9 +217,10 @@ open_event_of_each_task_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::perf
 open_event_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::perf_event_open> key, EventAttributes const& attributes,
             std::uint32_t task) noexcept;
 
-// The count of the event of descriptor: the one word of a read with no read
-// format.  A call of the door file, with the key of its call.
-[[nodiscard]] ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno>
+// The count of the event of descriptor and its times: the three words of a read
+// with the format kReadTimes.  A call of the door file, with the key of its
+// call.
+[[nodiscard]] ::foundation::core::Result<TimedCount, ::foundation::os::Errno>
 read_count_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::read> key,
             ::foundation::os::OpenNumber descriptor) noexcept;
 
@@ -332,15 +364,24 @@ using perf_count_row_t = eff::lift_row_t<::fixy::atom::syscall::per<::fixy::atom
 template <typename Ctx>
 concept CtxFitsPerfCountRead = eff::IsCtx<Ctx> && eff::CtxAdmits<Ctx, perf_count_row_t>;
 
-// The count of a counter that mint_perf_event opened with a period of zero:
-// the events of its task in user space since the open.  The borrow of an
-// empty handle gives ebadf.
+// The count of a counter that mint_perf_event opened with a period of zero,
+// and its two times (the times of a count): the events of its task in user space
+// since the open.  The borrow of an empty handle gives ebadf.
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
+    requires CtxFitsPerfCountRead<Ctx> && ::fixy::os::HoldsRights<Rights, ::fixy::os::RightSet::read>
+[[nodiscard]] inline ::foundation::core::Result<TimedCount, ::foundation::os::Errno>
+read_timed_count(Ctx const& ctx, PerfEventRef<Rights> counter) noexcept {
+    CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(counter));
+    return detail::read_count_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::read>(ctx), descriptor);
+}
+
+// The count of read_timed_count alone.  A caller that needs each event of the
+// time since the open reads the times too.
 template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsPerfCountRead<Ctx> && ::fixy::os::HoldsRights<Rights, ::fixy::os::RightSet::read>
 [[nodiscard]] inline ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno>
 read_count(Ctx const& ctx, PerfEventRef<Rights> counter) noexcept {
-    CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(counter));
-    return detail::read_count_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::read>(ctx), descriptor);
+    return read_timed_count(ctx, counter).map([](TimedCount read) noexcept { return read.count; });
 }
 
 }  // namespace fixy::perf

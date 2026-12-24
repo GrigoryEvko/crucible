@@ -2600,6 +2600,7 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::net::TimestampedReceive, kPayload},
     {^^::fixy::perf::PerfEventDoor, kDescriptorDoor},
     {^^::fixy::perf::Event, kPayload},
+    {^^::fixy::perf::TimedCount, kPayload},
     {^^::fixy::perf::PmuTypeTag, "the tag of the id of a PMU type: it holds no value and makes no claim"},
     {^^::fixy::perf::EventConfigTag,
      "the tag of the id of the config of an event: it holds no value and makes no claim"},
