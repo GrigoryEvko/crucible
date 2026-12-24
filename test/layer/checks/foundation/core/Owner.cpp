@@ -11,9 +11,12 @@ namespace foundation::core::detail {
 
 namespace owner {
 
-// A state of the home with the marker and the two functions of the core.
+// A state of the home with the marker and the two functions of the core.  It says
+// that it holds no storage of the heap, because the check file of Storage.h reads
+// each state of the home, also when one unit compiles the two files.
 struct CheckState {
     using owner_state_mark = OwnerStateMark;
+    using facts = NoHeapStorage;
 
     std::size_t first = 0;
     std::size_t count = 0;
@@ -25,6 +28,7 @@ struct CheckState {
 // A state of the home with the marker that is not trivially copyable.
 struct CheckStateWithCopy {
     using owner_state_mark = OwnerStateMark;
+    using facts = NoHeapStorage;
 
     std::size_t first = 0;
 
