@@ -1945,9 +1945,9 @@ inline constexpr uint32_t kTagNone = 3;
 // the bits of grad_bits.  The check reads them from the TensorImpl with no
 // record of the tensor.  Python reads the gradient state with no op, as
 // x.requires_grad does, so a forward can branch on it.
-struct TensorPlace {
-    ::fixy::FixedArray<int64_t, crucible::kMaxTensorNDim> sizes{};
-    ::fixy::FixedArray<int64_t, crucible::kMaxTensorNDim> strides{};
+//
+// PlaceScalars holds each field but the lanes.
+struct PlaceScalars {
     int64_t storage_offset = 0;
     uint8_t ndim = 0;
     int8_t dtype = 0;
@@ -1958,12 +1958,17 @@ struct TensorPlace {
     uint8_t grad_bits = 0;
     uint8_t pad0 = 0;
 
-    // Each place starts as the zero place, and a fill writes the lanes below
-    // the rank, so two places of one tensor compare equal field by field.
-    [[nodiscard]] bool operator==(TensorPlace const&) const noexcept = default;
+    [[nodiscard]] bool operator==(PlaceScalars const&) const noexcept = default;
+};
+using PlaceLanes = ::fixy::FixedArray<int64_t, crucible::kMaxTensorNDim>;
+struct TensorPlace {
+    // The lanes below the rank.  Each other lane holds zero.
+    PlaceLanes sizes{};
+    PlaceLanes strides{};
+    PlaceScalars scalars{};
 };
 
-// The bits of TensorPlace::grad_bits.  A tensor with no gradient state, as each
+// The bits of PlaceScalars::grad_bits.  A tensor with no gradient state, as each
 // result of an op under no_grad, has none of them.
 namespace grad_state {
 inline constexpr uint8_t REQUIRES_GRAD = 1 << 0;
@@ -2786,30 +2791,47 @@ element_bindings_of(DecodedArguments const& decoded) noexcept {
     return false;
 }
 
-// The own part of the place of a tensor of a supported kind: the rank, the
-// sizes, the strides, the storage offset, the negative and the conjugate bit,
-// and the gradient state.  The region writes the element type, the device and
-// the layout, which are enums of PyTorch.  Linear in the rank.
-static void fill_shape_of(TensorPlace& place, SupportedTensor const& tensor) noexcept {
-    place.ndim = tensor.rank();
+// The lane of an axis below the rank of a tensor of a supported kind.  The mint
+// bounds the rank by kMaxTensorNDim.
+[[nodiscard]] static ::fixy::Index<crucible::kMaxTensorNDim> lane_of_axis(uint8_t axis) noexcept {
+    return ::fixy::Index<crucible::kMaxTensorNDim>::check(axis).expect("an axis below the rank cap");
+}
+
+// Writes the sizes or the strides of a tensor of a supported kind into the
+// first lanes.  Linear in the run.
+static void fill_place_lanes(PlaceLanes& lanes, ::fixy::View<int64_t const> run) noexcept {
     uint8_t axis = 0;
-    for (const int64_t size : tensor.sizes()) {
-        place.sizes.set(::fixy::Index<crucible::kMaxTensorNDim>::check(axis).expect("an axis below the rank cap"),
-                        size);
+    for (const int64_t extent : run) {
+        lanes.set(lane_of_axis(axis), extent);
         ++axis;
     }
-    axis = 0;
-    for (const int64_t stride : tensor.strides()) {
-        place.strides.set(::fixy::Index<crucible::kMaxTensorNDim>::check(axis).expect("an axis below the rank cap"),
-                          stride);
+}
+
+// True when the first lanes hold the run.  The compare reads each lane of the
+// tensor where it stands, so no copy of the lanes exists.  Linear in the run.
+[[nodiscard]] static bool holds_place_lanes(PlaceLanes const& lanes, ::fixy::View<int64_t const> run) noexcept {
+    uint8_t axis = 0;
+    for (const int64_t extent : run) {
+        if (lanes.at(lane_of_axis(axis)) != extent) return false;
         ++axis;
     }
-    place.storage_offset = tensor.storage_offset();
-    place.value_bits = static_cast<uint8_t>((tensor.is_neg() ? crucible::meta_flags::IS_NEG : 0)
-                                            | (tensor.is_conj() ? crucible::meta_flags::IS_CONJ : 0));
-    place.grad_bits = static_cast<uint8_t>((tensor.requires_grad() ? grad_state::REQUIRES_GRAD : 0)
-                                           | (tensor.grad_fn() != nullptr ? grad_state::HAS_GRAD_FN : 0)
-                                           | (tensor.has_tangent() ? grad_state::HAS_TANGENT : 0));
+    return true;
+}
+
+// The own scalars of the place of a tensor of a supported kind: the rank, the
+// storage offset, the negative and the conjugate bit, and the gradient state.
+// The region writes the element type, the device and the layout, which are
+// enums of PyTorch.  O(1).
+[[nodiscard]] static PlaceScalars own_scalars_of(SupportedTensor const& tensor) noexcept {
+    PlaceScalars scalars{};
+    scalars.storage_offset = tensor.storage_offset();
+    scalars.ndim = tensor.rank();
+    scalars.value_bits = static_cast<uint8_t>((tensor.is_neg() ? crucible::meta_flags::IS_NEG : 0)
+                                              | (tensor.is_conj() ? crucible::meta_flags::IS_CONJ : 0));
+    scalars.grad_bits = static_cast<uint8_t>((tensor.requires_grad() ? grad_state::REQUIRES_GRAD : 0)
+                                             | (tensor.grad_fn() != nullptr ? grad_state::HAS_GRAD_FN : 0)
+                                             | (tensor.has_tangent() ? grad_state::HAS_TANGENT : 0));
+    return scalars;
 }
 
 // The facts of one tensor of a call that the binding of a source reads: the
@@ -2944,7 +2966,7 @@ bind_sources_with(CopiedRegion const& region, uint32_t n_bound, uint32_t n_tenso
             if (matches > 1) return CRUCIBLE_REPLAY_AMBIGUOUS;
             const CallTensorFacts facts = facts_at(found);
             if (!facts.is_described || !has_same_view(facts.layout, view)) return CRUCIBLE_REPLAY_BINDING;
-            if ((facts.place.grad_bits & grad_state::HAS_TANGENT) != 0) return CRUCIBLE_REPLAY_BINDING;
+            if ((facts.place.scalars.grad_bits & grad_state::HAS_TANGENT) != 0) return CRUCIBLE_REPLAY_BINDING;
             const bool is_bound = found < n_bound;
             if (!is_bound) is_arg_used.set(found - n_bound, uint8_t{1});
             const uint32_t value = values.add(slot, view);
@@ -3171,15 +3193,16 @@ struct CallTensors {
     return storage_key_of(tensor_of_call(call, position));
 }
 
-// The place of a tensor of a supported kind (tensor_kind.h), into place:
-// fill_shape_of, and the enums of PyTorch.  The mint bounds the rank by
-// kMaxTensorNDim, and a supported tensor is strided.  Linear in the rank.
-static void fill_place_of(TensorPlace& place, SupportedTensor const& tensor) noexcept {
-    fill_shape_of(place, tensor);
-    place.dtype = static_cast<int8_t>(tensor.scalar_type());
-    place.device_type = static_cast<int8_t>(tensor.device().type());
-    place.device_index = tensor.device().index();
-    place.layout = static_cast<int8_t>(c10::Layout::Strided);
+// The scalars of the place of a tensor of a supported kind (tensor_kind.h):
+// own_scalars_of, and the enums of PyTorch.  A supported tensor is strided.
+// O(1).
+[[nodiscard]] static PlaceScalars place_scalars_of(SupportedTensor const& tensor) noexcept {
+    PlaceScalars scalars = own_scalars_of(tensor);
+    scalars.dtype = static_cast<int8_t>(tensor.scalar_type());
+    scalars.device_type = static_cast<int8_t>(tensor.device().type());
+    scalars.device_index = tensor.device().index();
+    scalars.layout = static_cast<int8_t>(c10::Layout::Strided);
+    return scalars;
 }
 
 // The place of the tensor at position of a call, into place.  False for an
@@ -3190,22 +3213,24 @@ static void fill_place_of(TensorPlace& place, SupportedTensor const& tensor) noe
         .match(
             [&place](SupportedTensor supported) noexcept {
                 if (!supported.is_defined()) return false;
-                fill_place_of(place, supported);
+                place.scalars = place_scalars_of(supported);
+                fill_place_lanes(place.sizes, supported.sizes());
+                fill_place_lanes(place.strides, supported.strides());
                 return true;
             },
             [](TensorKind) noexcept { return false; });
 }
 
 // True when a tensor of a supported kind has the place.  A tensor of another
-// kind has no place.  One mint on each call, then the compare of the fields
-// and of the lanes.  Linear in the rank.
+// kind has no place.  One mint on each call, then the compare of the scalars,
+// and then of the lanes below the rank, which the scalars hold.  Linear in the
+// rank.
 [[nodiscard]] static bool has_place(at::Tensor const& tensor, TensorPlace const& place) noexcept {
     return mint_supported_tensor(tensor).match(
         [&place](SupportedTensor supported) noexcept {
-            if (!supported.is_defined()) return false;
-            TensorPlace held{};
-            fill_place_of(held, supported);
-            return held == place;
+            return supported.is_defined() && place_scalars_of(supported) == place.scalars
+                && holds_place_lanes(place.sizes, supported.sizes())
+                && holds_place_lanes(place.strides, supported.strides());
         },
         [](TensorKind) noexcept { return false; });
 }

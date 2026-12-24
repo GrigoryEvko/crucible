@@ -31,6 +31,10 @@ the prepare that refuses it.  A refused forward runs eagerly.
     ops of the script   ops between two forwards make the Vigil diverge.  The
                         plan holds no part of the Vigil, so the next call
                         replays
+    place               an argument with another size, with a dimension more,
+                        with other strides, with a storage offset or with
+                        another element type gives BINDING after a plan for a
+                        plain argument
     value bits          an argument with the negative or the conjugate bit
                         after a plan for an argument without it gives BINDING.
                         A forward that makes a conjugate view and gives it to
@@ -397,6 +401,31 @@ def make_zero_warm(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
     return torch.zeros(shape), torch.randn(shape)
 
 
+def make_longer(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return an input, and another one with one row more."""
+    return torch.randn(shape), torch.randn(shape[0] + 1, *shape[1:])
+
+
+def make_deeper(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return an input, and another one with a leading dimension of one."""
+    return torch.randn(shape), torch.randn(1, *shape)
+
+
+def make_transposed(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return an input, and another one of the same sizes whose strides are those of a transpose."""
+    return torch.randn(shape), torch.randn(shape[::-1]).t()
+
+
+def make_offset(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return an input, and another one that starts past the first byte of its storage."""
+    return torch.randn(shape), torch.randn(shape[0] + 1, *shape[1:])[1:]
+
+
+def make_wide(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return an input, and another one of the element type float64."""
+    return torch.randn(shape), torch.randn(shape, dtype=torch.float64)
+
+
 def make_negative(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
     """Return two imaginary parts of one place in a storage, the second one with the negative bit."""
     source = torch.randn(shape, dtype=torch.complex64)
@@ -733,6 +762,11 @@ CASES = {
     "return of an argument that no op views": Case(return_unviewed_argument, prepare=ReplayOutcome.OUTPUT),
     "return of a kept tensor": Case(return_kept_tensor, make_inputs=make_zero_warm, prepare=ReplayOutcome.OUTPUT),
     "ops of the script between two forwards": Case(base_after_view, change=run_ops_of_script),
+    "argument of another size": Case(scale, make_inputs=make_longer, outcome=ReplayOutcome.BINDING),
+    "argument with a dimension more": Case(scale, make_inputs=make_deeper, outcome=ReplayOutcome.BINDING),
+    "argument with other strides": Case(scale, make_inputs=make_transposed, outcome=ReplayOutcome.BINDING),
+    "argument with a storage offset": Case(scale, make_inputs=make_offset, outcome=ReplayOutcome.BINDING),
+    "argument of another element type": Case(scale, make_inputs=make_wide, outcome=ReplayOutcome.BINDING),
     "negative argument": Case(scale, make_inputs=make_negative, outcome=ReplayOutcome.BINDING),
     "conjugate argument": Case(scale, make_inputs=make_conjugate, outcome=ReplayOutcome.BINDING),
     "conjugate view inside": Case(conjugate_inside, make_inputs=make_complex_zero_warm,
