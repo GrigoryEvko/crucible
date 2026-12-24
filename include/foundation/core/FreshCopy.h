@@ -47,6 +47,7 @@
 
 #include <foundation/core/CopyElement.h>
 #include <foundation/core/Equatable.h>
+#include <foundation/core/MemoryForms.h>
 #include <foundation/core/MemoryRuns.h>
 #include <foundation/core/Region.h>
 
@@ -140,10 +141,10 @@ inline constexpr FreshParts fresh_parts_v = fresh_parts_of_<T>();
 // The empty asm statement hides a part from GCC, which else joins the loads of two
 // neighbors into one wide load.
 template <class T, std::size_t Start, std::size_t Bytes, std::size_t Offset = 0>
-[[nodiscard, gnu::always_inline]] inline std::uint64_t join_fresh_parts_(unsigned char const* from) noexcept {
+[[nodiscard, gnu::always_inline]] inline std::uint64_t join_fresh_parts_(std::byte const* from) noexcept {
     constexpr std::size_t width = fresh_parts_v<T>.width_at[Start + Offset];
     static_assert(width != 0 && Offset + width <= Bytes, "copy_fresh_value_: a part of the value crosses a word");
-    std::uint64_t part = load_copy_word_<width>(from + Start + Offset);
+    std::uint64_t part = ::foundation::os::load_word<width>(from + Start + Offset);
     __asm__("" : "+r"(part));
     if constexpr (Offset + width == Bytes) {
         return part << 8 * Offset;
@@ -163,15 +164,15 @@ typedef std::uint64_t FreshPair __attribute__((vector_size(16)));
 #endif
 }
 template <class T, std::size_t Start>
-[[nodiscard, gnu::always_inline]] inline std::uint64_t load_fresh_word_(unsigned char const* from) noexcept {
+[[nodiscard, gnu::always_inline]] inline std::uint64_t load_fresh_word_(std::byte const* from) noexcept {
     if constexpr (fresh_parts_v<T>.width_at[Start] == 8) {
-        return load_copy_word_<8>(from + Start);
+        return ::foundation::os::load_word<8>(from + Start);
     } else {
         return join_fresh_parts_<T, Start, 8>(from);
     }
 }
 template <class T, std::size_t Start>
-[[nodiscard, gnu::always_inline]] inline FreshPair join_fresh_pair_(unsigned char const* from) noexcept {
+[[nodiscard, gnu::always_inline]] inline FreshPair join_fresh_pair_(std::byte const* from) noexcept {
     FreshPair pair{load_fresh_word_<T, Start>(from), 0};
     hide_fresh_pair_(pair);
     pair[1] = load_fresh_word_<T, Start + 8>(from);
@@ -182,16 +183,18 @@ template <class T, std::size_t Start>
 // The value from Start on: one store for two words, or one for each word of a value of a
 // whole line (the stores).  The last store can have 8, 4, 2 or 1 bytes.
 template <class T, std::size_t Start>
-[[gnu::always_inline]] inline void copy_fresh_words_(unsigned char* to, unsigned char const* from) noexcept {
+[[gnu::always_inline]] inline void copy_fresh_words_(std::byte* to, std::byte const* from) noexcept {
+    namespace memory = ::foundation::os::detail;
     if constexpr (Start < sizeof(T)) {
         constexpr std::size_t left = sizeof(T) - Start;
         if constexpr (left >= 16 && sizeof(T) < 64) {
-            store_copy_word_<16>(to + Start, __builtin_bit_cast(CopyWord<16>::type, join_fresh_pair_<T, Start>(from)));
+            memory::store_unit_<16>(memory::bytes_of_run_(to + Start), join_fresh_pair_<T, Start>(from));
             copy_fresh_words_<T, Start + 16>(to, from);
         } else {
             constexpr std::size_t bytes = left >= 8 ? 8 : left >= 4 ? 4 : left >= 2 ? 2 : 1;
-            using Word = typename CopyWord<bytes>::type;
-            store_copy_word_<bytes>(to + Start, static_cast<Word>(join_fresh_parts_<T, Start, bytes>(from)));
+            using Word = typename memory::WordOfWidth<bytes>::type;
+            ::foundation::os::store_word<bytes>(to + Start,
+                                                static_cast<Word>(join_fresh_parts_<T, Start, bytes>(from)));
             copy_fresh_words_<T, Start + bytes>(to, from);
         }
     }
@@ -216,7 +219,8 @@ template <class T>
 [[gnu::always_inline]] inline void copy_fresh_bytes_(unsigned char* to, T const& value) noexcept {
     void const* const source = __builtin_addressof(value);
     if constexpr (has_fresh_parts_<T>()) {
-        copy_fresh_words_<T, 0>(to, static_cast<unsigned char const*>(source));
+        void* const target = to;
+        copy_fresh_words_<T, 0>(static_cast<std::byte*>(target), static_cast<std::byte const*>(source));
     } else {
         ::foundation::os::copy_fixed<sizeof(T), ::foundation::os::RunRelation::apart>(
             to, static_cast<unsigned char const*>(source));

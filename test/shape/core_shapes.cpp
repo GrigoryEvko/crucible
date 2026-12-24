@@ -661,16 +661,18 @@ struct ShapeElementBrand final {};
     array.update_masked(key, [bit](std::uint32_t& element) noexcept { element |= bit; });
 }
 
-// Two arrays of a batch, as the batch of the drain stage holds them.
+// Two arrays of a batch, as the batch of the drain stage holds them.  Each array has
+// 512 bytes, so its copy is a call with the flags of each build.  A door keeps a copy of
+// at most 256 bytes in line, and the raw form calls memmove for 256 bytes at -O1.
 struct ShapeBatch final {
     ::foundation::core::FixedArray<std::uint64_t, 64> words{};
-    ::foundation::core::FixedArray<std::uint32_t, 64> halves{};
+    ::foundation::core::FixedArray<std::uint32_t, 128> halves{};
 };
 
 // The fill of a batch: a copy of a run into each array of the batch, each
 // through its value door.
 [[gnu::used]] void fixed_array_copy_from(ShapeBatch& batch, fixy::View<std::uint64_t const, 64> words,
-                                         fixy::View<std::uint32_t const, 64> halves) noexcept {
+                                         fixy::View<std::uint32_t const, 128> halves) noexcept {
     batch.words.copy_from(words);
     batch.halves.copy_from(halves);
 }
@@ -685,7 +687,7 @@ struct ShapeTargetBrand final {};
 // brand of its own, as the batch of the drain stage holds its arrays.
 struct HeldShapeBatch final {
     ::foundation::core::Keyed<::foundation::core::FixedArray<std::uint64_t, 64>, ShapeWordsBrand> words{};
-    ::foundation::core::Keyed<::foundation::core::FixedArray<std::uint32_t, 64>, ShapeHalvesBrand> halves{};
+    ::foundation::core::Keyed<::foundation::core::FixedArray<std::uint32_t, 128>, ShapeHalvesBrand> halves{};
 };
 
 // The pop of a batch of two holders, as the drain stage pops the ring: a copy
@@ -695,7 +697,7 @@ struct HeldShapeBatch final {
 // At -O2 and -O3 the function also stores the pointers of its two source views
 // on the stack.
 [[gnu::used]] void keyed_holder_frame_pop(HeldShapeBatch& batch, fixy::View<std::uint64_t const, 64> words,
-                                          fixy::View<std::uint32_t const, 64> halves) noexcept {
+                                          fixy::View<std::uint32_t const, 128> halves) noexcept {
     batch.words.with_mut([&half_holder = batch.halves, words, halves](auto word_run) noexcept {
         half_holder.with_mut([&word_run, words, halves](auto half_run) noexcept {
             fixy::copy(std::move(word_run), words);
@@ -734,13 +736,12 @@ using ShapeSourceHolder = ::foundation::core::Keyed<::foundation::core::FixedArr
 using ShapeTargetHolder = ::foundation::core::Keyed<::foundation::core::FixedArray<int, 64>, ShapeTargetBrand>;
 
 // A copy from the frame of one holder into the frame of another: the two
-// frames have two brands, so the copy is one memcpy (the alias proof of
-// foundation/core/Frame.h).
+// frames have two brands, so the copy is the one of two runs apart (the alias
+// proof of foundation/core/Frame.h).
 [[gnu::used]] void keyed_holder_frame_copy(ShapeSourceHolder& source, ShapeTargetHolder& target) noexcept {
     source.with_mut([&target](auto source_run) noexcept {
-        target.with_mut([&source_run](auto target_run) noexcept {
-            static_cast<void>(::foundation::core::copy(std::move(target_run), source_run).is_ok());
-        });
+        target.with_mut(
+            [&source_run](auto target_run) noexcept { ::foundation::core::copy(std::move(target_run), source_run); });
     });
 }
 
@@ -2657,7 +2658,7 @@ struct RawCursor final {
 
 struct RawShapeBatch final {
     std::uint64_t words[64];
-    std::uint32_t halves[64];
+    std::uint32_t halves[128];
 };
 
 [[gnu::used]] void fixed_array_copy_from_raw(RawShapeBatch& batch, std::uint64_t const* words,

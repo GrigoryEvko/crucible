@@ -128,7 +128,7 @@ void test_fixed_array_holder() {
         target.with_mut([&source_view](auto target_view) noexcept {
             static_assert(
                 ::foundation::core::DisjointInput<decltype(source_view), typename decltype(target_view)::brand_type>);
-            ::foundation::core::copy(std::move(target_view), source_view).expect("the two runs have one count");
+            ::foundation::core::copy(std::move(target_view), source_view);
         });
     });
     for (::foundation::core::Index<4> const position : holder.indices()) {
@@ -464,8 +464,8 @@ void test_update_each() {
                          }));
 }
 
-// The door copy between two frames is one memcpy, and from a View or from the
-// frame of the output one memmove.  A source of a different count gives
+// The door copy between two frames, from a View, and from the frame of the
+// output.  A source of a different count gives
 // LengthMismatch and writes nothing.
 void test_copy_between_frames() {
     HeapArray<int> source = ::foundation::core::mint_heap_array_with<int>(

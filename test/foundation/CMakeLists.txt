@@ -6516,7 +6516,7 @@ foundation_neg_compile_test(neg_core_copy_not_byte_copyable
   "deleted function .void foundation::core::copy\\(View<T, Extent>, const Source&\\) \\[with T = Counted.*CopyKind::not_byte_copy\\]"
   "${_byte_door_refusal}")
 foundation_neg_compile_test(neg_core_copy_result_discarded
-  "ignoring return value of .foundation::core::Result<foundation::core::Unit, foundation::core::LengthMismatch> foundation::core::copy"
+  "ignoring return value of .constexpr foundation::core::Result<foundation::core::Unit, foundation::core::LengthMismatch> foundation::core::target_[a-z0-9]+::copy"
   "declared with attribute .nodiscard.")
 foundation_neg_compile_test(neg_core_fill_const
   "no matching function for call to .fill\\(foundation::core::View<const int>&, int\\)."
@@ -7950,6 +7950,10 @@ target_link_libraries(test_core_frame PRIVATE fixy)
 # because the main of test_core_frame is part of a test.
 foundation_test(test_core_frame_split_by)
 crucible_property_test(test_core_frame_split_by)
+# The doors copy and fill over a run of a frame, with each store fact.  Their
+# cases are many, so they have a program of their own.
+foundation_test(test_core_run_doors)
+target_link_libraries(test_core_run_doors PRIVATE fixy)
 
 # A body holds one unique borrow of its frame: a ViewMut and a RefMut have no
 # copy, a frame door takes an owner only by move, and a second frame of one
@@ -8108,8 +8112,31 @@ foundation_neg_compile_test(neg_core_view_mut_copy_fixed_of_named
   "neg_core_view_mut_copy_fixed_of_named\\.cpp:10:[0-9]+: error: use of deleted function .foundation::core::ViewMut<T, Brand, Extent>::ViewMut\\(const foundation::core::ViewMut<T, Brand, Extent>&\\)"
   "a ViewMut is the one writer of its run: a copy would be a second writer")
 foundation_neg_compile_test(neg_core_view_mut_copy_fixed_other_extent
-  "neg_core_view_mut_copy_fixed_other_extent\\.cpp:14:[0-9]+: error: ignoring return value of .foundation::core::Result<foundation::core::Unit, foundation::core::LengthMismatch> foundation::core::copy\\(ViewMut<T, Brand, Extent>, std::type_identity_t<View<const T> >\\)"
+  "neg_core_view_mut_copy_fixed_other_extent\\.cpp:14:[0-9]+: error: ignoring return value of .constexpr foundation::core::Result<foundation::core::Unit, foundation::core::LengthMismatch> foundation::core::target_[a-z0-9]+::copy\\(foundation::core::ViewMut<T, Brand, Extent>, std::type_identity_t<foundation::core::View<const T> >\\)"
   "declared with attribute .nodiscard.")
+# The copy between two frames of one fixed extent cannot fail, so it gives no
+# Result.  It takes its target by value too, and two fixed extents that differ
+# have no copy.
+foundation_neg_compile_test(neg_core_view_mut_copy_fixed_two_brands_gives_no_result
+  "neg_core_view_mut_copy_fixed_two_brands_gives_no_result\\.cpp:14:[0-9]+: error: invalid use of .void."
+  "invalid use of .void.")
+foundation_neg_compile_test(neg_core_view_mut_copy_two_frames_of_named
+  "neg_core_view_mut_copy_two_frames_of_named\\.cpp:12:[0-9]+: error: use of deleted function .foundation::core::ViewMut<T, Brand, Extent>::ViewMut\\(const foundation::core::ViewMut<T, Brand, Extent>&\\)"
+  "a ViewMut is the one writer of its run: a copy would be a second writer")
+foundation_neg_compile_test(neg_core_view_mut_copy_two_frames_other_extent
+  "neg_core_view_mut_copy_two_frames_other_extent\\.cpp:14:[0-9]+: error: use of deleted function .void foundation::core::copy\\(const ViewMut<T, Brand, Extent>&, const ViewMut<T, SourceBrand, SourceExtent>&\\)"
+  "the two runs have two fixed extents that differ, so no call can copy one into the other")
+# A store fact needs two runs apart, which only two brands prove, and it is a
+# type.
+foundation_neg_compile_test(neg_core_copy_stream_one_brand
+  "neg_core_copy_stream_one_brand\\.cpp:15:[0-9]+: error: use of deleted function .void foundation::core::copy\\(const ViewMut<T, Brand, Extent>&, const ViewMut<T, Brand, SourceExtent>&, StoreFact<Store>\\)"
+  "a store fact needs two runs apart, and one brand proves no difference of the two runs")
+foundation_neg_compile_test(neg_core_copy_stream_from_view
+  "neg_core_copy_stream_from_view\\.cpp:14:[0-9]+: error: use of deleted function .void foundation::core::copy\\(const ViewMut<T, Brand, Extent>&, View<U, Width>, StoreFact<Store>\\)"
+  "a store fact needs two runs apart, and a View has no brand, so it proves no difference of the two runs")
+foundation_neg_compile_test(neg_core_copy_store_class_from_bool
+  "neg_core_copy_store_class_from_bool\\.cpp:13:[0-9]+: error: no matching function for call to .copy\\("
+  "types .foundation::core::StoreFact<Store>. and .bool. have incompatible cv-qualifiers|mismatched types .foundation::core::StoreFact<Store>. and .bool.")
 foundation_neg_compile_test(neg_core_with_mut_named_owner
   "use of deleted function .void foundation::core::with_mut\\(Owner&&, Body&&\\) .with Owner = .*HeapArray<int>&"
   "with_mut takes the owner into its frame and gives it back: pass std::move\\(owner\\)")

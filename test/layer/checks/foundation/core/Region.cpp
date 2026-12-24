@@ -907,6 +907,53 @@ static_assert(std::is_same_v<decltype(copy(std::declval<ViewMut<int, UniqueBrand
                              Result<Unit, LengthMismatch>>);
 static_assert(std::is_same_v<decltype(copy(std::declval<ViewMut<int, UniqueBrand>>(), std::declval<View<int>>())),
                              Result<Unit, LengthMismatch>>);
+// Two frames of one fixed extent give the copy that cannot fail.
+static_assert(std::is_void_v<decltype(copy(std::declval<ViewMut<int, UniqueBrand, 4>>(),
+                                           std::declval<ViewMut<int, OtherBrand, 4> const&>()))>);
+static_assert(std::is_same_v<decltype(copy(std::declval<ViewMut<int, UniqueBrand, 4>>(),
+                                           std::declval<ViewMut<int, OtherBrand> const&>())),
+                             Result<Unit, LengthMismatch>>);
+
+// Two brands take each store fact, and one brand and a View take none.
+template <class Dst, class Src, class Fact>
+constexpr bool copy_takes_fact = requires(Dst dst, Src const& src, Fact fact) { copy(std::move(dst), src, fact); };
+using PastCaches = StoreFact<::foundation::os::StoreClass::past_caches>;
+using ThroughCaches = StoreFact<::foundation::os::StoreClass::through_caches>;
+static_assert(copy_takes_fact<ViewMut<int, UniqueBrand>, ViewMut<int, OtherBrand>, PastCaches>);
+static_assert(copy_takes_fact<ViewMut<int, UniqueBrand, 4>, ViewMut<int, OtherBrand, 4>, PastCaches>);
+static_assert(copy_takes_fact<ViewMut<int, UniqueBrand>, ViewMut<int, OtherBrand, 4>, ThroughCaches>);
+static_assert(!copy_takes_fact<ViewMut<int, UniqueBrand>, ViewMut<int, UniqueBrand>, PastCaches>);
+static_assert(!copy_takes_fact<ViewMut<int, UniqueBrand>, ViewMut<int, UniqueBrand>, ThroughCaches>);
+static_assert(!copy_takes_fact<ViewMut<int, UniqueBrand, 4>, ViewMut<int, UniqueBrand, 4>, ThroughCaches>);
+static_assert(!copy_takes_fact<ViewMut<int, UniqueBrand>, View<int const>, PastCaches>);
+static_assert(!copy_takes_fact<ViewMut<int, UniqueBrand, 4>, View<int const, 4>, ThroughCaches>);
+static_assert(!copy_takes_fact<View<int>, View<int const>, PastCaches>);
+static_assert(!copy_takes_fact<ViewMut<int, UniqueBrand>, ViewMut<int, OtherBrand>, bool>);
+
+// A copy runs in a constant evaluation: of a View into a frame, with a fixed
+// extent and with a count, and of two windows of one run that overlap, in each
+// direction.
+[[nodiscard]] consteval bool copies_at_compile_time() {
+    FixedArray<int, 4> const source{1, 2, 3, 4};
+    FixedArray<int, 4> const fixed =
+        build_fixed_array<int, 4>([&source](auto out) noexcept { copy(std::move(out), source.view()); });
+    FixedArray<int, 4> const counted = build_fixed_array<int, 4>(
+        [&source](auto out) noexcept { copy(std::move(out), View<int const>{source.view()}).expect("four elements"); });
+    FixedArray<int, 4> const up = build_fixed_array<int, 4>([&source](auto out) noexcept {
+        out = reborrow(std::move(out), [&source](auto lent) noexcept { copy(std::move(lent), source.view()); });
+        View<int const> const whole{out.view()};
+        copy(take_window(std::move(out), 1, 3).expect("three elements"), whole.window(0, 3).expect("three elements"))
+            .expect("one count");
+    });
+    FixedArray<int, 4> const down = build_fixed_array<int, 4>([&source](auto out) noexcept {
+        out = reborrow(std::move(out), [&source](auto lent) noexcept { copy(std::move(lent), source.view()); });
+        View<int const> const whole{out.view()};
+        copy(take_window<3>(std::move(out), 0).expect("three elements"), whole.window<3>(1).expect("three elements"));
+    });
+    return fixed == source && counted == source && up == FixedArray<int, 4>{1, 1, 2, 3}
+        && down == FixedArray<int, 4>{2, 3, 4, 4};
+}
+static_assert(copies_at_compile_time());
 static_assert(std::is_same_v<decltype(write_each(std::declval<ViewMut<int, UniqueBrand>>(), PlusOne{},
                                                  std::declval<ViewMut<int, OtherBrand> const&>())),
                              Result<Unit, LengthMismatch>>);

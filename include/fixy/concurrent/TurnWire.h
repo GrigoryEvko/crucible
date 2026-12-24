@@ -101,6 +101,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
 #include <foundation/core/Index.h>
+#include <foundation/core/MemoryRuns.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/TurnLines.h>
 #include <foundation/core/WorkChain.h>
@@ -137,18 +138,15 @@ template <class T>
         static_cast<void>(item);
         return 0;
     } else {
-        auto const* const bytes =
-            static_cast<unsigned char const*>(static_cast<void const*>(__builtin_addressof(item)));
+        auto const* const bytes = static_cast<std::byte const*>(static_cast<void const*>(__builtin_addressof(item)));
         constexpr std::size_t whole = sizeof(T) / 8 * 8;
         std::uint64_t folded = 0;
 #pragma GCC unroll 16
         for (std::size_t at = 0; at < whole; at += 8)
-            folded ^= ::foundation::core::detail::load_copy_word_<8>(bytes + at);
-        if constexpr ((sizeof(T) & 4) != 0) folded ^= ::foundation::core::detail::load_copy_word_<4>(bytes + whole);
-        if constexpr ((sizeof(T) & 2) != 0)
-            folded ^= ::foundation::core::detail::load_copy_word_<2>(bytes + whole + (sizeof(T) & 4));
-        if constexpr ((sizeof(T) & 1) != 0)
-            folded ^= ::foundation::core::detail::load_copy_word_<1>(bytes + sizeof(T) - 1);
+            folded ^= ::foundation::os::load_word<8>(bytes + at);
+        if constexpr ((sizeof(T) & 4) != 0) folded ^= ::foundation::os::load_word<4>(bytes + whole);
+        if constexpr ((sizeof(T) & 2) != 0) folded ^= ::foundation::os::load_word<2>(bytes + whole + (sizeof(T) & 4));
+        if constexpr ((sizeof(T) & 1) != 0) folded ^= ::foundation::os::load_word<1>(bytes + sizeof(T) - 1);
         return folded;
     }
 }

@@ -35,8 +35,12 @@
 //   copy(dst, src) and write_each(out, op, inputs...) of a ViewMut
 //                     the doors of a kernel, after copy(View, View): a
 //                     copy or an elementwise loop into the run of a frame,
-//                     with restrict pointers when the brands prove that no
-//                     input overlaps the output
+//                     with the copy of two runs apart and with restrict
+//                     pointers when the brands prove that no input overlaps
+//                     the output
+//   copy(dst, src, past_caches) of two ViewMuts of two brands
+//                     the copy with the stores of a store fact of
+//                     foundation/core/MemoryFacts.h
 //   fill(dst, value) of a ViewMut
 //                     the fill of a View into the run of a frame
 //   zeroize_range(bytes) of a View or a ViewMut of bytes
@@ -174,6 +178,8 @@
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Equatable.h>
 #include <foundation/core/Index.h>
+#include <foundation/core/MemoryFacts.h>
+#include <foundation/core/MemoryRuns.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Record.h>
@@ -3276,149 +3282,32 @@ public:
     }
 };
 
-// The largest copy of a fixed extent, in bytes, that copy() does with the
-// words of copy_small_.  GCC expands a memmove builtin of a constant size
-// inline only where it optimizes for speed.  It calls the library memmove
-// in a block that it thinks cold, and under AddressSanitizer for most
-// sizes.  The words of copy_small_ give no call in each block of each build.
-inline constexpr std::size_t small_copy_bytes = 64;
-
-// The word of Width bytes, for one load of copy_small_: an unsigned integer,
-// or a vector of bytes for 16 bytes or more.
-template <std::size_t Width>
-struct CopyWord;
-template <>
-struct CopyWord<1> {
-    using type = std::uint8_t;
-};
-template <>
-struct CopyWord<2> {
-    using type = std::uint16_t;
-};
-template <>
-struct CopyWord<4> {
-    using type = std::uint32_t;
-};
-template <>
-struct CopyWord<8> {
-    using type = std::uint64_t;
-};
-template <>
-struct CopyWord<16> {
-    using type [[gnu::vector_size(16)]] = std::uint8_t;
-};
-template <>
-struct CopyWord<32> {
-    using type [[gnu::vector_size(32)]] = std::uint8_t;
-};
-template <>
-struct CopyWord<64> {
-    using type [[gnu::vector_size(64)]] = std::uint8_t;
-};
-
-// The width of the tail word of a rest of bytes: the smallest power of two
-// that is at least bytes.
-[[nodiscard]] consteval std::size_t copy_tail_width_(std::size_t bytes) noexcept {
-    std::size_t width = 1;
-    while (width < bytes) {
-        width *= 2;
-    }
-    return width;
-}
-
-// The words of copy_small_ follow the vector width of the target, so they
-// are in the target namespace (the target namespace of foundation/Platform.h).
-inline namespace CRUCIBLE_SIMD_TARGET {
-
-// The width of the widest word of copy_small_: the width of a vector
-// register of the target.
-#if defined(__AVX512F__)
-inline constexpr std::size_t widest_copy_word = 64;
-#elif defined(__AVX__)
-inline constexpr std::size_t widest_copy_word = 32;
-#else
-inline constexpr std::size_t widest_copy_word = 16;
-#endif
-
-// The width of the first word of a copy of bytes: the largest power of two
-// that is at most bytes and at most widest_copy_word.
-[[nodiscard]] consteval std::size_t copy_word_width_(std::size_t bytes) noexcept {
-    std::size_t width = widest_copy_word;
-    while (width > bytes) {
-        width /= 2;
-    }
-    return width;
-}
-
-// The word of Width bytes at from.  The size of the builtin is the size of
-// a local word, so GCC folds the builtin to one load in each block.
-template <std::size_t Width>
-[[nodiscard]] inline typename CopyWord<Width>::type load_copy_word_(unsigned char const* from) noexcept {
-    typename CopyWord<Width>::type word{};
-    __builtin_memcpy(&word, from, Width);
-    return word;
-}
-
-// Writes the Width bytes of word at to.  GCC folds the builtin to one store.
-template <std::size_t Width>
-inline void store_copy_word_(unsigned char* to, typename CopyWord<Width>::type word) noexcept {
-    __builtin_memcpy(to, &word, Width);
-}
-
-// Copies Bytes bytes from source to target with words.  The copy loads the
-// first word.  When one more word of its width fits after it, the copy
-// copies the rest with this function.  Else a tail word ends at the end of
-// the run, and it can overlap the first word.  The copy stores the first
-// word last, so each load comes before each store and the two runs can
-// overlap.
-//
-// An overlap of two words writes some bytes two times, with the same value
-// each time.  The words are the words of the inline memmove of GCC for the
-// same size.
-template <std::size_t Bytes>
-    requires(Bytes > 0 && Bytes <= small_copy_bytes)
-inline void copy_small_(unsigned char* target, unsigned char const* source) noexcept {
-    constexpr std::size_t width = copy_word_width_(Bytes);
-    auto const first = load_copy_word_<width>(source);
-    if constexpr (Bytes >= 2 * width) {
-        copy_small_<Bytes - width>(target + width, source + width);
-    } else if constexpr (Bytes > width) {
-        constexpr std::size_t tail_width = copy_tail_width_(Bytes - width);
-        auto const tail = load_copy_word_<tail_width>(source + (Bytes - tail_width));
-        store_copy_word_<tail_width>(target + (Bytes - tail_width), tail);
-    }
-    store_copy_word_<width>(target, first);
-}
-
-}  // namespace CRUCIBLE_SIMD_TARGET
 }  // namespace detail
 
-// The copy of a fixed extent calls copy_small_, so it is in the target
-// namespace too.
+// ── The copy of a run ──────────────────────────────────────────────────
+//
+// Each copy calls a typed entry of the memory floor (foundation/core/MemoryRuns.h)
+// with the relation of its two runs.  Two Views have no brand, and a View<T>
+// converts to a View<T const> of the same run, so the two runs can overlap.
+// The copy then gives dst the values that src held before the copy.  The runs
+// of two frames share no byte when their brands differ (relation_v of
+// foundation/core/MemoryFacts.h).
+//
+// A copy whose count GCC knows, up to sixteen chunks for two runs apart and up to
+// 256 bytes for two runs that can overlap, stands in line in its caller.  Each
+// other copy is one call.  The entries read the width of the target, so the
+// copies are in the target namespace (the target namespace of
+// foundation/Platform.h).
 inline namespace CRUCIBLE_SIMD_TARGET {
 
 // Copies the elements of src into dst, two Views of one fixed extent.  The
-// type gives the two the same count, so the copy cannot fail.  Two Views of
-// one run can overlap, because a View<T> converts to a View<T const> of the
-// same run.  So the copy gives dst the values that src held before the
-// copy.  A copy of at most detail::small_copy_bytes takes the words of
-// detail::copy_small_, so a copy of a record calls no library function in
-// each build.  A larger copy is one memmove builtin.  On x86_64, glibc
-// resolves memcpy and memmove to one function.
+// type gives the two the same count, so the copy cannot fail.
 template <class T, std::size_t Extent>
     requires CopyElement<T> && (Extent != dynamic_extent)
-void copy(View<T, Extent> dst, std::type_identity_t<View<T const, Extent>> src) noexcept {
-    constexpr std::size_t bytes = Extent * sizeof(T);
-    void* const target = first_of_(detail::BaseLayerRead{}, dst);
-    void const* const source = first_of_(detail::BaseLayerRead{}, src);
-    if constexpr (bytes <= detail::small_copy_bytes) {
-        detail::copy_small_<bytes>(static_cast<unsigned char*>(target), static_cast<unsigned char const*>(source));
-    } else {
-        __builtin_memmove(target, source, bytes);
-    }
+CRUCIBLE_INLINE constexpr void copy(View<T, Extent> dst, std::type_identity_t<View<T const, Extent>> src) noexcept {
+    ::foundation::os::copy_fixed<Extent * sizeof(T), ::foundation::os::RunRelation::may_overlap>(
+        first_of_(detail::BaseLayerRead{}, dst), first_of_(detail::BaseLayerRead{}, src));
 }
-
-}  // namespace CRUCIBLE_SIMD_TARGET
 
 // Copies the elements of src into dst, two Views of a dynamic extent.  The
 // counts can differ, so the copy gives a Result: LengthMismatch when they
@@ -3426,12 +3315,15 @@ void copy(View<T, Extent> dst, std::type_identity_t<View<T const, Extent>> src) 
 // has that count, so the optimizer removes the test of a copy into it.
 template <class T>
     requires CopyElement<T>
-[[nodiscard]] Result<Unit, LengthMismatch> copy(View<T> dst, std::type_identity_t<View<T const>> src) noexcept {
+[[nodiscard]] CRUCIBLE_INLINE constexpr Result<Unit, LengthMismatch>
+copy(View<T> dst, std::type_identity_t<View<T const>> src) noexcept {
     if (dst.size() != src.size()) return err(LengthMismatch{});
-    __builtin_memmove(first_of_(detail::BaseLayerRead{}, dst), first_of_(detail::BaseLayerRead{}, src),
-                      dst.size() * sizeof(T));
+    ::foundation::os::copy_run<::foundation::os::RunRelation::may_overlap>(
+        first_of_(detail::BaseLayerRead{}, dst), first_of_(detail::BaseLayerRead{}, src), dst.size());
     return Unit{};
 }
+
+}  // namespace CRUCIBLE_SIMD_TARGET
 
 // A copy of an element that the byte doors refuse binds to one of these two
 // overloads, for a target View and for the run of a frame, so the refusal
@@ -3495,7 +3387,8 @@ namespace detail {
 
 // The oracle of the alias proof of two brands (foundation/core/Frame.h): the
 // runs of two ViewMuts of two brands share no byte.  copy and write_each trust
-// the two brands, and give the compiler a memcpy or restrict pointers.  The
+// the two brands: copy takes the entry of two runs apart, and write_each gives
+// the compiler restrict pointers.  The
 // free frame door asks that an owner owns its run alone (OwnsLentRun of
 // foundation/core/Array.h), but no type sees a door that gives a second owner
 // of the same storage.  At -O3 such an owner gives a wrong value with no report
@@ -3534,57 +3427,112 @@ template <class T, class Op, class... Elements>
 
 }  // namespace detail
 
-// Copies the elements of src into dst, a ViewMut and the ViewMut of a frame.
-// Two brands prove that the runs do not overlap, so the copy is one memcpy.  A
-// build with the test oracles checks the proof (detail::require_apart_runs_).
-// One brand proves no difference, so the copy is the memmove of
-// copy(View, View).  The counts can differ, so the copy gives a Result, with
-// LengthMismatch when they differ, and the copy then writes nothing.  The proof
-// of two brands is the run of each ViewMut, so the memcpy tests a ViewMut of a
-// fixed extent that can have given its run up.  A second name of a moved
-// ViewMut, such as a second reference parameter that names one object, is the
-// route to such a view.
-template <class T, class Brand, std::size_t Extent, class SourceBrand, std::size_t SourceExtent>
-    requires CopyElement<T>
-[[nodiscard]] Result<Unit, LengthMismatch> copy(ViewMut<T, Brand, Extent> dst,
-                                                ViewMut<T, SourceBrand, SourceExtent> const& src) noexcept {
-    if (dst.size() != src.size()) return err(LengthMismatch{});
-    void* const target = first_of_(detail::BaseLayerRead{}, dst);
-    void const* const source = first_of_(detail::BaseLayerRead{}, src);
-    if constexpr (std::is_same_v<Brand, SourceBrand>) {
-        __builtin_memmove(target, source, dst.size() * sizeof(T));
+// The stores that a copy of the runs of two frames can take: each class for two
+// brands, and the class of the start fact for one brand.
+template <class Brand, class SourceBrand, ::foundation::os::StoreClass Store>
+concept CopyStores = Store == ::foundation::os::StoreClass::by_start_fact
+                  || relation_v<Brand, SourceBrand> == ::foundation::os::RunRelation::apart;
+
+inline namespace CRUCIBLE_SIMD_TARGET {
+
+// Copies the elements of src into dst, the runs of two frames of one fixed
+// extent.  The type gives the two the same count, so the copy cannot fail.  Two
+// brands prove that the runs share no byte (relation_v), and a build with the
+// test oracles checks the proof (detail::require_apart_runs_).  One brand
+// proves no difference.  A ViewMut of a fixed extent can have given its run up,
+// so the copy tests the two.  A second name of a moved ViewMut, such as a second
+// reference parameter that names one object, is the route to such a view.
+template <class T, class Brand, std::size_t Extent, class SourceBrand,
+          ::foundation::os::StoreClass Store = ::foundation::os::StoreClass::by_start_fact>
+    requires CopyElement<T> && (Extent != dynamic_extent) && CopyStores<Brand, SourceBrand, Store>
+CRUCIBLE_INLINE constexpr void copy(ViewMut<T, Brand, Extent> dst, ViewMut<T, SourceBrand, Extent> const& src,
+                                    StoreFact<Store> /*stores*/ = {}) noexcept {
+    constexpr ::foundation::os::RunRelation relation = relation_v<Brand, SourceBrand>;
+    detail::require_run_(dst);
+    detail::require_run_(src);
+    if !consteval {
+        if constexpr (relation == ::foundation::os::RunRelation::apart) detail::require_apart_runs_(dst, src);
+    }
+    T* const target = first_of_(detail::BaseLayerRead{}, dst);
+    T const* const source = first_of_(detail::BaseLayerRead{}, src);
+    if constexpr (Store == ::foundation::os::StoreClass::by_start_fact) {
+        ::foundation::os::copy_fixed<Extent * sizeof(T), relation>(target, source);
     } else {
+        ::foundation::os::copy_run<relation, Store>(target, source, Extent);
+    }
+}
+
+// Copies the elements of src into dst, the runs of two frames, of which one or
+// both have a dynamic extent.  The counts can differ, so the copy gives a
+// Result, with LengthMismatch when they differ, and the copy then writes
+// nothing.  The brands prove the relation of the runs, as for two fixed extents.
+template <class T, class Brand, std::size_t Extent, class SourceBrand, std::size_t SourceExtent,
+          ::foundation::os::StoreClass Store = ::foundation::os::StoreClass::by_start_fact>
+    requires CopyElement<T> && (Extent == dynamic_extent || SourceExtent == dynamic_extent)
+          && CopyStores<Brand, SourceBrand, Store>
+[[nodiscard]] CRUCIBLE_INLINE constexpr Result<Unit, LengthMismatch>
+copy(ViewMut<T, Brand, Extent> dst, ViewMut<T, SourceBrand, SourceExtent> const& src,
+     StoreFact<Store> /*stores*/ = {}) noexcept {
+    constexpr ::foundation::os::RunRelation relation = relation_v<Brand, SourceBrand>;
+    if (dst.size() != src.size()) return err(LengthMismatch{});
+    if constexpr (relation == ::foundation::os::RunRelation::apart) {
         detail::require_run_(dst);
         detail::require_run_(src);
-        detail::require_apart_runs_(dst, src);
-        __builtin_memcpy(target, source, dst.size() * sizeof(T));
+        if !consteval {
+            detail::require_apart_runs_(dst, src);
+        }
     }
+    ::foundation::os::copy_run<relation, Store>(first_of_(detail::BaseLayerRead{}, dst),
+                                                first_of_(detail::BaseLayerRead{}, src), dst.size());
     return Unit{};
 }
 
 // Copies the elements of a View into a ViewMut.  A View has no brand, so the
-// copy is one memmove.
+// two runs can overlap.
 template <class T, class Brand, std::size_t Extent>
     requires CopyElement<T>
-[[nodiscard]] Result<Unit, LengthMismatch> copy(ViewMut<T, Brand, Extent> dst,
-                                                std::type_identity_t<View<T const>> src) noexcept {
+[[nodiscard]] CRUCIBLE_INLINE constexpr Result<Unit, LengthMismatch>
+copy(ViewMut<T, Brand, Extent> dst, std::type_identity_t<View<T const>> src) noexcept {
     if (dst.size() != src.size()) return err(LengthMismatch{});
-    __builtin_memmove(first_of_(detail::BaseLayerRead{}, dst), first_of_(detail::BaseLayerRead{}, src),
-                      dst.size() * sizeof(T));
+    ::foundation::os::copy_run<::foundation::os::RunRelation::may_overlap>(
+        first_of_(detail::BaseLayerRead{}, dst), first_of_(detail::BaseLayerRead{}, src), dst.size());
     return Unit{};
 }
 
 // Copies the elements of a View into a ViewMut of the same fixed extent.  The
 // type gives the two the same count, so the copy cannot fail, as the copy of
-// two Views of one fixed extent.  A View has no brand, so the copy is the
-// copy of two Views: the words of a small run, and one memmove for a larger
-// run.  The source is a View of T or of T const.
+// two Views of one fixed extent.  The source is a View of T or of T const.
 template <class T, class Brand, std::size_t Extent, class Source>
     requires CopyElement<T> && (Extent != dynamic_extent) && std::same_as<std::remove_const_t<Source>, T>
-void copy(ViewMut<T, Brand, Extent> dst, View<Source, Extent> src) noexcept {
+CRUCIBLE_INLINE constexpr void copy(ViewMut<T, Brand, Extent> dst, View<Source, Extent> src) noexcept {
     View<T const, Extent> const source{src};
     ::foundation::core::copy(detail::run_of_(dst), source);
 }
+
+}  // namespace CRUCIBLE_SIMD_TARGET
+
+// A store fact for two runs that can overlap binds to one of these overloads,
+// so the refusal gives its reason.  A store past the caches can go behind a load
+// of the same copy, and a copy with no such proof keeps the class of the start
+// fact, so each fact would have no effect or a wrong one.
+template <class T, class Brand, std::size_t Extent, std::size_t SourceExtent, ::foundation::os::StoreClass Store>
+    requires(!CopyStores<Brand, Brand, Store>)
+void copy(ViewMut<T, Brand, Extent> const& dst, ViewMut<T, Brand, SourceExtent> const& src, StoreFact<Store> stores) =
+    delete("a store fact needs two runs apart, and one brand proves no difference of the two runs");
+template <class T, class Brand, std::size_t Extent, class Source, std::size_t SourceExtent,
+          ::foundation::os::StoreClass Store>
+void copy(ViewMut<T, Brand, Extent> const& dst, View<Source, SourceExtent> src, StoreFact<Store> stores) =
+    delete("a store fact needs two runs apart, and a View has no brand, so it proves no difference of the two runs");
+template <class T, std::size_t Extent, class Source, std::size_t SourceExtent, ::foundation::os::StoreClass Store>
+void copy(View<T, Extent> dst, View<Source, SourceExtent> src, StoreFact<Store> stores) =
+    delete("a store fact needs two runs apart, and a View has no brand, so it proves no difference of the two runs");
+
+// Two runs of two fixed extents that differ have no copy: each call would give
+// LengthMismatch.
+template <class T, class Brand, std::size_t Extent, class SourceBrand, std::size_t SourceExtent>
+    requires(Extent != SourceExtent && Extent != dynamic_extent && SourceExtent != dynamic_extent)
+void copy(ViewMut<T, Brand, Extent> const& dst, ViewMut<T, SourceBrand, SourceExtent> const& src) =
+    delete("the two runs have two fixed extents that differ, so no call can copy one into the other");
 
 // Writes op(input[i]...) into each element out[i], in the order of i.  Each
 // input has the count of out, or the door gives LengthMismatch and writes
@@ -3596,7 +3544,7 @@ void copy(ViewMut<T, Brand, Extent> dst, View<Source, Extent> src) noexcept {
 // two loops give the same values, because the
 // loop of plain pointers reads each input at a position before it writes out
 // at that position.  The loop of restrict pointers tests a ViewMut of a fixed
-// extent that can have given its run up, as the memcpy of copy does.
+// extent that can have given its run up, as the copy of two frames does.
 // Complexity: O(out.size()).
 template <class T, class Brand, std::size_t Extent, class Op, class... Inputs>
     requires KernelOp<Op, T, Inputs...>

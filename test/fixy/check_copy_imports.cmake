@@ -6,8 +6,8 @@
 # 64 bytes compile to loads and stores, so it must import no symbol whose name
 # holds memmove or memcpy.  GCC calls the library memmove for a memmove
 # builtin of most of these sizes in a cold block and under AddressSanitizer.
-# So the base copies with its own words (fixy::copy in
-# include/foundation/core/Region.h).
+# So the base copies with its own units (copy_fixed of
+# include/foundation/core/MemoryRuns.h).
 # DYNAMIC is the object of copy_imports_dynamic.cpp.  Its copy has a count of
 # run time, so it must import memmove.  This control shows that nm reads the
 # objects and that the pattern finds an import.

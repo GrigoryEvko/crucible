@@ -3,8 +3,8 @@
 // object of static storage duration, so it captures nothing, and the gate of
 // the key reads no capture.  The two frames would lend two ViewMuts of two
 // brands over the same storage, against the alias proof of
-// foundation/core/Frame.h, and the copy of two brands would take its memcpy
-// over the overlap.  An erased address is a borrow of its object, so the rule
+// foundation/core/Frame.h, and the copy of two brands would take the body for
+// two runs apart over the overlap.  An erased address is a borrow of its object, so the rule
 // view-escape refuses the static object that holds it.  The copy stays out of
 // line, so an optimized build proves no overlap of its own.
 
@@ -27,7 +27,7 @@ struct Reach {
 
 template <class Target, class Source>
 [[gnu::noipa]] void copy_parts(Target target, Source const& source) noexcept {
-    fc::copy(std::move(target), source).expect("one count");
+    fc::copy(std::move(target), source);
 }
 
 }  // namespace

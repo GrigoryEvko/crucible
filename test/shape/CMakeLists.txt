@@ -52,6 +52,9 @@ target_link_libraries(store_fence_probes PRIVATE crucible_dialect)
 add_library(text_equal_probes OBJECT text_equal.cpp)
 target_include_directories(text_equal_probes PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(text_equal_probes PRIVATE crucible_dialect)
+add_library(run_door_probes OBJECT run_doors.cpp)
+target_include_directories(run_door_probes PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(run_door_probes PRIVATE crucible_dialect)
 
 # The checks of the code of the optimizer.  Each one reads the code of -O2 or
 # -O3 and refuses a build at a different level, so only a release build has
@@ -97,6 +100,14 @@ if(CMAKE_BUILD_TYPE MATCHES "Release")
   # it is the control (test/shape/check_constant_copy.py).
   crucible_script_test(NAME constant_copy_overlaps
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_constant_copy.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
+
+  # The doors that copy a run.  run_doors.cpp holds one call of each door.  The
+  # check compiles it with its own command and holds the count of the
+  # instructions of each one: a copy of a small fixed extent stands in line, and
+  # each other copy is one call of the function that its facts name
+  # (test/shape/check_run_doors.py).
+  crucible_script_test(NAME run_door_shapes
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_run_doors.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
 
   # The frames of the hot paths.  hot_frames.cpp holds one probe for each hot
   # path, and the check compiles it with its own command and reads the entry
