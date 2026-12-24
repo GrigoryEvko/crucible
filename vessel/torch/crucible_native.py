@@ -2025,7 +2025,8 @@ class LayoutTable(NamedTuple):
 
     field_types holds the type word of each member of a struct, and entries
     the entry line of each C entry, by its name (the type words of
-    vessel/torch/layout_table.cpp).
+    vessel/torch/layout_table.cpp).  torch_version is the version of the PyTorch
+    of the build, or None for a build with no PyTorch.
     """
 
     digest: int
@@ -2034,6 +2035,7 @@ class LayoutTable(NamedTuple):
     field_types: dict[str, dict[str, str]]
     constants: dict[str, int]
     entries: dict[str, EntryLine]
+    torch_version: str | None
 
 
 class LayoutNote(NamedTuple):
@@ -2061,10 +2063,13 @@ def read_layout_table(folder: Path) -> LayoutTable:
     field_types: dict[str, dict[str, str]] = {}
     constants: dict[str, int] = {}
     entries: dict[str, EntryLine] = {}
+    torch_version: str | None = None
     for line in path.read_text(encoding="ascii").splitlines():
         words = line.split()
         if len(words) == 2 and words[0] == "digest":
             digest = int(words[1])
+        elif len(words) == 2 and words[0] == "torch":
+            torch_version = words[1]
         elif len(words) == 3 and words[0] == "struct":
             sizes[words[1]] = int(words[2])
             offsets.setdefault(words[1], {})
@@ -2081,7 +2086,7 @@ def read_layout_table(folder: Path) -> LayoutTable:
                                            f"vessel/torch/layout_table.cpp")
     if digest is None:
         raise CrucibleAbiMismatchError(f"{path} holds no digest line")
-    return LayoutTable(digest, sizes, offsets, field_types, constants, entries)
+    return LayoutTable(digest, sizes, offsets, field_types, constants, entries, torch_version)
 
 
 def layout_note(path: str) -> LayoutNote | None:
@@ -2320,6 +2325,26 @@ def check_tls_modes(observed: dict[str, int], path: str) -> None:
             f"patches/pytorch-crucible-integration.patch.")
 
 
+def check_torch_version(table: LayoutTable, path: str) -> None:
+    """Refuse the dispatch library at path when the process holds another PyTorch than the one of the build.
+
+    The library reads objects of PyTorch by the layout of the headers of its
+    build.  So a PyTorch of another version can lack a symbol of the library, or
+    move a field that the library reads.
+
+    Raises:
+        CrucibleAbiMismatchError: If torch.__version__ differs from the version in the layout table
+    """
+    if table.torch_version != torch.__version__:
+        raise CrucibleAbiMismatchError(
+            f"{Path(path).name} needs the PyTorch of its build, and this process holds another one:\n"
+            f"  library             : {path}\n"
+            f"  PyTorch of the build: {table.torch_version}\n"
+            f"  PyTorch here        : {torch.__version__} ({Path(torch.__file__).parent})\n"
+            f"Run the program with the Python of the environment that TORCH_DIR of the build names, or build the "
+            f"vessel with the PyTorch of this process, which needs the two patches of patches/:\n{VESSEL_BUILD}")
+
+
 def load_dispatch_library(lib_path: str | None = None) -> DeclaredEntries:
     """Load libcrucible_dispatch.so, and return its declared entries once its layout is the layout of its build.
 
@@ -2327,11 +2352,11 @@ def load_dispatch_library(lib_path: str | None = None) -> DeclaredEntries:
     (_find_lib).  The wrapper of the dispatch library loads it through this
     function.  The load runs the global constructors of the library, and
     they register its kernels and its fallback for DispatchKey::Crucible.
-    The check of the layout reads the file before the load, so a refused
-    library registers no kernel, and the process can load a rebuilt library.
-    After the load, the modes of the library must be the modes of TlsMode
-    (check_tls_modes).  A refused library gets no mode from this package, so
-    its fallback records nothing.
+    The checks of the layout and of the version of PyTorch read files before
+    the load, so a refused library registers no kernel, and the process can
+    load a rebuilt library.  After the load, the modes of the library must be
+    the modes of TlsMode (check_tls_modes).  A refused library gets no mode
+    from this package, so its fallback records nothing.
 
     Raises:
         RuntimeError: If no library is found, or if it needs a sanitizer
@@ -2339,10 +2364,12 @@ def load_dispatch_library(lib_path: str | None = None) -> DeclaredEntries:
         CrucibleAbiMismatchError: If the layout of the library or of a
             mirror is not the layout of the build, or if it is not the layout
             of the library that the process loaded first (check_layout), or
-            if its modes differ from TlsMode (check_tls_modes)
+            if the process holds another PyTorch (check_torch_version), or if
+            its modes differ from TlsMode (check_tls_modes)
     """
     path = checked_lib_path(DISPATCH_LIBRARY, lib_path, VESSEL_BUILD)
     table = check_layout(path, VESSEL_BUILD)
+    check_torch_version(table, path)
     entries = DeclaredEntries(ctypes.CDLL(path), DISPATCH_ENTRIES, path, table)
     check_loaded_layout(entries.crucible_dispatch_layout_digest, path, table)
     fix_pair_layout(path, table)

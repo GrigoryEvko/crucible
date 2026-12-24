@@ -7,6 +7,9 @@
 //     digest DIGEST              the layout digest of the build in decimal,
 //                                which the layout note of each library of
 //                                the build holds (layout_note.h)
+//     torch VERSION              the version of the PyTorch of TORCH_DIR, whose
+//                                headers the dispatch library compiles.  A
+//                                build with no TORCH_DIR has no such line
 //     struct NAME SIZE           the size of one struct of the C ABI that
 //                                ctypes mirrors
 //     field NAME MEMBER OFFSET TYPE
@@ -22,9 +25,10 @@
 //   The loader of crucible_native.py reads the table before it loads a
 //   library.  It refuses a library whose note differs from the digest, a
 //   ctypes Structure whose size, field offsets or field types differ from the
-//   table, and an enum whose values differ from the constants.  It declares
-//   each C entry that Python calls from its entry line, so no signature is
-//   written by hand.
+//   table, and an enum whose values differ from the constants.  It refuses the
+//   dispatch library when the process holds a PyTorch of another version.  It
+//   declares each C entry that Python calls from its entry line, so no signature
+//   is written by hand.
 //
 // Type words
 //   A type is one word: void, b8 for bool, c8 for char, u8 to u64 and i8 to
@@ -191,6 +195,9 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 int main() {
     ::fixy::report(::fixy::Sink::Out, "digest {}\n", crucible::vessel::library_layout_digest());
+#ifdef CRUCIBLE_TORCH_VERSION
+    ::fixy::report(::fixy::Sink::Out, "torch " CRUCIBLE_TORCH_VERSION "\n");
+#endif
     write_struct<CrucibleMeta>("CrucibleMeta");
     write_struct<CrucibleDispatchResult>("CrucibleDispatchResult");
     write_struct<CrucibleDispatchArgs>("CrucibleDispatchArgs");

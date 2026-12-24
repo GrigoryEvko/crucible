@@ -27,10 +27,22 @@ target_link_libraries(crucible_vessel PRIVATE crucible)
 # DEPENDS_EXPLICIT_ONLY: it then waits for no archive that the tool links.  A
 # cross build cannot run the tool on the build host, and it has no table: no
 # loader of the build host loads its libraries.
+#
+# A build with a TORCH_DIR also writes the version of its PyTorch into the table,
+# from torch/version.py.  The loader refuses the dispatch library in a process
+# with a PyTorch of another version, before a kernel of the library registers.
 set(_crucible_layout_table "${CMAKE_BINARY_DIR}/lib/crucible_layout_digest.txt")
 if(NOT CMAKE_CROSSCOMPILING)
     add_executable(crucible_layout_digest layout_table.cpp layout_note.cpp)
     target_link_libraries(crucible_layout_digest PRIVATE crucible)
+    set(_crucible_torch_version_file "${TORCH_DIR}/torch/version.py")
+    if(TORCH_DIR AND EXISTS "${_crucible_torch_version_file}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_crucible_torch_version_file}")
+        file(STRINGS "${_crucible_torch_version_file}" _crucible_torch_version REGEX "^__version__ = '[^']+'$")
+        string(REGEX REPLACE "^__version__ = '([^']+)'$" "\\1" _crucible_torch_version "${_crucible_torch_version}")
+        set_source_files_properties(layout_table.cpp PROPERTIES
+            COMPILE_DEFINITIONS "CRUCIBLE_TORCH_VERSION=\"${_crucible_torch_version}\"")
+    endif()
     add_custom_command(OUTPUT "${_crucible_layout_table}"
         COMMAND sh -c "$<TARGET_FILE:crucible_layout_digest> > ${_crucible_layout_table}.tmp"
         COMMAND ${CMAKE_COMMAND} -E rename "${_crucible_layout_table}.tmp" "${_crucible_layout_table}"

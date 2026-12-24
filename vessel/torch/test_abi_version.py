@@ -29,6 +29,11 @@ at most once:
                note, is refused before dlopen: the message names the vessel
                library, the process maps no byte of the copy, and the
                dispatcher of PyTorch holds no kernel of the key Crucible
+    pytorch    a process with a PyTorch of another version than the one of the
+               build is refused before dlopen: the message names the two
+               versions, and the dispatcher of PyTorch holds no kernel of the
+               key Crucible.  The library then loads in the same process with
+               the version of the build
     undeclared the wrappers give no entry that the layout table does not
                declare: a read of such a name raises AttributeError
     declared   each entry line of the layout table has its declaration in a
@@ -183,6 +188,22 @@ with tempfile.TemporaryDirectory() as folder:
     print(f"kernel after the refusal: {has_crucible_kernel()}", flush=True)
 """
 
+OTHER_PYTORCH = PRELUDE + """
+version = torch.__version__
+path = built_path(crucible_native.DISPATCH_LIBRARY)
+torch.__version__ = "1.2.3+other"
+try:
+    crucible_native._DispatchLib()
+    print("the library loads under another PyTorch", flush=True)
+except CrucibleAbiMismatchError as refusal:
+    print(f"refused, naming both versions: {version in str(refusal) and '1.2.3+other' in str(refusal)}", flush=True)
+print(f"mapped after the refusal: {path in Path('/proc/self/maps').read_text()}", flush=True)
+print(f"kernel after the refusal: {has_crucible_kernel()}", flush=True)
+torch.__version__ = version
+crucible_native._DispatchLib()
+print(f"kernel under the PyTorch of the build: {has_crucible_kernel()}", flush=True)
+"""
+
 UNDECLARED = PRELUDE + """
 import crucible_mode
 vessel = crucible_mode._VesselLib()
@@ -224,6 +245,8 @@ CHECKS = (
     ("field type", FIELD_TYPE, ("refused, naming the Structure: True",)),
     ("pair", PAIR, ("refused, naming the first library: True", "mapped after the refusal: False",
                     "kernel after the refusal: False")),
+    ("pytorch", OTHER_PYTORCH, ("refused, naming both versions: True", "mapped after the refusal: False",
+                                "kernel after the refusal: False", "kernel under the PyTorch of the build: True")),
     ("undeclared", UNDECLARED, ("crucible_op_addresses raises AttributeError",
                                 "crucible_entry_of_no_table raises AttributeError")),
     ("declared", DECLARED, ("each entry of the table has its declaration: True",)),
