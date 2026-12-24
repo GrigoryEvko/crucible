@@ -63,6 +63,11 @@ static_assert(is_stream<Item<8>, 64> && is_stream<Item<24>, 64> && is_stream<Ite
 static_assert(is_stream<Item<8>, 1024> && is_stream<Item<16>, 512> && is_stream<Item<24>, 128>);
 static_assert(is_spsc<Item<8>, 1> && is_spsc<Item<8>, 32> && is_spsc<Item<16>, 128> && is_spsc<Item<24>, 2>);
 
+// The most cells of a size: 1024 cells for 8 bytes, whose batches lose to the SpscRing in a
+// larger ring, and no limit for 16 and 24 bytes.
+static_assert(is_spsc<Item<8>, 2048> && is_spsc<Item<8>, 4096> && is_spsc<std::uint64_t, 16384>);
+static_assert(is_stream<Item<16>, 4096> && is_stream<Item<24>, 4096>);
+
 // The most items that wait at one time: the capacity, or the capacity and one line.
 static_assert(RingOfStream<Item<32>, 256>::most_items == 256);
 static_assert(RingOfStream<Item<8>, 256>::most_items == 256 + 7);

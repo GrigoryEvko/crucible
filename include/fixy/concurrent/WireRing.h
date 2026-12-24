@@ -29,10 +29,21 @@
 //   turns (fixy/concurrent/TurnWire.h) brings each message after one trip of a line.
 //
 // Choice
-//   The ring of a stream is a StreamRing for items of 8 and of 24 bytes in 64 cells or more,
-//   and for items of 16 bytes in 256 cells or more.  Each other wire takes the SpscRing: larger
-//   items, the sizes and the capacities with no measure, and a value that no line holds, such
-//   as a signal or an Option (StreamLineValue of foundation/core/StreamLines.h).
+//   The ring of a stream is a StreamRing for items of 8 bytes in 64 to 1024 cells, for items of
+//   16 bytes in 256 cells or more, and for items of 24 bytes in 64 cells or more.  Each other
+//   wire takes the SpscRing: larger items, the sizes and the capacities with no measure, and a
+//   value that no line holds, such as a signal or an Option (StreamLineValue of
+//   foundation/core/StreamLines.h).
+//
+//   In a larger ring of 8-byte items the StreamRing still wins each row of single pushes, and
+//   it loses rows of batches.  Two cores of one L3 group of an EPYC 9754 gave, in M items/s
+//   against the SpscRing:
+//     - 2048 cells: 643 against 191 with single pops, and 741 against 1009 with visits of
+//       pushes of 64.
+//     - 4096 cells: 205 against 85 with single pops, 355 against 426 with pushes of 16, and
+//       360 against 407 with batches of 16.
+//   A program that pushes single items into so large a ring gains when it takes fewer cells.
+//   At 16 and 24 bytes the StreamRing won each row up to 4096 cells.
 //
 // Most items
 //   Each layout takes a push whenever fewer than Capacity items wait.  An SpscRing refuses
@@ -91,7 +102,8 @@ inline constexpr WireTraffic traffic_of = detail::traffic_of_tag_(^^Tag);
 template <RingValue T, std::size_t Capacity>
 inline constexpr bool takes_stream_ring =
     ::foundation::core::StreamLineValue<T, stream_count_place<T>>
-    && (((sizeof(T) == 8 || sizeof(T) == 24) && Capacity >= 64) || (sizeof(T) == 16 && Capacity >= 256));
+    && ((sizeof(T) == 8 && Capacity >= 64 && Capacity <= 1024) || (sizeof(T) == 16 && Capacity >= 256)
+        || (sizeof(T) == 24 && Capacity >= 64));
 
 namespace detail {
 
