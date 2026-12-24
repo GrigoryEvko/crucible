@@ -634,6 +634,9 @@ class ReplayOutcome(enum.IntEnum):
     UNPROVEN = 15
     # The process holds the most plans that it can hold.
     NO_PLACE = 16
+    # An op of the region has a tensor that no record names: more tensors than a record holds, or an argument that can
+    # hold a tensor, such as a storage.
+    HIDDEN_TENSOR = 17
 
 
 class ForwardMark(enum.IntEnum):
@@ -675,6 +678,8 @@ REFUSED_OP_REASONS: dict[ReplayOutcome, str] = {
     ReplayOutcome.RANDOM: "draws random numbers",
     ReplayOutcome.DYNAMIC_SHAPE: "gives a result whose sizes depend on the values of its input, and the forward can "
                                  "read such a size as a number",
+    ReplayOutcome.HIDDEN_TENSOR: "has more than 32 inputs and results, or an argument that can hold a tensor, such as a "
+                                 "storage, so the record does not name each of its tensors",
 }
 
 

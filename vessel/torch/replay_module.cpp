@@ -25,12 +25,12 @@
 //       sets too.  A prepare whose references do not hold any more gives STALE
 //       and builds no plan.
 //       The second item is the name of the refused op of the outcomes
-//       ARGUMENT_KIND, HOST_READ, MUTATES_INPUT, RANDOM and DYNAMIC_SHAPE,
-//       and the third one is the index of this op in the region.  The fourth
-//       item tells whether an op of the plan can draw random numbers.  The last
-//       one is the plan, an object of the type Plan, or None for an outcome
-//       other than DONE.  The plan and its watch end with the object.  When the
-//       process holds kPlanPlaces plans, the outcome is NO_PLACE.
+//       ARGUMENT_KIND, HOST_READ, MUTATES_INPUT, RANDOM, DYNAMIC_SHAPE and
+//       HIDDEN_TENSOR, and the third one is the index of this op in the region.
+//       The fourth item tells whether an op of the plan can draw random numbers.
+//       The last one is the plan, an object of the type Plan, or None for an
+//       outcome other than DONE.  The plan and its watch end with the object.
+//       When the process holds kPlanPlaces plans, the outcome is NO_PLACE.
 //   replay(plan, *args) -> Tensor | int
 //       One forward through the plan: the tensor of the value that the
 //       followed forward returned, or the CRUCIBLE_REPLAY_* outcome that

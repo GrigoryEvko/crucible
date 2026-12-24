@@ -545,7 +545,12 @@ enum {
     // The process holds the most plans that it can hold (kPlanPlaces of
     // replay_api.h).  The end of a plan gives its place back, so a later
     // prepare can build one.
-    CRUCIBLE_REPLAY_NO_PLACE = 16
+    CRUCIBLE_REPLAY_NO_PLACE = 16,
+    // An op of the region has a tensor that no record names: it has more
+    // tensors than an entry holds (MAX_INLINE_METAS of entry_slots.h), or an
+    // argument that can hold a tensor, such as a storage.  So no replay can
+    // give the op each of its tensors.  The prepare gives the op.
+    CRUCIBLE_REPLAY_HIDDEN_TENSOR = 17
 };
 
 // Extended dispatch with scalar arguments and op flags, with its arguments in

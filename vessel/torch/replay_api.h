@@ -45,10 +45,10 @@ struct RefusedOp {
 };
 
 // The handle status and the outcome of one replay entry.  For the outcomes
-// ARGUMENT_KIND, HOST_READ, MUTATES_INPUT, RANDOM and DYNAMIC_SHAPE of a
-// prepare, refused_op is the first op that the outcome names.  can_draw is true
-// for the outcome DONE of a prepare whose plan holds an op that can draw random
-// numbers, such as an attention with a dropout of 0.
+// ARGUMENT_KIND, HOST_READ, MUTATES_INPUT, RANDOM, DYNAMIC_SHAPE and
+// HIDDEN_TENSOR of a prepare, refused_op is the first op that the outcome names.
+// can_draw is true for the outcome DONE of a prepare whose plan holds an op that
+// can draw random numbers, such as an attention with a dropout of 0.
 struct ReplayStatus {
     uint32_t handle_status = 0;
     uint32_t outcome = 0;

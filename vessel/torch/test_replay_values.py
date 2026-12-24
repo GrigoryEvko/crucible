@@ -84,7 +84,7 @@ the prepare that refuses it.  A refused forward runs eagerly.
     many tensors        an op with 14 tensors, an op with eight results, the op
                         of an encoder layer, and an op that fills a record.  An
                         op with more tensors has some with no record, so the
-                        prepare refuses it with ARGUMENT_KIND
+                        prepare refuses it with HIDDEN_TENSOR
     attention           an attention with a dropout of 0 has the tag of a random
                         op and draws nothing, so it replays, also with a mask
     kinds of tensors    a sparse and a quantized argument give BINDING, and a
@@ -836,8 +836,8 @@ CASES = {
     "list that starts with None": Case(put_at_places),
     "many tensors": Case(join_columns),
     "most tensors of a record": Case(join_to_the_limit),
-    "result with no record": Case(join_past_the_limit, prepare=ReplayOutcome.ARGUMENT_KIND),
-    "pieces with no record": Case(split_past_the_limit, prepare=ReplayOutcome.ARGUMENT_KIND),
+    "result with no record": Case(join_past_the_limit, prepare=ReplayOutcome.HIDDEN_TENSOR),
+    "pieces with no record": Case(split_past_the_limit, prepare=ReplayOutcome.HIDDEN_TENSOR),
     "encoder layer": Case(encode, (8, WIDTH)),
     "attention": Case(attend, (8, WIDTH)),
     "attention, zeros": Case(attend, (8, WIDTH), make_zero_warm),

@@ -1662,8 +1662,9 @@ static void append_below_cap(::fixy::FixedList<Element, Cap>& list, Element valu
 // than a copy holds, a tail that can miss a scalar, or the saturated mark of
 // the lengths.  metas and slots hold the record and the slot of each tensor, the
 // inputs first and the outputs after them (input_meta_of and the functions
-// after it).  index is the index of the op among the ops of the region
-// (RefusedOp).
+// after it).  hides_tensor is 1 for a refused op with a tensor that no record
+// names (TailRole::LEFT_OUT).  index is the index of the op among the ops of the
+// region (RefusedOp).
 struct RecordedOpPod {
     crucible::SchemaHash schema_hash{};
     ::fixy::FixedArray<crucible::TensorMeta, kReplayMaxTensors> metas{};
@@ -1678,6 +1679,7 @@ struct RecordedOpPod {
     uint8_t num_scalars = 0;
     uint8_t num_lengths = 0;
     uint8_t is_refused = 0;
+    uint8_t hides_tensor = 0;
 };
 
 // The record and the slot of the input, or of the output, at a position of an
@@ -1737,7 +1739,10 @@ struct CopiedRegion {
     const ::fixy::View<const crucible::ScalarTailSlot> tail = op.scalar_tail();
     uint32_t values = 0;
     for (crucible::ScalarTailSlot const& slot : tail) {
-        if (slot.role == crucible::TailRole::LEFT_OUT) return false;
+        if (slot.role == crucible::TailRole::LEFT_OUT) {
+            pod.hides_tensor = 1;
+            return false;
+        }
         if (slot.role != crucible::TailRole::LENGTH) ++values;
     }
     const uint32_t stored = op.num_scalar_args();
@@ -2657,15 +2662,16 @@ template <class RefusalAt>
     return CRUCIBLE_REPLAY_DONE;
 }
 
-// ARGUMENT_KIND when an op of the region is refused by its copy, with that op
-// in refused_op, NO_REGION for a region with no plan or no op, or an input or
-// an output past the slots of its plan, else DONE.  Linear in the ops and
-// their records.
+// ARGUMENT_KIND when an op of the region is refused by its copy, or
+// HIDDEN_TENSOR when that op has a tensor that no record names, with that op in
+// refused_op.  NO_REGION for a region with no plan or no op, or an input or an
+// output past the slots of its plan, else DONE.  Linear in the ops and their
+// records.
 [[nodiscard]] static uint32_t check_region_slots(CopiedRegion const& region, RefusedOp& refused_op) noexcept {
     for (RecordedOpPod const& pod : region.ops) {
         if (pod.is_refused != 0) {
             refused_op = refused_op_of(pod);
-            return CRUCIBLE_REPLAY_ARGUMENT_KIND;
+            return pod.hides_tensor != 0 ? CRUCIBLE_REPLAY_HIDDEN_TENSOR : CRUCIBLE_REPLAY_ARGUMENT_KIND;
         }
     }
     if (!region.has_plan || region.ops.size() == 0) return CRUCIBLE_REPLAY_NO_REGION;
