@@ -96,6 +96,7 @@ IS_NEG = 1 << 4
 FLOAT32 = 6
 BFLOAT16 = 15
 FLOAT8_E8M0FNU = 44
+FLOAT8_E5M3FNU = 47
 CPU = 0
 STRIDED = 0
 
@@ -127,6 +128,7 @@ def check_named(lib: Session) -> list[str]:
         (torch.ones(2, 3), FLOAT32, STRIDED, 2),
         (torch.ones(4, dtype=torch.bfloat16), BFLOAT16, STRIDED, 1),
         (torch.ones(4).to(torch.float8_e8m0fnu), FLOAT8_E8M0FNU, STRIDED, 1),
+        (torch.ones(4).to(torch.float8_e5m3fnu), FLOAT8_E5M3FNU, STRIDED, 1),
     ]
     problems: list[str] = []
     records = records_of(lib, [tensor for tensor, _, _, _ in cases])

@@ -17,16 +17,15 @@
 //     keeps no state.  A library of the host process can set it with fesetround.
 //
 // Settings that stay out of the word
-//   The count of the threads, the switch of oneDNN and the switch of NNPACK can
-//   change the bits of an eager op, but they tell how a host computes the op, and
-//   not what the user asks for.  The hash of a region is its key in the store, so
-//   with the count of the threads in the word, two hosts with different core
-//   counts would share no region.  A replay runs the kernels of PyTorch, which
-//   read these three at each call.  So a replay gives the bits of the eager op
-//   under each value of them, also when a value changes after the record.  The
-//   engine of the quantized ops stays out too: the vessel refuses a quantized
-//   tensor.  The kernel of the attention needs no field, because each choice
-//   records other ops.
+//   The count of the threads and the switch of oneDNN can change the bits of an
+//   eager op, but they tell how a host computes the op, and not what the user
+//   asks for.  The hash of a region is its key in the store, so with the count of
+//   the threads in the word, two hosts with different core counts would share no
+//   region.  A replay runs the kernels of PyTorch, which read these two at each
+//   call.  So a replay gives the bits of the eager op under each value of them,
+//   also when a value changes after the record.  The engine of the quantized ops
+//   stays out too: the vessel refuses a quantized tensor.  The kernel of the
+//   attention needs no field, because each choice records other ops.
 //
 //   A GPU has more settings that a user asks for, such as the float16
 //   accumulator of cuBLAS and the deterministic mode of cuDNN.  A replay runs on

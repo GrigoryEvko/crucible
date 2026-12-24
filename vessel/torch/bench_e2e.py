@@ -86,11 +86,11 @@ compare the p99 only of runs with no steal.
 Usage
 
     python3 utils/bin/loop bench --cores 6 --command -- \
-        .venv-torch-gen/bin/python vessel/torch/bench_e2e.py --workload add1 --arm compiled --emit-json
-    taskset -c 88 .venv-torch-gen/bin/python vessel/torch/bench_e2e.py
-    taskset -c 88 .venv-torch-gen/bin/python vessel/torch/bench_e2e.py \
+        .venv-torch-216/bin/python vessel/torch/bench_e2e.py --workload add1 --arm compiled --emit-json
+    taskset -c 88 .venv-torch-216/bin/python vessel/torch/bench_e2e.py
+    taskset -c 88 .venv-torch-216/bin/python vessel/torch/bench_e2e.py \
         --workload mlp_train --arm record
-    taskset -c 88 .venv-torch-gen/bin/python vessel/torch/bench_e2e.py --sweep-only
+    taskset -c 88 .venv-torch-216/bin/python vessel/torch/bench_e2e.py --sweep-only
 
 The pin matters. Refer to the Code Guide, "Measurement discipline". loop bench
 claims the isolated cores, one lock for each core (utils/assay/loop/bench.py).

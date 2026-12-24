@@ -75,8 +75,8 @@ program that ran it.
     replays       a config object whose list the forward does not read, a list
                   of the script with the name of an attribute, a function with
                   a memo, a named tuple, an enumeration, a function of
-                  torch.jit.script, a call of super() and a global that an
-                  earlier call set replay
+                  TorchScript, a call of super() and a global that an earlier
+                  call set replay
     write         a forward that changes a global, a class attribute, a global
                   of another module, a closure variable or an entry of a
                   global dict refuses, because a replay does not run the write
@@ -1691,7 +1691,7 @@ CASES = {
         "model = Net(types.SimpleNamespace(mode=Mode.DOUBLE))"),
     "script function": state_replay(
         "return double(self.lin(x))",
-        "@torch.jit.script\ndef double(x):\n    return x * 2.0\n\nmodel = Net()"),
+        "double = torch.jit.CompilationUnit('def double(x):\\n    return x * 2.0\\n').double\nmodel = Net()"),
     "super": state_replay(
         "return super().forward(x) * self.scale",
         "class Base(Linear):\n    def forward(self, x):\n        return self.lin(x)\n\n"

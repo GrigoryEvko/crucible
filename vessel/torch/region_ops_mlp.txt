@@ -21,7 +21,7 @@
  20 F 1   aten::addmm : f32[4] f32[8,24] f32[24,4] -> f32[8,4]
  21 F 0 aten::linear : f32[8,24] f32[4,24] f32[4] -> f32[8,4]
  22 F 0 aten::broadcast_tensors : f32[8,4] f32[8,4] -> f32[8,4] f32[8,4]
- 23 F 1   aten::resize_ : f32[8,4] -> f32[]
+ 23 F 1   aten::resize_ : f32[] -> f32[]
  24 F 1   aten::empty.memory_format : - -> f32[8,4]
  25 F 3       aten::as_strided : f32[] -> f32[1,1]
  26 F 3       aten::fill_.Scalar : f32[1,1] -> f32[1,1]

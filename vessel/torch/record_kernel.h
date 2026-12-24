@@ -34,7 +34,7 @@
 //   3. The tensor and tensor-list masks computed from the C++ parameter types
 //      equal the masks the generator computed from the schema string. Two
 //      readings of one argument list must name the same positions. Measured
-//      over all 3110 operators of the fork: zero disagreements.
+//      over all operators of PyTorch 2.16.0: zero disagreements.
 //
 // Cost of an include
 //
@@ -80,6 +80,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -326,6 +327,7 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[fill-meta-reads]: fill_meta reads a tensor th
     CRUCIBLE_MIRROR_SCALAR(Float8_e4m3fnuz);
     CRUCIBLE_MIRROR_SCALAR(Float8_e8m0fnu);
     CRUCIBLE_MIRROR_SCALAR(Float4_e2m1fn_x2);
+    CRUCIBLE_MIRROR_SCALAR(Float8_e5m3fnu);
 #undef CRUCIBLE_MIRROR_SCALAR
 
     // c10 appends Undefined after the last scalar type, at a large positive
@@ -918,7 +920,7 @@ inline constexpr ArgumentKind class_kind_v<c10::SymInt> = ArgumentKind::SymInt;
 template <std::size_t Count>
 inline constexpr ArgumentKind class_kind_v<std::array<bool, Count>> = ArgumentKind::BoolList;
 template <>
-inline constexpr ArgumentKind class_kind_v<c10::string_view> = ArgumentKind::Text;
+inline constexpr ArgumentKind class_kind_v<std::string_view> = ArgumentKind::Text;
 template <>
 inline constexpr ArgumentKind class_kind_v<at::Device> = ArgumentKind::Device;
 template <>
@@ -1064,7 +1066,7 @@ template <std::size_t Position, class T>
 }
 
 // ---------------------------------------------------------------------
-// The table classifies every parameter type the fork's 3110 operators use.
+// The table classifies every parameter type that the operators of the fork use.
 // The list is the measured inventory of `using schema` parameter types, in
 // descending order of use.  A type of a later fork that no kind names stops the
 // build in record_argument, and a new shape of a tensor argument stops it in
@@ -1092,8 +1094,8 @@ static_assert(argument_kind_of<std::optional<at::Layout>>() == ArgumentKind::Opt
 static_assert(argument_kind_of<std::optional<at::Device>>() == ArgumentKind::Optional);
 static_assert(argument_kind_of<std::optional<int64_t>>() == ArgumentKind::Optional);
 static_assert(argument_kind_of<optional_payload_t<std::optional<at::Generator>>>() == ArgumentKind::Generator);
-static_assert(argument_kind_of<c10::string_view>() == ArgumentKind::Text);
-static_assert(argument_kind_of<std::optional<c10::string_view>>() == ArgumentKind::Optional);
+static_assert(argument_kind_of<std::string_view>() == ArgumentKind::Text);
+static_assert(argument_kind_of<std::optional<std::string_view>>() == ArgumentKind::Optional);
 static_assert(argument_kind_of<at::OptionalIntArrayRef>() == ArgumentKind::Optional);
 static_assert(argument_kind_of<std::optional<at::MemoryFormat>>() == ArgumentKind::Optional);
 static_assert(argument_kind_of<at::OptionalSymIntArrayRef>() == ArgumentKind::Optional);
@@ -1263,7 +1265,7 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[record-reads-arguments]: the record reads the
 // True for an optional that holds a payload.
 [[nodiscard]] CRUCIBLE_INLINE bool holds_payload(const auto& optional) noexcept { return optional.has_value(); }
 
-[[nodiscard]] CRUCIBLE_INLINE ::fixy::TextView text_of(c10::string_view text) noexcept {
+[[nodiscard]] CRUCIBLE_INLINE ::fixy::TextView text_of(std::string_view text) noexcept {
     return ::fixy::mint_foreign_text(text.data(), ::fixy::ElementCount{text.size()}).characters();
 }
 
@@ -1544,7 +1546,7 @@ void record_result(Recording<Capacity, MayOverflow, Home>& recording, const T& r
 // The recording gate
 //
 // Three questions, asked in the order the boxed fallback asks them, and shared
-// by every kernel rather than compiled into each of the 3110. A null answer
+// by every kernel rather than compiled into each of them. A null answer
 // means the caller redispatches and records nothing.
 //
 // The producer-thread question is the one that is not about configuration. The
@@ -1662,7 +1664,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // Builds the entry and hands it to the Vigil. The schema hash arrives as an
 // argument rather than as a template parameter so that one instantiation
 // serves every operator of the same capacity, mutability and kernel family,
-// which is around a hundred rather than 3110.  The dispatch keys of PyTorch
+// which is around a hundred rather than kAtenOpCount.  The dispatch keys of PyTorch
 // give the flags of the entry (EntryDispatchKeys).  The nest is the open nest
 // of the operation, which names the Vigil and holds the context of its producer
 // claim and the depth of the operation.
@@ -1671,7 +1673,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // So a unit with kernels compiles no dispatch of a Vigil, and record_families.cpp
 // compiles the body one time for each family.
 //
-// Never inlined: an inline copy in each of the 3110 kernels would take the place
+// Never inlined: an inline copy in the kernel of each operator would take the place
 // of the one copy of each family.  The attribute used keeps each instance in the
 // object of record_families.cpp, where no code calls it.  The function is hidden,
 // so each kernel calls it directly and not through the table of the global
@@ -1875,7 +1877,7 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
     // for the unboxed path.
     //
     // It is a first-record event and not a load-time one.  The global table
-    // holds SCHEMA_TABLE_CAP names, and the fork exposes 3110 operators, so a
+    // holds SCHEMA_TABLE_CAP names, fewer than the kAtenOpCount operators, so a
     // registration of each operator at load would end the process.  A
     // registration at the first record also keeps the names of the tables
     // equal to the operators that the run used.

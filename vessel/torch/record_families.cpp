@@ -3,7 +3,7 @@
 //
 // A recording kernel gives its operation to append_trace_entry, one function for
 // each operator of the same family (KernelFamily of record_kernel.h).  The 96 shards
-// of register.cpp hold the kernels of the 3110 operators, and those kernels have
+// of register.cpp hold the kernels of all operators, and those kernels have
 // about seventy families.  This file compiles the function of each family, so no
 // shard compiles the dispatch of a Vigil.
 //

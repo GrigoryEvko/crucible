@@ -18,28 +18,28 @@ on the disk.
 Where the facts come from, and why it is not the yaml
 
 The obvious source for this generator is native_functions.yaml. That
-file is not the authoritative set. Measured on fork 8be2400cf5c:
+file is not the authoritative set. Measured on PyTorch 2.16.0:
 
-    distinct (name, overload) in ATen/ops/*_ops.h   3110
-    distinct (name, overload) from yaml `- func:`   2590
-    in the headers and not in the yaml               520
+    distinct (name, overload) in ATen/ops/*_ops.h   3119
+    distinct (name, overload) from yaml `- func:`   2597
+    in the headers and not in the yaml               522
     in the yaml and not in the headers                 0
 
-The 520 are the variants torchgen generates from an `autogen:` key, of
+The 522 are the variants torchgen generates from an `autogen:` key, of
 which about 92 percent are `out=` forms. They are dispatched at runtime
 exactly like any other operator, so a table built from the yaml alone
-leaves 520 real operators to the boxed fallback for no reason.
+leaves 522 real operators to the boxed fallback for no reason.
 
 Reproducing them from the yaml means reproducing torchgen's filter, and
-that filter has a trap: the yaml declares 533 autogen signatures and only
-520 are generated. A CompositeImplicitAutograd operator without `tags:
+that filter has a trap: the yaml declares 536 autogen signatures and only
+522 are generated. A CompositeImplicitAutograd operator without `tags:
 core` gets no generated variant even though its entry asks for one
-(torchgen/native_function_generation.py:424-433). Thirteen declared
-signatures name operators that do not exist.
+(add_generated_native_functions of torchgen/native_function_generation.py).
+Fourteen declared signatures name operators that do not exist.
 
 So the headers are the source. The yaml is still read, for two reasons:
 its sha256 goes in the emitted header so CI can tell the table apart from
-the fork it was built against, and every one of its 2590 `func:` strings
+the fork it was built against, and every one of its 2597 `func:` strings
 is checked to appear verbatim as a `schema_str`. That check is the third
 of three independent agreements this table rests on; the other two are in
 record_kernel.h.
@@ -487,7 +487,7 @@ def read_yaml_facts(yaml_path: Path, ops: list[Op]) -> tuple[str, int, int]:
 
     Every `func:` string in the yaml must appear verbatim as some
     operator's schema_str. The reverse does not hold, because torchgen
-    generates 520 operators the yaml only implies.
+    generates operators the yaml only implies.
     """
     raw = yaml_path.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
@@ -921,8 +921,8 @@ struct TORCH_API _test_string_default {
   static constexpr const char* name = "aten::_test_string_default";
   static constexpr const char* overload_name = "";
   static constexpr const char* schema_str = "_test_string_default(Tensor dummy, str a=\"\\\"'\\\\\", str b='\"\\'\\\\') -> Tensor";
-  static at::Tensor call(const at::Tensor & dummy, c10::string_view a, c10::string_view b);
-  static at::Tensor redispatch(c10::DispatchKeySet ks, const at::Tensor & dummy, c10::string_view a, c10::string_view b);
+  static at::Tensor call(const at::Tensor & dummy, ::std::string_view a, ::std::string_view b);
+  static at::Tensor redispatch(c10::DispatchKeySet ks, const at::Tensor & dummy, ::std::string_view a, ::std::string_view b);
 };
 
 struct TORCH_API no_redispatch {

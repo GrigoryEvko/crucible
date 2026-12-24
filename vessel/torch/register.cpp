@@ -15,7 +15,7 @@
 //
 // Shards
 //
-// One compile of the kernels of all 3110 operators used more than the hard
+// One compile of the kernels of all operators used more than the hard
 // limit of 600 s CPU of a compile job (COMPILE_CPU_LIMIT_S of
 // utils/assay/loop/step.py).  So the build compiles this file one time for
 // each shard.  vessel/torch/CMakeLists.txt

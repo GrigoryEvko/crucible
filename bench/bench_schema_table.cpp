@@ -32,7 +32,7 @@
 //   of a hash of no row, the case of each operator from outside:
 //     walk             the walk of each row in table order, the old form:
 //                      it stops at the row of the hash, so a miss reads
-//                      each of the 3110 rows
+//                      each row
 //     search           the reserve, through aten_op_index_of and a call of
 //                      its CallRef: the search of the last hash of each
 //                      of the 25 parts, then of the 128 hashes of one part

@@ -1,8 +1,8 @@
-Do not touch this patch. It was hand-verified and it worked.
+The recorder of Crucible in the dispatcher, in Python and in the autograd
+engine.  It applies to PyTorch 2.16.0, commit 27e20e8715c, before
+pytorch-crucible-storage-generation.patch.
 
-The patch has eleven hunks. It had five. The six new ones carry the recorder
-past the dispatch key, into Python and into the autograd engine:
-
+  - c10/core/DispatchKey.{h,cpp} give the dispatcher the key Crucible.
   - torch/csrc/utils/python_dispatch.cpp adds a Crucible entry to the pybind
     enum, so torch._C.DispatchKey.Crucible exists. Before it, only
     torch._C._parse_dispatch_key("Crucible") answered.
@@ -10,18 +10,22 @@ past the dispatch key, into Python and into the autograd engine:
     thread boundary. The dispatch key already traveled, so the engine's
     per-device worker fired the fallback and then read an INACTIVE mode. The
     backward window of a model on an accelerator was absent from the trace
-    for that one reason.
-  - c10/core/CrucibleState.h adds a dispatcher re-entry depth and a Python
-    callsite pair, with the accessors for both. The recording kernels append
-    at depth 0.
+    for that one reason. The member stands after the one of GraphExecGroupState,
+    which PyTorch 2.16 took out of AutogradState.
+  - c10/core/CrucibleState.h holds the mode, a dispatcher re-entry depth and a
+    Python callsite pair, with the accessors for each. The recording kernels
+    append at depth 0.
   - torch/csrc/crucible/PythonCallsite.h holds the one helper that reads the
     frame. The two files below call it before they release the GIL, because
     PyEval_GetFrame needs the GIL.
   - tools/autograd/templates/python_variable_methods.cpp (17 call sites) and
     torch/csrc/autograd/python_torch_functions_manual.cpp (5 call sites) are
-    the hand-written Tensor.* and torch.* surfaces. The generated wrappers
-    come from tools/autograd/gen_python_functions.py, and this patch leaves
-    that file alone.
+    the hand-written Tensor.* and torch.* surfaces: each release of the GIL in
+    the two files. The generated wrappers come from
+    tools/autograd/gen_python_functions.py, and this patch leaves that file
+    alone.
+  - torch/csrc/utils/tensor_new.cpp keeps the ops of the raw tensor of
+    torch.tensor out of the record, as it keeps them from the key Fake.
 
 Crucible takes DeferredInit's enum slot. torchdistx has been orphaned for three
 years, so the slot was dead, and the 64-bit key budget keeps its headroom.
@@ -32,20 +36,20 @@ autocast, autograd or any backend can decompose or wrap it. Duplicate records
 are the price. Do not move it down the enum.
 
 diff --git a/aten/src/ATen/ThreadLocalState.cpp b/aten/src/ATen/ThreadLocalState.cpp
-index 9f4ff8e4a63..328a7d51da3 100644
+index 35ad1a90181..eb50fcdba67 100644
 --- a/aten/src/ATen/ThreadLocalState.cpp
 +++ b/aten/src/ATen/ThreadLocalState.cpp
-@@ -16,6 +16,7 @@ ThreadLocalState::ThreadLocalState()
-       debug_info_(c10::ThreadLocalDebugInfo::current()),
+@@ -21,6 +21,7 @@ ThreadLocalState::ThreadLocalState()
        rf_tls_(at::get_record_function_tls_()), functorch_tls_(functorch::getCopyOfFuncTorchTLS()),
        autograd_tls_(c10::AutogradState::get_tls_state()),
+       graph_exec_group_state_(c10::GraphExecGroupState::get_tls_state()),
 +      crucible_tls_(c10::CrucibleState::get_tls_state()),
        torch_dispatch_mode_state_(c10::impl::TorchDispatchModeTLS::get_state()), python_dispatcher_state_(c10::impl::PythonDispatcherTLS::get_state()),
        python_torch_function_state_(at::impl::PythonTorchFunctionTLS::get_state()),
        saved_tensors_default_hooks_state_(at::SavedTensorDefaultHooks::get_tls_state()),
-@@ -45,6 +46,8 @@ void ThreadLocalState::setThreadLocalState(
-   // restore the dispatch key set TLS at the same time.
+@@ -55,6 +56,8 @@ void ThreadLocalState::setThreadLocalState(
    c10::AutogradState::set_tls_state(state.autograd_tls_);
+   c10::GraphExecGroupState::set_tls_state(state.graph_exec_group_state_);
  
 +  c10::CrucibleState::set_tls_state(state.crucible_tls_);
 +
@@ -53,19 +57,19 @@ index 9f4ff8e4a63..328a7d51da3 100644
  
    at::impl::PythonTorchFunctionTLS::set_state(state.python_torch_function_state_);
 diff --git a/aten/src/ATen/ThreadLocalState.h b/aten/src/ATen/ThreadLocalState.h
-index 59bf0fc24ac..db37e7cc8bc 100644
+index 6b6aec529ef..1c4cb1e4998 100644
 --- a/aten/src/ATen/ThreadLocalState.h
 +++ b/aten/src/ATen/ThreadLocalState.h
 @@ -1,5 +1,6 @@
  #pragma once
  
 +#include <c10/core/CrucibleState.h>
+ #include <c10/core/GraphExecGroupState.h>
  #include <c10/core/InferenceMode.h>
  #include <c10/core/impl/LocalDispatchKeySet.h>
- #include <c10/util/Exception.h>
-@@ -62,6 +63,17 @@ class TORCH_API ThreadLocalState {
-   // TLS for AutogradModes
-   AutogradState autograd_tls_;
+@@ -73,6 +74,17 @@ class TORCH_API ThreadLocalState {
+ 
+   std::optional<c10::SafePyObject> graph_exec_group_state_;
  
 +  // TLS for Crucible.
 +  //
@@ -115,7 +119,7 @@ index 00000000000..98b176681ac
 +} // namespace c10
 diff --git a/c10/core/CrucibleState.h b/c10/core/CrucibleState.h
 new file mode 100644
-index 00000000000..0a5e52847b7
+index 00000000000..72a8198f053
 --- /dev/null
 +++ b/c10/core/CrucibleState.h
 @@ -0,0 +1,139 @@
@@ -128,15 +132,15 @@ index 00000000000..0a5e52847b7
 +
 +// Runtime mode for the Crucible execute-and-record system.
 +//
-+//   INACTIVE  — fallback is a no-op passthrough (dispatch key may be set
-+//               but mode says do nothing; fast path)
-+//   RECORD   — ops execute eagerly AND are recorded into the ring buffer
-+//   COMPILED — compiled trace replays, guards checked per-op
-+//   DIVERGED — guard failed mid-trace; transitional state that reverts
++//   INACTIVE - fallback is a no-op passthrough (dispatch key may be set
++//              but mode says do nothing; fast path)
++//   RECORD   - ops execute eagerly AND are recorded into the ring buffer
++//   COMPILED - compiled trace replays, guards checked per-op
++//   DIVERGED - guard failed mid-trace; transitional state that reverts
 +//              to RECORD so the diverging op is properly recorded
 +//
 +// State machine:
-+//   INACTIVE ⇄ RECORD → COMPILED ↔ DIVERGED → RECORD
++//   INACTIVE <-> RECORD -> COMPILED <-> DIVERGED -> RECORD
 +//
 +enum class CrucibleMode : uint8_t {
 +  INACTIVE = 0,
@@ -241,7 +245,7 @@ index 00000000000..0a5e52847b7
 +};
 +
 +// RAII guard that saves/restores the full CrucibleState on the
-+// current thread. Non-copyable and non-movable — moving would leave
++// current thread. Non-copyable and non-movable: moving would leave
 +// prev_ in an indeterminate state, and the destructor would restore
 +// garbage into TLS.
 +struct C10_API CrucibleModeGuard {
@@ -283,7 +287,7 @@ index 887a021a4e6..af583457d67 100644
        {"FuncTorchDynamicLayerFrontMode",
         c10::DispatchKey::FuncTorchDynamicLayerFrontMode},
 diff --git a/c10/core/DispatchKey.h b/c10/core/DispatchKey.h
-index f05fbebf681..9133dbbc797 100644
+index f05fbebf681..6b618350b11 100644
 --- a/c10/core/DispatchKey.h
 +++ b/c10/core/DispatchKey.h
 @@ -366,10 +366,6 @@ enum class DispatchKey : uint16_t {
@@ -302,7 +306,7 @@ index f05fbebf681..9133dbbc797 100644
    PythonDispatcher,
  
 +  // Crucible: execute-and-record compilation runtime.  The highest-priority
-+  // functionality key — it sits above PythonDispatcher, PreDispatch, the
++  // functionality key: it sits above PythonDispatcher, PreDispatch, the
 +  // functorch front mode, autocast, autograd and every backend, so every
 +  // ATen op reaches this fallback as the caller spelled it, before anything
 +  // below can decompose, transform or wrap it.  That is the whole point:
@@ -316,7 +320,7 @@ index f05fbebf681..9133dbbc797 100644
    EndOfFunctionalityKeys, // End of functionality keys.
  
 diff --git a/tools/autograd/templates/python_variable_methods.cpp b/tools/autograd/templates/python_variable_methods.cpp
-index c759d753aa7..8cd911358e4 100644
+index beed8e4d298..12c814612ed 100644
 --- a/tools/autograd/templates/python_variable_methods.cpp
 +++ b/tools/autograd/templates/python_variable_methods.cpp
 @@ -17,6 +17,7 @@
@@ -403,78 +407,64 @@ index c759d753aa7..8cd911358e4 100644
    pybind11::gil_scoped_release no_gil;
    OptionalDeviceGuard device_guard(device_of(self));
    return self.nonzero_numpy();
-@@ -871,7 +882,8 @@ static PyObject * THPVariable_item(PyObject* self, PyObject* args)
+@@ -871,6 +882,7 @@ static PyObject * THPVariable_item(PyObject* self, PyObject* args)
    jit::tracer::warn("Converting a tensor to a Python number", jit::tracer::WARN_PYTHON_DATAFLOW);
    auto& self_ = THPVariable_Unpack(self);
    auto dispatch_item_ = [](const Tensor& self) -> at::Scalar {
--    pybind11::gil_scoped_release no_gil;
 +    torch::crucible::stash_python_callsite();
-+  pybind11::gil_scoped_release no_gil;
+     pybind11::gil_scoped_release no_gil;
      return self.item();
    };
-   return py::cast(dispatch_item_(self_)).release().ptr();
-@@ -1104,7 +1116,8 @@ static PyObject * THPVariable___eq__(PyObject* self_, PyObject* args, PyObject*
+@@ -1104,6 +1116,7 @@ static PyObject * THPVariable___eq__(PyObject* self_, PyObject* args, PyObject*
          if (PyArray_Check(other)) {
            auto other_tensor = torch::utils::tensor_from_numpy(other);
            auto dispatch_eq = [](const at::Tensor & self, const at::Tensor & other) -> at::Tensor {
--            pybind11::gil_scoped_release no_gil;
 +            torch::crucible::stash_python_callsite();
-+  pybind11::gil_scoped_release no_gil;
+             pybind11::gil_scoped_release no_gil;
              return self.eq(other);
            };
-           const Tensor& self = THPVariable_Unpack(self_);
-@@ -1159,7 +1172,8 @@ static PyObject* THPVariable_set_(
+@@ -1159,6 +1172,7 @@ static PyObject* THPVariable_set_(
      case 0: {
        // aten::set_(Tensor(a!) self) -> Tensor(a!)
        auto dispatch_set_ = [](const Tensor& self) -> Tensor {
--        pybind11::gil_scoped_release no_gil;
 +        torch::crucible::stash_python_callsite();
-+  pybind11::gil_scoped_release no_gil;
+         pybind11::gil_scoped_release no_gil;
          return self.set_();
        };
-       return wrap(dispatch_set_(self));
-@@ -1175,7 +1189,8 @@ static PyObject* THPVariable_set_(
+@@ -1175,6 +1189,7 @@ static PyObject* THPVariable_set_(
          " or an UntypedStorage, but got type ", storage_scalar_type,
          " for argument 1 'storage'");
        auto dispatch_set_ = [](const Tensor& self, Storage source) -> Tensor {
--        pybind11::gil_scoped_release no_gil;
 +        torch::crucible::stash_python_callsite();
-+  pybind11::gil_scoped_release no_gil;
+         pybind11::gil_scoped_release no_gil;
          return self.set_(std::move(source));
        };
-       return wrap(dispatch_set_(self, storage));
-@@ -1195,7 +1210,8 @@ static PyObject* THPVariable_set_(
+@@ -1195,6 +1210,7 @@ static PyObject* THPVariable_set_(
                                c10::SymInt storage_offset,
                                c10::SymIntArrayRef size,
                                c10::SymIntArrayRef stride) -> Tensor {
--        pybind11::gil_scoped_release no_gil;
 +        torch::crucible::stash_python_callsite();
-+  pybind11::gil_scoped_release no_gil;
+         pybind11::gil_scoped_release no_gil;
          return self.set__symint(std::move(source), std::move(storage_offset), size, stride);
        };
-       return wrap(dispatch_set_(
-@@ -1205,7 +1221,8 @@ static PyObject* THPVariable_set_(
+@@ -1205,6 +1221,7 @@ static PyObject* THPVariable_set_(
        // aten::set_.source_Tensor(Tensor(a!) self, Tensor source) -> Tensor(a!)
        auto dispatch_set_ = [](const Tensor& self, const Tensor& source) -> Tensor {
          TORCH_CHECK(source.dtype() == self.dtype(), "Could not set tensor of type ", source.dtype(), " to a tensor of type ", self.dtype());
--        pybind11::gil_scoped_release no_gil;
 +        torch::crucible::stash_python_callsite();
-+  pybind11::gil_scoped_release no_gil;
+         pybind11::gil_scoped_release no_gil;
          return self.set_(source);
        };
-       return wrap(dispatch_set_(self, _r.tensor(0)));
-@@ -1219,7 +1236,8 @@ static PyObject* THPVariable_set_(
+@@ -1219,6 +1236,7 @@ static PyObject* THPVariable_set_(
                                c10::SymInt storage_offset,
                                c10::SymIntArrayRef size,
                                c10::SymIntArrayRef stride) -> Tensor {
--        pybind11::gil_scoped_release no_gil;
 +        torch::crucible::stash_python_callsite();
-+  pybind11::gil_scoped_release no_gil;
+         pybind11::gil_scoped_release no_gil;
          return self.set__symint(source, std::move(storage_offset), size, stride);
        };
-       return wrap(dispatch_set_(
 diff --git a/torch/csrc/autograd/python_torch_functions_manual.cpp b/torch/csrc/autograd/python_torch_functions_manual.cpp
-index dc59381fb29..c4623504f99 100644
+index 685a7d4037b..1db72540d49 100644
 --- a/torch/csrc/autograd/python_torch_functions_manual.cpp
 +++ b/torch/csrc/autograd/python_torch_functions_manual.cpp
 @@ -6,6 +6,7 @@
@@ -501,7 +491,7 @@ index dc59381fb29..c4623504f99 100644
    pybind11::gil_scoped_release no_gil;
    DeviceGuard device_guard(options.device());
    return torch::range(start, end, step, options);
-@@ -141,18 +144,21 @@ static PyObject* THPVariable_from_numpy(PyObject* module, PyObject* arg) {
+@@ -141,18 +144,21 @@ static PyObject* THPVariable_from_numpy(PyObject* /*module*/, PyObject* arg) {
  }
  
  static Tensor dispatch_nonzero(const Tensor& self) {
@@ -586,22 +576,22 @@ index 00000000000..3262d0ad9e8
 +
 +} // namespace torch::crucible
 diff --git a/torch/csrc/utils/python_dispatch.cpp b/torch/csrc/utils/python_dispatch.cpp
-index 6d49fa75587..1c805437449 100644
+index c3d81f6d72d..89a7574373c 100644
 --- a/torch/csrc/utils/python_dispatch.cpp
 +++ b/torch/csrc/utils/python_dispatch.cpp
-@@ -1225,6 +1225,7 @@ void initDispatchBindings(PyObject* module) {
+@@ -1226,6 +1226,7 @@ void initDispatchBindings(PyObject* module) {
        DEF_ONE(FuncTorchVmapMode)
        DEF_ONE(FuncTorchGradWrapper)
        DEF_ONE(PythonDispatcher)
 +      DEF_ONE(Crucible)
-       DEF_ONE(PreDispatch)
-       DEF_ONE(Functionalize)
-       DEF_ONE(AutocastCPU)
+       // Export DispatchKey::Fake to Python so Python guards and dispatch
+       // utilities can construct, inspect, include, or exclude that key.
+       DEF_ONE(Fake)
 diff --git a/torch/csrc/utils/tensor_new.cpp b/torch/csrc/utils/tensor_new.cpp
-index 41583166ec3..cbcddf31311 100644
+index 9078aa5d1aa..ff0ee2c497d 100644
 --- a/torch/csrc/utils/tensor_new.cpp
 +++ b/torch/csrc/utils/tensor_new.cpp
-@@ -382,11 +382,10 @@ Tensor internal_new_from_data(
+@@ -385,11 +385,10 @@ Tensor internal_new_from_data(
          c10::DispatchKey::FuncTorchDynamicLayerFrontMode);
      c10::impl::ExcludeDispatchKeyGuard functorch_back_guard(
          c10::DispatchKey::FuncTorchDynamicLayerBackMode);

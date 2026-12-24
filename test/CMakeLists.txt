@@ -6215,7 +6215,7 @@ elseif(NOT CRUCIBLE_WERROR)
 endif()
 if(_vessel_blocker AND CRUCIBLE_REQUIRE_VESSEL)
   message(FATAL_ERROR "vessel tests: ${_vessel_blocker}.  Set CRUCIBLE_REQUIRE_VESSEL=OFF, or configure the "
-                      "preset vessel, whose TORCH_DIR is the site-packages directory of .venv-torch-gen.")
+                      "preset vessel, whose TORCH_DIR is the site-packages directory of .venv-torch-216.")
 endif()
 if(NOT "${TORCH_DIR}" STREQUAL "")
   get_filename_component(_vessel_venv_python "${TORCH_DIR}/../../../bin/python" ABSOLUTE)

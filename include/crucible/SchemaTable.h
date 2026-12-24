@@ -50,7 +50,7 @@ inline constexpr std::size_t SCHEMA_NAME_MAX = 65535;
 // The measure, the largest over the vessel tests (vessel/torch/test_*.py):
 // the global table holds 0 names of 0 bytes, and the late table holds 615
 // names of 91044 bytes.  The room of internal names of the late table also
-// holds the names of the generated operator table, 3110 names of 77128 bytes
+// holds the names of the generated operator table, 3119 names of 77388 bytes
 // (vessel/torch/crucible_fallback.cpp).  The rule: each pool holds the next
 // power of two of 16 times the larger of its measure and its internal names,
 // at least 64 KiB and at most 8 MiB.  The part of each pool for names from

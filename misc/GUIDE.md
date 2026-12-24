@@ -185,7 +185,7 @@ Per-tensor, optimal, no manual `torch.utils.checkpoint()`. Threshold adapts to m
 
 **The atomic unit. What happens when Python says `x + y`.**
 
-Every PyTorch op dispatches through the Dispatcher's priority-ordered function pointer table. `DispatchKey::Crucible` intercepts each operation above the backend keys. The patched PyTorch fork adds that key, and `vessel/torch/register.cpp` registers one recording kernel for each of the 3110 ATen operators of the fork.
+Every PyTorch op dispatches through the Dispatcher's priority-ordered function pointer table. `DispatchKey::Crucible` intercepts each operation above the backend keys. The patched PyTorch fork adds that key, and `vessel/torch/register.cpp` registers one recording kernel for each ATen operator of the fork.
 
 **RECORD mode** (6 steps). `bench/baselines/<tier>/record_leaf.json` gives the measured costs of the recording path on each hardware tier (`cmake/HostTier.cmake`), without the eager execution of step 3:
 1. Snapshot input TensorMeta (shapes, strides, dtype, device, data_ptr). Handle TensorList unpacking. Encode scalars as int64 (up to 5 inline).

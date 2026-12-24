@@ -12,7 +12,7 @@
 //   so the record kernel sees each tensor as the caller made it: a functorch
 //   wrapper, a functional wrapper, a Python subclass, a fake tensor, a nested
 //   tensor and each other kind.  The accessors that the record path reads, and
-//   the kinds that break each one, in the fork 8be2400:
+//   the kinds that break each one, in PyTorch 2.16.0:
 //
 //     sizes, dim, storage_offset   a custom sizes policy calls a virtual: a
 //                                  nested tensor and a batched nested tensor
@@ -95,7 +95,9 @@ enum class TensorKind : uint64_t {
     Dense,
     // A dense tensor of torch.inference_mode, which tracks no version.
     DenseInference,
-    // A Python number that PyTorch wraps into a CPU tensor of rank zero.
+    // A Python number that PyTorch wraps into a CPU tensor of rank zero.  A
+    // symbolic number gives such a tensor too, with a placeholder as its value.
+    // Eager computes with the same placeholder, so the record holds its number.
     WrappedNumber,
     // A nested tensor, or a batched nested tensor.
     Nested,

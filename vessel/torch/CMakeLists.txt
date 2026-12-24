@@ -129,7 +129,7 @@ set_target_properties(crucible_vessel PROPERTIES
 # torch/include and torch/lib of the patched PyTorch, which has
 # DispatchKey::Crucible, the CrucibleState TLS and the generation of a
 # storage (the patches of patches/).  The preset vessel gives TORCH_DIR the
-# site-packages directory of the virtual environment .venv-torch-gen:
+# site-packages directory of the virtual environment .venv-torch-216:
 #   cmake --preset vessel && cmake --build --preset vessel
 #
 set(TORCH_DIR "" CACHE PATH "The directory with torch/include and torch/lib of the patched PyTorch (DispatchKey::Crucible)")
@@ -189,7 +189,7 @@ if(TORCH_DIR AND EXISTS "${TORCH_DIR}/torch/include")
     # which stays beside it (the run path $ORIGIN below).
     target_link_libraries(crucible_dispatch PRIVATE crucible_vessel)
 
-    # register.cpp holds a kernel for each of the 3110 operators.  One compile
+    # register.cpp holds a kernel for each operator of the table.  One compile
     # of all of them used more than the hard limit of 600 s CPU of a compile
     # job.  So each shard of register.cpp is an object library of its own, with
     # the index of its shard, and the dispatch library links the objects of each
@@ -202,8 +202,8 @@ if(TORCH_DIR AND EXISTS "${TORCH_DIR}/torch/include")
     # below the limit of the rule object-size.
     #
     # No shard has a row of the rule step-cost, so each one stays below the limit
-    # of a compile, which is 140 G instructions.  The room is small: on 2026-12-22
-    # the largest shard, shard 37, ran 137.6 G.  The parse of record_kernel.h alone
+    # of a compile, which is 140 G instructions.  The room is small: on 2026-12-24
+    # the largest shard, shard 2, ran 138.5 G with PyTorch 2.16.0.  The parse of record_kernel.h alone
     # is about 55 G of that in each shard, and 29 G of it are PyTorch.  The kernels
     # take the rest.  So a larger header of the base, or more code in each kernel,
     # can take the shards over the limit.  Then let record_kernel.h include less, or

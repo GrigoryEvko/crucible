@@ -4,7 +4,7 @@ Adaptive ML runtime. It intercepts framework dispatch and builds content-address
 
 ## How it works
 
-Crucible intercepts the ATen dispatcher of PyTorch through `DispatchKey::Crucible`. The key reaches one unboxed recording kernel for each of the 3110 ATen operators of the fork, and a boxed fallback for every other operator. These run on every op: forward, backward and optimizer. Each one writes tensor metadata (168B/tensor), scalar arguments, schema identity and the dispatch-context bits of `op_flags` into lock-free SPSC ring buffers. The trace ring takes one 64-byte cache-line write per op. Each one also redispatches the op, so the backend runs the real kernel on real storage. Mock handles (`CrucibleTensorImpl`) with full tensor metadata, no real storage and no kernel launch are planned.
+Crucible intercepts the ATen dispatcher of PyTorch through `DispatchKey::Crucible`. The key reaches one unboxed recording kernel for each ATen operator of the fork, and a boxed fallback for every other operator. These run on every op: forward, backward and optimizer. Each one writes tensor metadata (168B/tensor), scalar arguments, schema identity and the dispatch-context bits of `op_flags` into lock-free SPSC ring buffers. The trace ring takes one 64-byte cache-line write per op. Each one also redispatches the op, so the backend runs the real kernel on real storage. Mock handles (`CrucibleTensorImpl`) with full tensor metadata, no real storage and no kernel launch are planned.
 
 A background pipeline of four stage threads drains the ring, detects iteration boundaries from signatures of schema and shape hashes, constructs a bidirectional CSR dataflow graph, and builds a content-addressed Merkle DAG. Identical sub-computations produce identical hashes. The kernel reuse across models, runs and organizations that these hashes permit is planned, because no code compiles a kernel at this time. An offline packing computes a static memory plan from dataflow lifetimes, and its pool stands at or close to the least possible size for the recorded order of the operations. A check of each plan against the device memory, which makes OOM structurally impossible, is planned.
 
@@ -85,7 +85,7 @@ These notes apply to a new host:
 
 - `python3 utils/bin/setup check` tells you if an installed tool does not agree with its pin.
 - The preset `no-bpf` is the build for a host with no libbpf or no BPF compiler. `python3 utils/bin/setup gcc PREFIX --target bpf-unknown-none` builds the BPF compiler.
-- The PyTorch Vessel is a different build. The preset `vessel` needs the wheel of the patched PyTorch in the virtual environment `.venv-torch-gen` of the source root. The wheel carries the two patches of `patches/`. The base, the product library and their tests do not need PyTorch.
+- The PyTorch Vessel is a different build. The preset `vessel` needs the wheel of the patched PyTorch 2.16.0 in the virtual environment `.venv-torch-216` of the source root. The wheel carries the two patches of `patches/`. The base, the product library and their tests do not need PyTorch.
 - `cmake` and `ctest` are sufficient for a build and a test run. The `loop` commands of `utils/bin` add a slot pool and the landing gate for a host that many jobs share.
 
 ## Project layout

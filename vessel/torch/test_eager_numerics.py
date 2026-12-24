@@ -19,9 +19,9 @@ aten::add.Tensor under CrucibleNative:
     new region  the loop replays again, and the region has a new content hash
 
 HOST_CHOICES holds the settings that tell how a host computes an op: the count of
-the threads, the switch of oneDNN and the switch of NNPACK.  They stay out of the
-word, so a region has one key on each host.  Each row replays a forward whose op
-reads the setting, and changes it after the record:
+the threads and the switch of oneDNN.  They stay out of the word, so a region has
+one key on each host.  Each row replays a forward whose op reads the setting, and
+changes it after the record:
 
     key         the change gives no divergence, and the region keeps its hash
     bits        each call after the change is a replay, and it has the bits of
@@ -177,7 +177,7 @@ class Total(nn.Module):
 
 
 class Convolve(nn.Module):
-    """A convolution that oneDNN, NNPACK and the kernels of PyTorch can each compute."""
+    """A convolution that oneDNN and the kernels of PyTorch can each compute."""
 
     def __init__(self) -> None:
         """Make the layer."""
@@ -204,23 +204,15 @@ def make_wide_values() -> torch.Tensor:
 
 
 def make_images() -> torch.Tensor:
-    """Give a batch of 16 images, the smallest batch that NNPACK takes."""
+    """Give a batch of 16 images."""
     return torch.rand(16, 8, 24, 24)
-
-
-def select_library(has_onednn: bool, has_nnpack: bool) -> None:
-    """Let a convolution run in oneDNN, and in NNPACK when oneDNN is off."""
-    BACKENDS.mkldnn.set_flags(has_onednn)
-    BACKENDS.nnpack.set_flags(has_nnpack)
 
 
 HOST_CHOICES = (
     HostChoice(Setting("intra-op threads", lambda: torch.set_num_threads(2), lambda: torch.set_num_threads(1)),
                Total, make_wide_values),
-    HostChoice(Setting("oneDNN switch", lambda: select_library(False, True), lambda: select_library(True, True)),
-               Convolve, make_images),
-    HostChoice(Setting("NNPACK switch", lambda: select_library(False, False), lambda: select_library(False, True)),
-               Convolve, make_images),
+    HostChoice(Setting("oneDNN switch", lambda: BACKENDS.mkldnn.set_flags(False),
+                       lambda: BACKENDS.mkldnn.set_flags(True)), Convolve, make_images),
 )
 
 
@@ -329,7 +321,6 @@ def check_host_choice(choice: HostChoice) -> tuple[list[str], bool]:
             after = model(live)
     finally:
         setting.restore()
-        select_library(True, True)
     problems = []
     if not has_same_key:
         problems.append(f"{name}: key: the change ends the replay of the region or changes its hash")

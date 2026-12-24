@@ -1306,7 +1306,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 //       data_ptr for correct dataflow edge construction.
 //   [x] Communication ops (all_reduce, broadcast, etc.) — a collective of a
 //       ProcessGroup calls an operator of the c10d namespace through the
-//       dispatcher.  ProcessGroup::allreduce of the fork at 8be2400 calls
+//       dispatcher.  ProcessGroup::allreduce of PyTorch 2.16.0 calls
 //       c10d::allreduce_ (torch/csrc/distributed/c10d/ProcessGroup.hpp), and
 //       the wildcard fallback above catches it as each other operator.  The
 //       record holds the call of the collective and its tensors.  The
