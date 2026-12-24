@@ -385,7 +385,8 @@ RECLAIMABLE_FIELD = "inactive_file"
 LIMIT_FILES = ("memory.high", "memory.max")
 # The lock of the pool for each change of the slots under the budget (the budget).
 BUDGET_LOCK_NAME = "budget.lock"
-# The counters of the kills of the kernel for lack of memory: the host and each control group (oom_kills()).
+# The file with the count of the host of the kills for lack of memory, and the name of that count there and in
+# memory.events of a control group (oom_kills()).
 VMSTAT_FILE = Path("/proc/vmstat")
 OOM_FIELD = "oom_kill"
 # The exit of a command that ends on a signal: this base plus the number of the signal, as a shell gives it.
@@ -542,14 +543,16 @@ def available_gb(
 
 
 def oom_kills(vmstat: Path = VMSTAT_FILE, cgroup_file: Path = CGROUP_FILE, cgroup_root: Path = CGROUP_ROOT) -> int:
-    """Return the sum of the counts of the processes that the kernel ended for lack of memory.
+    """Return the count of the processes of the control group of this process that the kernel ended for lack of memory.
 
-    The sum holds the count of the host in /proc/vmstat and the count of memory.events of each group of the control
-    group chain.  Each count only grows, so a rise of the sum during a job tells of a kill in that time (the kill for
-    memory of assay.loop.gate).
+    The kernel counts each such process in memory.events of its own group and of each parent, for a limit of a group
+    and for a host with no free memory.  Thus the innermost group of the chain counts the jobs of this process, and it
+    does not count a program that ends in a memory limit of its own group beside this one.  The counts of the parents
+    and of the host in /proc/vmstat hold such programs too.  A process with no group reads the count of the host.  The
+    count only grows, so a rise during a job tells of a kill in that time (the kill for memory of assay.loop.gate).
     """
     groups = cgroup_chain(cgroup_file, cgroup_root)
-    return counter_of(vmstat, OOM_FIELD) + sum(counter_of(group / "memory.events", OOM_FIELD) for group in groups)
+    return counter_of(groups[0] / "memory.events" if groups else vmstat, OOM_FIELD)
 
 
 def memory_ceiling_gb(

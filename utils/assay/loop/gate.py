@@ -475,8 +475,10 @@ Kill for memory
     (Gate.oom_kills, heavy.oom_kills()).  A run with a problem and a rise of
     the count runs one time again, with the same lease, before its problem
     stops the others, and a line tells of the kill.  The second run gives
-    the outcome.  A kill in a different process at that time also gives the
-    second run, and a correct red run then stays red.  Each such kill adds
+    the outcome.  The count holds the processes of the control group of the
+    gate.  Thus a program that ends in a memory limit of its own group gives
+    no second run.  A kill of a different process in the group of the gate
+    gives one, and a correct red run then stays red.  Each such kill adds
     one JSON line to KILL_LOG of the work directory, with the configuration,
     the memory of a job of its lease and the first problem.  A count of the
     lines of one kind tells if the reservation of that kind is too small

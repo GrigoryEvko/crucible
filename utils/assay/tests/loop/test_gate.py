@@ -2815,19 +2815,35 @@ def oom_cases(expect: testing.Expect) -> None:
     with tempfile.TemporaryDirectory(prefix="gate-oom-count-") as work_text:
         work = Path(work_text)
         groups = work / "cgroup"
-        group = groups / "user.slice"
-        group.mkdir(parents=True)
-        (group / "memory.max").write_text("max\n", encoding="ascii")
-        (group / "memory.events").write_text("low 0\nhigh 0\nmax 4\noom 2\noom_kill 3\n", encoding="ascii")
-        own = work / "self-cgroup"
-        own.write_text("0::/user.slice\n", encoding="ascii")
+        parent = groups / "user.slice"
+        gate_group = parent / "gate.scope"
+        gate_group.mkdir(parents=True)
         vmstat = work / "vmstat"
-        vmstat.write_text("pgfault 10\noom_kill 1\n", encoding="ascii")
-        counts = [heavy.oom_kills(vmstat, own, groups), heavy.oom_kills(work / "missing", work / "missing", groups)]
+        own = work / "self-cgroup"
+        own.write_text("0::/user.slice/gate.scope\n", encoding="ascii")
+
+        def write_kills(own_kills: int, box_kills: int) -> None:
+            """Write the counts as the kernel gives them after kills in the group of the gate and in a box beside it."""
+            all_kills = own_kills + box_kills
+            for group, kills in ((gate_group, own_kills), (parent, all_kills)):
+                (group / "memory.max").write_text("max\n", encoding="ascii")
+                (group / "memory.events").write_text(f"low 0\nmax 4\noom 2\noom_kill {kills}\n", encoding="ascii")
+            vmstat.write_text(f"pgfault 10\noom_kill {all_kills}\n", encoding="ascii")
+
+        counts: list[int] = []
+        for own_kills, box_kills in ((2, 0), (2, 33), (3, 33)):
+            write_kills(own_kills, box_kills)
+            counts.append(heavy.oom_kills(vmstat, own, groups))
         expect(
-            f"the kill count is the sum of oom_kill of /proc/vmstat and of memory.events of each group of the chain, "
-            f"and missing files give 0: {counts}",
-            counts == [4, 0],
+            f"the kill count is the count of the group of the gate: a kill in a group beside it does not raise the "
+            f"count, and a kill in the group does: {counts}",
+            counts == [2, 2, 3],
+        )
+        missing = work / "missing"
+        counts = [heavy.oom_kills(vmstat, missing, groups), heavy.oom_kills(missing, missing, groups)]
+        expect(
+            f"with no control group the kill count is the count of the host, and missing files give 0: {counts}",
+            counts == [36, 0],
         )
 
 
