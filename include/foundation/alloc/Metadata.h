@@ -662,7 +662,7 @@ struct SlotFactTable final {
         table.rows[row].inverse = inverse_of_odd_(slot >> shift);
         table.rows[row].slot_bytes = static_cast<std::uint32_t>(slot);
         table.rows[row].slab_slots = ::foundation::core::narrow<std::uint16_t>(slots).expect("a slab has 4096 slots");
-        table.rows[row].shift = static_cast<std::uint16_t>(shift);
+        table.rows[row].shift = ::foundation::core::narrow<std::uint16_t>(shift).expect("a shift is less than 64");
     }
     return table;
 }
