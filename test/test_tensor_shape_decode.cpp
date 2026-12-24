@@ -78,9 +78,11 @@ constexpr ::fixy::FixedArray<std::int64_t, 7> kLaneValues{
 }
 
 // The lanes of the block below the rank, which is at most kMaxTensorNDim.
-[[nodiscard]] ::fixy::View<std::int64_t const> lanes_below(Lanes const& lanes, std::uint8_t ndim) noexcept {
+[[nodiscard]] ::fixy::View<std::int64_t const> lanes_below(Lanes const& lanes CRUCIBLE_LIFETIMEBOUND,
+                                                           std::uint8_t ndim) noexcept {
     return lanes.view().window(0, ndim).expect("the rank is at most kMaxTensorNDim");
 }
+void lanes_below(Lanes const&&, std::uint8_t) = delete("temporary lanes end before the view of them");
 
 // True when fill_shape of the lanes below the rank gives true exactly when each
 // of them is at most the bound, and the descriptor then equals the one that
