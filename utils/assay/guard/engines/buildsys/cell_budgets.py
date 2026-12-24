@@ -23,6 +23,13 @@ Rows
     The REASON is MEASURED_REASON for a row that the gate wrote, or the words
     of the owner in the form OWNER_REASON.
 
+    A removed row stays in the ledger with its last value and with the reason
+    'removed by the owner, YYYY-MM-DD: WORDS'.  So the ledger holds the words
+    of each removal, and a row that is not there any more is always a hand
+    edit.  A removed row lets its cell or its kind be absent.  When the value
+    comes back, the row judges it again, and the next write gives the row the
+    reason of the gate.
+
 A value
     Most kinds are exact: each run of one program gives the same number.  The
     value of such a kind is the largest of the runs, so one run above the row
@@ -70,6 +77,43 @@ The raise of a named row
     one cell never cover a different one.  It also refuses a name with no
     finding, a failed cell and a skipped one.
 
+The words of the owner
+    A person can also edit a ledger by hand, and then the record breaks no
+    row.  So `loop land` compares the ledgers of a change with the ones of its
+    base commit (owner_rows()).  It refuses the change when a row is gone, or
+    when a row is higher or removed with no new words of the owner.  Words are
+    new when neither ledger held them in a commit of the history of the base,
+    for a raise or for a removal (has_held_words() of assay.loop.land).  So a
+    hand edit cannot copy the words of a different row or of an earlier one,
+    and the rows of one call of the owner share their words.  Words that only
+    look different are refused: each character is printable, and no two blanks
+    stand together (has_owner_words()).  A line that starts with OWNER_MARK
+    shows each raise and each removal with the old value, the new value and
+    the words.  No tool can prove who wrote them, so a person reads these
+    lines.
+
+    The gate folds the rows that it wrote into the commit after that
+    comparison, and the write runs the code of the change.  So `loop land`
+    compares the two ledgers again after each accepted run (fold_refusal()).
+    The gate only adds and lowers rows, so each other change is refused there,
+    also one with words.
+
+    Each row of a landed ledger has its form (parsed_ledger()), so no landing
+    can stop the ones after it.  When the ledger of the base is damaged all the
+    same, no comparison is possible.  The change can then repair it, and lines
+    that start with NOT_COMPARED show each line that the repair changes.  The
+    landing knows only the KINDS of main, so a new kind needs two landings.
+    The first one brings its line in KINDS, and the second one the program.
+
+    These changes give no line:
+      * A new row that a person writes by hand can be too high.  It stays
+        until the next round that writes, and that write lowers it.
+      * A change of KINDS, of CONFIGURATION or of the judge itself lets more
+        pass.  Only a reader of the code sees it.
+      * The gate measures the last commit of a batch.  So the gain of one
+        request can hide the loss of another one in the same batch.  Main does
+        not get worse, but the loss has no finding.
+
 Complexity: linear in the values and the rows, and one read of the program.
 
 `guard selftest tests.guard.engines.buildsys.test_cell_budgets` does a test of the module.
@@ -83,6 +127,7 @@ from functools import partial
 from assay.core import cells as cell_record
 from assay.core import configuration as build_config
 from assay.core import ledger as rule_ledger
+from assay.core import registry as rule_registry
 from assay.core import report as check_report
 from assay.core import rows as rows_grammar
 from assay.guard.engines.buildsys.runner import BuildContext
@@ -96,12 +141,19 @@ CONFIGURATION = "x86_64-release-v3"
 MEASURED_REASON = "the measure of the landing gate"
 OWNER_REASON = re.compile(r"the owner, 20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01]): \S.*")
 OWNER_FORM = "--row 'KIND | CELL'... --reason 'the owner, YYYY-MM-DD: WORDS'"
+# The start of the reason of a removed row, before the words of the owner (the rows).
+REMOVED = "removed by "
+# The start of the line of a row that the owner raised or removed (the words of the owner).
+OWNER_MARK = "RAISED BY THE OWNER"
+# The start of the line of a ledger whose base is damaged (the words of the owner).
+NOT_COMPARED = "NOT COMPARED WITH THE BASE"
 # The findings whose rows the owner can change (the raise of a named row).
 OWNER_KINDS = frozenset({"worse", "absent", "gone"})
 LEDGER_COMMENT = (
     "# The ledger of the rule {rule}: the value of each kind of each cell of the allocator, which no change passes.\n"
     "# The landing gate gives a new cell its rows, and it lowers the row of a better value.  Only the owner raises or\n"
-    "# removes a row, with the reason 'the owner, YYYY-MM-DD: WORDS'.\n"
+    "# removes a row, with the reason 'the owner, YYYY-MM-DD: WORDS'.  A removed row stays, and its reason starts with\n"
+    "# 'removed by'.  loop land refuses a row that a person raised or deleted by hand.\n"
     "# `python3 utils/bin/guard explain {rule}` tells the rule.\n"
 )
 
@@ -174,6 +226,21 @@ class Broken:
 def number_text(value: float) -> str:
     """Return a value with a comma between each three digits, and with at most two decimals."""
     return f"{int(value) if float(value).is_integer() else round(value, 2):,}"
+
+
+def is_raise_reason(reason: str) -> bool:
+    """Tell if a reason is the words of the owner for a raise, with no hidden character and no double blank."""
+    return OWNER_REASON.fullmatch(reason) is not None and reason.isprintable() and "  " not in reason
+
+
+def is_removed(reason: str) -> bool:
+    """Tell if a reason holds the words of the owner for the removal of a row (the rows)."""
+    return reason.startswith(REMOVED) and is_raise_reason(reason.removeprefix(REMOVED))
+
+
+def has_owner_words(reason: str) -> bool:
+    """Tell if a reason holds the words of the owner, for a raise or for a removal."""
+    return is_raise_reason(reason.removeprefix(REMOVED))
 
 
 def measure_command(context: BuildContext, cell: str = "") -> str:
@@ -255,14 +322,20 @@ def row_values(rule_id: str, ledger: rule_ledger.Ledger) -> dict[rule_ledger.Key
     kinds = KINDS[rule_id]
     values: dict[rule_ledger.Key, float] = {}
     for key, entry in ledger.base.items():
-        if key.path or key.kind not in kinds or isinstance(entry.value, str):
+        if key.path or isinstance(entry.value, str):
             raise Refusal(
                 "input",
-                f"a row of {rule_id} is `- | KIND | VALUE | CELL | REASON`, with a number and with one of the kinds "
-                f"{', '.join(sorted(kinds))}",
+                f"a row of {rule_id} is `- | KIND | VALUE | CELL | REASON`, and VALUE is one number",
                 entry.line,
             )
-        if entry.reason != MEASURED_REASON and not OWNER_REASON.fullmatch(entry.reason):
+        if key.kind not in kinds:
+            raise Refusal(
+                "input",
+                f"the kind {key.kind} is not in KINDS of {rule_id}, which holds {', '.join(sorted(kinds))}.  A new kind "
+                f"needs two landings: first its line in KINDS, then the program that gives it",
+                entry.line,
+            )
+        if entry.reason != MEASURED_REASON and not has_owner_words(entry.reason):
             raise Refusal(
                 "input",
                 f"the row {key.kind} of {key.entity} has the reason {entry.reason!r}.  Only the gate and the owner "
@@ -278,8 +351,8 @@ def broken_rows(
 ) -> list[Broken]:
     """Compare each row with the record, and return each row that the record breaks (the findings).
 
-    The rows of a failed cell are not in the result, because the failure is a finding of its own.  Complexity:
-    O(r log r) for r rows.
+    The rows of a failed cell are not in the result, because the failure is a finding of its own.  A removed row with
+    no value is not in it either (the rows).  Complexity: O(r log r) for r rows.
 
     Raises:
         Refusal: If a row does not have its form
@@ -289,7 +362,8 @@ def broken_rows(
     for key in sorted(values, key=lambda item: (item.entity, item.kind)):
         entry, row, cell, cost = ledger.base[key], number_text(values[key]), key.entity, KINDS[rule_id][key.kind]
         alone = f"Measure this cell alone: {measure_command(context, cell)}"
-        if cell in record.failed:
+        is_measured = key.kind in record.values.get(cell, {})
+        if cell in record.failed or (is_removed(entry.reason) and not is_measured):
             continue
         if cell in record.skipped:
             message = (
@@ -303,7 +377,7 @@ def broken_rows(
                 f"cell again.  Only the owner removes this row"
             )
             found.append(Broken("gone", entry, message))
-        elif key.kind not in record.values[cell]:
+        elif not is_measured:
             notes = " / ".join(record.notes.get(cell, ())) or "the program gives no reason"
             message = (
                 f"no run of the cell {cell} gives {key.kind}, whose row is {row} {cost.unit}: {notes}.  Give the cell "
@@ -401,6 +475,8 @@ def cell_written(
 ) -> rule_ledger.Ledger:
     """Return the ledger with a row for each new value and a lower row for each better one (the write).
 
+    A removed row whose value came back gets the reason of the gate (the rows).
+
     Raises:
         NotApplicable: If the rule does not apply to the build
         rule_ledger.LedgerError: If the call gives a reason, or a finding stops the write
@@ -413,6 +489,8 @@ def cell_written(
         entry = base.get(key)
         if entry is None or cost.limit_of(value) < float(entry.value):
             base[key] = rule_ledger.Entry(key, value, MEASURED_REASON)
+        elif is_removed(entry.reason):
+            base[key] = replace(entry, reason=MEASURED_REASON)
     return replace(ledger, base=base, comment=LEDGER_COMMENT.format(rule=rule_id))
 
 
@@ -426,7 +504,7 @@ def cell_raised(
         rule_ledger.LedgerError: If the reason does not have the form of the owner, a row with no name or a cell has a
             finding, or a named row has none
     """
-    if not OWNER_REASON.fullmatch(reason):
+    if not is_raise_reason(reason):
         raise rule_ledger.LedgerError(f"only the owner raises or removes a row, in the form {OWNER_FORM}")
     _, broken = record_for_write(rule_id, context, ledger, items)
     base = dict(ledger.base)
@@ -439,10 +517,102 @@ def cell_raised(
             base[item.entry.key] = rule_ledger.Entry(item.entry.key, item.value, reason)
             change = f"raises the row '{name}' from {row} to {number_text(item.value)}"
         else:
-            del base[item.entry.key]
+            base[item.entry.key] = replace(item.entry, reason=f"{REMOVED}{reason}")
             change = f"removes the row '{name}', which was {row}"
         check_report.write_line(f"{rule_id}: the owner {change}")
     return replace(ledger, base=base, comment=LEDGER_COMMENT.format(rule=rule_id))
+
+
+@dataclass(frozen=True, slots=True)
+class OwnerRow:
+    """One row that the owner raised or removed: its line, and the words with no REMOVED (the words of the owner)."""
+
+    line: str
+    words: str
+
+
+def parsed_ledger(rule_id: str, text: str) -> rule_ledger.Ledger:
+    """Return the ledger of a text, and refuse a text that does not read or a row with no form (the rows).
+
+    Raises:
+        ValueError: If the text does not obey the schema of a ledger, or a row does not have its form
+    """
+    shown = rule_ledger.shown_path(rule_id)
+    ledger = rule_ledger.parse(text, shown, rule_id, rule_registry.Policy.BASELINE)
+    try:
+        row_values(rule_id, ledger)
+    except Refusal as refusal:
+        raise rule_ledger.LedgerError(f"{shown}:{refusal.line}: {refusal}") from None
+    return ledger
+
+
+def looser_rows(
+    rule_id: str, before: rule_ledger.Ledger, after: rule_ledger.Ledger
+) -> tuple[list[OwnerRow], list[str]]:
+    """Return each raise and each removal with words, and the text of each other row that lets more pass than before.
+
+    A removal with a different value is one of the others, because its line would hide the value.  So is a new row with
+    words, because a new row takes nothing from the owner.  Complexity: O(r log r) for the r rows.
+    """
+    found: list[OwnerRow] = []
+    others: list[str] = []
+    for key, old in sorted(before.base.items(), key=lambda item: (item[0].entity, item[0].kind)):
+        new, kept = after.base.get(key), float(old.value)
+        name, row = f"{key.kind} of {key.entity}", number_text(kept)
+        if new is None:
+            others.append(f"the row {name}, which was {row}, is gone")
+            continue
+        value, is_gone = float(new.value), is_removed(new.reason)
+        if is_gone and value != kept:
+            others.append(f"the removed row {name} goes from {row} to {number_text(value)}, and it must keep its value")
+        elif value <= kept and (not is_gone or is_removed(old.reason)):
+            continue
+        elif has_owner_words(new.reason):
+            limit = "no limit" if is_gone else number_text(value)
+            line = f"{OWNER_MARK} {rule_id}: {name} from {row} to {limit}: {new.reason}"
+            found.append(OwnerRow(line, new.reason.removeprefix(REMOVED)))
+        else:
+            others.append(f"the row {name} goes from {row} to {number_text(value)} with the reason '{new.reason}'")
+    for key in sorted(after.base.keys() - before.base.keys()):
+        if after.base[key].reason != MEASURED_REASON:
+            others.append(f"the new row {key.kind} of {key.entity} does not have the reason '{MEASURED_REASON}'")
+    return found, others
+
+
+def owner_rows(rule_id: str, before: rule_ledger.Ledger, after: rule_ledger.Ledger) -> tuple[OwnerRow, ...]:
+    """Return each row that the owner raised or removed between two ledgers (the words of the owner).
+
+    The caller finds out if the words are new.
+
+    Raises:
+        rule_ledger.LedgerError: If a row lets more pass with no words of the owner, or a removal changes a value
+    """
+    found, others = looser_rows(rule_id, before, after)
+    if others:
+        raise rule_ledger.LedgerError(
+            f"the ledger of {rule_id} lets more pass with no words of the owner, in {len(others)} rows.  The first "
+            f"one: {others[0]}.  Correct the change.  Only the owner raises or removes a row: guard write --rule "
+            f"{rule_id} --build-dir DIR {OWNER_FORM}"
+        )
+    return tuple(found)
+
+
+def fold_refusal(rule_id: str, before: rule_ledger.Ledger, after: rule_ledger.Ledger) -> str:
+    """Return why the ledger that the gate folded is refused, or "" when it only adds and lowers rows.
+
+    Args:
+        rule_id: The rule of the two ledgers
+        before: The ledger of the commit that the gate got
+        after: The ledger of the commit that the gate gives
+    """
+    found, others = looser_rows(rule_id, before, after)
+    texts = [*others, *(row.line for row in found)]
+    if not texts:
+        return ""
+    return (
+        f"the write of the gate lets more pass in {len(texts)} rows of {rule_id}, and the gate only adds and lowers "
+        f"rows.  The first one: {texts[0]}.  Correct the code of the write"
+    )
 
 
 def member_of(rule_id: str) -> meta_runner.Member:

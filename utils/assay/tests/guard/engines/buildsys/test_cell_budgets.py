@@ -228,7 +228,13 @@ def row_cases(expect: testing.Expect) -> None:
         "a reason of a different person": replace(good, reason="the change needs it"),
         "a month that is no month": replace(good, reason="the owner, 2026-13-24: more"),
         "a reason with no words": replace(good, reason="the owner, 2026-12-24:"),
+        "a no-break space in the words": replace(good, reason=f"{OWNER}\N{NO-BREAK SPACE}now"),
+        "a hidden character in the words": replace(good, reason=f"{OWNER}\N{ZERO WIDTH SPACE}"),
+        "a tab in the words": replace(good, reason=f"{OWNER}\tnow"),
+        "a double blank in the words": replace(good, reason=OWNER.replace(" new ", "  new ")),
     }
+    russian = replace(good, reason="the owner, 2026-12-24: одна страница для новой таблицы")
+    expect("the words of the owner can be Russian", not kinds_of(russian, MEMORY))
     for name, plant in wrong.items():
         expect(f"a row with {name} is a finding", kinds_of(plant, MEMORY) == ["input"])
 
@@ -295,8 +301,8 @@ def raise_cases(expect: testing.Expect) -> None:
     both = ("--row", names[peak], "--row", names[gone])
     status, rows, text = written(worse, MEMORY, *both, *words)
     expect(
-        "the owner raises one named row and removes another one, and no other row changes or comes",
-        status == 0 and rows == {peak: ("8192", OWNER), held: ("4096", MEASURED)},
+        "the owner raises one named row, a removed row keeps its value with the words, and no other row changes",
+        status == 0 and rows == {peak: ("8192", OWNER), held: ("4096", MEASURED), gone: ("1", f"removed by {OWNER}")},
     )
     expect(
         "the output gives the old and the new value of each such row",
@@ -318,7 +324,130 @@ def raise_cases(expect: testing.Expect) -> None:
         expect(f"a raise with {name} is refused, and the ledger stays", is_refused(plant, *call))
 
 
+def removed_cases(expect: testing.Expect) -> None:
+    """Check a removed row: it lets its value be absent, and it judges a value that comes back (the rows)."""
+    peak, reason = ("memory.peak", CELL), f"removed by {OWNER}"
+    other: dict[str, cell_record.Kinds] = {"fresh/64B/64MiB/1t": KINDS}
+    removed = Plant(rows={peak: "8192"}, reason=reason)
+    for name, plant in {
+        "its cell": replace(removed, values=other),
+        "its kind": replace(removed, values=with_kind("memory.peak")),
+    }.items():
+        expect(f"a removed row lets {name} be absent", not kinds_of(plant, MEMORY))
+        _, rows, _ = written(plant, MEMORY)
+        expect(f"a write keeps the row and the words when {name} is absent", rows[peak] == ("8192", reason))
+    worse = replace(removed, rows={peak: "4096"})
+    expect("a removed row judges a value that comes back", kinds_of(worse, MEMORY) == ["worse"])
+    _, rows, _ = written(removed, MEMORY)
+    expect("a value that comes back gives its row the reason of the gate", rows[peak] == ("8192", MEASURED))
+    for name, wrong in {
+        "of a different person": "removed by the change",
+        "with no words": "removed by the owner, 2026-12-24:",
+        "with two starts": f"removed by {reason}",
+    }.items():
+        expect(f"a removal {name} is a finding", kinds_of(replace(removed, reason=wrong), MEMORY) == ["input"])
+
+
+def compared(before: tuple[str, str], after: tuple[str, str] | None) -> tuple[str, str, str]:
+    """Compare two ledgers of one row, each a value and a reason, and return the line, the words and the refusal.
+
+    An `after` of None is a ledger with no row.  The second ledger also holds a row of a new cell.
+    """
+    ledgers: list[rule_ledger.Ledger] = []
+    for rows in ([(CELL, before)], [("new/64B/64B/1t", ("9", MEASURED)), *([(CELL, after)] if after else [])]):
+        text = "".join(f"- | memory.peak | {value} | {cell} | {reason}\n" for cell, (value, reason) in rows)
+        head = f"format 1\nrule {MEMORY}\n"
+        ledgers.append(rule_ledger.parse(head + text, "a ledger", MEMORY, rule_registry.Policy.BASELINE))
+    try:
+        found = cell_budgets.owner_rows(MEMORY, *ledgers)
+    except rule_ledger.LedgerError as problem:
+        return "", "", str(problem)
+    return "".join(row.line for row in found), "".join(row.words for row in found), ""
+
+
+def comparison_cases(expect: testing.Expect) -> None:
+    """Check that a ledger lets more pass than the one of its base only with words (the words of the owner)."""
+    later, removal = "the owner, 2026-12-25: one more", f"removed by {OWNER}"
+    start = f"RAISED BY THE OWNER {MEMORY}: memory.peak of {CELL} from 8,192 to"
+    lines = {
+        "a raise": (("8192", MEASURED), ("12288", OWNER), f"{start} 12,288: {OWNER}", OWNER),
+        "a second raise": (("8192", OWNER), ("12288", later), f"{start} 12,288: {later}", later),
+        "a removal": (("8192", MEASURED), ("8192", removal), f"{start} no limit: {removal}", OWNER),
+        "a removal of a raised row": (("8192", later), ("8192", removal), f"{start} no limit: {removal}", OWNER),
+        "a raise of a removed row": (("8192", removal), ("12288", later), f"{start} 12,288: {later}", later),
+        "an equal row": (("8192", MEASURED), ("8192", MEASURED), "", ""),
+        "a lower row": (("8192", OWNER), ("4096", MEASURED), "", ""),
+        "a removed row that stays": (("8192", removal), ("8192", removal), "", ""),
+        "a removed row that came back": (("8192", removal), ("8192", MEASURED), "", ""),
+    }
+    for name, (before, after, line, words) in lines.items():
+        expect(f"{name} gives the right line and the bare words", compared(before, after) == (line, words, ""))
+    refused = {
+        "a raise with the reason of the gate": (("8192", MEASURED), ("8193", MEASURED), "from 8,192 to 8,193"),
+        "a raise by half an instruction": (("28", MEASURED), ("28.5", MEASURED), "from 28 to 28.5"),
+        "a raise with the words of a different person": (("8192", MEASURED), ("9000", "the change"), "'the change'"),
+        "a row that is gone": (("8192", MEASURED), None, "is gone"),
+        "a removed row that is gone": (("8192", removal), None, "is gone"),
+        "a removal with a higher value": (("8192", MEASURED), ("9000", removal), "must keep its value"),
+        "a removal with a lower value": (("8192", MEASURED), ("4096", removal), "must keep its value"),
+        "a removed row with a higher value": (("8192", removal), ("9000", removal), "must keep its value"),
+    }
+    for name, (before, gone, text) in refused.items():
+        line, _, refusal = compared(before, gone)
+        expect(f"{name} is refused, and the refusal names the row", not line and text in refusal and CELL in refusal)
+
+
+def ledger_of(*rows: tuple[str, str, str]) -> rule_ledger.Ledger:
+    """Return a ledger of alloc-memory with a row of the kind memory.peak for each cell, value and reason."""
+    text = "".join(f"- | memory.peak | {value} | {cell} | {reason}\n" for cell, value, reason in rows)
+    return cell_budgets.parsed_ledger(MEMORY, f"format 1\nrule {MEMORY}\n{text}")
+
+
+def fold_cases(expect: testing.Expect) -> None:
+    """Check the ledger that the gate gives, and the form of each row (the words of the owner)."""
+    before = ledger_of(("a/1t", "100", MEASURED), ("b/1t", "50", OWNER))
+    folds = {
+        "adds a row and lowers a row": (("a/1t", "90", MEASURED), ("b/1t", "50", OWNER), ("c/1t", "7", MEASURED)),
+        "gives a raised row the reason of the gate": (("a/1t", "100", MEASURED), ("b/1t", "40", MEASURED)),
+    }
+    for name, rows in folds.items():
+        expect(f"a fold that {name} is good", not cell_budgets.fold_refusal(MEMORY, before, ledger_of(*rows)))
+    later = "the owner, 2026-12-25: more"
+    worse = {
+        "raises a row": (("a/1t", "101", MEASURED), ("b/1t", "50", OWNER)),
+        "raises a row with words": (("a/1t", "101", later), ("b/1t", "50", OWNER)),
+        "removes a row with words": (("a/1t", "100", f"removed by {later}"), ("b/1t", "50", OWNER)),
+        "deletes a row": (("a/1t", "100", MEASURED),),
+        "adds a row with words": (("a/1t", "100", MEASURED), ("b/1t", "50", OWNER), ("c/1t", "7", later)),
+    }
+    for name, rows in worse.items():
+        refusal = cell_budgets.fold_refusal(MEMORY, before, ledger_of(*rows))
+        expect(f"a fold that {name} is refused", "the write of the gate lets more pass in 1 rows" in refusal)
+    for name, row in {
+        "two numbers": ("a/1t", "8192/3", MEASURED),
+        "no number": ("a/1t", "nan", MEASURED),
+        "a wrong reason": ("a/1t", "8192", "the change needs it"),
+    }.items():
+        try:
+            ledger_of(row)
+            is_refused = False
+        except ValueError:
+            is_refused = True
+        expect(f"parsed_ledger() refuses a row with {name}", is_refused)
+
+
 def main(argv: list[str]) -> int:
     """Run the cases (assay.core.testing)."""
-    groups = [limit_cases, state_cases, record_cases, row_cases, write_cases, refused_write_cases, raise_cases]
+    groups = [
+        limit_cases,
+        state_cases,
+        record_cases,
+        row_cases,
+        write_cases,
+        refused_write_cases,
+        raise_cases,
+        removed_cases,
+        comparison_cases,
+        fold_cases,
+    ]
     return testing.run("tests.guard.engines.buildsys.test_cell_budgets", argv, groups)

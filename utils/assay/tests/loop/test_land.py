@@ -23,7 +23,9 @@ compose again and land with the inventory of the two.  A refusal must give
 the rows of the ratchet ledgers after its problems.  The verdict of a
 landed request must name each flaky test of its run.
 A red run that a green run of the same tree does not repeat must land its
-request, with a line that names the problem as flaky.
+request, with a line that names the problem as flaky.  A hand edit that
+raises or deletes a row of a cell of the allocator must be refused before the
+gate runs, and a raise by the owner must show its words.
 
 An own path can hold a file that an earlier request changes.  Such a request
 must not compose, in a batch and after a swap.  The holder must give each
@@ -71,8 +73,12 @@ from pathlib import Path
 from unittest import mock
 
 from assay.core import git, paths, proc, testing
+from assay.core import ledger as rule_ledger
 from assay.core import registry as rule_registry
+from assay.core import report as check_report
+from assay.core import rows as rows_grammar
 from assay.core.exit import ExitCode
+from assay.guard.engines.buildsys import cell_budgets
 from assay.loop import gate, heavy, land
 
 # The files of the planted repository.
@@ -4674,6 +4680,276 @@ def admitted_cases(expect: testing.Expect) -> None:
     )
 
 
+def cell_ledger_text(rule_id: str, rows: Mapping[str, tuple[int, str]]) -> str:
+    """Return the ledger of a rule of the cells with one row of the kind memory.peak or work.faults for each cell."""
+    kind = "memory.peak" if rule_id == cell_budgets.MEMORY_RULE else "work.faults"
+    cells = [[kind, str(value), cell, reason] for cell, (value, reason) in sorted(rows.items())]
+    return "\n".join(["format 1", f"rule {rule_id}", *(rows_grammar.render(["-"], row) for row in cells), ""])
+
+
+def owner_row_cases(expect: testing.Expect) -> None:
+    """Hold the rows of the owner: a hand edit is refused with no run of the gate, and each raise shows its words."""
+    gate_reason, words = cell_budgets.MEASURED_REASON, "the owner, 2026-12-24: one page more for a table"
+    memory, work = (rule_ledger.shown_path(rule_id) for rule_id in (cell_budgets.MEMORY_RULE, cell_budgets.WORK_RULE))
+    base = {
+        memory: cell_ledger_text("alloc-memory", {"a/1t": (8192, gate_reason), "b/1t": (4096, gate_reason)}),
+        work: cell_ledger_text("alloc-work", {"a/1t": (10, gate_reason)}),
+    }
+    hand_edits = {
+        "a row of the memory that is higher by hand": (
+            memory,
+            cell_ledger_text("alloc-memory", {"a/1t": (12288, gate_reason), "b/1t": (4096, gate_reason)}),
+            "the row memory.peak of a/1t goes from 8,192 to 12,288",
+        ),
+        "a row of the work that is higher by hand": (
+            work,
+            cell_ledger_text("alloc-work", {"a/1t": (11, gate_reason)}),
+            "the row work.faults of a/1t goes from 10 to 11",
+        ),
+        "a row that a person deleted": (
+            memory,
+            cell_ledger_text("alloc-memory", {"a/1t": (8192, gate_reason)}),
+            "the row memory.peak of b/1t, which was 4,096, is gone",
+        ),
+        "a ledger that a person deleted": (work, None, "the row work.faults of a/1t, which was 10, is gone"),
+        "a ledger that does not read": (work, "format 1\n", "a ledger starts with the rows"),
+    }
+    raised = cell_ledger_text("alloc-memory", {"a/1t": (12288, words), "b/1t": (4096, f"removed by {words}")})
+    expected = [
+        f"RAISED BY THE OWNER alloc-memory: memory.peak of a/1t from 8,192 to 12,288: {words}",
+        f"RAISED BY THE OWNER alloc-memory: memory.peak of b/1t from 4,096 to no limit: removed by {words}",
+    ]
+    with tempfile.TemporaryDirectory(prefix="land-owner-rows-") as work_text:
+        root = Path(work_text) / "repo"
+        planted_repository(root)
+        (root / memory).parent.mkdir(parents=True, exist_ok=True)
+        for path, text in base.items():
+            (root / path).write_text(text, encoding="utf-8")
+        head = git.commit_all(root, "Add the two ledgers")
+        for name, (path, changed, message) in hand_edits.items():
+            if changed is None:
+                (root / path).unlink()
+            else:
+                (root / path).write_text(changed, encoding="utf-8")
+            seen: list[tuple[gate.Candidate, bool]] = []
+            decisions, _ = batch_landing(root, [request_of(("Edit a ledger",), own=(path,))], passing(seen))
+            (root / path).write_text(base[path], encoding="utf-8")
+            said = " ".join(line.content for line in decisions[1].lines)
+            expect(
+                f"{name} refuses the request before the gate runs: {said[:160]}",
+                decisions[1].status == ExitCode.USAGE and message in said and not seen and git.head(root) == head,
+            )
+        for is_check in (True, False):
+            (root / memory).write_text(raised, encoding="utf-8")
+            (root / "r1.txt").write_text("one\n", encoding="utf-8")
+            requests = [request_of(("Raise a row",), own=(memory,)), request_of(("Add r1",), own=("r1.txt",))]
+            planted = passing([], functools.partial(check_report.write_line, "the gate runs"))
+            (decisions, _), printed = testing.captured(
+                functools.partial(batch_landing, root, requests, planted, is_check)
+            )
+            ends = [[line.content for line in decisions[number].lines][-2:] for number in (1, 2)]
+            kind = "--check" if is_check else "a landing"
+            expect(
+                f"{kind} shows each raise and each removal before the gate runs, and at the end of the one request",
+                decisions[1].status == decisions[2].status == 0
+                and printed.startswith("\n".join([*expected, "the gate runs"]))
+                and ends[0] == expected
+                and not any("RAISED" in line for line in ends[1]),
+            )
+        expect("the landed ledger holds the words", git.show(root, "HEAD", memory) == raised.encode())
+
+
+def copied_words_cases(expect: testing.Expect) -> None:
+    """Hold the words of the owner: words that a ledger of the cells ever held raise and remove no row again."""
+    gate_reason, words = cell_budgets.MEASURED_REASON, "the owner, 2026-12-24: one page | for a table"
+    memory, work = (rule_ledger.shown_path(rule_id) for rule_id in (cell_budgets.MEMORY_RULE, cell_budgets.WORK_RULE))
+    low = {"a/1t": (8192, gate_reason), "b/1t": (4096, gate_reason), "c/1t": (50, gate_reason)}
+    high = {**low, "a/1t": (12288, words), "b/1t": (4096, f"removed by {words}")}
+    with tempfile.TemporaryDirectory(prefix="land-copied-words-") as work_text:
+        root = Path(work_text) / "repo"
+        planted_repository(root)
+        (root / memory).parent.mkdir(parents=True, exist_ok=True)
+
+        def land_rows(path: str, rows: Mapping[str, tuple[int, str]]) -> tuple[int, str, int]:
+            """Land a ledger with some rows, and return the status, the lines and the runs of the gate."""
+            (root / path).write_text(cell_ledger_text(Path(path).stem, rows), encoding="utf-8")
+            seen: list[tuple[gate.Candidate, bool]] = []
+            decisions, _ = batch_landing(root, [request_of(("Write a ledger",), own=(path,))], passing(seen))
+            return decisions[1].status, " ".join(line.content for line in decisions[1].lines), len(seen)
+
+        def is_refused(path: str, rows: Mapping[str, tuple[int, str]]) -> bool:
+            """Tell if a landing of some rows is refused for its words with no run of the gate, and main stays."""
+            kept, head = (root / path).read_bytes(), git.head(root)
+            status, said, runs = land_rows(path, rows)
+            (root / path).write_bytes(kept)
+            is_same = git.head(root) == head and runs == 0
+            return status == ExitCode.USAGE and "the base holds these words already" in said and is_same
+
+        landed_rows = [land_rows(path, rows)[0] for path, rows in ((memory, low), (work, {"a/1t": (10, gate_reason)}))]
+        expect("the words of the owner raise one row and remove another", land_rows(memory, high)[0] == 0)
+        copies = {
+            "a raise of a different row": (memory, {**high, "c/1t": (999, words)}),
+            "a raise in the other ledger": (work, {"a/1t": (11, words)}),
+            "a second raise of the raised row": (memory, {**high, "a/1t": (16384, words)}),
+            "a removal of the raised row": (memory, {**high, "a/1t": (12288, f"removed by {words}")}),
+            "a raise of the removed row": (memory, {**high, "b/1t": (5000, words)}),
+        }
+        for name, (path, rows) in copies.items():
+            expect(f"{name} with a copy of the words of the base is refused", is_refused(path, rows))
+        landed_rows.append(land_rows(memory, low)[0])
+        expect(
+            "a copy of the words is refused after the row went down to the reason of the gate",
+            landed_rows == [0, 0, 0] and is_refused(memory, {**low, "a/1t": (12288, words)}),
+        )
+        new_words = "the owner, 2026-12-25: one page for a new table"
+        looks = {
+            "a no-break space": new_words.replace(" page", "\N{NO-BREAK SPACE}page"),
+            "a double blank": new_words.replace(" page", "  page"),
+        }
+        for name, look in looks.items():
+            status, _, runs = land_rows(memory, {**low, "a/1t": (12288, look)})
+            expect(f"words with {name} are refused", status == ExitCode.USAGE and runs == 0)
+        status, _, runs = land_rows(memory, {**low, "a/1t": (999999, f"removed by {new_words}")})
+        expect("a removal that raises the value is refused", status == ExitCode.USAGE and runs == 0)
+        expect("new words then raise the row", land_rows(memory, {**low, "a/1t": (12288, new_words)})[0] == 0)
+
+
+def folding(root: Path, path: str, text: str, mode: str = git.PLAIN_FILE_MODE) -> land.Check:
+    """Return a planted gate that accepts each commit and folds one ledger into it, as the write of the gate does."""
+
+    def check(candidate: gate.Candidate, _is_retry: bool) -> gate.Verdict:
+        entry = git.TreeEntry(mode, "blob", git.hash_object(root, text.encode()))
+        with git.borrowing_repository(root) as scratch:
+            git.run(scratch, "read-tree", candidate.commit)
+            if not git.set_index_entries(scratch, [(entry, path)]):
+                raise git.GitError("the index of the scratch repository is busy")
+            tree = git.write_tree(scratch)
+        parents = [git.parent(root, candidate.commit)]
+        final = git.commit_tree(root, tree, parents, git.message_of(root, candidate.commit))
+        return gate.Verdict(("debug",), (), 1.0, final=final, ledgers=(path,))
+
+    return check
+
+
+def fold_comparison_cases(expect: testing.Expect) -> None:
+    """Hold the second comparison: a fold that raises, deletes or damages a row of the cells moves no main."""
+    gate_reason = cell_budgets.MEASURED_REASON
+    memory = rule_ledger.shown_path(cell_budgets.MEMORY_RULE)
+    base = {"a/1t": (8192, gate_reason), "b/1t": (4096, gate_reason)}
+    with tempfile.TemporaryDirectory(prefix="land-fold-") as work_text:
+        root = Path(work_text) / "repo"
+        planted_repository(root)
+        (root / memory).parent.mkdir(parents=True, exist_ok=True)
+        (root / memory).write_text(cell_ledger_text("alloc-memory", base), encoding="utf-8")
+        head = git.commit_all(root, "Add a ledger")
+        good = cell_ledger_text("alloc-memory", {**base, "a/1t": (4096, gate_reason), "c/1t": (7, gate_reason)})
+        raised = {**base, "a/1t": (999999, gate_reason)}
+        with_words = {**base, "a/1t": (999999, "the owner, 2026-12-24: more")}
+        one_row = {"a/1t": (8192, gate_reason)}
+        folds = {
+            "raises a row": (cell_ledger_text("alloc-memory", raised), git.PLAIN_FILE_MODE),
+            "raises a row with words": (cell_ledger_text("alloc-memory", with_words), git.PLAIN_FILE_MODE),
+            "deletes a row": (cell_ledger_text("alloc-memory", one_row), git.PLAIN_FILE_MODE),
+            "damages a row": (good.replace("| 4096 | a/1t", "| 4096/3 | a/1t"), git.PLAIN_FILE_MODE),
+            "gives a symbolic link": (good, "120000"),
+        }
+        for number, (name, (text, mode)) in enumerate(folds.items(), start=1):
+            (root / f"r{number}.txt").write_text(f"{number}\n", encoding="utf-8")
+            request = request_of((f"Add r{number}",), own=(f"r{number}.txt",))
+            decisions, _ = batch_landing(root, [request], folding(root, memory, text, mode))
+            said = " ".join(line.content for line in decisions[1].lines)
+            expect(
+                f"a request with no change of a ledger is refused when the gate {name}: {said[:150]}",
+                decisions[1].status == ExitCode.FINDINGS and "the write of the gate" in said and git.head(root) == head,
+            )
+        (root / "r0.txt").write_text("0\n", encoding="utf-8")
+        request = request_of(("Add r0",), own=("r0.txt",))
+        decisions, _ = batch_landing(root, [request], folding(root, memory, good))
+        expect(
+            "a fold that lowers a row and adds a row lands",
+            decisions[1].status == 0 and git.show(root, "HEAD", memory) == good.encode(),
+        )
+
+
+def damaged_ledger_cases(expect: testing.Expect) -> None:
+    """Hold the form of the rows: a damaged row does not land, and a request can repair a damaged ledger of main."""
+    gate_reason = cell_budgets.MEASURED_REASON
+    memory = rule_ledger.shown_path(cell_budgets.MEMORY_RULE)
+    whole = cell_ledger_text("alloc-memory", {"a/1t": (8192, gate_reason), "b/1t": (4096, gate_reason)})
+    raised = whole.replace("4096", "999999")
+    damaged = {
+        "two numbers": whole.replace("8192", "8192/3"),
+        "an unknown kind": whole.replace("memory.peak", "memory.most", 1),
+        "a wrong reason": whole.replace(gate_reason, "the change needs it", 1),
+    }
+    with tempfile.TemporaryDirectory(prefix="land-damaged-") as work_text:
+        root = Path(work_text) / "repo"
+        planted_repository(root)
+        (root / memory).parent.mkdir(parents=True, exist_ok=True)
+
+        def land_text(text: str) -> tuple[int, list[str]]:
+            """Land a text of the ledger, and return the status and the lines."""
+            (root / memory).write_text(text, encoding="utf-8")
+            decisions, _ = batch_landing(root, [request_of(("Write a ledger",), own=(memory,))], passing([]))
+            return decisions[1].status, [line.content for line in decisions[1].lines]
+
+        for name, text in damaged.items():
+            status, lines = land_text(text)
+            is_kind_told = "needs two landings: first its line in KINDS" in " ".join(lines)
+            expect(
+                f"a new row with {name} is refused at the composition, and only a new kind needs two landings",
+                status == ExitCode.USAGE and is_kind_told == (name == "an unknown kind"),
+            )
+        for name, text in damaged.items():
+            (root / memory).write_text(text, encoding="utf-8")
+            git.commit_all(root, f"Damage the ledger with {name}")
+            is_empty_refused = land_text("format 1\nrule alloc-memory\n")[0] == ExitCode.USAGE
+            status, lines = land_text(raised)
+            mark = "NOT COMPARED WITH THE BASE alloc-memory:"
+            shown = [line for line in lines if line.startswith(mark)]
+            good_row, high_row = raised.splitlines()[2:]
+            bad_row, low_row = text.splitlines()[2:]
+            expect(
+                f"a request repairs a ledger with {name}, and its last lines show each row that it changes",
+                is_empty_refused
+                and status == 0
+                and shown == lines[-5:]
+                and shown[0].startswith(f"{mark} the ledger of the base is damaged (")
+                and shown[1:]
+                == [
+                    *(f"{mark} only the change holds: {row}" for row in (good_row, high_row)),
+                    *(f"{mark} only the damaged ledger holds: {row}" for row in (bad_row, low_row)),
+                ],
+            )
+
+
+def linked_ledger_cases(expect: testing.Expect) -> None:
+    """Refuse a ledger of the cells that is no plain file: the rule reads the file that a symbolic link names."""
+    gate_reason = cell_budgets.MEASURED_REASON
+    memory = rule_ledger.shown_path(cell_budgets.MEMORY_RULE)
+    whole = cell_ledger_text("alloc-memory", {"a/1t": (8192, gate_reason)})
+    for is_link in (True, False):
+        with tempfile.TemporaryDirectory(prefix="land-linked-") as work_text:
+            root = Path(work_text) / "repo"
+            planted_repository(root)
+            ledger = root / memory
+            ledger.parent.mkdir(parents=True, exist_ok=True)
+            ledger.write_text(whole, encoding="utf-8")
+            git.commit_all(root, "Add a ledger")
+            if is_link:
+                ledger.unlink()
+                ledger.symlink_to(whole)
+            else:
+                ledger.chmod(0o755)
+            decisions, _ = batch_landing(root, [request_of(("Change the mode",), own=(memory,))], passing([]))
+            said = " ".join(line.content for line in decisions[1].lines)
+            name = "symbolic link to the text of the ledger" if is_link else "ledger that a person can execute"
+            expect(
+                f"a {name} is refused at the composition: {said[:150]}",
+                decisions[1].status == ExitCode.USAGE and "a ledger is a plain file" in said,
+            )
+
+
 def record_cases(expect: testing.Expect) -> None:
     """Hold the record of the runs of the gate, and the driver of a tree with no copy of the module."""
     with tempfile.TemporaryDirectory(prefix="land-record-") as work_text:
@@ -5025,6 +5301,11 @@ def main(argv: list[str]) -> int:
             journal_cases,
             record_cases,
             admitted_cases,
+            owner_row_cases,
+            copied_words_cases,
+            fold_comparison_cases,
+            damaged_ledger_cases,
+            linked_ledger_cases,
             heavy_lock_cases,
             process_cases,
         ),

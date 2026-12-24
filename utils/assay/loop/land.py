@@ -813,6 +813,35 @@ Admitted rows
     REASON" (admitted_rows()).  The record of a run holds the rows of its
     chain in the field admitted.
 
+Rows of the owner
+    Only the owner raises or removes a row of the rules alloc-memory and
+    alloc-work (assay.guard.engines.buildsys.cell_budgets, the words of the
+    owner).  The composition of a request compares each of the two ledgers
+    with the one of the commit before the request (owner_rows()).  A row that
+    is gone, and a row that is higher or removed with no new words of the
+    owner, refuses the request before the gate builds anything.  A request on
+    the stack then composes on the branch, which refuses it.  Words are new
+    when no commit of the history before the request put them into one of the
+    two ledgers (has_held_words()).  The search of the history runs only for a
+    request with a raise or a removal.
+
+    The gate can fold ledgers into the last commit after that comparison, and
+    the write runs the code of the request.  So each accepted run gets a
+    second comparison, of the last commit of the chain with the commit that the
+    gate gives (fold_checked()).  The gate only adds and lowers rows.  A run
+    whose fold does something else is a red run, and main does not move.
+
+    Each ledger of a request is a plain file, and each row has its form.  When
+    the ledger of the base is damaged, the request that repairs it composes
+    with no comparison.  Its lines start with NOT COMPARED WITH THE BASE, and
+    they show each line that only one of the two ledgers holds.
+
+    Each run of the gate starts with one line for each such row of its
+    requests, and the verdict of a request ends with its own lines:
+        RAISED BY THE OWNER RULE: KIND of CELL from OLD to NEW: WORDS
+    The words are the reason of the row.  The tool cannot tell who wrote
+    them, so the person who lands the request reads the line.
+
 Driver
     A landing runs the copy of this module in the main work tree of the
     repository, which holds main.  A different copy runs the copy of the
@@ -867,8 +896,10 @@ from assay.core import cache, git, paths, proc, ruletable
 from assay.core import ledger as rule_ledger
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
+from assay.core import rows as rows_grammar
 from assay.core import scratch as owned_scratch
 from assay.core.exit import ExitCode
+from assay.guard.engines.buildsys import cell_budgets
 from assay.loop import gate, heavy
 from assay.loop import history as loop_history
 from assay.loop import inputs as guard_inputs
@@ -1020,8 +1051,8 @@ LEDGER_LEAD = (
 )
 # The first line of the refusal of a request whose red run has only fixed problems (the confirmation).
 FIXED_LEAD = (
-    "loop land: REJECTED, each problem is a compile error, a parse error or a rule finding, which each run of the "
-    "tree repeats, so the gate refuses after one red run"
+    "loop land: REJECTED, each run of the tree repeats each problem, such as a compile error, a parse error or a rule "
+    "finding, so the gate refuses after one red run"
 )
 # The ledger of the rule quarantine, the kinds of its rows of an opt-out region, and the cells of such a row (the
 # admitted rows).
@@ -1207,7 +1238,8 @@ class Link:
     """One request composed on the commit before it: the request, that commit, its own commit, and its paths.
 
     `merged`, `is_summed` and `built` come from its composition (the merge).  `commits` holds each commit of a series
-    with its subject, from the oldest, and `commit` is the last one of them (the series).
+    with its subject, from the oldest, and `commit` is the last one of them (the series).  `owner_rows` holds the line
+    of each row of the owner that the request raises or removes (the rows of the owner).
     """
 
     queued: Queued
@@ -1218,6 +1250,7 @@ class Link:
     is_summed: bool = False
     built: tuple[str, ...] = ()
     commits: tuple[tuple[str, str], ...] = ()
+    owner_rows: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -2039,17 +2072,138 @@ def compose_link(queued: Queued, parent: str, since: str) -> Link:
     `since` is the commit that the own paths compare with (the tree).
 
     Raises:
-        LandError: If the request does not compose, or it changes nothing
+        LandError: If the request does not compose, it changes nothing, or it raises a row of the owner with no words
         git.GitError: If a git command fails, such as a patch that does not apply
     """
     request = queued.request
     if request.parts:
-        return series_link(queued, parent, since)
-    composed = compose(queued.root, request, parent, since=since)
-    if not composed.changed:
-        raise LandError("the commit would change nothing")
-    commit = commit_tree(queued.root, composed, request.message)
-    return Link(queued, parent, commit, composed.changed, composed.merged, composed.is_summed, composed.built)
+        link = series_link(queued, parent, since)
+    else:
+        composed = compose(queued.root, request, parent, since=since)
+        if not composed.changed:
+            raise LandError("the commit would change nothing")
+        commit = commit_tree(queued.root, composed, request.message)
+        link = Link(queued, parent, commit, composed.changed, composed.merged, composed.is_summed, composed.built)
+    return replace(link, owner_rows=owner_rows(queued.root, parent, link.commit))
+
+
+def cell_ledger(repository: Path, revision: str, rule_id: str) -> rule_ledger.Ledger:
+    """Return the ledger of a rule of the cells of the allocator in a commit, with no row for a commit with no file.
+
+    A symbolic link gives its target as its bytes, and the rule reads the file that it names.  So only a plain file can
+    be a ledger.
+
+    Raises:
+        ValueError: If the ledger is no plain file or does not obey its schema, or a row does not have its form
+        git.GitError: If git cannot read the commit
+    """
+    path = rule_ledger.shown_path(rule_id)
+    entry = git.tree_entry(repository, revision, path)
+    if entry is None:
+        return rule_ledger.Ledger(rule_id, rule_registry.Policy.BASELINE, "")
+    if entry.mode != git.PLAIN_FILE_MODE:
+        raise rule_ledger.LedgerError(
+            f"{path} has the mode {entry.mode}, and a ledger is a plain file with the mode {git.PLAIN_FILE_MODE}"
+        )
+    return cell_budgets.parsed_ledger(rule_id, (git.show(repository, revision, path) or b"").decode("utf-8"))
+
+
+def repair_lines(repository: Path, parent: str, commit: str, rule_id: str, problem: str) -> list[str]:
+    """Return the lines of a commit that repairs a damaged ledger of the cells (the rows of the owner).
+
+    The first line gives the problem of the damaged ledger.  Then each line of the file that only one of the two texts
+    holds follows, so no raise and no deletion hides behind the repair.  Complexity: linear in the two texts.
+
+    Raises:
+        git.GitError: If git cannot read a commit
+    """
+    path, mark = rule_ledger.shown_path(rule_id), f"{cell_budgets.NOT_COMPARED} {rule_id}:"
+    texts = [(git.show(repository, revision, path) or b"").decode("utf-8", "replace") for revision in (parent, commit)]
+    # A dictionary keeps the sequence of the lines.  ascii() shows a character that a terminal hides.
+    old, new = (
+        dict.fromkeys(line if line.isprintable() else ascii(line) for line in text.split("\n") if line.strip())
+        for text in texts
+    )
+    return [
+        f"{mark} the ledger of the base is damaged ({problem}).  Read each line that follows",
+        *(f"{mark} only the change holds: {line}" for line in new if line not in old),
+        *(f"{mark} only the damaged ledger holds: {line}" for line in old if line not in new),
+    ]
+
+
+def has_held_words(repository: Path, base: str, words: str) -> bool:
+    """Tell if a ledger of the cells of the allocator held some words of the owner in the history of a commit.
+
+    The search reads the text of the words as a cell of a row holds it.  It also finds words that are a part of longer
+    ones.  Complexity: linear in the commits of the history, about 3 s for 10,000 commits.
+
+    Raises:
+        git.GitError: If git cannot read the history
+    """
+    files = [rule_ledger.shown_path(rule_id) for rule_id in sorted(cell_budgets.RULES)]
+    options = ("-1", "--format=%H", "--full-history", "--no-textconv", "--no-ext-diff")
+    search = f"-S{rows_grammar.escape(words)}"
+    return bool(git.run(repository, "log", *options, search, base, "--", *files).strip())
+
+
+def owner_rows(repository: Path, parent: str, commit: str) -> tuple[str, ...]:
+    """Return the line of each row of a cell of the allocator that a commit raises or removes (the rows of the owner).
+
+    A damaged ledger of the parent gives the lines of its repair (repair_lines()).  Complexity: O(r log r) for the r rows
+    of the ledgers, and one search of the history for the words of the raises.
+
+    Raises:
+        LandError: If a ledger of the commit does not read, or it lets more pass with no new words of the owner
+        git.GitError: If git cannot read a commit
+    """
+    found: list[cell_budgets.OwnerRow] = []
+    repairs: list[str] = []
+    for rule_id in sorted(cell_budgets.RULES):
+        try:
+            after = cell_ledger(repository, commit, rule_id)
+            try:
+                before = cell_ledger(repository, parent, rule_id)
+            except ValueError as problem:
+                if not after.base:
+                    raise rule_ledger.LedgerError(f"the change repairs no row of a damaged ledger: {problem}") from None
+                repairs += repair_lines(repository, parent, commit, rule_id, str(problem))
+                continue
+            found += cell_budgets.owner_rows(rule_id, before, after)
+        except ValueError as problem:
+            raise LandError(str(problem)) from None
+    first_lines = {row.words: row.line for row in reversed(found)}
+    for words, line in first_lines.items():
+        if has_held_words(repository, parent, words):
+            raise LandError(
+                f"the base holds these words already, so they do not allow a raise or a removal: {line}.  Correct the "
+                f"change.  Only new words of the owner raise or remove a row"
+            )
+    return (*repairs, *(row.line for row in found))
+
+
+def fold_checked(repository: Path, commit: str, verdict: gate.Verdict) -> gate.Verdict:
+    """Return the verdict of a run, or a refusal when the gate folded a worse ledger of the cells (the rows of the owner).
+
+    `commit` is the commit that the gate got, and `verdict.final` the one that it gives.  The refusal is a fixed problem,
+    because the write of the same tree gives the same rows again.
+
+    Raises:
+        git.GitError: If git cannot read a commit
+    """
+    if not verdict.is_accepted or verdict.final in ("", commit):
+        return verdict
+    problems: list[str] = []
+    for rule_id in sorted(cell_budgets.RULES):
+        try:
+            before, after = (cell_ledger(repository, revision, rule_id) for revision in (commit, verdict.final))
+            problem = cell_budgets.fold_refusal(rule_id, before, after)
+        except ValueError as unread:
+            problem = f"the write of the gate gives a ledger of {rule_id} that cannot land: {unread}"
+        if problem:
+            problems.append(problem)
+    if not problems:
+        return verdict
+    return replace(verdict, problems=tuple(problems), items=tuple(problems), fixed=tuple(problems))
 
 
 def series_link(queued: Queued, parent: str, since: str) -> Link:
@@ -2990,10 +3144,12 @@ class BatchLanding:
         if not self.is_started:
             self.is_started = True
             self.start()
+        for row in (row for link in chain for row in link.owner_rows):
+            check_report.write_line(row)
         started = time.monotonic()
         try:
             with self.gone_watch(chain, is_published):
-                verdict = self.check(candidate, bool(self.runs))
+                verdict = fold_checked(self.repository, commit, self.check(candidate, bool(self.runs)))
         except Exception as problem:  # noqa: BLE001
             text = f"the gate cannot judge the commit {candidate.commit[:SHORT_HASH]}: {error_text(problem)}"
             check_report.write_line(f"loop land: {text}", is_error=True)
@@ -3369,6 +3525,7 @@ class BatchLanding:
                 *admitted_lines(self.repository, link),
                 *raised_of(verdict),
                 *self.flaky_lines(link.queued.number),
+                *(Line(row) for row in link.owner_rows),
             )
             self.decide(link.queued, Decision(ExitCode.OK, final, lines))
 
@@ -3409,6 +3566,7 @@ class BatchLanding:
                     Line(f"loop land: a batch of {len(accepted)} requests landed at {final[:SHORT_HASH]} with one swap")
                 )
             lines += self.flaky_lines(link.queued.number)
+            lines += [Line(row) for row in link.owner_rows]
             is_last_of_root = last_of_root[link.queued.root] == index
             has_falls = bool(ledgers) and is_last_of_root
             update = Update(
