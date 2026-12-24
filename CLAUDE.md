@@ -104,6 +104,16 @@ python3 utils/bin/loop land        # in your work tree: land each commit of your
 - One request at a time holds main. Its run uses each slot of the host, and the next request waits.
 - Work in a git work tree under `.worktrees/`. Do not edit the main work tree.
 
+### Parallel work
+
+These rules hold for each person and each agent, because many branches grow at the same time:
+
+- One landing has at most about 1,500 added lines. Cut a larger series into parts, each with its own tests, and no part makes main worse.
+- Before a change of more than about 500 added lines lands, a reader who did not write it reads the whole change. The reader gives each defect with the sequence of events that causes it.
+- The scope of a branch is fixed when its work starts. A new idea becomes a task, and the branch does not grow.
+- Do not build a branch on top of two branches that are not on main.
+- A measured number counts only with the commit that gave it.
+
 ### The gate
 
 The gate of `loop land` is the check that counts. It builds the configurations that the change can change, and it runs each test one time. The preset `default` runs each negative fixture, each self-test of a tool and each guard rule that reads no build. Each other preset runs only the tests whose result depends on its flags.
