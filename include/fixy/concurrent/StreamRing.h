@@ -163,6 +163,8 @@ private:
 public:
     // The items of one line, the most that one body of a visit gets.
     static constexpr std::size_t line_items = line_items_;
+    // The most items that wait in the ring at one time (the room).
+    static constexpr std::size_t most_items = room_;
     // The most items that one visit in place lends (the visit in place).
     static constexpr std::size_t visit_bound = visit_lines_ == 0 ? quarter_ : visit_lines_ * line_items_;
 

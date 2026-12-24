@@ -1,0 +1,53 @@
+// The compile-time checks of fixy/concurrent/WireRing.h.
+
+#include <fixy/concurrent/WireRing.h>
+
+#include <foundation/core/Array.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+
+namespace fixy::concurrent::detail::wire_ring_checks {
+
+struct CheckOwner final {};
+template <std::size_t Bytes>
+struct Item final {
+    ::foundation::core::FixedArray<std::uint8_t, Bytes> bytes{};
+};
+struct Signal final {};
+
+template <class T, std::size_t Capacity = 64>
+inline constexpr bool is_stream =
+    std::is_same_v<WireRing<T, Capacity, CheckOwner>, StreamRing<T, Capacity, CheckOwner>>;
+template <class T, std::size_t Capacity = 64>
+inline constexpr bool is_spsc = std::is_same_v<WireRing<T, Capacity, CheckOwner>, SpscRing<T, Capacity, CheckOwner>>;
+
+// The sizes with a measure.
+static_assert(is_stream<Item<8>> && is_stream<Item<16>> && is_stream<Item<24>> && is_spsc<Item<32>>);
+static_assert(is_stream<std::uint64_t> && is_stream<double>);
+
+// The sizes with no measure, and a signal, keep the ring with two published indexes.
+static_assert(is_spsc<std::uint8_t> && is_spsc<std::uint32_t> && is_spsc<Item<12>> && is_spsc<Item<20>>);
+static_assert(is_spsc<Item<64>> && is_spsc<Item<256>> && is_spsc<Signal>);
+
+// The capacities with a measure start at 64 cells.
+static_assert(is_stream<Item<8>, 1024> && is_stream<Item<16>, 512> && is_stream<Item<24>, 128>);
+static_assert(is_spsc<Item<8>, 1> && is_spsc<Item<8>, 32> && is_spsc<Item<16>, 32> && is_spsc<Item<24>, 2>);
+
+// The most items that wait at one time: the capacity, or the capacity and one line.
+static_assert(WireRing<Item<32>, 64, CheckOwner>::most_items == 64);
+static_assert(WireRing<Item<8>, 64, CheckOwner>::most_items == 64 + 7);
+static_assert(WireRing<Item<16>, 64, CheckOwner>::most_items == 64 + 4);
+static_assert(WireRing<Item<24>, 64, CheckOwner>::most_items == 64 + 8);
+
+// The same proofs and the same count of items, whatever the layout.
+template <class T>
+inline constexpr bool has_the_proofs_of_a_wire =
+    std::is_same_v<typename WireRing<T, 64, CheckOwner>::producer_proof, SoleWriterProof<CheckOwner, SpscProducerRole>>
+    && std::is_same_v<typename WireRing<T, 64, CheckOwner>::consumer_proof,
+                      SoleWriterProof<CheckOwner, SpscConsumerRole>>
+    && WireRing<T, 64, CheckOwner>::channel_capacity == 64;
+static_assert(has_the_proofs_of_a_wire<Item<16>> && has_the_proofs_of_a_wire<Item<32>>);
+
+}  // namespace fixy::concurrent::detail::wire_ring_checks

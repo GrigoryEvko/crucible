@@ -298,6 +298,8 @@ class SpscRing : public ::foundation::Pinned<SpscRing<T, Capacity, Owner>>,
 public:
     using value_type = T;
     static constexpr std::size_t channel_capacity = Capacity;
+    // The most items that wait in the ring at one time.
+    static constexpr std::size_t most_items = Capacity;
     using row_discipline = ::fixy::row_discipline::spsc_ring;
     using row_payload = T;
     using owner_type = Owner;
@@ -407,6 +409,11 @@ public:
         std::uint64_t const tail = tail_.peek_relaxed(prove_tail_writer_());
         return ConsumerPosition{tail, tail};
     }
+
+    // The end of the consumer that the proof names.  Each of its pops published the
+    // tail, so nothing is left to publish.  A holder of the ring of a wire calls it for
+    // each layout (fixy/concurrent/WireRing.h).
+    void end_consumer_proven(consumer_proof const& /*proof*/, ConsumerPosition&& /*own*/) noexcept {}
 
     // The push of the one producer that the proof names.  The cell of
     // position h is free once h - t < Capacity holds: the consumer last read
