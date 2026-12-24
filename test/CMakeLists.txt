@@ -5952,8 +5952,8 @@ crucible_neg_compile_test(neg_schema_name_typed_wrong_tag
 #   * neg_memory_plan_live_intervals_overlap — two internal slots whose
 #     live ranges intersect (both alive at op 3) AND whose byte intervals
 #     `[0, 128)` and `[64, 192)` overlap on `[64, 128)`.  Catches the
-#     sweep-line offset-assignment bug where the planner forgets to bump
-#     past the previous live slot's nbytes.  In production this is a
+#     bug where the planner puts a slot at an offset below the end of a
+#     slot that lives at the same time.  In production this is a
 #     silent corruption bug: writes from one slot trample reads from
 #     the other.
 #   * neg_memory_plan_live_intervals_max_overflow — three internal slots

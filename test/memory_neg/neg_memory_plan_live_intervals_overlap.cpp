@@ -10,9 +10,8 @@
 // pairwise-disjoint byte ranges `[offset_bytes, offset_bytes +
 // nbytes)`.  This fixture pins that the helper rejects two
 // internal slots whose live ranges intersect and whose byte
-// ranges overlap — the canonical sweep-line offset-assignment
-// bug where the planner forgets to bump `next_offset` past the
-// previous live slot's nbytes.
+// ranges overlap — the bug where the planner puts a slot at an
+// offset below the end of a slot that lives at the same time.
 //
 // In production this bug manifests as: a plan where two slots
 // `[birth=0, death=5]` (offset=0, nbytes=128) and `[birth=2,

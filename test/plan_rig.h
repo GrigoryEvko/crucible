@@ -17,7 +17,7 @@ namespace crucible::test {
 
 // The plan of a copy of slots, in the arena of the frame, or the refusal of
 // the planner.  The plan holds its slots only when the planner gives it.
-// Complexity: O(n) for n slots, plus the sweep of the planner.
+// Complexity: O(n) for n slots, plus the packing of the planner.
 template <class Marker, class Fresh>
 [[nodiscard]] ::fixy::Result<DagFrameRef<MemoryPlan, Fresh>, BackgroundThread::PlanRefusal>
 plan_in_frame(Marker alloc, DagFrame<Fresh>& frame, ::fixy::View<TensorSlot const> slots,

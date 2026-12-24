@@ -238,7 +238,7 @@ struct Built {
         // A plain View of an arena run: the View carries no brand of its arena.
         const ::fixy::View<TensorSlot> slots = slots_run.view();
         build_slots(slots);
-        // The sweep plans a copy of the slots in the arena of the regions, and
+        // The planner packs a copy of the slots in the arena of the regions, and
         // the head links that plan.
         frame.store(head, &crucible::RegionNode::plan,
                     crucible::test::plan_in_frame(ctx.alloc, frame, slots_run.view())

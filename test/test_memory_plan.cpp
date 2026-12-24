@@ -168,27 +168,26 @@ void test_refuses_slot_ids_out_of_place(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::pass(test, "  test_refuses_slot_ids_out_of_place: PASSED\n");
 }
 
-// The sizes of the sweep come from the largest death_op + 2.  A death_op of
-// UINT32_MAX - 1 makes that sum wrap to zero.
+// A death_op above the largest one that the planner takes, UINT32_MAX - 3.
 void plan_wrapping_death() { plan_two_slots(0, UINT32_MAX - 1); }
 
-// The none() value of OpIndex as a death.  Its death_op + 1 wraps to zero,
-// so the slot does not grow the sweep, and its birth indexes past it.
+// The none() value of OpIndex as a death.  Its death_op + 1 wraps to zero, so
+// the count of the ops would not hold the slot.
 void plan_death_none() { plan_two_slots(5, UINT32_MAX); }
 
-// A birth after the death.  The sweep is sized from the deaths, so the birth
-// indexes past it.
+// A birth after the death.  The count of the ops comes from the deaths, so the
+// birth can stand past it.
 void plan_birth_after_death() { plan_two_slots(9, 1); }
 
-// The planner rejects each slot lifetime that its sweep cannot index, and it
+// The planner rejects each slot lifetime that is no life of a region, and it
 // stops the process with a report that names the broken rule.  Each attack
 // runs in a child process through expect_dies of the Check family.
-void test_refuses_slot_lifetimes_outside_the_sweep(::fixy::TestRunnerCtx const& test) {
+void test_refuses_lifetimes_outside_a_region(::fixy::TestRunnerCtx const& test) {
     constexpr ::fixy::TextView kMaxDeath{"MAX_DEATH_OP"};
     ::fixy::check::expect_dies(test, plan_wrapping_death, kMaxDeath);
     ::fixy::check::expect_dies(test, plan_death_none, kMaxDeath);
     ::fixy::check::expect_dies(test, plan_birth_after_death, ::fixy::TextView{"birth_op.raw() <= slot.death_op.raw()"});
-    ::fixy::check::pass(test, "  test_refuses_slot_lifetimes_outside_the_sweep: PASSED\n");
+    ::fixy::check::pass(test, "  test_refuses_lifetimes_outside_a_region: PASSED\n");
 }
 
 // The plan of four slots: slot 2 reuses the space of slot 1, and slot 3 is
@@ -319,7 +318,7 @@ void test_plan_reuses_space(::fixy::TestRunnerCtx const& test) {
 
 int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
-    test_refuses_slot_lifetimes_outside_the_sweep(test);
+    test_refuses_lifetimes_outside_a_region(test);
     test_refuses_spans_past_64_bits(test);
     test_refuses_plans_past_the_pool_ceilings(test);
     test_refuses_slot_ids_out_of_place(test);

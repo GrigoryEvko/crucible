@@ -5,7 +5,7 @@
 //   → residual add → LayerNorm → FFN(mm+relu+mm) → residual add
 //   → CLS token extract → linear head → softmax → Y[B,N_CLS]
 //
-// The op sequence is picked to stress sweep-line offset assignment rather
+// The op sequence is picked to stress the offsets of the plan rather
 // than the arithmetic: three-input ops, residual edges whose producer and
 // consumer are not adjacent, two activation widths, and a gather. Q, K and
 // V are all alive at once during SDPA, and the slots freed after attention
@@ -124,7 +124,7 @@ int main() {
     put_slot(::foundation::core::index<SL_RELU>(), make_int(SL_RELU, SZ_BSDFF, 9, 10));
     put_slot(::foundation::core::index<SL_FF2>(), make_int(SL_FF2, SZ_BSD, 10, 11));
     // The last real consumer of RES2 is op 12, but the check after the loop
-    // reads it too. Declaring death at the final op stops the sweep line
+    // reads it too. Declaring death at the final op stops the planner
     // from handing its storage to a later activation.
     put_slot(::foundation::core::index<SL_RES2>(), make_int(SL_RES2, SZ_BSD, 11, 14));
     put_slot(::foundation::core::index<SL_CLS>(), make_int(SL_CLS, SZ_BD, 12, 13));

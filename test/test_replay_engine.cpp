@@ -688,7 +688,7 @@ static void test_slot_id_past_the_table_aborts_init(::fixy::TestRunnerCtx const&
     ::fixy::check::pass(kTest, "  test_slot_id_past_the_table_aborts_init: PASSED\n");
 }
 
-// The plan here comes from the real sweep-line planner rather than the
+// The plan here comes from the real planner rather than the
 // fixed-stride helper above, so the offsets are whatever the planner
 // chooses and the assertions never name one.
 static void test_integration_with_pool() {

@@ -726,7 +726,7 @@ static void test_external_reads_follow_the_region() {
     ::fixy::check::pass(kTest, "  test_external_reads_follow_the_region: PASSED\n");
 }
 
-// The plan here comes from the real sweep-line planner rather than the
+// The plan here comes from the real planner rather than the
 // fixed-stride helper above, so the offsets are whatever the planner
 // chooses and the assertions never name one.
 static void test_integration_sweep_line() {
@@ -777,7 +777,7 @@ static void test_integration_sweep_line() {
                                                 .slot_id = SlotId{2},
                                                 .pad2 = {}};
 
-    // The sweep plans a copy of the slots in the frame of the region.
+    // The planner packs a copy of the slots in the frame of the region.
     const ::fixy::View<TensorSlot const> planned_slots = slots_run.view();
     const crucible::DagRef<RegionNode> region =
         build_region(test.alloc, arena, 2, [&test, planned_slots](auto& frame, auto& ops_run) noexcept {
@@ -1524,7 +1524,7 @@ using PlanRefusal = crucible::BackgroundThread::PlanRefusal;
 // A region of two ops whose plan the planner makes from a copy of slots, as
 // the publish stage makes it: the region holds the plan only when the planner
 // gives one.  The refusal of the planner goes to refusal.  Complexity: O(n)
-// for n slots, plus the sweep of the planner.
+// for n slots, plus the packing of the planner.
 static crucible::DagRef<RegionNode> make_region_of_planned_slots(::fixy::BumpArena<DagArena>& arena,
                                                                  ::fixy::View<TensorSlot const> slots,
                                                                  ::fixy::Option<PlanRefusal>& refusal) {
@@ -1561,7 +1561,7 @@ static void activate_planned_slots(::fixy::View<TensorSlot const> slots, PlanRef
 
 // A region of more slots than a pool takes (PoolAllocator::kMaxNumSlots) gets
 // no plan from the planner, so it stays eager, and its activation gives
-// no_plan.  Each slot is external, so the sweep reads no lifetime.  The
+// no_plan.  Each slot is external, so the planner reads no lifetime.  The
 // activation runs in a child, because a plan of that many slots ends the
 // process in PoolAllocator::init.
 static void test_slots_past_the_pool_stay_eager(::fixy::TestRunnerCtx const& test) {
@@ -1580,7 +1580,7 @@ static void test_slots_past_the_pool_stay_eager(::fixy::TestRunnerCtx const& tes
     ::fixy::check::pass(test, "  test_slots_past_the_pool_stay_eager: PASSED\n");
 }
 
-// A region whose sweep needs a pool larger than a pool takes
+// A region whose plan needs a pool larger than a pool takes
 // (PoolAllocator::kMaxPoolBytes) gets no plan from the planner, so it stays
 // eager, and its activation gives no_plan.  The two slots of 160 GiB live at
 // the same time, so the pool takes 320 GiB.  The activation runs in a child,

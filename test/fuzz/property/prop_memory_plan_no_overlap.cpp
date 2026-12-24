@@ -9,7 +9,7 @@
 // hand-built liveness configuration (4 slots).  That proves the
 // happy path but cannot find the planner bug class that only shows
 // up under irregular, randomly-interleaved birth/death intervals:
-// a first-fit free-list reuse decision that hands a still-live slot
+// a reuse decision that hands a still-live slot
 // an offset overlapping another still-live slot.
 //
 // This fuzzer drives the planner with thousands of random slot sets
@@ -36,10 +36,10 @@
 //       to pool_base + offset; a misaligned offset faults on ISAs
 //       that require aligned vector stores and silently perf-cliffs
 //       the rest.  The planner reserves round_up(nbytes, 256) per
-//       slot and only ever places offsets at pool_end (a running
-//       multiple of 256) or at inherited/split free-block offsets
-//       (aligned by induction), so the invariant must hold for every
-//       internal slot regardless of the random liveness shape.
+//       slot and only ever places a slot at offset 0 or at the end
+//       of an earlier slot (aligned by induction), so the invariant
+//       must hold for every internal slot regardless of the random
+//       liveness shape.
 //
 // A fresh BackgroundThread is constructed per iteration, with the
 // allocation tag of the test context.  Its constructor spawns no pipeline
@@ -66,16 +66,15 @@ namespace {
 
 // Bounds chosen so each iteration stays cheap under ASan while still
 // exercising deep interleaving: up to 64 slots over a 48-op timeline.
-// Internal-slot count <= 64 ≪ MAX_FREE (4096) free-list cap, and
-// num_ops <= 49 keeps the planner's counting-sort scratch tiny.
+// At most 64 slots stand in one round of the packing, and at most 48
+// ops keep its tree of the tops tiny.
 inline constexpr uint32_t kMaxSlots = 64;
 inline constexpr uint32_t kMaxOp = 48;
 inline constexpr uint64_t kMaxSlotBytes = 4096;
 
-// Mirrors compute_memory_plan's private `static constexpr uint32_t
-// ALIGNMENT = 256` (BackgroundThread.h).  The planner does not expose
-// it, so the fuzzer pins the coupling here; if the planner's alignment
-// ever changes, invariant (E) reds until this constant is updated.
+// The alignment of a pool (PoolAllocator::ALIGNMENT), which the planner
+// reads.  The fuzzer pins its value here; if the alignment ever changes,
+// invariant (E) reds until this constant is updated.
 inline constexpr uint64_t kPlanAlignment = 256;
 
 struct SlotSpec {

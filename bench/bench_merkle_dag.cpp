@@ -5,7 +5,7 @@
 //   - make_region() construction
 //   - compute_merkle_hash() on a built RegionNode
 //   - build_trace_graph() adjacency construction
-//   - compute_memory_plan() sweep-line
+//   - compute_memory_plan() packing
 //   - build_trace_from() full pipeline (arena + PtrMap + slot tracking + CSR)
 //   - optional: build_trace from loaded .crtrace file(s) (pass as argv)
 //
@@ -381,9 +381,9 @@ int run_bench(::fixy::os::Args const& arguments) {
             }
         });
         // The planner writes the offsets into the slots, so each run plans a
-        // copy of them in an arena of its own.  The arrays of the sweep are in
-        // sweep_scratch.
-        PlanScratch sweep_scratch{Bytes{size_t{1} << 20}};
+        // copy of them in an arena of its own.  The tree of the tops is in
+        // plan_scratch.
+        PlanScratch plan_scratch{Bytes{size_t{1} << 20}};
         return bench::run("compute_memory_plan (300 slots)", [&] {
             ::fixy::BumpArena<DagArena> slot_arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 20});
             auto copy_run = slot_arena.array<TensorSlot>(test.alloc, NUM_SLOTS, TensorSlot{});
@@ -393,7 +393,7 @@ int run_bench(::fixy::os::Args const& arguments) {
             // The plan is in the arena of the slots, so it ends with them.
             const DagRef<MemoryPlan> plan_storage = slot_arena.make<MemoryPlan>(test.alloc);
             BackgroundThread::PlanTarget const target{};
-            sweep_scratch.arena.with_epoch(
+            plan_scratch.arena.with_epoch(
                 [target, alloc = test.alloc, plan_storage, &copy_run](PlanScratch::Epoch& epoch) noexcept {
                     const DagRef<MemoryPlan> plan =
                         BackgroundThread::compute_memory_plan(alloc, target, plan_storage, epoch, copy_run)

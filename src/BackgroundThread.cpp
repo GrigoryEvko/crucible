@@ -852,7 +852,7 @@ void BackgroundThread::release_tails(PublishStage const& stage, TailRecord tail_
 }
 
 // The node and the plan go into the arena of the parts of the region, and
-// the arrays of the sweep into the scratch of the publish stage, whose epoch
+// the tops of the packing into the scratch of the publish stage, whose epoch
 // ends in this call.  The memory goes to a slot of the region store before
 // the region becomes visible, so each region that a holder can name has an
 // owner.  A full store gets one sweep with fresh marks before the build of

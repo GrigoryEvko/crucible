@@ -21,7 +21,7 @@
 //   P2d PtrMap insert  output slot tracking (ptr_map_insert + aliases)
 //   P3  Slot copy      scratch SlotInfo → arena TensorSlot
 //   P4  build_trace_graph  CSR property graph construction
-//   P5  memory_plan    counting sort + sweep-line offset assignment
+//   P5  memory_plan    sort of the slots + packing + proof of the lives
 //
 // The Phase 2 sub-parts (P2a–P2d) are measured by running the main loop
 // 4 times, each time executing only one sub-part. Cache state differs
@@ -339,7 +339,7 @@ void bench_phases_toplevel(BackgroundThread::TraceBuildState& state, BackgroundT
     const ::fixy::ArenaBlockSize arena_block = compute_trace_block(trace);
     const double nspc = bench::Timer::ns_per_cycle();
     TraceScratch scratch{arena_block};
-    // The sweep of each plan takes its arrays from this scratch.
+    // The packing of each plan takes its tree of the tops from this scratch.
     PlanScratch plan_scratch{arena_block};
     const MetaLogConsumerView log = meta_log.view();
 
