@@ -2004,7 +2004,9 @@ struct BoundSources {
 // its view.  slot is none for a result that no op of the region gave
 // (Vigil::find_watched_slot), such as a tuple, a dict, a parameter or a tensor
 // that the module kept from an earlier call, and for a tensor that requires a
-// gradient, because a replay gives none that does.
+// gradient, because a replay gives none that does.  It is none too for a tensor
+// of an inference mode that is not the one of the caller, because a replay makes
+// each tensor in the mode of the caller.
 //
 // call_position is the position of a result that is a tensor of the call
 // itself, such as the argument.  The other members then hold nothing, because a
@@ -3049,6 +3051,14 @@ template <class Holds>
     return true;
 }
 
+// True for a result that a replay can give: a dense tensor that requires no
+// gradient, of the inference mode of the caller when that mode is on, and of
+// none when it is off.
+[[nodiscard]] static bool is_result_of_replay(SupportedTensor const& returned, bool is_inference_mode) noexcept {
+    return returned.kind() == (is_inference_mode ? TensorKind::DenseInference : TensorKind::Dense)
+        && !returned.requires_grad();
+}
+
 // The first position below count for which holds gives true, or none.  Linear in
 // count.
 template <class Holds>
@@ -3798,9 +3808,12 @@ static void drop_plan(PlanPlace place) noexcept {
     ReturnedTensor facts{.call_position = find_position(call.n_tensors(), [&call](uint32_t position) {
                              return tensor_of_call(call, position).is_same(call.returned);
                          })};
-    if (facts.call_position.is_some() || !call.returned.defined() || call.returned.requires_grad()
-        || !fill_meta(facts.view, call.returned))
-        return facts;
+    const bool is_plain =
+        mint_supported_tensor(call.returned)
+            .match([mode = c10::InferenceMode::is_enabled()](
+                       SupportedTensor returned) noexcept { return is_result_of_replay(returned, mode); },
+                   [](TensorKind) noexcept { return false; });
+    if (facts.call_position.is_some() || !is_plain || !fill_meta(facts.view, call.returned)) return facts;
     facts.slot = vigil.find_watched_slot(fg, crucible::storage_key(facts.view));
     return facts;
 }

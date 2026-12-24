@@ -31,6 +31,11 @@ the prepare that refuses it.  A refused forward runs eagerly.
                         with a graph.  A replay gives a tensor with no link to
                         autograd or to a base, so the prepare refuses them with
                         OUTPUT
+    own inference mode  a forward returns a tensor that it made under an
+                        inference mode of its own, or a plain one under the mode
+                        of its caller.  A replay gives a tensor of the mode of
+                        the caller, so the prepare refuses both with OUTPUT.  A
+                        later write into the result raises the error of eager
     unknown result      a tuple, a dict, a parameter and a tensor that the
                         module kept are no known value of the region, so the
                         prepare refuses them with OUTPUT
@@ -292,6 +297,26 @@ def return_graph(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
     """Return a tensor with a graph of autograd, although the caller turned grad mode off."""
     with torch.enable_grad():
         return (lin(source) * 2.0).relu()
+
+
+def return_from_inference(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Return a tensor that the forward made under an inference mode of its own."""
+    with torch.inference_mode():
+        return (lin(source) * 2.0).relu()
+
+
+def return_after_inference(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Read a tensor of an own inference mode, and return a plain tensor."""
+    with torch.inference_mode():
+        activation = lin(source) * 2.0
+    return activation.relu()
+
+
+def return_out_of_inference(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Return a plain tensor that the forward made with inference mode off, also under one of the caller."""
+    lin(source).relu()
+    with torch.inference_mode(mode=False):
+        return (torch.ones(4, WIDTH) * 2.0).relu()
 
 
 def return_unviewed_argument(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
@@ -799,6 +824,8 @@ CASES = {
     "return of a view of the weight": Case(return_view_of_weight, prepare=ReplayOutcome.OUTPUT),
     "return of a leaf that requires a gradient": Case(return_leaf, prepare=ReplayOutcome.OUTPUT),
     "return of a tensor with a graph": Case(return_graph, prepare=ReplayOutcome.OUTPUT),
+    "return of a tensor of an own inference mode": Case(return_from_inference, prepare=ReplayOutcome.OUTPUT),
+    "return after an own inference mode": Case(return_after_inference),
     "return of an argument that no op views": Case(return_unviewed_argument),
     "return of a kept tensor": Case(return_kept_tensor, make_inputs=make_zero_warm, prepare=ReplayOutcome.OUTPUT),
     "ops of the script between two forwards": Case(base_after_view, change=run_ops_of_script),
@@ -891,6 +918,21 @@ def result_of(case: Case, model: Net, inputs: tuple[torch.Tensor, ...]) -> Any:
     return result.to_dense() if isinstance(result, torch.Tensor) and result.is_sparse else result
 
 
+def error_of_write(result: Any) -> str:
+    """Return the first line of the error of a write into a result with grad mode on, or a text for no error.
+
+    A result of another class than a tensor takes no write.
+    """
+    if not isinstance(result, torch.Tensor):
+        return "no tensor"
+    try:
+        with torch.enable_grad():
+            result.add_(1.0)
+    except RuntimeError as error:
+        return str(error).splitlines()[0]
+    return "no error"
+
+
 def with_other_bytes(tensor: torch.Tensor) -> torch.Tensor:
     """Return a tensor whose values differ, and are still indexes of the weight for integers.
 
@@ -964,6 +1006,36 @@ def judge_case(case: Case) -> list[str]:
     returned, expected_return = ([value is argument for argument in live] for value in (result, eager))
     if returned != expected_return:
         problems.append(f"the result is the argument: {returned} in the call, {expected_return} in the eager forward")
+    write, expected_write = error_of_write(result), error_of_write(eager)
+    if write != expected_write:
+        problems.append(f"a later write into the result gives {write!r}, and {expected_write!r} after the eager forward")
+    return problems
+
+
+def judge_inference_loop() -> list[str]:
+    """Call a model under an inference mode of the caller, and look at the kind of each result.
+
+    A forward that turns the mode off gives a plain tensor there.  A replay gives a tensor of the mode, so the prepare
+    refuses the forward.  A forward that keeps the mode replays.
+    """
+    problems = []
+    for compute, prepare in ((return_out_of_inference, ReplayOutcome.OUTPUT), (activate, ReplayOutcome.DONE)):
+        torch.manual_seed(SEED)
+        model = Net(compute).eval()
+        source = torch.randn(4, WIDTH)
+        with CrucibleNative() as ctx, torch.inference_mode():
+            ctx.enable_region_replay(model)
+            kinds = set()
+            for _ in range(MAX_ITERATIONS):
+                kinds.add(model(source).is_inference())
+                ctx.flush()
+            prepares = {outcome for outcome, count in ctx.prepare_outcomes.items() if count}
+        with torch.inference_mode():
+            expected = {compute(model.lin, source).is_inference()}
+        if kinds != expected or prepares != {prepare}:
+            problems.append(f"{compute.__name__}: the results are tensors of an inference mode: {kinds}, not "
+                            f"{expected}, and the prepares give {sorted(outcome.name for outcome in prepares)}, not "
+                            f"{prepare.name}")
     return problems
 
 
@@ -977,6 +1049,7 @@ def main() -> int:
                 problems += [f"{name}: {line}" for line in judge_case(case)]
         except RuntimeError as error:
             problems.append(f"{name}: a call of the forward raises {error}")
+    problems += [f"loop in inference mode: {line}" for line in judge_inference_loop()]
     for line in problems:
         print(f"  FAIL: {line}")
     if problems:

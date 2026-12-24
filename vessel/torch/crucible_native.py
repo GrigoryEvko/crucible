@@ -3412,8 +3412,10 @@ class CrucibleNative:
         row the module runs eagerly for the rest of the session.  So does one
         that returns a tensor that requires a gradient, or a view of a weight
         or of an argument, because a replay gives a tensor with no link to
-        autograd.  A forward that returns the argument itself replays, and
-        gives the same object back.
+        autograd.  So does one that makes its result under an inference mode of
+        its own, because a replay makes it in the mode of the caller.  A forward
+        that returns the argument itself replays, and gives the same object
+        back.
         The end of the session gives model its forward back and drops the
         plan.
 
@@ -3724,7 +3726,8 @@ class CrucibleNative:
                 if unknown_results_in_row[0] >= UNKNOWN_RESULTS_TO_EAGER:
                     refuse(Refusal(f"the forward returns an object of {type(result).__name__}, and a replay gives one "
                                    f"tensor of the class torch.Tensor with no attribute and no gradient, which one of "
-                                   f"its ops gave and which is no view of a weight or of an argument"))
+                                   f"its ops gave in the inference mode of the caller and which is no view of a "
+                                   f"weight or of an argument"))
             else:
                 unknown_results_in_row[0] = 0
             if outcome in REFUSED_OP_REASONS:
@@ -3872,6 +3875,7 @@ class CrucibleNative:
                                "replay does not do"))
                 return result
             is_same = (isinstance(result, torch.Tensor) and result.requires_grad == replayed.requires_grad
+                       and result.is_inference() == replayed.is_inference()
                        and keeps_plan(region, before, vessel.status(self._handle)))
             if is_same:
                 with self.unrecorded():
