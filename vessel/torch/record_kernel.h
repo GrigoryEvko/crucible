@@ -1323,9 +1323,9 @@ struct Recording {
     explicit Recording(Storage&& slots) noexcept : metas{std::move(slots)} {}
 
     Storage metas;
-    crucible::OpRecordCounts counts{};
+    // The counts of the records, and the tensors with no record.
+    RecordSeats<Capacity, MayOverflow> seats{};
     ScalarArgs<MayOverflow> scalars{};
-    [[no_unique_address]] typename tensor_overflow_of<MayOverflow>::type overflow{};
     // refused when fill_meta refuses a recorded tensor: its rank or an extent
     // is past the bound of a meta, or an enumeration names no crucible
     // enumerator.  append_trace_entry then records nothing.
@@ -1342,14 +1342,6 @@ struct Recording {
         const ::fixy::Index<kSlots> slot =
             ::fixy::Index<kSlots>::check(position).expect("a count below Capacity names a slot");
         with_frame_slot(metas, slot, [&meta](crucible::TensorMeta& held) noexcept { held = meta; });
-    }
-
-    // The counts of the records.  The adds keep the total count at most
-    // Capacity, so the precondition of the door of the record folds.
-    [[nodiscard]] CRUCIBLE_INLINE crucible::OpRecordCounts counted() const noexcept {
-        const crucible::OpRecordCounts held = counts;
-        [[assume(held.total() <= Capacity)]];
-        return held;
     }
 
     // The slots of the records: the inputs and then the outputs.  The
@@ -1378,37 +1370,29 @@ struct Recording {
     // A defined tensor among the inputs.
     template <DescribedTensor Tensor>
     void add_input(Tensor const& tensor) {
-        if (counts.inputs < Capacity) {
-            describe_at(counts.inputs, tensor);
-            counts.inputs++;
-        } else if constexpr (MayOverflow) {
-            add_overflow_input(tensor);
-        }
+        // The bodies inline, so the seat costs a kernel one compare.
+        seats.seat_input(
+            [this, &tensor] [[gnu::always_inline]] (uint32_t position) noexcept { describe_at(position, tensor); },
+            [this, &tensor] noexcept { return describe_left_out(tensor); });
     }
 
-    // An input past Capacity, which the overflow digest folds.  fill_meta
-    // must describe it, as it must describe an inline input.
+    // The meta of an input with no free seat, which the overflow digest folds.
+    // fill_meta must describe it, as it must describe an inline input.
     template <DescribedTensor Tensor>
-        requires MayOverflow
-    [[gnu::noinline]] void add_overflow_input(Tensor const& tensor) {
+    [[nodiscard, gnu::noinline]] crucible::TensorMeta describe_left_out(Tensor const& tensor) noexcept {
         crucible::TensorMeta meta{};
         if (!fill_meta(meta, tensor)) each_tensor_description = TensorDescription::refused;
-        overflow.fold(meta);
+        return meta;
     }
 
     // A tensor among the outputs.  An undefined one gives no record.  Outputs
     // follow the inputs in one array, which is the order the MetaLog append
-    // and every reader of it expect.  An output past Capacity has no record,
-    // and the overflow counts it.
+    // and every reader of it expect.
     template <DescribedTensor Tensor>
     void add_output(Tensor const& tensor) {
         if (!is_defined(tensor)) return;
-        if (counts.total() < Capacity) {
-            describe_at(counts.total(), tensor);
-            counts.outputs++;
-        } else if constexpr (MayOverflow) {
-            overflow.count_results(1);
-        }
+        seats.seat_result(
+            [this, &tensor] [[gnu::always_inline]] (uint32_t position) noexcept { describe_at(position, tensor); });
     }
 
     // An undefined tensor, or a None in a list of tensors, at its place.  An
@@ -1427,12 +1411,9 @@ struct Recording {
 
     // A result that is one scalar, as the meta of scalar_result_meta.
     void add_scalar_output(crucible::ScalarType dtype) {
-        if (counts.total() < Capacity) {
-            set_slot(counts.total(), scalar_result_meta(dtype));
-            counts.outputs++;
-        } else if constexpr (MayOverflow) {
-            overflow.count_results(1);
-        }
+        seats.seat_result([this, dtype] [[gnu::always_inline]] (uint32_t position) noexcept {
+            set_slot(position, scalar_result_meta(dtype));
+        });
     }
 };
 
@@ -1489,6 +1470,8 @@ void record_argument(Recording<Capacity, MayOverflow, Home>& recording, const T&
     } else if constexpr (kind == ArgumentKind::Generator) {
         push_opaque(recording.scalars, opaque_seed(OpaqueKind::generator));
     } else if constexpr (kind == ArgumentKind::Storage) {
+        static_assert(MayOverflow, "a storage is a tensor with no record, and only the tail of an op tells it: set "
+                                   "may_overflow of the family of the kernel");
         push_opaque(recording.scalars, opaque_seed(OpaqueKind::storage));
     } else if constexpr (kind == ArgumentKind::Stream) {
         push_opaque(recording.scalars, opaque_seed(OpaqueKind::stream));
@@ -1813,13 +1796,16 @@ template <class Ret, class... Args>
 struct SignatureBounds<Ret(Args...)> final {
     static constexpr uint32_t kResults = result_meta_bound_v<std::remove_cvref_t<Ret>>;
     static constexpr uint32_t kScalars = scalar_bound_v<Args...>;
+    // True when an argument is a storage, which no record names.
+    static constexpr bool kTakesStorage = (false || ... || (argument_kind_of<Args>() == ArgumentKind::Storage));
 };
 
 // The family of the kernel of one row, with the bounds of its signature.  The
 // bound of the inputs is exact when no argument is a tensor list: one slot for
-// each tensor argument.
-[[nodiscard]] consteval KernelFamily family_of_row(OpEntry const& row, uint32_t result_bound,
-                                                   uint32_t scalar_bound) noexcept {
+// each tensor argument.  A storage has no slot, so its operation always has a
+// tensor with no record.
+[[nodiscard]] consteval KernelFamily family_of_row(OpEntry const& row, uint32_t result_bound, uint32_t scalar_bound,
+                                                   bool takes_storage) noexcept {
     const bool takes_list = row.tensor_list_mask != 0u;
     const uint32_t tensor_args = ::fixy::narrow<uint32_t>(::fixy::popcount(row.tensor_arg_mask))
                                      .expect("the count of the bits of a mask is not negative");
@@ -1828,13 +1814,14 @@ struct SignatureBounds<Ret(Args...)> final {
     return KernelFamily{.capacity = capacity,
                         .is_mutable = row.is_mutable,
                         .is_foreach = is_foreach_op_name(row.name),
-                        .may_overflow = scalar_bound > kInlineScalars || takes_list || input_bound > capacity
-                                     || result_bound == MAX_INLINE_METAS};
+                        .may_overflow = scalar_bound > kInlineScalars || takes_list || takes_storage
+                                     || input_bound > capacity || result_bound == MAX_INLINE_METAS};
 }
 
 template <uint32_t TableIndex, class Signature>
-inline constexpr KernelFamily kernel_family_v = family_of_row(
-    aten_op_row<TableIndex>(), SignatureBounds<Signature>::kResults, SignatureBounds<Signature>::kScalars);
+inline constexpr KernelFamily kernel_family_v =
+    family_of_row(aten_op_row<TableIndex>(), SignatureBounds<Signature>::kResults, SignatureBounds<Signature>::kScalars,
+                  SignatureBounds<Signature>::kTakesStorage);
 
 // =====================================================================
 // The kernel

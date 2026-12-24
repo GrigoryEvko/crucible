@@ -296,6 +296,12 @@ private:
 //
 // Each of these slots is structural: another value is another operation, and
 // the replay guard diverges at it.
+//
+// An opaque argument of some kinds can hold a tensor of the program, such as
+// the storage of set_ or a list of lists of tensors.  No record names that
+// tensor, so the operation has a tensor with no record.  The push of the slot
+// counts it (is_hiding_slot), and the tail of the operation then tells it
+// (TailRole::LEFT_OUT of crucible/ScalarTail.h).
 // =====================================================================
 
 // The kinds of an opaque argument.  The value is the first byte of its fold.
@@ -350,6 +356,35 @@ inline constexpr uint64_t kMaxSignedInteger = kOpaqueMark - 1;
 
 // True for the value of an opaque slot, among the values of the tag NONE.
 [[nodiscard]] constexpr bool is_opaque_slot(int64_t value) noexcept { return value < 0; }
+
+// True for a kind of an opaque argument that can hold a tensor of the program.
+// The kind other holds each value that no other kind names: a list of lists, a
+// dict, a tuple, an object of a class, and each value of a later PyTorch.
+[[nodiscard]] constexpr bool can_hide_tensor(OpaqueKind kind) noexcept {
+    switch (kind) {
+        case OpaqueKind::storage:
+        case OpaqueKind::other:
+            return true;
+        case OpaqueKind::text:
+        case OpaqueKind::complex_number:
+        case OpaqueKind::symbolic_number:
+        case OpaqueKind::unsigned_number:
+        case OpaqueKind::generator:
+        case OpaqueKind::stream:
+            return false;
+        default:
+            ::fixy::unreachable();
+    }
+}
+
+// True for the value of the slot of an opaque argument that can hold a tensor,
+// among the values of the tag NONE.  A slot of these kinds folds the kind
+// alone, so each kind has one value on each of the recording paths.  A test
+// compares it with can_hide_tensor for each kind.
+[[nodiscard]] constexpr bool is_hiding_slot(int64_t value) noexcept {
+    return value == opaque_slot(opaque_seed(OpaqueKind::storage))
+        || value == opaque_slot(opaque_seed(OpaqueKind::other));
+}
 
 // The most bytes of a text that a slot holds.
 inline constexpr std::size_t kMaxSlotText = 7;
@@ -643,11 +678,19 @@ struct ScalarArgs<true> {
     uint64_t digest = kOverflowSeed;
     crucible::ScalarTail tail{};
     uint32_t folded_data = 0;
+    // The arguments that can hold a tensor with no record (is_hiding_slot).
+    uint32_t hidden_tensors = 0;
     // The lengths of the list arguments (ListShape), which the guard word
     // folds.
     ListShape lists{};
 
-    void push(int64_t value, crucible::ScalarType2 tag, crucible::ScalarRole role) noexcept {
+    // Always inline: the recording path pushes each scalar of an op, and the
+    // compiler else makes a call of it in some units and not in others.
+    CRUCIBLE_INLINE void push(int64_t value, crucible::ScalarType2 tag, crucible::ScalarRole role) noexcept {
+        // An absent argument has the same tag and a value that is not negative,
+        // so it costs one compare more.
+        if (tag == crucible::ScalarType2::NONE && is_opaque_slot(value)) [[unlikely]]
+            count_hidden_(value);
         const bool can_go_into_digest = count >= uint32_t{kCapacity} - 1;
         const bool is_data = role == crucible::ScalarRole::DATA;
         bool is_value_bound = is_data && !can_go_into_digest;
@@ -669,6 +712,11 @@ struct ScalarArgs<true> {
     }
 
 private:
+    // Counts the argument of an opaque slot when it can hold a tensor.
+    [[gnu::cold]] void count_hidden_(int64_t value) noexcept {
+        if (is_hiding_slot(value)) hidden_tensors = ::fixy::saturating_add(hidden_tensors, uint32_t{1});
+    }
+
     // Puts a scalar at the position count into the tail, with the role of a
     // data scalar or of a structural scalar.  Gives true when the tail took
     // the value of a data scalar, so the digest folds no value of it.  A data
@@ -698,18 +746,31 @@ private:
 // the negative and conjugate bits and the storage offset.  O(ndim) for each
 // fold.  A result follows from the operation and its inputs, so it only counts.
 // The tail of the operation holds the count of the two (append_left_out).
-struct TensorOverflow {
-    uint32_t inputs = 0;
-    uint32_t results = 0;
-    uint64_t digest = kOverflowSeed;
+//
+// Only RecordSeats counts a tensor here, when it finds no free seat for it.
+template <uint32_t Capacity, bool MayOverflow>
+class RecordSeats;
 
-    void count_results(uint32_t count) noexcept { results = ::fixy::saturating_add(results, count); }
+class TensorOverflow {
+public:
+    constexpr TensorOverflow() noexcept = default;
+
+    [[nodiscard]] constexpr uint32_t inputs() const noexcept { return inputs_; }
+    [[nodiscard]] constexpr uint32_t results() const noexcept { return results_; }
+    // The digest of the inputs with no record.
+    [[nodiscard]] constexpr uint64_t digest() const noexcept { return digest_; }
 
     // The count of the tensors with no record.
-    [[nodiscard]] uint32_t left_out() const noexcept { return ::fixy::saturating_add(inputs, results); }
+    [[nodiscard]] uint32_t left_out() const noexcept { return ::fixy::saturating_add(inputs_, results_); }
 
-    void fold(crucible::TensorMeta const& meta) noexcept {
-        digest = ::foundation::reflect::combine_ids(digest, meta.ndim);
+private:
+    template <uint32_t Capacity, bool MayOverflow>
+    friend class RecordSeats;
+
+    void count_result_() noexcept { results_ = ::fixy::saturating_add(results_, uint32_t{1}); }
+
+    void fold_input_(crucible::TensorMeta const& meta) noexcept {
+        uint64_t digest = ::foundation::reflect::combine_ids(digest_, meta.ndim);
         for (uint8_t d = 0; d < meta.ndim; d++) {
             digest = ::foundation::reflect::combine_ids(digest,
                                                         static_cast<uint64_t>(crucible::raw_tensor_dim(meta.sizes[d])));
@@ -725,9 +786,13 @@ struct TensorOverflow {
         // the op reads.
         const uint64_t placement = crucible::placement_fields_of(meta).bits();
         const uint64_t offset_word = static_cast<uint64_t>(meta.storage_offset) * crucible::detail::kStorageOffsetMix;
-        digest = ::foundation::reflect::combine_ids(digest, placement ^ offset_word);
-        inputs = ::fixy::saturating_add(inputs, uint32_t{1});
+        digest_ = ::foundation::reflect::combine_ids(digest, placement ^ offset_word);
+        inputs_ = ::fixy::saturating_add(inputs_, uint32_t{1});
     }
+
+    uint32_t inputs_ = 0;
+    uint32_t results_ = 0;
+    uint64_t digest_ = kOverflowSeed;
 };
 
 // The tensor overflow of an operation that cannot overflow: no state.
@@ -741,6 +806,63 @@ struct tensor_overflow_of {
 template <>
 struct tensor_overflow_of<false> {
     using type = NoTensorOverflow;
+};
+
+// The seats of the tensors of one operation among the Capacity records of its
+// entry: the inputs first, then the outputs.  A recording path asks here for
+// the seat of each tensor, and nothing else writes the counts.  When no seat is
+// free, the class counts the tensor in the overflow of the operation, and the
+// tail of the operation then tells it (append_left_out).  So no recording path
+// drops a tensor with no sign.
+//
+// An operation that cannot overflow has a seat for each tensor of its
+// signature (family_of_row of record_kernel.h), so it has no overflow.
+template <uint32_t Capacity, bool MayOverflow>
+class RecordSeats {
+public:
+    // Gives the position of the record of the next input to on_seat.  An input
+    // with no free seat gives its meta through meta_of, and the overflow
+    // digest folds it.  O(1), and the cost of the body that runs.
+    template <class OnSeat, class MetaOf>
+    CRUCIBLE_INLINE void seat_input(OnSeat&& on_seat, MetaOf&& meta_of) noexcept {
+        if (counts_.inputs < Capacity) {
+            on_seat(uint32_t{counts_.inputs});
+            ++counts_.inputs;
+        } else if constexpr (MayOverflow) {
+            overflow_.fold_input_(meta_of());
+        }
+    }
+
+    // Gives the position of the record of the next result to on_seat.  A
+    // result with no free seat only counts.  O(1), and the cost of on_seat.
+    template <class OnSeat>
+    CRUCIBLE_INLINE void seat_result(OnSeat&& on_seat) noexcept {
+        if (counts_.total() < Capacity) {
+            on_seat(counts_.total());
+            ++counts_.outputs;
+        } else if constexpr (MayOverflow) {
+            overflow_.count_result_();
+        }
+    }
+
+    // The counts of the records, at most Capacity in all.
+    [[nodiscard]] CRUCIBLE_INLINE crucible::OpRecordCounts counts() const noexcept {
+        const crucible::OpRecordCounts held = counts_;
+        [[assume(held.total() <= Capacity)]];
+        return held;
+    }
+
+    // The tensors with no record.
+    [[nodiscard]] CRUCIBLE_INLINE TensorOverflow const& overflow() const& noexcept
+        requires MayOverflow
+    {
+        return overflow_;
+    }
+    void overflow() const&& = delete("the overflow is a part of the seats, and temporary seats end first");
+
+private:
+    crucible::OpRecordCounts counts_{};
+    [[no_unique_address]] typename tensor_overflow_of<MayOverflow>::type overflow_{};
 };
 
 // The meta of a result that is one scalar, such as the value of
@@ -777,7 +899,7 @@ inline void write_scalar_slots(crucible::TraceRing::Entry& entry, ScalarArgs<fal
 // (write_scalar_slots).  Only then do the scalars of the tail stay out of the
 // inline slots.
 [[nodiscard]] inline bool overflows_slots(ScalarArgs<true> const& scalars, TensorOverflow const& tensors) noexcept {
-    return scalars.count > kInlineScalars || tensors.inputs != 0;
+    return scalars.count > kInlineScalars || tensors.inputs() != 0;
 }
 
 // Writes the scalar slots of an entry for an operation that can overflow.
@@ -792,8 +914,8 @@ inline void write_scalar_slots(crucible::TraceRing::Entry& entry, ScalarArgs<tru
     if (overflows) [[unlikely]] {
         const uint16_t digest_slot = ::fixy::min(stored, static_cast<uint16_t>(kInlineScalars - 1));
         uint64_t digest = ::foundation::reflect::combine_ids(scalars.digest, scalars.count);
-        digest = ::foundation::reflect::combine_ids(digest, tensors.digest);
-        digest = ::foundation::reflect::combine_ids(digest, tensors.inputs);
+        digest = ::foundation::reflect::combine_ids(digest, tensors.digest());
+        digest = ::foundation::reflect::combine_ids(digest, tensors.inputs());
         entry.scalar_values.set(
             crucible::scalar_slot_at(digest_slot).expect("the digest slot is the last slot or before it").take(),
             static_cast<int64_t>(digest));
@@ -809,11 +931,12 @@ inline void write_scalar_slots(crucible::TraceRing::Entry& entry, ScalarArgs<tru
 }
 
 // True when the operation gives a tail (tail_of_scalars): its entry overflows,
-// it has two or more lists, or a result has no record.  An op with one list has
-// no LENGTH scalar, because the count of its slots gives the length of its
-// list.  Three compares.
+// it has two or more lists, or a tensor of it has no record.  An op with one
+// list has no LENGTH scalar, because the count of its slots gives the length of
+// its list.  Three compares.
 [[nodiscard]] inline bool gives_tail(ScalarArgs<true> const& scalars, TensorOverflow const& tensors) noexcept {
-    return overflows_slots(scalars, tensors) || scalars.lists.count >= 2 || tensors.results != 0;
+    return overflows_slots(scalars, tensors) || scalars.lists.count >= 2
+        || (tensors.results() | scalars.hidden_tensors) != 0;
 }
 
 // Appends the lengths of the lists of an op with two or more lists to its
@@ -841,10 +964,12 @@ inline void append_list_lengths(crucible::ScalarTail& tail, ListShape const& lis
 }
 
 // Appends the count of the tensors with no record to the tail of an op that has
-// such a tensor.  The scalars before it take at most kTailListCapacity slots, so
-// it always fits.
-inline void append_left_out(crucible::ScalarTail& tail, TensorOverflow const& tensors) noexcept {
-    const uint32_t left_out = tensors.left_out();
+// such a tensor: the tensors with no free seat, and each argument that can hold
+// one.  The scalars before it take at most kTailListCapacity slots, so it
+// always fits.
+inline void append_left_out(crucible::ScalarTail& tail, ScalarArgs<true> const& scalars,
+                            TensorOverflow const& tensors) noexcept {
+    const uint32_t left_out = ::fixy::saturating_add(tensors.left_out(), scalars.hidden_tensors);
     if (left_out == 0) return;
     const bool is_appended = tail.try_append_slot(
         crucible::ScalarTailSlot{.value = int64_t{left_out}, .role = crucible::TailRole::LEFT_OUT});
@@ -860,7 +985,7 @@ inline void append_left_out(crucible::ScalarTail& tail, TensorOverflow const& te
                                                           TensorOverflow const& tensors) noexcept {
     crucible::ScalarTail tail = overflows_slots(scalars, tensors) ? scalars.tail : crucible::ScalarTail{};
     append_list_lengths(tail, scalars.lists);
-    append_left_out(tail, tensors);
+    append_left_out(tail, scalars, tensors);
     return tail;
 }
 

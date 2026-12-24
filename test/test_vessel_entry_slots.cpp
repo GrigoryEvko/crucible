@@ -95,6 +95,18 @@ template <std::size_t Slot>
     return meta;
 }
 
+// The overflow of an operation with no seat for a record: each of the inputs,
+// and results results.
+template <std::same_as<crucible::TensorMeta>... Metas>
+[[nodiscard]] TensorOverflow overflow_of(uint32_t results, Metas const&... inputs) {
+    crucible::vessel::RecordSeats<0, true> seats{};
+    const auto refuse_seat = [](uint32_t position) noexcept { CRUCIBLE_FATAL_INVARIANT(position == UINT32_MAX); };
+    (seats.seat_input(refuse_seat, [&inputs] noexcept { return crucible::TensorMeta{inputs}; }), ...);
+    for (uint32_t result = 0; result < results; ++result)
+        seats.seat_result(refuse_seat);
+    return seats.overflow();
+}
+
 // The tensor of rank 2 whose first lane is the one lane of a vector, and whose
 // second lane holds zero in its extent and its stride.
 [[nodiscard]] crucible::TensorMeta with_empty_rows(crucible::TensorMeta const& vector) {
@@ -367,10 +379,8 @@ void test_list_walk_folds_the_count_of_its_elements() {
 }
 
 void test_input_past_the_limit_reaches_the_digest() {
-    TensorOverflow narrow{};
-    narrow.fold(vector_meta(3));
-    TensorOverflow wide{};
-    wide.fold(vector_meta(5));
+    TensorOverflow const narrow = overflow_of(0, vector_meta(3));
+    TensorOverflow const wide = overflow_of(0, vector_meta(5));
 
     TraceRing::Entry const first = entry_of(2, 2, narrow);
     TraceRing::Entry const second = entry_of(2, 2, wide);
@@ -470,11 +480,7 @@ void test_content_hash_reads_no_data_value() {
 }
 
 // The overflow digest of the vessel after the fold of meta.
-[[nodiscard]] uint64_t overflow_digest_of(crucible::TensorMeta const& meta) {
-    TensorOverflow overflow{};
-    overflow.fold(meta);
-    return overflow.digest;
-}
+[[nodiscard]] uint64_t overflow_digest_of(crucible::TensorMeta const& meta) { return overflow_of(0, meta).digest(); }
 
 // The fields of a C record of a tensor of rank one on the device.
 [[nodiscard]] crucible::UncheckedTensorMeta fields_on(crucible::DeviceType type, int8_t index) {
@@ -697,10 +703,8 @@ void test_guard_word_reads_the_overflow_digest() {
     constexpr uint32_t kStepSizes = 136;
     CRUCIBLE_FATAL_INVARIANT(!(guard_word_of(entry_of(kStepSizes, 7, TensorOverflow{}))
                                == guard_word_of(entry_of(kStepSizes, 8, TensorOverflow{}))));
-    TensorOverflow narrow{};
-    narrow.fold(vector_meta(3));
-    TensorOverflow wide{};
-    wide.fold(vector_meta(5));
+    TensorOverflow const narrow = overflow_of(0, vector_meta(3));
+    TensorOverflow const wide = overflow_of(0, vector_meta(5));
     CRUCIBLE_FATAL_INVARIANT(!(guard_word_of(entry_of(2, 2, narrow)) == guard_word_of(entry_of(2, 2, wide))));
 }
 
@@ -1010,23 +1014,64 @@ void test_tail_counts_the_tensors_with_no_record() {
         return last.role == crucible::TailRole::LEFT_OUT ? last.value : int64_t{0};
     };
     const ScalarArgs<true> plain = scalars_with_lists(0, {});
-    TensorOverflow results{};
-    results.count_results(9);
+    TensorOverflow const results = overflow_of(9);
     CRUCIBLE_FATAL_INVARIANT(!gives_tail(plain, TensorOverflow{}) && gives_tail(plain, results));
     CRUCIBLE_FATAL_INVARIANT(!crucible::vessel::overflows_slots(plain, results));
     const crucible::ScalarTail alone = tail_of_scalars(plain, results);
     CRUCIBLE_FATAL_INVARIANT(alone.size() == 1 && left_out_of(alone) == 9);
 
-    TensorOverflow each{};
-    each.fold(vector_meta(1));
-    each.fold(vector_meta(2));
-    each.count_results(1);
+    TensorOverflow const each = overflow_of(1, vector_meta(1), vector_meta(2));
     CRUCIBLE_FATAL_INVARIANT(left_out_of(tail_of_scalars(plain, each)) == 3);
 
     const ::fixy::FixedArray<uint64_t, 2> two{3, crucible::kMaxTailLength + 1};
     const crucible::ScalarTail full =
         tail_of_scalars(scalars_with_lists(crucible::kTailValueCapacity, two.view()), results);
     CRUCIBLE_FATAL_INVARIANT(full.size() == crucible::kScalarTailCapacity && left_out_of(full) == 9);
+}
+
+// The seats of an entry of three records: two inputs and three results take the
+// three seats in order, and the two results past them count in the overflow.
+void test_seats_count_each_tensor_with_no_record() {
+    crucible::vessel::RecordSeats<3, true> seats{};
+    uint32_t next = 0;
+    const auto take_seat = [&next](uint32_t position) noexcept {
+        CRUCIBLE_FATAL_INVARIANT(position == next);
+        ++next;
+    };
+    for (int64_t input = 1; input < 3; ++input)
+        seats.seat_input(take_seat, [input] noexcept { return vector_meta(input); });
+    for (uint32_t result = 0; result < 3; ++result)
+        seats.seat_result(take_seat);
+    CRUCIBLE_TEST_ASSERT(kTest, next == 3 && seats.counts().inputs == 2 && seats.counts().outputs == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, seats.overflow().inputs() == 0 && seats.overflow().results() == 2);
+    CRUCIBLE_TEST_ASSERT(kTest, seats.overflow().left_out() == 2);
+}
+
+// An opaque argument of a kind that can hold a tensor gives a tail with the
+// count of the tensors with no record, on the path of each recorder, and an
+// argument of another kind gives none.  The value of the slot tells the kind,
+// so the C entry that takes only values reads the same.
+void test_argument_that_hides_a_tensor_reaches_the_tail() {
+    using crucible::vessel::OpaqueKind;
+    uint32_t hiding = 0;
+    for (uint8_t number = 1; number <= ::fixy::bit_cast<uint8_t>(OpaqueKind::other); ++number) {
+        const OpaqueKind kind = ::fixy::enum_from<OpaqueKind>(number).expect("the kinds have no gap");
+        ScalarArgs<true> scalars{};
+        scalars.push(4, ScalarType2::INT, kStructural);
+        crucible::vessel::push_opaque(scalars, crucible::vessel::opaque_seed(kind));
+        const bool can_hide = crucible::vessel::can_hide_tensor(kind);
+        CRUCIBLE_TEST_ASSERT(kTest, scalars.hidden_tensors == (can_hide ? 1u : 0u));
+        CRUCIBLE_TEST_ASSERT(kTest, crucible::vessel::gives_tail(scalars, TensorOverflow{}) == can_hide);
+        CRUCIBLE_TEST_ASSERT(kTest, !crucible::vessel::overflows_slots(scalars, TensorOverflow{}));
+        const crucible::ScalarTail tail = crucible::vessel::tail_of_scalars(scalars, TensorOverflow{});
+        CRUCIBLE_TEST_ASSERT(kTest, tail.has_left_out_tensor() == can_hide && !tail.has_value_scalar());
+        if (can_hide) ++hiding;
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, hiding == 2 && "a storage and a value of no other kind can hold a tensor");
+    // An absent argument is no opaque one.
+    ScalarArgs<true> absent{};
+    push_absent(absent, 3);
+    CRUCIBLE_TEST_ASSERT(kTest, absent.hidden_tensors == 0);
 }
 
 // is_structural_scalar finds each row of kStructuralScalars, and no other
@@ -1201,6 +1246,8 @@ int main() {
     test_overflow_keeps_the_first_data_slots();
     test_tail_holds_the_list_lengths();
     test_tail_counts_the_tensors_with_no_record();
+    test_seats_count_each_tensor_with_no_record();
+    test_argument_that_hides_a_tensor_reaches_the_tail();
     test_is_structural_scalar_reads_each_row();
     test_name_of_zero_fold_registers();
     ::fixy::check::pass(kTest, "test_vessel_entry_slots: PASS\n");

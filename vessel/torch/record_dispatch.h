@@ -33,7 +33,7 @@ void write_recorded_scalars(crucible::TraceRing::Entry& entry,
 template <uint32_t Capacity, class Home>
 void write_recorded_scalars(crucible::TraceRing::Entry& entry,
                             const Recording<Capacity, true, Home>& recording) noexcept {
-    write_scalar_slots(entry, recording.scalars, recording.overflow);
+    write_scalar_slots(entry, recording.scalars, recording.seats.overflow());
 }
 
 // The tail of a Recording goes to the Vigil just before the dispatch of its
@@ -47,8 +47,8 @@ CRUCIBLE_INLINE void give_recorded_tail(crucible::OpRecordStack& /*stack*/,
 template <uint32_t Capacity, class Home>
 CRUCIBLE_INLINE void give_recorded_tail(crucible::OpRecordStack& stack,
                                         const Recording<Capacity, true, Home>& recording) noexcept {
-    if (gives_tail(recording.scalars, recording.overflow)) [[unlikely]]
-        give_scalar_tail(stack, recording.scalars, recording.overflow);
+    if (gives_tail(recording.scalars, recording.seats.overflow())) [[unlikely]]
+        give_scalar_tail(stack, recording.scalars, recording.seats.overflow());
 }
 
 // Builds the entry of a Recording that fill_meta described in full, and hands
@@ -98,7 +98,7 @@ template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, c
     // (dispatch_built_op), so the take stays out of it.
     const crucible::EntryMarks marks = vigil.take_entry_marks(fg);
     crucible::with_recorded_source<Capacity>(
-        recording.take_slots(), recording.counted(),
+        recording.take_slots(), recording.seats.counts(),
         [&held = ::fixy::as_const(recording), schema_hash, op_flags, depth,
          marks](crucible::TraceRing::Entry& built, ::fixy::View<const crucible::TensorMeta> inputs) noexcept {
             built.schema_hash = schema_hash;

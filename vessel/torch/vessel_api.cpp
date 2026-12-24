@@ -671,29 +671,43 @@ static void fold_ffi_lists(crucible::vessel::TypedArray<const uint64_t> lengths,
         lists.fold(length);
 }
 
-// The overflow digest of the input records of a caller of
-// crucible_dispatch_op_ex at the positions from first to end, folded as the
-// native recording paths fold the inputs past their records
-// (TensorOverflow::fold of entry_slots.h).  The door of the records checked the
-// pointer, and the caller gives each position below the count of the records.
-// No value when the decode refuses a record.  An op with more inputs than the
-// kept records is rare, so the fold is cold.  O(end - first).
+// The seats of the records that an entry keeps, as the native recording paths
+// keep them.
+using FfiSeats = crucible::vessel::RecordSeats<crucible::vessel::MAX_INLINE_METAS, true>;
+
+// The meta of the input record of a C caller at a position, for the overflow
+// digest.  A record that the decode refuses gives the zero meta and sets
+// is_refused.  An op with more inputs than the kept records is rare, so the
+// decode is cold.  The door of the records checked the pointer, and the caller
+// gives a position below the count of the records.
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[fold-reads-records]: the fold reads the records of a C caller past the kept records")
-[[nodiscard]] CRUCIBLE_COLD static ::fixy::Option<crucible::vessel::TensorOverflow>
-fold_ffi_input_overflow(crucible::vessel::TypedMeta metas, uint32_t first, uint32_t end) noexcept {
-    crucible::vessel::TensorOverflow overflow{};
-    for (uint32_t position = first; position < end; ++position) {
-        CRUCIBLE_LET_ELSE(decoded,
-                          crucible::vessel::decode_ffi_meta(crucible::vessel::metas_from_typed(metas)[position]),
-                          ::fixy::none);
-        overflow.fold(std::move(decoded));
-    }
-    return ::fixy::Option<crucible::vessel::TensorOverflow>::some(overflow);
+[[nodiscard]] CRUCIBLE_COLD static crucible::TensorMeta
+decode_left_out_input(crucible::vessel::TypedMeta metas, uint32_t position, bool& is_refused) noexcept {
+    ::fixy::Option<crucible::TensorMeta> decoded =
+        crucible::vessel::decode_ffi_meta(crucible::vessel::metas_from_typed(metas)[position]);
+    if (decoded.is_none()) is_refused = true;
+    return std::move(decoded).value_or(crucible::TensorMeta{});
 }
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
-// The records that an entry keeps, as the native recording paths keep them.
-constexpr uint16_t kKeptRecords = static_cast<uint16_t>(crucible::vessel::MAX_INLINE_METAS);
+// The seats of the records of a caller of crucible_dispatch_op_ex: each input
+// while there is room, then each output while there is room, so the kept
+// records are the first records of the caller.  No value when the decode
+// refuses an input with no free seat.  The decode of the kept records comes
+// later, in the frame of the op.  O(num_inputs + num_outputs).
+[[nodiscard]] static ::fixy::Option<FfiSeats> seat_ffi_records(crucible::vessel::TypedMeta metas, uint16_t num_inputs,
+                                                               uint16_t num_outputs) noexcept {
+    FfiSeats seats{};
+    bool is_refused = false;
+    for (uint32_t position = 0; position < num_inputs; ++position)
+        seats.seat_input([](uint32_t) noexcept {},
+                         [&] noexcept { return decode_left_out_input(metas, position, is_refused); });
+    for (uint32_t position = 0; position < num_outputs; ++position)
+        seats.seat_result([](uint32_t) noexcept {});
+    if (is_refused) [[unlikely]]
+        return ::fixy::none;
+    return ::fixy::Option<FfiSeats>::some(seats);
+}
 
 namespace {
 
@@ -847,31 +861,22 @@ dispatch_block_fields(CrucibleHandle handle, uint64_t schema_hash, uint16_t num_
         CRUCIBLE_LET_ELSE(metas_typed, crucible::vessel::as_meta_typed(metas, n_metas), refused_dispatch_result());
 
         // The entry keeps the records of the native paths (extract_inputs and
-        // extract_outputs of crucible_fallback.cpp): each input while there is
-        // room, then each output while there is room.  So the kept records are
-        // the first records of the caller.  The inputs past them fold into the
-        // overflow digest, and the outputs past them only count.
-        const uint16_t kept_inputs = ::fixy::min(num_inputs, kKeptRecords);
-        const uint16_t kept_outputs = ::fixy::min(num_outputs, static_cast<uint16_t>(kKeptRecords - kept_inputs));
-        crucible::vessel::TensorOverflow overflow{};
-        if (num_inputs > kept_inputs) [[unlikely]] {
-            CRUCIBLE_LET_ELSE(folded_inputs, fold_ffi_input_overflow(metas_typed, kept_inputs, num_inputs),
-                              refused_dispatch_result());
-            overflow = folded_inputs;
-        }
-        overflow.count_results(uint32_t{num_outputs} - uint32_t{kept_outputs});
+        // extract_outputs of crucible_fallback.cpp).
+        CRUCIBLE_LET_ELSE(seats, seat_ffi_records(metas_typed, num_inputs, num_outputs), refused_dispatch_result());
+        const crucible::vessel::TensorOverflow overflow = seats.overflow();
+        const crucible::OpRecordCounts kept = seats.counts();
 
         // The trust ladder of crucible_dispatch_op (dispatch_records).  The
         // fill holds the small values by value.
         return dispatch_records(
             vigil,
-            [&, flags, kept_inputs, kept_outputs](crucible::TraceRing::Entry& entry) noexcept {
+            [&, flags, kept](crucible::TraceRing::Entry& entry) noexcept {
                 // C→C++ boundary: the raw uint64_t becomes a strong hash type.
                 // The ladder writes the guard word from the decoded records
                 // and the scalar slots.
                 entry.schema_hash = crucible::SchemaHash{schema_hash};
-                entry.num_inputs = kept_inputs;
-                entry.num_outputs = kept_outputs;
+                entry.num_inputs = kept.inputs;
+                entry.num_outputs = kept.outputs;
                 // The flags come before the scalar slots, because the tag of
                 // slot 4 is in op_flags.
                 entry.op_flags = flags;
@@ -881,8 +886,7 @@ dispatch_block_fields(CrucibleHandle handle, uint64_t schema_hash, uint16_t num_
                 if (crucible::vessel::gives_tail(scalars, overflow)) [[unlikely]]
                     crucible::vessel::give_scalar_tail(stack, scalars, overflow);
             },
-            metas_typed, ::foundation::core::WindowCount{uint32_t{kept_inputs} + uint32_t{kept_outputs}},
-            scalars.lists);
+            metas_typed, ::foundation::core::WindowCount{kept.total()}, scalars.lists);
     });
 }
 

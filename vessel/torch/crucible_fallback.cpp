@@ -205,7 +205,7 @@ using crucible::vessel::argument_position_at;
 using crucible::vessel::ArgumentPosition;
 using crucible::vessel::DataArguments;
 using crucible::vessel::DescribedTensor;
-using crucible::vessel::TensorOverflow;
+using crucible::vessel::RecordSeats;
 using crucible::vessel::is_defined;
 using crucible::vessel::is_structural_scalar;
 using crucible::vessel::is_wrapped_number;
@@ -711,27 +711,13 @@ template <class Brand>
 }
 
 struct ExtractionResult {
-    crucible::OpRecordCounts counts;
+    // The counts of the records, and the tensors past MAX_INLINE_METAS.
+    RecordSeats<MAX_INLINE_METAS, true> seats;
     ScalarArgs<true> scalars;
-    // The tensors past MAX_INLINE_METAS.  The overflow digest of entry_slots.h
-    // folds the inputs, and the results only count.
-    TensorOverflow overflow;
     // False when fill_meta refuses a tensor: its rank or an extent is past the
     // bound of a meta, or an enumeration names no crucible enumerator.  The
     // fallback then records nothing.
     bool is_each_tensor_described = true;
-
-    // The slot of the next result, or none for a result past MAX_INLINE_METAS,
-    // which the overflow counts.
-    [[nodiscard]] ::fixy::Option<uint32_t> next_result() noexcept {
-        const uint32_t position = counts.total();
-        if (position >= MAX_INLINE_METAS) [[unlikely]] {
-            overflow.count_results(1);
-            return ::fixy::none;
-        }
-        ++counts.outputs;
-        return ::fixy::some(position);
-    }
 
     // Writes the meta of a tensor into the slot at position.
     template <class Brand, DescribedTensor Tensor>
@@ -746,14 +732,12 @@ struct ExtractionResult {
     // a fold of the overflow digest after that.
     template <class Brand, DescribedTensor Tensor>
     void add_input(Tensor const& tensor, MetaSlots<Brand>& metas) {
-        if (counts.inputs < MAX_INLINE_METAS) {
-            describe_at(counts.inputs, tensor, metas);
-            counts.inputs++;
-            return;
-        }
-        crucible::TensorMeta meta{};
-        if (!fill_meta(meta, tensor)) is_each_tensor_described = false;
-        overflow.fold(meta);
+        seats.seat_input([this, &tensor, &metas](uint32_t position) noexcept { describe_at(position, tensor, metas); },
+                         [this, &tensor] noexcept {
+                             crucible::TensorMeta meta{};
+                             if (!fill_meta(meta, tensor)) is_each_tensor_described = false;
+                             return meta;
+                         });
     }
 
     // The tensor argument at position: an input, with the value of a wrapped
@@ -804,8 +788,8 @@ struct ExtractionResult {
     template <class Brand, DescribedTensor Tensor>
     void add_output(Tensor const& tensor, MetaSlots<Brand>& metas) {
         if (!is_defined(tensor)) return;
-        for (const uint32_t position : next_result())
-            describe_at(position, tensor, metas);
+        seats.seat_result(
+            [this, &tensor, &metas](uint32_t position) noexcept { describe_at(position, tensor, metas); });
     }
 
     template <class List, class Brand>
@@ -819,10 +803,10 @@ struct ExtractionResult {
     template <class Brand>
     void add_scalar_output(NumberKind kind, MetaSlots<Brand>& metas) noexcept {
         for (const crucible::ScalarType dtype : result_type_of(kind)) {
-            for (const uint32_t position : next_result()) {
+            seats.seat_result([dtype, &metas](uint32_t position) noexcept {
                 with_inline_slot(metas, position,
                                  [dtype](crucible::TensorMeta& slot) noexcept { slot = scalar_result_meta(dtype); });
-            }
+            });
         }
     }
 };
@@ -861,12 +845,13 @@ boxed_entry_of(crucible::SchemaHash schema_hash, crucible::OpFlags flags, Extrac
                MetaSlots<Brand> const& metas, crucible::OpDepth depth, crucible::EntryMarks marks) noexcept {
     crucible::TraceRing::Entry built{};
     built.schema_hash = schema_hash;
-    built.num_inputs = extracted.counts.inputs;
-    built.num_outputs = extracted.counts.outputs;
+    const crucible::OpRecordCounts counts = extracted.seats.counts();
+    built.num_inputs = counts.inputs;
+    built.num_outputs = counts.outputs;
     built.op_flags = flags;
-    crucible::vessel::write_scalar_slots(built, extracted.scalars, extracted.overflow);
+    crucible::vessel::write_scalar_slots(built, extracted.scalars, extracted.seats.overflow());
     built.shape_hash =
-        compute_shape_hash(first_records(metas, extracted.counts.inputs), built, depth, marks, extracted.scalars.lists);
+        compute_shape_hash(first_records(metas, counts.inputs), built, depth, marks, extracted.scalars.lists);
     return built;
 }
 
@@ -1008,7 +993,6 @@ static void record_boxed_op(const c10::OperatorHandle& op, c10::DispatchKeySet d
     const auto [schema_hash, is_mutable, is_foreach, data_arguments] = facts;
 
     ExtractionResult extracted = extract_inputs(stack, args_begin, num_args, data_arguments, metas);
-    crucible::OpRecordCounts& counts = extracted.counts;
 
     // -- Execute eagerly (Tier 1: always redispatch) ------------------
     op.redispatchBoxed(dispatch_keys & kAfterCrucibleKeyset, &stack);
@@ -1064,15 +1048,16 @@ static void record_boxed_op(const c10::OperatorHandle& op, c10::DispatchKeySet d
     // caller took before the extraction.  The ladder takes the one writer of
     // the records by move, so no code writes them after the mint.  The
     // extraction keeps each count at most MAX_INLINE_METAS.
-    crucible::vessel::validate_ffi_op(crucible::mint_ffi_entry(entry),
-                                      ::foundation::core::take_prefix_up_to(std::move(metas), counts.total()))
+    crucible::vessel::validate_ffi_op(
+        crucible::mint_ffi_entry(entry),
+        ::foundation::core::take_prefix_up_to(std::move(metas), extracted.seats.counts().total()))
         .match(
             [&] [[gnu::always_inline]] (crucible::ValidatedOp certified) {
                 // The tail of the op goes to the Vigil just before its
                 // dispatch, as in append_built_entry_ of record_kernel.h.
-                if (crucible::vessel::gives_tail(extracted.scalars, extracted.overflow)) [[unlikely]]
+                if (crucible::vessel::gives_tail(extracted.scalars, extracted.seats.overflow())) [[unlikely]]
                     crucible::vessel::give_scalar_tail(vigil.op_record_stack(fg), extracted.scalars,
-                                                       extracted.overflow);
+                                                       extracted.seats.overflow());
                 const crucible::DispatchResult result =
                     vigil.dispatch_op_pure(fg, certified, scope_hash, crucible::CallsiteHash{}, depth);
                 // The read of the eager word at a region entry, as in
