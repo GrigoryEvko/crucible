@@ -1,0 +1,4 @@
+# The record holds one run of each cell.  The smallest of three runs is the value of a kind with noise, so one run gives
+# no value.
+format 1
+kind x86_64-release-v3

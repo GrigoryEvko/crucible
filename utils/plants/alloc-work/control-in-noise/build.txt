@@ -1,0 +1,4 @@
+# The smallest run of the page faults is 4 above its row, and the smallest take is 0.2 % and one instruction above its
+# row.  The host adds as much to a run, so the values pass.  One run gives no instructions of a give, and two do.
+format 1
+kind x86_64-release-v3

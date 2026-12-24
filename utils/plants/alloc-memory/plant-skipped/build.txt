@@ -1,0 +1,3 @@
+# The host does not run the cell fresh, which has a row.  The row then has no judge, so the skip is an error.
+format 1
+kind x86_64-release-v3

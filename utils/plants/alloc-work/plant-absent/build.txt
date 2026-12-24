@@ -1,0 +1,3 @@
+# No run gives the instructions of a take, which have a row.  The row then has no judge, so the absent kind is an error.
+format 1
+kind x86_64-release-v3

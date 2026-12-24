@@ -1,0 +1,4 @@
+# The ledger of a plant of the rule alloc-work.
+format 1
+rule alloc-work
+- | work.faults | 100 | pair/64B/64B/1t | the measure of the landing gate

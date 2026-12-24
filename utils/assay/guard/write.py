@@ -65,6 +65,11 @@ of the configuration of the build, and the row of each build stays.  Each
 named item must get such a row, else the write refuses the call, and the
 ledger stays (write_copied()).
 
+A rule whose module gives the function raised(context, ledger, items,
+reason) takes the same call for the raise of its rows, such as alloc-memory.
+The module changes only the named rows, and it gives the form of an item
+(assay.guard.engines.buildsys.cell_budgets, the raise of a named row).
+
 A rule of the policy none has no ledger.  Its module can write a data file
 from a build.  Then the function refresh(context) of the module writes the
 file again, and the command prints the line that the function returns.  The
@@ -401,6 +406,13 @@ def write_copied(rule: rule_registry.Rule, root: Path, build: Path, items: Seque
     return 0
 
 
+def raises_named_rows(rule: rule_registry.Rule) -> bool:
+    """Tell if the module of a rule gives raised(), the raise of the rows that a call names."""
+    from assay.guard.engines.meta import runner
+
+    return rule.held_by is None and getattr(runner.rule_module(rule), "raised", None) is not None
+
+
 def write_reasons(rule: rule_registry.Rule, root: Path, request: rule_ledger.RowReason) -> int:
     """Write the reason of each row that the request names into the ledger of a rule (the reason of a row).
 
@@ -492,16 +504,17 @@ def main(argv: list[str]) -> int:
             or len(options.build_dirs) > 1
         ):
             check_report.write_line(
-                "guard write: --row with --build-dir gives each named item of the build a row of its configuration: "
-                "give one --row ITEM or more, --reason TEXT and one --build-dir DIR, with no mode, no --path and no "
-                "--kind",
+                "guard write: --row with --build-dir raises each named row, or it gives each named item of the build a "
+                "row of its configuration: give one --row ITEM or more, --reason TEXT and one --build-dir DIR, with no "
+                "mode, no --path and no --kind",
                 is_error=True,
             )
             return 2
-        return write_copied(
-            rule, options.root.resolve(), options.build_dirs[0].resolve(), tuple(options.rows), options.reason
-        )
-    if options.rows or options.kind:
+        if not raises_named_rows(rule):
+            return write_copied(
+                rule, options.root.resolve(), options.build_dirs[0].resolve(), tuple(options.rows), options.reason
+            )
+    elif options.rows or options.kind:
         if not options.rows or options.mode is not None or options.paths or options.build_dirs:
             check_report.write_line(
                 "guard write: --row writes only the reason of the rows that it names: give one --row ITEM or more, "
@@ -627,6 +640,8 @@ def main(argv: list[str]) -> int:
             from assay.guard.engines.buildsys import held
 
             written = held.written(rule, context, ledger, options.reason)
+        elif options.rows:
+            written = runner.rule_module(rule).raised(context, ledger, tuple(options.rows), options.reason)
         elif rule.policy in JUDGED_POLICIES:
             written = runner.rule_module(rule).written(context, ledger, options.reason)
         else:

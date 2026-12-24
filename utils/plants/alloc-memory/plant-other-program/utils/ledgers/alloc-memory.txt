@@ -1,0 +1,4 @@
+# The ledger of a plant of the rule alloc-memory.
+format 1
+rule alloc-memory
+- | memory.peak | 8192 | pair/64B/64B/1t | the measure of the landing gate

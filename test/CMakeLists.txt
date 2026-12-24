@@ -6444,7 +6444,7 @@ foreach(_assay_test core.test_rows core.test_registry core.test_ledger core.test
         core.test_jobserver core.test_digests core.test_scratch core.test_meter core.test_cells
         guard.engines.buildsys.test_runner
         guard.engines.buildsys.test_planted guard.engines.buildsys.test_held guard.engines.buildsys.test_cost_totals
-        guard.engines.buildsys.test_reconfigure_noop
+        guard.engines.buildsys.test_reconfigure_noop guard.engines.buildsys.test_cell_budgets
         readers.test_compdb readers.test_python
         readers.test_tool_reports readers.test_bench
         readers.test_sections readers.test_prose

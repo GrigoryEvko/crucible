@@ -1,0 +1,4 @@
+# The ledger has a row of the cell fresh, and the program does not have that cell.  A cell cannot leave the program and
+# take its rows with it.
+format 1
+kind x86_64-release-v3

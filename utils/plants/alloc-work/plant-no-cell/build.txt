@@ -1,0 +1,3 @@
+# The host runs no cell, and no cell has a row.  A round that measures nothing is an error.
+format 1
+kind x86_64-release-v3

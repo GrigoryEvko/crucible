@@ -19,15 +19,16 @@ Families
     A family module holds more than one rule.  Its table RULES maps the ID of
     each of its rules to a Member.  A Member gives the function of the
     findings of the rule.  For a rule of the policy max or baseline, it also
-    gives the function that writes the ledger.  For a rule of the policy none,
+    gives the function that writes the ledger, and it can give the function
+    that raises the rows that a call names.  For a rule of the policy none,
     it can give the function that writes the data file of the rule.
 
     A rule with a module of its own is in the file ID.py of its engine
     directory.  module_name_of() gives that file when the file is there.  Else
     it gives the module that names the rule in its table.  rule_module() gives
     a FamilyRule for a rule of a family.  The runners call the functions
-    findings, written and refresh of a FamilyRule, as they call the functions
-    of a module.  Each other attribute, such as plant_context, comes from the
+    findings, written, raised and refresh of a FamilyRule, as they call the
+    functions of a module.  Each other attribute, such as plant_context, comes from the
     family module.
 
 Parts
@@ -64,7 +65,11 @@ Witness
     variable of PLANTED_VARIABLES from the environment for the run of a plant
     that does not set it.  The verdict of a plant then does not change with
     the host: GITHUB_ACTIONS of a CI runner demotes a time error.  The witness
-    puts the environment back after each plant.  The witness copies each
+    puts the environment back after each plant.
+    A plant can hold the file expected.txt, with one row `kind KIND` for each
+    finding that the rule gives on it.  The witness then fails for a plant with
+    other findings, so a plant cannot stay red for the reason of a different
+    plant when the rule loses a check.  The witness copies each
     plant to a throwaway repository, puts each
     file in its index, and runs the rule there.  It judges the findings
     against the ledger of the copy (judged()).  A plant can then hold a ledger
@@ -113,6 +118,8 @@ SKIP_PREFIX = "skip-"
 PREFIXES = (PLANT_PREFIX, CONTROL_PREFIX, WARNING_PREFIX, SKIP_PREFIX)
 # The file of a plant with the variables of its run, and the variables that a plant sets only through that file.
 ENVIRONMENT_FILE = "environment.txt"
+# The file of a plant with the kind of each finding that the rule gives on it (the witness).
+EXPECTED_FILE = "expected.txt"
 PLANTED_VARIABLES = ("GITHUB_ACTIONS",)
 # The suffix of a file of a plant that no rule of the tree reads.  The copy of the plant removes it (copy_plant()).
 PLANTED_SUFFIX = ".planted"
@@ -374,12 +381,15 @@ class Member:
     policy none again from the context, and it returns the line that tells
     the result.  The list test/layer/header-constexpr-ops.txt of the rule
     header-constexpr-ops is such a file.  `refresh` is None for each other
-    rule.
+    rule.  `raised` gives the new ledger of a rule whose rows go up only by
+    their names, from the context, the ledger, the names and the reason.  It
+    is None for each other rule.
     """
 
     findings: Callable[[Any], list[check_report.Finding]]
     written: Callable[[Any, rule_ledger.Ledger, str | None], rule_ledger.Ledger] | None = None
     refresh: Callable[[Any], str] | None = None
+    raised: Callable[[Any, rule_ledger.Ledger, Sequence[str], str], rule_ledger.Ledger] | None = None
 
 
 class FamilyRule:
@@ -418,6 +428,17 @@ class FamilyRule:
         if self.member.refresh is None:
             raise AttributeError(f"the family module {self.module.__name__} writes no data file of this rule")
         return self.member.refresh
+
+    @property
+    def raised(self) -> Callable[[Any, rule_ledger.Ledger, Sequence[str], str], rule_ledger.Ledger]:
+        """The raise of the named rows of the rule (Member).
+
+        Raises:
+            AttributeError: If the member of the rule raises no row by its name.  getattr() then takes its default
+        """
+        if self.member.raised is None:
+            raise AttributeError(f"the family module {self.module.__name__} raises no named row of this rule")
+        return self.member.raised
 
     def __getattr__(self, name: str) -> Any:
         """Give each other attribute of the family module, such as plant_context or judge, as a module gives it.
@@ -625,6 +646,25 @@ def plant_variables(plant: Path) -> tuple[tuple[str, str], ...]:
     return tuple((row.words[0], row.cells[0]) for row in rows)
 
 
+def plant_kinds(plant: Path) -> tuple[str, ...] | None:
+    """Return the sorted kinds that the file expected.txt of a plant states, or None with no such file (the witness).
+
+    Raises:
+        ValueError: If the file does not read, does not obey the rows grammar, states no kind, or a row is not
+            `kind KIND`
+    """
+    path = plant / EXPECTED_FILE
+    if not path.is_file():
+        return None
+    try:
+        rows = rows_grammar.read(path, path.name)
+    except (rows_grammar.RowsError, OSError) as problem:
+        raise ValueError(f"the file {EXPECTED_FILE} of the plant does not read: {problem}") from None
+    if not rows or any(len(row.words) != 2 or row.words[0] != "kind" or row.cells for row in rows):
+        raise ValueError(f"{EXPECTED_FILE}: each row is `kind KIND`, and the file has at least one")
+    return tuple(sorted(row.words[1] for row in rows))
+
+
 @contextlib.contextmanager
 def planted_environment(variables: Sequence[tuple[str, str]]) -> Iterator[None]:
     """Run the body with the variables of a plant, with no other variable of PLANTED_VARIABLES, and put them back."""
@@ -706,7 +746,7 @@ def witness(
     failures: list[str] = []
     for plant in plants:
         try:
-            variables = plant_variables(plant)
+            variables, stated = plant_variables(plant), plant_kinds(plant)
         except ValueError as problem:
             failures.append(f"{plant.name}: {problem}")
             continue
@@ -717,6 +757,9 @@ def witness(
                     judge(rule, context) if judge is not None else judged(rule, context.root, context.findings_of(rule))
                 )
                 holds, text, failure = plant_verdict(plant.name, found, counts_warnings)
+                given = tuple(sorted(item.kind for item in found))
+                if holds and stated is not None and given != stated:
+                    holds, failure = False, f"it gives the kinds {given}, and {EXPECTED_FILE} states {stated}"
             except NotApplicable as reason:
                 holds = plant.name.startswith(SKIP_PREFIX)
                 text = failure = f"the rule does not apply to it: {reason}"

@@ -1,0 +1,4 @@
+# The build has a different configuration, whose values are different too.  The ledger has a row, and the rule still
+# does not apply to the build.
+format 1
+kind x86_64-release

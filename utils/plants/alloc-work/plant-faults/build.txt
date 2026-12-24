@@ -1,0 +1,3 @@
+# The smallest run of the page faults is 5 above its row, one more than the noise.
+format 1
+kind x86_64-release-v3

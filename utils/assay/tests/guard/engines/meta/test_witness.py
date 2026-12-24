@@ -23,6 +23,7 @@ def planted_judge(rule: object, context: meta_runner.RuleContext) -> list[check_
     """Give the findings that the outcome of the copy of a plant names.
 
     The outcome "ci" gives an error, and a warning when GITHUB_ACTIONS is "true", as a time rule on a CI runner does.
+    The outcome "kinds KIND..." gives one error of each kind.
 
     Raises:
         NotApplicable: For the outcome "skip"
@@ -36,16 +37,20 @@ def planted_judge(rule: object, context: meta_runner.RuleContext) -> list[check_
         return [check_report.Finding("error", "a.txt", 1, RULE_ID, "a planted error")]
     if outcome == "warning":
         return [check_report.Finding("warning", "a.txt", 1, RULE_ID, "a planted warning")]
+    if outcome.startswith("kinds "):
+        return [check_report.Finding("error", "a.txt", 1, RULE_ID, "an error", kind) for kind in outcome.split()[1:]]
     return []
 
 
-def plant(root: Path, name: str, outcome: str, environment: str = "") -> None:
-    """Write one plant of the rule with its outcome, and its file environment.txt when `environment` holds rows."""
+def plant(root: Path, name: str, outcome: str, environment: str = "", expected: str = "") -> None:
+    """Write one plant of the rule with its outcome, and environment.txt and expected.txt when their text is not ""."""
     directory = root / meta_runner.PLANTS / RULE_ID / name
     directory.mkdir(parents=True)
     (directory / OUTCOME_FILE).write_text(f"{outcome}\n", encoding="utf-8")
     if environment:
         (directory / meta_runner.ENVIRONMENT_FILE).write_text(environment, encoding="utf-8")
+    if expected:
+        (directory / meta_runner.EXPECTED_FILE).write_text(expected, encoding="utf-8")
 
 
 def run_witness(root: Path) -> tuple[int, str]:
@@ -155,6 +160,27 @@ def witness_cases(expect: testing.Expect) -> None:
         )
 
 
+def expected_cases(expect: testing.Expect) -> None:
+    """Compare the findings on a plant with the kinds that its expected.txt states (the witness)."""
+    outcomes = {
+        "plant-same": ("kinds gone late", "# Two findings.\nkind late\nkind gone\n", True),
+        "plant-other": ("kinds late", "kind gone\n", False),
+        "plant-one-more": ("kinds gone gone", "kind gone\n", False),
+        "plant-empty": ("kinds gone", "# No row.\n", False),
+        "plant-other-row": ("kinds gone", "gone\n", False),
+        "control-stated": ("none", "kind gone\n", False),
+    }
+    for name, (outcome, expected, wanted) in outcomes.items():
+        with tempfile.TemporaryDirectory(prefix="test-witness-") as scratch:
+            plant(Path(scratch), name, outcome, expected=expected)
+            status, said = run_witness(Path(scratch))
+        expect(
+            f"{name} {'holds' if wanted else 'fails'} with the outcome '{outcome}' and its expected.txt",
+            status == (0 if wanted else 1) and (wanted or meta_runner.EXPECTED_FILE in said),
+        )
+
+
 def main(argv: list[str]) -> int:
     """Run each case, and write one line for each."""
-    return testing.run(__name__.removeprefix("assay."), argv, (verdict_cases, environment_cases, witness_cases))
+    groups = (verdict_cases, environment_cases, witness_cases, expected_cases)
+    return testing.run(__name__.removeprefix("assay."), argv, groups)

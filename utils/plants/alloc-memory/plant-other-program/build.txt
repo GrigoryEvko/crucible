@@ -1,0 +1,4 @@
+# Each value is at its row, but the record holds the digest of a different program.  It proves nothing about the program
+# of the build.
+format 1
+kind x86_64-release-v3
