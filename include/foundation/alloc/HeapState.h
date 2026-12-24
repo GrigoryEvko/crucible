@@ -163,8 +163,9 @@
 //   envelope of a remote free for at most kHeapTickPeriod slow paths, not
 //   for as long as it stays busy.  The count is a HeapTick, a Stamp of 64
 //   bits, which no process passes.  No tick reads a clock or issues a system
-//   call, so a replay ticks in the same order (DetSafe).  The fast paths do
-//   not count.
+//   call, so a replay ticks in the same order (DetSafe).  Each claim starts the
+//   count again, so the turn of a tick depends on the calls of the thread alone,
+//   and not on the orphan that the thread adopts.  The fast paths do not count.
 //
 //   The tick also gives back the blocks that a bin held for no use.  A class
 //   whose bin had no refill and no flush in the period of the tick is idle:
@@ -183,6 +184,9 @@
 //   and the next slice comes kPageSliceGap slow paths later, so a refill waits for
 //   at most one decommit.  A step with a rest goes on through a flip, and the next
 //   step starts after it.
+//   The end of a thread runs one slice too, when an epoch is new or a step has a
+//   rest.  So a program of many threads that end before their first tick gives its
+//   free pages back, one slice for each thread.
 //   The purger of the process flips the epoch by its clock, so the turn of a step
 //   is not the same in each run.  A step moves no block and changes no slab heap,
 //   so each address that a take gives stays the same (DetSafe).  Each act that can

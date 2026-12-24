@@ -23,6 +23,8 @@
 //     keeps its bytes.
 //   - A heap runs one step of its own for each flip of the purge epoch, from its
 //     next tick on, and none with no flip.  The end of a task starts the step too.
+//   - Threads that each end before their first tick give the free pages of their
+//     heap back, one slice at the end of each thread.
 //
 // The test reads the frames of a page in /proc/self/pagemap: a page has a frame
 // when it is present or in the swap.  It looks only at pages that its blocks used,
@@ -45,7 +47,9 @@
 #include <fixy/os/ChunkSourceTesting.h>
 #include <fixy/os/Fs.h>
 #include <fixy/os/Path.h>
+#include <fixy/os/Sched.h>
 #include <fixy/os/ThreadTasks.h>
+#include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/core/Philox.h>
 #include <foundation/effects/Effect.h>
 
@@ -627,6 +631,87 @@ void end_of_a_task_starts_a_step(TestRunnerCtx const& test) {
     pass(test, "  end_of_a_task_starts_a_step: PASSED\n");
 }
 
+// A block of one page that stays live after its thread, and the free ones behind it.
+struct PagesOfAnEndedThread final {
+    static constexpr std::size_t kPages = 8;
+
+    alloc::ChunkOwner owner = alloc::ChunkOwner::none;
+    core::FixedArray<alloc::AddressWord, kPages> blocks{};
+
+    // The pages with a frame behind the live block.
+    [[nodiscard]] std::size_t count_free_frames() const noexcept {
+        ChunkFrames const frames{TestHeap::offset_of(blocks.at(core::index<0>())) >> alloc::kChunkShift};
+        std::size_t found = 0;
+        for (core::Index<kPages> const index : core::IndexRange<kPages>{}) {
+            std::uint64_t const page = TestHeap::offset_of(blocks.at(index)) >> alloc::kPageShift;
+            if (index.raw() != 0 && frames.has_frame(alloc::ChunkPageIndex::mask(page))) ++found;
+        }
+        return found;
+    }
+};
+
+// Threads on one CPU hold one heap, one after the other, and each one ends before its
+// first tick.  The heap holds a live block, so its chunk stays with it.  The end of
+// each thread runs one slice of the page step, so the free pages beside the block go
+// back at the second step, with no tick and no flush at the end of a task.
+void short_threads_give_the_free_pages_back(TestRunnerCtx const& test) {
+    ::foundation::algebra::lattices::AffinityMask const one_cpu =
+        ::foundation::algebra::lattices::mask_of_cpu(
+            ::fixy::sched::read_current_cpu(test).expect("the kernel gives the CPU of this thread"))
+            .expect("the CPU of this thread has a mask");
+    auto const run_on_one_cpu = [one_cpu](auto body) noexcept {
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        auto const values =
+            ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{.affinity = one_cpu}, std::move(body))
+                .expect("the host starts the thread of the test");
+        return values.at(::fixy::index<0>());
+    };
+    PagesOfAnEndedThread const ended = run_on_one_cpu([] noexcept {
+        TestHeap heap{};
+        heap.settle();
+        heap.flush();
+        PagesOfAnEndedThread pages{.owner = alloc::current_heap().self()};
+        alloc::SizeClass const page_class = page_class_of_test();
+        for (core::Index<PagesOfAnEndedThread::kPages> const index : core::IndexRange<PagesOfAnEndedThread::kPages>{}) {
+            pages.blocks.set(index, heap.take(page_class));
+            heap.write(page_class, pages.blocks.at(index), stamp_of(index.raw()));
+        }
+        for (core::Index<PagesOfAnEndedThread::kPages> const index : core::IndexRange<PagesOfAnEndedThread::kPages>{}) {
+            if (index.raw() != 0) heap.release(page_class, pages.blocks.at(index));
+        }
+        return pages;
+    });
+    CRUCIBLE_TEST_ASSERT(test, ended.count_free_frames() == PagesOfAnEndedThread::kPages - 1);
+    // Each thread runs one slice, so some threads run a whole step of the small heap.
+    constexpr std::size_t kThreads = 40;
+    auto const run_short_threads = [&test, &run_on_one_cpu, &ended] noexcept {
+        for (std::size_t index = 0; index < kThreads; ++index) {
+            alloc::ChunkOwner const owner = run_on_one_cpu([] noexcept {
+                static_cast<void>(TestHeap{});
+                return alloc::current_heap().self();
+            });
+            CRUCIBLE_TEST_ASSERT(test, owner == ended.owner);
+        }
+    };
+    run_short_threads();
+    CRUCIBLE_TEST_ASSERT(test, ended.count_free_frames() == PagesOfAnEndedThread::kPages - 1);
+    TestPurger::flip();
+    run_short_threads();
+    CRUCIBLE_TEST_ASSERT(test, ended.count_free_frames() == PagesOfAnEndedThread::kPages - 1);
+    TestPurger::flip();
+    run_short_threads();
+    CRUCIBLE_TEST_ASSERT(test, ended.count_free_frames() == 0);
+    bool const holds_its_bytes = run_on_one_cpu([ended] noexcept {
+        TestHeap heap{};
+        alloc::AddressWord const live = ended.blocks.at(core::index<0>());
+        bool const is_same = heap.holds(page_class_of_test(), live, stamp_of(0));
+        heap.release(page_class_of_test(), live);
+        return is_same;
+    });
+    CRUCIBLE_TEST_ASSERT(test, holds_its_bytes);
+    pass(test, "  short_threads_give_the_free_pages_back: PASSED\n");
+}
+
 // The bound of a slice that gives back at most one run.
 constexpr alloc::PageSliceBound kOneRun{.map_entries = 64, .chunks = 1, .runs = 1};
 
@@ -825,6 +910,7 @@ int main() {
     slices_of_a_step_give_one_run_each(test);
     tick_steps_one_time_for_each_flip(test);
     end_of_a_task_starts_a_step(test);
+    short_threads_give_the_free_pages_back(test);
     pass(test, "test_alloc_page_return: PASSED\n");
     return 0;
 }

@@ -84,15 +84,19 @@ struct HeapStateDoor {
         }
     }
 
-    // Empties the heap of the calling thread and gives its empty chunks to the
-    // source (the life of a heap).  It ends the process while a HeapScope of the
-    // heap is open.  Complexity: linear in the blocks of the bins and the
-    // envelopes of the inbox, and the give-back.
+    // Empties the heap of the calling thread, gives its empty chunks to the
+    // source, and runs one slice of a page step that is due (the life of a heap).
+    // A thread can end before its first tick, so its end is the one place where
+    // such a thread gives its free pages back (the page steps).  It ends the
+    // process while a HeapScope of the heap is open.  Complexity: linear in the
+    // blocks of the bins and the envelopes of the inbox, the give-back, and one
+    // slice.
     static void empty(HeapState& heap, ChunkSource& source) noexcept {
         heap.scope_lends_.refuse_while_lent<&die_detach_in_open_scope>();
         heap.flush_outbox();
         heap.flush_bins();
         give_empty_chunks(heap, source);
+        heap.run_page_slice_();
     }
 
     // Frees the holder of a heap that the calling thread emptied (the life of a
@@ -102,6 +106,17 @@ struct HeapStateDoor {
     static void free_holder(HeapState& heap) noexcept {
         CRUCIBLE_FATAL_INVARIANT(&current_front() != &front_of(heap));
         heap.holder_.release_by_caller();
+    }
+
+    // Starts the count of the slow paths of a claimed heap again, with no active
+    // class (the ticks of foundation/alloc/HeapState.h).  An orphan brings the count
+    // of its last thread.  The CPU of a claim decides which orphan the thread adopts,
+    // so with that count the scheduler would decide the turn of each tick.
+    // Complexity: O(1).
+    static void start_ticks(HeapState& heap) noexcept {
+        heap.front_.ticks_ = HeapTick{};
+        heap.front_.next_event_ = std::uint32_t{kHeapTickPeriod};
+        heap.active_classes_.clear();
     }
 
     // Takes the blocks that waited in the inbox of an adopted orphan, and
@@ -470,6 +485,7 @@ struct RootDoor {
         // The cell of the thread names the slot of its heap, which the heap
         // table keeps for the life of the process.
         tls_heap_ = &HeapStateDoor::front_of(heap);
+        HeapStateDoor::start_ticks(heap);
         // A fresh heap has no chunk and an empty inbox, so both steps then
         // read a few words and end.
         HeapStateDoor::settle_orphan(heap, *root.host_source_.get());

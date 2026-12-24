@@ -14,6 +14,10 @@
 //     nothing about a live thread, which keeps its empty chunks.
 //   - A remote free into an orphan waits in its inbox.  The next thread on
 //     the CPU of the orphan adopts the heap and holds the block again.
+//   - The next thread on the CPU of an orphan counts the slow paths of the heap
+//     from its own claim, so its ticks come at the same calls.
+//   - 300 threads that each end before their first tick commit no more chunks than
+//     the first one, and a live thread takes their chunks after them.
 //   - A thread that the base does not start claims its heap with the exit
 //     hook, and the end of the thread detaches the heap.
 //   - An object of such a thread that is older than the claim ends after the
@@ -27,6 +31,7 @@
 #include <foundation/alloc/Root.h>
 #include <foundation/heap/HeapScope.h>
 #include <foundation/heap/RawHeap.h>
+#include <foundation/heap/RootTesting.h>
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -316,6 +321,111 @@ void remote_free_into_an_orphan_reaches_its_adopter(TestRunnerCtx const& test) {
     pass(test, "  remote_free_into_an_orphan_reaches_its_adopter: PASSED\n");
 }
 
+// The heap of a thread, and its count of the slow paths before and after the same
+// calls.
+struct TickRun {
+    alloc::ChunkOwner owner = alloc::ChunkOwner::none;
+    std::uint64_t at_start = 0;
+    std::uint64_t at_end = 0;
+};
+
+// Two threads on one CPU hold one heap, one after the other, and make the same
+// calls.  The heap counts the slow paths of each one from its claim, so its ticks
+// come at the same calls.  With one count for both, the ticks of the second thread
+// would come at the calls that the first one left.
+void adopted_heap_counts_from_its_claim(TestRunnerCtx const& test) {
+    ::fixy::thread::ThreadOptions const pinned{.affinity = AffinityMask::single(first_cpu_of_caller())};
+    auto const run = [] noexcept {
+        alloc::HeapState& heap = alloc::thread_heap(grant_alloc());
+        constexpr std::size_t kTaken = 3 * std::size_t{alloc::bin_capacity(kClass)};
+        TickRun counts{.owner = heap.self(), .at_start = heap.ticks().word()};
+        core::FixedArray<alloc::AddressWord, kTaken> blocks{};
+        for (core::Index<kTaken> const index : core::IndexRange<kTaken>{})
+            blocks.set(index, allocate_raw(heap, kClass));
+        for (core::Index<kTaken> const index : core::IndexRange<kTaken>{})
+            release_raw(heap, kClass, blocks.at(index));
+        counts.at_end = heap.ticks().word();
+        return counts;
+    };
+    TickRun const first = on_door_thread(pinned, run);
+    TickRun const second = on_door_thread(pinned, run);
+    CRUCIBLE_TEST_ASSERT(test, first.owner != alloc::ChunkOwner::none && first.owner == second.owner);
+    CRUCIBLE_TEST_ASSERT(test, first.at_end > first.at_start);
+    CRUCIBLE_TEST_ASSERT(test, second.at_start == first.at_start && second.at_end == first.at_end);
+    pass(test, "  adopted_heap_counts_from_its_claim: PASSED\n");
+}
+
+// The chunks of the host window below the claim index: each one is committed.
+[[nodiscard]] std::size_t count_claimed_chunks() noexcept {
+    std::size_t claimed = 0;
+    ::foundation::heap::RootTesting::with_host_source(
+        ::foundation::effects::testing::test(),
+        [&claimed](alloc::ChunkSource& source) noexcept { claimed = source.claimed_chunks().raw(); });
+    return claimed;
+}
+
+// The class of a block that is a whole chunk, and the chunks of one short thread.
+constexpr alloc::SizeClass kWholeChunk = alloc::SizeClass::constant<alloc::kSizeClassCount>();
+constexpr std::size_t kShortThreadChunks = 8;
+
+// Takes kShortThreadChunks whole chunks into the heap, and gives each one back.  The
+// result is the count of the slow paths of the heap.
+[[nodiscard]] std::uint64_t take_and_free_chunks(alloc::HeapState& heap) noexcept {
+    core::FixedArray<alloc::AddressWord, kShortThreadChunks> blocks{};
+    for (core::Index<kShortThreadChunks> const index : core::IndexRange<kShortThreadChunks>{})
+        blocks.set(index, allocate_raw(heap, kWholeChunk));
+    for (core::Index<kShortThreadChunks> const index : core::IndexRange<kShortThreadChunks>{})
+        release_raw(heap, kWholeChunk, blocks.at(index));
+    return heap.ticks().word();
+}
+
+// The counts of the test below.
+struct ShortThreadRun {
+    std::uint64_t most_slow_paths = 0;
+    std::size_t after_first_thread = 0;
+    std::size_t after_last_thread = 0;
+    std::size_t after_live_thread = 0;
+};
+
+// 300 threads run one after the other.  Each one fills and empties eight chunks and
+// ends before its first tick, so no tick gives a chunk back.  The end of each thread
+// gives its empty chunks to the source (free_holder of
+// src/foundation/alloc/Root.cpp).  A live thread with a heap of its own then takes
+// eight chunks, and the window commits none for them.  The live thread first takes
+// each chunk that the source holds from before, so only the short threads can give it
+// the eight.
+void short_threads_leave_their_chunks_to_others(TestRunnerCtx const& test) {
+    constexpr std::size_t kThreads = 300;
+    constexpr std::size_t kMostStock = 512;
+    ::fixy::thread::ThreadOptions const pinned{.affinity = AffinityMask::single(first_cpu_of_caller())};
+    ShortThreadRun const run = on_door_thread(pinned, [pinned] noexcept {
+        alloc::HeapState& heap = alloc::thread_heap(grant_alloc());
+        core::FixedList<alloc::AddressWord, kMostStock> stock{};
+        std::size_t const committed = count_claimed_chunks();
+        while (count_claimed_chunks() == committed) {
+            static_cast<void>(stock.append(allocate_raw(heap, kWholeChunk)).expect("the source holds few chunks"));
+        }
+        ShortThreadRun counts{};
+        for (std::size_t index = 0; index < kThreads; ++index) {
+            std::uint64_t const slow_paths =
+                on_door_thread(pinned, [] noexcept { return take_and_free_chunks(alloc::thread_heap(grant_alloc())); });
+            counts.most_slow_paths = core::max(counts.most_slow_paths, slow_paths);
+            if (index == 0) counts.after_first_thread = count_claimed_chunks();
+        }
+        counts.after_last_thread = count_claimed_chunks();
+        static_cast<void>(take_and_free_chunks(heap));
+        counts.after_live_thread = count_claimed_chunks();
+        for (auto const block : stock.view())
+            release_raw(heap, kWholeChunk, block);
+        return counts;
+    });
+    CRUCIBLE_TEST_ASSERT(test, run.most_slow_paths != 0 && run.most_slow_paths < alloc::kHeapTickPeriod);
+    CRUCIBLE_TEST_ASSERT(test, run.after_last_thread == run.after_first_thread);
+    CRUCIBLE_TEST_ASSERT(test, run.after_live_thread == run.after_last_thread);
+    pass(test, "  short_threads_leave_their_chunks_to_others: {} chunks after 1 thread and after {}\n",
+         run.after_first_thread, kThreads);
+}
+
 // The threads that live at one time in a round of the chunk test.  Each one
 // holds a heap, and one of them does the work of the round.
 constexpr std::uint32_t kRoles = 4;
@@ -507,6 +617,8 @@ int main() {
     ended_threads_give_their_chunks_back(test, FreedBy::another_thread);
     threads_reuse_the_heaps_of_ended_threads(test);
     remote_free_into_an_orphan_reaches_its_adopter(test);
+    adopted_heap_counts_from_its_claim(test);
+    short_threads_leave_their_chunks_to_others(test);
     foreign_thread_ends_its_heap_at_its_end(test);
     object_older_than_the_claim_ends_after_the_detach(test);
     scope_lends_its_heap(test);
