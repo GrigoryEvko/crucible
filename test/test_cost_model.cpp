@@ -102,6 +102,8 @@ static void test_peak_of_each_narrow_type() {
     CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(hw.select_peak_rate(ScalarType::Float8_e4m3fnuz), hw.peak_fp8));
     CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(hw.select_peak_rate(ScalarType::Float8_e8m0fnu), hw.peak_fp8)
                                     && "the scale type of a block-scaled format is rated at the FP8 peak");
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(hw.select_peak_rate(ScalarType::Float8_e5m3fnu), hw.peak_fp8)
+                                    && "the finer scale type of a block-scaled format is rated at the FP8 peak");
     CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(hw.select_peak_rate(ScalarType::Float4_e2m1fn_x2), hw.peak_fp4)
                                     && "the FP4 type is rated at the FP4 peak");
     ::fixy::check::pass(kTest, "  test_peak_of_each_narrow_type:  PASSED\n");

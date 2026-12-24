@@ -74,6 +74,9 @@ enum class ScalarType : int8_t {
     // Two values of four bits in one byte.  One element of this type is the
     // byte, so the extents of a tensor count bytes and not values.
     Float4_e2m1fn_x2 = 45,
+    // Five bits of exponent and three of mantissa with no sign.  It holds the
+    // shared scale of a block of narrow values, finer than Float8_e8m0fnu.
+    Float8_e5m3fnu = 47,
     Undefined = -1,
 };
 
@@ -94,6 +97,7 @@ CRUCIBLE_PURE constexpr ElementBytes element_size(ScalarType const t) noexcept {
             case ScalarType::Float8_e4m3fnuz:
             case ScalarType::Float8_e8m0fnu:
             case ScalarType::Float4_e2m1fn_x2:
+            case ScalarType::Float8_e5m3fnu:
                 return ElementBytes{1};
             case ScalarType::Short:
             case ScalarType::Half:

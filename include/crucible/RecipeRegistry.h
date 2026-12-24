@@ -48,8 +48,10 @@ enum class RecipeError : uint8_t {
             return ::fixy::Tolerance::ULP_FP8;
         // A fnuz type differs from its fn twin only in the bias of its
         // exponent and in its zero and NaN, so it has the same mantissa.
+        // The e5m3 type has the three mantissa bits of e4m3.
         case ScalarType::Float8_e4m3fnuz:
         case ScalarType::Float8_e5m2fnuz:
+        case ScalarType::Float8_e5m3fnu:
             return ::fixy::Tolerance::ULP_FP8;
         case ScalarType::Char:
         case ScalarType::Byte:

@@ -997,8 +997,13 @@ void test_c10_decoders_map_by_name() {
     EXPECT(decode_c10_scalar_type(int8_t{45}).value_or(crucible::ScalarType::Undefined)
                == crucible::ScalarType::Float4_e2m1fn_x2,
            "the c10 ordinal of float4_e2m1fn_x2 decodes to Float4_e2m1fn_x2");
+    EXPECT(decode_c10_scalar_type(int8_t{47}).value_or(crucible::ScalarType::Undefined)
+               == crucible::ScalarType::Float8_e5m3fnu,
+           "the c10 ordinal of float8_e5m3fnu decodes to Float8_e5m3fnu");
     EXPECT(crucible::element_size(crucible::ScalarType::Float8_e8m0fnu).raw() == 1,
            "one element of float8_e8m0fnu is one byte");
+    EXPECT(crucible::element_size(crucible::ScalarType::Float8_e5m3fnu).raw() == 1,
+           "one element of float8_e5m3fnu is one byte");
     EXPECT(crucible::element_size(crucible::ScalarType::Float4_e2m1fn_x2).raw() == 1,
            "one element of float4_e2m1fn_x2 is the byte that holds two values");
 

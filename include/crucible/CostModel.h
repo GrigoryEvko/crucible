@@ -135,14 +135,15 @@ struct HardwareProfile {
                 return peak_fp16;
             case ScalarType::BFloat16:
                 return peak_bf16;
-            // An e8m0 tensor holds the shared scales of a block-scaled 8-bit
-            // format, and the tensor cores read the scales at the rate of the
-            // 8-bit values.
+            // An e8m0 or an e5m3 tensor holds the shared scales of a
+            // block-scaled format, and the tensor cores read the scales at the
+            // rate of the 8-bit values.
             case ScalarType::Float8_e5m2:
             case ScalarType::Float8_e4m3fn:
             case ScalarType::Float8_e5m2fnuz:
             case ScalarType::Float8_e4m3fnuz:
             case ScalarType::Float8_e8m0fnu:
+            case ScalarType::Float8_e5m3fnu:
                 return peak_fp8;
             case ScalarType::Float4_e2m1fn_x2:
                 return peak_fp4;

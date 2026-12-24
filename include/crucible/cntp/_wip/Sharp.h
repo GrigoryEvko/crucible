@@ -229,6 +229,7 @@ concept SharpEligibleRecipe =
         case ScalarType::Float8_e4m3fnuz:
         case ScalarType::Float8_e8m0fnu:
         case ScalarType::Float4_e2m1fn_x2:
+        case ScalarType::Float8_e5m3fnu:
         case ScalarType::Undefined:
         default:
             return false;

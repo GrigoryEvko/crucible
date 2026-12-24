@@ -187,7 +187,7 @@ static_assert(sizeof(ScalarSlot) == sizeof(::fixy::Index<kScalarSlots>));
 namespace types_pins {
 namespace fr = ::foundation::reflect;
 
-static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<ScalarType>, 20>{
+static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<ScalarType>, 21>{
     {ScalarType::Byte, 0},
     {ScalarType::Char, 1},
     {ScalarType::Short, 2},
@@ -207,6 +207,7 @@ static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_
     {ScalarType::Float8_e4m3fnuz, 26},
     {ScalarType::Float8_e8m0fnu, 44},
     {ScalarType::Float4_e2m1fn_x2, 45},
+    {ScalarType::Float8_e5m3fnu, 47},
     {ScalarType::Undefined, -1},
 }));
 

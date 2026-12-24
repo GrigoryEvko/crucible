@@ -25,9 +25,13 @@
 #include <crucible/TraceRing.h>
 #include <crucible/Types.h>
 #include <fixy/Core.h>
+#include <fixy/Protocol.h>
+#include <foundation/reflect/EnumName.h>
 #include <foundation/reflect/Mix.h>
 
+#include <cstddef>
 #include <cstdint>
+#include <utility>
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -252,6 +256,55 @@ void test_undefined_dtype_keeps_each_field() {
     ::fixy::check::pass(kTest, "  test_undefined_dtype_keeps_each_field: PASSED\n");
 }
 
+// The byte of each element type in the word of a tensor, which the content hash
+// of a region folds, and in the image of a tensor, which the store holds.  Both
+// are the value of the enumerator.  So a new enumerator leaves the bytes of each
+// other one, and a changed value makes each stored region stale.
+void test_element_type_bytes() {
+    struct ElementTypeByte {
+        ScalarType dtype = ScalarType::Undefined;
+        uint8_t byte = 0;
+    };
+    constexpr ::fixy::FixedArray<ElementTypeByte, 21> kBytes{
+        ElementTypeByte{ScalarType::Byte, 0x00},
+        ElementTypeByte{ScalarType::Char, 0x01},
+        ElementTypeByte{ScalarType::Short, 0x02},
+        ElementTypeByte{ScalarType::Int, 0x03},
+        ElementTypeByte{ScalarType::Long, 0x04},
+        ElementTypeByte{ScalarType::Half, 0x05},
+        ElementTypeByte{ScalarType::Float, 0x06},
+        ElementTypeByte{ScalarType::Double, 0x07},
+        ElementTypeByte{ScalarType::ComplexHalf, 0x08},
+        ElementTypeByte{ScalarType::ComplexFloat, 0x09},
+        ElementTypeByte{ScalarType::ComplexDouble, 0x0A},
+        ElementTypeByte{ScalarType::Bool, 0x0B},
+        ElementTypeByte{ScalarType::BFloat16, 0x0F},
+        ElementTypeByte{ScalarType::Float8_e5m2, 0x17},
+        ElementTypeByte{ScalarType::Float8_e4m3fn, 0x18},
+        ElementTypeByte{ScalarType::Float8_e5m2fnuz, 0x19},
+        ElementTypeByte{ScalarType::Float8_e4m3fnuz, 0x1A},
+        ElementTypeByte{ScalarType::Float8_e8m0fnu, 0x2C},
+        ElementTypeByte{ScalarType::Float4_e2m1fn_x2, 0x2D},
+        ElementTypeByte{ScalarType::Float8_e5m3fnu, 0x2F},
+        ElementTypeByte{ScalarType::Undefined, 0xFF},
+    };
+    static_assert(::foundation::reflect::enum_count<ScalarType> == 21, "each element type has a row of kBytes");
+    for (const ElementTypeByte& row : kBytes) {
+        crucible::TensorMeta meta = device_matrix();
+        meta.dtype = row.dtype;
+        CRUCIBLE_TEST_ASSERT(kTest, packed_fields_of(meta) == (0x0000300202030100ULL | row.byte)
+                                        && "the byte of an element type moved in the word of a tensor");
+        const crucible::TensorMeta& written = meta;
+        const auto image = ::fixy::build_fixed_array<std::byte, ::fixy::encoded_size_v<crucible::TensorMeta>>(
+            [&written](auto run) noexcept { ::fixy::encode(written, std::move(run)); });
+        // The image starts with eight sizes and eight strides of eight bytes,
+        // and then the byte of the rank.
+        CRUCIBLE_TEST_ASSERT(kTest, image.at(::fixy::index<129>()) == std::byte{row.byte}
+                                        && "the byte of an element type moved in the image of a tensor");
+    }
+    ::fixy::check::pass(kTest, "  test_element_type_bytes: PASSED\n");
+}
+
 // The placement word of the overflow digest: the word of a tensor with no rank
 // field.  The digest folds the rank, each extent and stride, and then the
 // placement word with the storage offset.
@@ -425,6 +478,7 @@ int main() {
     test_numerics_policy_word();
     test_tensor_word();
     test_undefined_dtype_keeps_each_field();
+    test_element_type_bytes();
     test_overflow_placement_word();
     test_guard_header_word();
     test_guard_depth_saturates_below_the_marks();
