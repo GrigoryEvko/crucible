@@ -54,6 +54,8 @@
 #include <foundation/core/Keyed.h>
 #include <foundation/core/MemoryRuns.h>
 #include <foundation/core/Paired.h>
+#include <foundation/core/RecallGate.h>
+#include <foundation/core/RecallSlots.h>
 #include <foundation/core/Seat.h>
 #include <foundation/core/StreamLines.h>
 #include <foundation/core/TurnLines.h>
@@ -415,6 +417,32 @@ using DialogLines = foundation::core::TurnLines<std::uint64_t>;
 [[gnu::used]] fixy::Option<std::uint64_t> turn_poll(DialogLines const& lines,
                                                     foundation::core::TurnCount turn) noexcept {
     return lines.poll(turn);
+}
+
+// ── The slots that a second thread can recall ───────────────────────────────
+
+struct RecalledWord final {
+    std::uint64_t value = 0;
+};
+using RecalledBin = foundation::core::RecallSlots<foundation::core::Ref<RecalledWord>, 1>;
+
+[[gnu::used]] fixy::Option<fixy::Ref<RecalledWord>> recall_slot_take(RecalledBin& bin) noexcept {
+    return bin.take(fixy::index<0>());
+}
+
+[[gnu::used]] fixy::Option<fixy::Ref<RecalledWord>> recall_slot_put(RecalledBin& bin,
+                                                                    fixy::Ref<RecalledWord> word) noexcept {
+    return bin.put(fixy::index<0>(), word);
+}
+
+// Plain state behind a gate.
+struct RecalledCount final {
+    foundation::core::RecallGate<> gate{};
+    std::uint64_t held = 0;
+};
+
+[[gnu::used]] bool recall_gate_own(RecalledCount& count) noexcept {
+    return count.gate.own([&count]() noexcept { ++count.held; });
 }
 
 using dialog_probe::DialogOwner;
@@ -4231,6 +4259,56 @@ struct RawFound final {
 
 [[gnu::used]] RawFound turn_poll_raw(RawTurnLines const& lines, std::uint64_t turn) noexcept {
     return load_place_raw(lines.polled, turn);
+}
+
+// One slot with the two marks of its gate, and a count behind such marks.  The mark of the
+// owner is a release store, a barrier of the compiler, and the acquire load of the other mark.
+struct RawRecalledBin final {
+    std::atomic<RecalledWord*> slot{nullptr};
+    std::atomic<std::uint32_t> inside{0};
+    std::atomic<std::uint32_t> closed{0};
+};
+struct RawRecalledCount final {
+    std::atomic<std::uint32_t> inside{0};
+    std::atomic<std::uint32_t> closed{0};
+    std::uint64_t held = 0;
+};
+[[gnu::always_inline]] inline bool enter_raw(std::atomic<std::uint32_t>& inside,
+                                             std::atomic<std::uint32_t> const& closed) noexcept {
+    inside.store(1, std::memory_order_release);
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    return closed.load(std::memory_order_acquire) == 0;
+}
+
+[[gnu::used]] RecalledWord* recall_slot_take_raw(RawRecalledBin& bin) noexcept {
+    RecalledWord* held = nullptr;
+    if (enter_raw(bin.inside, bin.closed)) [[likely]] {
+        held = bin.slot.load(std::memory_order_acquire);
+        if (held != nullptr) [[likely]]
+            bin.slot.store(nullptr, std::memory_order_release);
+    }
+    bin.inside.store(0, std::memory_order_release);
+    return held;
+}
+
+[[gnu::used]] RecalledWord* recall_slot_put_raw(RawRecalledBin& bin, RecalledWord& word) noexcept {
+    RecalledWord* refused = &word;
+    if (enter_raw(bin.inside, bin.closed)) [[likely]] {
+        if (bin.slot.load(std::memory_order_acquire) == nullptr) [[likely]] {
+            bin.slot.store(&word, std::memory_order_release);
+            refused = nullptr;
+        }
+    }
+    bin.inside.store(0, std::memory_order_release);
+    return refused;
+}
+
+[[gnu::used]] bool recall_gate_own_raw(RawRecalledCount& count) noexcept {
+    bool const is_open = enter_raw(count.inside, count.closed);
+    if (is_open) [[likely]]
+        ++count.held;
+    count.inside.store(0, std::memory_order_release);
+    return is_open;
 }
 
 // The send of the asker by hand: its count of the messages, the words that the next looks

@@ -588,6 +588,20 @@ PROBES: tuple[Probe, ...] = (
     ),
     Probe("turn_poll", "a poll of a dialog is the acquire load of the turn, one compare and the load of the item"),
     Probe(
+        "recall_slot_take",
+        "a take of a slot that a second thread can recall is two loads, two stores of the mark of the owner and the "
+        "store of the empty slot, with no locked instruction",
+    ),
+    Probe(
+        "recall_slot_put",
+        "a put into such a slot is two loads, two stores of the mark of the owner and the store of the value, with no "
+        "locked instruction",
+    ),
+    Probe(
+        "recall_gate_own",
+        "a use of the state behind a gate is one load and two stores of the mark of the owner around the body",
+    ),
+    Probe(
         "dialog_send",
         "the send of a side of a dialog is its publish, the request for the lines of the next message and the step of "
         "its own count, with the check of the turn of the side.  The proof of the side costs no instruction",
