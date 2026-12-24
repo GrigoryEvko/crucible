@@ -675,7 +675,6 @@ struct ScalarArgs<true> {
 
     StoredScalars inline_scalars{};
     uint32_t count = 0;
-    uint64_t digest = kOverflowSeed;
     crucible::ScalarTail tail{};
     uint32_t folded_data = 0;
     // The arguments that can hold a tensor with no record (is_hiding_slot).
@@ -684,38 +683,79 @@ struct ScalarArgs<true> {
     // folds.
     ListShape lists{};
 
-    // Always inline: the recording path pushes each scalar of an op, and the
-    // compiler else makes a call of it in some units and not in others.
+    // Pushes one scalar.  A scalar below the last inline slot only takes its
+    // slot, and this arm is inline in each unit, because the recording path
+    // pushes each scalar of an op.  Each other scalar, and an opaque one, goes
+    // to push_past_.  An absent argument has the tag of an opaque one and a
+    // value that is not negative, so it stays on the inline arm.
     CRUCIBLE_INLINE void push(int64_t value, crucible::ScalarType2 tag, crucible::ScalarRole role) noexcept {
-        // An absent argument has the same tag and a value that is not negative,
-        // so it costs one compare more.
-        if (tag == crucible::ScalarType2::NONE && is_opaque_slot(value)) [[unlikely]]
-            count_hidden_(value);
-        const bool can_go_into_digest = count >= uint32_t{kCapacity} - 1;
-        const bool is_data = role == crucible::ScalarRole::DATA;
-        bool is_value_bound = is_data && !can_go_into_digest;
-        if (can_go_into_digest) [[unlikely]]
-            is_value_bound = push_tail_(value, tag, role);
+        const bool is_opaque = tag == crucible::ScalarType2::NONE && is_opaque_slot(value);
+        if (count >= kDigestStart || is_opaque) [[unlikely]] {
+            push_past_(value, tag, role);
+            return;
+        }
         inline_scalars.push(value, tag, role);
-        // One combine for each scalar, over two words.  The step word holds
-        // the position in its high 32 bits and the tag in its low 8 bits.
-        // The value word is the 64 bits of the value, or 0 for a bound value.
-        // No bit of the step word shares a bit of the value word, so the pair
-        // of words is injective over (position, tag, value): two scalars that
-        // differ only in the tag give two step words.  The odd multiply is a
-        // bijection of the step word, and it does not wait for the state, so
-        // the chain of the state holds one xor and one combine.
-        const uint64_t step = (uint64_t{count} << 32) | uint64_t{::fixy::bit_cast<uint8_t>(tag)};
-        digest = ::foundation::reflect::combine_ids(digest ^ (step * kStepMix),
-                                                    is_value_bound ? 0 : static_cast<uint64_t>(value));
+        ++count;
+    }
+
+    // The digest of the scalars.  Only an entry that overflows reads it
+    // (write_scalar_slots).  Linear in the inline slots.
+    [[nodiscard]] uint64_t digest() const noexcept { return count > kDigestStart ? digest_ : fold_inline_(); }
+
+private:
+    // The position from which on a scalar can go into the digest slot.  Below
+    // it, each scalar stays inline in each entry.  So the digest folds these
+    // scalars from their slots, when a scalar past them comes or when an entry
+    // overflows by its tensors alone.
+    static constexpr uint32_t kDigestStart = uint32_t{kCapacity} - 1;
+
+    // The digest after the fold of one scalar: one combine over two words.  The
+    // step word holds the position in its high 32 bits and the tag in its low 8
+    // bits.  The value word is the 64 bits of the value, or 0 for a bound value.
+    // No bit of the step word shares a bit of the value word, so the pair of
+    // words is injective over (position, tag, value): two scalars that differ
+    // only in the tag give two step words.  The odd multiply is a bijection of
+    // the step word.
+    [[nodiscard]] static uint64_t fold_(uint64_t digest, uint32_t position, crucible::ScalarType2 tag, int64_t value,
+                                        bool is_value_bound) noexcept {
+        const uint64_t step = (uint64_t{position} << 32) | uint64_t{::fixy::bit_cast<uint8_t>(tag)};
+        const uint64_t value_word = is_value_bound ? 0 : ::fixy::bit_cast<uint64_t>(value);
+        return ::foundation::reflect::combine_ids(digest ^ (step * kStepMix), value_word);
+    }
+
+    // The digest of the inline scalars below kDigestStart.  A data scalar folds
+    // no value, because the replay binds it from its slot.
+    [[nodiscard, gnu::noinline, gnu::noclone]] uint64_t fold_inline_() const noexcept {
+        uint64_t digest = kOverflowSeed;
+        for (const ::fixy::Index<crucible::kScalarSlots> index : ::fixy::IndexRange<crucible::kScalarSlots>{}) {
+            const uint32_t position = ::fixy::narrow<uint32_t>(index.raw()).expect("an inline slot is below five");
+            if (position >= count || position >= kDigestStart) break;
+            const crucible::ScalarType2 tag = ::fixy::enum_from_field<crucible::ScalarType2, crucible::kScalarTypeBits>(
+                inline_scalars.tags >> (crucible::kScalarTypeBits * position));
+            const bool is_data = inline_scalars.data.role(ScalarSlot{index}) == crucible::ScalarRole::DATA;
+            digest = fold_(digest, position, tag, inline_scalars.values.at(index), is_data);
+        }
+        return digest;
+    }
+
+    // Pushes an opaque scalar, or a scalar at kDigestStart or past it, which
+    // goes into the tail and into the digest.  One shared function, and no copy
+    // in each kernel.  It is not cold: a convolution pushes seven scalars.
+    [[gnu::noinline, gnu::noclone]] void push_past_(int64_t value, crucible::ScalarType2 tag,
+                                                    crucible::ScalarRole role) noexcept {
+        if (tag == crucible::ScalarType2::NONE && is_hiding_slot(value))
+            hidden_tensors = ::fixy::saturating_add(hidden_tensors, uint32_t{1});
+        if (count >= kDigestStart) {
+            if (count == kDigestStart) digest_ = fold_inline_();
+            const bool is_value_bound = push_tail_(value, tag, role);
+            digest_ = fold_(digest_, count, tag, value, is_value_bound);
+        }
+        inline_scalars.push(value, tag, role);
         count = ::fixy::saturating_add(count, uint32_t{1});
     }
 
-private:
-    // Counts the argument of an opaque slot when it can hold a tensor.
-    [[gnu::cold]] void count_hidden_(int64_t value) noexcept {
-        if (is_hiding_slot(value)) hidden_tensors = ::fixy::saturating_add(hidden_tensors, uint32_t{1});
-    }
+    // The digest of each scalar, for more than kDigestStart scalars.
+    uint64_t digest_ = kOverflowSeed;
 
     // Puts a scalar at the position count into the tail, with the role of a
     // data scalar or of a structural scalar.  Gives true when the tail took
@@ -723,7 +763,7 @@ private:
     // scalar that finds the tail full or its position past kMaxTailPosition
     // counts in folded_data.  A structural scalar gives false in each case,
     // because the digest folds its value.
-    [[gnu::cold]] bool push_tail_(int64_t value, crucible::ScalarType2 tag, crucible::ScalarRole role) noexcept {
+    [[nodiscard]] bool push_tail_(int64_t value, crucible::ScalarType2 tag, crucible::ScalarRole role) noexcept {
         const bool is_data = role == crucible::ScalarRole::DATA;
         if (count > kMaxTailPosition) {
             if (is_data) folded_data = ::fixy::saturating_add(folded_data, uint32_t{1});
@@ -913,7 +953,7 @@ inline void write_scalar_slots(crucible::TraceRing::Entry& entry, ScalarArgs<tru
     const bool overflows = overflows_slots(scalars, tensors);
     if (overflows) [[unlikely]] {
         const uint16_t digest_slot = ::fixy::min(stored, static_cast<uint16_t>(kInlineScalars - 1));
-        uint64_t digest = ::foundation::reflect::combine_ids(scalars.digest, scalars.count);
+        uint64_t digest = ::foundation::reflect::combine_ids(scalars.digest(), scalars.count);
         digest = ::foundation::reflect::combine_ids(digest, tensors.digest());
         digest = ::foundation::reflect::combine_ids(digest, tensors.inputs());
         entry.scalar_values.set(

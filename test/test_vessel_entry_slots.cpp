@@ -1209,11 +1209,39 @@ void test_digest_tells_two_tags_of_one_value_apart() {
             floating.push(kValue, is_probe ? ScalarType2::FLOAT : ScalarType2::INT, kStructural);
             shifted_integer.push(is_probe ? kValue ^ kTagInTopByte : kValue, ScalarType2::INT, kStructural);
         }
-        CRUCIBLE_FATAL_INVARIANT(integer.digest != floating.digest && "the tag alone moves the digest");
-        CRUCIBLE_FATAL_INVARIANT(floating.digest != shifted_integer.digest
+        CRUCIBLE_FATAL_INVARIANT(integer.digest() != floating.digest() && "the tag alone moves the digest");
+        CRUCIBLE_FATAL_INVARIANT(floating.digest() != shifted_integer.digest()
                                  && "a tag in the top byte of the value is not the tag");
     }
     ::fixy::check::pass(kTest, "  test_digest_tells_two_tags_of_one_value_apart: PASSED\n");
+}
+
+// The digest is the fold of each scalar in order, also when the push of an
+// inline scalar folds nothing.  The fold here states the rule on its own: the
+// step word of the position and the tag, then the value, or 0 for a data scalar
+// whose value the replay binds.  Each data scalar of this test is bound: the
+// first four stay inline, and the tail takes each later one.
+void test_digest_folds_each_scalar_in_order() {
+    constexpr uint32_t kMost = 9;
+    for (uint32_t pattern = 0; pattern < (uint32_t{1} << kMost); ++pattern) {
+        ScalarArgs<true> scalars{};
+        uint64_t expected = crucible::vessel::kOverflowSeed;
+        for (uint32_t position = 0; position < kMost; ++position) {
+            CRUCIBLE_FATAL_INVARIANT(scalars.digest() == expected && scalars.count == position);
+            const bool is_data = ((pattern >> position) & 1U) != 0;
+            // The two low bits name each of the four tags in turn.
+            const ScalarType2 tag =
+                is_data ? ScalarType2::FLOAT
+                        : ::fixy::enum_from_field<ScalarType2, crucible::kScalarTypeBits>(pattern + position);
+            const int64_t value = int64_t{0x1111} * (position + 1);
+            scalars.push(value, tag, is_data ? kData : kStructural);
+            const uint64_t step = (uint64_t{position} << 32) | uint64_t{::fixy::bit_cast<uint8_t>(tag)};
+            expected = ::foundation::reflect::combine_ids(expected ^ (step * ScalarArgs<true>::kStepMix),
+                                                          is_data ? 0 : ::fixy::bit_cast<uint64_t>(value));
+        }
+        CRUCIBLE_FATAL_INVARIANT(scalars.digest() == expected && scalars.folded_data == 0);
+    }
+    ::fixy::check::pass(kTest, "  test_digest_folds_each_scalar_in_order: PASSED\n");
 }
 
 }  // namespace
@@ -1224,6 +1252,7 @@ int main() {
     test_scalar_count_reaches_the_digest();
     test_tag_tells_an_integer_from_a_double();
     test_digest_tells_two_tags_of_one_value_apart();
+    test_digest_folds_each_scalar_in_order();
     test_absent_optional_takes_a_slot();
     test_absent_slot_holds_the_place();
     test_text_slot_holds_the_text();
