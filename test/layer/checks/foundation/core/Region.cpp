@@ -140,13 +140,23 @@ static_assert(!copy_accepts<View<int, 4>, View<int>>);
 static_assert(!copy_accepts<View<int const>, View<int const>>);
 static_assert(!copy_accepts<View<int>, View<long>>);
 
-// fill writes an element of one byte with one memset when decode reads the
-// byte as the whole value.  A wider element, a bit-field and an empty class
-// keep the loop.
+// fill writes an element of one byte as its byte when decode reads the byte as
+// the whole value.  A wider element, a bit-field and an empty class keep the
+// loop, so their fill takes no store fact.
 static_assert(detail::ByteFillElement<std::uint8_t> && detail::ByteFillElement<char> && detail::ByteFillElement<bool>);
 static_assert(detail::ByteFillElement<Shade> && detail::ByteFillElement<std::byte> && detail::ByteFillElement<Tint>);
 static_assert(!detail::ByteFillElement<std::uint16_t> && !detail::ByteFillElement<Record>);
 static_assert(!detail::ByteFillElement<Halves> && !detail::ByteFillElement<Empty>);
+template <class Dst, class Value, class Fact>
+constexpr bool fill_takes_fact =
+    requires(Dst dst, Value const& value, Fact fact) { fill(std::move(dst), value, fact); };
+static_assert(fill_takes_fact<View<std::uint8_t>, std::uint8_t, StoreFact<::foundation::os::StoreClass::past_caches>>);
+static_assert(fill_takes_fact<View<bool, 4>, bool, StoreFact<::foundation::os::StoreClass::through_caches>>);
+static_assert(
+    fill_takes_fact<View<std::uint32_t>, std::uint32_t, StoreFact<::foundation::os::StoreClass::by_start_fact>>);
+static_assert(
+    !fill_takes_fact<View<std::uint32_t>, std::uint32_t, StoreFact<::foundation::os::StoreClass::past_caches>>);
+static_assert(!fill_takes_fact<View<std::uint8_t>, std::uint8_t, bool>);
 
 // The windows in a constant evaluation, over one constant object, which is
 // a run of one element.

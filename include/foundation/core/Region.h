@@ -178,6 +178,7 @@
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Equatable.h>
 #include <foundation/core/Index.h>
+#include <foundation/core/MemoryCalls.h>
 #include <foundation/core/MemoryFacts.h>
 #include <foundation/core/MemoryRuns.h>
 #include <foundation/core/Owner.h>
@@ -3602,46 +3603,113 @@ void update_each(ViewMut<T, Brand, Extent> dst, Op op, Inputs const&... inputs) 
 
 namespace detail {
 
-// An element that fill() writes with one memset: an element of one byte
-// that decode reads as one byte.  decode refuses a padding bit and a
-// bit-field.  An empty class has one byte of padding and no value, so the
-// guard also refuses it by name.
+// An element that fill() writes as its byte: an element of one byte that decode
+// reads as one byte.  decode refuses a padding bit and a bit-field.  An empty
+// class has one byte of padding and no value, so the guard also refuses it by
+// name.
 template <class T>
 concept ByteFillElement = sizeof(T) == 1 && !std::is_empty_v<T> && DecodableFrom<std::uint8_t, T>;
 
+// The stores that a fill of T can take.  A fill of bytes takes each class.  A
+// fill of a wider element is a loop of its element, so it takes no store fact.
+template <class T, ::foundation::os::StoreClass Store>
+concept FillStores = ByteFillElement<T> || Store == ::foundation::os::StoreClass::by_start_fact;
+
+inline namespace CRUCIBLE_SIMD_TARGET {
+
+// The loop of a fill of a wider element, in the caller and as one body for each
+// type.  Complexity: O(count).
+template <class T>
+CRUCIBLE_INLINE constexpr void fill_elements_(T* first, std::size_t count, T const& value) noexcept {
+    for (std::size_t position = 0; position != count; ++position)
+        first[position] = value;
+}
+template <class T>
+[[gnu::noinline]] void fill_elements_out_(T* first, std::size_t count, T value) noexcept {
+    fill_elements_(first, count, value);
+}
+
+// True when GCC knows that each byte of value is the same byte, such as a zero
+// or the word of a mark whose bits are all one.  A fill of such a value is a fill
+// of its bytes.
+template <class T>
+[[nodiscard]] CRUCIBLE_INLINE bool is_known_byte_value_(T const& value) noexcept {
+    if constexpr (sizeof(T) == 2 || sizeof(T) == 4 || sizeof(T) == 8) {
+        using Word = std::conditional_t<sizeof(T) == 2, std::uint16_t,
+                                        std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>>;
+        Word const image = __builtin_bit_cast(Word, value);
+        std::uint64_t const each_byte = (image & 0xFFU) * (std::uint64_t{static_cast<Word>(~Word{0})} / 0xFFU);
+        return ::foundation::os::detail::is_known_bits_(image) && image == each_byte;
+    } else {
+        return false;
+    }
+}
+
+}  // namespace CRUCIBLE_SIMD_TARGET
+
 }  // namespace detail
 
-// Writes value into each element of dst.  For an element of one byte, the
-// fill is one memset of the byte of value.  GCC gives the memset builtin
-// the rule nonnull-if-nonzero, so an empty View with a null pointer needs
-// no test.  A constant evaluation and each other element keep the loop.
-// The element is trivially copyable, and its byte is a value of the
-// element, so the write of the byte is an assignment.  -Wclass-memaccess
-// refuses a memset through a pointer to a class with a member initializer,
-// so the call gives the builtin a void*.
-template <class T, std::size_t Extent>
-    requires FillElement<T>
-constexpr void fill(View<T, Extent> dst, std::type_identity_t<T> const& value) noexcept {
+inline namespace CRUCIBLE_SIMD_TARGET {
+
+// Writes value into each element of dst.  The fill of an element of one byte is
+// the fill of its bytes, with the stores of a store fact
+// (foundation/core/MemoryFacts.h).  The element is trivially copyable, and its
+// byte is a value of the element, so the write of the byte is an assignment.
+//
+// A fill of at most sixteen chunks whose count GCC knows stands in line in the
+// caller, and so does the call of memset for a longer fill of bytes or of a
+// value whose bytes GCC knows to be one byte, such as a zero.  Each other fill is
+// one call of a body for its type, because its loop would put about a hundred
+// instructions into each caller.  An empty View writes nothing.  Complexity:
+// O(dst.size()).
+template <class T, std::size_t Extent, ::foundation::os::StoreClass Store = ::foundation::os::StoreClass::by_start_fact>
+    requires FillElement<T> && detail::FillStores<T, Store>
+CRUCIBLE_INLINE constexpr void fill(View<T, Extent> dst, std::type_identity_t<T> const& value,
+                                    StoreFact<Store> /*stores*/ = {}) noexcept {
+    T* const first = first_of_(detail::BaseLayerRead{}, dst);
+    std::size_t const count = dst.size();
     if constexpr (detail::ByteFillElement<T>) {
-        if !consteval {
-            std::uint8_t const byte = decode<std::uint8_t>(value).expect("decode gives a byte for each value");
-            __builtin_memset(static_cast<void*>(first_of_(detail::BaseLayerRead{}, dst)), byte, dst.size());
-            return;
+        ::foundation::os::fill_run<Store>(first, value, count);
+    } else if consteval {
+        detail::fill_elements_(first, count, value);
+    } else {
+        std::size_t const size = count * sizeof(T);
+        if (::foundation::os::detail::is_known_count_(size)
+            && size <= ::foundation::os::detail::kKnownRunBytes<Store>) {
+            detail::fill_elements_(first, count, value);
+        } else if (detail::is_known_byte_value_(value)) {
+            unsigned char const byte =
+                __builtin_bit_cast(::foundation::os::detail::ByteImage<sizeof(T)>, value).bytes[0];
+            ::foundation::os::fill_run(::foundation::os::detail::bytes_of_run_(first), byte, size);
+        } else {
+            detail::fill_elements_out_(first, count, value);
         }
-    }
-    for (T& element : dst) {
-        element = value;
     }
 }
 
 // Writes value into each element of the run of dst, as fill(View, value)
 // does.  The door takes the ViewMut by value, as copy and write_each do, so
 // a body that writes more after the fill gives it through reborrow.
-template <class T, class Brand, std::size_t Extent>
-    requires FillElement<T>
-constexpr void fill(ViewMut<T, Brand, Extent> dst, std::type_identity_t<T> const& value) noexcept {
-    ::foundation::core::fill(detail::run_of_(dst), value);
+template <class T, class Brand, std::size_t Extent,
+          ::foundation::os::StoreClass Store = ::foundation::os::StoreClass::by_start_fact>
+    requires FillElement<T> && detail::FillStores<T, Store>
+CRUCIBLE_INLINE constexpr void fill(ViewMut<T, Brand, Extent> dst, std::type_identity_t<T> const& value,
+                                    StoreFact<Store> stores = {}) noexcept {
+    ::foundation::core::fill(detail::run_of_(dst), value, stores);
 }
+
+}  // namespace CRUCIBLE_SIMD_TARGET
+
+// A store fact of a fill of a wider element binds to one of these two overloads,
+// so the refusal gives its reason.
+template <class T, std::size_t Extent, ::foundation::os::StoreClass Store>
+    requires(FillElement<T> && !detail::FillStores<T, Store>)
+void fill(View<T, Extent> dst, std::type_identity_t<T> const& value, StoreFact<Store> stores) =
+    delete("a store fact names the stores of a fill of bytes, and a fill of a wider element is a loop of its element");
+template <class T, class Brand, std::size_t Extent, ::foundation::os::StoreClass Store>
+    requires(FillElement<T> && !detail::FillStores<T, Store>)
+void fill(ViewMut<T, Brand, Extent> const& dst, std::type_identity_t<T> const& value, StoreFact<Store> stores) =
+    delete("a store fact names the stores of a fill of bytes, and a fill of a wider element is a loop of its element");
 
 // A fill of an element that the byte doors refuse binds to one of these two
 // overloads, as for copy.

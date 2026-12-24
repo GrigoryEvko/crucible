@@ -8137,6 +8137,9 @@ foundation_neg_compile_test(neg_core_copy_stream_from_view
 foundation_neg_compile_test(neg_core_copy_stream_within_run
   "neg_core_copy_stream_within_run\\.cpp:14:[0-9]+: error: use of deleted function .void foundation::core::copy_within\\(ViewMut<T, Brand, Extent>&, CopySource, ElementCount, CopyTarget, StoreFact<Store>\\)"
   "a store fact needs two runs apart, and two windows of one run can overlap")
+foundation_neg_compile_test(neg_core_fill_stream_of_words
+  "neg_core_fill_stream_of_words\\.cpp:10:[0-9]+: error: use of deleted function .void foundation::core::fill\\(View<T, Extent>, std::type_identity_t<_T1>&, StoreFact<Store>\\)"
+  "a store fact names the stores of a fill of bytes, and a fill of a wider element is a loop of its element")
 foundation_neg_compile_test(neg_core_copy_store_class_from_bool
   "neg_core_copy_store_class_from_bool\\.cpp:13:[0-9]+: error: no matching function for call to .copy\\("
   "types .foundation::core::StoreFact<Store>. and .bool. have incompatible cv-qualifiers|mismatched types .foundation::core::StoreFact<Store>. and .bool.")

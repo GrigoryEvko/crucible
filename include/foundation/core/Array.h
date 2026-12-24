@@ -1448,7 +1448,7 @@ public:
     // reflection reads, also for an array that no code copies.
     template <CopyKind Kind = copy_kind_v<T>>
         requires(Kind == CopyKind::byte_copy)
-    constexpr void fill(this Owner& self, T const& value) noexcept {
+    CRUCIBLE_INLINE constexpr void fill(this Owner& self, T const& value) noexcept {
         ::foundation::core::fill(run_of_(self), value);
     }
     template <CopyKind Kind = copy_kind_v<T>>

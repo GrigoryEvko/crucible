@@ -101,10 +101,10 @@ if(CMAKE_BUILD_TYPE MATCHES "Release")
   crucible_script_test(NAME constant_copy_overlaps
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_constant_copy.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
 
-  # The doors that copy a run.  run_doors.cpp holds one call of each door.  The
-  # check compiles it with its own command and holds the count of the
-  # instructions of each one: a copy of a small fixed extent stands in line, and
-  # each other copy is one call of the function that its facts name
+  # The doors that copy and fill a run.  run_doors.cpp holds one call of each
+  # door.  The check compiles it with its own command and holds the count of the
+  # instructions of each one: a copy and a fill of a small fixed extent stand in
+  # line, and each other one is one call of the function that its facts name
   # (test/shape/check_run_doors.py).
   crucible_script_test(NAME run_door_shapes
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_run_doors.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})

@@ -99,6 +99,11 @@ equate_bytes_out_(unsigned char const* left, unsigned char const* right, std::si
     return __builtin_constant_p(__builtin_bswap64(count));
 }
 
+// The same question about the bits of a value of at most eight bytes.
+[[nodiscard, gnu::always_inline]] inline bool is_known_bits_(std::uint64_t bits) noexcept {
+    return is_known_count_(bits);
+}
+
 // True when the size bytes at left and at right are the same.  For a short count that
 // GCC knows, the compare is some units in line, and each unit of a literal is a
 // constant of its compare.  The answer is right for each other count too.

@@ -1,11 +1,13 @@
-// The probes of the doors that copy a run.
+// The probes of the doors that copy and fill a run.
 //
 // test/shape/check_run_doors.py compiles this unit with its own command of the
 // compile database, and it reads the calls and the count of the instructions of
-// each probe below.  A probe is one call of one door.  A copy of a small fixed
-// extent stands in line, so its probe holds no call.  Each other copy is one call
-// of the function that its facts name: memmove for two runs that can overlap, and
-// a body of foundation/core/MemoryBodies.h for two runs apart.
+// each probe below.  A probe is one call of one door.  A copy and a fill of a
+// small fixed extent stand in line, so their probes hold no call.  Each other copy
+// is one call of the function that its facts name: memmove for two runs that can
+// overlap, and a body of foundation/core/MemoryBodies.h for two runs apart.  Each
+// other fill is one call too: memset, a body of that header, or the loop of a
+// wider element in a function of its own.
 //
 // Each probe takes its runs and its holders as parameters, so the optimizer
 // cannot fold them into the code.  Each probe is [[gnu::used]] and
@@ -28,6 +30,7 @@ using ::foundation::core::copy;
 using ::foundation::core::CopySource;
 using ::foundation::core::CopyTarget;
 using ::foundation::core::ElementCount;
+using ::foundation::core::fill;
 using ::foundation::core::FixedArray;
 using ::foundation::core::FixedHeapArray;
 using ::foundation::core::Keyed;
@@ -114,6 +117,29 @@ using HeapTarget = Keyed<FixedHeapArray<std::uint64_t, 512>, TargetBrand>;
 [[gnu::used, gnu::noinline]] static void put_run_into_lease(::foundation::core::WriteLease<std::uint64_t>& lease,
                                                             View<std::uint64_t const> source) noexcept {
     lease.put_run(source);
+}
+
+// The fill of bytes, of a small run of words, of a run of words with a value that
+// GCC knows to be zero, and of a run of words with a value that only the run knows.
+[[gnu::used, gnu::noinline]] static void fill_bytes(View<std::uint8_t> target, std::uint8_t value) noexcept {
+    fill(target, value);
+}
+
+[[gnu::used, gnu::noinline]] static void fill_bytes_past_caches(View<std::uint8_t> target,
+                                                                std::uint8_t value) noexcept {
+    fill(target, value, ::foundation::core::past_caches);
+}
+
+[[gnu::used, gnu::noinline]] static void fill_small_words(View<std::uint64_t, 8> target, std::uint64_t value) noexcept {
+    fill(target, value);
+}
+
+[[gnu::used, gnu::noinline]] static void fill_words_with_zero(View<std::uint64_t> target) noexcept {
+    fill(target, std::uint64_t{0});
+}
+
+[[gnu::used, gnu::noinline]] static void fill_words(View<std::uint64_t> target, std::uint64_t value) noexcept {
+    fill(target, value);
 }
 
 }  // namespace crucible::shape

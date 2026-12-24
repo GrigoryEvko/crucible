@@ -1,4 +1,4 @@
-"""Compile the probes of the doors that copy a run, and check their calls and their counts of instructions.
+"""Compile the probes of the doors that copy and fill a run, and check their calls and their counts of instructions.
 
 usage: check_run_doors.py BUILD_DIR SOURCE_ROOT
 
@@ -39,7 +39,7 @@ GIVEN_UP = "foundation::core::detail::report_given_up_run_"
 
 @dataclass(frozen=True, slots=True)
 class Door:
-    """The row of one probe: its name, the most instructions that it holds, and the one function that it calls."""
+    """The row of one probe: its name, the most instructions that it holds, and a part of the name of its one callee."""
 
     name: str
     limit: int
@@ -61,6 +61,11 @@ DOORS = (
     Door("copy_window_into_array", 19, "memmove"),
     Door("copy_prefix_into_array", 19, "memmove"),
     Door("put_run_into_lease", 25, "memmove"),
+    Door("fill_bytes", 5, "memset"),
+    Door("fill_bytes_past_caches", 5, BODIES + "fill_past_caches_out_"),
+    Door("fill_small_words", 8),
+    Door("fill_words_with_zero", 4, "memset"),
+    Door("fill_words", 2, "::fill_elements_out_<"),
 )
 
 
@@ -80,7 +85,7 @@ def problems_of(codes: dict, door: Door) -> list[str]:
         return [f"the object of {PROBE_UNIT} holds no function {door.name}"]
     count, callees = shape_of(code)
     problems = [f"{door.name}: {count} instructions, above the limit of {door.limit}"] if count > door.limit else []
-    is_one_call = door.callee is not None and len(callees) == 1 and callees[0].startswith(door.callee)
+    is_one_call = door.callee is not None and len(callees) == 1 and door.callee in callees[0]
     if callees and not is_one_call or not callees and door.callee is not None:
         problems.append(f"{door.name}: the calls are {callees or 'none'}, and the row claims {door.callee or 'none'}")
     return problems

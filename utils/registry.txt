@@ -112,7 +112,7 @@ path test/shape/check_frames.py | a test of the frames of the entry blocks of th
 path test/shape/check_fresh_push.py | a test of the loads of a push of an item that its caller built right before, as a C++ test executable is.  It is outside the utils system
 path test/shape/check_heap_door_link.py | a test of the link that holds the two bodies of the allocation door, which must fail, as a C++ test executable is.  It is outside the utils system
 path test/shape/check_hot_sections.py | a test of the section of each hot function of the product, which must not be the section of the cold code, as a C++ test executable is.  It is outside the utils system
-path test/shape/check_run_doors.py | a test of the calls and the instructions of the doors that copy a run, as a C++ test executable is.  It is outside the utils system
+path test/shape/check_run_doors.py | a test of the calls and the instructions of the doors that copy and fill a run, as a C++ test executable is.  It is outside the utils system
 path test/shape/check_session_send.py | a test of the steady loop of a session send on a local handle, as a C++ test executable is.  It is outside the utils system
 path test/shape/check_spsc_pop.py | a test of the steady loop of an empty pop of the SPSC ring, as a C++ test executable is.  It is outside the utils system
 path test/shape/check_store_fences.py | a test of the store fence after each store past the caches of the memory forms, as a C++ test executable is.  It is outside the utils system
