@@ -123,17 +123,16 @@
 //   - A state that a function of torch or of numpy reads inside, beside the
 //     flags that the trace and the pins know.
 //
-//   No follow finds these, because the bits of the result are equal:
+//   No follow finds this, because the bits of the result are equal:
 //   - A side effect of the forward, such as print.  Only an eager call has it.
-//   - The base of a returned view of a tensor that the forward itself made.  A
-//     replay gives a tensor with the same bits and no base.  So a write into it
-//     with grad mode on runs, where PyTorch raises an error for a view that
-//     no_grad made.
 //
 //   The prepare refuses a result that requires a gradient, a view of a
 //   parameter, of a buffer or of an argument, and a tensor of an inference mode
-//   that is not the one of the caller.  The follow compares whether the two
-//   results require a gradient and whether they are tensors of an inference mode.
+//   that is not the one of the caller.  The session gives it None in the place of
+//   a view that the forward made with grad mode on (is_view_of_other_mode of
+//   crucible_native.py).  The follow compares whether the two results require a
+//   gradient, whether they are tensors of an inference mode and whether they are
+//   views (has_same_kind).
 //
 // The module assumes the GIL: the counts, the watches and the plans have no
 // lock.  A free-threaded interpreter refuses the import.  A refused handle

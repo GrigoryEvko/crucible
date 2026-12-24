@@ -1991,13 +1991,15 @@ struct OpValues {
 
 // The sources of a plan: the first count elements of sources, the values of
 // each op of depth zero, in order, the count of the values of the region, and
-// the value that the forward returns.
+// the value that the forward returns.  result_slot is the slot of the storage of
+// that value, or none when the forward returns a tensor of the call.
 struct BoundSources {
     ::fixy::HeapArray<SlotSource> sources{};
     ::fixy::HeapArray<OpValues> ops{};
     uint32_t count = 0;
     uint32_t value_count = 0;
     uint32_t result_value = 0;
+    ::fixy::Option<crucible::SlotId> result_slot{};
 };
 
 // The tensor that the followed forward returned: the slot of its storage and
@@ -2936,7 +2938,8 @@ bind_sources_with(CopiedRegion const& region, uint32_t n_bound, uint32_t n_tenso
             OpValues{}),
         .count = 0,
         .value_count = 0,
-        .result_value = 0};
+        .result_value = 0,
+        .result_slot = returned.slot};
     RegionValues values{alloc, region.slot_count, input_total + output_total + 1};
     // True when the returned tensor views the storage of a tensor of the call.
     bool is_returned_outside = false;
@@ -3020,6 +3023,54 @@ bind_sources_with(CopiedRegion const& region, uint32_t n_bound, uint32_t n_tenso
     list_released_values(region, bound, alloc);
     out = std::move(bound);
     return CRUCIBLE_REPLAY_DONE;
+}
+
+// True for an op that reads and gives a tensor with the storage of the result of
+// the forward.  A view op of this kind makes the result, or the base of it.
+// Linear in the outputs times the inputs.
+[[nodiscard]] static bool is_view_of_result(RecordedOpPod const& pod,
+                                            ::fixy::Option<crucible::SlotId> const& result_slot) noexcept {
+    for (uint32_t output = 0; output < pod.num_outputs; ++output) {
+        const uint32_t slot = output_slot_of(pod, output);
+        if (result_slot != ::fixy::some(crucible::SlotId{slot})) continue;
+        for (uint32_t input = 0; input < pod.num_inputs; ++input) {
+            if (input_slot_of(pod, input) == slot) return true;
+        }
+    }
+    return false;
+}
+
+// The kernels that an operator has in the dispatcher: a composite one, one of the
+// CPU, and the one that links a view to its base (the key ADInplaceOrView).
+// is_inference_mode tells the mode of the caller.
+struct KernelFacts {
+    bool is_composite = false;
+    bool has_cpu = false;
+    bool makes_view = false;
+    bool is_inference_mode = false;
+};
+
+// The state of the dispatcher that eager gives the kernel of one op.
+//
+// Each kernel runs below the autograd layer, with the keys of that layer
+// excluded, so its inner ops go to their kernels at once.  A composite kernel,
+// such as the one of reshape, runs above the layer, and its inner ops link their
+// views.
+//
+// The kernel that links a view to its base also keeps that no_grad made the view.
+// So a later write into the result with grad mode on raises the error of eager.
+// It costs one more kernel, so only a view of the storage of the result has it.
+// In inference mode PyTorch makes no such link.
+struct KernelState {
+    bool is_below_autograd = true;
+    bool links_base = false;
+};
+
+[[nodiscard]] constexpr KernelState kernel_state_of(KernelFacts const& facts, bool is_view_of_result) noexcept {
+    const bool is_below_autograd = !facts.is_composite || facts.has_cpu;
+    return KernelState{.is_below_autograd = is_below_autograd,
+                       .links_base =
+                           is_below_autograd && is_view_of_result && facts.makes_view && !facts.is_inference_mode};
 }
 
 // body on each value of a list, in order.
@@ -3505,6 +3556,7 @@ struct OpCall {
     ::fixy::FixedList<ElementBinding, kReplayMaxTensors> elements{};
     uint32_t num_outputs = 0;
     bool gives_list = false;
+    KernelState state{};
 };
 
 // The kernels of a plan, which no call changes.
@@ -3621,14 +3673,16 @@ struct ReplayKernels {
     });
 }
 
-// The kernels of the ops of a region that check_calls took.  Linear in the ops
-// and the arguments of each.
+// The kernels of the ops of a region that check_calls took.  result_slot is the
+// one of the sources of the plan (BoundSources).  Linear in the ops and the
+// arguments of each.
 [[nodiscard]] static ::fixy::HeapArray<OpCall> build_calls(CopiedRegion const& region,
+                                                           ::fixy::Option<crucible::SlotId> const& result_slot,
                                                            ::foundation::effects::Alloc alloc) {
     ::fixy::HeapArray<RecordedOpPod> const& ops = region.ops;
     return ::fixy::mint_heap_array_with<OpCall>(
         alloc, ::fixy::HeapCount<OpCall>::expect_fits(ops.size(), "the calls of the ops of a region fit a layout"),
-        [&ops](std::size_t index) noexcept {
+        [&ops, &result_slot](std::size_t index) noexcept {
             RecordedOpPod const& pod = *ops.get(index).expect("an op of the region");
             const std::optional<c10::OperatorHandle> handle = operator_of_hash(pod.schema_hash);
             CRUCIBLE_FATAL_INVARIANT(handle.has_value());
@@ -3642,12 +3696,20 @@ struct ReplayKernels {
             // there.
             BoxedArguments boxed{};
             push_arguments(pod, decoded, boxed);
-            return OpCall{.handle = *handle,
-                          .stack = std::move(boxed.values),
-                          .tensors = tensor_bindings_of(decoded),
-                          .elements = element_bindings_of(decoded),
-                          .num_outputs = pod.num_outputs,
-                          .gives_list = returns_tensor_list(handle->schema())};
+            return OpCall{
+                .handle = *handle,
+                .stack = std::move(boxed.values),
+                .tensors = tensor_bindings_of(decoded),
+                .elements = element_bindings_of(decoded),
+                .num_outputs = pod.num_outputs,
+                .gives_list = returns_tensor_list(handle->schema()),
+                .state = kernel_state_of(
+                    KernelFacts{.is_composite =
+                                    handle->hasKernelForDispatchKey(c10::DispatchKey::CompositeImplicitAutograd),
+                                .has_cpu = handle->hasKernelForDispatchKey(c10::DispatchKey::CPU),
+                                .makes_view = handle->hasKernelForDispatchKey(c10::DispatchKey::ADInplaceOrView),
+                                .is_inference_mode = c10::InferenceMode::is_enabled()},
+                    is_view_of_result(pod, result_slot))};
         });
 }
 
@@ -3701,14 +3763,14 @@ static void empty_lists(OpCall const& call) {
     return stack.size() == count;
 }
 
-// The ops of a plan, at the CPU key, with the Crucible key excluded, so no
-// op of the replay reaches the Vigil.  The table holds the tensor of each
-// source of the call (bind_call_sources), and it takes the tensor of each value
-// that an op makes.  The stack holds the boxed arguments of the op that runs.
-// result takes the tensor of the value that the followed forward returned.  An
-// op that gives a list of another length than its record gives OUTPUT, and the
-// forward runs eagerly.  That is safe after some ops, because a plan writes no
-// tensor of the caller.
+// The ops of a plan, each one in the state of eager (KernelState), with the
+// Crucible key excluded, so no op of the replay reaches the Vigil.  The table
+// holds the tensor of each source of the call (bind_call_sources), and it takes
+// the tensor of each value that an op makes.  The stack holds the boxed
+// arguments of the op that runs.  result takes the tensor of the value that the
+// followed forward returned.  An op that gives a list of another length than its
+// record gives OUTPUT, and the forward runs eagerly.  That is safe after some
+// ops, because a plan writes no tensor of the caller.
 //
 // The table drops each tensor right after its last op (OpValues::released), so
 // a replay holds no more memory than the eager forward.  The table and the stack
@@ -3720,6 +3782,7 @@ static void empty_lists(OpCall const& call) {
                                           std::vector<at::Tensor>& table, at::Tensor& result) {
     const c10::impl::ExcludeDispatchKeyGuard no_crucible{c10::DispatchKey::Crucible};
     const c10::DispatchKeySet cpu{c10::DispatchKey::CPU};
+    const c10::DispatchKeySet no_key{};
     torch::jit::Stack stack{};
     std::size_t index = 0;
     for (OpCall const& call : calls) {
@@ -3729,7 +3792,13 @@ static void empty_lists(OpCall const& call) {
         for (TensorBinding const& binding : call.tensors.view())
             stack[binding.position] = table[values.inputs.at(tensor_index(binding.input))];
         fill_lists(call, values, table);
-        call.handle.redispatchBoxed(cpu, &stack);
+        {
+            // The keys of autograd and the key ADInplaceOrView.
+            const c10::impl::ExcludeDispatchKeyGuard below{call.state.is_below_autograd ? kInferenceAbsentKeys
+                                                                                        : no_key};
+            call.handle.redispatchBoxed(call.state.links_base ? cpu.add(c10::DispatchKey::ADInplaceOrView) : cpu,
+                                        &stack);
+        }
         empty_lists(call);
         if (call.gives_list && !spread_list(stack, call.num_outputs)) [[unlikely]]
             return CRUCIBLE_REPLAY_OUTPUT;
@@ -3861,7 +3930,7 @@ static void drop_plan(PlanPlace place) noexcept {
         [&region, &block, alloc, &plan]() -> uint32_t {
             plan.n_bound = block.n_bound();
             plan.n_args = block.n_tensors() - block.n_bound();
-            plan.kernels.calls = build_calls(region, alloc);
+            plan.kernels.calls = build_calls(region, plan.sources.result_slot, alloc);
             return CRUCIBLE_REPLAY_DONE;
         });
 }

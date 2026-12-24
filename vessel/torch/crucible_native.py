@@ -1178,6 +1178,28 @@ def same_bits(left: torch.Tensor, right: torch.Tensor) -> bool:
                          for tensor in (left, right)))
 
 
+def is_view_of_other_mode(result: Any) -> bool:
+    """True for a view that a forward made in another mode than no_grad, such as under torch.enable_grad.
+
+    A replay makes each view under the no_grad of its caller, and a write of a tensor with a gradient into such a view
+    raises an error.  Eager permits that write into a view that a forward made with grad mode on.
+    """
+    if not isinstance(result, torch.Tensor) or not result._is_view():
+        return False
+    return torch._C._autograd._get_creation_meta(result) != torch._C._autograd.CreationMeta.NO_GRAD_MODE
+
+
+def has_same_kind(result: torch.Tensor, replayed: torch.Tensor) -> bool:
+    """True when a later use of the result of an eager forward and of its replay raises the same errors.
+
+    Both require a gradient or not, both are tensors of an inference mode or not, and both are views of the mode of the
+    caller or no views.  A forward that returns its argument gives one object for both.
+    """
+    return result is replayed or (
+        result.requires_grad == replayed.requires_grad and result.is_inference() == replayed.is_inference()
+        and result._is_view() == replayed._is_view() and not is_view_of_other_mode(result))
+
+
 # The library names of the two vessel libraries, and their build commands.
 VESSEL_LIBRARY = "libcrucible_vessel.so"
 DISPATCH_LIBRARY = "libcrucible_dispatch.so"
@@ -3413,9 +3435,9 @@ class CrucibleNative:
         that returns a tensor that requires a gradient, or a view of a weight
         or of an argument, because a replay gives a tensor with no link to
         autograd.  So does one that makes its result under an inference mode of
-        its own, because a replay makes it in the mode of the caller.  A forward
-        that returns the argument itself replays, and gives the same object
-        back.
+        its own, or returns a view that it made with grad mode on, because a
+        replay makes each tensor in the mode of the caller.  A forward that
+        returns the argument itself replays, and gives the same object back.
         The end of the session gives model its forward back and drops the
         plan.
 
@@ -3718,7 +3740,10 @@ class CrucibleNative:
                 reasons.note("known argument")
                 return result
             pins.hold_library_names(trace)
-            prepared = dispatch.replay_prepare(self._handle, pins, args, result, has_drawn)
+            # A replay gives an argument back as the same object, so its mode does not matter.
+            is_given_back = any(result is argument for argument in args)
+            returned = None if not is_given_back and is_view_of_other_mode(result) else result
+            prepared = dispatch.replay_prepare(self._handle, pins, args, returned, has_drawn)
             outcome = prepared.outcome
             prepares[outcome] += 1
             if outcome == ReplayOutcome.OUTPUT:
@@ -3726,8 +3751,8 @@ class CrucibleNative:
                 if unknown_results_in_row[0] >= UNKNOWN_RESULTS_TO_EAGER:
                     refuse(Refusal(f"the forward returns an object of {type(result).__name__}, and a replay gives one "
                                    f"tensor of the class torch.Tensor with no attribute and no gradient, which one of "
-                                   f"its ops gave in the inference mode of the caller and which is no view of a "
-                                   f"weight or of an argument"))
+                                   f"its ops gave in the grad mode and the inference mode of the caller and which is "
+                                   f"no view of a weight or of an argument"))
             else:
                 unknown_results_in_row[0] = 0
             if outcome in REFUSED_OP_REASONS:
@@ -3834,9 +3859,9 @@ class CrucibleNative:
             The replay runs first.  An outcome other than DONE, such as STALE
             after a write to a watched dict, is no follow: the call counts the
             outcome and verifies, as a call off the schedule does.  Else the
-            eager forward must give the bits of the replay, require a gradient
-            only when the replay does, and the counts of the Vigil must say
-            nothing against the plan (keeps_plan).  The Vigil also compares
+            eager forward must give the bits and the kind of the replay
+            (has_same_kind), and the counts of the Vigil must say nothing
+            against the plan (keeps_plan).  The Vigil also compares
             the storages that the eager forward reads with those of the
             region (run_watched), so a forward that reads another tensor with
             the same values is a divergence.  The
@@ -3874,8 +3899,7 @@ class CrucibleNative:
                 refuse(Refusal("the forward draws random numbers and puts the state of the generator back, which a "
                                "replay does not do"))
                 return result
-            is_same = (isinstance(result, torch.Tensor) and result.requires_grad == replayed.requires_grad
-                       and result.is_inference() == replayed.is_inference()
+            is_same = (isinstance(result, torch.Tensor) and has_same_kind(result, replayed)
                        and keeps_plan(region, before, vessel.status(self._handle)))
             if is_same:
                 with self.unrecorded():

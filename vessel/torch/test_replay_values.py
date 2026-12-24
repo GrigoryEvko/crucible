@@ -28,9 +28,16 @@ the prepare that refuses it.  A refused forward runs eagerly.
                         sizes and the strides of the argument
     link to autograd    a forward returns a view of the argument or of the
                         weight, a leaf that requires a gradient, or a tensor
-                        with a graph.  A replay gives a tensor with no link to
-                        autograd or to a base, so the prepare refuses them with
-                        OUTPUT
+                        with a graph.  A replay gives no tensor with a link to
+                        autograd or to a tensor of the caller, so the prepare
+                        refuses them with OUTPUT
+    base of a view      a forward returns a view of a tensor that it made.  The
+                        result of the replay has a base of the same sizes, and
+                        a later write with a gradient raises the error of eager.
+                        A new tensor of an op that makes a view inside, such as
+                        stack, has no base.  Eager permits the write into a view
+                        that the forward made with grad mode on, so the prepare
+                        refuses such a result with OUTPUT
     own inference mode  a forward returns a tensor that it made under an
                         inference mode of its own, or a plain one under the mode
                         of its caller.  A replay gives a tensor of the mode of
@@ -245,6 +252,67 @@ def return_earlier_view(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
     turned = activation.t()
     activation.mul_(3.0)
     return turned
+
+
+def return_flat(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Return an activation as one row, as a loss reads it."""
+    return (lin(source) * 2.0).view(-1)
+
+
+def return_view_of_flat(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Return a view of a view of an activation."""
+    return (lin(source) * 2.0).reshape(-1).view(2, -1)[0].unsqueeze(0)
+
+
+def return_base_of_view(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Return an activation, of which an op reads a view."""
+    activation = lin(source) * 2.0
+    return activation + activation.view(-1)[0]
+
+
+def return_after_view(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Return the tensor that a view reads, and not the view."""
+    activation = lin(source) * 2.0
+    activation.view(-1).tanh()
+    return activation
+
+
+def return_written_view(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Return a view of an activation that a later op writes in place."""
+    return (lin(source) * 2.0).view(-1).relu_()
+
+
+def return_stack(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Return a new tensor of an op whose kernel makes a view inside."""
+    activation = lin(source)
+    return torch.stack((activation, activation))
+
+
+def return_repeat(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Return a new tensor of an op whose kernel writes into views of it."""
+    return lin(source).repeat(2, 1)
+
+
+def return_view_with_gradient(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Return a view that the forward made with grad mode on, of a tensor that requires no gradient."""
+    activation = lin(source) * 2.0
+    with torch.enable_grad():
+        return activation.view(-1)
+
+
+def return_chunk_with_gradient(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Return one of two views that one op made with grad mode on."""
+    activation = lin(source) * 2.0
+    with torch.set_grad_enabled(True):
+        return activation.chunk(2)[1]
+
+
+def return_view_after_gradient(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Read a view that the forward made with grad mode on, and return a view of it that the mode of the caller made."""
+    activation = lin(source) * 2.0
+    with torch.enable_grad():
+        row = activation.view(-1)
+    return row[1:]
 
 
 def return_tuple(lin: nn.Module, source: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -474,6 +542,11 @@ def make_deeper(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
 def make_transposed(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
     """Return an input, and another one of the same sizes whose strides are those of a transpose."""
     return torch.randn(shape), torch.randn(shape[::-1]).t()
+
+
+def make_rows(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return two inputs that are views of a longer tensor, which the program made with grad mode on."""
+    return torch.randn(shape[0] + 1, *shape[1:])[1:], torch.randn(shape[0] + 1, *shape[1:])[1:]
 
 
 def make_offset(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
@@ -815,10 +888,21 @@ CASES = {
     "squeeze in place": Case(squeeze_in_place, prepare=ReplayOutcome.ARGUMENT_KIND),
     "return before the last op": Case(return_before_last_op, make_inputs=make_zero_warm),
     "return of an earlier view": Case(return_earlier_view, make_inputs=make_zero_warm),
+    "return of an activation as one row": Case(return_flat),
+    "return of a view of a view": Case(return_view_of_flat),
+    "return after a read of a view": Case(return_base_of_view),
+    "return of the base of a view": Case(return_after_view),
+    "return of a view after a write in place": Case(return_written_view),
+    "return of a stack": Case(return_stack),
+    "return of a repeated activation": Case(return_repeat),
+    "return of a view of grad mode": Case(return_view_with_gradient, prepare=ReplayOutcome.OUTPUT),
+    "return of a chunk of grad mode": Case(return_chunk_with_gradient, prepare=ReplayOutcome.OUTPUT),
+    "return of a view of a view of grad mode": Case(return_view_after_gradient),
     "return of a tuple": Case(return_tuple, prepare=ReplayOutcome.OUTPUT),
     "return of a dict": Case(return_dict, prepare=ReplayOutcome.OUTPUT),
     "return of a parameter": Case(return_parameter, prepare=ReplayOutcome.OUTPUT),
     "return of the argument": Case(return_argument),
+    "return of an argument that is a view": Case(return_argument, make_inputs=make_rows),
     "return of the argument after an equal view": Case(return_argument_after_equal_view),
     "return of a view of the argument": Case(return_view_of_argument, prepare=ReplayOutcome.OUTPUT),
     "return of a view of the weight": Case(return_view_of_weight, prepare=ReplayOutcome.OUTPUT),
@@ -918,19 +1002,28 @@ def result_of(case: Case, model: Net, inputs: tuple[torch.Tensor, ...]) -> Any:
     return result.to_dense() if isinstance(result, torch.Tensor) and result.is_sparse else result
 
 
-def error_of_write(result: Any) -> str:
-    """Return the first line of the error of a write into a result with grad mode on, or a text for no error.
+def errors_of_writes(result: Any) -> list[str]:
+    """Return the first line of the error of each of two writes into a result with grad mode on, or a text for none.
 
-    A result of another class than a tensor takes no write.
+    The first write is a number, and the second one a leaf that requires a
+    gradient.  A result of another class than a tensor takes no write.
     """
     if not isinstance(result, torch.Tensor):
-        return "no tensor"
-    try:
-        with torch.enable_grad():
-            result.add_(1.0)
-    except RuntimeError as error:
-        return str(error).splitlines()[0]
-    return "no error"
+        return []
+    errors = []
+    with torch.enable_grad():
+        for value in (1.0, torch.ones((), requires_grad=True)):
+            try:
+                result.add_(value)
+                errors.append("no error")
+            except RuntimeError as error:
+                errors.append(str(error).splitlines()[0])
+    return errors
+
+
+def base_of(result: Any) -> torch.Size | None:
+    """Return the sizes of the base of a view, or None for a result that is no view."""
+    return result._base.shape if isinstance(result, torch.Tensor) and result._base is not None else None
 
 
 def with_other_bytes(tensor: torch.Tensor) -> torch.Tensor:
@@ -1006,9 +1099,11 @@ def judge_case(case: Case) -> list[str]:
     returned, expected_return = ([value is argument for argument in live] for value in (result, eager))
     if returned != expected_return:
         problems.append(f"the result is the argument: {returned} in the call, {expected_return} in the eager forward")
-    write, expected_write = error_of_write(result), error_of_write(eager)
-    if write != expected_write:
-        problems.append(f"a later write into the result gives {write!r}, and {expected_write!r} after the eager forward")
+    if base_of(result) != base_of(eager):
+        problems.append(f"the base of the result has the sizes {base_of(result)}, and {base_of(eager)} in eager")
+    writes, expected_writes = errors_of_writes(result), errors_of_writes(eager)
+    if writes != expected_writes:
+        problems.append(f"later writes into the result give {writes}, and {expected_writes} after the eager forward")
     return problems
 
 

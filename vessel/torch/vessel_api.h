@@ -492,10 +492,11 @@ enum {
     // class torch.Tensor that is a known value of the region, such as a tuple,
     // a dict, a parameter or a tensor that the module kept.  Or the tensor
     // requires a gradient, or it is a view of a parameter, of a buffer or of an
-    // argument: a replay gives a tensor with no link to autograd and to a base.
-    // Or the forward made it under an inference mode of its own, and a replay
-    // makes each tensor in the mode of the caller.  A forward that returns the
-    // argument itself replays, because the replay gives the same object back.
+    // argument: a replay gives no tensor with a link to autograd or to a tensor
+    // of the caller.  Or the forward made it under an inference mode of its own,
+    // or it is a view that the forward made with grad mode on, and a replay makes
+    // each tensor in the mode of the caller.  A forward that returns the argument
+    // itself replays, because the replay gives the same object back.
     CRUCIBLE_REPLAY_OUTPUT = 5,
     // The call is a part of an iteration that began before it, such as the
     // forward of a teacher in a training loop, so its ops belong to the region
