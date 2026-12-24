@@ -1908,8 +1908,9 @@ private:
         // no other mark.
         void note_exit(IterationDetector::ForwardEnd end, uint64_t ops_before) const noexcept {
             const uint64_t model = ::fixy::bit_cast<uint8_t>(end.model);
+            const uint64_t use = ::fixy::bit_cast<uint16_t>(end.use);
             write_mark_((ops_before << 2) | kExitBit,
-                        uint64_t{end.length} | (model << 32) | (uint64_t{end.is_whole ? 1u : 0u} << 40));
+                        uint64_t{end.length} | (model << 32) | (uint64_t{end.is_whole ? 1u : 0u} << 40) | (use << 48));
         }
 
         // Gives the marks of the queue past read whose point is at most
@@ -1996,7 +1997,8 @@ private:
         // first word, bit 1 is set for an exit, and bit 0 is the kind of an
         // entry.  The second word holds the end of a forward for an exit: its
         // length in the low 32 bits, the number of its model in the next 8
-        // bits, and whether it is whole in the bit after them.
+        // bits, whether it is whole in the bit after them, and the use of the
+        // number in the high 16 bits.
         struct MarkSlotWords {
             ::fixy::Atomic<uint64_t> point{0};
             ::fixy::Atomic<uint64_t> end{0};
@@ -2013,7 +2015,7 @@ private:
                 .length = ::fixy::wrapping_narrow<uint32_t>(word),
                 .model = IterationDetector::ModelNumber{::fixy::wrapping_narrow<uint8_t>(word >> 32)},
                 .is_whole = ((word >> 40) & 1) != 0,
-                .pad = {}};
+                .use = IterationDetector::ModelUse{::fixy::wrapping_narrow<uint16_t>(word >> 48)}};
         }
 
         // Writes the two words of the next slot, each with a release, and then

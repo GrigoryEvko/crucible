@@ -89,7 +89,7 @@ public:
     // next op, so one op of the program follows, which is part of no forward.
     void run_forward(std::uint32_t ops) noexcept {
         begin_forward(ops);
-        bt_->note_exit({.length = ops, .model = IterationDetector::ModelNumber{0}, .is_whole = true, .pad = {}},
+        bt_->note_exit({.length = ops, .model = IterationDetector::ModelNumber{0}, .is_whole = true, .use = {}},
                        rig_->ring_total_produced());
         append_op(*rig_, 0x10);
     }

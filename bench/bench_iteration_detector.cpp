@@ -160,7 +160,7 @@ struct ForwardRow {
         detector.note_mark(IterationDetector::MarkKind::forward_entry, next_op, next_op + 1 - FORWARD_LEN);
         give(hash);
         return detector.end_forward(
-            {.length = FORWARD_LEN, .model = IterationDetector::ModelNumber{0}, .is_whole = true, .pad = {}});
+            {.length = FORWARD_LEN, .model = IterationDetector::ModelNumber{0}, .is_whole = true, .use = {}});
     }
 };
 

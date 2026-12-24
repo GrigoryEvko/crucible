@@ -201,12 +201,20 @@ struct IterationDetector {
     enum class ModelNumber : uint8_t {
     };
 
+    // Which use of a ModelNumber a forward belongs to.  The number of a model
+    // that ended goes to another model, and the next use begins then
+    // (Vigil::forget_model).  The use goes with a forward through the pipeline,
+    // so a region of the model before never becomes one of the model after it.
+    enum class ModelUse : uint16_t {
+    };
+
     // Which model an iteration belongs to.  An iteration that no exit of a
     // forward ended, such as one of a training loop, is no forward of a model.
     // It is no Option, because the pipeline uses the storage of a work again.
     struct ForwardOwner {
         ModelNumber model{};
         bool is_forward = false;
+        ModelUse use{};
     };
 
     // The exit of a forward.  The length is the count of the ops of the
@@ -217,7 +225,7 @@ struct IterationDetector {
         uint32_t length = 0;
         ModelNumber model{};
         bool is_whole = false;
-        ::fixy::FixedArray<uint8_t, 2> pad{};
+        ModelUse use{};
     };
 
     // The source of a boundary, from the weakest to the strongest.
@@ -593,7 +601,7 @@ struct IterationDetector {
         current_period_reported_ = true;
         ++periods_reported_;
         boundary_source_ = BoundarySource::forward_mark;
-        last_forward_ = ForwardOwner{.model = end.model, .is_forward = true};
+        last_forward_ = ForwardOwner{.model = end.model, .is_forward = true, .use = end.use};
         last_completed_len = end.length;
         ops_since_boundary.reset_under_quiescence(0u);
         boundaries_detected.bump();

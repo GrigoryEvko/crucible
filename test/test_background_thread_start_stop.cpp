@@ -361,7 +361,7 @@ void test_marks_land_at_their_points_when_the_detect_stage_runs_behind() {
                 bt.note_exit({.length = kMarkedIterationOps,
                               .model = IterationDetector::ModelNumber{3},
                               .is_whole = true,
-                              .pad = {}},
+                              .use = IterationDetector::ModelUse{0xFFFF}},
                              rig.ring_total_produced());
                 for (uint64_t other = 0; other < 3; ++other) {
                     TraceRing::Entry entry{};

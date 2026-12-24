@@ -46,6 +46,12 @@ enum class AfterExit : uint8_t {
     End,
 };
 
+// Whether the background thread takes the ops of a forward before the next one.
+enum class Flush : uint8_t {
+    Yes,
+    No,
+};
+
 // A program that calls a wrapped module: forwards of make_op, and other ops
 // between them.  It gives each op its marks first, as the front end does.
 class Program {
@@ -82,10 +88,10 @@ public:
     // Runs a forward of a model with a number, and one other op after it.  The
     // flush after that op covers the exit too, and a flush right after an exit
     // does not (BackgroundThread::note_exit).  So the region of the forward is
-    // there in the next round.  kind names the ops of the model, so two models of
-    // one kind have one architecture.  Gives how many of the ops of the forward
-    // replayed.
-    uint32_t run_model(uint8_t number, uint32_t kind, uint32_t count) {
+    // there in the next round.  Flush::No runs the forward alone.  kind names the
+    // ops of the model, so two models of one kind have one architecture.  Gives
+    // how many of the ops of the forward replayed.
+    uint32_t run_model(uint8_t number, uint32_t kind, uint32_t count, Flush flushes = Flush::Yes) {
         const IterationDetector::ModelNumber model{number};
         vigil.mark_forward_entry(context(), model);
         uint32_t compiled = 0;
@@ -96,7 +102,7 @@ public:
         }
         ++iteration_;
         vigil.mark_forward_exit(context(), model, ForwardExit::returned);
-        (void)run_other_ops(1);
+        if (flushes == Flush::Yes) (void)run_other_ops(1);
         return compiled;
     }
 
@@ -364,6 +370,17 @@ void test_models_that_take_turns_keep_their_regions() {
     CRUCIBLE_TEST_ASSERT(kTest, !program.has_region(0));
     for (uint32_t call = 0; call < 3; ++call)
         replayed = program.run_model(0, 5, NUM_OPS);
+    CRUCIBLE_TEST_ASSERT(kTest, replayed == NUM_OPS && program.vigil.diverged_count() == 0);
+
+    // A model ends while its forwards are still in the ring.  Their region
+    // comes after the number went to another model, and it is no region of it.
+    (void)program.run_model(7, 6, NUM_OPS, Flush::No);
+    (void)program.run_model(7, 6, NUM_OPS, Flush::No);
+    program.vigil.forget_model(program.context(), IterationDetector::ModelNumber{7});
+    (void)program.run_other_ops(1);
+    CRUCIBLE_TEST_ASSERT(kTest, !program.has_region(7));
+    for (uint32_t call = 0; call < 3; ++call)
+        replayed = program.run_model(7, 8, NUM_OPS);
     CRUCIBLE_TEST_ASSERT(kTest, replayed == NUM_OPS && program.vigil.diverged_count() == 0);
     ::fixy::check::pass(kTest, "  test_models_that_take_turns_keep_their_regions: PASSED\n");
 }

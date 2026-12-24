@@ -73,6 +73,9 @@ void Vigil::forget_model(VigilFgCtx const& /*fg*/, IterationDetector::ModelNumbe
     const ContentHash own = regions_of_models_.exchange(place_of_model_(model), ContentHash{});
     waited_regions_.set(place_of_model_(model), ContentHash{});
     waited_since_.set(place_of_model_(model), 0);
+    const uint16_t use = ::fixy::bit_cast<uint16_t>(uses_of_models_.at(place_of_model_(model)));
+    uses_of_models_.set(place_of_model_(model),
+                        IterationDetector::ModelUse{::fixy::wrapping_narrow<uint16_t>(uint32_t{use} + 1)});
     // The next model would start on the region of this one, and diverge.
     if (!is_between_forwards_ || !own || own != hash_in_context_() || is_region_of_a_model_(own)) return;
     keep_region_(replay_.context().active_lease());
@@ -126,7 +129,7 @@ void Vigil::mark_forward_exit(VigilFgCtx const& fg, IterationDetector::ModelNumb
     bg_.shared().note_exit({.length = ::fixy::saturating_narrow<uint32_t>(length),
                             .model = model,
                             .is_whole = is_forward_recorded_ && exit == ForwardExit::returned,
-                            .pad = {}},
+                            .use = uses_of_models_.at(place_of_model_(model))},
                            end);
 }
 

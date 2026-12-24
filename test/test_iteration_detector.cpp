@@ -859,7 +859,7 @@ public:
             detector.end_forward({.length = ::fixy::narrow<uint32_t>(body.size()).expect("a body of some ops"),
                                   .model = model,
                                   .is_whole = exit == ForwardExit::Whole,
-                                  .pad = {}});
+                                  .use = {}});
         if (!is_iteration) return 0;
         CRUCIBLE_TEST_ASSERT(kTest, detector.boundary_source() == BoundarySource::forward_mark);
         return detector.last_completed_len;

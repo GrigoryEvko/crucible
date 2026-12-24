@@ -532,10 +532,11 @@ public:
     [[nodiscard]] ContentHash find_region_of_model(VigilFgCtx const& fg, IterationDetector::ModelNumber model) noexcept;
 
     // Ends the use of the number of a model, whose wrap ended or which the
-    // program dropped, so the number can go to another model.  Its region
+    // program dropped, so the number can go to another model at once.  Its region
     // leaves the context, and it leaves the cache when another one needs the
-    // place.  A region that the pipeline publishes for it later waits as one of
-    // a model that never comes (waited_regions_).  O(the models).
+    // place.  The pipeline can still hold forwards of the model.  Their exits
+    // carry the use that ended (IterationDetector::ModelUse), so a region that
+    // it publishes later belongs to no model.  O(the models).
     void forget_model(VigilFgCtx const& fg, IterationDetector::ModelNumber model) noexcept;
 
     // Marks the exit of a forward of a wrapped module, after its last op, for
@@ -1890,8 +1891,15 @@ private:
         // The region of a model starts at the entry of its forward, so it needs
         // no alignment.  The next entry of the model takes it from the cache,
         // and the forward that runs now keeps its record.
+        //
+        // A region of an earlier use of the number belongs to a model that
+        // ended.  It can still serve a model of the same ops from the cache.
         if (taken.forward.is_forward) {
             const ::fixy::Index<256> place = place_of_model_(taken.forward.model);
+            if (taken.forward.use != uses_of_models_.at(place)) {
+                keep_region_(taken_);
+                return;
+            }
             regions_of_models_.set(place, region.content_hash);
             waited_regions_.set(place, region.content_hash);
             keep_waited_region_(place);
@@ -2321,6 +2329,8 @@ private:
     // (mark_forward_exit).  A divergence of this region takes the hash away
     // (handle_divergence_).
     ::fixy::FixedArray<ContentHash, 256> regions_of_models_{};
+    // The use of each number of a model (forget_model).
+    ::fixy::FixedArray<IterationDetector::ModelUse, 256> uses_of_models_{};
     // The content hash of the published region that each model waits for, or
     // zero.  The next entry of the model ends its wait (take_region_of_model_),
     // and so does the end of the model (forget_model).

@@ -55,7 +55,7 @@ void wait_for_drain_sleep(crucible::test::TraceRig const& rig) noexcept {
 // holds no op.  It then waits for more ops, for an ask or for a stop.
 void end_idle_wait(crucible::test::TraceRig const& rig, BackgroundThread const& bt) noexcept {
     wait_for_drain_sleep(rig);
-    bt.note_exit({.length = 1, .model = crucible::IterationDetector::ModelNumber{1}, .is_whole = true, .pad = {}}, 0);
+    bt.note_exit({.length = 1, .model = crucible::IterationDetector::ModelNumber{1}, .is_whole = true, .use = {}}, 0);
     wait_for_drain_sleep(rig);
 }
 

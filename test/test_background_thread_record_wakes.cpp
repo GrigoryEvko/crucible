@@ -86,7 +86,7 @@ void enter_forward(BackgroundThread const& bt, TraceRig const& rig) {
 }
 
 void exit_forward(BackgroundThread const& bt, TraceRig const& rig) {
-    bt.note_exit({.length = kForwardOps, .model = IterationDetector::ModelNumber{3}, .is_whole = true, .pad = {}},
+    bt.note_exit({.length = kForwardOps, .model = IterationDetector::ModelNumber{3}, .is_whole = true, .use = {}},
                  rig.ring_total_produced());
 }
 
@@ -238,7 +238,7 @@ void test_an_exit_that_gives_no_region_wakes_no_drain() {
             bt.note_exit({.length = is_whole ? 0U : 3U,
                           .model = IterationDetector::ModelNumber{3},
                           .is_whole = is_whole,
-                          .pad = {}},
+                          .use = {}},
                          rig.ring_total_produced());
         CRUCIBLE_TEST_ASSERT(kTest, rig.ring_consumer_wakes() == wakes);
     });
