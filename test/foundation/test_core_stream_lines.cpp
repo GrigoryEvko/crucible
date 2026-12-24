@@ -1,0 +1,166 @@
+// Tests of foundation/core/StreamLines.h: a walk over the lines meets each line
+// one time in a lap, a span ends at the end of its slots and tells its line, each
+// door gives back the items that a store wrote, and a line shows the count that
+// the producer published there.
+
+#include <foundation/core/StreamLines.h>
+
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <foundation/core/Array.h>
+#include <foundation/effects/Effect.h>
+
+#include <cstddef>
+#include <cstdint>
+
+namespace {
+
+namespace core = ::foundation::core;
+using core::CountPlace;
+
+// The context of the test, which each check of the Check family takes.
+constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
+
+// An item of 16 bytes: three beside a count, and four in a line of their own.
+struct Pair final {
+    std::uint64_t number = 0;
+    std::uint64_t square = 0;
+};
+
+[[nodiscard]] std::uint64_t number_of(std::uint64_t item) noexcept { return item; }
+[[nodiscard]] std::uint64_t number_of(Pair const& item) noexcept { return item.number; }
+template <class T>
+[[nodiscard]] T item_of(std::uint64_t number) noexcept {
+    if constexpr (std::is_same_v<T, Pair>) {
+        return Pair{.number = number, .square = number * number};
+    } else {
+        return T{number};
+    }
+}
+
+constexpr std::size_t kLines = 5;
+
+// The walk from the line of the first item: each line one time, and then the
+// first line again.  after(steps) gives the line of the same count of steps.
+template <class Lines>
+void test_a_walk_meets_each_line_one_time() {
+    typename Lines::LinePlace const first = Lines::line_of(0);
+    typename Lines::LinePlace line = first;
+    for (std::size_t steps = 0; steps < kLines; ++steps) {
+        CRUCIBLE_TEST_ASSERT(kTest, line == Lines::line_of(steps * Lines::line_items));
+        CRUCIBLE_TEST_ASSERT(kTest, line == Lines::line_of((steps + kLines) * Lines::line_items + 1));
+        CRUCIBLE_TEST_ASSERT(kTest, line == first.after(steps));
+        CRUCIBLE_TEST_ASSERT(kTest, (line == first) == (steps == 0));
+        line = line.next();
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, line == first);
+    // A mark for each second line, and for the first line of each lap.
+    CRUCIBLE_TEST_ASSERT(kTest, first.template is_each<2>());
+    CRUCIBLE_TEST_ASSERT(kTest, first.next().template is_each<2>() != first.after(2).template is_each<2>());
+}
+
+// A span over the slots of one line.  Its line and its slot stay right at each
+// step, also when the span is done.
+template <class Lines>
+void test_a_span_tells_its_line_and_its_slot() {
+    for (std::size_t steps = 0; steps < kLines; ++steps) {
+        typename Lines::LinePlace const line = Lines::line_of(steps * Lines::line_items);
+        for (std::uint64_t end = 1; end <= Lines::line_items; ++end) {
+            for (std::uint64_t first = 0; first <= end; ++first) {
+                typename Lines::Span span = Lines::Span::over(line, first, end);
+                for (std::uint64_t slot = first; slot <= end; ++slot) {
+                    CRUCIBLE_TEST_ASSERT(kTest, span.line() == line && span.slot() == slot);
+                    CRUCIBLE_TEST_ASSERT(kTest, span.is_done() == (slot == end));
+                    if (!span.is_done()) span.step();
+                }
+            }
+        }
+    }
+}
+
+// Each door writes and reads the items of its own cells.  The items carry their
+// position, so an item in a wrong cell is a wrong number.
+template <class T, class Lines>
+void test_each_door_reads_what_a_store_wrote() {
+    Lines lines{};
+    std::uint64_t number = 100;
+    for (std::size_t steps = 0; steps < kLines; ++steps) {
+        typename Lines::LinePlace const line = Lines::line_of(steps * Lines::line_items);
+        ::fixy::FixedArray<T, Lines::line_items> items{};
+        for (auto const slot : items.indices())
+            items.set(slot, item_of<T>(number + slot.raw()));
+        if (steps % 3 == 0) {
+            lines.store_line(line, items.view());
+        } else if (steps % 3 == 1) {
+            // A part of one item from the first slot, and the rest after it.
+            lines.store_part(line, ::fixy::index<0>(), items.view().prefix_up_to(1));
+            for (auto const second : Lines::SlotIndex::check(1))
+                lines.store_part(line, second, items.view().suffix_after(1));
+        } else {
+            typename Lines::Span span = Lines::Span::over(line, 0, Lines::line_items);
+            for (T const& item : items.view()) {
+                lines.store_item(span.cell(), item);
+                span.step();
+            }
+        }
+        number += Lines::line_items;
+    }
+
+    number = 100;
+    for (std::size_t steps = 0; steps < kLines; ++steps) {
+        typename Lines::LinePlace const line = Lines::line_of(steps * Lines::line_items);
+        auto const [is_read, whole] = core::build_fixed_array<T, Lines::line_items>([&lines, line](auto out) noexcept {
+            lines.load_line(line, core::detail::run_of_(out));
+            return true;
+        });
+        CRUCIBLE_TEST_ASSERT(kTest, is_read);
+        std::uint64_t lent = 0;
+        lines.lend_line(line, [&lent, number](::fixy::View<T const> run) noexcept {
+            for (T const& item : run) {
+                if (number_of(item) == number + lent) ++lent;
+            }
+        });
+        CRUCIBLE_TEST_ASSERT(kTest, lent == Lines::line_items);
+        for (typename Lines::Span span = Lines::Span::over(line, 0, Lines::line_items); !span.is_done(); span.step())
+            CRUCIBLE_TEST_ASSERT(kTest, number_of(lines.load_item(span.cell())) == number + span.slot());
+        for (auto const slot : whole.indices())
+            CRUCIBLE_TEST_ASSERT(kTest, number_of(whole.at(slot)) == number + slot.raw());
+        number += Lines::line_items;
+    }
+}
+
+// A count in the line belongs to that line, and a count in its own line to all.
+template <class Lines, CountPlace Where>
+void test_a_line_shows_the_published_count() {
+    Lines lines{};
+    typename Lines::LinePlace const first = Lines::line_of(0);
+    typename Lines::LinePlace const second = first.next();
+    CRUCIBLE_TEST_ASSERT(kTest, lines.published_count(first) == 0 && lines.published_count(second) == 0);
+    lines.publish(Lines::Span::over(first, 0, 1).cell(), 1);
+    CRUCIBLE_TEST_ASSERT(kTest, lines.published_count(first) == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, lines.published_count(second) == (Where == CountPlace::in_the_line ? 0 : 1));
+    lines.publish(second, Lines::line_items + 2);
+    CRUCIBLE_TEST_ASSERT(kTest, lines.published_count(second) == Lines::line_items + 2);
+    CRUCIBLE_TEST_ASSERT(kTest, lines.published_count(first)
+                                    == (Where == CountPlace::in_the_line ? 1 : Lines::line_items + 2));
+}
+
+template <class T, CountPlace Where>
+void test_lines() {
+    using Lines = core::StreamLines<T, kLines, Where>;
+    test_a_walk_meets_each_line_one_time<Lines>();
+    test_a_span_tells_its_line_and_its_slot<Lines>();
+    test_each_door_reads_what_a_store_wrote<T, Lines>();
+    test_a_line_shows_the_published_count<Lines, Where>();
+}
+
+}  // namespace
+
+int main() {
+    test_lines<std::uint64_t, CountPlace::in_the_line>();
+    test_lines<std::uint64_t, CountPlace::in_its_own_line>();
+    test_lines<Pair, CountPlace::in_the_line>();
+    test_lines<Pair, CountPlace::in_its_own_line>();
+    return 0;
+}

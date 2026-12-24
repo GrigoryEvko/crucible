@@ -7340,6 +7340,9 @@ foundation_test(test_core_ring_cells)
 foundation_test(test_core_fresh_copy)
 # The chain of work and the lines of a dialog, with each kind of item.
 foundation_test(test_core_turn_lines)
+# The cells of a ring line by line, with the count in each line and with one count for
+# all lines.
+foundation_test(test_core_stream_lines)
 foundation_neg_compile_test(neg_core_lend_count_lend_of_temporary
   "use of deleted function .foundation::core::LendCount<Word, Step>::Lend foundation::core::LendCount<Word, Step>::lend\\(\\) &&"
   "a lend of a temporary LendCount counts in an object that the full expression ends")
