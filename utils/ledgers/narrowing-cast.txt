@@ -34,12 +34,12 @@ include/foundation/algebra/net/ | width-cut | 8 | - | the core computes wrapped,
 include/foundation/alloc/ | sign-change | 1 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
 include/foundation/alloc/ | width-cut | 8 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
 include/foundation/core/ | float-to-integer | 2 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
-include/foundation/core/ | sign-change | 95 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
+include/foundation/core/ | sign-change | 93 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
 include/foundation/core/ | width-cut | 146 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
 include/foundation/diag/ | sign-change | 1 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
 include/foundation/os/ | sign-change | 1 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
 include/foundation/os/ | width-cut | 1 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
-include/foundation/reflect/ | sign-change | 2 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
+include/foundation/reflect/ | sign-change | 1 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
 include/foundation/reflect/ | width-cut | 1 | - | the core computes wrapped, checked and saturated integer operations, bit fields, float bits and parse results with a cast after a bound check or on the low bits by intent
 src/ | sign-change | 2 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/ | width-cut | 7 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
@@ -85,5 +85,5 @@ test/shape/ | width-cut | 17 | - | the tests build bit patterns, all-ones values
 test/tsan/ | sign-change | 1 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/tsan/ | width-cut | 1 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 utils/tools/lsp_code_action_plugin/ | sign-change | 1 | - | the code action plugin converts a byte of the text of the editor
-vessel/torch/ | sign-change | 12 | - | the adapter stores the rank, the counts and the priority of PyTorch in narrower fields after a bound check
+vessel/torch/ | sign-change | 11 | - | the adapter stores the rank, the counts and the priority of PyTorch in narrower fields after a bound check
 vessel/torch/ | width-cut | 10 | - | the adapter stores the rank, the counts and the priority of PyTorch in narrower fields after a bound check

@@ -1329,8 +1329,8 @@ inline constexpr int brand_walk_depth = 64;
 // holds each class that the walk entered.  Complexity: linear in the distinct
 // classes of the walk, each with its type arguments and the fields that it
 // walks.
-consteval void collect_epoch_brands_(std::meta::info spelled, std::vector<std::meta::info>& brands,
-                                     std::vector<std::meta::info>& seen, int depth) {
+consteval void collect_epoch_brands_(std::meta::info spelled, ::foundation::reflect::TypeNodeList& brands,
+                                     ::foundation::reflect::TypeNodeList& seen, int depth) {
     std::meta::info type = std::meta::dealias(std::meta::remove_cvref(std::meta::dealias(spelled)));
     while (std::meta::is_pointer_type(type) || std::meta::is_array_type(type)) {
         type = std::meta::is_pointer_type(type) ? std::meta::remove_pointer(type) : std::meta::remove_all_extents(type);
@@ -1338,16 +1338,16 @@ consteval void collect_epoch_brands_(std::meta::info spelled, std::vector<std::m
     }
     if (depth > brand_walk_depth || !std::meta::is_class_type(type)) return;
     if (is_epoch_brand_(type)) {
-        for (std::size_t index = 0; index < brands.size(); ++index) {
-            if (brands[index] == type) return;
+        for (::foundation::reflect::TypeNode const& brand : brands) {
+            if (brand.type == type) return;
         }
-        brands.push_back(type);
+        brands.push_back(::foundation::reflect::TypeNode{type});
         return;
     }
-    for (std::size_t index = 0; index < seen.size(); ++index) {
-        if (seen[index] == type) return;
+    for (::foundation::reflect::TypeNode const& entered : seen) {
+        if (entered.type == type) return;
     }
-    seen.push_back(type);
+    seen.push_back(::foundation::reflect::TypeNode{type});
     if (std::meta::has_template_arguments(type)) {
         std::vector<std::meta::info> const arguments = std::meta::template_arguments_of(type);
         for (std::size_t index = 0; index < arguments.size(); ++index) {
@@ -1490,8 +1490,8 @@ consteval unsigned char read_held_brands_() {
             }
         }
     } else if (walks_fields_of_(type) && std::meta::is_complete_type(type)) {
-        std::vector<std::meta::info> brands;
-        std::vector<std::meta::info> seen;
+        ::foundation::reflect::TypeNodeList brands;
+        ::foundation::reflect::TypeNodeList seen;
         collect_epoch_brands_(type, brands, seen, 0);
         if (!brands.empty()) bits = static_cast<unsigned char>(bits | bit_of_(HeldBrand::epoch));
     }
@@ -1691,7 +1691,7 @@ consteval void stop_at_member_(std::meta::info refusal, std::meta::info member) 
 // Complexity: linear in the members of the class, and in the type arguments of
 // each member that holds a brand, and in the depth of the enclosing classes.
 consteval void check_member_brands_(std::meta::info type, std::vector<std::meta::info> const& members) {
-    std::vector<std::meta::info> named_tags;
+    ::foundation::reflect::TypeNodeList named_tags;
     std::meta::info carried{};
     bool has_carried = false;
     for (std::size_t index = 0; index < members.size(); ++index) {
@@ -1707,11 +1707,11 @@ consteval void check_member_brands_(std::meta::info type, std::vector<std::meta:
                 carried = named_epoch_brand_of_(type);
                 has_carried = true;
             }
-            std::vector<std::meta::info> brands;
-            std::vector<std::meta::info> seen;
+            ::foundation::reflect::TypeNodeList brands;
+            ::foundation::reflect::TypeNodeList seen;
             collect_epoch_brands_(declared, brands, seen, 0);
-            for (std::size_t brand = 0; brand < brands.size(); ++brand) {
-                if (brands[brand] != carried) {
+            for (::foundation::reflect::TypeNode const& brand : brands) {
+                if (brand.type != carried) {
                     stop_at_member_(^^epoch_member_refusal_, member);
                     break;
                 }
@@ -1721,8 +1721,8 @@ consteval void check_member_brands_(std::meta::info type, std::vector<std::meta:
         if (arena == std::meta::info{}) continue;
         std::meta::info const tag = member_arena_tag_(arena);
         bool is_named_again = false;
-        for (std::size_t seen_tag = 0; seen_tag < named_tags.size(); ++seen_tag) {
-            is_named_again = is_named_again || named_tags[seen_tag] == tag;
+        for (::foundation::reflect::TypeNode const& named_tag : named_tags) {
+            is_named_again = is_named_again || named_tag.type == tag;
         }
         // A cell of one proven value holds its value as its one member, so the
         // value of the cell counts as the member (holds_one_proven_value_).
@@ -1733,7 +1733,7 @@ consteval void check_member_brands_(std::meta::info type, std::vector<std::meta:
         } else if (is_named_again) {
             stop_at_member_(^^second_arena_member_refusal_, member);
         }
-        if (!is_named_again) named_tags.push_back(tag);
+        if (!is_named_again) named_tags.push_back(::foundation::reflect::TypeNode{tag});
     }
     std::vector<std::meta::info> const nested = std::meta::members_of(type, std::meta::access_context::unchecked());
     for (std::size_t index = 0; index < nested.size(); ++index) {
@@ -1741,8 +1741,8 @@ consteval void check_member_brands_(std::meta::info type, std::vector<std::meta:
         if (!std::meta::is_type(tag) || std::meta::is_type_alias(tag) || !std::meta::is_class_type(tag)) continue;
         if (!::foundation::reflect::carries_annotation(tag, ^^::foundation::brand::arena_member_brand)) continue;
         bool is_named = false;
-        for (std::size_t seen_tag = 0; seen_tag < named_tags.size(); ++seen_tag) {
-            is_named = is_named || named_tags[seen_tag] == tag;
+        for (::foundation::reflect::TypeNode const& named_tag : named_tags) {
+            is_named = is_named || named_tag.type == tag;
         }
         if (!is_named) stop_at_member_(^^unnamed_arena_tag_refusal_, tag);
     }
