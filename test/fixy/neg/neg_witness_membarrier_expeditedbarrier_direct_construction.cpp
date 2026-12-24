@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::membarrier::ExpeditedBarrier{forge::rvalue<fixy::membarrier::MembarrierKey>()};
+    [[maybe_unused]] auto forged = fixy::membarrier::ExpeditedBarrier{forge::rvalue<foundation::os::ProcessBarrier>()};
     return 0;
 }

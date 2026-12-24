@@ -807,6 +807,8 @@ witness <foundation/os/SpinHint.h> private | foundation::os::OfferedSpinArm | fo
 # The read of the counter with no tag of Nondet reaches only the wait engine,
 # which gives no value of it to a caller.
 witness <foundation/os/WaitEngine.h> deleted | foundation::os::EngineCounter | foundation::os::EngineCounter{}
+# A proof of the barrier comes only from the registration that the kernel took.
+witness <foundation/os/ProcessBarrier.h> private | foundation::os::ProcessBarrier | foundation::os::ProcessBarrier{}
 witness <foundation/os/PageSource.h> private | foundation::os::Reservation | foundation::os::Reservation{forge::rvalue<std::uint8_t*>(), forge::rvalue<std::size_t>(), forge::rvalue<std::size_t>(), forge::rvalue<foundation::os::ReserveAlignment>(), forge::rvalue<foundation::os::ReserveAccess>()}
 witness <foundation/os/PageSource.h> private | foundation::os::ReservedRange | foundation::os::ReservedRange{forge::rvalue<foundation::core::Identity>(), forge::rvalue<std::uintptr_t>(), forge::rvalue<std::size_t>(), forge::rvalue<std::size_t>()}
 witness <foundation/os/PageSource.h> private | foundation::os::CommittedRange | foundation::os::CommittedRange{forge::lvalue<foundation::os::ReservedRange const>()}
@@ -971,7 +973,7 @@ witness <fixy/os/LockedMmap.h> deleted | fixy::mmap::LockedMmapDoor | fixy::mmap
 # The proof of the expedited barrier comes only from mint_expedited_barrier,
 # through its door, after the registration of the process.  A fence comes
 # only from its two mints, which choose its kind.
-witness <fixy/os/Membarrier.h> private | fixy::membarrier::ExpeditedBarrier | fixy::membarrier::ExpeditedBarrier{forge::rvalue<fixy::membarrier::MembarrierKey>()}
+witness <fixy/os/Membarrier.h> private | fixy::membarrier::ExpeditedBarrier | fixy::membarrier::ExpeditedBarrier{forge::rvalue<foundation::os::ProcessBarrier>()}
 witness <fixy/os/Membarrier.h> deleted | fixy::membarrier::BarrierDoor | fixy::membarrier::BarrierDoor{}
 # The right to rewind a range comes only from mint_range_snapshot, after the
 # private map stands over the range.  The trap of the counter comes only from

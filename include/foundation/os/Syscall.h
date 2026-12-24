@@ -226,8 +226,8 @@ enum class Syscall : std::uint8_t {
     // The type of the file system of a descriptor, which the locked map door
     // of fixy/os/LockedMmap.h reads to refuse a file of hugetlbfs.
     fstatfs,
-    // The barrier on each running thread of the process, which the heavy
-    // side of the asymmetric fence of fixy/os/Membarrier.h issues.
+    // The barrier on each running thread of the process, which the barrier
+    // of the process of foundation/os/ProcessBarrier.h issues.
     membarrier,
     // The yield of the CPU of the calling thread, which the join of the
     // thread door of fixy/os/ThreadTasks.h issues between two tries of the
@@ -286,9 +286,9 @@ namespace detail {
 // The sources of the keys of the door files of src/foundation/os, which run
 // with no context: the pages, the child door, the guarded region, the file
 // and directory doors, the door of the paths of the process, the root set,
-// the report of the primitive, the report sink, the wake word, the vDSO door
-// and the door of the auxiliary vector.  Each one is defined only in its own
-// door file.
+// the report of the primitive, the report sink, the wake word, the vDSO door,
+// the door of the auxiliary vector and the barrier of the process.  Each one is
+// defined only in its own door file.
 class PageSourceKey;
 class ChildProcessKey;
 class GuardedRegionKey;
@@ -301,6 +301,7 @@ class ReportSinkKey;
 class WakeWordKey;
 class VdsoDoorKey;
 class AuxiliaryDoorKey;
+class ProcessBarrierKey;
 
 }  // namespace detail
 
@@ -330,6 +331,7 @@ private:
     friend class detail::WakeWordKey;
     friend class detail::VdsoDoorKey;
     friend class detail::AuxiliaryDoorKey;
+    friend class detail::ProcessBarrierKey;
 
     // A copy of bytes builds no key (foundation/ByteSeal.h).
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};

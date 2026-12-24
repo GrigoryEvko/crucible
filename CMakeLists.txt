@@ -486,6 +486,7 @@ add_library(foundation STATIC
   src/foundation/os/NullPage.cpp
   src/foundation/os/PageSource.cpp
   src/foundation/os/Poison.cpp
+  src/foundation/os/ProcessBarrier.cpp
   src/foundation/os/ProcessPath.cpp
   src/foundation/os/ReportSink.cpp
   src/foundation/os/RootSet.cpp
@@ -601,7 +602,6 @@ add_library(fixy STATIC
   src/fixy/os/Io.cpp
   src/fixy/os/Loader.cpp
   src/fixy/os/MachineModel.cpp
-  src/fixy/os/Membarrier.cpp
   src/fixy/os/Mmap.cpp
   src/fixy/os/MonotonicClock.cpp
   src/fixy/os/NumaCounters.cpp

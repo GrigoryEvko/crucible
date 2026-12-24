@@ -4141,6 +4141,10 @@ target_link_libraries(test_os_wait_budget PRIVATE fixy)
 # and a wake ends the wait of each waiter of a word.
 foundation_test(test_os_word_wait)
 target_link_libraries(test_os_word_wait PRIVATE fixy)
+# The barrier of foundation/os/ProcessBarrier.h: two registrations, and a child
+# of a fork that runs the barrier with the registration of its parent.
+foundation_test(test_os_process_barrier)
+target_link_libraries(test_os_process_barrier PRIVATE fixy)
 # The claim registry of foundation/os/ClaimRegistry.h: claims and finds on one
 # thread, four racers on eight keys, a waiter that parks on a claim in the
 # middle, and a child of a fork that takes a claim of its parent over.
