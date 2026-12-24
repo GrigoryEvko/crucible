@@ -15,7 +15,8 @@ Record
 
     `program` is the digest of the file of the program.  A reader compares it
     with the program of the build, so it never judges the values of an
-    earlier program.  `runs` is the count of the runs of each cell.
+    earlier program.  `runs` is the least count of the runs of each cell.  A
+    cell that ran again has more (the page faults).
 
 A cell is in one of three states
     measured   `cells` holds its values, one for each run.  A smaller value is
@@ -29,13 +30,28 @@ A cell is in one of three states
 An absent kind
     A run of a measured cell can leave a kind out, such as the instructions
     when the host takes the counter away.  The list of the kind is then
-    shorter than `runs`, and a kind that no run gave has no list.  `notes`
+    shorter than the others, and a kind that no run gave has no list.  `notes`
     holds the lines that the program wrote to its standard error in these
     runs, and they give the reason.
 
+The page faults
+    The kernel moves pages of a process when it compacts the memory of the
+    host.  A touch of a page on its way gives one page fault more, so a run
+    beside a compaction can count some faults that are not its own.  Three
+    such runs can agree on a wrong count, because they run at the same time.
+    So `loop cells` adds the kind COMPACTED to each run: the pages that the
+    kernel took for a compaction from the start to the end of the run.
+
+    The smallest count of a cell stands when at least `runs` runs with no such
+    page give it (unsettled()).  A count that does not stand has one of two
+    causes.  The host compacted its memory beside too many runs, and then the
+    count can be too high.  Or the runs with no compaction differ, and then
+    the program or the allocator has a defect.
+
 A kind
     A KIND is the group and the field of the line, such as memory.held-0s or
-    work.take-instructions.  A hyphen takes the place of each underscore.
+    work.take-instructions.  A hyphen takes the place of each underscore.  The
+    program gives no kind of the group host.
 
 `guard selftest tests.core.test_cells` does a test of the module.
 """
@@ -53,6 +69,9 @@ FORMAT = 1
 RECORD_FILE = "alloc-cells.json"
 # The groups of the line of a cell.
 GROUPS = ("memory", "work")
+# The kind of the page faults, and the kind of the pages that the kernel took for a compaction (the page faults).
+FAULTS = "work.faults"
+COMPACTED = "host.compacted-pages"
 # The characters of the name of a cell, which is the ENTITY of a row of a ledger.
 CELL_CHARACTERS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-")
 
@@ -73,6 +92,25 @@ class Cells:
     notes: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     skipped: Mapping[str, str] = field(default_factory=dict)
     failed: Mapping[str, str] = field(default_factory=dict)
+
+
+def unsettled(cells: Cells) -> dict[str, str]:
+    """Return the text of the counts of each cell whose smallest count of page faults does not stand (the page faults).
+
+    The cells are in the order of their names.  A run with no count of its compacted pages proves nothing.  Complexity:
+    O(v log v) for the v values of the page faults.
+    """
+    found: dict[str, str] = {}
+    for name, kinds in sorted(cells.values.items()):
+        counts = kinds.get(FAULTS, ())
+        calm = [count for count, pages in zip(counts, kinds.get(COMPACTED, ()), strict=False) if pages == 0]
+        if counts and calm.count(min(counts)) < cells.runs:
+            shown = ", ".join(f"{count:,}" for count in sorted(counts))
+            found[name] = (
+                f"{calm.count(min(counts))} of its {len(calm)} runs with no compaction beside them give the smallest "
+                f"count of {shown}"
+            )
+    return found
 
 
 def is_cell_name(name: str) -> bool:
@@ -173,16 +211,16 @@ def write_record(build: Path, cells: Cells) -> None:
     cache.write_atomic(record_path(build), f"{text}\n".encode())
 
 
-def kinds_of(where: str, held: object, runs: int) -> Kinds:
+def kinds_of(where: str, held: object) -> Kinds:
     """Return the kinds of one cell of a record, each with one value for each run that gave it.
 
     Raises:
-        CellError: If a kind holds no value or more values than the runs, or a value is no finite number of 0 or more
+        CellError: If a kind holds no value, or a value is no finite number of 0 or more
     """
     kinds: dict[str, tuple[float, ...]] = {}
     for kind, values in object_of(where, "kinds", held).items():
-        if not isinstance(values, list) or not 0 < len(values) <= runs:
-            raise CellError(f"{where}: the kind {kind} does not hold one value for each of 1 to {runs} runs")
+        if not isinstance(values, list) or not values:
+            raise CellError(f"{where}: the kind {kind} does not hold one value for each run that gave it")
         kinds[kind] = tuple(number_of(where, kind, value) for value in values)
     if not kinds:
         raise CellError(f"{where} holds no kind")
@@ -226,7 +264,7 @@ def read_record(build: Path) -> Cells | None:
     if not isinstance(program, str) or isinstance(runs, bool) or not isinstance(runs, int) or runs < 1:
         raise CellError(f"{where}: the record holds no digest of its program or no count of its runs")
     values = {
-        name: kinds_of(f"{where}: the cell {name}", kinds, runs)
+        name: kinds_of(f"{where}: the cell {name}", kinds)
         for name, kinds in object_of(where, "cells", held.get("cells")).items()
     }
     notes: dict[str, tuple[str, ...]] = {}

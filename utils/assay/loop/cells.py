@@ -29,6 +29,20 @@ A run
     values.  Then one failed run makes a failed cell, and one skipped run a
     skipped cell.
 
+The page faults
+    A compaction of the memory of the host adds page faults to the runs beside
+    it (the page faults of assay.core.cells).  The kernel counts the pages of
+    each compaction in COMPACTION_COUNTER, and the command reads the counter
+    before and after each run.  Each cell gets as many runs with no compaction
+    as the command has runs for each cell.  A run beside a compaction goes
+    again after all the others, in at most SETTLE_PASSES passes.  Each pass
+    first waits for the end of the compaction, for at most CALM_LIMIT_S.
+
+    The record holds the values of each run.  A run that skips in such a pass
+    changes nothing, because the cell has its values.  A cell whose count does
+    not stand after the last pass gets a line with its counts, and the last
+    line of the command gives the number of these cells.
+
 The room
     The values do not follow the load of the host, so cells run side by side.
       * The slots.  A cell takes one slot of a jobserver for each of its
@@ -86,6 +100,13 @@ PROGRAM = Path("bench") / "bench_alloc_cells"
 # The start of each command: the program then gets the same addresses in each run (a run).
 FIXED_ADDRESSES = ("setarch", "-R")
 RUNS = 3
+# The counter of the pages that the kernel takes for a compaction, and the most passes that run the cells beside a
+# compaction again.  Before each pass, the counter must stand still for CALM_S (the page faults).
+VMSTAT = Path("/proc/vmstat")
+COMPACTION_COUNTER = "compact_isolated"
+SETTLE_PASSES = 4
+CALM_S = 0.25
+CALM_LIMIT_S = 15.0
 # The exit code of the program for a cell that the host cannot run.
 SKIPPED = 77
 # The part of the available memory that the cells of one moment can take, and the room of a host that gives no count.
@@ -232,21 +253,57 @@ def read_list(program: Path) -> list[Cell]:
     return found
 
 
+def compacted_pages() -> int:
+    """Return the pages that the kernel took for a compaction since its start (the page faults).
+
+    A kernel with no such counter compacts nothing, so the count is 0.
+
+    Raises:
+        OSError: If the counters of the kernel cannot be read
+    """
+    for line in VMSTAT.read_text(encoding="ascii").splitlines():
+        name, _, count = line.partition(" ")
+        if name == COMPACTION_COUNTER:
+            return int(count)
+    return 0
+
+
+def wait_for_calm() -> None:
+    """Wait until the kernel takes no page for a compaction for CALM_S, and for at most CALM_LIMIT_S.
+
+    Raises:
+        OSError: If the counters of the kernel cannot be read
+    """
+    end, before = time.monotonic() + CALM_LIMIT_S, compacted_pages()
+    while time.monotonic() < end:
+        time.sleep(CALM_S)
+        now = compacted_pages()
+        if now == before:
+            return
+        before = now
+
+
 def run_cell(program: Path, cell: Cell) -> Outcome:
-    """Run one cell one time, and give its state (a run)."""
+    """Run one cell one time, and give its state, with the pages of a compaction beside a measured run (a run).
+
+    Raises:
+        OSError: If the counters of the kernel cannot be read
+    """
     limit = max(LIMIT_FLOOR_S, LIMIT_FACTOR * cell.seconds)
     words = [*FIXED_ADDRESSES, str(program), "--cell", cell.name, "--counts"]
+    before = compacted_pages()
     try:
         done = proc.run(proc.Command(words, timeout_s=limit))
     except proc.ToolFailed as problem:
         return Outcome(cell.name, failure=str(problem))
-    lines = error_lines(done)
+    pages, lines = compacted_pages() - before, error_lines(done)
     if done.exit == SKIPPED:
         return Outcome(cell.name, skip=lines[-1] if lines else "the program gives no reason")
     if done.exit != 0:
         return Outcome(cell.name, failure=f"the program ends with {done.exit}: {' / '.join(lines) or 'no reason'}")
     try:
-        return Outcome(cell.name, cell_record.parse_line(done.out, cell.name), tuple(lines))
+        values = {**cell_record.parse_line(done.out, cell.name), cell_record.COMPACTED: pages}
+        return Outcome(cell.name, values, tuple(lines))
     except cell_record.CellError as problem:
         return Outcome(cell.name, failure=str(problem))
 
@@ -283,7 +340,8 @@ def merged(program: str, runs: int, outcomes: Sequence[Outcome]) -> cell_record.
 def measure(program: Path, digest: str, cells: Sequence[Cell], runs: int, jobs: int) -> cell_record.Cells:
     """Run each cell `runs` times in the room, the longest first, and join the runs (the room).
 
-    Complexity: one process for each cell and run, and one more for each skipped run.
+    Complexity: one process for each cell and run, one more for each skipped run, and at most SETTLE_PASSES more for
+    each run beside a compaction.
 
     Args:
         program: The program
@@ -317,6 +375,18 @@ def measure(program: Path, digest: str, cells: Sequence[Cell], runs: int, jobs: 
                     line = f"{outcome.cell} skipped one run, and a second run gave its values: {outcomes[index].skip}"
                     check_report.write_line(f"loop cells: {line}", is_error=True)
                 outcomes[index] = outcome
+            for _ in range(SETTLE_PASSES):
+                calm = {
+                    name: kinds.get(cell_record.COMPACTED, ()).count(0)
+                    for name, kinds in merged(digest, runs, outcomes).values.items()
+                }
+                again = [cell for cell in ordered for _ in range(runs - calm.get(cell.name, runs))]
+                if not again:
+                    break
+                line = f"{len(again)} runs go again, because the host compacted its memory beside them"
+                check_report.write_line(f"loop cells: {line}", is_error=True)
+                wait_for_calm()
+                outcomes += [outcome for outcome in pool.map(job, again) if not outcome.skip]
         except BaseException:
             # The end of the pool waits for each job, so a job that waits for the room or a slot must start no program.
             stop.set()
@@ -331,17 +401,20 @@ def value_lines(cells: cell_record.Cells) -> list[str]:
     """Return one line for each kind of each cell, with the smallest and the largest value of its runs."""
     lines: list[str] = []
     for name, kinds in sorted(cells.values.items()):
+        runs = max(cells.runs, *(len(values) for values in kinds.values()))
         for kind, values in sorted(kinds.items()):
-            absent = f", absent in {cells.runs - len(values)} of {cells.runs} runs" if len(values) < cells.runs else ""
+            absent = f", absent in {runs - len(values)} of {runs} runs" if len(values) < runs else ""
             lines.append(f"{name}  {kind}  {min(values):,} to {max(values):,}{absent}")
         lines += [f"{name}  note: {note}" for note in cells.notes.get(name, ())]
     return lines
 
 
 def state_lines(cells: cell_record.Cells) -> list[str]:
-    """Return one line for each skipped cell and for each failed cell, with its reason."""
+    """Return one line for each skipped cell, each failed cell and each cell whose page faults do not stand."""
     lines = [f"loop cells: skipped {name}: {reason}" for name, reason in sorted(cells.skipped.items())]
-    return lines + [f"loop cells: failed {name}: {reason}" for name, reason in sorted(cells.failed.items())]
+    lines += [f"loop cells: failed {name}: {reason}" for name, reason in sorted(cells.failed.items())]
+    moved = cell_record.unsettled(cells)
+    return lines + [f"loop cells: the page faults of {name} do not stand: {text}" for name, text in moved.items()]
 
 
 def main(argv: list[str]) -> int:
@@ -362,7 +435,9 @@ def main(argv: list[str]) -> int:
     if options.jobs < 1 or options.runs < 1:
         parser.error("give -j and --runs a count of 1 or more")
     if not build.is_dir() or not program.is_file():
-        parser.error(f"the build has no program {program}.  A build has it with CRUCIBLE_BENCH=ON")
+        parser.error(
+            f"the build has no program {program}.  A build has it with the preset release-v3 or with CRUCIBLE_BENCH=ON"
+        )
     started = time.monotonic()
     try:
         with heavy.stop_signals_handled(signal.default_int_handler):
@@ -390,6 +465,7 @@ def main(argv: list[str]) -> int:
         check_report.write_line(line, is_error=True)
     check_report.write_line(
         f"loop cells: {len(found.values)} cells measured with {found.runs} runs each, {len(found.skipped)} skipped, "
-        f"{len(found.failed)} failed, in {time.monotonic() - started:.0f} s"
+        f"{len(found.failed)} failed, {len(cell_record.unsettled(found))} with page faults that do not stand, in "
+        f"{time.monotonic() - started:.0f} s"
     )
     return ExitCode.FINDINGS if found.failed else ExitCode.OK

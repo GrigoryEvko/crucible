@@ -110,8 +110,7 @@ def refusal_cases(expect: testing.Expect) -> None:
             "a skipped cell with no reason": ({"skipped": {CELL: None}}, "holds no text"),
             "notes that are no list": ({"notes": {CELL: "text"}}, "no list of texts"),
             "a cell with no kind": ({"cells": {CELL: {}}}, "holds no kind"),
-            "a kind with no value": ({"cells": {CELL: {"memory.peak": []}}}, "1 to 3 runs"),
-            "a kind with more values than runs": ({"cells": {CELL: {"memory.peak": [1, 1, 1, 1]}}}, "1 to 3 runs"),
+            "a kind with no value": ({"cells": {CELL: {"memory.peak": []}}}, "one value for each run"),
             "a value that is no number": ({"cells": {CELL: {"memory.peak": [None]}}}, "finite number of 0 or more"),
         }
         for name, (change, message) in wrong.items():

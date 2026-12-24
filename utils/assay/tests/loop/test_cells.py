@@ -13,6 +13,7 @@ uses a private pool, so no case takes a lease of the pool of the host.
 """
 
 import contextlib
+import itertools
 import json
 import os
 import signal
@@ -35,7 +36,9 @@ FIXED_ADDRESSES = 0x0040000
 # The families of the cells of the planted program that end by themselves, each in its own state.
 FAMILIES = ("steady", "absent", "short", "skipped", "partly", "failed", "wrong", "mixed")
 # The planted program.  Each run of a cell makes the first free file of the cell beside the program, so runs at the same
-# time have different numbers.  Three runs of a cell have the numbers 1 to 3, and the second run of a skip has 4.
+# time have different numbers.  Three runs of a cell have the numbers 1 to 3, and the second run of a skip has 4.  The
+# families beside, late, crowded and restless give other counts of page faults than 7.  Each of the first three adds 32
+# pages of a compaction to the planted counters of the kernel in some runs, and crowded does it in each run.
 PROGRAM = """
 import itertools
 import json
@@ -62,7 +65,8 @@ assert sys.argv[1] == "--cell" and sys.argv[3:] == ["--counts"]
 name = sys.argv[2]
 family = name.split("/")[0]
 run = number_of_run(family)
-if family == "skipped" or (family == "short" and run == 1) or (family in ("partly", "mixed") and run in (1, 4)):
+is_first_skip = (family == "short" and run == 1) or (family in ("partly", "mixed") and run in (1, 4))
+if family == "skipped" or is_first_skip or (family == "late" and run == 4):
     print("a line before the reason\\nthe host gives no large page", file=sys.stderr)
     sys.exit(77)
 if family == "failed" or (family == "mixed" and run == 2):
@@ -79,7 +83,17 @@ if family == "replaced" and run == 2:
     fresh.write_text(present.read_text() + "# a later build")
     fresh.chmod(0o755)
     fresh.replace(present)
-work = {"personality": int(Path("/proc/self/personality").read_text(), 16)}
+work = {"personality": int(Path("/proc/self/personality").read_text(), 16), "faults": 7}
+if family == "beside":
+    work["faults"] = 130 if run < 4 else 114
+if family == "late":
+    work["faults"] = 9 if run == 1 else 8
+if family in ("crowded", "restless"):
+    work["faults"] = 100 + run
+if (family == "beside" and run < 4) or (family == "late" and run == 1) or family == "crowded":
+    counters = Path(__file__).parent.with_name("vmstat")
+    pages = int(counters.read_text().split()[-1])
+    counters.write_text(f"nr_free_pages 9\\ncompact_isolated {pages + 32}\\n")
 if family == "absent" and run == 2:
     print("the host took the counter away", file=sys.stderr)
 else:
@@ -96,12 +110,21 @@ def program_of(*families: str) -> str:
 
 @contextlib.contextmanager
 def planted_build(text: str = program_of(*FAMILIES), jobs: int = 3) -> Iterator[Path]:
-    """Give a build directory with a planted program, and a jobserver of `jobs` slots in MAKEFLAGS, for the block."""
+    """Give a build directory with a planted program, and a jobserver of `jobs` slots in MAKEFLAGS, for the block.
+
+    The file vmstat of the build takes the place of the counters of the kernel, so no compaction of the host changes a
+    case.
+    """
     with tempfile.TemporaryDirectory() as scratch, jobserver.serving(jobs) as server:
         build = Path(scratch)
         (build / "bench").mkdir()
         testing.planted_program(build / "bench", cells.PROGRAM.name, text)
-        with testing.environment_variable(jobserver.VARIABLE, server.makeflags):
+        (build / "vmstat").write_text("nr_free_pages 9\ncompact_isolated 64\n", encoding="ascii")
+        with (
+            testing.environment_variable(jobserver.VARIABLE, server.makeflags),
+            mock.patch.object(cells, "VMSTAT", build / "vmstat"),
+            mock.patch.object(cells, "CALM_S", 0.01),
+        ):
             yield build
 
 
@@ -196,6 +219,62 @@ def state_cases(expect: testing.Expect) -> None:
         "a skipped cell with no failed cell gives the exit code 0 and stays in the record",
         status == ExitCode.OK and found is not None and len(found.values) == len(found.skipped) == 1,
     )
+
+
+def fault_cases(expect: testing.Expect) -> None:
+    """Check that each cell gets three runs with no compaction beside them (the page faults).
+
+    The runs go one after the other, because a run changes the counters of the kernel for each run at its side.
+    """
+    with planted_build(program_of("steady", "beside", "late", "crowded", "restless")) as build:
+        status, text = testing.captured(lambda: cells.main([str(build), "-j", "1"]))
+        found = cell_record.read_record(build)
+    if status != ExitCode.OK or found is None:
+        expect(f"cells beside a compaction are measured, and the command says: {text}", False)
+        return
+    faults = {name.split("/")[0]: kinds[cell_record.FAULTS] for name, kinds in found.values.items()}
+    pages = {name.split("/")[0]: kinds[cell_record.COMPACTED] for name, kinds in found.values.items()}
+    most = found.runs * (1 + cells.SETTLE_PASSES)
+    expect("a cell with no compaction has three runs", faults["steady"] == (7, 7, 7) and pages["steady"] == (0, 0, 0))
+    expect(
+        "three runs beside a compaction go again also when they agree, and the record holds each run",
+        faults["beside"] == (130, 130, 130, 114, 114, 114) and pages["beside"] == (32, 32, 32, 0, 0, 0),
+    )
+    expect(
+        "only the run beside the compaction goes again, and a skip of it takes no value from the cell",
+        faults["late"] == (9, 8, 8, 8) and pages["late"] == (32, 0, 0, 0) and not found.skipped,
+    )
+    expect("a cell with a compaction in each run stops after the last pass", len(faults["crowded"]) == most == 15)
+    expect("a cell whose calm runs differ does not run again", faults["restless"] == (101, 102, 103))
+    lines = {
+        "crowded": "do not stand: 0 of its 0 runs with no compaction beside them give the smallest count of 101, 102",
+        "restless": "do not stand: 1 of its 3 runs with no compaction beside them give the smallest count of 101, 102, 103",
+    }
+    expect(
+        "only these two cells get a line with their counts, and the last line gives their number",
+        text.count("do not stand: ") == 2
+        and all(f"the page faults of {name}/1KiB/1KiB/1t {line}" in text for name, line in lines.items())
+        and "0 failed, 2 with page faults that do not stand, in " in text,
+    )
+    expect(
+        "a line for each pass gives the count of its runs",
+        [text.count(f" {count} runs go again") for count in (7, 4, 3)] == [1, 1, 2],
+    )
+    counts = iter((1, 2, 3, 3, 4))
+    with mock.patch.object(cells, "compacted_pages", lambda: next(counts)), mock.patch.object(cells, "CALM_S", 0.0):
+        cells.wait_for_calm()
+    expect("the wait ends when the counter stands still", next(counts) == 4)
+    endless = itertools.count()
+    with (
+        mock.patch.object(cells, "compacted_pages", lambda: next(endless)),
+        mock.patch.object(cells, "CALM_S", 0.001),
+        mock.patch.object(cells, "CALM_LIMIT_S", 0.01),
+    ):
+        cells.wait_for_calm()
+    expect("the wait ends at its limit when the compaction does not end", next(endless) > 1)
+    with planted_build() as build:
+        (build / "vmstat").write_text("nr_free_pages 9\n", encoding="ascii")
+        expect("a kernel with no counter of a compaction gives 0 pages", cells.compacted_pages() == 0)
 
 
 def program_cases(expect: testing.Expect) -> None:
@@ -336,7 +415,7 @@ def most_at_one_time(build: Path, available_gb: float, awaited: int, wait_s: flo
             changed.notify_all()
             changed.wait_for(lambda: most >= awaited, wait_s)
             running -= 1
-        return cells.Outcome(cell.name, {"memory.peak": 1})
+        return cells.Outcome(cell.name, {"memory.peak": 1, cell_record.COMPACTED: 0})
 
     program = build / cells.PROGRAM
     cell = cells.Cell("steady/1KiB/1KiB/1t", 1, int(0.3 * heavy.BYTES_PER_GB), 1)
@@ -355,7 +434,7 @@ def order_cases(expect: testing.Expect) -> None:
     def noted(_program: Path, cell: cells.Cell) -> cells.Outcome:
         """Note the name of the cell, and give one value."""
         order.append(cell.name)
-        return cells.Outcome(cell.name, {"memory.peak": 1})
+        return cells.Outcome(cell.name, {"memory.peak": 1, cell_record.COMPACTED: 0})
 
     given = [cells.Cell("short", 1, 9, 1), cells.Cell("long", 3, 1, 1), cells.Cell("long-large", 3, 2, 1)]
     with planted_build() as build:
@@ -406,6 +485,7 @@ def main(argv: list[str]) -> int:
     groups = [
         list_cases,
         state_cases,
+        fault_cases,
         program_cases,
         stop_cases,
         call_cases,

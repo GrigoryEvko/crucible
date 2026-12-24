@@ -37,6 +37,11 @@ A value
     run, and it takes none away.  The value of such a kind is the smallest of
     the runs, and KINDS gives the noise that it can have above its row.
 
+    The smallest count of page faults of a cell does not always stand (the
+    page faults of assay.core.cells).  The rule judges it all the same, so a
+    real loss stays a finding, and the finding gives the counts.  But a count
+    that does not stand writes no row and lowers none.
+
     An exact row has one false alarm.  A change of a large reservation of the
     allocator moves the addresses of its memory, and a cell can then take one
     page more with no defect.  The finding shows this page, and the owner
@@ -194,8 +199,8 @@ KINDS: Mapping[str, Mapping[str, Cost]] = {
     },
 }
 # The kinds of the record with no row.  The live bytes are a fact of a cell, and the program itself compares them with
-# the name of the cell.
-FACTS = frozenset({"memory.live-peak"})
+# the name of the cell.  The compacted pages are a fact of the host.
+FACTS = frozenset({"memory.live-peak", cell_record.COMPACTED})
 
 
 class Refusal(Exception):
@@ -357,7 +362,7 @@ def broken_rows(
     Raises:
         Refusal: If a row does not have its form
     """
-    values = row_values(rule_id, ledger)
+    values, moved = row_values(rule_id, ledger), cell_record.unsettled(record)
     found: list[Broken] = []
     for key in sorted(values, key=lambda item: (item.entity, item.kind)):
         entry, row, cell, cost = ledger.base[key], number_text(values[key]), key.entity, KINDS[rule_id][key.kind]
@@ -390,6 +395,8 @@ def broken_rows(
                 f"{number_text(value - values[key])} more than its row of {row}.  Correct the change.  Only the owner "
                 f"raises this row.  {alone}"
             )
+            if key.kind == cell_record.FAULTS and cell in moved:
+                message += f".  The count does not stand, because {moved[cell]}"
             found.append(Broken("worse", entry, message, value))
     return found
 
@@ -475,7 +482,8 @@ def cell_written(
 ) -> rule_ledger.Ledger:
     """Return the ledger with a row for each new value and a lower row for each better one (the write).
 
-    A removed row whose value came back gets the reason of the gate (the rows).
+    A removed row whose value came back gets the reason of the gate (the rows).  A count of page faults that does not
+    stand changes no row.
 
     Raises:
         NotApplicable: If the rule does not apply to the build
@@ -484,8 +492,10 @@ def cell_written(
     if reason is not None:
         raise rule_ledger.LedgerError(f"a reason belongs to the rows that the owner names: give {OWNER_FORM}")
     record, _ = record_for_write(rule_id, context, ledger)
-    base = dict(ledger.base)
+    base, moved = dict(ledger.base), cell_record.unsettled(record)
     for key, (value, cost) in measured_values(rule_id, record).items():
+        if key.kind == cell_record.FAULTS and key.entity in moved:
+            continue
         entry = base.get(key)
         if entry is None or cost.limit_of(value) < float(entry.value):
             base[key] = rule_ledger.Entry(key, value, MEASURED_REASON)

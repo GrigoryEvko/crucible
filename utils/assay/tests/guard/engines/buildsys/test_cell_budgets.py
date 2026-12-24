@@ -40,7 +40,8 @@ KINDS: cell_record.Kinds = {
     "memory.live-peak": (64, 64, 64),
     "memory.held-0s": (4096, 4096, 4096),
     "work.mappings": (2, 2, 2),
-    "work.faults": (10, 11, 90),
+    "work.faults": (11, 90, 10, 10, 10),
+    cell_record.COMPACTED: (32, 64, 0, 0, 0),
     "work.system-calls": (3, 3, 3),
     "work.take-instructions": (1000, 1001, 1002),
     "work.give-instructions": (100, 100, 100),
@@ -271,6 +272,36 @@ def write_cases(expect: testing.Expect) -> None:
         expect(f"a write {name}", status == 0 and rows["work.faults", CELL] == (best, MEASURED))
 
 
+def unsettled_cases(expect: testing.Expect) -> None:
+    """Check a count of page faults that does not stand: it is judged, and it changes no row (a value).
+
+    Each run of the plant gives the same count, but the kernel compacted the memory beside one of them.
+    """
+    faults = ("work.faults", CELL)
+    three = {CELL: {**with_kind("work.faults", 10, 10, 10)[CELL], cell_record.COMPACTED: (0, 32, 0)}}
+    moved = Plant(values=three)
+    status, rows, _ = written(moved, WORK)
+    expect(
+        "a write gives no row to page faults that do not stand, and a row to each other value",
+        status == 0 and faults not in rows and len(rows) == 4,
+    )
+    status, rows, _ = written(replace(moved, rows={faults: "15"}), WORK)
+    expect("a write does not lower a row to such a count", status == 0 and rows[faults] == ("15", MEASURED))
+    removed = f"removed by {OWNER}"
+    status, rows, _ = written(replace(moved, rows={faults: "10"}, reason=removed), WORK)
+    expect("a write keeps a removed row with such a count", status == 0 and rows[faults] == ("10", removed))
+    found, _ = findings_of(replace(moved, rows={faults: "5"}), WORK)
+    expect(
+        "such a count above its row is worse, and the finding gives the counts",
+        [item.kind for item in found] == ["worse"]
+        and found[0].message.endswith(
+            "does not stand, because 2 of its 2 runs with no compaction beside them give the smallest count of 10, 10, 10"
+        ),
+    )
+    found, _ = findings_of(Plant(rows={faults: "5"}), WORK)
+    expect("the finding of a count that stands says no such thing", len(found) == 1 and "stand" not in found[0].message)
+
+
 def is_refused(plant: Plant, *words: str) -> bool:
     """Tell if a write of alloc-memory exits with 1 and the ledger keeps each row."""
     status, rows, _ = written(plant, MEMORY, *words)
@@ -444,6 +475,7 @@ def main(argv: list[str]) -> int:
         record_cases,
         row_cases,
         write_cases,
+        unsettled_cases,
         refused_write_cases,
         raise_cases,
         removed_cases,
