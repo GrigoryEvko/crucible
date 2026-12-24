@@ -5754,10 +5754,12 @@ fixy_test(test_ring_items_merge)
 fixy_test(test_turn_wire)
 set_tests_properties(test_turn_wire PROPERTIES PROCESSORS 2)
 
-# The ring over lines of items: walks on one thread, and two threads that hand items and
-# roles to each other.
+# The ring over lines of items: walks on one thread with the count in the line and in a line of
+# its own, and two threads that hand items and roles to each other.
 fixy_test(test_stream_ring)
-set_tests_properties(test_stream_ring PROPERTIES PROCESSORS 2)
+fixy_test(test_stream_ring_wide_items)
+fixy_test(test_stream_ring_threads)
+set_tests_properties(test_stream_ring_threads PROPERTIES PROCESSORS 2)
 
 # The MPMC ring runs up to ten threads at a time, each on a spin of its own.
 fixy_test(test_concurrent_mpmc_ring)
