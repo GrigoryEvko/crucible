@@ -7130,6 +7130,9 @@ fixy_neg_compile_test(neg_post_and_wait_storing_wait
 fixy_neg_compile_test(neg_marked_link_unbranded
   "template constraint failure for .template<class T, class Mark>  requires  MarkedLinkTarget<T, Mark> class foundation::core::MarkedLink."
   "required for the satisfaction of .IsBranded<T>. \\[with T = <unnamed>::Request\\]")
+fixy_neg_compile_test(neg_marked_link_arena_brand
+  "template constraint failure for .template<class T, class Mark>  requires  MarkedLinkTarget<T, Mark> class foundation::core::MarkedLink."
+  "the expression .arena_brand_kind_\\(.*Request.*evaluated to .false.")
 fixy_neg_compile_test(neg_marked_link_marks_above_alignment
   "template constraint failure for .template<class T, class Mark>  requires  MarkedLinkTarget<T, Mark> class foundation::core::MarkedLink."
   "the expression .\\(enum_count<Mark>\\) < alignof \\(T\\) \\[with Mark = <unnamed>::TwoMarks. T = <unnamed>::Request\\]. evaluated to .false.")

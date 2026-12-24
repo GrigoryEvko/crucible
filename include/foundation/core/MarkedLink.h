@@ -68,11 +68,15 @@ enum class NoMark : std::uint8_t {
 // The target and the marks of a marked link: T states its brand, Mark is a
 // scoped enum whose enumerators hold the values 0 to N - 1 (DenseEnum of
 // foundation/reflect/EnumName.h), and the N mark words 1 to N are below the
-// alignment of T, so no address of an object of T equals a mark word.
+// alignment of T, so no address of an object of T equals a mark word.  The brand
+// is one of the object itself (BrandStatement of foundation/core/Ref.h).  A link
+// names an object of the frame of its poster, so a Ref of it with the brand of an
+// arena would tell a false place, and an arena would keep that Ref.
 template <class T, class Mark>
 concept MarkedLinkTarget =
     ::foundation::brand::IsBranded<T> && std::is_object_v<T> && ::foundation::reflect::DenseEnum<Mark>
-    && ::foundation::reflect::enum_count<Mark> < alignof(T);
+    && ::foundation::reflect::enum_count<Mark> < alignof(T)
+    && detail::arena_brand_kind_(^^::foundation::brand::brand_of_t<T>) == detail::ArenaBrandKind::none;
 
 template <class T, class Mark>
     requires MarkedLinkTarget<T, Mark>
