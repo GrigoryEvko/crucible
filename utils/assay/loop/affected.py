@@ -294,9 +294,30 @@ Parts
 
     The parts run at the same time, so two ctest runs must not have one test
     directory.  The numbers of the shard directories are different for each
-    part.  Only the one run of the last part has the build directory.  A
-    part that no later layer needs comes first in its layer, so its long
-    tests get the first slots.
+    part.  Only the one run of the last part has the build directory.
+
+    The end of the last layer is often the end of the call.  So a part that a
+    later layer needs comes before the part beside it, and no needed run
+    waits for a run that nobody needs (run_shards()):
+      * The needed runs that are ready take their slots together, before the
+        first of them starts.  A ctest run that goes on takes each free slot,
+        so a later run seldom gets one.  On 2026-12-25, the long tests
+        started first in a small lease, and the fixtures of three rounds of
+        the gate then waited for 61 to 103 s.
+      * A run that a later run waits for keeps its slot at its end, and the
+        later run starts with that slot.
+      * The part beside the later layers starts when a token stays idle, so
+        no needed run has a test that waits.  A long test holds its token for
+        up to 98 s, so an early start of this part takes each token that a
+        short fixture gives back.  On 2026-12-25, it held 23 of 32 slots in
+        the first minute, and the fixtures had the other 9.
+      * That part is one ctest run and not SHARDS runs, so its longest tests
+        start first.  ctest counts the property PROCESSORS against the -j of
+        its own run.  So this run gets the -j of SHARDS runs, else its 36
+        tests of 32 processors run one after the other.  The tokens bound the
+        tests that run.
+    A ctest run with no token runs one test at a time with the slot of the
+    run.  So a needed run goes on also when the long tests hold each token.
 
 Shards
     One ctest run starts its tests one after the other.  On 2026-10-17, one
@@ -308,7 +329,8 @@ Shards
     of the run.
 
     For this reason, the script divides a part of two tests or more for
-    each shard into SHARDS ctest runs at the same time (test_shards()).
+    each shard into SHARDS ctest runs at the same time (test_shards()).  The
+    part beside the later layers has long tests, and it stays one run.
     Each group of tests that DEPENDS connects goes into one shard, by the
     CRC-32 of the first name of the group.  A test then stays in the same
     shard from one call to the next.  Each run has a test directory of its
@@ -485,18 +507,21 @@ import io
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import struct
 import sys
 import tempfile
 import threading
+import time
 import zlib
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
+from unittest import mock
 
 from assay.core import cache, cost_store, git, jobserver, proc, scratch, testing
 from assay.core import cache_root as cache_rule
@@ -566,8 +591,17 @@ REQUIRED_PROPERTY = "FIXTURES_REQUIRED"
 # (the shards).
 SHARDS = 8
 SHARD_DIRECTORY = "shards"
-# The time of one poll of one ctest run, while other runs wait for a slot (the shards).
+# The time of one poll of one ctest run, and of one wait for a slot.  While a run waits for a slot, the poll of each
+# other run takes SHARD_LOOK_S, so the wait for the slot has most of the time (the shards).
 SHARD_POLL_S = 0.05
+SHARD_LOOK_S = 0.001
+# The most time that the needed runs which are ready wait to start together (the parts).  A lease of the slot pool
+# doubles its slots each 0.25 s, so 2 s are enough for SHARDS slots when the pool has free slots.
+GATHER_S = 2.0
+# The time that a ctest run gets to read its tests before an idle token counts, and the looks that must find a token
+# (the parts).
+HEAD_S = 3.0
+IDLE_LOOKS = 4
 # The number of names of selected tests that ctest did not run, in the error line of a run (dropped_tests()).
 DROPPED_SHOWN = 10
 # The variable that gives `cmake --build` a job count when its command gives none (the jobserver).
@@ -1672,11 +1706,13 @@ def first_layer(tests: tuple[ctest_reader.TestEntry, ...], layers: list[list[str
 @dataclass(frozen=True)
 class Part:
     """Some tests of one layer that start together (the parts): the name of the part, the tests in the sequence of the
-    layer, and the positions of the parts that must end before."""
+    layer, and the positions of the parts that must end before.  `is_beside` marks a part that no later layer needs,
+    beside a part that one needs."""
 
     name: str
     tests: list[str]
     after: frozenset[int]
+    is_beside: bool = False
 
 
 def layer_parts(tests: tuple[ctest_reader.TestEntry, ...], layers: list[list[str]]) -> list[Part]:
@@ -1685,8 +1721,8 @@ def layer_parts(tests: tuple[ctest_reader.TestEntry, ...], layers: list[list[str
 
     A part of a layer waits for the needed tests of the layer before it.  The first layer and the layer of the
     RUN_SERIAL tests stay alone: such a layer waits for each part before it, and each part after it waits for it.  The
-    part beside the later layers comes first in its layer, so its long tests get their slots first.  Complexity:
-    O(n + e) for n tests and e names of DEPENDS between them.
+    needed part comes first in its layer, so its runs get their slots first.  Complexity: O(n + e) for n tests and e
+    names of DEPENDS between them.
     """
     chosen = {name for layer in layers for name in layer}
     depends = {test.name: [name for name in test.words_of(DEPENDS_PROPERTY) if name in chosen]
@@ -1711,11 +1747,12 @@ def layer_parts(tests: tuple[ctest_reader.TestEntry, ...], layers: list[list[str
             continue
         is_held = frozenset(held)
         beside = [name for name in layer if name not in is_held]
-        if beside:
-            parts.append(Part(f"{index}-beside" if held else str(index), beside, before))
+        waits = before
         if held:
-            parts.append(Part(str(index), held, before))
+            parts.append(Part(str(index), held, waits))
             before = frozenset({len(parts) - 1})
+        if beside:
+            parts.append(Part(f"{index}-beside" if held else str(index), beside, waits, is_beside=bool(held)))
     return parts
 
 
@@ -1772,33 +1809,71 @@ def give_slots(client: jobserver.Client, slots: Mapping[int, jobserver.Slot]) ->
         client.give(slot)
 
 
-def shard_exit(item: proc.Running) -> int | None:
-    """Poll one ctest run for SHARD_POLL_S, and return its exit code when it ended, else None (the shards).
+def take_slots(client: jobserver.Client, count: int, within_s: float) -> list[jobserver.Slot]:
+    """Take at most `count` slots of the jobserver in at most `within_s` seconds (the parts).
+
+    The wait is on the FIFO, so the function has the same chance on a free token as each ctest run that waits for one.
+
+    Raises:
+        JobserverError: If the FIFO gives an end of file
+    """
+    slots: list[jobserver.Slot] = []
+    until = time.monotonic() + within_s
+    while len(slots) < count:
+        slot = client.try_take()
+        if slot is not None:
+            slots.append(slot)
+            continue
+        rest_s = until - time.monotonic()
+        if rest_s <= 0 or not select.select([client.fileno()], [], [], rest_s)[0]:
+            break
+    return slots
+
+
+def has_idle_token(client: jobserver.Client) -> bool:
+    """Tell if the FIFO holds a token at each of IDLE_LOOKS looks, so no ctest run has a test that waits (the parts)."""
+    for look in range(IDLE_LOOKS):
+        if look:
+            time.sleep(SHARD_POLL_S)
+        if not select.select([client.fileno()], [], [], 0)[0]:
+            return False
+    return True
+
+
+def shard_exit(item: proc.Running, within_s: float) -> int | None:
+    """Poll one ctest run for `within_s` seconds, and return its exit code when it ended, else None (the shards).
 
     A run that ends on its time limit gives the exit code of that end.
     """
     try:
-        completed = item.poll(SHARD_POLL_S)
+        completed = item.poll(within_s)
     except proc.TimedOut as problem:
         check_report.write_line(f"loop test: {problem}", is_error=True)
         return problem.completed.exit if problem.completed is not None else 2
     return None if completed is None else completed.exit
 
 
-def run_shards(commands: list[list[str]], jobs: int, after: Sequence[frozenset[int]] = ()) -> list[int]:
+def run_shards(commands: list[list[str]], jobs: int, after: Sequence[frozenset[int]] = (),
+               beside: frozenset[int] = frozenset()) -> list[int]:
     """Run some ctest runs at the same time with one jobserver, and return the exit code of each (the shards).
 
     A run holds one slot of the jobserver that MAKEFLAGS names, and it gives the slot back at its end.  The first
-    slot is the implicit slot of this process, and each other slot is a token.  A run starts when a slot is free.
-    Thus a run that waits for a slot starts when an earlier run ends, and the slots of the runs that ended go to
-    the runs that still go on.  With no such jobserver, the script makes one of `jobs` jobs for the runs.  An
-    exception in a wait stops each other run.  `after` gives the runs that must end before each run (the parts), and
-    each of them is earlier in `commands`.  With no `after`, no run waits for a different one.
+    slot is the implicit slot of this process, and each other slot is a token.  With no such jobserver, the script
+    makes one of `jobs` jobs for the runs.  An exception in a wait stops each other run.
+
+    `after` gives the runs that must end before each run (the parts), and each of them is earlier in `commands`.
+    `beside` holds the runs that no other run needs, and each other run is a needed run.  The needed runs that are
+    ready take their slots together for at most GATHER_S, and then each one with a slot starts.  A needed run with no
+    slot waits on the FIFO as each ctest run does.  When a run ends that a later needed run waits for, the function
+    keeps the slot for the later run.  A run of `beside` starts when no needed run goes on, or when a token stays idle
+    (has_idle_token()) and HEAD_S passed since the last start of a needed run.  So a needed run never waits for a run
+    of `beside`.
     Complexity: each turn of the loop polls each run that goes on, and a part has at most SHARDS runs.
 
     Raises:
         RunnerError: If a program cannot start, or the jobserver cannot be used
     """
+    waits = tuple(after) or (frozenset[int](),) * len(commands)
     running: dict[int, proc.Running] = {}
     codes: dict[int, int] = {}
     try:
@@ -1812,25 +1887,46 @@ def run_shards(commands: list[list[str]], jobs: int, after: Sequence[frozenset[i
             client = stack.enter_context(jobserver.connected(path))
             slots: dict[int, jobserver.Slot] = {}
             stack.callback(give_slots, client, slots)
+            kept: list[jobserver.Slot] = []
+            stack.callback(lambda: give_slots(client, dict(enumerate(kept))))
             waiting = list(range(len(commands)))
+            gathered: set[int] = set()
+            needed_until = 0.0
+
+            def start(given: Mapping[int, jobserver.Slot]) -> None:
+                """Start each run that has a slot."""
+                slots.update(given)
+                for index in given:
+                    waiting.remove(index)
+                    running[index] = proc.start(proc.Command(
+                        commands[index], timeout_s=proc.BUILD_S, env=environment, stdout=proc.Output.INHERIT,
+                        stderr=proc.Output.INHERIT))
+
             while waiting or running:
-                ready = next((index for index in waiting if not after or after[index] <= codes.keys()), None)
-                if ready is not None:
-                    slot = client.try_take() if running else client.take()
-                    if slot is not None:
-                        index = ready
-                        waiting.remove(index)
-                        slots[index] = slot
-                        running[index] = proc.start(proc.Command(
-                            commands[index], timeout_s=proc.BUILD_S, env=environment, stdout=proc.Output.INHERIT,
-                            stderr=proc.Output.INHERIT))
-                        continue
+                ready = [index for index in waiting if waits[index] <= codes.keys()]
+                needed = [index for index in ready if index not in beside]
+                handed, rest = needed[:len(kept)], needed[len(kept):]
+                start({index: kept.pop() for index in handed})
+                if rest:
+                    within_s = SHARD_POLL_S if gathered.issuperset(rest) else GATHER_S
+                    gathered.update(rest)
+                    start(dict(zip(rest, take_slots(client, min(len(rest), jobs), within_s), strict=False)))
+                if needed:
+                    needed_until = time.monotonic() + HEAD_S
+                elif ready and (running.keys() <= beside
+                                or (time.monotonic() > needed_until and has_idle_token(client))):
+                    start(dict(zip(ready, take_slots(client, min(len(ready), jobs), 0.0), strict=False)))
                 for index, item in list(running.items()):
-                    code = shard_exit(item)
-                    if code is not None:
-                        codes[index] = code
-                        del running[index]
-                        client.give(slots.pop(index))
+                    code = shard_exit(item, SHARD_LOOK_S if rest else SHARD_POLL_S)
+                    if code is None:
+                        continue
+                    codes[index] = code
+                    del running[index]
+                    slot = slots.pop(index)
+                    if len(kept) < sum(index in waits[later] for later in waiting if later not in beside):
+                        kept.append(slot)
+                    else:
+                        client.give(slot)
             return [codes[index] for index in range(len(commands))]
     except jobserver.JobserverError as problem:
         raise RunnerError(str(problem)) from None
@@ -1847,11 +1943,11 @@ def run_tests(build_dir: Path, layers: list[list[str]], state_dir: Path, jobs: i
     """Run the parts of the layers of the selected tests (the parts), each in shards (the shards).
 
     A part of two tests or more for each shard runs as `shard_count` ctest runs at the same time, or fewer.  A smaller
-    part runs in one ctest run.  The one run of the last part has the build directory as its test directory, and each
-    other run has a directory of its own, because parts run beside each other.  `tests` gives the DEPENDS of the
-    tests.  Return the first exit code of a run that is not 0, or 0, and the status of each test of the merged JUnit
-    report.  A run that gives no report makes the exit code 2 when it was 0.  With no report at all, the statuses are
-    empty.
+    part and a part beside the later layers run in one ctest run.  The one run of the last part has the build directory
+    as its test directory, and each other run has a directory of its own, because parts run beside each other.  `tests`
+    gives the DEPENDS of the tests.  Return the first exit code of a run that is not 0, or 0, and the status of each
+    test of the merged JUnit report.  A run that gives no report makes the exit code 2 when it was 0.  With no report at
+    all, the statuses are empty.
     """
     report = state_dir / "junit.xml"
     for stale in (*sorted(state_dir.glob("run*.txt")), *sorted(state_dir.glob("junit*.xml"))):
@@ -1865,7 +1961,7 @@ def run_tests(build_dir: Path, layers: list[list[str]], state_dir: Path, jobs: i
     runs_of: list[range] = []
     parts = layer_parts(tests, layers)
     for position, part in enumerate(parts):
-        is_sharded = len(part.tests) >= 2 * shard_count
+        is_sharded = len(part.tests) >= 2 * shard_count and not part.is_beside
         shards = test_shards(tests, part.tests, shard_count) if is_sharded else {0: part.tests}
         runs_of.append(range(len(commands), len(commands) + len(shards)))
         waits = frozenset(run for earlier in part.after for run in runs_of[earlier])
@@ -1877,14 +1973,15 @@ def run_tests(build_dir: Path, layers: list[list[str]], state_dir: Path, jobs: i
             test_dir = build_dir if is_last else shard_directory(build_dir, state_dir, position * shard_count + number)
             commands.append([ctest, "--test-dir", str(test_dir), "--tests-from-file", str(selection),
                              "--fixture-exclude-setup", guard_inputs.TREE_FIXTURE, "--output-junit", str(run_report),
-                             f"-j{jobs}", *ctest_arguments])
+                             f"-j{jobs * shard_count if part.is_beside else jobs}", *ctest_arguments])
             run_reports.append(run_report)
             after.append(waits)
         if len(parts) > 1 or len(shards) > 1:
             waited = " and ".join(parts[earlier].name for earlier in sorted(part.after))
             check_report.write_line(f"loop test: the {len(part.tests)} tests of layer {part.name} run in {len(shards)} "
                                     f"ctest runs{f', after layer {waited}' if waited else ''}.")
-    codes = [_run_inherited(commands[0])] if len(commands) == 1 else run_shards(commands, jobs, after)
+    beside = frozenset(run for part, runs in zip(parts, runs_of, strict=True) if part.is_beside for run in runs)
+    codes = [_run_inherited(commands[0])] if len(commands) == 1 else run_shards(commands, jobs, after, beside)
     for run_report, run_status in zip(run_reports, codes, strict=True):
         status = status or run_status
         if run_report.is_file():
@@ -2727,11 +2824,13 @@ def part_cases(expect: Callable[[str, bool, str], None]) -> None:
 
     parts = shown(census, test_layers(census, names, 2))
     expect("a census waits for its fixtures and their dependencies, and each other test of layer 0 goes on beside it",
-           parts == [("0-beside", "long short", []), ("0", "fixture_one setup fixture_two", []),
-                     ("1", "census judge", [1])], str(parts))
+           parts == [("0", "fixture_one setup fixture_two", []), ("0-beside", "long short", []),
+                     ("1", "census judge", [0])], str(parts))
+    expect("only the part that no later layer needs has the mark",
+           [part.is_beside for part in layer_parts(census, test_layers(census, names, 2))] == [False, True, False], "")
     parts = shown(census, test_layers(census, names, 1))
     expect("with one job, each layer waits only for the needed tests of the layer before it",
-           [(name, after) for name, _, after in parts] == [("0-beside", []), ("0", []), ("1", [1]), ("2", [2]),
+           [(name, after) for name, _, after in parts] == [("0", []), ("0-beside", []), ("1", [0]), ("2", [2]),
                                                            ("3", [3])], str(parts))
     expect("one layer is one part with the number of the layer", shown(census, [names]) == [("0", " ".join(names), [])],
            "")
@@ -2740,8 +2839,8 @@ def part_cases(expect: Callable[[str, bool, str], None]) -> None:
     layers = first_layer(marked, serial_last(marked, test_layers(marked, [test.name for test in marked], 2)))
     parts = shown(marked, layers)
     expect("each part waits for the first layer, and the layer of the RUN_SERIAL tests waits for each part",
-           parts == [("0", "measure", []), ("1-beside", "long short", [0]), ("1", "fixture_one setup fixture_two", [0]),
-                     ("2", "census judge", [2]), ("3", "serial", [0, 1, 2, 3])], str(parts))
+           parts == [("0", "measure", []), ("1", "fixture_one setup fixture_two", [0]), ("1-beside", "long short", [0]),
+                     ("2", "census judge", [1]), ("3", "serial", [0, 1, 2, 3])], str(parts))
 
 
 def shard_cases(expect: Callable[[str, bool, str], None]) -> None:
@@ -2817,6 +2916,86 @@ def run_shard_cases(expect: Callable[[str, bool, str], None]) -> None:
         worker.join(180)
     expect("a run starts after the end of each run that it waits for, also of a run that fails, and a long run goes on "
            "beside it", ends == [[0, 3, 0]], str(ends))
+
+
+# A planted run that takes each free token of the jobserver, as a ctest run with waiting tests does.  It writes its first
+# file, and it ends with 0 when each other file is there, or with 1 after 120 s.
+GREEDY_RUN = """import os, pathlib, sys, time
+descriptor = os.open(os.environ["MAKEFLAGS"].split("fifo:", 1)[1].split()[0], os.O_RDWR | os.O_NONBLOCK)
+own, *others = map(pathlib.Path, sys.argv[1:])
+held, until, is_met = b"", time.monotonic() + 120, False
+while not is_met and time.monotonic() < until:
+    try:
+        held += os.read(descriptor, 64)
+    except BlockingIOError:
+        time.sleep(0.005)
+    own.touch()
+    is_met = all(path.exists() for path in others)
+os.write(descriptor, held)
+sys.exit(0 if is_met else 1)
+"""
+# A planted run that waits for its first file for at most 120 s, and then writes its second file.
+STEP_RUN = """import pathlib, sys, time
+first, second = map(pathlib.Path, sys.argv[1:])
+until = time.monotonic() + 120
+while not first.exists() and time.monotonic() < until:
+    time.sleep(0.005)
+second.touch()
+sys.exit(0 if first.exists() else 1)
+"""
+
+
+def needed_run_cases(expect: Callable[[str, bool, str], None]) -> None:
+    """Check that a needed run of run_shards() never waits for a run that nobody needs (the parts), with planted runs.
+
+    The run beside the others takes each free token (GREEDY_RUN), and it ends with 0 only when the needed runs did
+    their work.  So a needed run that waits for it makes the case false.
+    """
+    def codes_of(runs: list[tuple[str, tuple[str, ...]]], jobs: int, after: Sequence[frozenset[int]],
+                 beside: frozenset[int], late_tokens: int = 0) -> list[int]:
+        """Run the planted runs, each a program with the names of its files, and return the exit code of each.
+
+        The jobserver starts with `jobs` slots less `late_tokens`, and a thread adds these tokens one by one.
+        """
+        with (tempfile.TemporaryDirectory(prefix="affected-needed-") as directory,
+              jobserver.serving(jobs, jobs - 1 - late_tokens) as server, jobserver.valve(server.path) as opened,
+              testing.environment_variable(jobserver.VARIABLE, server.makeflags)):
+            def grow() -> None:
+                """Add the late tokens, as the pump of a lease does.  A run that starts at once takes them all."""
+                for _ in range(late_tokens):
+                    time.sleep(0.5)
+                    opened.put(1)
+
+            commands = [[sys.executable, "-c", program, *(str(Path(directory) / name) for name in names)]
+                        for program, names in runs]
+            grower = threading.Thread(target=grow, daemon=True)
+            grower.start()
+            codes = run_shards(commands, jobs, after, beside)
+            grower.join()
+            return codes
+
+    none = frozenset[int]()
+    codes = codes_of([(GREEDY_RUN, ("greedy", "needed")), (STEP_RUN, (".", "needed"))], 1, (none, none), frozenset({0}))
+    expect("with one slot, the needed run starts before a run that nobody needs, also when that run is the first one",
+           codes == [0, 0], str(codes))
+    with mock.patch(f"{__name__}.HEAD_S", 0.0):
+        codes = codes_of([(STEP_RUN, ("last", "long")), (STEP_RUN, ("greedy", "first")),
+                          (GREEDY_RUN, ("greedy", "last")), (STEP_RUN, ("first", "last"))], 3,
+                         (none, none, none, frozenset({1})), frozenset({2}))
+    expect("a run starts with the slot of the run that it waited for, while a run that nobody needs takes each free token",
+           codes == [0, 0, 0, 0], str(codes))
+    names = ("one", "two", "three")
+    with mock.patch(f"{__name__}.GATHER_S", 60.0):
+        codes = codes_of([(GREEDY_RUN, (name, *names)) for name in names], 3, (none,) * 3, none, late_tokens=2)
+    expect("the runs that are ready start together when the slots come one by one, so the first one does not take them",
+           codes == [0, 0, 0], str(codes))
+    with (jobserver.serving(2) as server, jobserver.connected(server.path) as client,
+          jobserver.valve(server.path) as opened):
+        is_left = has_idle_token(client)
+        with mock.patch.object(time, "sleep", lambda _seconds: opened.pull(1)):
+            is_taken_left = has_idle_token(client)
+    expect("a token is left for the long tests when it stays idle, and not when a run takes it between two looks",
+           is_left and not is_taken_left, f"{is_left} {is_taken_left}")
 
 
 def jobserver_cases(expect: Callable[[str, bool, str], None]) -> None:
@@ -2959,6 +3138,7 @@ def unit_cases(expect: DetailedExpect) -> None:
     part_cases(expect)
     shard_cases(expect)
     run_shard_cases(expect)
+    needed_run_cases(expect)
     jobserver_cases(expect)
 
 
