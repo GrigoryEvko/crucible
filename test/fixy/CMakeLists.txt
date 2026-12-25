@@ -7034,6 +7034,11 @@ target_compile_definitions(test_worker_pool PRIVATE TWO_PACKAGE_SYSFS_ROOT="${CR
 fixy_test(test_stored_borrow_twins)
 set_tests_properties(test_stored_borrow_twins PROPERTIES PROCESSORS 2)
 
+# test_loop_element_twins runs one right twin for each parallel loop: the loop
+# fills its elements with positions, and the caller makes the Refs after it.
+fixy_test(test_loop_element_twins)
+set_tests_properties(test_loop_element_twins PROPERTIES PROCESSORS 8)
+
 # test_range_call runs the ranges of a grain loop: the takes of one range on
 # one thread and on four racing threads, and a mailbox of one ticket.
 fixy_test(test_range_call)
@@ -10520,6 +10525,21 @@ fixy_neg_compile_test(neg_spawn_grain_loop_body_stores_a_ref
 fixy_neg_compile_test(neg_spawn_parallel_for_n_body_stores_a_ref
   "static assertion failed: mint_parallel_for_n: the body captures .cell."
   "The body can store a borrow of its own frame in this object")
+# A body of a parallel loop stores a Ref of its own local in the elements that
+# the loop lends (design note 6 of fixy/concurrent/Spawn.h).
+fixy_neg_compile_test(neg_spawn_parallel_for_element_keeps_a_ref
+  "mint_parallel_for: the loop lends an element of type foundation::core::Option<foundation::core::Ref<const stored_borrow_rig::SharedNumber"
+  "non-constant condition for static assertion"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression")
+fixy_neg_compile_test(neg_spawn_parallel_for_n_element_keeps_a_ref
+  "mint_parallel_for: the loop lends an element of type foundation::core::Option<foundation::core::Ref<const stored_borrow_rig::SharedNumber"
+  "non-constant condition for static assertion"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression")
+fixy_neg_compile_test(neg_spawn_cut_loop_element_keeps_a_ref
+  "for_each_cut: the loop lends an element of type foundation::core::Option<foundation::core::Ref<const stored_borrow_rig::SharedNumber"
+  "static assertion failed: for_each_cut: each range reads its windows while a second range writes its outputs"
+  "non-constant condition for static assertion"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression")
 
 # The fourth part of the match of the reductions and their nets: the parallel
 # forms follow the tree plan and the scan plan of runs of some grains.  The

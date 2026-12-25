@@ -251,8 +251,8 @@ that the axis does not apply to the row.
 | `mint_huge_page_broker` | `include/fixy/concurrent/HugePageBroker.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_lanes_channel` | `include/fixy/concurrent/PermissionedChannel.h` | Y | - | Y | Y | token | · | HS14: 6 |
 | `mint_mpmc_stage` | `include/fixy/concurrent/Stage.h` | Y | Y | Y | Y | ctx | Y | HS14: 2 |
-| `mint_parallel_for` | `include/fixy/concurrent/Spawn.h` | Y | - | Y | Y | ctx | Y | HS14: 11 |
-| `mint_parallel_for_n` | `include/fixy/concurrent/Spawn.h` | Y | - | Y | Y | ctx | Y | HS14: 3 |
+| `mint_parallel_for` | `include/fixy/concurrent/Spawn.h` | Y | - | Y | Y | ctx | Y | HS14: 12 |
+| `mint_parallel_for_n` | `include/fixy/concurrent/Spawn.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
 | `mint_park_seed` | `include/fixy/concurrent/ParkWord.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_permission_fork` | `include/fixy/concurrent/PermissionFork.h` | Y | - | Y | Y | ctx | Y | HS14: 6 |
 | `mint_pipeline` | `include/fixy/concurrent/Pipeline.h` | Y | Y | Y | Y | ctx | Y | HS14: 16 |

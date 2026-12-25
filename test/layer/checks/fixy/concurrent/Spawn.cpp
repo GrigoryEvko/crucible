@@ -2,6 +2,12 @@
 
 #include <fixy/concurrent/Spawn.h>
 
+#include <foundation/core/Array.h>
+#include <foundation/core/Atomic.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Ref.h>
+#include <foundation/core/StaticText.h>
+
 namespace fixy::spawn::detail::spawn_self_test {
 
 namespace atom_spawn = ::fixy::atom::spawn;
@@ -66,5 +72,39 @@ static_assert(!detail::no_callable_throws_v<MarkedCallable<::fixy::atom::ctrl::t
 static_assert(!detail::no_callable_throws_v<PlainCallable, MarkedCallable<::fixy::atom::ctrl::throws<>>>,
               "one marked callable anywhere in the pack refuses the whole spawn.");
 static_assert(detail::no_callable_throws_v<>, "an empty pack spawns nothing and carries no throw.");
+
+// ── The elements of the parallel loops ──────────────────────────────
+
+// Two threads can write the object of each Ref and View here, so no race rule
+// refuses an element.  A loop refuses each one that can keep a borrow of the
+// frame of a body: a Ref, a View, a class, a cell or an owner that holds one.
+struct SharedBrand final {};
+struct SharedNumber {
+    using brand_type = SharedBrand;
+    ::foundation::core::Atomic<int> value{0};
+};
+using SharedRef = ::foundation::core::Ref<SharedNumber const, SharedBrand>;
+using MaybeRef = ::foundation::core::Option<SharedRef>;
+struct KeyedRef {
+    int key = 0;
+    MaybeRef part{::foundation::core::none};
+};
+template <class Element>
+inline constexpr bool is_refused_for_a_borrow = is_shard_element_(^^Element) && can_keep_borrow_(^^Element);
+
+static_assert(is_refused_for_a_borrow<SharedRef> && is_refused_for_a_borrow<MaybeRef>);
+static_assert(is_refused_for_a_borrow<KeyedRef> && is_refused_for_a_borrow<::foundation::core::Atomic<MaybeRef>>);
+static_assert(is_refused_for_a_borrow<::foundation::core::View<SharedNumber const>>);
+static_assert(is_refused_for_a_borrow<::foundation::core::HeapArray<SharedRef>>);
+
+// No body writes a const element, so a region of const elements can hold Refs.
+// A plain value, an owner of plain values and a text of static storage keep no
+// borrow of a frame.
+static_assert(!can_keep_borrow_(^^MaybeRef const) && !can_keep_borrow_(^^::foundation::core::View<int const> const));
+static_assert(!can_keep_borrow_(^^float) && !can_keep_borrow_(^^::foundation::core::Option<int>));
+static_assert(!can_keep_borrow_(^^::foundation::core::Atomic<int>)
+              && !can_keep_borrow_(^^::foundation::core::Index<8>));
+static_assert(!can_keep_borrow_(^^::foundation::core::HeapArray<int>));
+static_assert(!can_keep_borrow_(^^::foundation::core::StaticText));
 
 }  // namespace fixy::spawn::detail::spawn_self_test

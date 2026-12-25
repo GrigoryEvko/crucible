@@ -160,6 +160,14 @@
 //     element is Shareable.  A form that cuts one output into the parts of its
 //     shards takes for_each_cut (design note 8), which cuts the output itself.
 //
+//     Each loop of the runner lends its elements to a body on another thread,
+//     and the frame of that body ends before the loop returns.  So no element
+//     that a body writes can keep a borrow, such as an Option of a Ref: the
+//     type does not tell a Ref of an object that outlives the loop from a Ref
+//     of a local of the body.  A body fills the elements with an index or a
+//     number, or the caller writes the borrows after the loop.  A door for such
+//     elements comes with the lives of the objects (misc/LIFETIME.md).
+//
 //     Reads holds a reference to each input, and the runner reads the inputs
 //     when the loop starts.  So an owner or a region that a door consumed in
 //     the mean time gives an empty run.  A Reads does not copy and does not
@@ -256,6 +264,7 @@
 #include <foundation/Transfer.h>
 #include <foundation/core/Arithmetic.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Record.h>
@@ -270,6 +279,7 @@
 #include <foundation/permissions/PermissionFork.h>
 #include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/Instance.h>
+#include <foundation/reflect/RefusalParts.h>
 #include <foundation/reflect/TypeComponents.h>
 #include <foundation/reflect/TypeList.h>
 
@@ -883,6 +893,26 @@ namespace detail {
     using ::foundation::transfer::Property;
     return ::foundation::transfer::holds(std::meta::remove_cv(element),
                                          std::meta::is_const_type(element) ? Property::Share : Property::SendBeside);
+}
+
+// True for an element that can keep a borrow of the frame of a body: the walk of
+// foundation/core/CaptureStore.h reaches a borrow slot from the element, which
+// the body writes when its type is not const.  Complexity: the walk.
+[[nodiscard]] consteval bool can_keep_borrow_(std::meta::info element) {
+    return ::foundation::core::detail::stores_borrow_in_(std::meta::add_lvalue_reference(element));
+}
+
+// Refuses an element that can keep a borrow of the frame of a body (design note
+// 6), and gives true for each other one.  An element whose shards cannot run on
+// threads of their own has the refusal of is_shard_element_.
+[[nodiscard]] consteval bool refuse_borrow_element_(std::meta::info element, char const* door) {
+    if (!is_shard_element_(element) || !can_keep_borrow_(element)) return true;
+    ::foundation::reflect::refuse_with_parts(
+        {door, ": the loop lends an element of type ", std::meta::dealias(element),
+         " to a body on another thread, and the body could store a borrow of its own frame there.  That frame ends "
+         "before the loop returns.  Fill the elements with an index or a number, or write the borrows after the loop "
+         "on the thread of the caller"},
+        element);
 }
 
 // True for a region of the tag.
@@ -1518,6 +1548,7 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
                       "region of const elements is not Shareable: it holds a borrow of a plain object or a part of "
                       "one thread, so two shards could write one object.  Give the loop a region of values that own "
                       "their parts");
+        static_assert(detail::refuse_borrow_element_(^^T, "mint_parallel_for"));
     }
 
     // Refuses a body that the policy of the loop refuses, with the message of
@@ -1759,9 +1790,9 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         check_inputs_apart_<T, Inputs...>(runs, ::fixy::mint_borrowed(region), std::index_sequence_for<Inputs...>{});
         using Runs = std::remove_cvref_t<decltype(runs)>;
         // The assertions of check_elements_ and check_body_ are the one refusal
-        // of an element that two shards could share and of a body that keeps a
-        // borrow, so the split stays out of such a build.
-        if constexpr (!detail::is_shard_element_(^^T)
+        // of an element that two shards could share or that can keep a borrow,
+        // and of a body that keeps one, so the split stays out of such a build.
+        if constexpr (!detail::is_shard_element_(^^T) || detail::can_keep_borrow_(^^T)
                       || !::foundation::closure::check_closure(^^Body, parallel_for_body_policy<T>, "mint_parallel_for")
                               .is_admitted()) {
             return std::move(region);
@@ -1871,7 +1902,7 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         auto const runs = open_inputs_(inputs, std::index_sequence_for<Inputs...>{});
         check_inputs_apart_<T, Inputs...>(runs, ::fixy::mint_borrowed(region), std::index_sequence_for<Inputs...>{});
         using Runs = std::remove_cvref_t<decltype(runs)>;
-        if constexpr (detail::is_shard_element_(^^T) && verdict.is_admitted()) {
+        if constexpr (detail::is_shard_element_(^^T) && !detail::can_keep_borrow_(^^T) && verdict.is_admitted()) {
             using Loop = shard_span_loop_<T, SplitName, Body const, Runs>;
             Loop const loop{
                 .run = frame_run_(::foundation::core::ParallelForFrameKeyDoor::key_(), region),
@@ -1973,6 +2004,9 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
                       "is not SendableBeside, or an element names an object past its own bytes, so two ranges could "
                       "write one object, or the compare of the bytes could miss one.  Give the loop runs of values "
                       "that own their parts");
+        static_assert(
+            detail::refuse_borrow_element_(^^T, "for_each_grain_range")
+            && (detail::refuse_borrow_element_(^^typename Outs::element_type, "for_each_grain_range") && ...));
     }
 
     // Refuses a body of a grain loop that the policy of the loop refuses, with
@@ -2090,6 +2124,7 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
                       "element of a cut output is not SendableBeside, or it names an object past its own bytes, so "
                       "two ranges could write one object, or the compare of the bytes could miss one.  Give the loop "
                       "outputs of values that own their parts");
+        static_assert((detail::refuse_borrow_element_(^^typename Outs::element_type, "for_each_cut") && ...));
     }
 
     // Refuses a body of a loop of cuts that the policy of the loop refuses,

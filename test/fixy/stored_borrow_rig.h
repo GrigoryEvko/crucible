@@ -51,6 +51,29 @@ struct Written {
     return ::fixy::mint_heap_array(eff::testing::test().alloc, ::fixy::HeapCount<float>::constant<64>(), 1.0F);
 }
 
+// An element of a loop that can keep a Ref.  Two threads can share the number,
+// so no race rule refuses the element.
+struct SharedNumber {
+    using brand_type = NumberBrand;
+    core::Atomic<int> value{7};
+};
+using Element = core::Option<core::Ref<SharedNumber const, NumberBrand>>;
+
+[[nodiscard]] inline ::fixy::HeapArray<Element> make_empty_elements() noexcept {
+    return ::fixy::mint_heap_array(eff::testing::test().alloc, ::fixy::HeapCount<Element>::constant<64>(),
+                                   Element{core::none});
+}
+
+// The sum of the numbers that the elements name.  An empty element adds 0.
+[[nodiscard]] inline int sum_numbers(::fixy::HeapArray<Element> const& elements) noexcept {
+    int sum = 0;
+    for (Element const& element : elements) {
+        sum += element.match([](auto const& number) noexcept { return number->value.load_acquire(); },
+                             []() noexcept { return 0; });
+    }
+    return sum;
+}
+
 // The number that the Ref in the cell names, or 0 for an empty cell.
 [[nodiscard]] inline int read_number(Cell const& cell) noexcept {
     Slot const kept = cell.load_acquire();
