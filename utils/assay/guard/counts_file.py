@@ -5,14 +5,15 @@ The file
     of the engine plugin in one build, as the write of the ledger counts them
     (rule_counts() of assay.guard.engines.plugin.runner).  It is JSON:
 
-        {"format": 1, "rule": RULE, "configuration": NAME,
+        {"format": 1, "rule": RULE, "configuration": NAME, "units": N,
          "counts": [[PATH, KIND, ENTITY, COUNT], ...]}
 
-    NAME is the configuration of the build (assay.core.configuration).  The
-    file holds no commit, because a guard reads no git history (the rule
-    determinism).  The landing gate keeps the files of a round with the
-    commit of that round.  The rows are sorted, so two files of the same
-    counts have the same bytes.
+    NAME is the configuration of the build (assay.core.configuration), and N
+    is the number of the units whose findings the counts hold.  A file with no
+    number gives 0.  The file holds no commit, because a guard reads no git
+    history (the rule determinism).  The landing gate keeps the files of a
+    round with the commit of that round.  The rows are sorted, so two files of
+    the same counts have the same bytes.
     `guard check --counts-out DIR` writes DIR/RULE.json for each counted rule
     that it runs, from the read of its check.  `guard write --counts FILE`
     reads such files as the counts of more builds of a reduce (the stored
@@ -39,11 +40,12 @@ class CountsError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class StoredCounts:
-    """The counts of one rule in one build: the configuration and the count of each key."""
+    """The counts of one rule in one build: the configuration, the count of each key and the number of the units."""
 
     rule: str
     configuration: str
     counts: Mapping[rule_ledger.Key, int]
+    units: int = 0
 
 
 def path_of(directory: Path, rule_id: str) -> Path:
@@ -58,7 +60,13 @@ def written(path: Path, stored: StoredCounts) -> None:
         OSError: If the file cannot be written
     """
     rows = sorted([key.path, key.kind, key.entity, count] for key, count in stored.counts.items() if count > 0)
-    value = {"format": FORMAT, "rule": stored.rule, "configuration": stored.configuration, "counts": rows}
+    value = {
+        "format": FORMAT,
+        "rule": stored.rule,
+        "configuration": stored.configuration,
+        "units": stored.units,
+        "counts": rows,
+    }
     path.parent.mkdir(parents=True, exist_ok=True)
     cache.write_atomic(path, json.dumps(value, indent=1, sort_keys=True).encode("utf-8"))
 
@@ -79,7 +87,7 @@ def read(path: Path, rule_id: str) -> StoredCounts:
             rule_ledger.Key(str(path_text), str(kind), str(entity)): int(count)
             for path_text, kind, entity, count in value["counts"]
         }
-        return StoredCounts(rule_id, str(value["configuration"]), counts)
+        return StoredCounts(rule_id, str(value["configuration"]), counts, int(value.get("units", 0)))
     except CountsError:
         raise
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as problem:

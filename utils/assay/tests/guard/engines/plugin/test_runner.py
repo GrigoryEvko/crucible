@@ -45,11 +45,11 @@ from pathlib import Path
 
 from assay.core import configuration as build_config
 from assay.core import git as throwaway_repo
+from assay.core import jobserver, ruletable, testing
 from assay.core import ledger as rule_ledger
 from assay.core import record as cost_record
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
-from assay.core import ruletable, testing
 from assay.guard import counts_file
 from assay.guard.engines.plugin import counted, fixtures, quarantine, runner
 from assay.readers import cmake, compdb, elf
@@ -1512,7 +1512,7 @@ def stored_cases(expect: testing.Expect) -> None:
         expect(
             "a write keeps the counts file of a build that it reads with named targets too, as the vessel build of the "
             "gate, so a later reduce can read the counts of the vessel targets",
-            found == [{key: build_count + 5}]
+            found == runner.BuildCounts([{key: build_count + 5}], 0)
             and targeted_file.is_file()
             and counts_file.read(targeted_file, RULE).counts == {key: build_count + 5},
         )
@@ -1526,6 +1526,70 @@ def stored_cases(expect: testing.Expect) -> None:
             "a counts file of a different rule refuses the write, and the ledger stays",
             status == 1 and scratch.ledger.read_text(encoding="utf-8") == before,
         )
+
+
+def same_time_cases(expect: testing.Expect) -> None:
+    """Hold the builds at the same time: a jobserver gives each build a child, and changes no count, line or status."""
+    builds = tuple(Path(f"/planted/{name}") for name in ("first", "second", "third"))
+    request = runner.WriteRequest(Path("/planted"), builds[0], more_builds=builds[1:])
+    readers: list[str] = []
+
+    def context_of(root: Path, build: Path | None) -> runner.PluginContext:
+        """Return a context whose census holds as many units as the name of the build has letters."""
+        name = build.name if build is not None else ""
+        return runner.PluginContext(root, build, runner.Census(objects=len(name)))
+
+    def read(problem: Exception | None, makeflags: str | None) -> tuple[runner.BuildCounts | int, list[str]]:
+        """Read the three builds, the second one with a problem, and return the result and the lines."""
+
+        def counts(context: runner.PluginContext) -> Mapping[rule_ledger.Key, int]:
+            """Return one count of the build with the process that reads it, and one line."""
+            name = context.build_dir.name if context.build_dir is not None else ""
+            check_report.write_line(f"read {name}")
+            if problem is not None and name == "second":
+                raise problem
+            return {rule_ledger.Key(name, "process", str(os.getpid())): 2, rule_ledger.Key(name, "none", ""): 0}
+
+        with testing.environment_variable(jobserver.VARIABLE, makeflags):
+            found, text = testing.captured(lambda: runner.counts_of_builds(RULE, request, counts, context_of))
+        return found, text.splitlines()
+
+    with jobserver.serving(3) as server:
+        for makeflags in (None, server.makeflags):
+            found, lines = read(None, makeflags)
+            assert isinstance(found, runner.BuildCounts)
+            held = [{(key.path, count) for key, count in item.items() if count} for item in found.counts]
+            readers = [key.entity for item in found.counts for key, count in item.items() if count]
+            way = "with a jobserver, each build in a child of its own" if makeflags else "in one process"
+            expect(
+                f"{way}, a write gets the counts and the lines in the sequence of the builds, and the sum of the units",
+                held == [{("first", 2)}, {("second", 2)}, {("third", 2)}]
+                and found.units == 16
+                and lines == ["read first", "read second", "read third"]
+                and len(set(readers)) == (3 if makeflags else 1)
+                and (str(os.getpid()) in readers) == (makeflags is None),
+            )
+            for problem, status, words in (
+                (runner.BuildError("a planted problem"), 1, "/planted/second: a planted problem"),
+                (runner.NotApplicable("a planted reason"), runner.SKIPPED, "/planted/second: a planted reason"),
+            ):
+                stopped, lines = read(problem, makeflags)
+                expect(
+                    f"{way}, the first build that the write cannot use gives its status {status} and the last line",
+                    stopped == status and lines[:2] == ["read first", "read second"] and words in lines[-1],
+                )
+        failed, lines = read(RuntimeError("a planted defect"), server.makeflags)
+        expect(
+            "a child that ends with an exception gives the status 1, its traceback and a line with the build",
+            failed == 1
+            and any("RuntimeError: a planted defect" in line for line in lines)
+            and "the read of /planted/second ended with the status" in lines[-1],
+        )
+        slots = 0
+        with jobserver.connected(server.path) as client:
+            while client.try_take() is not None:
+                slots += 1
+        expect(f"each child gives its slot back: {slots} of 3", slots == 3)
 
 
 def main(argv: list[str]) -> int:
@@ -1543,5 +1607,6 @@ def main(argv: list[str]) -> int:
             fixture_cases,
             contract_cases,
             stored_cases,
+            same_time_cases,
         ),
     )

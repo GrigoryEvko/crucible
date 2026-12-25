@@ -467,7 +467,7 @@ def write(rule: rule_registry.Rule, request: runner.WriteRequest) -> int:
         written = rule_ledger.write_counts(
             rule,
             ledger,
-            rule_ledger.largest_counts(per_build),
+            rule_ledger.largest_counts(per_build.counts),
             request.mode,
             request.reason,
             request.is_partial,

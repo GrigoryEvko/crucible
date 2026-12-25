@@ -254,6 +254,11 @@ class FixtureContext(runner.PluginContext):
         objects = self.objects()
         return dataclasses.replace(objects, objects=objects.objects + self.part().fixtures)
 
+    def read_units(self) -> int:
+        """Return the number of the objects and of the fixtures that the context read, or 0 before its first read."""
+        objects = self._base.read_units() if self._base is not None else super().read_units()
+        return objects + (self._part.fixtures if self._part is not None else 0)
+
     def part(self) -> FixturePart:
         """Return the census of the fixtures (the census), or an empty census with no fixture run (no fixture run).
 

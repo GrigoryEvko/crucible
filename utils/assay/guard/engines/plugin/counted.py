@@ -224,19 +224,12 @@ def write[Inputs](spec: CountedRule[Inputs], rule: rule_registry.Rule, request: 
     except (OSError, rows_grammar.RowsError) as problem:
         check_report.write_line(f"{spec.rule_id}: the ledger is not written: {problem}", is_error=True)
         return 1
-    units = 0
-
-    def counted_build(context: runner.PluginContext) -> Counter[Key]:
-        """Return the counts of one build, and add the number of its units to the units of the write."""
-        nonlocal units
-        counts = build_counts(spec, context)
-        units += context.census().objects
-        return counts
-
-    per_build = runner.counts_of_builds(spec.rule_id, request, counted_build, spec.context_of)
+    per_build = runner.counts_of_builds(
+        spec.rule_id, request, lambda context: build_counts(spec, context), spec.context_of
+    )
     if isinstance(per_build, int):
         return per_build
-    counts = rule_ledger.largest_counts(per_build)
+    counts = rule_ledger.largest_counts(per_build.counts)
     increased = increases_permitted(spec, ledger, counts, request.mode)
     if increased is None:
         return 1
@@ -261,7 +254,7 @@ def write[Inputs](spec: CountedRule[Inputs], rule: rule_registry.Rule, request: 
         written = dataclasses.replace(written, comment=spec.comment)
     rule_ledger.store(written, request.root)
     check_report.write_line(
-        f"{spec.summary(counts, units, 'wrote')} of {len(request.builds)} builds, to "
+        f"{spec.summary(counts, per_build.units, 'wrote')} of {len(request.builds)} builds, to "
         f"{rule_ledger.ledger_path(spec.rule_id, request.root)}"
     )
     return 0

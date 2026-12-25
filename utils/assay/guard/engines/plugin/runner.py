@@ -76,6 +76,16 @@ Write
     nothing.  Each build reads the targets that the request gives it, or
     the target all (WriteRequest.targets_of()).
 
+Builds at the same time
+    The read of a build is work of one interpreter: the paths, the sections
+    and the findings of its objects.  A reduce of the landing gate reads five
+    to eight builds.  When MAKEFLAGS names a jobserver, a write of two builds
+    or more reads each build in a child process on a free slot
+    (read_builds()).  The counts, the lines and the status are those of a
+    read of one build after the other, because the write takes the ends of
+    the children in the sequence of the builds.  A write with no jobserver
+    reads the builds in its own process.
+
 Unread units
     A unit that a configured build of the presets of the tree lists, and
     that no build of the target all in a reduce lists, is an unread unit
@@ -156,18 +166,22 @@ Status
 """
 
 import os
+import tempfile
+import threading
 from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 
 from assay.core import configuration as build_config
+from assay.core import jobserver, proc
 from assay.core import ledger as rule_ledger
-from assay.core import proc
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
 from assay.core import rows as rows_grammar
 from assay.core import target as build_target
+from assay.core.exit import ExitCode
 from assay.guard import counts_file
 from assay.guard.engines.meta import runner as meta_runner
 from assay.readers import census as build_census
@@ -178,9 +192,6 @@ PLUGIN_ARGUMENT = "-fplugin-arg-crucible_quarantine-"
 STAMP_ARGUMENT = f"{PLUGIN_ARGUMENT}stamp="
 # The argument that names the header of a sentinel unit, relative to the root (the unread headers).
 SENTINEL_ARGUMENT = f"{PLUGIN_ARGUMENT}sentinel="
-# The threads that read the sections of the objects: the job count of the package (the job count of
-# assay.core.proc).
-READERS = proc.DEFAULT_JOBS
 # The rule of the region lines of a section (the head comment of utils/tools/quarantine/plugin.h).
 REGION_RULE = "quarantine"
 # The targets whose objects a census reads when the call names none (targets).
@@ -530,16 +541,15 @@ def read_census(build_dir: Path, root: Path, targets: Sequence[str] = ALL_TARGET
     """Read the section of each object of the targets with a compile that loads the plugin (the sections).
 
     With paths, the census reads only the objects under the paths that the build made, and it keeps only the finding
-    lines and the regions of the files under the paths (the partial read).  Complexity: linear in the sections and the
-    finding lines of the objects.
+    lines and the regions of the files under the paths (the partial read).  One thread reads the objects, because the
+    read is work of the interpreter, and more threads only wait for its lock.  Complexity: linear in the sections and
+    the finding lines of the objects.
 
     Raises:
         NotApplicable: If the build has no build kind or did not make a target.  Also if its generator is not
             Ninja, or no compile of the targets loads the plugin.  With paths, if the build made no unit under them
         BuildError: If the compile database or the inputs of a target cannot be read
     """
-    from concurrent.futures import ThreadPoolExecutor
-
     if build_target.kind_of(build_dir) is None:
         raise NotApplicable(
             f"{build_census.shown(build_dir, root)} has no build-kind.txt, which cmake/BuildLauncher.cmake writes"
@@ -553,8 +563,7 @@ def read_census(build_dir: Path, root: Path, targets: Sequence[str] = ALL_TARGET
     if not objects:
         raise NotApplicable(f"no compile of the target {' and '.join(targets)} loads the quarantine plugin")
     reader = read_parsed if is_parse else read_object
-    with ThreadPoolExecutor(max_workers=READERS) as pool:
-        items = list(pool.map(lambda item: reader(item[0], item[1], build_dir), objects))
+    items = [reader(item[0], item[1], build_dir) for item in objects]
     unread = headers_unread(compile_rows(build_dir), {str(path) for path, _, _ in objects})
     census = replace(census_of(items), unread_headers=unread)
     if partial is None:
@@ -619,6 +628,10 @@ class PluginContext:
                 )
             self._census = read_census(self.build_dir, self.root, self.targets, self.paths)
         return self._census
+
+    def read_units(self) -> int:
+        """Return the number of the units of the census that the context read, or 0 before its first read."""
+        return self._census.objects if self._census is not None else 0
 
     def findings_of(self, rule: rule_registry.Rule) -> list[check_report.Finding]:
         """Return the findings of the function findings(context) of the module of a rule.
@@ -721,7 +734,7 @@ def stored_counts(rule: rule_registry.Rule, context: PluginContext, folder: Path
     try:
         counts = rule_counts(rule, context)
         configuration = build_config.read_configuration(context.build_dir).name if context.build_dir else ""
-        counts_file.written(path, counts_file.StoredCounts(rule.id, configuration, counts))
+        counts_file.written(path, counts_file.StoredCounts(rule.id, configuration, counts, context.read_units()))
     except (NotApplicable, BuildError, build_config.ConfigurationError, OSError) as problem:
         path.unlink(missing_ok=True)
         check_report.write_line(f"{rule.id}: no counts file: {problem}")
@@ -737,17 +750,119 @@ def judged(rule: rule_registry.Rule, context: PluginContext) -> list[check_repor
     return meta_runner.module_judged(rule, context)
 
 
-def counts_of_builds(
+# The counts of a rule in the build of a context.
+type CountsOf = Callable[[PluginContext], Mapping[rule_ledger.Key, int]]
+# The context of a root and a build.
+type ContextOf = Callable[[Path, Path | None], PluginContext]
+
+
+def counts_of_build(
+    rule_id: str, request: WriteRequest, build: Path, counts: CountsOf, context_of: ContextOf
+) -> counts_file.StoredCounts | int:
+    """Return the counts of one build of a write with the number of its units, or the status of a build that the write
+    cannot use, after its line (the write)."""
+    try:
+        context = context_of(request.root, build)
+        context.targets = request.targets_of(build)
+        found = counts(context)
+        return counts_file.StoredCounts(rule_id, "", found, context.read_units())
+    except NotApplicable as reason:
+        check_report.write_line(
+            f"guard write: the rule {rule_id} does not apply to {build}: {reason}.  The write writes nothing",
+            is_error=True,
+        )
+        return SKIPPED
+    except (BuildError, rows_grammar.RowsError, OSError) as problem:
+        check_report.write_line(
+            f"guard write: the ledger of {rule_id} is not written: {build}: {problem}", is_error=True
+        )
+        return 1
+
+
+def forked_counts(
     rule_id: str,
-    request: WriteRequest,
-    counts: Callable[[PluginContext], Mapping[rule_ledger.Key, int]],
-    context_of: Callable[[Path, Path | None], PluginContext] = PluginContext,
-) -> list[Mapping[rule_ledger.Key, int]] | int:
+    builds: Sequence[Path],
+    read: Callable[[Path], counts_file.StoredCounts | int],
+    slots: jobserver.Client,
+) -> list[counts_file.StoredCounts] | int:
+    """Read each build in a child process on a free slot, and return the counts, or the status of the first build that
+    the write cannot use (the builds at the same time).
+
+    A child gives its counts in a counts file of a temporary folder.  The output of each child comes in the sequence of
+    the builds.  Complexity: one child for each build, and each child holds one census, about 250 MB for a build of
+    the base and 600 MB with its fixtures.
+    """
+    with tempfile.TemporaryDirectory(prefix="guard-counts-") as folder:
+
+        def read_into(build: Path, path: Path) -> int:
+            """Read one build in a child, and write its counts file."""
+            found = read(build)
+            if isinstance(found, int):
+                return found
+            counts_file.written(path, found)
+            return ExitCode.OK
+
+        paths = [Path(folder) / f"{index}.json" for index in range(len(builds))]
+        actions = [partial(read_into, build, path) for build, path in zip(builds, paths, strict=True)]
+        found: list[counts_file.StoredCounts] = []
+        for build, path, end in zip(builds, paths, proc.forked(actions, slots), strict=True):
+            text = proc.decoded(end.output).removesuffix("\n")
+            if text:
+                check_report.write_line(text, is_error=True)
+            if end.status in (ExitCode.FINDINGS, SKIPPED):
+                return end.status
+            if end.status != ExitCode.OK:
+                check_report.write_line(
+                    f"guard write: the ledger of {rule_id} is not written: the read of {build} ended with the status "
+                    f"{end.status}",
+                    is_error=True,
+                )
+                return ExitCode.FINDINGS
+            found.append(counts_file.read(path, rule_id))
+        return found
+
+
+def read_builds(
+    rule_id: str, request: WriteRequest, counts: CountsOf, context_of: ContextOf
+) -> list[counts_file.StoredCounts] | int:
+    """Return the counts of each build of a write, or the status of the first build that the write cannot use.
+
+    With a jobserver in MAKEFLAGS, two builds or more and one thread, each build gets a child of its own (the builds at
+    the same time).  Else this process reads one build after the other.
+    """
+    read = partial(counts_of_build, rule_id, request, counts=counts, context_of=context_of)
+    try:
+        with jobserver.client_of(os.environ) as client:
+            if client is not None and len(request.builds) > 1 and threading.active_count() == 1:
+                return forked_counts(rule_id, request.builds, read, client)
+    except jobserver.JobserverError as problem:
+        check_report.write_line(f"guard write: one process reads each build: {problem}", is_error=True)
+    found: list[counts_file.StoredCounts] = []
+    for build in request.builds:
+        item = read(build)
+        if isinstance(item, int):
+            return item
+        found.append(item)
+    return found
+
+
+@dataclass(frozen=True, slots=True)
+class BuildCounts:
+    """The counts of each counts file and of each build of a write, in that sequence, and the units of the builds."""
+
+    counts: list[Mapping[rule_ledger.Key, int]]
+    units: int
+
+
+def counts_of_builds(
+    rule_id: str, request: WriteRequest, counts: CountsOf, context_of: ContextOf = PluginContext
+) -> BuildCounts | int:
     """Return the counts of each build of a write, or the status of a build that the write cannot use (the write).
 
-    `counts` gives the counts of one build, and it raises BuildError for a build with a problem.  The function writes
-    one line for a build that the rule does not apply to and for a build that cannot be read, and the write then
-    writes nothing.  Complexity: one call of `counts` for each build.
+    `counts` gives the counts of one build, and it raises BuildError for a build with a problem.  It can run in a child
+    process, so it returns each result and changes nothing else.  The function writes one line for a build that the
+    rule does not apply to and for a build that cannot be read, and the write then writes nothing.  Complexity: one
+    call of `counts` for each build.
 
     Returns:
         The counts of each build, in the sequence of the builds.  SKIPPED when the rule does not apply to a build,
@@ -765,22 +880,10 @@ def counts_of_builds(
         except counts_file.CountsError as problem:
             check_report.write_line(f"guard write: the ledger of {rule_id} is not written: {problem}", is_error=True)
             return 1
-    for build in request.builds:
-        try:
-            context = context_of(request.root, build)
-            context.targets = request.targets_of(build)
-            found.append(counts(context))
-        except NotApplicable as reason:
-            check_report.write_line(
-                f"guard write: the rule {rule_id} does not apply to {build}: {reason}.  The write writes nothing",
-                is_error=True,
-            )
-            return SKIPPED
-        except (BuildError, rows_grammar.RowsError, OSError) as problem:
-            check_report.write_line(
-                f"guard write: the ledger of {rule_id} is not written: {build}: {problem}", is_error=True
-            )
-            return 1
+    read = read_builds(rule_id, request, counts, context_of)
+    if isinstance(read, int):
+        return read
+    found += [item.counts for item in read]
     if request.written_since is not None:
         try:
             refusal = written_refusal(rule_id, request, found)
@@ -790,12 +893,11 @@ def counts_of_builds(
             check_report.write_line(f"guard write: the ledger of {rule_id} is not written: {refusal}", is_error=True)
             return 1
     if request.counts_out is not None:
-        read_builds = found[len(request.stored) :]
         try:
-            for build, build_counts in zip(request.builds, read_builds, strict=True):
+            for build, item in zip(request.builds, read, strict=True):
                 configuration = build_config.read_configuration(build).name
                 path = counts_file.path_of(request.counts_out / configuration, rule_id)
-                counts_file.written(path, counts_file.StoredCounts(rule_id, configuration, build_counts))
+                counts_file.written(path, replace(item, configuration=configuration))
         except (build_config.ConfigurationError, OSError) as problem:
             check_report.write_line(
                 f"guard write: the ledger of {rule_id} is not written: a counts file of --counts-out cannot be "
@@ -803,7 +905,7 @@ def counts_of_builds(
                 is_error=True,
             )
             return 1
-    return found
+    return BuildCounts(found, sum(item.units for item in read))
 
 
 def written_refusal(rule_id: str, request: WriteRequest, found: Sequence[Mapping[rule_ledger.Key, int]]) -> str:
@@ -1038,7 +1140,9 @@ def write(rule: rule_registry.Rule, request: WriteRequest) -> int:
     try:
         ledger = rule_ledger.read(rule, request.root)
         counts = {
-            key: count for key, count in rule_ledger.largest_counts(per_build).items() if not named or key.path in named
+            key: count
+            for key, count in rule_ledger.largest_counts(per_build.counts).items()
+            if not named or key.path in named
         }
         is_kept = kept_test(request)
         written = rule_ledger.write_counts(

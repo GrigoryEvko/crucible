@@ -317,7 +317,7 @@ def write(rule: rule_registry.Rule, request: runner.WriteRequest) -> int:
         written = rule_ledger.write_counts(
             rule,
             rows,
-            rule_ledger.largest_counts(per_build),
+            rule_ledger.largest_counts(per_build.counts),
             mode=request.mode,
             reason=request.reason,
             is_partial=request.is_partial,

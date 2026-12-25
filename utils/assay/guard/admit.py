@@ -178,7 +178,7 @@ def counts_under(
     found = plugin_runner.counts_of_builds(RULE_ID, request, build_counts, context_of)
     if isinstance(found, int):
         raise AdmitError(f"the build {build_dir} gives no counts of the rule {RULE_ID} under {' '.join(paths)}")
-    return found[0]
+    return found.counts[0]
 
 
 def admit(

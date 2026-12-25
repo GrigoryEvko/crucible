@@ -168,7 +168,7 @@ def write(
         return per_build
     try:
         written = rule_ledger.write_counts(
-            rule, ledger, rule_ledger.largest_counts(per_build), request.mode, request.reason, request.is_partial
+            rule, ledger, rule_ledger.largest_counts(per_build.counts), request.mode, request.reason, request.is_partial
         )
     except rule_ledger.LedgerError as problem:
         check_report.write_line(f"guard write: the ledger of {rule.id} is not written: {problem}", is_error=True)
