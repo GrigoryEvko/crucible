@@ -6107,10 +6107,12 @@ set_tests_properties(build_target_self_test PROPERTIES LABELS "ci_guard")
 # compiles do not load the plugin, for a build of a configuration that a ledger
 # does not have, and for a build that made only some targets.
 # The witness of each rule ID of the engine is the test guard_ID_witness
-# (crucible_plugin_rule_tests of cmake/Guards.cmake).
+# (crucible_plugin_rule_tests of cmake/Guards.cmake).  The test also writes the
+# counts of each rule into the folder guard-counts of the build, and the reduce
+# of the landing gate reads them (CHECKED_FOLDER of utils/assay/guard/counts_file.py).
 crucible_script_test(NAME guard_plugin
   COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard check --engine plugin --build-dir ${CMAKE_BINARY_DIR}
-          --warnings-dir ${CRUCIBLE_CHECK_WARNINGS_DIR})
+          --warnings-dir ${CRUCIBLE_CHECK_WARNINGS_DIR} --counts-out ${CMAKE_BINARY_DIR}/guard-counts)
 crucible_script_test(NAME plugin_runner_self_test
   COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.guard.engines.plugin.test_runner)
 crucible_script_test(NAME plugin_witness_self_test

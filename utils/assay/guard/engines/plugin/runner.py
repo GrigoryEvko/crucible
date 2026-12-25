@@ -86,6 +86,17 @@ Builds at the same time
     the children in the sequence of the builds.  A write with no jobserver
     reads the builds in its own process.
 
+Checked counts
+    The test guard_plugin reads each object of its build for each rule, and it
+    writes the counts files into the folder CHECKED_FOLDER of the build
+    (assay.guard.counts_file).  A write with WriteRequest.has_checked_counts
+    takes these files as the counts of the build, and it reads no object
+    (checked_counts()).  The file does not tell that the build is the same
+    since the check, so the caller must know that.  The landing gate removes
+    the folder before each run of the tests of a build, and nothing builds
+    the objects again between the tests and the reduce.  A build with no file
+    of the rule gets its read.
+
 Unread units
     A unit that a configured build of the presets of the tree lists, and
     that no build of the target all in a reduce lists, is an unread unit
@@ -173,6 +184,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 from assay.core import configuration as build_config
 from assay.core import jobserver, proc
@@ -305,7 +317,9 @@ class WriteRequest:
     of the presets of the tree, whose units a reduce must read to lower a row (the unread units).  `stored` holds the
     counts files of more builds of a reduce, whose counts the write reads with no build (the stored counts).
     `counts_out` is the folder that gets the counts file of each build that the write reads, with its targets, or
-    None.  `written_since` is the ledger of the base of a change, or None (the written rows).
+    None.  `written_since` is the ledger of the base of a change, or None (the written rows).  With
+    `has_checked_counts`, the write reads the counts that the check of a build wrote into the build (the checked
+    counts).
     """
 
     root: Path
@@ -320,6 +334,7 @@ class WriteRequest:
     counts_out: Path | None = None
     written_since: Path | None = None
     renames: tuple[rule_ledger.Rename, ...] = ()
+    has_checked_counts: bool = False
 
     def targets_of(self, build: Path) -> tuple[str, ...]:
         """Return the targets whose objects the write reads in a build: its targets, or all."""
@@ -584,10 +599,11 @@ class PluginContext:
 
     The context reads the census one time, on the first use.  A test or a witness can give a planted census, and then
     no build directory.  With paths, the census reads only the units under them, and the findings of a rule hold only
-    the findings under them (the partial read).
+    the findings under them (the partial read).  The context also keeps the findings of each rule (once()), so a check
+    that writes the counts files calculates them one time.
     """
 
-    __slots__ = ("_census", "build_dir", "paths", "root", "targets")
+    __slots__ = ("_census", "_kept", "build_dir", "paths", "root", "targets")
 
     def __init__(
         self,
@@ -602,8 +618,19 @@ class PluginContext:
         self.root = root
         self.build_dir = build_dir
         self._census = census
+        self._kept: dict[str, Any] = {}
         self.targets = tuple(targets)
         self.paths = tuple(paths)
+
+    def once[Value](self, key: str, make: Callable[[], Value]) -> Value:
+        """Return the value that `make` gives at the first use of a key, and the same value at each later use.
+
+        The value comes from the build of the context, as its census does.  An exception of `make` keeps nothing.
+        """
+        if key not in self._kept:
+            self._kept[key] = make()
+        value: Value = self._kept[key]
+        return value
 
     @property
     def partial(self) -> PartialRead | None:
@@ -643,7 +670,7 @@ class PluginContext:
             NotApplicable: If the rule does not apply to the build
             BuildError: If the build cannot be read
         """
-        found = list(meta_runner.rule_module(rule).findings(self))
+        found = list(self.once(f"findings of {rule.id}", lambda: tuple(meta_runner.rule_module(rule).findings(self))))
         if not self.paths:
             return found
         return [
@@ -734,7 +761,9 @@ def stored_counts(rule: rule_registry.Rule, context: PluginContext, folder: Path
     try:
         counts = rule_counts(rule, context)
         configuration = build_config.read_configuration(context.build_dir).name if context.build_dir else ""
-        counts_file.written(path, counts_file.StoredCounts(rule.id, configuration, counts, context.read_units()))
+        # A module whose counts hold more than the objects of the context gives the number of its units.
+        units = getattr(meta_runner.rule_module(rule), "units", PluginContext.read_units)(context)
+        counts_file.written(path, counts_file.StoredCounts(rule.id, configuration, counts, units))
     except (NotApplicable, BuildError, build_config.ConfigurationError, OSError) as problem:
         path.unlink(missing_ok=True)
         check_report.write_line(f"{rule.id}: no counts file: {problem}")
@@ -822,23 +851,58 @@ def forked_counts(
         return found
 
 
+def checked_counts(rule_id: str, request: WriteRequest, build: Path) -> counts_file.StoredCounts | None:
+    """Return the counts that the check of a build wrote into the build, or None when the write must read the build (the
+    checked counts).
+
+    The check reads the target all, so a build with named targets gets its read.  So does a build with no such file,
+    and one with a file of another configuration or a file that does not read.
+    """
+    if not request.has_checked_counts or request.targets_of(build) != ALL_TARGETS:
+        return None
+    path = counts_file.path_of(build / counts_file.CHECKED_FOLDER, rule_id)
+    if not path.is_file():
+        return None
+    try:
+        found = counts_file.read(path, rule_id)
+        name = build_config.read_configuration(build).name
+    except (counts_file.CountsError, build_config.ConfigurationError) as problem:
+        check_report.write_line(f"guard write: the write reads {build}, because {problem}", is_error=True)
+        return None
+    return found if found.configuration == name else None
+
+
 def read_builds(
     rule_id: str, request: WriteRequest, counts: CountsOf, context_of: ContextOf
 ) -> list[counts_file.StoredCounts] | int:
     """Return the counts of each build of a write, or the status of the first build that the write cannot use.
 
-    With a jobserver in MAKEFLAGS, two builds or more and one thread, each build gets a child of its own (the builds at
-    the same time).  Else this process reads one build after the other.
+    A build with checked counts gets no read.  With a jobserver in MAKEFLAGS, two other builds or more and one thread,
+    each of them gets a child of its own (the builds at the same time).  Else this process reads one after the other.
     """
+    checked = [checked_counts(rule_id, request, build) for build in request.builds]
+    unread = [build for build, item in zip(request.builds, checked, strict=True) if item is None]
+    read = unchecked_counts(rule_id, request, unread, counts, context_of)
+    if isinstance(read, int):
+        return read
+    rest = iter(read)
+    return [next(rest) if item is None else item for item in checked]
+
+
+def unchecked_counts(
+    rule_id: str, request: WriteRequest, builds: Sequence[Path], counts: CountsOf, context_of: ContextOf
+) -> list[counts_file.StoredCounts] | int:
+    """Read some builds of a write, and return their counts, or the status of the first build that the write cannot
+    use (the builds at the same time)."""
     read = partial(counts_of_build, rule_id, request, counts=counts, context_of=context_of)
     try:
         with jobserver.client_of(os.environ) as client:
-            if client is not None and len(request.builds) > 1 and threading.active_count() == 1:
-                return forked_counts(rule_id, request.builds, read, client)
+            if client is not None and len(builds) > 1 and threading.active_count() == 1:
+                return forked_counts(rule_id, builds, read, client)
     except jobserver.JobserverError as problem:
         check_report.write_line(f"guard write: one process reads each build: {problem}", is_error=True)
     found: list[counts_file.StoredCounts] = []
-    for build in request.builds:
+    for build in builds:
         item = read(build)
         if isinstance(item, int):
             return item

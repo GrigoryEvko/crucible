@@ -53,6 +53,7 @@ from assay.core import cells as cell_record
 from assay.core import git, paths, proc, testing
 from assay.core import ledger as rule_ledger
 from assay.core import registry as rule_registry
+from assay.guard import counts_file
 from assay.loop import cells as cell_command
 from assay.loop import gate, heavy, syntax
 from assay.loop import inputs as guard_inputs
@@ -311,6 +312,10 @@ inventory = build / "inventory.txt"
 if inventory.is_file():
     held = pathlib.Path("misc/mint-inventory.md").read_text()
     statuses["test_built"] = "run" if held == inventory.read_text() else "fail"
+with open(build / "checked.txt", "a") as handle:
+    handle.write(f"test {(build / 'guard-counts').exists()}\\n")
+(build / "guard-counts").mkdir(exist_ok=True)
+(build / "guard-counts" / "door-unit.json").write_text("{}")
 cases = "".join(f'<testcase name="{name}" status="{status}"/>' for name, status in statuses.items())
 cases += '<testcase name="test_skips" status="notrun"><skipped message="SKIP_RETURN_CODE=77"/></testcase>'
 report = build / "affected-tests" / "junit.xml"
@@ -335,6 +340,8 @@ sys.exit(1 if "fail" in statuses.values() or mode == "late" else 0)
 # and whether FILE is there to written.txt of each build, and with a build of the mode ghost it exits 1, as a refusal
 # of a row that the change writes and no build gives.  `write` of alloc-memory or alloc-work copies the file
 # alloc-memory.txt or alloc-work.txt of its build to the ledger, and exits 1 for a file with the word fails.
+# The planted `loop test` writes the checked counts of its build, as guard_plugin does.  It and each `write` of door-unit
+# write into checked.txt of the build if the folder of these counts is there, and `write` also if its words name them.
 UTILS_MARK = "@UTILS@"
 # The mark of the planted guard that planted_repository() replaces with BUILD_NAMES, the name of the configuration of
 # each build directory, which names the folder of a counts file of `write --counts-out` (the kept counts).
@@ -392,6 +399,9 @@ if words[0] == "write" and words[2].startswith("alloc-"):
 if words[0] == "write":
     builds = [pathlib.Path(words[index + 1]) for index, word in enumerate(words) if word == "--build-dir"]
     stored = [words[index + 1] for index, word in enumerate(words) if word == "--counts"]
+    for build in builds if words[2] == "door-unit" else []:
+        with open(build / "checked.txt", "a", encoding="utf-8") as handle:
+            handle.write(f"write {'--checked-counts' in words} {(build / 'guard-counts').exists()}\\n")
     if "--written-since" in words:
         base_ledger = pathlib.Path(words[words.index("--written-since") + 1])
         for build in builds:
@@ -1631,8 +1641,17 @@ def kept_cases(expect: testing.Expect) -> None:
         tree = work / "land" / gate.TREE
         gate.move_tree(root, tree, head)
         planted = every_gate(work, root, tree)
-        verdict, printed = testing.captured(lambda: planted.check(gate.Candidate(head, commit, ("notes.txt",)), False))
         checkers = [item for item in gate.CONFIGURATIONS if gate.is_checked(item, "door-unit")]
+        tested = [tree / item.build for item in checkers if not item.is_parse]
+        for build in tested:
+            (build / counts_file.CHECKED_FOLDER).mkdir()
+        verdict, printed = testing.captured(lambda: planted.check(gate.Candidate(head, commit, ("notes.txt",)), False))
+        checked = [(build / "checked.txt").read_text(encoding="utf-8").splitlines() for build in tested]
+        expect(
+            f"the gate removes the counts of an earlier check before the tests of each build, and the reduce takes the "
+            f"counts that these tests wrote: {checked}",
+            len(tested) > 1 and all(lines[:2] == ["test False", "write True True"] for lines in checked),
+        )
         staged = sorted(path.parent.name for path in (planted.logs / gate.RUN_COUNTS).glob("*/door-unit.json"))
         holds = verdict.is_accepted and staged == sorted(item.configuration_name for item in checkers)
         label = (
@@ -1670,6 +1689,17 @@ def kept_cases(expect: testing.Expect) -> None:
             f"configuration: the last write is {writes[-1:]}"
         )
         expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
+
+        rerun = child_commit(root, final, "notes.txt", "a change with a flaky test\n")
+        planted = planted_gate(work, root, tree, "flaky")
+        verdict, printed = testing.captured(lambda: planted.check(gate.Candidate(final, rerun, ("notes.txt",)), False))
+        lines = (tree / "build" / "checked.txt").read_text(encoding="utf-8").splitlines()
+        holds = verdict.is_accepted and bool(verdict.flaky) and lines[-1:] == ["write True False"]
+        label = (
+            f"after a test that ran again alone, the reduce finds no checked counts and reads the build: {lines[-1:]}"
+        )
+        expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
+        writes = (tree / "build" / "writes.txt").read_text(encoding="utf-8").splitlines()
 
         other = next(item for item in checkers if item.name != "default")
         (kept / other.configuration_name / gate.COUNTS_COMMIT).write_text(f"{second}\n", encoding="ascii")

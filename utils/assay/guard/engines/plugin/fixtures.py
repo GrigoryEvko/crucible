@@ -339,13 +339,18 @@ def context_of(context: runner.PluginContext) -> FixtureContext:
     """Return the context of the rule quarantine for the context of the engine, or the context itself.
 
     The new context keeps the paths of a partial read of the engine context (the partial read of
-    assay.guard.engines.plugin.runner).
+    assay.guard.engines.plugin.runner).  The context of the engine keeps it, so each use reads the fixtures one time.
     """
     if isinstance(context, FixtureContext):
         return context
-    made = FixtureContext(context.root, context.build_dir, base=context)
-    made.paths = context.paths
-    return made
+
+    def make() -> FixtureContext:
+        """Return a context of the fixtures over the census of the engine."""
+        made = FixtureContext(context.root, context.build_dir, base=context)
+        made.paths = context.paths
+        return made
+
+    return context.once("context of the fixtures", make)
 
 
 # ── The census ─────────────────────────────────────────────────────

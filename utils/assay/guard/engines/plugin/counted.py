@@ -141,6 +141,11 @@ def counts_of(found: Iterable[check_report.Finding]) -> Counter[Key]:
     return Counter(Key(item.path, item.kind, item.entity) for item in found if item.kind)
 
 
+def findings_in[Inputs](spec: CountedRule[Inputs], context: runner.PluginContext) -> list[check_report.Finding]:
+    """Return the findings of a rule in the build of a context, which calculates them one time (once())."""
+    return context.once(f"counted findings of {spec.rule_id}", lambda: spec.findings(context))
+
+
 def problems_of(found: Iterable[check_report.Finding]) -> list[check_report.Finding]:
     """Return the problems of the findings: the findings with no kind."""
     return [item for item in found if not item.kind]
@@ -167,7 +172,7 @@ def judge[Inputs](
         inputs = spec.inputs(context.root)
     except INPUT_ERRORS as problem:
         return [input_problem(spec.rule_id, problem)]
-    found = spec.findings(context)
+    found = findings_in(spec, context)
     return [*problems_of(found), *spec.evaluate(counts_of(found), ledger, inputs, context.build_shown())]
 
 
@@ -187,7 +192,7 @@ def run[Inputs](
     census = runner.census_or_status(rule, context, warnings_dir)
     if isinstance(census, int):
         return census
-    found = spec.findings(context)
+    found = findings_in(spec, context)
     counts, problems = counts_of(found), problems_of(found)
     status = check_report.emit(
         [*problems, *spec.evaluate(counts, ledger, inputs, context.build_shown())], spec.rule_id, warnings_dir
@@ -203,7 +208,7 @@ def build_counts[Inputs](spec: CountedRule[Inputs], context: runner.PluginContex
         NotApplicable: If the rule does not apply to the build
         BuildError: If the build cannot be read, or an object of the build has a problem
     """
-    found = spec.findings(context)
+    found = findings_in(spec, context)
     problems = problems_of(found)
     if problems:
         raise runner.BuildError(

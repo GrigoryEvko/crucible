@@ -1,7 +1,8 @@
 """guard write — write the ledger of one rule through assay.core.ledger, with the checks of its policy.
 
 usage: guard write --rule ID [--raise | --admit] [--reason TEXT] [--root DIR] [--build-dir DIR [--target TARGET]...]...
-                   [--path PATH]... [--counts FILE]... [--counts-out DIR] [--written-since FILE] [--renames FILE]
+                   [--path PATH]... [--counts FILE]... [--counts-out DIR] [--checked-counts] [--written-since FILE]
+                   [--renames FILE]
        guard write --rule ID --row ITEM... [--kind KIND] --reason TEXT [--root DIR]
        guard write --rule ID --row ITEM... [--kind KIND] --lower --reason TEXT [--root DIR] --build-dir DIR...
        guard write --rule ID --row ITEM... --reason TEXT [--root DIR] --build-dir DIR
@@ -98,6 +99,10 @@ Builds
     for a plugin rule with no --path.  The vessel build of the landing gate
     gives the counts of the vessel targets.  The landing gate keeps these
     files, and the reduce of a later round reads them with --counts.
+    With --checked-counts, the write takes the counts that the test
+    guard_plugin wrote into a build, and it reads no object of that build
+    (the checked counts of the runner).  Give it only when no build ran
+    since that test, as the landing gate does.
     --written-since FILE gives the ledger of the base of a change to a
     reduce of a plugin rule.  The reduce then refuses each row that the
     change writes and that no build and no counts file gives, such as an
@@ -463,6 +468,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--path", dest="paths", action="append", default=[], metavar="PATH")
     parser.add_argument("--counts", dest="counts_files", action="append", default=[], type=Path, metavar="FILE")
     parser.add_argument("--counts-out", type=Path, default=None, metavar="DIR")
+    parser.add_argument("--checked-counts", dest="has_checked_counts", action="store_true")
     parser.add_argument("--written-since", type=Path, default=None, metavar="FILE")
     parser.add_argument("--renames", type=Path, default=None, metavar="FILE")
     parser.add_argument("--row", dest="rows", action="append", default=[], metavar="ITEM")
@@ -555,6 +561,12 @@ def main(argv: list[str]) -> int:
             is_error=True,
         )
         return 2
+    if options.has_checked_counts and (rule.engine != rule_registry.Engine.PLUGIN or options.paths):
+        check_report.write_line(
+            "guard write: --checked-counts applies only to a write of a rule of the engine plugin with no --path",
+            is_error=True,
+        )
+        return 2
     written_since = options.written_since.resolve() if options.written_since is not None else None
     is_reduce = len(builds) + len(stored) > 1
     if written_since is not None and (rule.engine != rule_registry.Engine.PLUGIN or options.paths or not is_reduce):
@@ -622,6 +634,7 @@ def main(argv: list[str]) -> int:
             counts_out,
             written_since,
             renames,
+            options.has_checked_counts,
         )
         return plugin_runner.write(rule, request)
     context = check.rule_context(rule, root, build_dir, options.paths)

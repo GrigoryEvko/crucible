@@ -1169,6 +1169,23 @@ def fixture_run_cases(expect: testing.Expect, scratch: Scratch) -> None:
     )
     _, _, text = scratch.run()
     expect("the summary of a run counts the fixture with a census as a unit", "from 4 objects and fixtures" in text)
+    with tempfile.TemporaryDirectory(prefix="plugin-units-") as folder:
+        testing.captured(lambda: runner.run([RULES[RULE]], scratch.root, scratch.build, None, counts_out=Path(folder)))
+        stored = counts_file.read(counts_file.path_of(Path(folder), RULE), RULE)
+    request = runner.WriteRequest(scratch.root, scratch.build)
+    read = runner.counts_of_builds(RULE, request, quarantine_counts, fixtures.FixtureContext)
+    expect(
+        f"the counts file of a check holds the counts and the units that a write reads, with the fixture: "
+        f"{stored.units} units",
+        isinstance(read, runner.BuildCounts)
+        and stored.units == read.units == 4
+        and stored.counts == {key: count for key, count in read.counts[0].items() if count > 0},
+    )
+
+
+def quarantine_counts(context: runner.PluginContext) -> Mapping[rule_ledger.Key, int]:
+    """Return the counts of the rule quarantine in the build of a context."""
+    return quarantine.counts(RULES[RULE], context)
 
 
 def fixture_problem_cases(expect: testing.Expect, scratch: Scratch) -> None:
@@ -1516,6 +1533,29 @@ def stored_cases(expect: testing.Expect) -> None:
             and targeted_file.is_file()
             and counts_file.read(targeted_file, RULE).counts == {key: build_count + 5},
         )
+        checked = counts_file.path_of(scratch.build / counts_file.CHECKED_FOLDER, RULE)
+        own = counts_file.StoredCounts(RULE, stored.configuration, {key: build_count + 9}, 4)
+
+        def reduced(is_named: bool, targets: tuple[tuple[Path, tuple[str, ...]], ...] = ()) -> object:
+            """Return the counts of a write of the build whose read gives build_count + 5."""
+            asked = runner.WriteRequest(scratch.root, scratch.build, build_targets=targets, has_checked_counts=is_named)
+            with contextlib.redirect_stderr(io.StringIO()):
+                found = runner.counts_of_builds(RULE, asked, lambda _context: {key: build_count + 5})
+            return (found.counts[0][key] - build_count, found.units) if isinstance(found, runner.BuildCounts) else found
+
+        states: dict[str, tuple[object, object]] = {"with no such file": (reduced(True), (5, 0))}
+        counts_file.written(checked, own)
+        states["whose write does not name them"] = (reduced(False), (5, 0))
+        states["with the file of its check"] = (reduced(True), (9, 4))
+        states["with named targets"] = (reduced(True, ((scratch.build, ("planted_target",)),)), (5, 0))
+        counts_file.written(checked, replace(own, configuration="another"))
+        states["with the file of another configuration"] = (reduced(True), (5, 0))
+        checked.write_text("damaged", encoding="utf-8")
+        states["with a damaged file"] = (reduced(True), (5, 0))
+        checked.unlink()
+        for state, (given, expected) in states.items():
+            way = "the counts of its check" if expected == (9, 4) else "the counts of its read"
+            expect(f"a build {state} gives {way}: {given}", given == expected)
         written_cases(expect, scratch, work, planted(build_count, "same"), key)
         rename_cases(expect, scratch)
         before = scratch.ledger.read_text(encoding="utf-8")

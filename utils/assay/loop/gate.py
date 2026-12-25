@@ -562,6 +562,19 @@ Kept counts
     so a plugin rule gets its first reduce in a round that builds each
     configuration that checks it, such as a round of --v4.
 
+Checked counts
+    The test guard_plugin of a configuration reads each object of its build
+    for each plugin rule, and it writes the counts files into the folder
+    CHECKED_FOLDER of the build (assay.guard.counts_file).  The reduce of
+    the same round takes these files with --checked-counts, and it reads no
+    object of such a build.  Before a run of the tests of a build, the gate
+    removes the folder, so the files are always of the round.  After the
+    tests, only RECONFIGURE_RULE builds, and a build of it that compiles an
+    object rejects the commit.  A round with a flaky test removes the folder
+    of its configuration, because a fixture that ran again alone has a new
+    record.  A build with no such file, such as one whose round did not
+    select guard_plugin, gets the read of its objects.
+
 Written rows
     A reduce lowers each row to the largest count of its key, and a row of
     a key that no build gives falls to 0, so the reduce removes it.  A stale
@@ -1951,8 +1964,11 @@ def kept_reduce_words(
     round, or else the kept counts of the vessel configuration.  A header under include/ can give a finding only
     through a unit of the vessel targets, so with neither the rule gets no reduce, and its rows stay.  Complexity: one
     test of the history for each configuration that the round did not build.
+
+    The words name the checked counts, so the write takes the counts that the test guard_plugin of this round wrote
+    into a build, and it reads each other build (the checked counts).
     """
-    words = ["write", "--rule", rule_id]
+    words = ["write", "--rule", rule_id, "--checked-counts"]
     read = 0
     for configuration in CONFIGURATIONS:
         if not is_checked(configuration, rule_id):
@@ -3920,6 +3936,8 @@ class Step:
         build = build_directory(self.gate.tree, configuration)
         report = build / affected.STATE_DIRECTORY / "junit.xml"
         report.unlink(missing_ok=True)
+        checked = build / counts_file.CHECKED_FOLDER
+        shutil.rmtree(checked, ignore_errors=True)
         logs = self.gate.logs
         log = log_name(configuration, "test.log", is_again)
         command = [*self.gate.master("loop"), "test", str(build), "-j", str(share.jobs), *words]
@@ -3938,6 +3956,9 @@ class Step:
         )
         if problems:
             return problems, still, flaky
+        if flaky:
+            # A test that ran again alone can have a different record than the one that guard_plugin read.
+            shutil.rmtree(checked, ignore_errors=True)
         if configuration.name == ALWAYS:
             problem = self.build_alone(configuration, share, is_again)
             if problem is not None:

@@ -234,6 +234,7 @@ OPTIONS = {
     "--part": 1,
     "--build-dir": 1,
     "--warnings-dir": 1,
+    "--counts-out": 1,
     "--path": 1,
     "--cxx": 1,
     "--plugin": 1,

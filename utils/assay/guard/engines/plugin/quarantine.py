@@ -545,6 +545,11 @@ def counts(_rule: rule_registry.Rule, context: runner.PluginContext) -> Mapping[
     return counted.build_counts(SPEC, fixtures.context_of(context))
 
 
+def units(context: runner.PluginContext) -> int:
+    """Return the number of the objects and of the fixtures that the counts of a context come from."""
+    return fixtures.context_of(context).read_units()
+
+
 def write(rule: rule_registry.Rule, request: runner.WriteRequest) -> int:
     """Write the counts of the builds of the request (write the ledger).
 

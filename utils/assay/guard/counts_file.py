@@ -19,6 +19,10 @@ The file
     reads such files as the counts of more builds of a reduce (the stored
     counts of assay.guard.engines.plugin.runner).
 
+    The test guard_plugin writes the files of its build into the folder
+    CHECKED_FOLDER of the build.  `guard write --checked-counts` reads them
+    in place of the objects of the build (the checked counts of the runner).
+
 `guard selftest tests.guard.test_counts_file` does a test of the module.
 """
 
@@ -32,6 +36,9 @@ from assay.core import ledger as rule_ledger
 
 FORMAT = 1
 SUFFIX = ".json"
+# The folder of a build with the counts that its last check wrote.  test/CMakeLists.txt gives it to the test
+# guard_plugin.
+CHECKED_FOLDER = "guard-counts"
 
 
 class CountsError(ValueError):
