@@ -10,11 +10,13 @@ bench_ckernel
 bench_concurrent_queues
 bench_concurrent_saturation
 bench_content_hash
+bench_core_strided
 bench_decide_compile_time
 bench_diag_emission
 bench_dispatch
 bench_iteration_detector
 bench_kernel_cache
+bench_merge_consumer
 bench_merkle_dag
 bench_meta_log
 bench_meta_zero
@@ -42,6 +44,7 @@ bench_smoke
 bench_spsc_session
 bench_swiss_table
 bench_swmr_session
+bench_thread_scaling
 bench_trace_ring
 crucible_cipher
 crucible_vessel
