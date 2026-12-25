@@ -79,8 +79,20 @@
 //                          move_pages with no target node: the census of the
 //                          node of the first page
 //   grow(bytes)            mremap of the whole reservation to more bytes
+//   try_unmap()            munmap of the whole reservation, for an owner that
+//                          can keep the range when the kernel refuses it
 //   current_node()         the node of the CPU of the calling thread, through
 //                          the getcpu of the vDSO door (foundation/os/Vdso.h)
+//   read_host_memory()     sysinfo: the memory and the swap of the host
+//   admits_commit(bytes)   whether the kernel admits a commit of the bytes, by
+//                          a map that ends in the call
+//
+// Refused unmaps
+//   The kernel joins neighbor maps of one kind into one mapping.  An unmap inside
+//   one mapping leaves two, so the kernel refuses it with enomem while the process
+//   has its most mappings (vm.max_map_count).  A Reservation that ends has no owner
+//   that could keep its range, so a refusal there ends the process.  An owner that
+//   can keep the range asks try_unmap() first.
 //
 // Spans
 //   A span is a reservation of whole 2 MiB units at the alignment of a unit,
@@ -99,7 +111,8 @@
 //   A count of the process gives the place, and no clock and no random number.
 //   Spans that follow each other stand side by side, from the top down, with
 //   2 MiB that no mapping holds for each 32 MiB of spans.  A span larger than
-//   32 MiB counts as 32 MiB.  The map takes the room of one period more, and
+//   32 MiB counts as 32 MiB, and a reservation of any other count of bytes counts
+//   its whole units of 2 MiB.  The map takes the room of one period more, and
 //   the door gives the room back at once.  For spans of a power of two of
 //   units, or of more than a period, two spans in a row have different places.
 //   So has each two of 15 such spans of one size in a row.  Both hold for each
@@ -166,6 +179,7 @@
 // This header is in the layer F0_doors of utils/rule-table.txt.  The door file
 // is src/foundation/os/PageSource.cpp, which issues raw_syscall.
 
+#include <foundation/ByteSeal.h>
 #include <foundation/NoObject.h>
 #include <foundation/core/AllocTag.h>
 #include <foundation/core/BitSet.h>
@@ -193,6 +207,14 @@ namespace foundation::os {
 class Reservation;
 
 }  // namespace foundation::os
+
+// The turn of a refused take of the allocator, the one maker of the key of a
+// sleep (sleep_for).  src/foundation/alloc/Spans.cpp defines it.
+namespace foundation::alloc::detail {
+
+class RefusalTurn;
+
+}  // namespace foundation::alloc::detail
 
 namespace foundation::os {
 
@@ -591,9 +613,16 @@ public:
     operator=(Reservation&&) = delete("a reservation owns one range for its life and takes no other range");
 
     // Unmaps the whole range, which resets its shadow in a build with a
-    // sanitizer (the sanitizers).  A reservation
-    // that moved holds no range and unmaps nothing.
+    // sanitizer (the sanitizers).  A reservation that moved holds no range and
+    // unmaps nothing.  An unmap that the kernel refuses ends the process (the
+    // refused unmaps).
     ~Reservation();
+
+    // Unmaps the whole range now, and the reservation then holds none.  The error
+    // is the refusal of the kernel, and the reservation then keeps its range with
+    // each byte and each access of it (the refused unmaps).  A reservation that
+    // holds no range gives no error.  Complexity: one unmap of the range.
+    [[nodiscard]] core::Result<core::Unit, Errno> try_unmap() noexcept;
 
     // The bytes of the range, a whole count of pages.
     [[nodiscard]] ByteCount size() const noexcept { return ByteCount{bytes_}; }
@@ -789,6 +818,25 @@ private:
 // move to another CPU at once after the call.  A node at or past
 // kMaxNumaNodes gives eoverflow.
 [[nodiscard]] core::Result<NumaNodeId, Errno> current_node() noexcept;
+
+// The memory and the swap of the host together, or none when the kernel refuses
+// the read.  Under vm.overcommit_memory=0, the kernel refuses each single commit
+// of more bytes, whatever the process unmaps.  Complexity: one system call.
+[[nodiscard]] core::Option<ByteCount> read_host_memory() noexcept;
+
+// True when the kernel admits a map and a commit of the bytes, rounded up to a
+// whole count of pages, beside each map that the process has at the call.  The door
+// asks with a map of its own at the next place of a span, and it unmaps the map
+// before it returns.  It touches no page, so no byte takes a frame.  No caller gets
+// the address, and the kernel gives the range to no other thread while the map
+// stands, so no other code can hold a place in it.  A take of another thread that the
+// kernel refuses in that time is a refused take like each other one.
+//
+// The first page and the last page of the map stay with no access (the refused
+// unmaps), so the answer can be true for two pages more than the kernel commits.  The
+// answer is a fact of its time: another thread can map or unmap after it.  Complexity:
+// at most five system calls.
+[[nodiscard]] bool admits_commit(ByteCount bytes) noexcept;
 
 // The arm of a booking (book_span).
 enum class BookingArm : std::uint8_t {
@@ -1024,5 +1072,24 @@ using Nanoseconds = ::foundation::core::Quantity<::foundation::core::unit::Nanos
 // the door asks the kernel through the system call.  A kernel that refuses
 // the read gives the stamp zero.
 [[nodiscard]] MonotonicStamp monotonic_nanoseconds() noexcept;
+
+// The key of a sleep in the allocator, which runs below each context, so no
+// context can give the keys of the sleep of fixy/os/Time.h.  Only the turn of a
+// refused take makes one, after a system call that the kernel refused.  So no
+// other code can block its thread with no effect in its type.
+class RefusalSleepKey final {
+    friend class ::foundation::alloc::detail::RefusalTurn;
+
+    constexpr RefusalSleepKey() noexcept = default;
+
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
+
+// Takes the calling thread off its CPU for about the duration, for the holder of
+// the key.  The kernel adds its timer slack.  The error tells that the sleep ended
+// early: eintr for a signal, or the refusal of the call.  A caller that polls a
+// word reads its word and its clock again after each end.  Complexity: one system
+// call.
+[[nodiscard]] core::Result<core::Unit, Errno> sleep_for(RefusalSleepKey key, Nanoseconds duration) noexcept;
 
 }  // namespace foundation::os

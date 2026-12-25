@@ -10,7 +10,7 @@
 // <asm/statfs.h>, <linux/fcntl.h>, <linux/futex.h>, <linux/magic.h>,
 // <linux/memfd.h>, <linux/mempolicy.h>, <linux/mman.h>, <linux/prctl.h>,
 // <linux/resource.h>, <linux/sched.h>, <linux/sched/types.h>,
-// <linux/time_types.h> and <linux/utsname.h>.  It includes no header of the
+// <linux/sysinfo.h>, <linux/time_types.h> and <linux/utsname.h>.  It includes no header of the
 // C library, because some declarations of the two kinds of header conflict.
 // In a build with ThreadSanitizer, the primitive gives a read, a write or a
 // wait4 that can block to src/foundation/os/Intercepted.cpp, which is the one
@@ -49,6 +49,7 @@
 #include <linux/resource.h>
 #include <linux/sched.h>
 #include <linux/sched/types.h>
+#include <linux/sysinfo.h>
 #include <linux/time_types.h>
 #include <linux/utsname.h>
 
@@ -165,6 +166,14 @@ static_assert(sizeof(::statfs) == kFileSystemRecordWords * sizeof(std::uint64_t)
 static_assert(offsetof(::statfs, f_type) == 0 && sizeof(::statfs::f_type) == sizeof(std::uint64_t),
               "the word f_type of struct statfs of <asm/statfs.h> is not the first word of 8 bytes");
 static_assert(kHugetlbfsMagic == HUGETLBFS_MAGIC, "kHugetlbfsMagic is not HUGETLBFS_MAGIC of <linux/magic.h>");
+static_assert(sizeof(KernelMemoryRecord) == sizeof(::sysinfo),
+              "KernelMemoryRecord does not have the size of struct sysinfo of <linux/sysinfo.h>");
+static_assert(offsetof(KernelMemoryRecord, memory) == offsetof(::sysinfo, totalram),
+              "KernelMemoryRecord::memory is not at the place of totalram of struct sysinfo");
+static_assert(offsetof(KernelMemoryRecord, swap) == offsetof(::sysinfo, totalswap),
+              "KernelMemoryRecord::swap is not at the place of totalswap of struct sysinfo");
+static_assert(offsetof(KernelMemoryRecord, unit) == offsetof(::sysinfo, mem_unit),
+              "KernelMemoryRecord::unit is not at the place of mem_unit of struct sysinfo");
 
 // The argument words of foundation/os/MembarrierWords.h are the words of the
 // kernel header.
@@ -487,6 +496,8 @@ constexpr long kNoCall = -1;
             return __NR_membarrier;
         case Syscall::sched_yield:
             return __NR_sched_yield;
+        case Syscall::sysinfo:
+            return __NR_sysinfo;
         case Syscall::wait4:
             return __NR_wait4;
         default:
@@ -722,7 +733,7 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
 // AT_EMPTY_PATH, which came in 2.6.39.  execve came before 2.6.0, and
 // close_range came in 5.9.  membarrier came in 4.3, and the membarrier door
 // uses MEMBARRIER_CMD_PRIVATE_EXPEDITED and its registration, which came in
-// 4.14.  sched_yield and wait4 came before 2.6.0.  bpf came in 3.18, and the
+// 4.14.  sched_yield, sysinfo and wait4 came before 2.6.0.  bpf came in 3.18, and the
 // release of each command and flag of the bpf door is a row of flag_floor.
 // The file door opens
 // each path under a directory with openat2 and RESOLVE_BENEATH, and an open
@@ -848,6 +859,7 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
         case Syscall::execve:
         case Syscall::fstatfs:
         case Syscall::sched_yield:
+        case Syscall::sysinfo:
         case Syscall::wait4:
         default:
             break;

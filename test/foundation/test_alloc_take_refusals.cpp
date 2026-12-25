@@ -29,6 +29,38 @@
 //   - Eight threads start one root while the host refuses each request.  The
 //     eighth refused take ends the refusals in the middle of the starts of the
 //     other threads, and each thread gets its block in the end.
+//
+// The refusals of the spans (foundation/alloc/Spans.h) also go through three more
+// wrappers: Reservation::try_unmap, which a case refuses or holds, the clock
+// monotonic_nanoseconds, which only the case moves, and sleep_for, which counts each
+// sleep.  So no case depends on the time that the host gives a thread.  Each sleep goes
+// to the kernel, and a sleep that the kernel refuses ends the process.
+//   - A refused unmap leaves each free span on its stack, with its entry of the
+//     unit table and its poison, and the take gives its error.  A filter of the
+//     system calls refuses it, so the unmap of a sanitizer runs up to the kernel.
+//   - A take that unmaps free spans gets a span that another thread gives in that
+//     time, and it unmaps no more of them.
+//   - Two refused takes that both fit are both served, because the second one waits
+//     for the turn while the first one holds a span that it unmaps.  The wait is a
+//     spin up to kRefusalTurnSpin of the clock, and then it sleeps.
+//   - A thread that stops while it has the turn delays another take for exactly
+//     kRefusalTurnWait of the clock.  That take then goes on without the turn.
+//   - A take that waits for the turn gets a span that another thread gives in that time.
+//   - The second request of a caller waits for no turn, and a request of more bytes than
+//     the host has waits for none.
+//   - A child of a fork takes the turn of a thread of its parent with no wait.
+//   - A take ends after one unmap for each record, also when each unmap is
+//     followed by a give of another span that takes the room again.
+//   - Four threads take and end small spans while two threads take large ones, whose
+//     reserves the wrapper refuses three times of four.  So the refused takes unmap
+//     the small spans while the other threads pop and push them.
+//   - A zeroed request that asks a second time after a refusal, and then gets a
+//     written span, reads zero.
+//
+// ThreadSanitizer unmaps a part of its shadow in an unmap and then maps it again.
+// Under a limit of the address space, a mapping of another thread between the two
+// steps ends the process.  So no case with a limit lets two threads map or unmap at the
+// same time.
 
 #include <foundation/AlignedBytes.h>
 #include <foundation/Platform.h>
@@ -46,15 +78,18 @@
 #include <foundation/os/Errno.h>
 #include <foundation/os/Fork.h>
 #include <foundation/os/PageSource.h>
+#include <foundation/os/Poison.h>
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/OwnedThread.h>
 #include <fixy/os/Process.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/core/Report.h>
 #include <foundation/effects/Effect.h>
 
+#include "../filtered_call.h"
 #include "limited_child.h"
 
 #include <cstddef>
@@ -222,6 +257,143 @@ template <class Ask>
     return is_refused_by_plant(kThreadExitHook) ? 12 : ask();
 }
 
+constexpr std::size_t kMiB = std::size_t{1} << 20;
+
+// A span of bytes for node 0, which each host has.
+[[nodiscard]] alloc::SpanRequest on_node_zero(std::size_t bytes) noexcept {
+    return alloc::SpanRequest{core::ByteCount{bytes}, os::Placement::on_node(os::NumaNodeId::constant<0>())};
+}
+
+void wait_for(core::Atomic<std::uint32_t> const& word) noexcept {
+    while (word.load_acquire() == 0)
+        CRUCIBLE_SPIN_PAUSE;
+}
+
+// What the wrapper of Reservation::try_unmap does.
+enum class UnmapPlan : std::uint8_t {
+    // Asks the kernel.
+    kernel,
+    // Asks the kernel unmaps_left times.  From then on, the kernel refuses each unmap of
+    // refused_bytes by this thread, as it does at vm.max_map_count.
+    refuse,
+    // Stops its thread before the next unmap until the case releases it, and then follows kernel.
+    hold,
+    // Asks the kernel, and then takes and gives a span of 2 MiB, which takes the room again.
+    refill,
+    // Asks the kernel, takes the gift of another thread, and then follows kernel.
+    gift,
+};
+constinit core::Atomic<UnmapPlan> unmap_plan{UnmapPlan::kernel};
+constinit core::Atomic<std::uint32_t> unmaps_left{0};
+constinit core::Atomic<std::uint32_t> refused_bytes{0};
+constinit core::Atomic<std::uint32_t> is_holder_stopped{0};
+constinit core::Atomic<std::uint32_t> is_holder_released{0};
+
+// The exit code of a child on a host that refuses a filter of its system calls.
+constexpr std::uint8_t kNoFilter = 4;
+
+// Puts the filter of the plan refuse in front of the unmaps of this thread.  The unmap of a sanitizer
+// still runs up to the kernel, so it clears the poison of the range as at a real refusal.
+void refuse_unmaps_from_now() noexcept {
+    bool const is_filtered = ::crucible::test::filter_call({.call = ::crucible::test::FilteredSyscall::munmap,
+                                                            .argument = ::crucible::test::CallArgument::second,
+                                                            .value = refused_bytes.load_acquire(),
+                                                            .error = core::some(os::Errno::enomem)});
+    if (!is_filtered) fp::exit_now(TestRunnerCtx{::foundation::effects::testing::test()}, kNoFilter);
+    unmap_plan.store_release(UnmapPlan::kernel);
+}
+
+// The threads of a case that reached their start.
+constinit core::Atomic<std::uint32_t> takers_ready{0};
+
+// The gift of another thread: the words that ask for it and that tell its end.
+constinit core::Atomic<std::uint32_t> is_gift_due{0};
+constinit core::Atomic<std::uint32_t> is_gift_given{0};
+
+void take_gift() noexcept {
+    is_gift_due.store_release(1);
+    wait_for(is_gift_given);
+}
+
+template <class Ask>
+[[nodiscard]] core::Result<core::Unit, os::Errno> answer_unmap(Ask ask) noexcept {
+    UnmapPlan const plan = unmap_plan.load_acquire();
+    if (plan == UnmapPlan::refuse) {
+        std::uint32_t const left = unmaps_left.load_acquire();
+        if (left == 0) {
+            refuse_unmaps_from_now();
+        } else {
+            unmaps_left.store_release(left - 1);
+        }
+    }
+    if (plan == UnmapPlan::hold) {
+        unmap_plan.store_release(UnmapPlan::kernel);
+        is_holder_stopped.store_release(1);
+        wait_for(is_holder_released);
+    }
+    core::Result<core::Unit, os::Errno> unmapped = ask();
+    if (plan == UnmapPlan::refill) {
+        static_cast<void>(alloc::mint_node_span(::foundation::effects::testing::test().alloc, on_node_zero(2 * kMiB))
+                              .expect("the room of the case holds a span of 2 MiB"));
+    }
+    if (plan == UnmapPlan::gift) {
+        unmap_plan.store_release(UnmapPlan::kernel);
+        take_gift();
+    }
+    return unmapped;
+}
+
+// The large span of a case, and the counted reserves of its bytes since the case started them.  Of
+// each four, the wrapper refuses the first three.  No other reserve of the case has these bytes.
+constexpr std::size_t kLargeSpanBytes = 60 * kMiB;
+constinit core::Atomic<std::uint32_t> is_large_counted{0};
+constinit core::Atomic<std::uint32_t> large_reserves{0};
+
+[[nodiscard]] bool is_refused_as_large(core::ByteCount bytes) noexcept {
+    if (is_large_counted.load_acquire() == 0 || bytes.raw() != kLargeSpanBytes) return false;
+    return large_reserves.fetch_add_acq_rel(1) % 4 != 3;
+}
+
+// The number of the counted reserve in which a case gets the gift of another thread, from 1 on, or
+// zero for no gift.
+constinit core::Atomic<std::uint32_t> gift_reserve{0};
+
+// The answer to a reserve whose bytes the kernel counts, which is the reserve of a span.
+template <class Ask>
+[[nodiscard]] auto answer_counted(core::ByteCount bytes, os::ReserveAlignment alignment, Ask ask) noexcept
+    -> decltype(ask()) {
+    if (gift_reserve.load_acquire() != 0 && gift_reserve.fetch_sub_acq_rel(1) == 1) take_gift();
+    if (is_refused_as_large(bytes)) return core::err(os::Errno::enomem);
+    return answer(range_request(bytes, alignment), os::Errno::enomem, ask);
+}
+
+// The clock of a case, which each read moves by clock_step.  Zero gives the clock of the host.
+constinit core::Atomic<std::uint64_t> stated_clock{0};
+constinit core::Atomic<std::uint64_t> clock_step{0};
+constinit core::Atomic<std::uint32_t> clock_reads{0};
+constexpr std::uint64_t kStartOfClock = 1;
+
+template <class Ask>
+[[nodiscard]] os::MonotonicStamp answer_clock(Ask ask) noexcept {
+    if (stated_clock.load_acquire() == 0) return ask();
+    std::uint64_t const now = stated_clock.fetch_add_acq_rel(clock_step.load_acquire());
+    static_cast<void>(clock_reads.fetch_add_acq_rel(1));
+    return os::MonotonicStamp{now};
+}
+
+// The sleeps of a case.  A refused take ignores the answer of the kernel.  So a sleep that the kernel
+// refuses would be a spin that no count shows, and the wrapper ends the process for it.
+constinit core::Atomic<std::uint32_t> clock_sleeps{0};
+
+template <class Ask>
+[[nodiscard]] core::Result<core::Unit, os::Errno> answer_sleep(Ask ask) noexcept {
+    static_cast<void>(clock_sleeps.fetch_add_acq_rel(1));
+    core::Result<core::Unit, os::Errno> const slept = ask();
+    TestRunnerCtx const test{::foundation::effects::testing::test()};
+    CRUCIBLE_TEST_ASSERT(test, slept.is_ok() || slept.err() == core::some(os::Errno::eintr));
+    return slept;
+}
+
 }  // namespace
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[linker-wrap-host-requests]: the linker wrap of the doors to the host refuses the requests of a take")
@@ -239,11 +411,17 @@ core::Result<os::Reservation, os::Errno>
 __real__ZN10foundation2os18reserve_read_writeENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE(
     core::ByteCount bytes, os::ReserveAlignment alignment) noexcept;
 core::Result<os::CommittedRange, os::Errno>
-__real__ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE(os::Reservation* self,
+__real__ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE(os::Reservation& self,
                                                                      os::ReservedRange const& range) noexcept;
 core::Result<core::Unit, os::Errno> __real__ZN10foundation2os11Reservation19advise_wipe_on_forkERKNS0_13ReservedRangeE(
-    os::Reservation* self, os::ReservedRange const& range) noexcept;
-int __real___cxa_thread_atexit_impl(void (*destructor)(void*), void const* object, void* object_symbol) noexcept;
+    os::Reservation& self, os::ReservedRange const& range) noexcept;
+int __real___cxa_thread_atexit_impl(void (*destructor)(void*), void const* object,
+                                    std::uintptr_t object_symbol) noexcept;
+core::Result<core::Unit, os::Errno> __real__ZN10foundation2os11Reservation9try_unmapEv(os::Reservation& self) noexcept;
+os::MonotonicStamp __real__ZN10foundation2os21monotonic_nanosecondsEv() noexcept;
+core::Result<core::Unit, os::Errno>
+__real__ZN10foundation2os9sleep_forENS0_15RefusalSleepKeyENS_4core8QuantityINS2_4unit10NanosecondEmEE(
+    os::RefusalSleepKey key, os::Nanoseconds duration) noexcept;
 
 core::Result<os::Reservation, os::Errno>
 __wrap__ZN10foundation2os7reserveENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE(
@@ -258,11 +436,17 @@ core::Result<os::Reservation, os::Errno>
 __wrap__ZN10foundation2os18reserve_read_writeENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE(
     core::ByteCount bytes, os::ReserveAlignment alignment) noexcept;
 core::Result<os::CommittedRange, os::Errno>
-__wrap__ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE(os::Reservation* self,
+__wrap__ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE(os::Reservation& self,
                                                                      os::ReservedRange const& range) noexcept;
 core::Result<core::Unit, os::Errno> __wrap__ZN10foundation2os11Reservation19advise_wipe_on_forkERKNS0_13ReservedRangeE(
-    os::Reservation* self, os::ReservedRange const& range) noexcept;
-int __wrap___cxa_thread_atexit_impl(void (*destructor)(void*), void const* object, void* object_symbol) noexcept;
+    os::Reservation& self, os::ReservedRange const& range) noexcept;
+int __wrap___cxa_thread_atexit_impl(void (*destructor)(void*), void const* object,
+                                    std::uintptr_t object_symbol) noexcept;
+core::Result<core::Unit, os::Errno> __wrap__ZN10foundation2os11Reservation9try_unmapEv(os::Reservation& self) noexcept;
+os::MonotonicStamp __wrap__ZN10foundation2os21monotonic_nanosecondsEv() noexcept;
+core::Result<core::Unit, os::Errno>
+__wrap__ZN10foundation2os9sleep_forENS0_15RefusalSleepKeyENS_4core8QuantityINS2_4unit10NanosecondEmEE(
+    os::RefusalSleepKey key, os::Nanoseconds duration) noexcept;
 
 core::Result<os::Reservation, os::Errno>
 __wrap__ZN10foundation2os7reserveENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE(
@@ -283,7 +467,7 @@ __wrap__ZN10foundation2os7reserveENS_4core8QuantityINS1_4unit4ByteEmEENS0_16Rese
 core::Result<os::Reservation, os::Errno>
 __wrap__ZN10foundation2os15reserve_countedENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE(
     core::ByteCount bytes, os::ReserveAlignment alignment) noexcept {
-    return answer(range_request(bytes, alignment), os::Errno::enomem, [bytes, alignment] noexcept {
+    return answer_counted(bytes, alignment, [bytes, alignment] noexcept {
         return __real__ZN10foundation2os15reserve_countedENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE(
             bytes, alignment);
     });
@@ -298,21 +482,36 @@ __wrap__ZN10foundation2os18reserve_read_writeENS_4core8QuantityINS1_4unit4ByteEm
     });
 }
 core::Result<os::CommittedRange, os::Errno>
-__wrap__ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE(os::Reservation* self,
+__wrap__ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE(os::Reservation& self,
                                                                      os::ReservedRange const& range) noexcept {
-    return answer(commit_request(*self, range), os::Errno::enomem, [self, &range] noexcept {
+    return answer(commit_request(self, range), os::Errno::enomem, [&self, &range] noexcept {
         return __real__ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE(self, range);
     });
 }
 core::Result<core::Unit, os::Errno> __wrap__ZN10foundation2os11Reservation19advise_wipe_on_forkERKNS0_13ReservedRangeE(
-    os::Reservation* self, os::ReservedRange const& range) noexcept {
-    return answer(kWipeOnFork, os::Errno::einval, [self, &range] noexcept {
+    os::Reservation& self, os::ReservedRange const& range) noexcept {
+    return answer(kWipeOnFork, os::Errno::einval, [&self, &range] noexcept {
         return __real__ZN10foundation2os11Reservation19advise_wipe_on_forkERKNS0_13ReservedRangeE(self, range);
     });
 }
-int __wrap___cxa_thread_atexit_impl(void (*destructor)(void*), void const* object, void* object_symbol) noexcept {
+int __wrap___cxa_thread_atexit_impl(void (*destructor)(void*), void const* object,
+                                    std::uintptr_t object_symbol) noexcept {
     return answer_hook([destructor, object, object_symbol] noexcept {
         return __real___cxa_thread_atexit_impl(destructor, object, object_symbol);
+    });
+}
+core::Result<core::Unit, os::Errno> __wrap__ZN10foundation2os11Reservation9try_unmapEv(os::Reservation& self) noexcept {
+    return answer_unmap([&self] noexcept { return __real__ZN10foundation2os11Reservation9try_unmapEv(self); });
+}
+os::MonotonicStamp __wrap__ZN10foundation2os21monotonic_nanosecondsEv() noexcept {
+    return answer_clock([] noexcept { return __real__ZN10foundation2os21monotonic_nanosecondsEv(); });
+}
+core::Result<core::Unit, os::Errno>
+__wrap__ZN10foundation2os9sleep_forENS0_15RefusalSleepKeyENS_4core8QuantityINS2_4unit10NanosecondEmEE(
+    os::RefusalSleepKey key, os::Nanoseconds duration) noexcept {
+    return answer_sleep([key, duration] noexcept {
+        return __real__ZN10foundation2os9sleep_forENS0_15RefusalSleepKeyENS_4core8QuantityINS2_4unit10NanosecondEmEE(
+            key, duration);
     });
 }
 }
@@ -745,6 +944,439 @@ void threads_share_a_refused_start(TestRunnerCtx const& test) {
     pass(test, "  threads_share_a_refused_start: PASSED\n");
 }
 
+// A room that no span fits.  A reserve of a span maps its bytes and, for a moment, one period of
+// the places of spans less one page.
+constexpr core::ByteCount kRoomOfNoSpan{16 * kMiB};
+static_assert(kRoomOfNoSpan < os::kSpanPlacePeriod);
+constexpr std::size_t kFreeSpans = 64;
+
+using SpanTaken = core::Result<alloc::NodeSpan, alloc::AllocError>;
+
+// A span whose pages go to the nodes of a set.  No stack holds such a span, so a refused take of
+// one goes to the turn at once.
+[[nodiscard]] SpanTaken take_interleaved(std::size_t bytes) noexcept {
+    os::NumaNodeSet nodes{};
+    nodes.set(os::NumaNodeId::constant<0>());
+    return alloc::mint_node_span(alloc_of_test(),
+                                 alloc::SpanRequest{core::ByteCount{bytes}, os::Placement::interleaved(nodes)});
+}
+
+// Puts count free spans of the bytes on the stacks of node 0 of the source of the process, and
+// gives their addresses.
+template <std::size_t Count>
+[[nodiscard]] core::FixedList<std::uintptr_t, Count> free_spans(std::size_t bytes) noexcept {
+    core::FixedList<std::uintptr_t, Count> places{};
+    core::FixedList<alloc::NodeSpan, Count> spans{};
+    for (std::size_t index = 0; index < Count; ++index) {
+        alloc::NodeSpan span =
+            alloc::mint_node_span(alloc_of_test(), on_node_zero(bytes)).expect("the host maps a span of the case");
+        static_cast<void>(places.append(span.address()).expect("the list has room for each address"));
+        static_cast<void>(spans.append(std::move(span)).expect("the list has room for each span"));
+    }
+    return places;
+}
+
+// The end of a case of the plan refuse: a clean exit, or a host that refuses the filter.
+void require_exit_with_filter(TestRunnerCtx const& test, fp::ChildReport const& report) {
+    if (report.is_exit_with(kNoFilter)) {
+        core::report(core::Sink::Err, "[skipped] the host refuses a filter of the system calls of a child\n");
+        return;
+    }
+    require_clean_exit(test, report);
+}
+
+// The kernel refuses each unmap after the first ones.  The take gives its error, and each span that
+// it did not unmap is free as before: it is poisoned, the next takes get it, and its release by an
+// address finds its record.
+void refused_unmap_keeps_each_span(TestRunnerCtx const& test, std::uint32_t first_ones) {
+    using BlockBytes = alloc::BlockBytes<64>;
+    fp::ChildReport const report = run_child(test, [&test, first_ones](fp::ForkedChild const& forked) noexcept {
+        core::FixedList<std::uintptr_t, kFreeSpans> const places = free_spans<kFreeSpans>(4 * kMiB);
+        CRUCIBLE_TEST_ASSERT(test, fp::limit_address_space(test, forked, kRoomOfNoSpan).is_ok());
+        alloc::SpanCounts const before = alloc::process_span_counts();
+        unmaps_left.store_release(first_ones);
+        refused_bytes.store_release(4 * kMiB);
+        unmap_plan.store_release(UnmapPlan::refuse);
+        CRUCIBLE_TEST_ASSERT(test, alloc::mint_node_span(alloc_of_test(), on_node_zero(60 * kMiB))
+                                       .is_err_and([](alloc::AllocError error) noexcept {
+                                           return error == alloc::AllocError::out_of_memory;
+                                       }));
+        alloc::SpanCounts const after = alloc::process_span_counts();
+        CRUCIBLE_TEST_ASSERT(test, after.unmaps == before.unmaps + first_ones);
+        CRUCIBLE_TEST_ASSERT(test, after.stack_gives == before.stack_gives && after.fresh_maps == before.fresh_maps);
+        std::size_t poisoned = 0;
+        for (std::uintptr_t const place : places)
+            poisoned += std::size_t{os::is_poisoned_at(place)};
+        CRUCIBLE_TEST_ASSERT(test, poisoned == (os::kPoisonEndsAccess ? kFreeSpans - first_ones : 0));
+        core::FixedList<Bytes, kFreeSpans> blocks{};
+        for (std::size_t index = first_ones; index < kFreeSpans; ++index) {
+            Bytes block = ::foundation::try_mint_aligned_bytes_zeroed(alloc_of_test(), BlockBytes::constant<4 * kMiB>())
+                              .expect("a free span serves the block");
+            write_ends(block);
+            CRUCIBLE_TEST_ASSERT(test, blocks.append(std::move(block)).is_ok());
+        }
+        CRUCIBLE_TEST_ASSERT(test, try_take<4 * kMiB>().is_err());
+        CRUCIBLE_TEST_ASSERT(test, alloc::process_span_counts().fresh_maps == before.fresh_maps);
+    });
+    require_exit_with_filter(test, report);
+}
+
+// The kernel refuses the mapping of 60 MiB, and the take unmaps a small span.  Another thread gives a
+// span of 64 MiB in that time.  The take gets that span, and it unmaps no other one.
+void given_span_serves_in_place_of_an_unmap(TestRunnerCtx const& test) {
+    fp::ChildReport const report = run_child(test, [&test](fp::ForkedChild const& forked) noexcept {
+        static_cast<void>(free_spans<kFreeSpans>(4 * kMiB));
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        auto giver = ::fixy::thread::mint_owned_thread(bg, ::fixy::thread::ThreadOptions{}, [] noexcept {
+                         {
+                             alloc::NodeSpan const held =
+                                 alloc::mint_node_span(alloc_of_test(), on_node_zero(64 * kMiB))
+                                     .expect("the host maps the span of the giver");
+                             static_cast<void>(takers_ready.fetch_add_acq_rel(1));
+                             wait_for(is_gift_due);
+                         }
+                         is_gift_given.store_release(1);
+                     }).expect("the host starts the thread of the case");
+        wait_for(takers_ready);
+        CRUCIBLE_TEST_ASSERT(test, fp::limit_address_space(test, forked, kRoomOfNoSpan).is_ok());
+        alloc::SpanCounts const before = alloc::process_span_counts();
+        unmap_plan.store_release(UnmapPlan::gift);
+        CRUCIBLE_TEST_ASSERT(test, alloc::mint_node_span(alloc_of_test(), on_node_zero(60 * kMiB)).is_ok());
+        alloc::SpanCounts const after = alloc::process_span_counts();
+        CRUCIBLE_TEST_ASSERT(test, after.unmaps == before.unmaps + 1 && after.fresh_maps == before.fresh_maps);
+        CRUCIBLE_TEST_ASSERT(test, after.stack_takes == before.stack_takes + 1);
+        std::move(giver).join();
+    });
+    require_clean_exit(test, report);
+    pass(test, "  given_span_serves_in_place_of_an_unmap: PASSED\n");
+}
+
+// The answer of a take on its thread.
+enum class TakeState : std::uint8_t {
+    running,
+    served,
+    refused,
+};
+
+// A thread of a case: the word that starts its take, the word that is not zero for a span with a
+// stack, and the answer.
+struct TakerWords final {
+    core::Atomic<std::uint32_t> is_allowed{0};
+    core::Atomic<std::uint32_t> has_stack{0};
+    core::Atomic<TakeState> state{TakeState::running};
+
+    [[nodiscard]] TakeState answer() const noexcept { return state.load_acquire(); }
+    void wait_for_answer() const noexcept {
+        while (answer() == TakeState::running)
+            CRUCIBLE_SPIN_PAUSE;
+    }
+};
+constinit TakerWords first_taker{};
+constinit TakerWords second_taker{};
+constinit core::Atomic<std::uint32_t> is_case_over{0};
+
+// Takes a span of 20 MiB when the case allows it, and holds it to the end of the case.  The span is
+// interleaved, or it is one of node 0, which has a stack.
+void run_taker(TakerWords& words) noexcept {
+    static_cast<void>(takers_ready.fetch_add_acq_rel(1));
+    wait_for(words.is_allowed);
+    SpanTaken const taken = words.has_stack.load_acquire() == 0
+                              ? take_interleaved(20 * kMiB)
+                              : alloc::mint_node_span(alloc_of_test(), on_node_zero(20 * kMiB));
+    words.state.store_release(taken.is_ok() ? TakeState::served : TakeState::refused);
+    wait_for(is_case_over);
+}
+
+// Spins until the clock has count reads in all, or until the second taker has its answer.  A take
+// that waits for the turn reads the clock in each round.
+void wait_for_reads_or_answer(std::uint32_t count) noexcept {
+    while (clock_reads.load_acquire() < count && second_taker.answer() == TakeState::running)
+        CRUCIBLE_SPIN_PAUSE;
+}
+
+// The same wait for a count of the sleeps in all.
+void wait_for_sleeps_or_answer(std::uint32_t count) noexcept {
+    while (clock_sleeps.load_acquire() < count && second_taker.answer() == TakeState::running)
+        CRUCIBLE_SPIN_PAUSE;
+}
+
+using HeldSpan = core::Option<alloc::NodeSpan>;
+
+// Runs a case in a child: Spans free spans of 128 MiB, a room that no span fits, and two threads.
+// The first one has the turn and stops in its first unmap, and then the case runs on this thread.
+// The case gets a live span of 64 MiB, which it can give back.  It allows the second taker when it
+// needs one, and it releases the first one.
+template <std::size_t Spans, class Case>
+void run_with_a_stopped_holder(TestRunnerCtx const& test, Case const& body) {
+    fp::ChildReport const report = run_child(test, [&test, &body](fp::ForkedChild const& forked) noexcept {
+        static_cast<void>(free_spans<Spans>(128 * kMiB));
+        HeldSpan held = HeldSpan::some(
+            alloc::mint_node_span(alloc_of_test(), on_node_zero(64 * kMiB)).expect("the host maps the live span"));
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        auto first = ::fixy::thread::mint_owned_thread(bg, ::fixy::thread::ThreadOptions{}, [] noexcept {
+                         run_taker(first_taker);
+                     }).expect("the host starts the first thread of the case");
+        auto second = ::fixy::thread::mint_owned_thread(bg, ::fixy::thread::ThreadOptions{}, [] noexcept {
+                          run_taker(second_taker);
+                      }).expect("the host starts the second thread of the case");
+        while (takers_ready.load_acquire() != 2)
+            CRUCIBLE_SPIN_PAUSE;
+        CRUCIBLE_TEST_ASSERT(test, fp::limit_address_space(test, forked, kRoomOfNoSpan).is_ok());
+        stated_clock.store_release(kStartOfClock);
+        unmap_plan.store_release(UnmapPlan::hold);
+        first_taker.is_allowed.store_release(1);
+        wait_for(is_holder_stopped);
+        // The first taker found the turn free, so it read no clock.
+        CRUCIBLE_TEST_ASSERT(test, clock_reads.load_acquire() == 0);
+        body(held);
+        first_taker.wait_for_answer();
+        CRUCIBLE_TEST_ASSERT(test, first_taker.answer() == TakeState::served);
+        second_taker.is_allowed.store_release(1);
+        is_case_over.store_release(1);
+        std::move(first).join();
+        std::move(second).join();
+    });
+    require_clean_exit(test, report);
+}
+
+// One free span makes the room for both takes.  While the first take holds it, the second one finds
+// no free span, so it is served only because it waits for the turn and then maps again.
+void refused_takes_take_turns(TestRunnerCtx const& test) {
+    run_with_a_stopped_holder<1>(test, [&test](HeldSpan const&) noexcept {
+        std::uint64_t const unmaps = alloc::process_span_counts().unmaps;
+        second_taker.is_allowed.store_release(1);
+        wait_for_reads_or_answer(3);
+        // The clock did not move, so the wait is still a spin.
+        CRUCIBLE_TEST_ASSERT(test, clock_sleeps.load_acquire() == 0);
+        stated_clock.store_release(kStartOfClock + alloc::kRefusalTurnSpin.raw());
+        wait_for_sleeps_or_answer(1);
+        CRUCIBLE_TEST_ASSERT(test, second_taker.answer() == TakeState::running);
+        is_holder_released.store_release(1);
+        second_taker.wait_for_answer();
+        CRUCIBLE_TEST_ASSERT(test, second_taker.answer() == TakeState::served);
+        CRUCIBLE_TEST_ASSERT(test, alloc::process_span_counts().unmaps == unmaps + 1);
+    });
+    pass(test, "  refused_takes_take_turns: PASSED\n");
+}
+
+// The holder of the turn stays stopped.  The second take waits while the clock shows one nanosecond
+// less than kRefusalTurnWait, and it goes on at kRefusalTurnWait with the other free span.  The turn
+// is free after the holder ends, so a later refused take reads no clock.
+void stopped_holder_delays_for_the_stated_time(TestRunnerCtx const& test) {
+    run_with_a_stopped_holder<2>(test, [&test](HeldSpan const&) noexcept {
+        second_taker.is_allowed.store_release(1);
+        wait_for_reads_or_answer(3);
+        stated_clock.store_release(kStartOfClock + alloc::kRefusalTurnWait.raw() - 1);
+        wait_for_reads_or_answer(clock_reads.load_acquire() + 3);
+        CRUCIBLE_TEST_ASSERT(test, second_taker.answer() == TakeState::running);
+        stated_clock.store_release(kStartOfClock + alloc::kRefusalTurnWait.raw());
+        second_taker.wait_for_answer();
+        CRUCIBLE_TEST_ASSERT(test, second_taker.answer() == TakeState::served);
+        CRUCIBLE_TEST_ASSERT(test, first_taker.answer() == TakeState::running);
+        is_holder_released.store_release(1);
+        first_taker.wait_for_answer();
+        std::uint32_t const reads = clock_reads.load_acquire();
+        CRUCIBLE_TEST_ASSERT(test, take_interleaved(300 * kMiB).is_err());
+        CRUCIBLE_TEST_ASSERT(test, clock_reads.load_acquire() == reads);
+    });
+    pass(test, "  stopped_holder_delays_for_the_stated_time: PASSED\n");
+}
+
+// A take that waits for the turn searches the stacks after each sleep.  The holder stays stopped and
+// the clock stays inside the wait, so only such a search can serve the second take.
+void given_span_ends_the_wait_for_the_turn(TestRunnerCtx const& test) {
+    run_with_a_stopped_holder<1>(test, [&test](HeldSpan& held) noexcept {
+        alloc::SpanCounts const before = alloc::process_span_counts();
+        second_taker.has_stack.store_release(1);
+        second_taker.is_allowed.store_release(1);
+        wait_for_reads_or_answer(1);
+        stated_clock.store_release(kStartOfClock + alloc::kRefusalTurnSpin.raw());
+        wait_for_sleeps_or_answer(1);
+        CRUCIBLE_TEST_ASSERT(test, second_taker.answer() == TakeState::running);
+        static_cast<void>(held.take());
+        // A sleep that ran at the give ends, and the search after it finds the span.  Without such a
+        // search, the sleeps go on.
+        wait_for_sleeps_or_answer(clock_sleeps.load_acquire() + 3);
+        CRUCIBLE_TEST_ASSERT(test, second_taker.answer() == TakeState::served);
+        CRUCIBLE_TEST_ASSERT(test, first_taker.answer() == TakeState::running);
+        alloc::SpanCounts const after = alloc::process_span_counts();
+        CRUCIBLE_TEST_ASSERT(test, after.fresh_maps == before.fresh_maps && after.unmaps == before.unmaps);
+        is_holder_released.store_release(1);
+    });
+    pass(test, "  given_span_ends_the_wait_for_the_turn: PASSED\n");
+}
+
+// The holder of the turn stays stopped, and each read moves the clock by a quarter of the longest
+// wait.  The first request of a door waits for five reads: the start and four quarters.  The second
+// request, which asks for the reason, reads no clock.
+void second_request_waits_for_no_turn(TestRunnerCtx const& test) {
+    run_with_a_stopped_holder<1>(test, [&test](HeldSpan const&) noexcept {
+        clock_step.store_release(alloc::kRefusalTurnWait.raw() / 4);
+        CRUCIBLE_TEST_ASSERT(test, try_take<kSpanBytes>().is_err());
+        CRUCIBLE_TEST_ASSERT(test, clock_reads.load_acquire() == 5);
+        is_holder_released.store_release(1);
+    });
+    pass(test, "  second_request_waits_for_no_turn: PASSED\n");
+}
+
+// No unmap makes room for more bytes than the memory and the swap of the host.  So such a request
+// gives its error while the holder of the turn stays stopped, with no read of the clock.
+void request_past_the_host_waits_for_no_turn(TestRunnerCtx const& test) {
+    if (os::read_host_memory().expect("the kernel tells the memory of the host").raw() >= alloc::kMaxBlockBytes) {
+        core::report(core::Sink::Err,
+                     "request_past_the_host_waits_for_no_turn: SKIPPED (the memory of the host holds the block)\n");
+        return;
+    }
+    run_with_a_stopped_holder<1>(test, [&test](HeldSpan const&) noexcept {
+        clock_step.store_release(alloc::kRefusalTurnWait.raw());
+        CRUCIBLE_TEST_ASSERT(test, alloc::mint_node_span(alloc_of_test(), on_node_zero(alloc::kMaxBlockBytes))
+                                       .is_err_and([](alloc::AllocError error) noexcept {
+                                           return error == alloc::AllocError::out_of_memory;
+                                       }));
+        CRUCIBLE_TEST_ASSERT(test, clock_reads.load_acquire() == 0);
+        is_holder_released.store_release(1);
+    });
+    pass(test, "  request_past_the_host_waits_for_no_turn: PASSED\n");
+}
+
+// The child of a fork does not have the thread that holds the turn.  Its take reads no clock, so it
+// does not wait.  Each read of the child moves the clock past the wait, so a take that waits ends
+// too.
+void child_of_a_fork_takes_the_turn(TestRunnerCtx const& test) {
+    run_with_a_stopped_holder<2>(test, [&test](HeldSpan const&) noexcept {
+        fp::ChildReport const report = run_child(test, [&test] noexcept {
+            std::uint32_t const reads = clock_reads.load_acquire();
+            clock_step.store_release(alloc::kRefusalTurnWait.raw());
+            CRUCIBLE_TEST_ASSERT(test, take_interleaved(20 * kMiB).is_ok());
+            CRUCIBLE_TEST_ASSERT(test, clock_reads.load_acquire() == reads);
+        });
+        require_clean_exit(test, report);
+        is_holder_released.store_release(1);
+        first_taker.wait_for_answer();
+        second_taker.is_allowed.store_release(1);
+        second_taker.wait_for_answer();
+        CRUCIBLE_TEST_ASSERT(test, second_taker.answer() == TakeState::served);
+    });
+    pass(test, "  child_of_a_fork_takes_the_turn: PASSED\n");
+}
+
+// After each unmap, another owner takes the room and gives a free span back.  So the take always
+// finds a free span and never the room, and it ends after one unmap for each record of the source.
+void gives_during_the_loop_do_not_hold_a_take(TestRunnerCtx const& test) {
+    // The room holds a span of 2 MiB and none of 128 MiB.
+    constexpr core::ByteCount kRoomOfSmallSpan{40 * kMiB};
+    fp::ChildReport const report = run_child(test, [&test](fp::ForkedChild const& forked) noexcept {
+        static_cast<void>(free_spans<kFreeSpans>(4 * kMiB));
+        CRUCIBLE_TEST_ASSERT(test, fp::limit_address_space(test, forked, kRoomOfSmallSpan).is_ok());
+        std::uint64_t const unmaps = alloc::process_span_counts().unmaps;
+        unmap_plan.store_release(UnmapPlan::refill);
+        CRUCIBLE_TEST_ASSERT(test, alloc::mint_node_span(alloc_of_test(), on_node_zero(128 * kMiB)).is_err());
+        alloc::SpanCounts const after = alloc::process_span_counts();
+        CRUCIBLE_TEST_ASSERT(test, after.built_records == kFreeSpans + 1);
+        CRUCIBLE_TEST_ASSERT(test, after.unmaps - unmaps == after.built_records);
+    });
+    require_clean_exit(test, report);
+    pass(test, "  gives_during_the_loop_do_not_hold_a_take: PASSED\n");
+}
+
+// Takes and ends spans, each one with the stamp of its thread at the first byte of each unit, and
+// gives the count of the spans that it got.  A span that does not read zero or that loses its stamp
+// ends the process, and so does a refusal other than out_of_memory.
+template <class Take>
+[[nodiscard]] std::uint32_t count_whole_takes(Take const& take, std::uint32_t rounds, std::uint8_t stamp) noexcept {
+    TestRunnerCtx const test{::foundation::effects::testing::test()};
+    std::uint32_t served = 0;
+    for (std::uint32_t round = 0; round < rounds; ++round) {
+        SpanTaken taken = take();
+        if (taken.is_err()) {
+            CRUCIBLE_TEST_ASSERT(test, taken.err() == core::some(alloc::AllocError::out_of_memory));
+            continue;
+        }
+        ++served;
+        alloc::NodeSpan span = std::move(taken).expect("the test above found a span");
+        core::View<std::uint8_t> bytes = span.view();
+        for (std::size_t offset = 0; offset < bytes.size(); offset += kUnitBytes) {
+            CRUCIBLE_TEST_ASSERT(test, *bytes.get(offset).expect("an offset of the span") == 0);
+            *bytes.get(offset).expect("an offset of the span") = stamp;
+        }
+        for (std::size_t offset = 0; offset < bytes.size(); offset += kUnitBytes)
+            CRUCIBLE_TEST_ASSERT(test, *bytes.get(offset).expect("an offset of the span") == stamp);
+    }
+    return served;
+}
+
+// The spans of 4 MiB are the free spans that the refused takes unmap.  Two large takes get three
+// refusals between them, so one take gets two of them, and it unmaps a free span after the second
+// one.  Each large span ends with an unmap of its own, so each unmap past those is one of a free
+// span.  An entry of the unit table that two spans share ends the process.
+void unmaps_meet_takes_and_gives(TestRunnerCtx const& test) {
+    fp::ChildReport const report = run_child(test, [&test] noexcept {
+        static_cast<void>(free_spans<16>(4 * kMiB));
+        std::uint64_t const unmaps = alloc::process_span_counts().unmaps;
+        is_large_counted.store_release(1);
+        auto const small = [](std::uint8_t stamp) noexcept {
+            return [stamp] noexcept {
+                return count_whole_takes(
+                    [] noexcept { return alloc::mint_node_span(alloc_of_test(), on_node_zero(4 * kMiB)); }, 400, stamp);
+            };
+        };
+        auto const large = [](std::uint8_t stamp) noexcept {
+            return [stamp] noexcept {
+                return count_whole_takes([] noexcept { return take_interleaved(kLargeSpanBytes); }, 40, stamp);
+            };
+        };
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        auto const served = ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, small(1), small(2),
+                                                       small(3), small(4), large(5), large(6))
+                                .expect("the host starts the threads of the case");
+        std::uint32_t const served_large = served.at(::fixy::index<4>()) + served.at(::fixy::index<5>());
+        CRUCIBLE_TEST_ASSERT(test, served.at(::fixy::index<0>()) == 400 && served.at(::fixy::index<1>()) == 400);
+        CRUCIBLE_TEST_ASSERT(test, served.at(::fixy::index<2>()) == 400 && served.at(::fixy::index<3>()) == 400);
+        CRUCIBLE_TEST_ASSERT(test, served_large != 0);
+        CRUCIBLE_TEST_ASSERT(test, alloc::process_span_counts().unmaps > unmaps + served_large);
+    });
+    require_clean_exit(test, report);
+    pass(test, "  unmaps_meet_takes_and_gives: PASSED\n");
+}
+
+// The host refuses each mapping and each unmap.  A written span comes back from another thread in the
+// second reserve of the first request of the door, after its last search of the stacks.  So the first
+// request gives a refusal.  The door then asks a second time for the reason, and it gets that span:
+// each byte reads zero.
+void second_request_after_a_refusal_reads_zero(TestRunnerCtx const& test) {
+    fp::ChildReport const report = run_child(test, [&test] noexcept {
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        auto giver = ::fixy::thread::mint_owned_thread(bg, ::fixy::thread::ThreadOptions{}, [] noexcept {
+                         {
+                             Bytes block = try_take<kSpanBytes>().expect("the host gives the block");
+                             core::fill(block.view(), kStamp);
+                             static_cast<void>(takers_ready.fetch_add_acq_rel(1));
+                             wait_for(is_gift_due);
+                         }
+                         is_gift_given.store_release(1);
+                     }).expect("the host starts the thread of the case");
+        wait_for(takers_ready);
+        alloc::SpanCounts const before = alloc::process_span_counts();
+        stated_clock.store_release(kStartOfClock);
+        gift_reserve.store_release(2);
+        refused_bytes.store_release(8 * kMiB);
+        unmap_plan.store_release(UnmapPlan::refuse);
+        plant_refusals(0, kEachRequest);
+        Bytes block = try_take<kSpanBytes>().expect("the second request gets the span of the other thread");
+        remove_plant();
+        std::move(giver).join();
+        alloc::SpanCounts const after = alloc::process_span_counts();
+        CRUCIBLE_TEST_ASSERT(test, clock_reads.load_acquire() == 0 && after.fresh_maps == before.fresh_maps);
+        CRUCIBLE_TEST_ASSERT(test, after.stack_takes == before.stack_takes + 1);
+        std::uint8_t seen = 0;
+        for (std::uint8_t const byte : block.view())
+            seen = static_cast<std::uint8_t>(seen | byte);
+        CRUCIBLE_TEST_ASSERT(test, seen == 0);
+    });
+    require_exit_with_filter(test, report);
+    pass(test, "  second_request_after_a_refusal_reads_zero: PASSED\n");
+}
+
 }  // namespace
 
 // True when the test runs under qemu-user (test/foundation/CMakeLists.txt sets
@@ -763,14 +1395,28 @@ int main() {
     first_take_of_a_span(test);
     if (kIsUnderEmulator) {
         core::report(core::Sink::Err,
-                     "each_table_under_a_limit, window_leaves_room, full_window, last_chunk_ends_inside_a_refill: "
-                     "SKIPPED (qemu-user ignores a limit of the address space, so the window has its full size)\n");
+                     "each_table_under_a_limit, window_leaves_room, full_window, last_chunk_ends_inside_a_refill, "
+                     "and each case of a refused span under a limit: SKIPPED (qemu-user ignores a limit of the "
+                     "address space, so the window has its full size and no mapping is refused)\n");
     } else {
         each_table_under_a_limit(test);
         window_leaves_room(test);
         full_window(test);
         last_chunk_ends_inside_a_refill(test);
+        refused_unmap_keeps_each_span(test, 0);
+        refused_unmap_keeps_each_span(test, 3);
+        pass(test, "  refused_unmap_keeps_each_span: PASSED\n");
+        given_span_serves_in_place_of_an_unmap(test);
+        refused_takes_take_turns(test);
+        stopped_holder_delays_for_the_stated_time(test);
+        given_span_ends_the_wait_for_the_turn(test);
+        second_request_waits_for_no_turn(test);
+        request_past_the_host_waits_for_no_turn(test);
+        child_of_a_fork_takes_the_turn(test);
+        gives_during_the_loop_do_not_hold_a_take(test);
     }
+    unmaps_meet_takes_and_gives(test);
+    second_request_after_a_refusal_reads_zero(test);
     full_heap_table(test);
     threads_share_a_refused_start(test);
     pass(test, "test_alloc_take_refusals: PASSED\n");

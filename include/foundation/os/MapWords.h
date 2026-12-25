@@ -2,12 +2,13 @@
 
 // The argument words of a memory map of the doors: the protections, the
 // flags of a map, the advice words of madvise, the flag of mlock2, the
-// flags of mremap, and the record of fstatfs with the type of hugetlbfs.  The
-// values are the values of <linux/mman.h>, <asm/statfs.h> and <linux/magic.h>
-// on x86_64 and on aarch64.  The door file src/foundation/os/Syscall.cpp
-// holds a check of each value against its header.  A door that includes a header of the C library cannot include
-// <linux/mman.h>, because some declarations of the two kinds of header
-// conflict, so the doors take the values from here.
+// flags of mremap, the record of fstatfs with the type of hugetlbfs, and the
+// record of sysinfo.  The values are the values of <linux/mman.h>,
+// <asm/statfs.h>, <linux/magic.h> and <linux/sysinfo.h> on x86_64 and on
+// aarch64.  The door file src/foundation/os/Syscall.cpp holds a check of each
+// value against its header.  A door that includes a header of the C library
+// cannot include <linux/mman.h>, because some declarations of the two kinds of
+// header conflict, so the doors take the values from here.
 //
 // This header is in the floor layer F0_os of utils/rule-table.txt.
 
@@ -102,6 +103,29 @@ inline constexpr unsigned kFileSystemRecordWords = 15;
 // The type of the file system of hugetlbfs in the word f_type.  HUGETLBFS_MAGIC
 // of <linux/magic.h>.
 inline constexpr unsigned long kHugetlbfsMagic = 0x958458f6;
+
+// The record of sysinfo: struct sysinfo of <linux/sysinfo.h>.  The memory and the
+// swap of the host are counts of unit bytes.  The kernel compares one commit with
+// their sum under vm.overcommit_memory=0.
+struct KernelMemoryRecord {
+    std::int64_t uptime = 0;
+    std::uint64_t load_of_one_minute = 0;
+    std::uint64_t load_of_five_minutes = 0;
+    std::uint64_t load_of_fifteen_minutes = 0;
+    std::uint64_t memory = 0;
+    std::uint64_t free_memory = 0;
+    std::uint64_t shared_memory = 0;
+    std::uint64_t buffer_memory = 0;
+    std::uint64_t swap = 0;
+    std::uint64_t free_swap = 0;
+    std::uint16_t processes = 0;
+    std::uint16_t spare = 0;
+    std::uint32_t spare_to_word = 0;
+    std::uint64_t high_memory = 0;
+    std::uint64_t free_high_memory = 0;
+    std::uint32_t unit = 0;
+    std::uint32_t spare_to_end = 0;
+};
 
 // The ioctl of /proc/self/pagemap that gives the runs of pages of a range in
 // some categories (PAGEMAP_SCAN of <linux/fs.h>), and the category of a page

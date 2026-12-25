@@ -126,8 +126,9 @@
 //     root_refused         the host refused a table that its first take
 //                          reserves
 //     heap_table_full      a live thread holds each of its heaps
-//   The caller can ask again after each reason.  A refused take leaves the
-//   allocator as it was.
+//   The caller can ask again after each reason.  A refused take leaves each
+//   live block as it was.  A refused take of more than 2 MiB can have unmapped
+//   free spans (the refusals of foundation/alloc/Spans.h).
 //
 //   A release has no try form, and it gives no error.  The allocator of the
 //   base needs a heap for each thread that releases a block of at most 2 MiB.

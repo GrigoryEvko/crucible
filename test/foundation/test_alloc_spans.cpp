@@ -28,6 +28,9 @@
 //     unmap, and only the address of its first byte does.  The first span
 //     reserves the unit table.  A take of a process with no room for the
 //     table gives the error span_table_refused, and it keeps no mapping.
+//   - A take whose mapping the kernel refuses gets the smallest free span that fits,
+//     of any class and any node.  When none fits, it unmaps as many free spans as its
+//     mapping needs, and no span when each unmap together would not make the room.
 //   - Eight threads map and unmap spans at the same time, and each fresh span
 //     finds the entry of its unit empty.
 //   - take_unwritten gives an UnwrittenSpan and writes no byte of a span from a
@@ -409,6 +412,103 @@ void refused_unit_table_gives_an_error(TestRunnerCtx const& test) {
     pass(test, "  refused_unit_table_gives_an_error: PASSED\n");
 }
 
+// A room that no span fits.  A reserve of a span maps its bytes and, for a moment, one period of
+// the places of spans less one page.
+constexpr core::ByteCount kRoomOfNoSpan{16 * kMiB};
+static_assert(kRoomOfNoSpan < os::kSpanPlacePeriod);
+
+[[nodiscard]] bool is_out_of_memory(core::Result<alloc::NodeSpan, alloc::AllocError> const& taken) noexcept {
+    return taken.is_err_and([](alloc::AllocError error) noexcept { return error == alloc::AllocError::out_of_memory; });
+}
+
+// The stacks of node 0 hold a span of 8, of 32 and of 64 MiB, and the kernel refuses each mapping.
+// A take of 20 MiB for node 1 gets the span of 32 MiB, and a second one gets the span of 64 MiB.
+// Each reads zero, and it goes back to its own stack.
+void free_span_serves_before_a_refusal(TestRunnerCtx const& test) {
+    alloc::SpanSource source{fresh_registry()};
+    std::uintptr_t middle = 0;
+    std::uintptr_t large = 0;
+    {
+        alloc::NodeSpan first = source.take(request_of(64 * kMiB)).expect("a span of 64 MiB");
+        alloc::NodeSpan second = source.take(request_of(32 * kMiB)).expect("a span of 32 MiB");
+        alloc::NodeSpan const third = source.take(request_of(8 * kMiB)).expect("a span of 8 MiB");
+        stamp(first.view(), 0xA5);
+        stamp(second.view(), 0xA5);
+        large = first.address();
+        middle = second.address();
+    }
+    alloc::SpanRequest const far{core::ByteCount{20 * kMiB}, os::Placement::on_node(os::NumaNodeId::constant<1>())};
+    ::fixy::process::ChildReport const report =
+        ::crucible::test::run_under_limit_as_is(test, kRoomOfNoSpan, [&test, &source, middle, large, far] noexcept {
+            {
+                alloc::NodeSpan near_fit = source.take(far).expect("the free span of 32 MiB");
+                CRUCIBLE_TEST_ASSERT(test, near_fit.address() == middle && near_fit.size() == far.bytes);
+                alloc::NodeSpan last_fit = source.take(far).expect("the free span of 64 MiB");
+                CRUCIBLE_TEST_ASSERT(test, last_fit.address() == large && last_fit.size() == far.bytes);
+                CRUCIBLE_TEST_ASSERT(test, reads_zero(near_fit.view()) && reads_zero(last_fit.view()));
+                CRUCIBLE_TEST_ASSERT(test, source.held_on(kNodeZeroStacks, class_at(2)).raw() == 1);
+            }
+            CRUCIBLE_TEST_ASSERT(test, source.held_on(kNodeZeroStacks, class_at(4)).raw() == 1);
+            CRUCIBLE_TEST_ASSERT(test, source.held_on(kNodeZeroStacks, class_at(5)).raw() == 1);
+            alloc::SpanCounts const counts = source.counts();
+            CRUCIBLE_TEST_ASSERT(test, counts.fresh_maps == 3 && counts.stack_takes == 2 && counts.unmaps == 0);
+        });
+    ::crucible::test::require_clean_exit(test, report);
+    pass(test, "  free_span_serves_before_a_refusal: PASSED\n");
+}
+
+constexpr std::size_t kSmallSpans = 64;
+
+// Puts kSmallSpans free spans of 4 MiB on the stack of node 0 of the source.
+void free_small_spans(alloc::SpanSource& source) noexcept {
+    core::FixedList<alloc::NodeSpan, kSmallSpans> spans{};
+    for (std::size_t index = 0; index < kSmallSpans; ++index) {
+        alloc::NodeSpan span = source.take(request_of(4 * kMiB)).expect("a span of 4 MiB");
+        static_cast<void>(spans.append(std::move(span)).expect("the list has room for each span"));
+    }
+}
+
+// No free span fits a take of 60 MiB, whose span has 64 MiB.  Its mapping needs that room and one
+// period of the places, and the unmaps end at the span that gives the room.  A sanitizer can map
+// some memory of its own in that time, so the test accepts two spans more.  A take of 900 MiB
+// would not fit after an unmap of each other span, so it unmaps none.
+void small_free_spans_make_room(TestRunnerCtx const& test) {
+    constexpr std::size_t kNeeded =
+        (64 * kMiB + os::kSpanPlacePeriod.raw() - kRoomOfNoSpan.raw() + (4 * kMiB - 1)) / (4 * kMiB);
+    alloc::SpanSource source{fresh_registry()};
+    free_small_spans(source);
+    ::fixy::process::ChildReport const report =
+        ::crucible::test::run_under_limit_as_is(test, kRoomOfNoSpan, [&test, &source] noexcept {
+            alloc::NodeSpan span = source.take(request_of(60 * kMiB)).expect("a span of 60 MiB");
+            CRUCIBLE_TEST_ASSERT(test, reads_zero(span.view()));
+            std::uint64_t const gone = source.counts().unmaps;
+            CRUCIBLE_TEST_ASSERT(test, gone >= kNeeded && gone <= kNeeded + 2);
+            CRUCIBLE_TEST_ASSERT(test, source.held_on(kNodeZeroStacks, class_at(1)).raw() == kSmallSpans - gone);
+            CRUCIBLE_TEST_ASSERT(test, is_out_of_memory(source.take(request_of(900 * kMiB))));
+            CRUCIBLE_TEST_ASSERT(test, source.counts().unmaps == gone);
+            CRUCIBLE_TEST_ASSERT(test, source.held_on(kNodeZeroStacks, class_at(1)).raw() == kSmallSpans - gone);
+        });
+    ::crucible::test::require_clean_exit(test, report);
+    pass(test, "  small_free_spans_make_room: PASSED\n");
+}
+
+// A request of more bytes than the memory and the swap of the host unmaps no free span.  A kernel
+// with vm.overcommit_memory=0 refuses its commit, whatever the process unmaps, although it admits a
+// commit of the request less the free bytes.  A kernel with another policy can give the span.
+void request_past_the_host_keeps_the_free_spans(TestRunnerCtx const& test) {
+    alloc::SpanSource source{fresh_registry()};
+    free_small_spans(source);
+    std::size_t const host = os::read_host_memory().expect("the kernel tells the memory of the host").raw();
+    CRUCIBLE_TEST_ASSERT(test, host > kMiB);
+    if (host >= alloc::kMaxBlockBytes) {
+        core::report(core::Sink::Err, "[skipped] no block is larger than the memory and the swap of the host\n");
+        return;
+    }
+    static_cast<void>(source.take_unwritten(request_of(host + 1)));
+    CRUCIBLE_TEST_ASSERT(test, source.held_on(kNodeZeroStacks, class_at(1)).raw() == kSmallSpans);
+    pass(test, "  request_past_the_host_keeps_the_free_spans: PASSED\n");
+}
+
 // A plain take writes no byte.  The bytes of the owner before stay, and the span tells
 // how many of its bytes can be such ones.  zeroed() clears them, and a clear of a fresh
 // span has nothing to do.  An UnwrittenSpan gives its span back as a NodeSpan does.
@@ -610,6 +710,9 @@ int main() {
     sizes_past_the_classes(test);
     address_names_its_record(test);
     refused_unit_table_gives_an_error(test);
+    free_span_serves_before_a_refusal(test);
+    small_free_spans_make_room(test);
+    request_past_the_host_keeps_the_free_spans(test);
     plain_take_writes_no_byte(test);
     tag_refuses_a_stale_head(test);
     threads_map_the_ranges_of_each_other(test);

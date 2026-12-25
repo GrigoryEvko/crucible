@@ -338,6 +338,7 @@ door <linux/prctl.h> src/foundation/os/Syscall.cpp
 door <linux/resource.h> src/foundation/os/Syscall.cpp
 door <linux/sched.h> src/foundation/os/Syscall.cpp
 door <linux/sched/types.h> src/foundation/os/Syscall.cpp
+door <linux/sysinfo.h> src/foundation/os/Syscall.cpp
 door <linux/time_types.h> src/foundation/os/Syscall.cpp
 door <asm/statfs.h> src/foundation/os/Syscall.cpp
 door <linux/magic.h> src/foundation/os/Syscall.cpp
@@ -886,6 +887,9 @@ witness <fixy/os/ChunkSourceTesting.h> deleted | foundation::alloc::ChunkSourceT
 witness <fixy/os/ChunkPurger.h> private | fixy::pages::HostChunkPurger | fixy::pages::HostChunkPurger{forge::rvalue<foundation::permissions::SingletonClaim<fixy::pages::HostChunkPurgerTag>>(), forge::rvalue<foundation::os::Nanoseconds>()}
 witness <fixy/os/ChunkPurger.h> deleted | foundation::alloc::HostChunkPurgeDoor | foundation::alloc::HostChunkPurgeDoor{}
 witness <foundation/alloc/Purge.h> deleted | foundation::alloc::HostChunkPurge | foundation::alloc::HostChunkPurge{}
+# The key of a sleep in the allocator comes only from the turn of a refused take,
+# so no other code of the base blocks its thread with no effect in its type.
+witness <foundation/os/PageSource.h> private | foundation::os::RefusalSleepKey | foundation::os::RefusalSleepKey{}
 # The key of a booking comes only from the door of fixy/concurrent/HugePageBroker.h.
 witness <foundation/os/PageSource.h> private | foundation::os::BookingKey | foundation::os::BookingKey{}
 witness <fixy/concurrent/HugePageBroker.h> deleted | foundation::os::BookingDoor | foundation::os::BookingDoor{}

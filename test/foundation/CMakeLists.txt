@@ -4482,10 +4482,12 @@ endif()
 # The refused takes on that door: each request that the first take of a
 # process makes to the host, a full window, a full heap table and a refused
 # start that eight threads share.  Each door to the host goes to a wrapper of
-# the test, which refuses the requests of a case.  The names are the symbols of
-# the doors of foundation/os/PageSource.h, so a door with another signature
-# fails the link of the test.  qemu-user ignores a limit of the address space,
-# so the test skips the four cases with such a limit under the emulator.
+# the test, which refuses the requests of a case.  The refused takes of a span
+# also go through wrappers of the unmap, of the clock and of the sleep.  The names
+# are the symbols of the doors of foundation/os/PageSource.h, so a door with another
+# signature fails the link of the test.  qemu-user ignores a limit of the
+# address space, so the test skips each case with such a limit under the
+# emulator.
 add_executable(test_alloc_take_refusals test_alloc_take_refusals.cpp)
 target_link_libraries(test_alloc_take_refusals PRIVATE fixy_on_hearth)
 target_compile_options(test_alloc_take_refusals PRIVATE -UNDEBUG)
@@ -4497,6 +4499,9 @@ foreach(_door
     _ZN10foundation2os18reserve_read_writeENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE
     _ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE
     _ZN10foundation2os11Reservation19advise_wipe_on_forkERKNS0_13ReservedRangeE
+    _ZN10foundation2os11Reservation9try_unmapEv
+    _ZN10foundation2os21monotonic_nanosecondsEv
+    _ZN10foundation2os9sleep_forENS0_15RefusalSleepKeyENS_4core8QuantityINS2_4unit10NanosecondEmEE
     __cxa_thread_atexit_impl)
   target_link_options(test_alloc_take_refusals PRIVATE "-Wl,--wrap=${_door}")
 endforeach()

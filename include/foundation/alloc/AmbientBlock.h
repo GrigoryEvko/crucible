@@ -54,8 +54,9 @@
 //   take gives the address 0, which no block has, so its hot path builds no
 //   result.  The caller then asks a second time with take_or_refusal, which
 //   gives the reason, or the block when the host has it by then.  The two
-//   takes ask for the same block, and a refused take leaves the allocator as
-//   it was.
+//   takes ask for the same block.  A refused take of more than 2 MiB can have
+//   unmapped free spans (the refusals of foundation/alloc/Spans.h), and each
+//   other refused take leaves the allocator as it was.
 //
 // Threads
 //   Each thread calls the doors.  A thread with no heap claims one at its
@@ -102,7 +103,8 @@ public:
     }
 
     // The same block, or the refusal of the take, for the cold path of a
-    // caller that got the address 0 (the refusals).
+    // caller that got the address 0 (the refusals).  It is the second request
+    // of that caller, so a span waits for no other refused take.
     [[nodiscard]] static ::foundation::core::Result<AddressWord, TakeRefusal>
     take_or_refusal(::foundation::core::ByteCount bytes) noexcept {
         ::foundation::core::Option<SizeClass> const size_class = class_of_rounded_bytes(bytes);

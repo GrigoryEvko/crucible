@@ -46,6 +46,7 @@ namespace crucible::test {
 // A system call that a test filters.
 enum class FilteredSyscall : std::uint8_t {
     madvise,
+    munmap,
     prctl,
 };
 
@@ -122,8 +123,23 @@ namespace crucible::test {
     return ::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 && ::prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == 0;
 }
 
+// The number of a call that a test filters.
+[[nodiscard]] constexpr std::uint32_t number_of(FilteredSyscall call) noexcept {
+    switch (call) {
+        case FilteredSyscall::madvise:
+            return SYS_madvise;
+        case FilteredSyscall::munmap:
+            return SYS_munmap;
+        case FilteredSyscall::prctl:
+            return SYS_prctl;
+        default:
+            break;
+    }
+    ::foundation::core::unreachable();
+}
+
 [[nodiscard]] inline bool filter_call(FilteredCall const& call) noexcept {
-    std::uint32_t const number = call.call == FilteredSyscall::madvise ? SYS_madvise : SYS_prctl;
+    std::uint32_t const number = number_of(call.call);
     constexpr std::uint32_t kFirstArgument = offsetof(::seccomp_data, args);
     constexpr std::uint32_t kArgumentBytes = sizeof(std::uint64_t);
     std::uint32_t const place = kFirstArgument + kArgumentBytes * static_cast<std::uint32_t>(call.argument);

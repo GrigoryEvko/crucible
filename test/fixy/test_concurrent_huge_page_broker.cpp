@@ -28,6 +28,9 @@
 #include <foundation/effects/Effect.h>
 #include <foundation/os/PageSource.h>
 
+#include "../foundation/limited_child.h"
+
+#include <cstddef>
 #include <cstdint>
 #include <utility>
 
@@ -384,6 +387,54 @@ void a_refused_round_waits_its_whole_delay(::fixy::TestRunnerCtx const& test, os
     ::fixy::check::pass(test, "a refused round waits its whole delay, and a miss in the delay starts no round\n");
 }
 
+// Refused takes use the spans of the huge stacks too (the refusals of foundation/alloc/Spans.h).  The
+// stacks of node 0 hold two free spans of two units: one of base pages, and one of huge pages on a
+// huge stack.  Each part runs in a child under a limit of its address space, which has a copy of the
+// stacks.
+//   - A take for node 1 gets the span of base pages, and a second one the span of huge pages.
+//   - A take that no stack serves unmaps the span of base pages first.  The span of huge pages leaves
+//     only for a second such take.
+void refused_takes_reach_the_huge_stacks(::fixy::TestRunnerCtx const& test) {
+    using ::foundation::core::ByteCount;
+    constexpr std::size_t kUnit = ::foundation::core::kHugePageBytes.raw();
+    auto const take_far = [&test] noexcept {
+        os::Placement const node_one = os::Placement::on_node(os::NumaNodeId::constant<1>());
+        return alloc::mint_node_span(test.cap().alloc, alloc::SpanRequest{ByteCount{2 * kUnit}, node_one});
+    };
+    auto const take_interleaved = [&test](std::size_t units) noexcept {
+        os::NumaNodeSet nodes{};
+        nodes.set(os::NumaNodeId::constant<0>());
+        return alloc::mint_node_span(test.cap().alloc,
+                                     alloc::SpanRequest{ByteCount{units * kUnit}, os::Placement::interleaved(nodes)});
+    };
+    // A fresh span takes its bytes and, for a moment, one period of the places less one page.
+    ::crucible::test::require_clean_exit(
+        test, ::crucible::test::run_under_limit_as_is(test, ByteCount{kUnit}, [&test, &take_far] noexcept {
+            alloc::SpanCounts const before = alloc::process_span_counts();
+            alloc::NodeSpan const plain = take_far().expect("the free span of base pages");
+            CRUCIBLE_TEST_ASSERT(test, plain.huge_units().size() == 0 && counts_since(before).huge_takes == 0);
+            alloc::NodeSpan const huge = take_far().expect("the free span of huge pages");
+            CRUCIBLE_TEST_ASSERT(test, huge.huge_units().size() == 2 && counts_since(before).huge_takes == 1);
+            CRUCIBLE_TEST_ASSERT(test, take_far().is_err() && counts_since(before).fresh_maps == 0);
+        }));
+    ::crucible::test::require_clean_exit(
+        test, ::crucible::test::run_under_limit_as_is(test, os::kSpanPlacePeriod, [&] noexcept {
+            // The case with THP off left a free span of one unit and one unit of demand, which the
+            // broker served before it parked.  This part holds the two spans, so they do not leave.
+            alloc::SpanCounts const before = alloc::process_span_counts();
+            alloc::NodeSpan const demanded = take_units(test, 1);
+            alloc::NodeSpan const left_over = take_units(test, 1);
+            CRUCIBLE_TEST_ASSERT(test, demanded.huge_units().size() == 1 && left_over.huge_units().size() == 0);
+            CRUCIBLE_TEST_ASSERT(test, counts_since(before).huge_takes == 1 && counts_since(before).stack_takes == 1);
+            alloc::NodeSpan const first = take_interleaved(1).expect("the room of the span of base pages");
+            CRUCIBLE_TEST_ASSERT(test, counts_since(before).unmaps == 1);
+            CRUCIBLE_TEST_ASSERT(test, take_far().expect("the free span of huge pages").huge_units().size() == 2);
+            alloc::NodeSpan const second = take_interleaved(2).expect("the room of the span of huge pages");
+            CRUCIBLE_TEST_ASSERT(test, counts_since(before).unmaps == 2 && take_far().is_err());
+        }));
+    ::fixy::check::pass(test, "refused takes get and unmap the free spans of a huge stack last\n");
+}
+
 // A miss of the allocator wakes a parked broker: the broker with no demand
 // parks on the wake word of the span source, the take of the allocator
 // raises the demand of its huge stack and issues one futex wake, and the
@@ -416,9 +467,12 @@ void a_miss_of_the_allocator_wakes_a_parked_broker(::fixy::TestRunnerCtx const& 
         CRUCIBLE_SPIN_PAUSE;
     CRUCIBLE_TEST_ASSERT(test, counts_since(before).feeds == 1 && broker->refusals() == 0);
     CRUCIBLE_TEST_ASSERT(test, broker->count_wakes() == wakes + 1U);
-    alloc::NodeSpan const fed = take_units(test, 2);
-    CRUCIBLE_TEST_ASSERT(test, fed.huge_units().size() == 2 && counts_since(before).huge_takes == 1);
+    {
+        alloc::NodeSpan const fed = take_units(test, 2);
+        CRUCIBLE_TEST_ASSERT(test, fed.huge_units().size() == 2 && counts_since(before).huge_takes == 1);
+    }
     ::fixy::check::pass(test, "a miss of the allocator wakes a parked broker, which feeds a span of huge pages\n");
+    refused_takes_reach_the_huge_stacks(test);
 }
 
 // While the broker runs, held inside a booking of its stash, a take of the

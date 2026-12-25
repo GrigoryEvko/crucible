@@ -22,7 +22,9 @@
 // a grow left ends the process, and a range of a moved reservation ends the
 // process under the old name.  A grow whose move the kernel refuses keeps each
 // byte.  It unmaps the new place when the place kept its map, and it leaves a map
-// that another thread put there.
+// that another thread put there.  A refused unmap keeps the range and each byte of
+// a reservation whose owner asked for it, and it ends the process at the end of a
+// reservation.  The question for a commit keeps no map.
 //
 // The census of a test: a census that a test states names the huge units of
 // the test, and the door refuses a range of no whole units.
@@ -60,6 +62,7 @@
 
 #include "../door_keys.h"
 #include "../filtered_call.h"
+#include "limited_child.h"
 #include "smaps_record.h"
 
 namespace {
@@ -185,6 +188,23 @@ void test_spans_in_a_row_have_different_places(::fixy::TestRunnerCtx const& test
         }
     }
     ::fixy::check::pass(test, "spans in a row start at different places\n");
+}
+
+// A reservation and a question of any count of bytes move the places of the spans by whole units, so
+// each later span starts on a unit of 2 MiB.
+void test_places_stay_on_units_after_any_count(::fixy::TestRunnerCtx const& test) {
+    constexpr ::fixy::FixedArray<std::size_t, 4> kCounts{1, 3 * 4096, kHugePageBytes.raw() + 1,
+                                                         os::kSpanPlacePeriod.raw() - 4096};
+    for (std::size_t const count : kCounts) {
+        static_cast<void>(os::admits_commit(ByteCount{count}));
+        os::Reservation const after_question = reserve_or_end(kHugePageBytes, os::ReserveAlignment::span_place);
+        os::Reservation const odd = reserve_or_end(ByteCount{count}, os::ReserveAlignment::span_place);
+        os::Reservation const after_reserve = reserve_or_end(kHugePageBytes, os::ReserveAlignment::span_place);
+        CRUCIBLE_TEST_ASSERT(test, after_question.address_of(after_question.whole()) % kHugePageBytes.raw() == 0);
+        CRUCIBLE_TEST_ASSERT(test, odd.address_of(odd.whole()) % kHugePageBytes.raw() == 0);
+        CRUCIBLE_TEST_ASSERT(test, after_reserve.address_of(after_reserve.whole()) % kHugePageBytes.raw() == 0);
+    }
+    ::fixy::check::pass(test, "each place of a span is a unit of 2 MiB after a reservation of any bytes\n");
 }
 
 // The gap between two spans side by side belongs to no mapping, and the bytes
@@ -746,6 +766,79 @@ void test_refused_move_of_a_grow(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::pass(test, "a refused move of a grow keeps each byte, and it ends no foreign map\n");
 }
 
+// An owner that asks for the unmap of its reservation has no range after it, and a second request
+// has nothing to do.
+void test_try_unmap_ends_the_range(::fixy::TestRunnerCtx const& test) {
+    os::Reservation reservation = reserve_or_end(ByteCount{4 * kMebibyte}, os::ReserveAlignment::huge_page);
+    std::uint64_t const first = reservation.address_of(reservation.whole());
+    CRUCIBLE_TEST_ASSERT(test, ::crucible::test::record_of_mapping(test, first).is_some());
+    CRUCIBLE_TEST_ASSERT(test, reservation.try_unmap().is_ok() && reservation.size() == ByteCount{std::size_t{0}});
+    CRUCIBLE_TEST_ASSERT(test, ::crucible::test::record_of_mapping(test, first).is_none());
+    CRUCIBLE_TEST_ASSERT(test, reservation.try_unmap().is_ok());
+    ::fixy::check::pass(test, "a request for the unmap of a reservation ends its range\n");
+}
+
+// The kernel refuses an unmap inside one mapping at vm.max_map_count, and a filter gives that error
+// here.  The reservation keeps its range and each byte.  Its end cannot keep a range, so it ends the
+// process with the name of the limit.
+void test_refused_unmap_keeps_the_range(::fixy::TestRunnerCtx const& test) {
+    constexpr ::fixy::ByteCount kRefused{12 * kMebibyte};
+    fp::Child child = fp::spawn_child(test, [test, kRefused] noexcept {
+                          os::Reservation reservation = reserve_or_end(kRefused, os::ReserveAlignment::huge_page);
+                          os::CommittedRange const committed = commit_whole(reservation);
+                          write_each_page(reservation.bytes_of(committed), 0x37);
+                          bool const is_filtered =
+                              ::crucible::test::filter_call({.call = ::crucible::test::FilteredSyscall::munmap,
+                                                             .argument = ::crucible::test::CallArgument::second,
+                                                             .value = kRefused.raw(),
+                                                             .error = ::fixy::some(os::Errno::enomem)});
+                          if (!is_filtered) fp::exit_now(test, kNoFilter);
+                          os::Errno const refusal = reservation.try_unmap().err().value_or(os::Errno::eio);
+                          CRUCIBLE_TEST_ASSERT(test, refusal == os::Errno::enomem && reservation.size() == kRefused);
+                          CRUCIBLE_TEST_ASSERT(test, holds_each_page(reservation.bytes_of(committed), 0x37));
+                      }).expect("the test starts a child");
+    fp::ChildReport const report = fp::wait(std::move(child)).expect("the test waits for its child");
+    if (report.is_exit_with(kNoFilter)) {
+        ::fixy::report(::fixy::Sink::Err, "[skipped] the host refuses a filter of the system calls of a child\n");
+        return;
+    }
+    ::crucible::test::require_death(test, report, ::fixy::TextView{"raise vm.max_map_count"});
+    ::fixy::check::pass(test, "a refused unmap keeps the range, and at the end of a reservation it ends the process\n");
+}
+
+// Under a limit of the address space, the kernel admits a commit while its bytes and one period of
+// the places of spans fit.  The door gives its map back, so a hundred questions get one answer.
+void test_admits_commit(::fixy::TestRunnerCtx const& test) {
+    constexpr ::fixy::ByteCount kRoom{2 * os::kSpanPlacePeriod.raw()};
+    ::fixy::process::ChildReport const report = ::crucible::test::run_under_limit_as_is(test, kRoom, [test] noexcept {
+        for (std::size_t round = 0; round < 100; ++round) {
+            CRUCIBLE_TEST_ASSERT(test, os::admits_commit(ByteCount{os::kSpanPlacePeriod.raw() / 2}));
+            CRUCIBLE_TEST_ASSERT(test, os::admits_commit(ByteCount{std::size_t{1}}));
+            CRUCIBLE_TEST_ASSERT(test, !os::admits_commit(kRoom));
+            CRUCIBLE_TEST_ASSERT(test, !os::admits_commit(ByteCount{~std::size_t{0}}));
+        }
+    });
+    ::crucible::test::require_clean_exit(test, report);
+    ::fixy::check::pass(test, "the kernel admits a commit that fits, and the question keeps no map\n");
+}
+
+// The memory of the host is the sum of the two totals of /proc/meminfo.
+void test_read_host_memory(::fixy::TestRunnerCtx const& test) {
+    ::foundation::core::FixedText<16384> text{};
+    CRUCIBLE_TEST_ASSERT(test, os::read_file(test.cap().io, test.cap().block, "/proc/meminfo", text).is_ok());
+    std::uint64_t total = 0;
+    ::fixy::TextView rest = text.view();
+    while (rest.size() != 0) {
+        std::size_t const line_size = ::foundation::core::find(rest, '\n').value_or(rest.size());
+        ::fixy::TextView const line = rest.prefix_up_to(line_size);
+        rest = rest.suffix_after(line_size + 1);
+        total += ::crucible::test::bytes_of_line(line, ::fixy::TextView{"MemTotal:"}).value_or(0);
+        total += ::crucible::test::bytes_of_line(line, ::fixy::TextView{"SwapTotal:"}).value_or(0);
+    }
+    CRUCIBLE_TEST_ASSERT(test, total != 0 && os::read_host_memory() == ::fixy::some(ByteCount{total}));
+    ::fixy::check::pass(test, "the memory of the host is its memory and its swap\n");
+}
+
 }  // namespace
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[child-reads-reserved]: the child reads a reserved page that no commit opened, which faults")
@@ -1185,6 +1278,7 @@ int main() {
     test_reserve_rounds_to_whole_pages(test);
     test_reserve_at_a_huge_page(test);
     test_spans_in_a_row_have_different_places(test);
+    test_places_stay_on_units_after_any_count(test);
     test_no_mapping_holds_the_gap_of_two_spans(test);
     test_reserve_refusals(test);
     test_ranges_lie_inside(test);
@@ -1206,6 +1300,10 @@ int main() {
     test_grow_keeps_each_byte(test);
     test_grow_refusals(test);
     test_refused_move_of_a_grow(test);
+    test_try_unmap_ends_the_range(test);
+    test_refused_unmap_keeps_the_range(test);
+    test_admits_commit(test);
+    test_read_host_memory(test);
     test_reserved_page_faults(test);
     test_read_write_reserve(test);
     test_range_of_another_reservation_dies(test);

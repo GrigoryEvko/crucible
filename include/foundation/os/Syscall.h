@@ -233,6 +233,9 @@ enum class Syscall : std::uint8_t {
     // thread door of fixy/os/ThreadTasks.h issues between two tries of the
     // end of a thread.
     sched_yield,
+    // The memory and the swap of the host, which the page source door of
+    // foundation/os/PageSource.h reads for a take that the kernel refused.
+    sysinfo,
     // The wait for the end or the stop of a child, which the child door of
     // foundation/os/ChildProcess.h issues with no record of the use of the
     // child.

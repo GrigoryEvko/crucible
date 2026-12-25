@@ -20,6 +20,7 @@
 #include <foundation/core/MemoryRuns.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/Fork.h>
 #include <foundation/os/MemoryLevel.h>
 #include <foundation/os/PageSource.h>
 #include <foundation/os/Poison.h>
@@ -50,6 +51,12 @@ void clear_old_bytes(core::detail::owner::UnwrittenSpanState const& held) noexce
 }  // namespace
 
 namespace detail {
+
+// The bytes that a second request asks for: those of the span as they are, or zeros.
+enum class AskedBytes : std::uint8_t {
+    unwritten,
+    zeroed,
+};
 
 // The one builder of a NodeSpan and of an UnwrittenSpan, and the one caller of the
 // give of a source.
@@ -87,7 +94,16 @@ struct NodeSpanDoor {
         return AddressWord{__builtin_bit_cast(std::uint64_t, span.take_state_().span.first)};
     }
 
-    // The give of a span whose address one of the two takes gave.
+    // The same address for the second request of a caller that one of the two takes
+    // refused just before.
+    [[nodiscard]] static core::Result<AddressWord, AllocError>
+    take_address_again(SpanSource& source, SpanRequest const& request, AskedBytes asked) noexcept {
+        CRUCIBLE_TRY(span, source.take_again_(request));
+        if (asked == AskedBytes::zeroed) clear_old_bytes(span.state_);
+        return AddressWord{__builtin_bit_cast(std::uint64_t, span.take_state_().span.first)};
+    }
+
+    // The give of a span whose address one of the takes gave.
     static void give_address(SpanSource& source, AddressWord first, core::ByteCount bytes) noexcept {
         source.give_at_(first, bytes);
     }
@@ -144,6 +160,13 @@ namespace {
     for (os::NumaNodeId const found : node)
         return os::Placement::on_node(found);
     return asked;
+}
+
+// The units of 2 MiB that hold the bytes of a request, which has one byte or more.
+[[nodiscard]] core::NonZeroCount units_of(core::ByteCount bytes) noexcept {
+    std::size_t const unit_bytes = core::kHugePageBytes.raw();
+    return core::NonZeroCount::check(core::ElementCount{(bytes.raw() + (unit_bytes - 1)) / unit_bytes})
+        .expect("a request of one byte or more takes one unit");
 }
 
 // The bytes of a fresh mapping: those of the class of its stack, or the units of
@@ -484,13 +507,10 @@ core::Option<SpanBuilt> SpanSource::pop_free_(NodeStacks& stacks, SpanClass span
 }
 
 core::Result<UnwrittenSpan, AllocError> SpanSource::take_unwritten(SpanRequest const& request) noexcept {
-    std::size_t const bytes = request.bytes.raw();
-    CRUCIBLE_FATAL_INVARIANT(bytes != 0);
-    if (bytes > kMaxBlockBytes) return core::err(AllocError::layout_too_large);
-    std::size_t const unit_bytes = core::kHugePageBytes.raw();
-    std::size_t const units = (bytes + (unit_bytes - 1)) / unit_bytes;
-    core::Option<SpanClass> const span_class = span_class_of(
-        core::NonZeroCount::check(core::ElementCount{units}).expect("a request of one byte or more takes one unit"));
+    CRUCIBLE_FATAL_INVARIANT(request.bytes.raw() != 0);
+    if (request.bytes.raw() > kMaxBlockBytes) return core::err(AllocError::layout_too_large);
+    core::NonZeroCount const units = units_of(request.bytes);
+    core::Option<SpanClass> const span_class = span_class_of(units);
     core::Option<os::NumaNodeId> const node = node_of(request.placement);
     for (SpanClass const chosen : span_class) {
         for (NodeStackIndex const slot : slot_of(node)) {
@@ -501,8 +521,221 @@ core::Result<UnwrittenSpan, AllocError> SpanSource::take_unwritten(SpanRequest c
     }
     // Only a request that needs a mapping pays for the words of one.
     core::Option<SpanStack> const stack = stack_of(span_class, node);
-    CRUCIBLE_TRY(fresh, map_fresh_(fresh_placement_of(request.placement, node), mapped_bytes_of(stack, units), stack));
-    return span_of_(fresh, request.bytes, SpanOrigin::fresh);
+    SpanRequest const placed{request.bytes, fresh_placement_of(request.placement, node)};
+    core::ByteCount const mapped_bytes = mapped_bytes_of(stack, units.raw());
+    core::Result<SpanBuilt, AllocError> fresh = map_fresh_(placed.placement, mapped_bytes, stack);
+    if (fresh.is_err()) [[unlikely]] {
+        return serve_refused_(placed, mapped_bytes, stack, kRefusalTurnWait);
+    }
+    return span_of_(std::move(fresh).expect("the test above found a record"), request.bytes, SpanOrigin::fresh);
+}
+
+namespace {
+
+// The end of one step of a wait for the turn.
+enum class TurnWait : std::uint8_t {
+    // The thread paused on its CPU.
+    paused,
+    // The thread slept, so another thread can have given a span in that time.
+    slept,
+    // The wait took its longest time.  The take goes on without the turn.
+    over,
+};
+
+// True for a request of more bytes than the memory and the swap of the host (the refusals).
+[[nodiscard]] bool is_past_host(core::ByteCount wanted) noexcept {
+    return os::read_host_memory().match([wanted](core::ByteCount host) noexcept { return wanted > host; },
+                                        []() noexcept { return false; });
+}
+
+}  // namespace
+
+// The turn of a refused take (the refusals).  The take asks for it with try_take(), and between
+// two of these calls it waits with wait_one_step(), until the longest wait is over.  The destructor
+// gives the turn back.  The class is the one maker of the key of a sleep
+// (foundation/os/PageSource.h).
+class detail::RefusalTurn final {
+public:
+    RefusalTurn(core::Atomic<std::uint64_t>& holder, os::Nanoseconds longest_wait) noexcept
+        : holder_{holder}, longest_wait_{longest_wait} {}
+
+    // True when the thread got the turn: it was free, or a thread of the parent of a fork had it,
+    // which this process does not have.
+    [[nodiscard]] bool try_take() noexcept {
+        std::uint64_t seen = holder_.load_acquire();
+        while (seen != mark_) {
+            core::Result<core::Unit, core::CasRefusal<std::uint64_t>> const moved = holder_.cas_acq_rel(seen, mark_);
+            if (moved.is_ok()) {
+                has_turn_ = true;
+                return true;
+            }
+            seen = moved.err().expect("a refused compare-and-swap holds the word that it read").observed;
+        }
+        return false;
+    }
+
+    // One step of the wait: a pause of the spin, and later a sleep.  The first step starts the
+    // clock of the wait.  A longest wait of zero reads no clock.
+    [[nodiscard]] TurnWait wait_one_step() noexcept {
+        if (longest_wait_.raw() == 0) return TurnWait::over;
+        os::MonotonicStamp const now = os::monotonic_nanoseconds();
+        if (!has_started_) start_ = now;
+        has_started_ = true;
+        // A process with no clock can measure no wait, so its wait is over at once.
+        if (now == os::MonotonicStamp{}) return TurnWait::over;
+        os::Nanoseconds const waited = os::nanoseconds_since(now, start_).value_or(longest_wait_);
+        if (waited >= longest_wait_) return TurnWait::over;
+        if (waited < kRefusalTurnSpin) {
+            CRUCIBLE_SPIN_PAUSE;
+            return TurnWait::paused;
+        }
+        // The next step reads the clock again, also after a sleep that ended early.
+        static_cast<void>(os::sleep_for(os::RefusalSleepKey{}, kRefusalTurnSleep));
+        return TurnWait::slept;
+    }
+
+    RefusalTurn(RefusalTurn const&) = delete("two owners of one turn would give it back two times");
+    RefusalTurn& operator=(RefusalTurn const&) = delete("two owners of one turn would give it back two times");
+    // In a child of a fork, another thread can have taken the turn over, and its mark then stays.
+    ~RefusalTurn() {
+        if (has_turn_) static_cast<void>(holder_.cas_acq_rel(mark_, 0U));
+    }
+
+private:
+    // The mark of this process.  When the C library refuses the fork handlers, a child reads a mark
+    // of its parent as its own, so each refused take of that child waits for kRefusalTurnWait.
+    [[nodiscard]] static std::uint64_t mark_of_process_() noexcept {
+        static_cast<void>(os::arm_fork_epoch());
+        return os::current_fork_epoch().raw() + 1;
+    }
+
+    core::Atomic<std::uint64_t>& holder_;
+    std::uint64_t const mark_{mark_of_process_()};
+    os::Nanoseconds const longest_wait_;
+    os::MonotonicStamp start_{};
+    bool has_started_ = false;
+    bool has_turn_ = false;
+};
+
+core::Result<UnwrittenSpan, AllocError> SpanSource::serve_refused_(SpanRequest const& request,
+                                                                   core::ByteCount mapped_bytes,
+                                                                   core::Option<SpanStack> const& stack,
+                                                                   os::Nanoseconds longest_wait) noexcept {
+    for (SpanBuilt const free : pop_from_each_node_(stack))
+        return span_of_(free, request.bytes, SpanOrigin::stack);
+    if (is_past_host(mapped_bytes)) return core::err(AllocError::out_of_memory);
+    detail::RefusalTurn turn{refusal_turn_, longest_wait};
+    while (!turn.try_take()) {
+        TurnWait const step = turn.wait_one_step();
+        if (step == TurnWait::over) break;
+        if (step == TurnWait::paused) continue;
+        for (SpanBuilt const free : pop_from_each_node_(stack))
+            return span_of_(free, request.bytes, SpanOrigin::stack);
+    }
+    // The unmaps that the take can still do.  The first refusal in the turn asks for them.
+    bool has_asked = false;
+    std::uint32_t left = 0;
+    for (;;) {
+        // Another thread can have given a span that fits since the last search.
+        for (SpanBuilt const free : pop_from_each_node_(stack))
+            return span_of_(free, request.bytes, SpanOrigin::stack);
+        core::Result<SpanBuilt, AllocError> fresh = map_fresh_(request.placement, mapped_bytes, stack);
+        if (fresh.is_ok())
+            return span_of_(std::move(fresh).expect("the test above found a record"), request.bytes, SpanOrigin::fresh);
+        if (!has_asked && can_unmaps_help_(mapped_bytes)) left = next_record_.load_acquire();
+        has_asked = true;
+        if (left == 0 || !unmap_one_free_span_())
+            return core::err(std::move(fresh).err().value_or(AllocError::out_of_memory));
+        --left;
+    }
+}
+
+core::Result<UnwrittenSpan, AllocError> SpanSource::take_again_(SpanRequest const& request) noexcept {
+    CRUCIBLE_FATAL_INVARIANT(request.bytes.raw() != 0);
+    if (request.bytes.raw() > kMaxBlockBytes) return core::err(AllocError::layout_too_large);
+    core::NonZeroCount const units = units_of(request.bytes);
+    core::Option<os::NumaNodeId> const node = node_of(request.placement);
+    core::Option<SpanStack> const stack = stack_of(span_class_of(units), node);
+    SpanRequest const placed{request.bytes, fresh_placement_of(request.placement, node)};
+    return serve_refused_(placed, mapped_bytes_of(stack, units.raw()), stack, os::Nanoseconds{std::uint64_t{0}});
+}
+
+core::Option<SpanBuilt> SpanSource::pop_from_each_node_(core::Option<SpanStack> const& stack) noexcept {
+    for (SpanStack const own : stack)
+        return pop_fitting_(own.span_class);
+    return core::none;
+}
+
+core::Option<SpanBuilt> SpanSource::pop_fitting_(SpanClass span_class) noexcept {
+    for (SpanClass const fitting : core::IndexRange<kSpanClassCount>{}) {
+        if (fitting.raw() < span_class.raw()) continue;
+        for (NodeStacks& node : nodes_) {
+            core::Option<SpanBuilt> popped = pop_(node.heads[fitting.raw()]);
+            if (popped.is_none()) continue;
+            tallies_->stack_takes.add(1U);
+            return popped;
+        }
+        for (HugeSpanClass const huge : huge_class_of(fitting)) {
+            for (NodeStacks& node : nodes_) {
+                core::Option<SpanBuilt> booked = pop_(node.huge_heads[huge.raw()]);
+                if (booked.is_none()) continue;
+                tallies_->huge_takes.add(1U);
+                return booked;
+            }
+        }
+    }
+    return core::none;
+}
+
+bool SpanSource::can_unmaps_help_(core::ByteCount wanted) const noexcept {
+    core::ByteCount const free = count_free_bytes_();
+    if (free.raw() == 0) return false;
+    if (free >= wanted) return true;
+    return os::admits_commit(core::ByteCount{wanted.raw() - free.raw()});
+}
+
+bool SpanSource::unmap_one_free_span_() noexcept {
+    for (SpanClass const span_class : core::IndexRange<kSpanClassCount>{}) {
+        for (NodeStacks& node : nodes_) {
+            for (SpanBuilt const free : pop_(node.heads[span_class.raw()]))
+                return try_unmap_span_(free);
+        }
+    }
+    // A span of a huge stack holds pages that a broker booked, so it leaves last.
+    for (HugeSpanClass const huge : core::IndexRange<kHugeSpanClassCount>{}) {
+        for (NodeStacks& node : nodes_) {
+            for (SpanBuilt const free : pop_(node.huge_heads[huge.raw()]))
+                return try_unmap_span_(free);
+        }
+    }
+    return false;
+}
+
+core::ByteCount SpanSource::count_free_bytes_() const noexcept {
+    std::size_t bytes = 0;
+    for (SpanClass const span_class : core::IndexRange<kSpanClassCount>{}) {
+        std::size_t spans = 0;
+        for (NodeStacks const& node : nodes_)
+            spans += count_from_(node.heads[span_class.raw()]);
+        for (HugeSpanClass const huge : huge_class_of(span_class)) {
+            for (NodeStacks const& node : nodes_)
+                spans += count_from_(node.huge_heads[huge.raw()]);
+        }
+        bytes += spans * span_class_bytes(span_class).raw();
+    }
+    return core::ByteCount{bytes};
+}
+
+std::size_t SpanSource::count_from_(core::Atomic<StackHead> const& head) const noexcept {
+    std::size_t const built = next_record_.load_acquire();
+    std::size_t count = 0;
+    core::Option<SpanBuilt> next = head.load_acquire().link().built();
+    while (next.is_some() && count < built) {
+        ++count;
+        next =
+            records_.view().at(std::move(next).expect("the test above found a record"))->link_.load_acquire().built();
+    }
+    return count;
 }
 
 void SpanSource::give_(SpanBuilt record) noexcept {
@@ -535,6 +768,11 @@ void SpanSource::give_at_(AddressWord first, core::ByteCount bytes) noexcept {
 }
 
 void SpanSource::hold_on_stack_(SpanBuilt record, SpanStack stack) noexcept {
+    return_to_stack_(record, stack);
+    tallies_->stack_gives.add(1U);
+}
+
+void SpanSource::return_to_stack_(SpanBuilt record, SpanStack stack) noexcept {
     auto given = records_.view().at(record);
     os::poison_bytes(bytes_at(given->first_), given->mapped_bytes_.raw());
     // A span whose census holds each unit huge goes back to the huge stack of
@@ -545,23 +783,42 @@ void SpanSource::hold_on_stack_(SpanBuilt record, SpanStack stack) noexcept {
     NodeStacks& node = nodes_[stack.node.raw()];
     huge_class.match([this, record, &node](HugeSpanClass huge) noexcept { push_(node.huge_heads[huge.raw()], record); },
                      [this, record, &node, stack]() noexcept { push_(node.heads[stack.span_class.raw()], record); });
-    tallies_->stack_gives.add(1U);
 }
 
 void SpanSource::unmap_span_(SpanBuilt record) noexcept {
-    auto given = records_.view().at(record);
-    // The entry is empty before the unmap, because the kernel can then give
-    // the range to another thread at once (the unit table).
-    units_.clear_(word_of(given->first_), record);
-    {
-        // The end of the taken reservation unmaps the span, before the record
-        // goes to the stack of free records.
-        core::Option<os::Reservation> const unmapped = given->reservation_.take();
-        static_cast<void>(unmapped);
+    // The end of the reservation unmaps the span, before the record goes to
+    // the stack of free records.
+    end_range_(record, [](core::Option<os::Reservation>& range) noexcept {
+        core::Option<os::Reservation> const ended = range.take();
+        static_cast<void>(ended);
+    });
+    free_record_(record);
+}
+
+bool SpanSource::try_unmap_span_(SpanBuilt record) noexcept {
+    bool const is_unmapped = end_range_(record, [](core::Option<os::Reservation>& range) noexcept {
+        os::Reservation held = range.take().expect("the record of a mapped span holds its reservation");
+        if (held.try_unmap().is_ok()) return true;
+        range.fill(std::move(held));
+        return false;
+    });
+    if (!is_unmapped) [[unlikely]] {
+        // The range stayed mapped, so no other span has its entry.
+        auto kept = records_.view().at(record);
+        units_.enter_(word_of(kept->first_), record);
+        core::Option<SpanStack> own = kept->stack_;
+        return_to_stack_(record, std::move(own).expect("a span of a stack holds the name of its stack"));
+        return false;
     }
-    given->first_ = 0;
-    given->mapped_bytes_ = core::ByteCount{std::size_t{0}};
-    given->huge_units_ = os::SpanUnitSet{};
+    free_record_(record);
+    return true;
+}
+
+void SpanSource::free_record_(SpanBuilt record) noexcept {
+    auto freed = records_.view().at(record);
+    freed->first_ = 0;
+    freed->mapped_bytes_ = core::ByteCount{std::size_t{0}};
+    freed->huge_units_ = os::SpanUnitSet{};
     push_(free_records_, record);
     tallies_->unmaps.add(1U);
 }
@@ -626,28 +883,36 @@ namespace {
     return TakeRefusal{part, os::Errno::enomem};
 }
 
+// The second request of a caller for a block, for the reason of the refusal.
+[[nodiscard]] core::Result<AddressWord, TakeRefusal> take_block_again(core::ByteCount bytes,
+                                                                      detail::AskedBytes asked) noexcept {
+    CRUCIBLE_TRY(started, try_ensure_root());
+    static_cast<void>(started);
+    return detail::NodeSpanDoor::take_address_again(detail::process_span_source_(), SpanRequest{bytes, os::Placement{}},
+                                                    asked)
+        .map_err([](AllocError error) noexcept { return refusal_of_source(error); });
+}
+
 }  // namespace
 
 core::Result<AddressWord, TakeRefusal> detail::take_block_span_(core::ByteCount bytes) noexcept {
-    CRUCIBLE_TRY(started, try_ensure_root());
-    static_cast<void>(started);
-    return NodeSpanDoor::take_address(process_span_source_(), SpanRequest{bytes, os::Placement{}})
-        .map_err([](AllocError error) noexcept { return refusal_of_source(error); });
+    return take_block_again(bytes, AskedBytes::unwritten);
 }
 
 core::Result<AddressWord, TakeRefusal> detail::take_zeroed_block_span_(core::ByteCount bytes) noexcept {
-    CRUCIBLE_TRY(started, try_ensure_root());
-    static_cast<void>(started);
-    return NodeSpanDoor::take_zeroed_address(process_span_source_(), SpanRequest{bytes, os::Placement{}})
-        .map_err([](AllocError error) noexcept { return refusal_of_source(error); });
+    return take_block_again(bytes, AskedBytes::zeroed);
 }
 
 AddressWord detail::try_take_block_span_(core::ByteCount bytes) noexcept {
-    return take_block_span_(bytes).value_or(AddressWord{0});
+    if (try_ensure_root().is_err()) return AddressWord{0};
+    return NodeSpanDoor::take_address(process_span_source_(), SpanRequest{bytes, os::Placement{}})
+        .value_or(AddressWord{0});
 }
 
 AddressWord detail::try_take_zeroed_block_span_(core::ByteCount bytes) noexcept {
-    return take_zeroed_block_span_(bytes).value_or(AddressWord{0});
+    if (try_ensure_root().is_err()) return AddressWord{0};
+    return NodeSpanDoor::take_zeroed_address(process_span_source_(), SpanRequest{bytes, os::Placement{}})
+        .value_or(AddressWord{0});
 }
 
 void detail::give_block_span_(AddressWord first, core::ByteCount bytes) noexcept {

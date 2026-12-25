@@ -91,6 +91,56 @@
 //   of one stack between the read and the swap of one pop.  No lock guards a
 //   stack, and no link lies in the memory of a span.
 //
+// Refusals
+//   A take reads the stacks of its class on its node, and then it maps a fresh span.
+//   The kernel can refuse that mapping while free spans of other classes and of other
+//   nodes hold the address space or the committed memory.  Such spans collect when a
+//   program changes its sizes, and when the host moves a thread to another node.  So a
+//   refused mapping goes on in these steps:
+//     1. The smallest free span that fits serves the request, from the stacks and the
+//        huge stacks of any node.  A far span or a longer one is better than a refusal.
+//        Its give puts it back onto its own stack.  A request with no stack goes on with
+//        step 2
+//     2. The take waits for its turn, and it searches the stacks after each sleep of the
+//        wait.  Then it searches them and maps again, because the take before it can have
+//        made the room, and another thread can have given a span that fits.  A request of
+//        more bytes than the memory and the swap of the host gets out_of_memory before the
+//        wait.  The kernel refuses such a commit under vm.overcommit_memory=0, whatever the
+//        process unmaps
+//     3. The take finds out whether an unmap of each free span can make the room.  It tries
+//        a commit of the request less all free bytes (admits_commit of
+//        foundation/os/PageSource.h).  The trial takes at most five system calls and touches
+//        no page.  When the answer is no, no span leaves.  The answer is an estimate: a yes
+//        does not promise that the request fits
+//     4. The take unmaps one free span, the smallest first.  Then it searches the stacks and
+//        maps again, until a span or the mapping fits.  So no span leaves after that
+//   A take that gets no span gives the error of its last mapping.
+//
+//   Bound
+//     One take unmaps at most as many spans as the source had records at its step 4.  So
+//     it ends while other threads give spans without an end.
+//
+//   Turn
+//     One take at a time does the steps 3 and 4.  A take holds the span that it unmaps, and
+//     for a moment the map of its trial, and no other take can count them as free.  Without
+//     the turn, another take would thus give an error beside enough memory.  The turn guards
+//     no data: each step is safe with no turn.  So a take waits for it for at most
+//     kRefusalTurnWait, and then it goes on without it.  A thread that loses its CPU while it
+//     has the turn thus stops no other thread.  The wait is a spin for kRefusalTurnSpin, and
+//     then sleeps of kRefusalTurnSleep.  The turn names the fork epoch of its process, so a
+//     child of a fork takes a turn that a thread of its parent had, with no wait.
+//
+//     The heap door asks a second time after a refusal, for the reason
+//     (foundation/alloc/AmbientBlock.h).  That request takes a free turn, but it waits for no
+//     other take.  So one request of a caller waits at most kRefusalTurnWait in all.
+//
+//   Refused unmap
+//     The kernel refuses the unmap of a span that lies inside one mapping, when the process
+//     has its most mappings (the refused unmaps of foundation/os/PageSource.h).  The span
+//     then goes back onto its stack with its entry of the unit table, and the take gives its
+//     error.  A span with no stack cannot go back, so such a refusal at its give ends the
+//     process.
+//
 // Huge stacks and demand
 //   Each node also has one huge stack for each class of 1 to 64 units: the
 //   spans that a broker of huge pages booked, whose census measured their own
@@ -111,7 +161,8 @@
 //   request of its class on its node, so the free spans of a class on a node
 //   are at most the peak of its live spans.  The purge door of the allocator
 //   gives a free span back to the kernel after the decay of 10 s.  Until it
-//   exists, a stack keeps each span that the give hands it.
+//   exists, a stack keeps each span that the give hands it, and only a refused
+//   take unmaps some (the refusals).
 //
 // Zero and poison
 //   The type of a span tells what its bytes hold.  A plain take gives an
@@ -178,9 +229,10 @@
 //   table and its bytes in its text (src/foundation/os/Heap.cpp).
 //
 //   The entry of a span is written before the span leaves the source for the
-//   first time, and it is empty before the range is unmapped.  A take from a
-//   stack and a give onto a stack write no entry, because the record keeps
-//   its range.  So:
+//   first time, and it is empty before the range is unmapped.  One function
+//   holds that order: SpanSource::end_range_ takes the record, empties its entry,
+//   and then unmaps its range.  A take from a stack and a give onto a stack write
+//   no entry, because the record keeps its range.  So:
 //     - The thread that releases a block got the block from the thread that
 //       took it, and the write of the entry happens before that.  The read
 //       of the entry thus finds it with no order of its own.  The write
@@ -211,6 +263,7 @@
 // This header is in the layer F0_doors of utils/rule-table.txt, beside the
 // window door.  src/foundation/alloc/Spans.cpp holds the bodies.
 
+#include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/alloc/ChunkMap.h>
@@ -311,6 +364,18 @@ struct SpanRequest final {
 // The records of the registry of the process (the registry).
 inline constexpr std::size_t kProcessSpanRecords = std::size_t{1} << 18;
 
+// The longest wait of a refused take for its turn (the refusals): 500 ms.  The take that has the
+// turn unmaps written spans, and the unmap of one of 1 GiB, the largest class, took about 200 ms on
+// the development host.  A take that goes on earlier can give an error just before the room comes,
+// and a late span is better than an error.
+inline constexpr ::foundation::os::Nanoseconds kRefusalTurnWait{std::uint64_t{500} * 1000 * 1000};
+
+// The spin at the start of that wait, and the length of each sleep after it.  A take that has the
+// turn for a short time ends inside the spin.  Past the spin, a waiting take leaves its CPU to the
+// take that unmaps, because a host with no memory often has more threads than CPUs.
+inline constexpr ::foundation::os::Nanoseconds kRefusalTurnSpin{std::uint64_t{50} * 1000};
+inline constexpr ::foundation::os::Nanoseconds kRefusalTurnSleep{std::uint64_t{100} * 1000};
+
 class SpanRecord;
 class SpanVoucher;
 
@@ -397,7 +462,8 @@ private:
     ::foundation::core::Atomic<SpanLink> link_{};
     // The stacks of the span, or none for a mapping of its own.
     ::foundation::core::Option<SpanStack> stack_{};
-    // The first byte and the mapped bytes of the span, and its reservation.
+    // The first byte and the mapped bytes of the span, and its reservation.  Only
+    // SpanSource::end_range_ ends the reservation (the unit table).
     std::uintptr_t first_ = 0;
     ::foundation::core::ByteCount mapped_bytes_{std::size_t{0}};
     ::foundation::core::Option<::foundation::os::Reservation> reservation_{};
@@ -480,8 +546,8 @@ reserve_span_registry(::foundation::core::ElementCount records) noexcept;
 
 namespace detail {
 
-// The one builder of a NodeSpan: the take of a source gives it the fields of
-// the span.  The source defines it.
+// The one builder of an UnwrittenSpan and of a NodeSpan: the take of a source
+// gives it the fields of the span.  The source defines it.
 struct NodeSpanDoor;
 
 }  // namespace detail
@@ -767,13 +833,15 @@ public:
     ~SpanSource() = default;
 
     // A span of the request (the spans): a free span of its class on its
-    // node, or a fresh mapping.  The bytes of the request are above zero.
+    // node, or a fresh mapping, or what the free spans can do for a refused
+    // mapping (the refusals).  The bytes of the request are above zero.
     // Bytes past kMaxBlockBytes give layout_too_large with no call, a
     // registry with no free record gives out_of_memory, and a reserve or a
     // commit that the kernel refuses gives out_of_memory.  A refused reserve
     // of the unit table gives span_table_refused.  The take writes no byte of
     // the span.  Complexity: one pop of a stack, or the calls of a fresh
-    // mapping.
+    // mapping.  A refused mapping waits at most kRefusalTurnWait, and it unmaps
+    // at most each free span.
     [[nodiscard]] ::foundation::core::Result<UnwrittenSpan, AllocError>
     take_unwritten(SpanRequest const& request) noexcept;
 
@@ -792,8 +860,8 @@ public:
     // The proof of the record of the span whose first byte is first, with the
     // generation of the record at the call, or none when no span of the
     // source starts there (the unit table).  A span on a stack keeps its
-    // range, so its address still names its record.  Complexity: O(1), three
-    // acquire loads.
+    // range until a refused take unmaps it, so its address still names its
+    // record there.  Complexity: O(1), three acquire loads.
     [[nodiscard]] ::foundation::core::Option<SpanChecked> record_at(AddressWord first) const noexcept;
 
     // True after the first span of the source, which reserves the unit table.
@@ -833,7 +901,7 @@ private:
     };
 
     // The span of a record back onto the stack of its class on its node, or
-    // its unmap.  The end of a NodeSpan calls it.
+    // its unmap.  The end of a NodeSpan and of an UnwrittenSpan calls it.
     void give_(SpanBuilt record) noexcept;
 
     // The same give for the span whose first byte is first and whose request
@@ -845,8 +913,28 @@ private:
 
     // The two arms of a give: the span of the record onto one of its stacks,
     // or the unmap of the span and the record onto the stack of free records.
+    // An unmap that the kernel refuses ends the process there.  The unmap stays
+    // out of line, because each give onto a stack would pay for its frame.
     void hold_on_stack_(SpanBuilt record, SpanStack stack) noexcept;
-    void unmap_span_(SpanBuilt record) noexcept;
+    [[gnu::noinline]] void unmap_span_(SpanBuilt record) noexcept;
+    // The unmap of the span of a record that the caller popped from a stack, and
+    // the record onto the stack of free records.  False when the kernel refused
+    // it: the span is then on its stack again, with its entry of the unit table.
+    [[nodiscard]] bool try_unmap_span_(SpanBuilt record) noexcept;
+    // Empties the entry of the unit table of the span of the record, and then lets end unmap the
+    // range of the record.  It gives what end gives.  The kernel can give an unmapped range to
+    // another thread at once, and that thread must find the entry empty.  So no other code ends the
+    // range of a record.
+    template <class End>
+    auto end_range_(SpanBuilt record, End end) noexcept {
+        auto held = records_.view().at(record);
+        units_.clear_(AddressWord{std::uint64_t{held->first_}}, record);
+        return ::foundation::linear::call_lent(end, held->reservation_);
+    }
+    // The push of a give and of a refused unmap, with no count.
+    void return_to_stack_(SpanBuilt record, SpanStack stack) noexcept;
+    // The record of an unmapped span onto the stack of free records.
+    void free_record_(SpanBuilt record) noexcept;
 
     // The pieces of a take (src/foundation/alloc/Spans.cpp).
     [[nodiscard]] ::foundation::core::Option<SpanBuilt> pop_(::foundation::core::Atomic<StackHead>& head) noexcept;
@@ -864,6 +952,34 @@ private:
     // The span of a record that a take popped or mapped, with the start of its life.
     [[nodiscard]] UnwrittenSpan span_of_(SpanBuilt record, ::foundation::core::ByteCount bytes,
                                          SpanOrigin origin) noexcept;
+
+    // What the free spans can do for a request whose mapping the kernel refused (the refusals).
+    // The take waits for its turn for at most longest_wait.
+    [[nodiscard, gnu::cold, gnu::noinline]] ::foundation::core::Result<UnwrittenSpan, AllocError>
+    serve_refused_(SpanRequest const& request, ::foundation::core::ByteCount mapped_bytes,
+                   ::foundation::core::Option<SpanStack> const& stack,
+                   ::foundation::os::Nanoseconds longest_wait) noexcept;
+    // The second request of a caller that take_unwritten() refused just before, for the reason.
+    // It does the steps of a refused take, and it waits for no other take (the turn).
+    [[nodiscard, gnu::cold, gnu::noinline]] ::foundation::core::Result<UnwrittenSpan, AllocError>
+    take_again_(SpanRequest const& request) noexcept;
+    // The smallest free span of the class or of a larger one, from the stacks and the huge
+    // stacks of any node, or none.  A request with no stack gets none.
+    [[nodiscard]] ::foundation::core::Option<SpanBuilt>
+    pop_from_each_node_(::foundation::core::Option<SpanStack> const& stack) noexcept;
+    [[nodiscard]] ::foundation::core::Option<SpanBuilt> pop_fitting_(SpanClass span_class) noexcept;
+    // False when the kernel would refuse a mapping of the bytes also after the unmap of each free
+    // span (the refusals).
+    [[nodiscard]] bool can_unmaps_help_(::foundation::core::ByteCount wanted) const noexcept;
+    // Unmaps one free span, the smallest first, and the spans of the huge stacks last.  False when
+    // no span is free, and when the kernel refused the unmap.
+    [[nodiscard]] bool unmap_one_free_span_() noexcept;
+    // The bytes of the free spans, by a walk of the links of each stack.  A thread that takes or
+    // gives a span during the walk can lead it to another stack, so the count is then an estimate.
+    // Complexity: linear in the free spans, and at most the records of the source for each stack.
+    [[nodiscard]] ::foundation::core::ByteCount count_free_bytes_() const noexcept;
+    // The records from the head on, at most the records that the source built.
+    [[nodiscard]] std::size_t count_from_(::foundation::core::Atomic<StackHead> const& head) const noexcept;
 
     // The units that the census of the span of the record measured huge.
     [[nodiscard]] ::foundation::os::SpanUnitSet huge_units_of_(SpanBuilt record) const noexcept;
@@ -908,6 +1024,9 @@ private:
     SpanUnitTable units_{};
     NodeStacks nodes_[kNodeStackCount]{};
     alignas(64)::foundation::core::Atomic<StackHead> free_records_{};
+    // The mark of the process whose thread has the turn of the refused takes, or zero (the
+    // refusals).
+    ::foundation::core::Atomic<std::uint64_t> refusal_turn_{0U};
     ::foundation::core::Atomic<std::uint32_t> next_record_{0U};
     ::foundation::core::CacheLine<SpanTallies> tallies_{};
     // The word on which a broker that feeds the source parks.  A miss of a
@@ -933,10 +1052,11 @@ namespace detail {
 // calling thread, for an owner that keeps no record of it, and the give of
 // such a span by its address (the unit table).  Only the door of the ambient
 // blocks calls them (foundation/alloc/AmbientBlock.h).  The bytes are the
-// rounded bytes of a layout.  take_block_span_ gives the refusal of the root
-// or of the source, and try_take_block_span_ gives the address 0 in its place.
-// Their span can hold old bytes, and the two zeroed forms give one whose bytes
-// read zero (zero and poison).
+// rounded bytes of a layout.  try_take_block_span_ gives the address 0 for a
+// refusal.  take_block_span_ is the second request of a caller that got it: it
+// gives the refusal of the root or of the source, and it waits for no other
+// refused take (the turn).  Their span can hold old bytes, and the two zeroed
+// forms give one whose bytes read zero (zero and poison).
 // src/foundation/alloc/Spans.cpp holds the bodies.
 [[nodiscard, gnu::cold, gnu::noinline]] ::foundation::core::Result<AddressWord, TakeRefusal>
 take_block_span_(::foundation::core::ByteCount bytes) noexcept;

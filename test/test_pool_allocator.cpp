@@ -3,6 +3,10 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/Sched.h>
+#include <fixy/os/ThreadTasks.h>
+#include <foundation/algebra/lattices/AffinityLattice.h>
+#include <foundation/alloc/Spans.h>
 #include <foundation/effects/Effect.h>
 #include "foundation/limited_child.h"
 #include "plan_rig.h"
@@ -865,8 +869,10 @@ static void test_columns_past_the_room_refuse_the_init(::fixy::TestRunnerCtx con
 // A pool promises zero in each of its bytes, also when the allocator gives it a block
 // that an owner wrote.  An owner writes each byte of a block of more than 2 MiB and
 // ends, and the pool of the same bytes comes after it.  The allocator of the base keeps
-// such a block, and it gives it to the next request of its size.
-static void test_pool_on_a_written_block_reads_zero() {
+// such a block, and it gives it to the next request of its size on the same node.  A build
+// whose blocks come from another allocator moves no count of the spans, and there the test
+// reads the bytes alone.
+static void read_a_pool_on_a_written_block() {
     constexpr std::size_t kPoolBytes = std::size_t{6} << 20;
     auto const alloc = ::foundation::effects::testing::test().alloc;
     ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
@@ -874,11 +880,16 @@ static void test_pool_on_a_written_block_reads_zero() {
     whole.nbytes = kPoolBytes;
     auto const slots_run = arena.array(alloc, 1, whole);
     const crucible::DagRef<MemoryPlan const> plan = make_manual_plan(arena, slots_run.view(), kPoolBytes, 0);
+    std::uint64_t const gives = ::foundation::alloc::process_span_counts().stack_gives;
     static_cast<void>(::foundation::mint_aligned_bytes(alloc, ::fixy::BlockBytes<64>::constant<kPoolBytes>())
                           .fill(std::uint8_t{0xA5}));
+    ::foundation::alloc::SpanCounts const written = ::foundation::alloc::process_span_counts();
 
     PoolAllocator pool;
     pool.init(alloc, *plan).expect("the host gives the pool");
+    bool const is_block_of_the_base = written.stack_gives != gives;
+    CRUCIBLE_TEST_ASSERT(kTest, !is_block_of_the_base
+                                    || ::foundation::alloc::process_span_counts().stack_takes > written.stack_takes);
     auto const pv = pool.mint_initialized_view(kVigilForeground);
     CRUCIBLE_TEST_ASSERT(kTest, pool.slot_view<std::uint64_t>(SlotId{0}, pv)
                                     .is_some_and([](::fixy::View<std::uint64_t const> const& words) noexcept {
@@ -887,6 +898,19 @@ static void test_pool_on_a_written_block_reads_zero() {
                                             seen |= word;
                                         return seen == 0 && words.size() == kPoolBytes / sizeof(std::uint64_t);
                                     }));
+}
+
+// Runs the case above on a thread that stays on the CPU where this thread runs at the call, so
+// the kernel moves it to no other node between the two blocks.
+static void test_pool_on_a_written_block_reads_zero() {
+    ::foundation::algebra::lattices::AffinityMask const one_cpu =
+        ::foundation::algebra::lattices::mask_of_cpu(
+            ::fixy::sched::read_current_cpu(kTest).expect("the kernel gives the CPU of this thread"))
+            .expect("the CPU of this thread has a mask");
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{.affinity = one_cpu}, []() noexcept {
+        read_a_pool_on_a_written_block();
+    }).expect("the host starts the thread of the test");
     ::fixy::check::pass(kTest, "  test_pool_on_a_written_block_reads_zero: PASSED\n");
 }
 

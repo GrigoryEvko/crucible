@@ -7,6 +7,7 @@
 
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
+#include <foundation/core/Arithmetic.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
@@ -138,11 +139,15 @@ struct StartRule final {
 // The offset of the next span in its period (the places of spans of
 // foundation/os/PageSource.h).  The spans stand from the top down, so the depth
 // of a span is the bytes of the spans before it, its own bytes, and the gaps.
-// The step takes no order from another thread: each caller gets its own part of
-// the count.
+// The count moves by whole units of 2 MiB, so each place is a unit after a
+// reservation of any bytes.  The step takes no order from another thread: each
+// caller gets its own part of the count.
 [[nodiscard]] std::size_t next_span_offset(std::size_t bytes) noexcept {
     constexpr std::uint64_t kPeriod = kSpanPlacePeriod.raw();
-    std::uint64_t const counted = core::min(std::uint64_t{bytes}, kPeriod);
+    constexpr std::uint64_t kUnit = core::kHugePageBytes.raw();
+    // A period is a whole count of units, so the bytes round up to at most one period.
+    std::uint64_t const units = (core::min(std::uint64_t{bytes}, kPeriod) + (kUnit - 1)) / kUnit;
+    std::uint64_t const counted = units * kUnit;
     std::uint64_t const filled = detail::span_place_bytes_.fetch_add_acq_rel(counted) + counted;
     std::uint64_t const depth = filled + filled / kPeriod * core::kHugePageBytes.raw();
     return (kPeriod - depth % kPeriod) % kPeriod;
@@ -187,15 +192,29 @@ enum class CommitCount : std::uint8_t {
     return bytes_at(address);
 }
 
-// Unmaps bytes that the door mapped.  The kernel refuses an unmap only for an
-// address or a count that no map of the door has, so a refusal is a defect
-// of the door, and the process ends.
-void unmap_mapped(std::uint8_t* first, std::size_t bytes) noexcept {
-    core::Result<std::uint64_t, Errno> const unmapped = result_of(raw_syscall(key_of<Syscall::munmap>(), first, bytes));
-    if (unmapped.is_err()) {
-        core::fatal("PageSource: the unmap of {} bytes that the door mapped failed with the error {}.  The kernel "
-                    "refuses an unmap only for an address or a count that no map of the door has",
-                    bytes, static_cast<std::uint16_t>(unmapped.err().value_or(Errno::einval)));
+// Unmaps bytes that the door mapped, or gives the error of the kernel, which
+// then left the map as it was.  The kernel refuses an unmap with enomem when the
+// process has its most mappings (vm.max_map_count) and the range lies inside one
+// mapping, because the two rests are one mapping more.  It joins neighbor maps of
+// one kind into one mapping, so a whole reservation can lie inside one.  Each
+// other error names an address or a count that no map of the door has.
+[[nodiscard]] core::Result<core::Unit, Errno> unmap_mapped(std::uint8_t* first, std::size_t bytes) noexcept {
+    return unit_of(raw_syscall(key_of<Syscall::munmap>(), first, bytes));
+}
+
+[[noreturn]] CRUCIBLE_COLD void die_refused_unmap(std::size_t bytes, Errno error) noexcept {
+    core::fatal("PageSource: the kernel refused the unmap of {} bytes that the door mapped, with the error {}.  The "
+                "error 12 tells that the process has its most mappings: raise vm.max_map_count, or lower the count "
+                "of the mappings.  Each other error names an address or a count that no map of the door has",
+                bytes, static_cast<std::uint16_t>(error));
+}
+
+// The same unmap for an owner that can keep no range, so a refusal ends the
+// process.
+void unmap_or_end(std::uint8_t* first, std::size_t bytes) noexcept {
+    core::Result<core::Unit, Errno> const unmapped = unmap_mapped(first, bytes);
+    if (unmapped.is_err()) [[unlikely]] {
+        die_refused_unmap(bytes, unmapped.err().value_or(Errno::einval));
     }
 }
 
@@ -212,8 +231,8 @@ void unmap_mapped(std::uint8_t* first, std::size_t bytes) noexcept {
     CRUCIBLE_TRY(mapped, map_with(total, protection, count));
     std::size_t const head = (start.offset - word_of(mapped)) & (start.period - 1);
     std::size_t const tail = slack - head;
-    if (head != 0) unmap_mapped(mapped, head);
-    if (tail != 0) unmap_mapped(mapped + head + bytes, tail);
+    if (head != 0) unmap_or_end(mapped, head);
+    if (tail != 0) unmap_or_end(mapped + head + bytes, tail);
     return mapped + head;
 }
 
@@ -252,6 +271,29 @@ core::Result<Reservation, Errno> reserve(ByteCount bytes, ReserveAlignment align
     return reserve(bytes, alignment);
 }
 
+core::Option<ByteCount> read_host_memory() noexcept {
+    KernelMemoryRecord record{};
+    if (unit_of(raw_syscall(key_of<Syscall::sysinfo>(), static_cast<void const*>(&record))).is_err()) return core::none;
+    return core::checked_add(record.memory, record.swap)
+        .and_then([unit = std::uint64_t{record.unit}](std::uint64_t units) noexcept {
+            return core::checked_mul(units, unit);
+        })
+        .map([](std::uint64_t bytes) noexcept { return ByteCount{bytes}; });
+}
+
+bool admits_commit(ByteCount bytes) noexcept {
+    // A page with no access at each end keeps the committed part apart from each
+    // neighbor map, so the end of the trial unmaps no range inside one mapping.
+    std::size_t const page_bytes = read_page_bytes();
+    CRUCIBLE_LET_ELSE(asked, whole_pages(bytes.raw(), page_bytes), false);
+    std::size_t const size = core::max(asked, 3 * page_bytes);
+    CRUCIBLE_LET_ELSE(trial, reserve_counted(ByteCount{size}, ReserveAlignment::span_place), false);
+    CRUCIBLE_LET_ELSE(
+        inner, trial.range(core::side_as<side::RangeStart>(ByteCount{page_bytes}), ByteCount{size - 2 * page_bytes}),
+        false);
+    return trial.commit(inner).is_ok();
+}
+
 core::Result<NumaNodeId, Errno> current_node() noexcept {
     CRUCIBLE_TRY(place, read_current_cpu_place());
     CRUCIBLE_LET_ELSE(found, NumaNodeId::check(place.node), core::err(Errno::eoverflow));
@@ -271,9 +313,26 @@ MonotonicStamp monotonic_nanoseconds() noexcept {
             [](Errno) noexcept { return MonotonicStamp{}; });
 }
 
+core::Result<core::Unit, Errno> sleep_for(RefusalSleepKey /*key*/, Nanoseconds duration) noexcept {
+    constexpr std::uint64_t kSecond = 1000000000;
+    KernelTimespec const request{.seconds = core::saturating_narrow<std::int64_t>(duration.raw() / kSecond),
+                                 .nanoseconds = core::saturating_narrow<std::int64_t>(duration.raw() % kSecond)};
+    return unit_of(raw_syscall(key_of<Syscall::clock_nanosleep>(), core::bit_cast<std::int32_t>(kClockMonotonic), 0,
+                               Word{static_cast<void const*>(&request)}, Word{}));
+}
+
 Reservation::~Reservation() {
     if (first_ == nullptr) return;
-    unmap_mapped(first_, bytes_);
+    unmap_or_end(first_, bytes_);
+}
+
+core::Result<core::Unit, Errno> Reservation::try_unmap() noexcept {
+    if (first_ == nullptr) return core::Unit{};
+    CRUCIBLE_TRY(unmapped, unmap_mapped(first_, bytes_));
+    static_cast<void>(unmapped);
+    first_ = nullptr;
+    bytes_ = 0;
+    return core::Unit{};
 }
 
 ReservedRange Reservation::range_at_(std::size_t offset, std::size_t bytes) const noexcept {
@@ -588,7 +647,7 @@ core::Result<core::Unit, Errno> Reservation::grow(ByteCount bytes) noexcept {
     core::Result<core::Unit, Errno> const opened =
         unit_of(raw_syscall(key_of<Syscall::mprotect>(), place, page_bytes_, kProtectReadWrite));
     if (opened.is_err()) [[unlikely]] {
-        unmap_mapped(place, size);
+        unmap_or_end(place, size);
         return opened;
     }
     PlaceMark const mark{*this, word_of(place)};
@@ -599,7 +658,7 @@ core::Result<core::Unit, Errno> Reservation::grow(ByteCount bytes) noexcept {
         // A refused move leaves the reservation as it was.  The kernel can have
         // ended the map of the place, and another thread can have a map there
         // since.  So the door unmaps only a place that holds its mark.
-        if (mark.is_there()) unmap_mapped(place, size);
+        if (mark.is_there()) unmap_or_end(place, size);
         return core::err(moved.err().value_or(Errno::enomem));
     }
     first_ = place;

@@ -48,6 +48,9 @@ static_assert(Placement::interleaved(set_of_node_one()).kind() == PlacementKind:
 static_assert(Placement::interleaved(set_of_node_one()).nodes() == set_of_node_one());
 static_assert(Placement{} == Placement::unknown());
 
+// Only the turn of a refused take makes the key of a sleep, and the key costs no byte.
+static_assert(!std::is_default_constructible_v<RefusalSleepKey> && std::is_empty_v<RefusalSleepKey>);
+
 // The floor of a booking holds only proofs that a mint made: no constructor
 // of it takes no proof, and it holds from Linux 6.10, where both rows hold.
 static_assert(!std::is_default_constructible_v<BookingFloor>);
