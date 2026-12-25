@@ -7044,6 +7044,15 @@ target_compile_definitions(test_worker_pool PRIVATE TWO_PACKAGE_SYSFS_ROOT="${CR
 fixy_test(test_stored_borrow_twins)
 set_tests_properties(test_stored_borrow_twins PROPERTIES PROCESSORS 2)
 
+# The three tests of shard_body_rig.h run bodies that keep a state from one call to the
+# next.  The sum of each loop shows that no shard reads the state of another one.
+fixy_test(test_shard_bodies_of_a_counted_loop)
+set_tests_properties(test_shard_bodies_of_a_counted_loop PROPERTIES PROCESSORS 8)
+fixy_test(test_shard_bodies_of_a_fixed_loop)
+set_tests_properties(test_shard_bodies_of_a_fixed_loop PROPERTIES PROCESSORS 8)
+fixy_test(test_shard_bodies_on_waiting_parts)
+set_tests_properties(test_shard_bodies_on_waiting_parts PROPERTIES PROCESSORS 8)
+
 # test_loop_element_twins runs one right twin for each parallel loop: the loop
 # fills its elements with positions, and the caller makes the Refs after it.
 fixy_test(test_loop_element_twins)

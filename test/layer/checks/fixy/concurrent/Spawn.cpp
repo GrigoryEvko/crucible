@@ -107,4 +107,75 @@ static_assert(!can_keep_borrow_(^^::foundation::core::Atomic<int>)
 static_assert(!can_keep_borrow_(^^::foundation::core::HeapArray<int>));
 static_assert(!can_keep_borrow_(^^::foundation::core::StaticText));
 
+// ── The bodies that the shards of one member share ──────────────────
+
+// A const call writes a mutable member that the body holds by value: in a base,
+// in an array and at each depth.  A member that is a reference names another
+// object, so it changes no byte of the body.
+struct CountsInItself {
+    mutable int calls = 0;
+};
+struct CountsInABase : CountsInItself {};
+struct CountsAtADepth {
+    ::foundation::core::FixedArray<CountsInItself, 2> parts{};
+};
+struct NamesACount {
+    CountsInItself const& named;
+};
+static_assert(holds_mutable_part_(^^CountsInItself) && holds_mutable_part_(^^CountsInABase));
+static_assert(holds_mutable_part_(^^CountsAtADepth) && !holds_mutable_part_(^^NamesACount));
+static_assert(!holds_mutable_part_(^^PlainCallable) && !holds_mutable_part_(^^KeyedRef));
+
+// The shards share a lambda whose copy is a copy of its bytes and whose call writes none
+// of them: one with a table, a Ref, a View or a borrow of the caller.  A copy of an owner
+// is no copy of bytes, and a named class is no lambda.
+template <class Body>
+consteval bool shares_its_copy(Body const& /*body*/) {
+    return shares_its_copy_(^^Body);
+}
+struct CopiesByHand {
+    int number = 0;
+    CopiesByHand() = default;
+    constexpr CopiesByHand(CopiesByHand const& other) noexcept : number{other.number + 1} {}
+    CopiesByHand& operator=(CopiesByHand const&) = delete("the check asks for a copy constructor of its own");
+    ~CopiesByHand() = default;
+};
+consteval bool does_each_plain_lambda_share() {
+    int const number = 1;
+    ::foundation::core::View<int const> const run{};
+    ::foundation::core::FixedArray<float, 4> const table{};
+    ::foundation::core::Option<int> const option{::foundation::core::none};
+    return shares_its_copy([](auto, auto) noexcept {})
+        && shares_its_copy([number](auto, auto) noexcept { return number; })
+        && shares_its_copy([&number](auto, auto, auto const&) noexcept { return number; })
+        && shares_its_copy([run, table, option](auto, auto, auto const&, auto const&) noexcept {
+               return run.size() + table.size() + option.is_some();
+           })
+        && shares_its_copy([table](auto, auto, auto const&, auto const&, auto const&, auto const&, auto const&,
+                                   auto&&) noexcept { return table.size(); });
+}
+static_assert(does_each_plain_lambda_share());
+// The question of the call does not reach a parameter of a stated type, a pack and a
+// ninth parameter, so each shard has a copy of these right bodies.  The text at
+// mint_parallel_for_n tells it to the writer of a body.
+consteval bool does_each_unasked_lambda_copy() {
+    ::foundation::core::FixedArray<float, 4> const table{};
+    return !shares_its_copy([table](auto, auto, ::foundation::core::View<float const> const&) noexcept {
+        return table.size();
+    }) && !shares_its_copy([table](auto, auto, auto const&...) noexcept { return table.size(); })
+        && !shares_its_copy(
+            [table](auto, auto, auto, auto, auto, auto, auto, auto, auto) noexcept { return table.size(); });
+}
+static_assert(does_each_unasked_lambda_copy());
+consteval bool does_each_other_body_copy() {
+    CopiesByHand const by_hand{};
+    CountsInItself const counts{};
+    return !shares_its_copy([calls = 0](auto, auto) mutable noexcept { return ++calls; })
+        && !shares_its_copy([calls = 0](this auto const& /*self*/, auto, auto) noexcept { return calls; })
+        && !shares_its_copy([by_hand](auto, auto) noexcept { return by_hand.number; })
+        && !shares_its_copy([counts](auto, auto) noexcept { return ++counts.calls; })
+        && !shares_its_copy(PlainCallable{});
+}
+static_assert(does_each_other_body_copy());
+
 }  // namespace fixy::spawn::detail::spawn_self_test

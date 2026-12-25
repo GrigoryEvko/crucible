@@ -4,8 +4,8 @@
 //   A grain reads a cell of its caller through a reference to const.
 //   A named body with a View runs on a host, because its call is const.
 //   A body of a loop of shards owns a Ref by value, also with independent parts.
-//   Each shard calls a copy of the body of its own, so it reads nothing that a
-//   shard before it left there.
+//   Each shard calls a copy of its own of a mutable lambda, so it reads nothing that
+//   a shard before it left there.
 //   The one shard of a loop can have a body that does not copy.
 
 #include <fixy/Core.h>
