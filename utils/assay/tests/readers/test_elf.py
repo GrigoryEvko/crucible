@@ -98,6 +98,24 @@ def section_cases(expect: testing.Expect) -> None:
         "a name that a longer name ends with is not that name",
         not elf.Member(elf.make_file([elf.Planted(".rela.text", b"r")]), "x").named(".text"),
     )
+    # The linker shares the end of a longer name.  The section .data gets the place of .text in the name .rela.text.
+    counts = {".text": 3, ".rela.text": 1, ".text.hot": 1, "": 1}
+    several = [elf.Planted(name, b"d") for name in (".text", ".rela.text", ".text.hot", ".text")]
+    shared = bytearray(elf.make_file([*several, elf.Planted(".data", b"d")]))
+    entries = elf.Member(bytes(shared), "x")
+    row = entries.table_offset + 5 * elf.SECTION_HEADER_SIZE
+    (longer,) = struct.unpack_from("<I", shared, entries.table_offset + 2 * elf.SECTION_HEADER_SIZE)
+    struct.pack_into("<I", shared, row, longer + len(".rela"))
+    for name in (".text", ".rela.text", ".text.hot", ".hot", ".data", ".absent", ""):
+        whole = elf.Member(bytes(shared), "x")
+        found = [section for section in whole.sections() if section.name == name]
+        direct = elf.Member(bytes(shared), "x").named(name)
+        expect(
+            f"named({name!r}) gives the same {len(found)} sections before and after the read of each entry",
+            direct == found == whole.named(name) and len(found) == counts.get(name, 0),
+        )
+    archived = elf.Member(b"head" + bytes(shared) + b"tail", "x", start=4, size=len(shared))
+    expect("named() reads a member inside its archive", [item.index for item in archived.named(".text")] == [1, 4, 5])
     expect("a file that is not ELF is refused", refuses(lambda: elf.Member(b"#!/bin/sh\n" + bytes(80), "script")))
     expect("a 32-bit file is refused", refuses(lambda: elf.Member(elf.MAGIC + b"\x01\x01" + bytes(80), "elf32")))
     expect("a big-endian file is refused", refuses(lambda: elf.Member(elf.MAGIC + b"\x02\x02" + bytes(80), "big")))

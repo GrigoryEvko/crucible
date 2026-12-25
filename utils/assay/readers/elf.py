@@ -305,6 +305,8 @@ PROGRAM_TABLE_AT = 0x20
 TABLE_SIZES_AT = 0x36
 # sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size, sh_link, sh_info, sh_addralign, sh_entsize.
 SECTION_LAYOUT = struct.Struct("<IIQQQQIIQQ")
+# sh_name alone, with the size of a whole entry.
+SECTION_NAME_LAYOUT = struct.Struct("<I60x")
 # p_type, p_flags, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align.
 PROGRAM_LAYOUT = struct.Struct("<IIQQQQQQ")
 # st_name, st_info, st_other, st_shndx, st_value, st_size.
@@ -773,10 +775,29 @@ class Member:
     def named(self, name: str) -> list[Section]:
         """Return each section with the name, in the sequence of the table.
 
-        A longer name that ends with the name is a different name.
-        Complexity: linear in the number of sections.
+        A longer name that ends with the name is a different name.  When the member did not read its sections yet, the
+        function finds the places of the name in the section names, and it reads only the entries that name one of
+        them.  An object of the base has about a thousand sections, and a reader of one of them needs no other entry.
+        Complexity: linear in the number of sections and in the length of the section names.
         """
-        return [section for section in self.sections() if section.name == name]
+        if self._sections is not None or not name:
+            return [section for section in self.sections() if section.name == name]
+        text = name.encode("utf-8", "surrogateescape")
+        places: set[int] = set()
+        place = self.names.find(text)
+        while place >= 0:
+            if self.names[place + len(text) : place + len(text) + 1] in (b"\0", b""):
+                places.add(place)
+            place = self.names.find(text, place + 1)
+        if not places:
+            return []
+        first = self.start + self.table_offset
+        table = self.buffer[first : first + self.count * SECTION_HEADER_SIZE]
+        return [
+            self.raw_entry(index, self.names)
+            for index, (offset,) in enumerate(SECTION_NAME_LAYOUT.iter_unpack(table))
+            if offset in places
+        ]
 
     def span(self, section: Section) -> tuple[int, int]:
         """Return the byte span of a section in the buffer.  A section with no bytes in the file has an empty span.
