@@ -61,6 +61,18 @@ Rule
     The rule has no ledger, and each finding is an error.  The end of the
     output of a step that explains a finding goes to the standard error.
 
+Settled state
+    Each edge that runs writes a record into the build log, and each configure
+    writes build.ninja.  When settled_state() gives the same digest two times,
+    no edge other than the glob check and no configure ran between them.  The
+    landing gate uses it (assay.loop.gate, the kept pass).  Two changes keep the
+    digest until the next edge or configure runs:
+      * A change of a program that only a configure runs, such as a module of
+        `loop jobs` or the BPF compiler.  Ninja does not know it as an input.
+        The gate adds a digest of the Python modules.
+      * A change of a file that the configure wrote, such as by a test after
+        the build.  The next build runs the edges that read the file.
+
 Jobs
     `cmake --build` gets no --parallel.  CMake then uses
     CMAKE_BUILD_PARALLEL_LEVEL of the environment, or else the default of
@@ -93,10 +105,11 @@ Complexity: three builds and one configure of the build directory, two walks of 
 Ninja.
 """
 
+import hashlib
 import os
 import shutil
 import stat
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from pathlib import Path
 
 from assay.core import proc
@@ -305,6 +318,21 @@ def dirty_edges(
         if edges:
             explained.append(f"--- the {attempt} build ---\n{step.output}")
     return found, frozenset(ran)
+
+
+def settled_state(build: Path) -> str:
+    """Return a digest of a build that each edge that runs and each configure changes (the settled state).
+
+    Complexity: one read of the build log, and O(n log n) for its n records.
+
+    Raises:
+        NinjaError: If the build log cannot be read
+        OSError: If the build directory has no build.ninja
+    """
+    records = {output: astuple(record) for output, record in ninja_reader.log(build).items()}
+    records.pop(os.path.normpath(build / GLOB_CHECK), None)
+    graph = ninja_reader.graph_file(build).stat()
+    return hashlib.sha256(repr((sorted(records.items()), graph.st_mtime_ns, graph.st_size)).encode()).hexdigest()
 
 
 def missing_findings(context: BuildContext, build: Path, ran: frozenset[str]) -> list[check_report.Finding]:

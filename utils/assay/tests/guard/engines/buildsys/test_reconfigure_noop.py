@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from assay.core import testing
-from assay.guard.engines.buildsys import build_graph, reconfigure_noop
+from assay.guard.engines.buildsys import build_graph, reconfigure_noop, runner
 from assay.readers import cmake as cmake_reader
 
 # The edge gone.out has a dependency file that names a header that is not on the disk.  PART is ALL when the default
@@ -29,21 +29,25 @@ add_custom_target(gone PART DEPENDS gone.out)
 """
 
 
-def kinds_of(part: str) -> list[str]:
-    """Build the edge gone.out of a project one time, run the rule on the build, and return the kinds of its findings.
+def planted_project(scratch: Path, part: str) -> tuple[runner.BuildContext, Path, str]:
+    """Plant and configure the project in a scratch directory, and return its context, its build and its cmake.
 
     Raises:
         NotApplicable: If the host has no cmake or no ninja for the plants
     """
-    with tempfile.TemporaryDirectory(prefix="test-reconfigure-noop-") as scratch_text:
-        scratch = Path(scratch_text)
-        plant = scratch / "plant-lists"
-        plant.mkdir()
-        (plant / reconfigure_noop.PROJECT_PLANT).write_text(PROJECT.replace("PART", part), encoding="utf-8")
-        (plant / "build.txt").write_text("format 1\n", encoding="utf-8")
-        context = reconfigure_noop.plant_context(plant, scratch / "tree")
-        build = context.require_build()
-        cmake = cmake_reader.cache(build)["CMAKE_COMMAND"].value
+    plant = scratch / "plant-lists"
+    plant.mkdir()
+    (plant / reconfigure_noop.PROJECT_PLANT).write_text(PROJECT.replace("PART", part), encoding="utf-8")
+    (plant / "build.txt").write_text("format 1\n", encoding="utf-8")
+    context = reconfigure_noop.plant_context(plant, scratch / "tree")
+    build = context.require_build()
+    return context, build, cmake_reader.cache(build)["CMAKE_COMMAND"].value
+
+
+def kinds_of(part: str) -> list[str]:
+    """Build the edge gone.out of a project one time, run the rule on the build, and return the kinds of its findings."""
+    with tempfile.TemporaryDirectory(prefix="test-reconfigure-noop-") as scratch:
+        context, build, cmake = planted_project(Path(scratch), part)
         made = reconfigure_noop.run_step([cmake, "--build", str(build), "--target", "gone"])
         if not made.has_passed:
             return [f"the target gone does not build: {made.output}"]
@@ -71,9 +75,26 @@ def list_cases(expect: testing.Expect) -> None:
         )
 
 
+def state_cases(expect: testing.Expect) -> None:
+    """Hold settled_state(): a build that runs nothing keeps it, and an edge and a configure change it."""
+    with tempfile.TemporaryDirectory(prefix="test-reconfigure-noop-") as scratch:
+        _, build, cmake = planted_project(Path(scratch), "")
+
+        def state_after(*words: str) -> str:
+            """Run the cmake of the project with the words, and return the state of the build."""
+            made = reconfigure_noop.run_step([cmake, *words])
+            return reconfigure_noop.settled_state(build) if made.has_passed else f"{words} fails: {made.output}"
+
+        built = state_after("--build", str(build))
+        expect("a second build that runs no edge keeps the state", state_after("--build", str(build)) == built)
+        edge = state_after("--build", str(build), "--target", "gone")
+        expect("an edge that runs changes the state", edge != built and state_after("--build", str(build)) == edge)
+        expect("a configure changes the state", state_after("-S", str(build.parent), "-B", str(build)) != edge)
+
+
 def main(argv: list[str]) -> int:
     """Run each case, and return 0 when each case holds."""
-    return testing.run(__name__.removeprefix("assay."), argv, (list_cases,))
+    return testing.run(__name__.removeprefix("assay."), argv, (list_cases, state_cases))
 
 
 if __name__ == "__main__":

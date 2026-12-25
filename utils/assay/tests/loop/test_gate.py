@@ -2883,6 +2883,51 @@ def round_cases(expect: testing.Expect) -> None:
         )
 
 
+def kept_rule_cases(expect: testing.Expect) -> None:
+    """Hold the kept pass of the rule reconfigure-noop: when the gate leaves the rule out, and when it runs again."""
+    with tempfile.TemporaryDirectory(prefix="gate-kept-rule-") as work_text:
+        work = Path(work_text)
+        root = work / "repo"
+        head = planted_repository(root)
+        commit = commit_change(root, "notes.txt", "a change of the notes\n")
+        tree = work / "land" / gate.TREE
+        gate.move_tree(root, tree, head)
+        planted = planted_gate(work, root, tree, "clean", OTHER_BUILDS)
+        build = tree / "build"
+        log, kept = ninja_reader.log_file(build), build / gate.RECONFIGURE_PASS
+        focus = (gate.Focus("default"),)
+
+        def runs_rule(is_full: bool = False, focus: tuple[gate.Focus, ...] = (), key: str = "a key") -> bool:
+            """Check a round, and tell if the rule ran in the build of default."""
+            facts = "a different host" if is_full else suite.host_facts()
+            suite.write_state(planted.work, suite.State(loop_history.iso_now(), head, facts))
+            (build / "checks.txt").unlink(missing_ok=True)
+            candidate = gate.Candidate(head, commit, ("notes.txt",), focus)
+            with mock.patch.object(gate, "reconfigure_key", return_value=key):
+                _, printed = testing.captured(lambda: planted.check(candidate, bool(focus)))
+            did_run = (build / "checks.txt").is_file()
+            return did_run and "leaves the rule reconfigure-noop out" not in printed
+
+        key = gate.reconfigure_key(paths.REPO_ROOT)
+        expect(f"the inputs of the rule of this tree give a key: {key}", len(key) == 64)
+        expect("with no kept pass, the rule runs and its pass is kept", runs_rule() and kept.is_file())
+        expect("in the same build, the kept pass leaves the rule out", not runs_rule())
+        expect(
+            "a full round and the run of the base run the rule also with a kept pass",
+            runs_rule(is_full=True) and runs_rule(focus=focus),
+        )
+        expect("after a full round, the pass is kept again", not runs_rule())
+        expect("a change of an input of the rule runs it", runs_rule(key="later") and not runs_rule(key="later"))
+        log.write_text(f"{ninja_reader.LOG_HEAD}7\n1\t2\t3\ta.o\tabc\n", encoding="utf-8")
+        expect("a record of an edge that ran runs the rule", runs_rule() and not runs_rule())
+        log.write_text(f"{ninja_reader.LOG_HEAD}7\n1\t2\t4\ta.o\tabc\n", encoding="utf-8")
+        (build / "mode.txt").write_text("reconfigure\n", encoding="utf-8")
+        expect("a finding of the rule keeps no pass", runs_rule() and not kept.is_file() and runs_rule())
+        (build / "mode.txt").write_text("clean\n", encoding="utf-8")
+        log.write_text("no log of Ninja\n", encoding="utf-8")
+        expect("a log that does not read runs the rule in each round", runs_rule() and runs_rule())
+
+
 def touched_cases(expect: testing.Expect) -> None:
     """Hold the runs with no full suite of a change with no C++ file: the touched tests, nothing, or each test."""
     with tempfile.TemporaryDirectory(prefix="gate-touched-") as work_text:
@@ -4173,6 +4218,7 @@ def main(argv: list[str]) -> int:
             host_use_cases,
             changed_tests_cases,
             round_cases,
+            kept_rule_cases,
             touched_cases,
             thread_cases,
             memory_cases,

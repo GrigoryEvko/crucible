@@ -327,6 +327,17 @@ Run of a configuration
          suite can configure the build that runs it, so the gate runs the
          rule.  The step runs in each mode of the selection and in the run of
          the base.  The run again after the reduce does not run it.
+         RECONFIGURE_PASS of the build keeps a pass of the rule, with the
+         settled state of the build and a digest of the inputs of the rule
+         (the kept pass).  When a later round finds the two the same, the gate
+         leaves out the rule, whose run takes 30 to 45 s.  A full round of
+         assay.loop.suite and the run of the base always run the rule.  The
+         digest holds each Python module that a configure runs, such as those
+         of `loop jobs`.  It does not hold the programs of the host that a
+         configure runs, such as the BPF compiler, so a full round finds a
+         change of one.  When a test changes a file that the configure wrote,
+         the next build runs an edge.  The rule then runs one round late, under
+         a different request.
     Each step runs the masters of the warm tree.  Then the tests of the
     commit judge the commit.  The step writes its two outputs to a log in
     the directory of the logs of the gate (the logs).  The first
@@ -924,6 +935,7 @@ import contextlib
 import enum
 import fcntl
 import functools
+import hashlib
 import json
 import os
 import re
@@ -938,14 +950,14 @@ from pathlib import Path, PurePosixPath
 
 from assay.core import cells as cell_record
 from assay.core import configuration as build_config
-from assay.core import git, jobserver, paths, proc
+from assay.core import digests, git, jobserver, paths, proc
 from assay.core import ledger as rule_ledger
 from assay.core import meter as cost_meter
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
 from assay.core.exit import ExitCode
 from assay.guard import counts_file
-from assay.guard.engines.buildsys import cell_budgets
+from assay.guard.engines.buildsys import cell_budgets, reconfigure_noop
 from assay.guard.engines.buildsys.parse_builds import COUNTED_RULES
 from assay.loop import affected, heavy, suite, tiers
 from assay.loop import cells as cell_command
@@ -1127,6 +1139,8 @@ VESSEL_WEIGHT = 1
 # The rule that configures the build of a configuration of objects again after its first build (the run of a
 # configuration).
 RECONFIGURE_RULE = "reconfigure-noop"
+# The file of a build directory that holds the last pass of that rule (the run of a configuration, the kept pass).
+RECONFIGURE_PASS = "reconfigure-noop.pass"
 # The engines and the policies of a counted rule (the counted rules).
 COUNTED_ENGINES = frozenset({rule_registry.Engine.PLUGIN, rule_registry.Engine.ELF})
 COUNTED_POLICIES = frozenset({rule_registry.Policy.COUNT, rule_registry.Policy.ADMIT})
@@ -1429,7 +1443,7 @@ BY_NAME = {configuration.name: configuration for configuration in CONFIGURATIONS
 CELLS = next(item for item in CONFIGURATIONS if item.configuration_name == cell_budgets.CONFIGURATION)
 VESSEL_CONFIGURATION = vessel_configuration(paths.REPO_ROOT)
 # The errors of a read of the selection that give its widest result (the careful selection).
-READ_ERRORS = (GateError, git.GitError, proc.ToolFailed, OSError, ValueError)
+READ_ERRORS = (GateError, git.GitError, proc.ToolFailed, ninja_reader.NinjaError, OSError, ValueError)
 
 
 def careful[Result](reading: Callable[[], Result], widest: Result, what: str, result_text: str) -> Result:
@@ -1624,6 +1638,14 @@ def touches_parse_rules(tree: Path, change: guard_inputs.Change) -> bool:
     """
     deriver = guard_inputs.Deriver(tree)
     return any(deriver.rule_inputs(rule_id, "check").is_touched(change) for rule_id in COUNTED_RULES)
+
+
+def reconfigure_key(tree: Path) -> str:
+    """Return a digest of the inputs of RECONFIGURE_RULE in a tree: its row, and each of its files (the kept pass)."""
+    found = guard_inputs.Deriver(tree).rule_inputs(RECONFIGURE_RULE, "check")
+    memo = digests.DigestMemo()
+    facts = (sorted(found.texts), [memo.digest(path) for path in sorted(found.files)])
+    return hashlib.sha256(repr(facts).encode()).hexdigest()
 
 
 def other_runs(others: Sequence[Configuration], is_each: bool, names: Sequence[str]) -> tuple[Run, ...]:
@@ -2834,6 +2856,9 @@ class Gate:
                 f"loop land: a full round of {ALWAYS} is due, because {selection.full_reason}: {shown}"
             )
         step = Step(self, candidate, environment)
+        inputs_text = f"the inputs of the rule {RECONFIGURE_RULE}"
+        step.rule_key = careful(lambda: reconfigure_key(self.tree), "", inputs_text, "the rule in each build")
+        step.is_rule_kept = not selection.full_reason and any(run.is_round for run in plan)
         step.time_step("prepare", started)
         try:
             step.heal_parse_builds(plan)
@@ -3006,7 +3031,9 @@ class Step:
     appends to it, and the check reads it after each thread ended.  `fixed` gets each problem that each run of the same
     tree repeats (fixed_problem()), and `timed_out` the log of each command that ran past its limit.  `holes` gets each
     hole as CONFIGURATION: TEST (holes_of()).  Each thread adds to them, and the check reads them after each thread
-    ended.  `round` holds the round of ALWAYS, and the thread of ALWAYS is its one writer (keep_round()).
+    ended.  `round` holds the round of ALWAYS, and the thread of ALWAYS is its one writer (keep_round()).  `rule_key` is
+    reconfigure_key() of the tree, or "" for a step that keeps no pass of the rule, and `is_rule_kept` lets a kept pass
+    leave the rule out (check_reconfigure()).  The thread of the check writes the two before the first run.
     """
 
     __slots__ = (
@@ -3019,8 +3046,10 @@ class Step:
         "fixed",
         "gate",
         "holes",
+        "is_rule_kept",
         "raise_problems",
         "round",
+        "rule_key",
         "step_times",
         "stop",
         "timed_out",
@@ -3043,6 +3072,8 @@ class Step:
         self.timed_out: set[str] = set()
         self.holes: set[str] = set()
         self.round: suite.Round | None = None
+        self.rule_key = ""
+        self.is_rule_kept = False
         if not candidate.built:
             self.built_ready.set()
         self._said = threading.Lock()
@@ -4023,7 +4054,37 @@ class Step:
             return [f"{configuration.name}: `guard warnings` gives an error, see {logs / warnings_log}"], (), flaky
         if is_again and configuration.name not in self.unchecked:
             return [], (), flaky
-        return self.checked(configuration, (RECONFIGURE_RULE,), share), (), flaky
+        return self.check_reconfigure(configuration, share), (), flaky
+
+    def check_reconfigure(self, configuration: Configuration, share: heavy.Share) -> list[str]:
+        """Run RECONFIGURE_RULE on a build, or leave it out when its kept pass still stands (the kept pass).
+
+        The function removes the kept pass before the rule runs, so a finding or a stop leaves none.
+        """
+        build = build_directory(self.gate.tree, configuration)
+        kept = build / RECONFIGURE_PASS
+
+        def pass_text() -> str:
+            """Return the text of a pass of the rule in the present state of the build, or "" for no such text."""
+            if not self.rule_key:
+                return ""
+            read = functools.partial(reconfigure_noop.settled_state, build)
+            state = careful(read, "", f"the state of {build}", f"the rule {RECONFIGURE_RULE}")
+            return f"{self.rule_key} {state}\n" if state else ""
+
+        text = pass_text() if self.is_rule_kept and kept.is_file() else ""
+        if text and kept.read_text(encoding="ascii", errors="replace") == text:
+            self.say(
+                f"loop land: {configuration.name}: the gate leaves the rule {RECONFIGURE_RULE} out, because no edge and "
+                f"no configure of the build ran since its last pass"
+            )
+            return []
+        kept.unlink(missing_ok=True)
+        problems = self.checked(configuration, (RECONFIGURE_RULE,), share)
+        passed = "" if problems else pass_text()
+        if passed:
+            kept.write_text(passed, encoding="ascii")
+        return problems
 
     def build_alone(self, configuration: Configuration, share: heavy.Share, is_again: bool) -> str | None:
         """Build ALONE_TARGET, and give the problem of a header that does not compile alone (the run of a configuration).
