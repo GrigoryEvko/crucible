@@ -1029,6 +1029,119 @@ struct NoSlotTest final {
     return reaches_slot_(type, region, facts);
 }
 
+// Const call of a generic lambda
+//   std::meta::is_const tells the const of a call operator, but not of a template
+//   of one, and a substitution of the template makes an instance of the body.  So
+//   overload resolution answers, and no body gets an instance.  A twin derives
+//   from the closure and adds a call operator of the same rank.  When both can
+//   take the object of a call, the call is ambiguous.  When only the twin can
+//   take it, the call is well formed.
+//
+//   A const lambda can take a const object, so the call of a const twin is
+//   ambiguous, and a mutable lambda cannot.  A lambda with an explicit object
+//   parameter can write its captures through it, and it also takes a const
+//   volatile object, which no other lambda takes.  So the call of a const
+//   volatile twin must be well formed too.
+//
+//   The twins call the lambda with one to eight arguments of a class of their own
+//   (twin_call_arguments).  A lambda that takes no such arguments gives no
+//   ambiguous call, and it counts as one that writes its captures.  So the test
+//   fails closed.  These are a lambda with a constraint, with a parameter of a
+//   stated type, with a pack, or with more parameters.
+inline constexpr std::size_t twin_call_arguments = 8;
+struct TwinArgument final {};
+template <class Closure>
+class ConstCallTwin final : Closure {
+    using Closure::operator();
+    // The first parameter of each head keeps the overload from hiding the call of
+    // the lambda.  No code calls a twin.
+    template <class = void>
+    void operator()(auto) const {}
+    template <class = void>
+    void operator()(auto, auto) const {}
+    template <class = void>
+    void operator()(auto, auto, auto) const {}
+    template <class = void>
+    void operator()(auto, auto, auto, auto) const {}
+    template <class = void>
+    void operator()(auto, auto, auto, auto, auto) const {}
+    template <class = void>
+    void operator()(auto, auto, auto, auto, auto, auto) const {}
+    template <class = void>
+    void operator()(auto, auto, auto, auto, auto, auto, auto) const {}
+    template <class = void>
+    void operator()(auto, auto, auto, auto, auto, auto, auto, auto) const {}
+
+public:
+    // True when the call of a const twin with the arguments is not ambiguous.
+    template <class... Arguments>
+    [[nodiscard]] static consteval bool selects_one_call_() {
+        return requires(ConstCallTwin const& twin, Arguments const&... arguments) { twin(arguments...); };
+    }
+};
+template <class Closure>
+class VolatileCallTwin final : Closure {
+    using Closure::operator();
+    template <class = void>
+    void operator()(auto) const volatile {}
+    template <class = void>
+    void operator()(auto, auto) const volatile {}
+    template <class = void>
+    void operator()(auto, auto, auto) const volatile {}
+    template <class = void>
+    void operator()(auto, auto, auto, auto) const volatile {}
+    template <class = void>
+    void operator()(auto, auto, auto, auto, auto) const volatile {}
+    template <class = void>
+    void operator()(auto, auto, auto, auto, auto, auto) const volatile {}
+    template <class = void>
+    void operator()(auto, auto, auto, auto, auto, auto, auto) const volatile {}
+    template <class = void>
+    void operator()(auto, auto, auto, auto, auto, auto, auto, auto) const volatile {}
+
+public:
+    // True when the call of a const volatile twin with the arguments is not ambiguous.
+    template <class... Arguments>
+    [[nodiscard]] static consteval bool selects_one_call_() {
+        return requires(VolatileCallTwin const volatile& twin, Arguments const&... arguments) { twin(arguments...); };
+    }
+};
+// True when a call of the closure is const for some count of arguments, from the
+// count of Arguments to twin_call_arguments.
+template <class Closure, class... Arguments>
+[[nodiscard]] consteval bool calls_as_const_() {
+    if constexpr (!ConstCallTwin<Closure>::template selects_one_call_<Arguments...>()
+                  && VolatileCallTwin<Closure>::template selects_one_call_<Arguments...>()) {
+        return true;
+    } else if constexpr (sizeof...(Arguments) < twin_call_arguments) {
+        return calls_as_const_<Closure, Arguments..., TwinArgument>();
+    } else {
+        return false;
+    }
+}
+template <class Closure>
+inline constexpr bool calls_as_const_v = calls_as_const_<Closure, TwinArgument>();
+
+// True when a call of the closure can write its captures: the lambda is
+// mutable, or it takes its own object as a parameter, or no query tells that its
+// call is const (the const call of a generic lambda).  Complexity: linear in the
+// members of the closure.
+[[nodiscard]] consteval bool writes_captures_(std::meta::info closure) {
+    std::vector<std::meta::info> const members = std::meta::members_of(closure, std::meta::access_context::current());
+    std::size_t const member_count = members.size();
+    for (std::size_t index = 0; index < member_count; ++index) {
+        std::meta::info const member = members[index];
+        if (std::meta::is_function(member) && std::meta::is_operator_function(member)) {
+            return !std::meta::is_const(member);
+        }
+        if (std::meta::is_operator_function_template(member)) {
+            std::meta::info const arguments[] = {closure};
+            return !std::meta::extract<bool>(std::meta::substitute(^^calls_as_const_v, arguments));
+        }
+    }
+    return true;
+}
+
 // True when the walk from the class of a body reaches a borrow slot in the
 // writable region.  body is the class of the body with no reference.  The
 // class of a closure is unique to its lambda, so the walk reads its captures

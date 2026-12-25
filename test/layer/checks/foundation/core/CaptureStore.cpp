@@ -13,6 +13,8 @@
 #include <foundation/core/Region.h>
 #include <foundation/core/StaticText.h>
 
+#include <concepts>
+#include <type_traits>
 #include <utility>
 
 namespace foundation::core {
@@ -216,6 +218,85 @@ static_assert(stores_borrow_outside_(^^NamedBody, BodyForm::named));
 static_assert(!stores_borrow_outside_(^^NamedBody, BodyForm::unnamed));
 static_assert(!stores_borrow_outside_(^^NamedBody const, BodyForm::named));
 static_assert(!StoresNoBorrowOutside<NamedBody&> && StoresNoBorrowOutside<NamedBody&&>);
+
+// A lambda whose call is const writes no capture, also a generic one.  The question
+// makes no instance of a generic body: each one here stops the build for the argument
+// of the question.
+template <class Closure>
+consteval bool can_write_its_captures(Closure const& /*lambda*/) {
+    return writes_captures_(^^Closure);
+}
+template <class Argument>
+inline constexpr bool is_real_argument = !std::is_same_v<std::remove_cvref_t<Argument>, TwinArgument>;
+
+consteval bool does_no_const_lambda_write() {
+    int const number = 1;
+    auto const plain = [number](int) { return number; };
+    auto const generic = [number](auto one) {
+        static_assert(is_real_argument<decltype(one)>);
+        return number + one;
+    };
+    auto const by_reference = [number](auto const& one, auto&& other) noexcept -> int {
+        static_assert(is_real_argument<decltype(one)>);
+        return number + one + other;
+    };
+    auto const of_four = [number](auto one, auto, auto const&, auto const&) {
+        static_assert(is_real_argument<decltype(one)>);
+        return number + one;
+    };
+    auto const of_eight = [number](auto one, auto, auto, auto, auto, auto const&, auto const&, auto&&) {
+        static_assert(is_real_argument<decltype(one)>);
+        return number + one;
+    };
+    return !can_write_its_captures(plain) && !can_write_its_captures(generic) && !can_write_its_captures(by_reference)
+        && !can_write_its_captures(of_four) && !can_write_its_captures(of_eight);
+}
+static_assert(does_no_const_lambda_write());
+
+// A mutable lambda and one that takes its own object can write a capture.
+consteval bool can_each_other_lambda_write() {
+    auto const plain = [calls = 0](int) mutable { return ++calls; };
+    auto const generic = [calls = 0](auto one) mutable {
+        static_assert(is_real_argument<decltype(one)>);
+        return calls += one;
+    };
+    auto const by_object = [calls = 0](this auto& self, auto one) {
+        static_assert(is_real_argument<decltype(one)>);
+        return self.add(calls, one);
+    };
+    auto const of_eight = [calls = 0](auto one, auto, auto, auto, auto, auto, auto, auto) mutable {
+        static_assert(is_real_argument<decltype(one)>);
+        return calls += one;
+    };
+    auto const by_object_of_eight = [calls = 0](this auto& self, auto one, auto, auto, auto, auto, auto, auto, auto) {
+        static_assert(is_real_argument<decltype(one)>);
+        return self.add(calls, one);
+    };
+    return can_write_its_captures(plain) && can_write_its_captures(generic) && can_write_its_captures(by_object)
+        && can_write_its_captures(of_eight) && can_write_its_captures(by_object_of_eight);
+}
+static_assert(can_each_other_lambda_write());
+
+// Four const lambdas that the question cannot call, so each counts as one that writes.
+consteval bool does_each_unasked_lambda_write() {
+    int const number = 1;
+    auto const constrained = [number](std::integral auto one) { return number + one; };
+    auto const typed = [number](auto one, View<int> const& run) {
+        static_assert(is_real_argument<decltype(one)>);
+        return number + one + run.size();
+    };
+    auto const with_a_pack = [number](auto one, auto const&... others) {
+        static_assert(is_real_argument<decltype(one)>);
+        return number + one + sizeof...(others);
+    };
+    auto const of_nine = [number](auto one, auto, auto, auto, auto, auto, auto, auto, auto) {
+        static_assert(is_real_argument<decltype(one)>);
+        return number + one;
+    };
+    return can_write_its_captures(constrained) && can_write_its_captures(typed) && can_write_its_captures(with_a_pack)
+        && can_write_its_captures(of_nine);
+}
+static_assert(does_each_unasked_lambda_write());
 
 // The stash shapes of the frame doors: a body that keeps a Ref of an element
 // or of the object of a Box, a Ref of the link of a chain, a View of the

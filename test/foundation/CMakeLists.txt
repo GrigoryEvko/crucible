@@ -8523,10 +8523,10 @@ foundation_neg_compile_test(neg_core_branded_parallel_element_as_a_loan_of_the_s
 # The mint refuses a body whose result holds the brand and an explicit
 # template argument, and an index of one scope is no index of another.
 foundation_neg_compile_test(neg_core_branded_scope_gives_index
-  "no matching function for call to .mint_branded_scope\\(foundation::core::View<const int, 4>, main\\(\\)::<lambda\\(auto:7\\)>\\)."
+  "no matching function for call to .mint_branded_scope\\(foundation::core::View<const int, 4>, main\\(\\)::<lambda\\(auto:[0-9]+\\)>\\)."
   "template argument deduction/substitution failed")
 foundation_neg_compile_test(neg_core_branded_scope_names_brand
-  "no matching function for call to .mint_branded_scope<int>\\(foundation::core::View<const int, 4>, main\\(\\)::<lambda\\(auto:7\\)>\\)."
+  "no matching function for call to .mint_branded_scope<int>\\(foundation::core::View<const int, 4>, main\\(\\)::<lambda\\(auto:[0-9]+\\)>\\)."
   "the expression .sizeof \\.\\.\\. \\(Refused \\.\\.\\.\\) == 0 \\[with Refused = \\{int\\}\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_branded_index_of_other_scope
   "cannot convert .BrandedIndex<foundation::core::<lambda\\(\\)>>. to .BrandedIndex<foundation::core::<lambda\\(\\)>>."
@@ -8578,13 +8578,13 @@ foundation_neg_compile_test(neg_core_strided_scope_names_brand
   "no matching function for call to .mint_strided_scope<int>\\(const foundation::core::StridedView<const int, 1>&"
   "the expression .sizeof \\.\\.\\. \\(Refused \\.\\.\\.\\) == 0 \\[with Refused = \\{int\\}\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_strided_scope_gives_index
-  "no matching function for call to .mint_strided_scope\\(const foundation::core::StridedView<const int, 1>&, main\\(\\)::<lambda\\(auto:7\\)>\\)."
+  "no matching function for call to .mint_strided_scope\\(const foundation::core::StridedView<const int, 1>&, main\\(\\)::<lambda\\(auto:[0-9]+\\)>\\)."
   "template argument deduction/substitution failed")
 foundation_neg_compile_test(neg_core_strided_index_of_other_scope
   "cannot convert .const foundation::core::StridedIndex<1, foundation::core::<lambda\\(\\)> >. to .const foundation::core::StridedIndex<1, foundation::core::<lambda\\(\\)> >&."
   "initializing argument 1 of .constexpr T& foundation::core::BrandedStridedView<T, Rank, Brand>::at\\(const foundation::core::StridedIndex<Rank, Brand>&\\) const")
 foundation_neg_compile_test(neg_core_strided_walk_other_scope
-  "no matching function for call to .walk\\(main\\(\\)::<lambda\\(auto:7\\)>::<lambda\\(auto:8\\)>::<lambda\\(const int&, const int&\\)>, foundation::core::BrandedStridedView<const int, 1, foundation::core::<lambda\\(\\)> >&, foundation::core::BrandedStridedView<const int, 1, foundation::core::<lambda\\(\\)> >&\\)."
+  "no matching function for call to .walk\\(main\\(\\)::<lambda\\(auto:[0-9]+\\)>::<lambda\\(auto:[0-9]+\\)>::<lambda\\(const int&, const int&\\)>, foundation::core::BrandedStridedView<const int, 1, foundation::core::<lambda\\(\\)> >&, foundation::core::BrandedStridedView<const int, 1, foundation::core::<lambda\\(\\)> >&\\)."
   "deduced conflicting types for parameter .Brand.")
 foundation_neg_compile_test(neg_strided_scope_static_local
   "an object of static or thread storage duration holds a value of a scope brand, so the value outlives the call of its mint"
