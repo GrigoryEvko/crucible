@@ -2163,12 +2163,14 @@ def run_placed(
     clock: StealClockTool | None = None,
     is_scale: bool = False,
     limit_s: float = proc.BUILD_S,
+    read_host: bench_scale.HostRead = bench_scale.read_threads,
 ) -> bench_record.RunRecord:
     """Run a program on the cores of a placement, print its text and the steal time, and write the record of the run.
 
     A scale run (`is_scale`) marks its rows in place of a drop (scale_judgment() of assay.loop.bench_scale), and it
     prints the steal of each row.  It prints each line of the program when it comes, so a run past its limit still
-    shows its rows, and it reads the foreign time of its CPUs.  `limit_s` is the most time of the program in seconds.
+    shows its rows, and it reads the foreign time of its CPUs with `read_host`.  `limit_s` is the most time of the
+    program in seconds.
 
     `program` is the file of the program, whose hash goes into the record.  The program gets JSON_VARIABLE of assay.readers.bench, so a bench of the harness prints its reports as a JSON tail.
     The command prints the output of the program before that tail when the program ends.  It judges the run with
@@ -2191,7 +2193,7 @@ def run_placed(
         stdout=proc.Output.STREAM if is_scale else proc.Output.CAPTURE,
         stderr=proc.Output.INHERIT,
     )
-    with bench_scale.watched_host() if is_scale else contextlib.nullcontext() as foreign:
+    with bench_scale.watched_host(read_host) if is_scale else contextlib.nullcontext() as foreign:
         host_before = loop_history.sample_host()
         started = time.monotonic()
         completed = streamed(command) if is_scale else proc.run(command)
@@ -2317,11 +2319,18 @@ def quiet_cores(directory: Path, cores: tuple[int, ...], wait_s: float) -> Itera
             os.close(descriptor)
 
 
-def run_scale(root: Path, request: bench_scale.ScaleRequest, settings: Settings, records: Path | None = None) -> int:
+def run_scale(
+    root: Path,
+    request: bench_scale.ScaleRequest,
+    settings: Settings,
+    records: Path | None = None,
+    read_host: bench_scale.HostRead = bench_scale.read_threads,
+) -> int:
     """Run each bench of a scale request on most CPUs of the host, in one quiet window (the scale run).
 
     The builds come before the window, so the other heavy jobs of the host wait only for the drain and the runs.  The
-    record of each run goes into `records`, or into the directory of the records.
+    record of each run goes into `records`, or into the directory of the records.  `read_host` reads the threads of the
+    host for the foreign time.
 
     Returns:
         The exit of the first program that failed, 1 for a run that does not count, and else 0
@@ -2371,7 +2380,16 @@ def run_scale(root: Path, request: bench_scale.ScaleRequest, settings: Settings,
                         )
                     log(f"run  {shown}   ({index + 1} of {request.runs})")
                     record = run_placed(
-                        words, where, target, program, root, records, clock, is_scale=True, limit_s=left_s
+                        words,
+                        where,
+                        target,
+                        program,
+                        root,
+                        records,
+                        clock,
+                        is_scale=True,
+                        limit_s=left_s,
+                        read_host=read_host,
                     )
                     if status == 0 and not record.is_usable:
                         status = record.exit or 1

@@ -249,6 +249,10 @@ class ThreadTime:
     cpu: int
 
 
+# A read of the threads of the host, by the number of the thread.
+type HostRead = Callable[[], Mapping[int, ThreadTime]]
+
+
 def thread_time(process: int, text: str) -> ThreadTime | None:
     """Return the thread of the text of its file stat, or None for a kernel thread and for a text that is cut."""
     head, _, rest = text.rpartition(")")
@@ -263,7 +267,10 @@ def thread_time(process: int, text: str) -> ThreadTime | None:
 def read_threads(proc_root: Path = PROC_ROOT) -> dict[int, ThreadTime]:
     """Return each thread of the host that is no kernel thread, by its thread number.
 
-    Complexity: one read of a file for each thread.
+    A kernel thread is a process of one thread, and its own file stat has its flag.  So the function lists no thread of
+    it.  Most processes of a host of many CPUs are kernel threads.
+
+    Complexity: one read of a file for each process, and one for each thread of a user process.
     """
     threads: dict[int, ThreadTime] = {}
     for process in proc_root.iterdir():
@@ -271,6 +278,9 @@ def read_threads(proc_root: Path = PROC_ROOT) -> dict[int, ThreadTime]:
             continue
         # A process or a thread can end between two steps of the read.
         with contextlib.suppress(OSError):
+            leader = (process / "stat").read_text(encoding="utf-8", errors="replace")
+            if thread_time(int(process.name), leader) is None:
+                continue
             for task in (process / "task").iterdir():
                 with contextlib.suppress(OSError):
                     text = (task / "stat").read_text(encoding="utf-8", errors="replace")
@@ -326,9 +336,7 @@ class ForeignTime:
 
 
 @contextlib.contextmanager
-def watched_host(
-    read: Callable[[], Mapping[int, ThreadTime]] = read_threads, period_s: float = WATCH_PERIOD_S
-) -> Iterator[ForeignTime]:
+def watched_host(read: HostRead = read_threads, period_s: float = WATCH_PERIOD_S) -> Iterator[ForeignTime]:
     """Read the threads of the host for the block, and give their foreign time, which is whole after the block.
 
     A thread of this process does the reads.  The end of the block stops it and does one last read.

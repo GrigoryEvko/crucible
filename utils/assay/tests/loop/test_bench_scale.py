@@ -166,6 +166,26 @@ def foreign_cases(expect: testing.Expect) -> None:
     )
     own = bench_scale.read_threads()[threading.get_native_id()]
     expect(f"the threads of the host hold this one: {own}", own.process == os.getpid() and own.parent == os.getppid())
+    with tempfile.TemporaryDirectory(prefix="bench-scale-proc-") as proc_text:
+        # The task directory of the planted kernel thread holds a user thread, so a read that lists it shows it.
+        kernel_line = line.replace("4194304", str(bench_scale.KERNEL_THREAD_FLAG))
+        planted = {
+            "40/stat": line,
+            "40/task/40/stat": line,
+            "40/task/41/stat": line,
+            "50/stat": kernel_line,
+            "50/task/51/stat": line,
+            "self/stat": line,
+        }
+        for name, text in planted.items():
+            file = Path(proc_text, name)
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(text)
+        read = bench_scale.read_threads(Path(proc_text))
+    expect(
+        f"a read takes each thread of a user process, and it lists no thread of a kernel thread: {sorted(read)}",
+        sorted(read) == [40, 41] and all(thread.process == 40 for thread in read.values()),
+    )
 
     # 10 is the command, 11 the bench and 12 a child of it.  20 is a foreign process.
     first = {
@@ -280,11 +300,19 @@ def parse_cases(expect: testing.Expect) -> None:
 
 
 def run_cases(expect: testing.Expect) -> None:
-    """Hold a whole scale run of a planted program on one CPU: its record, its exit, and the free window after it."""
+    """Hold a whole scale run of a planted program on one CPU: its record, its exit, and the free window after it.
+
+    The first run reads each thread of the host, as a real run does.  Such a read grows with the processes of the host,
+    and the launcher of the test stops each open file of it for the read set.  So each other run reads only the threads
+    of this process, through a directory with one link to it.
+    """
     with tempfile.TemporaryDirectory(prefix="bench-scale-") as work_text:
         work = Path(work_text)
         root, records = work / "tree", work / "records"
         root.mkdir()
+        own_proc = work / "proc"
+        own_proc.mkdir()
+        (own_proc / str(os.getpid())).symlink_to(f"/proc/{os.getpid()}")
         seen = work / "held"
         # The program tells whether the window holds the lock of the heavy steps while it runs, and then ends with
         # the status of its argument.
@@ -301,10 +329,14 @@ def run_cases(expect: testing.Expect) -> None:
         )
         settings = bench.Settings("build-bench", "bench")
 
-        def ran(words: tuple[str, ...], limit_s: float = 60.0) -> int:
+        def read_own() -> dict[int, bench_scale.ThreadTime]:
+            """Return the threads of this process."""
+            return bench_scale.read_threads(own_proc)
+
+        def ran(words: tuple[str, ...], limit_s: float = 60.0, read: bench_scale.HostRead = read_own) -> int:
             """Run one program as a scale run on one CPU of the planted root."""
             request = bench_scale.ScaleRequest(1, (), words, True, bounds=heavy.WindowBounds(5.0, 5.0), limit_s=limit_s)
-            status, _ = testing.captured(lambda: bench.run_scale(root, request, settings, records))
+            status, _ = testing.captured(lambda: bench.run_scale(root, request, settings, records, read))
             return status
 
         def newest() -> bench_record.RunRecord:
@@ -315,8 +347,8 @@ def run_cases(expect: testing.Expect) -> None:
             return found
 
         lock = heavy.lock_path(root)
-        for exit_status in (0, 3):
-            status = ran(("python3", "-c", program, str(lock), str(seen), str(exit_status)))
+        for exit_status, read in ((0, bench_scale.read_threads), (3, read_own)):
+            status = ran(("python3", "-c", program, str(lock), str(seen), str(exit_status)), read=read)
             record = newest()
             is_right = status == exit_status if exit_status else record.exit == 0
             expect(
@@ -334,7 +366,7 @@ def run_cases(expect: testing.Expect) -> None:
             1, (), ("sh", "-c", "echo a row; sleep 60"), True, bounds=heavy.WindowBounds(5.0, 5.0), limit_s=2.0
         )
         with contextlib.redirect_stdout(shown):
-            refused = refusal_of(lambda: bench.run_scale(root, slow, settings, records), bench.BenchError)
+            refused = refusal_of(lambda: bench.run_scale(root, slow, settings, records, read_own), bench.BenchError)
         expect(
             f"a program past the limit still shows the lines that it printed: {shown.getvalue().splitlines()[-1:]}",
             "a row\n" in shown.getvalue() and "the limit of 2 s" in refused,
