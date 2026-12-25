@@ -25,7 +25,6 @@ utils/assay/loop/fixture/store.py | arg-type | 1 | obtain_result | An error of m
 utils/assay/loop/fixture/store.py | assignment | 1 | ResultStore.record | An error of mypy of today.  The change that gives the code its types lowers the count
 utils/assay/loop/fixture/store.py | attr-defined | 1 | ResultStore.record | An error of mypy of today.  The change that gives the code its types lowers the count
 utils/assay/loop/fixture/store.py | call-overload | 2 | driver_answers | An error of mypy of today.  The change that gives the code its types lowers the count
-utils/assay/loop/fixture/store.py | no-any-return | 1 | file_digest | An error of mypy of today.  The change that gives the code its types lowers the count
 utils/assay/loop/fixture/store.py | no-any-return | 1 | report_own_reason | An error of mypy of today.  The change that gives the code its types lowers the count
 utils/assay/loop/fixture/store.py | type-arg | 1 | _removable | An error of mypy of today.  The change that gives the code its types lowers the count
 utils/assay/loop/gauge.py | arg-type | 2 | run_step | An error of mypy of today.  The change that gives the code its types lowers the count

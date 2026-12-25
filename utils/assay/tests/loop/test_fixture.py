@@ -1780,7 +1780,43 @@ def check_parsers(failures: list[str]) -> None:
     check_entry_format(failures)
     check_unmatched_errors(failures)
     check_census_words(failures)
+    check_code_digest(failures)
     check_internal_errors(failures)
+
+
+def check_code_digest(failures: list[str]) -> None:
+    """Check that the hash of the driver changes with its code, and not with a comment, a docstring or an empty line."""
+    base = '"""A module."""\nLIMIT = 3\n\n\ndef judge(value):\n    """Judge a value."""\n    return f"{value}" > "3"\n'
+    same = {
+        "a comment": base.replace("LIMIT = 3\n", "# The limit.\nLIMIT = 3  # three\n"),
+        "a docstring": base.replace("A module.", "Another text.").replace("Judge a value.", "Judge."),
+        "no docstring": base.replace('"""A module."""\n', "").replace('    """Judge a value."""\n', ""),
+        "an empty line": base.replace("LIMIT = 3\n", "\n\nLIMIT = 3\n"),
+    }
+    other = {
+        "a number": base.replace("LIMIT = 3", "LIMIT = 4"),
+        "a text": base.replace('> "3"', '> "4"'),
+        "a name": base.replace("def judge", "def judged"),
+        "a text that is no docstring": base.replace("    return", '    "a text"\n    return'),
+        "a mark in a text": base.replace('> "3"', '> "# 3"'),
+    }
+    with tempfile.TemporaryDirectory(prefix="code-digest-") as scratch:
+        path, memo_dir = Path(scratch) / "driver", Path(scratch) / "memo"
+
+        def digest_of(text: str) -> str:
+            """Write a text into the file, and return the hash of its code."""
+            path.write_text(text, encoding="utf-8")
+            return store.code_digest(str(path), memo_dir)
+
+        first = digest_of(base)
+        failures += [f"{name} changes the hash of the code of the driver" for name, text in same.items()
+                     if digest_of(text) != first]
+        failures += [f"{name} does not change the hash of the code of the driver" for name, text in other.items()
+                     if digest_of(text) == first]
+        if digest_of(base) != first:
+            failures.append("the same code gives the same hash again")
+    if "__doc__" in Path(store.__file__).read_text(encoding="utf-8") + LOOP.read_text(encoding="utf-8"):
+        failures.append("the driver reads a docstring, so code_digest() must hash the docstrings")
 
 
 def check_internal_errors(failures: list[str]) -> None:

@@ -194,13 +194,14 @@ makes.  The store makes sure of each input:
 
 1. The key is a hash of these items: the compiler identity, the full command,
    the working directory, each environment variable that GCC or the loader
-   reads, and the bytes of the driver (the master utils/bin/loop and this
-   module).  A TMPDIR, TMP or TEMP that names a directory that the test
-   launcher made for one run of a test is one placeholder in the key
-   (keyed_value), because its name changes in each run and GCC writes only
-   its temporary files there.  The compiler identity is the path and the bytes of the compiler
-   driver, of cc1plus and of the assembler, of each shared object that the
-   loader maps into them, and of the specs file, and the codeset of LC_CTYPE.
+   reads, and the code of the driver with no comment and no docstring (the
+   master utils/bin/loop and this module, code_digest()).  A TMPDIR, TMP or
+   TEMP that names a directory that the test launcher made for one run of a
+   test is one placeholder in the key (keyed_value), because its name changes
+   in each run and GCC writes only its temporary files there.  The compiler
+   identity is the path and the bytes of the compiler driver, of cc1plus and
+   of the assembler, of each shared object that the loader maps into them, and
+   of the specs file, and the codeset of LC_CTYPE.
    The key also holds the bytes of each file that the command names, for
    example a plugin.  When the command contains `-march=native`, the key holds
    the model and the flags of the host CPU.  In each item, a mark takes the
@@ -454,9 +455,10 @@ import stat
 import sys
 import time
 import zlib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import ModuleType
+from typing import BinaryIO
 
 from assay.core import budget as cost_budget
 from assay.core import record as cost_record
@@ -1168,14 +1170,12 @@ def _now_ns() -> int:
     return min(now, int(text)) if text.isdigit() else now
 
 
-def _driver_digest() -> str:
-    """Return the hash of the bytes of the driver: the master utils/bin/loop, then this module."""
+def _driver_digest(memo_dir: Path) -> str:
+    """Return the hash of the code of the driver: the master utils/bin/loop, then this module (code_digest())."""
     global _driver_digest_value
     if _driver_digest_value is None:
-        hasher = hashlib.sha256()
-        for path in (_LOOP_MASTER, Path(__file__).resolve()):
-            hasher.update(path.read_bytes())
-        _driver_digest_value = hasher.hexdigest()
+        paths = (str(_LOOP_MASTER), str(Path(__file__).resolve()))
+        _driver_digest_value = " ".join(code_digest(path, memo_dir) for path in paths)
     return _driver_digest_value
 
 
@@ -1209,20 +1209,58 @@ def file_digest(path: str, memo_dir: Path) -> str:
     the same.  The function writes a memo only for a file that did not change
     in the settle period, so a change in the same clock tick cannot hide.
     """
+    return _kept_digest(path, memo_dir, "file", _digest_of_bytes)
+
+
+def code_digest(path: str, memo_dir: Path) -> str:
+    """Return the hash of the code of a Python file, with no comment, no docstring and no line number.
+
+    A comment of the driver changes no result of a compile.  With the bytes of
+    the driver in the key, a changed comment threw away each stored result of
+    each fixture.  The hash is the one of the syntax tree, so it changes with
+    each change of the code, also of a text that the code prints.  This module
+    does not read its docstrings.  A memo keeps the hash as file_digest() does,
+    because a parse of this module costs about 60 ms, and each fixture is a
+    process of its own.
+    """
+    return _kept_digest(path, memo_dir, "code", _digest_of_code)
+
+
+def _digest_of_bytes(stream: BinaryIO) -> str:
+    """Return the hash of the bytes of an open file."""
+    hasher = hashlib.sha256()
+    while chunk := stream.read(1 << 20):
+        hasher.update(chunk)
+    return hasher.hexdigest()[:32]
+
+
+def _digest_of_code(stream: BinaryIO) -> str:
+    """Return the hash of the syntax tree of an open Python file, with no docstring (code_digest())."""
+    import ast
+
+    tree = ast.parse(stream.read())
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            first = node.body[0] if node.body else None
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
+                del node.body[0]
+    return _short_digest(ast.dump(tree).encode("utf-8", "surrogateescape"))
+
+
+def _kept_digest(path: str, memo_dir: Path, kind: str, digest_of: Callable[[BinaryIO], str]) -> str:
+    """Return the hash that `digest_of` gives for a file, from the memo of the kind while the file is the same."""
     status = os.stat(path)
     fields = stat_fields(status)
-    memo = memo_dir / f"file-{_short_digest(os.fsencode(os.path.realpath(path)))}.json"
+    memo = memo_dir / f"{kind}-{_short_digest(os.fsencode(os.path.realpath(path)))}.json"
     try:
         recorded = json.loads(memo.read_text())
-        if recorded.get("stat") == fields and isinstance(recorded.get("digest"), str):
-            return recorded["digest"]
+        kept = recorded.get("digest") if recorded.get("stat") == fields else None
+        if isinstance(kept, str):
+            return kept
     except (OSError, ValueError, AttributeError):
         pass
-    hasher = hashlib.sha256()
     with open(path, "rb") as stream:
-        while chunk := stream.read(1 << 20):
-            hasher.update(chunk)
-    digest = hasher.hexdigest()[:32]
+        digest = digest_of(stream)
     after = os.stat(path)
     if stat_fields(after) == fields and after.st_ctime_ns < _now_ns() - _SETTLE_NS:
         try:
@@ -1543,7 +1581,7 @@ def compile_key(argv: list[str], directory: Path, protected: set[str], memo_dir:
                     + [_DEPFILE_PLACEHOLDER],
             "codeset": locale_codeset(env),
             "directory": str(directory),
-            "driver": _driver_digest(),
+            "driver": _driver_digest(memo_dir),
             "environment": environment,
             "files": files,
             "format": _STORE_MAGIC.decode("ascii"),
