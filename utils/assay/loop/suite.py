@@ -1,0 +1,307 @@
+"""suite — when the configuration default of the landing gate runs each test, and what its other rounds leave out.
+
+Kinds of a round
+    changed  `loop test BUILD --own-passes`.  A test whose inputs are the
+             inputs of its last pass in the build of the gate does not run.
+             Each negative fixture, each test that reads the build and each
+             test with an input that the gate does not know runs in each
+             round (assay.loop.affected).
+    full     `loop test BUILD --all`.  Each test runs.
+
+Full round
+    A round is full when:
+      * It builds each configuration, as with --all-configurations, or a
+        configuration on request, as with --v4 (Gate.full_reason() of
+        assay.loop.gate).
+      * The change touches a file of DECIDING_FILES.  The build of the gate
+        runs the `loop test` of the change.  A defect there can skip each
+        test, also its own self-test.  With --all, no code decides a skip.
+      * FULL_LANDINGS requests landed since the last full round.
+      * FULL_AGE_S passed since it.
+      * The kernel, the processor or the Python of the host is a different
+        one (host_facts()).
+      * The gate holds no record of a full round that landed.
+    A full round that does not land changes nothing, so the next round is full
+    too.  A round again in one batch, such as the round of its accepted part,
+    runs only the changed tests, because the round before it recorded each
+    pass in the same build.  Such a round is no full round, also when one is
+    due.  Its list of the tests that it left out can hold a test that the
+    round before it ran.
+
+Sight of a skip
+    A skip is right when each input of the test is in its key.  The key of a
+    test holds the files of its command, its clean environment, and what the
+    trace of its last run saw (assay.loop.readset, assay.loop.tracer).  The
+    key of a rule test holds the inputs that assay.loop.inputs derives.
+    sight_cases() of assay.loop.affected plants a test for each input here
+    that it can plant.  A skip sees a change of these inputs:
+      * A file that the test opened, also when no file was there.  A file that
+        appears at that path makes the test run.
+      * The names in a directory that the test listed.
+      * A program that the test ran, such as a tool of the host, and each
+        library that the loader opened for it.
+      * A variable of the environment that the launcher gives to the test.
+        The launcher keeps each other variable of the shell from the test, so
+        such a variable changes no result.
+    A skip does not see these inputs:
+      * A path that the test only asks about, with stat, access or readlink.
+        A test that opens a file only after such a question does not see that
+        the file appears.
+      * A file of a runtime root: /proc, /sys, /dev, /run, /tmp, /var/tmp and
+        the root of the caches.
+      * The clock, the load of the host and the network.
+      * An open through io_uring, and a read through a descriptor that the
+        test inherits.
+    For these inputs, the full round is the proof.
+
+Holes
+    A hole is a test that is red, also when it runs alone, and whose inputs
+    are the inputs of its last pass (the mark `unchanged` of the plan of
+    assay.loop.affected).  An input that the key does not hold changed, or the
+    result of the test changes with no input.  A hole is no usual red test,
+    because the change of the request need not be its cause.  The gate gives
+    it a problem of its own.  hole_lines() names each landing since the last
+    full round that left the test out, with the files that it changed.  The
+    mark stays until the test passes or its inputs change, so a hole is a hole
+    in each later round too.  The run of the base runs the test with --all, so
+    a pass with the same inputs does not hide that the base is red too.
+
+State
+    STATE_FILE of the work directory of the gate holds the time, the commit
+    and the host of the last full round that landed.  It also holds each
+    request that landed since then: its commit, its subject, the files that it
+    changed, its time and the tests that its round left out.  The round of
+    default writes ROUND_FILE into the logs of its run.  The landing puts it
+    into the state after the branch moved, with the lock STATE_LOCK
+    (note_landing()).  A state that does not read makes the next round full.
+
+`guard selftest tests.loop.test_suite` does a test of the module.
+"""
+
+import fcntl
+import json
+import os
+import platform
+from collections.abc import Collection, Sequence
+from dataclasses import asdict, dataclass, replace
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from assay.core import cache
+
+FORMAT = 1
+# The state and its lock in the work directory of the gate, and the file of a round in the logs of its run (the state).
+STATE_FILE = "full-suite.json"
+STATE_LOCK = "full-suite.lock"
+ROUND_FILE = "suite.json"
+# The most landings and the longest time between two full rounds (the full round).
+FULL_LANDINGS = 20
+FULL_AGE_S = 24 * 3600.0
+# The files whose code makes the key of a test, reads it or decides the skip (the full round).
+DECIDING_FILES = frozenset(
+    {
+        "utils/assay/core/digests.py",
+        "utils/assay/loop/affected.py",
+        "utils/assay/loop/inputs.py",
+        "utils/assay/loop/readset.py",
+        "utils/assay/loop/teststep.py",
+        "utils/assay/loop/tracer.py",
+        "utils/assay/readers/ctest.py",
+    }
+)
+# The files of a change that a line of a hole names, before the count of the others (the holes).
+SHOWN_FILES = 12
+CPU_FACTS = Path("/proc/cpuinfo")
+
+
+@dataclass(frozen=True, slots=True)
+class Round:
+    """What a round of default did: if it ran each test, and the tests that it left out."""
+
+    is_full: bool
+    left_out: tuple[str, ...]
+
+    @property
+    def kind(self) -> str:
+        """The kind of the round, as the record of the landing names it."""
+        return "full" if self.is_full else "changed"
+
+
+@dataclass(frozen=True, slots=True)
+class Landing:
+    """One request that landed, the files that it changed, its time and the tests that its round left out (the state).
+
+    The landing gives the first three fields, and note_landing() adds the last two.
+    """
+
+    commit: str
+    subject: str
+    changed: tuple[str, ...]
+    time: str = ""
+    left_out: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class State:
+    """The last full round that landed, and each landing after it (the state)."""
+
+    time: str
+    commit: str
+    host: str
+    landings: tuple[Landing, ...] = ()
+
+
+def host_facts() -> str:
+    """Return the facts of the host that can change a result and that no key holds: kernel, processor and Python."""
+    try:
+        lines = CPU_FACTS.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        lines = []
+    models = sorted({line.partition(":")[2].strip() for line in lines if line.startswith("model name")})
+    return ", ".join((os.uname().release, *models, f"{os.cpu_count()} CPUs", f"Python {platform.python_version()}"))
+
+
+def texts(value: Any) -> tuple[str, ...]:
+    """Return a list of texts of a JSON file as a tuple.
+
+    Raises:
+        TypeError: If the value is no list of texts
+    """
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise TypeError(f"{value!r} is no list of texts")
+    return tuple(value)
+
+
+def read_state(work: Path) -> State | None:
+    """Return the state of the work directory, or None for no state and for one that does not read."""
+    try:
+        value = json.loads((work / STATE_FILE).read_text(encoding="utf-8"))
+        if value["format"] != FORMAT or datetime.fromisoformat(value["time"]).tzinfo is None:
+            return None
+        landings = tuple(
+            Landing(
+                str(item["commit"]),
+                str(item["subject"]),
+                texts(item["changed"]),
+                str(item["time"]),
+                texts(item["left_out"]),
+            )
+            for item in value["landings"]
+        )
+        return State(str(value["time"]), str(value["commit"]), str(value["host"]), landings)
+    except OSError, ValueError, KeyError, TypeError:
+        return None
+
+
+def write_state(work: Path, state: State) -> None:
+    """Write the state of the work directory, so that a reader sees all of it or none.
+
+    Raises:
+        OSError: If the file cannot be written
+    """
+    cache.write_atomic(work / STATE_FILE, json.dumps({"format": FORMAT, **asdict(state)}).encode("utf-8"))
+
+
+def due_reason(state: State | None, now: str, host: str) -> str:
+    """Return why the next round must be full, or "" when it can run the changed tests only (the full round).
+
+    Args:
+        state: The state of the work directory
+        now: The time of the call, as ISO 8601 text in UTC
+        host: The facts of the host now (host_facts())
+    """
+    if state is None:
+        return "the gate holds no record of a full round that landed"
+    if len(state.landings) >= FULL_LANDINGS:
+        return f"{len(state.landings)} requests landed since the last full round"
+    age_s = (datetime.fromisoformat(now) - datetime.fromisoformat(state.time)).total_seconds()
+    if not 0 <= age_s < FULL_AGE_S:
+        return f"the last full round landed at {state.time}, and the next one is due after {FULL_AGE_S / 3600:g} hours"
+    if state.host != host:
+        return f"the host changed since the last full round, from {state.host} to {host}"
+    return ""
+
+
+def write_round(logs: Path, held: Round) -> None:
+    """Write the file of a round into the logs of its run.
+
+    Raises:
+        OSError: If the file cannot be written
+    """
+    logs.mkdir(parents=True, exist_ok=True)
+    (logs / ROUND_FILE).write_text(json.dumps({"format": FORMAT, **asdict(held)}) + "\n", encoding="utf-8")
+
+
+def read_round(logs: Path) -> Round | None:
+    """Return the round of a run from its logs, or None when the run wrote none or the file does not read."""
+    try:
+        value = json.loads((logs / ROUND_FILE).read_text(encoding="utf-8"))
+        if value["format"] != FORMAT or not isinstance(value["is_full"], bool):
+            return None
+        return Round(value["is_full"], texts(value["left_out"]))
+    except OSError, ValueError, KeyError, TypeError:
+        return None
+
+
+def note_landing(work: Path, logs: Path, landed: Sequence[Landing], now: str, host: str) -> str:
+    """Put the round of a landed run into the state, and return the line of a problem, or "" (the state).
+
+    A full round makes a state with no landing.  Each other round adds its landings.  With no state, such a round
+    writes nothing, so the next round is full.  A run with no file of its round removes the state, because nobody
+    knows what it left out, and the next round is then full too.
+
+    Args:
+        work: The work directory of the gate
+        logs: The directory of the logs of the run
+        landed: Each request of the run that landed, from the first.  The last one gives the commit of the branch
+        now: The time of the landing, as ISO 8601 text in UTC
+        host: The facts of the host (host_facts())
+    """
+    held = read_round(logs)
+    try:
+        with open(work / STATE_LOCK, "a", encoding="ascii") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if held is None:
+                (work / STATE_FILE).unlink(missing_ok=True)
+                return f"the run {logs.name} does not tell which tests it left out, so the next round is full"
+            state = read_state(work)
+            if held.is_full:
+                state = State(now, landed[-1].commit, host)
+            elif state is not None:
+                added = (replace(item, time=now, left_out=held.left_out) for item in landed)
+                state = replace(state, landings=(*state.landings, *added))
+            if state is not None:
+                write_state(work, state)
+    except OSError as problem:
+        return f"the state of the full rounds cannot be written: {problem}"
+    return ""
+
+
+def files_text(files: Sequence[str]) -> str:
+    """Return the first files of a change and the count of the others."""
+    rest = len(files) - SHOWN_FILES
+    return " ".join(files[:SHOWN_FILES]) + (f" and {rest} more" if rest > 0 else "")
+
+
+def hole_lines(state: State | None, holes: Collection[str], changed: Sequence[str]) -> list[str]:
+    """Return the lines of the holes of a round: each test, and each landing that left it out (the holes).
+
+    Args:
+        state: The state of the work directory, or None when no landing can have left a test out
+        holes: The tests that are red alone too with the inputs of their last pass
+        changed: The files that the change of the round changes
+    """
+    lines: list[str] = []
+    for name in sorted(holes):
+        lines.append(
+            f"{name} is a hole and no usual red test.  It is red, and each input of its key is the same as at its last "
+            f"pass.  An input that the key does not hold changed, or the result changes with no input"
+        )
+        lines.append(f"  the key of {name} sees no change in the files of this round: {files_text(changed)}")
+        lines += [
+            f"  {item.commit[:9]} left {name} out ({item.subject}), and it changed {files_text(item.changed)}"
+            for item in (state.landings if state is not None else ())
+            if name in item.left_out
+        ]
+    return lines

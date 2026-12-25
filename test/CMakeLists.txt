@@ -6496,6 +6496,7 @@ foreach(_assay_test core.test_rows core.test_registry core.test_ledger core.test
         loop.test_land loop.test_heavy loop.test_gate loop.test_heal loop.test_tiers loop.test_plan loop.test_readset
         loop.test_preflight loop.test_merge
         loop.test_audit
+        loop.test_suite
         loop.test_levels
         loop.test_cells
         loop.test_caps
