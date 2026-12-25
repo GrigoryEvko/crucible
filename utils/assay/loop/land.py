@@ -519,7 +519,9 @@ Compare-and-swap
     them again.  After ATTEMPTS refusals, each of them gets the refusal.  A
     landing then cannot revert a different commit.  After the branch moved,
     the landing keeps the counts files of the reduce of the run that landed
-    (keep_counts() of assay.loop.gate, the kept counts).
+    (keep_counts() of assay.loop.gate, the kept counts).  It also notes each
+    landed request with the tests that the round of default left out, which
+    decides when the next round is full (note_suite(), assay.loop.suite).
 
     Before the swap, the holder drops each accepted request with a process
     that left the queue.  An interrupt of a landing then cancels it, and the
@@ -900,7 +902,7 @@ from assay.core import rows as rows_grammar
 from assay.core import scratch as owned_scratch
 from assay.core.exit import ExitCode
 from assay.guard.engines.buildsys import cell_budgets
-from assay.loop import gate, heavy
+from assay.loop import gate, heavy, suite
 from assay.loop import history as loop_history
 from assay.loop import inputs as guard_inputs
 from assay.loop import merge as file_merge
@@ -3920,6 +3922,7 @@ class BatchLanding:
             if self.runs[run].verdict.logs:
                 logs = Path(self.runs[run].verdict.logs)
                 gate.keep_counts(self.repository, gate.work_of_run(logs), logs, final)
+                self.note_suite(accepted, final, logs)
             self.landed = {queued.number: decision for queued, decision in decisions}
             for queued, decision in decisions:
                 given_update(queued, decision)
@@ -3930,6 +3933,18 @@ class BatchLanding:
             for queued, _decision in decisions:
                 self.journal.clear(queued)
         return False
+
+    def note_suite(self, accepted: Sequence[Link], final: str, logs: Path) -> None:
+        """Note each landed request and the tests that its round left out, for the next full round (assay.loop.suite)."""
+        commits = (*(link.commit for link in accepted[:-1]), final)
+        landed = [
+            suite.Landing(commit, link.queued.request.subject, tuple(sorted({*link.changed, *link.built})))
+            for commit, link in zip(commits, accepted, strict=True)
+        ]
+        now, host = loop_history.iso_now(), suite.host_facts()
+        problem = suite.note_landing(gate.work_of_run(logs), logs, landed, now, host)
+        if problem:
+            check_report.write_line(f"loop land: {problem}")
 
     def records(self) -> list[RunRecord]:
         """Return each run of the gate with the result of each of its requests (the record)."""

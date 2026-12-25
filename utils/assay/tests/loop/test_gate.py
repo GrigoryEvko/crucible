@@ -14,7 +14,9 @@ lists the test of the rule that reads the build.  It also runs a red test
 again alone.  The run of the gate then gives its verdict with no compiler
 and no CMake.  A change of a C++ file must run the tests of the changed
 inputs in each other configuration of objects.  A red test there must
-reject the commit.  A change of the module of the rule that reads the build
+reject the commit.  A round of default must run each test when a full round
+is due, and else only the changed tests, and a hole must never look like a
+usual red test.  A change of the module of the rule that reads the build
 must run that test in each other configuration of objects.  A landing that
 builds each configuration must reduce each counted ledger over the builds,
 and a landing that builds only some configurations must write no ledger.
@@ -54,8 +56,9 @@ from assay.core import git, paths, proc, testing
 from assay.core import ledger as rule_ledger
 from assay.core import registry as rule_registry
 from assay.guard import counts_file
+from assay.loop import affected, gate, heavy, suite, syntax
 from assay.loop import cells as cell_command
-from assay.loop import gate, heavy, syntax
+from assay.loop import history as loop_history
 from assay.loop import inputs as guard_inputs
 from assay.readers import cmake as cmake_reader
 from assay.readers import ninja as ninja_reader
@@ -2751,6 +2754,130 @@ def changed_tests_cases(expect: testing.Expect) -> None:
         )
 
 
+def plant_plan(build: Path, planned: Sequence[affected.PlannedTest]) -> None:
+    """Write the plan of the last `loop test` of a planted build."""
+    entries = [
+        {
+            "name": item.name,
+            "kind": item.kind,
+            "reason": item.reason,
+            "shared": item.shared,
+            "skipped": item.is_skipped,
+            "unchanged": item.is_unchanged,
+        }
+        for item in planned
+    ]
+    path = build / affected.STATE_DIRECTORY / affected.PLAN_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"format": affected.PLAN_FORMAT, "tests": entries}), encoding="utf-8")
+
+
+def round_cases(expect: testing.Expect) -> None:
+    """Hold the rounds of default: when a round is full, what each kind writes and says, and a hole (assay.loop.suite)."""
+    with tempfile.TemporaryDirectory(prefix="gate-round-") as work_text:
+        work = Path(work_text)
+        root = work / "repo"
+        head = planted_repository(root)
+        commit = commit_change(root, "notes.txt", "a change of the notes\n")
+        tree = work / "land" / gate.TREE
+        gate.move_tree(root, tree, head)
+        candidate = gate.Candidate(head, commit, ("notes.txt",))
+        planted = planted_gate(work, root, tree, "clean", OTHER_BUILDS)
+        build = tree / "build"
+        ran = affected.PlannedTest("test_passes", affected.KIND_EXECUTABLE, affected.REASON_CHANGED, "", False)
+        left = affected.PlannedTest("test_left", affected.KIND_EXECUTABLE, affected.REASON_SAME, "", True, True)
+        landing = suite.Landing("c" * 40, "Change a probe", ("include/probed.h",))
+
+        def checked(is_retry: bool = False, checker: gate.Gate = planted) -> tuple[gate.Verdict, str, list[str]]:
+            """Check the candidate, and return the verdict, the output and the words of the round of default."""
+            (build / "words.txt").unlink(missing_ok=True)
+            verdict, printed = testing.captured(lambda: checker.check(candidate, is_retry))
+            return verdict, printed, (build / "words.txt").read_text(encoding="utf-8").splitlines()[0].split()
+
+        def noted() -> str:
+            """Note the landing of the last check."""
+            return suite.note_landing(
+                planted.work, planted.logs, (landing,), loop_history.iso_now(), suite.host_facts()
+            )
+
+        plant_plan(build, (ran, replace(left, is_skipped=False)))
+        verdict, printed, words = checked()
+        expect(
+            f"with no record of a full round, the round of default runs each test and says why: {words}",
+            "--all" in words
+            and (verdict.round_kind, verdict.left_out) == ("full", 0)
+            and "a full round of default is due, because the gate holds no record" in printed
+            and "a full round, which ran each of 2 tests" in printed,
+        )
+        plant_plan(build, (ran, left))
+        verdict, printed, words = checked(is_retry=True)
+        expect(
+            f"a round again runs the changed tests also when a full round is due, and it is no full round: {words}",
+            "--all" not in words
+            and "--own-passes" in words
+            and verdict.round_kind == "changed"
+            and "so the next one is" in printed
+            and noted() == ""
+            and suite.read_state(planted.work) is None,
+        )
+        suite.write_round(planted.logs, suite.Round(True, ()))
+        noted()
+        verdict, printed, words = checked()
+        expect(
+            f"after a full round, default runs the changed tests with --own-passes and no --all, and the verdict, the "
+            f"output and the file of the round tell what it left out: {words}",
+            "--all" not in words
+            and "--own-passes" in words
+            and (verdict.round_kind, verdict.left_out) == ("changed", 1)
+            and "a changed round, which left out 1 of 2 tests" in printed
+            and "a full round of default is due" not in printed
+            and suite.read_round(planted.logs) == suite.Round(False, ("test_left",)),
+        )
+        noted()
+        for label, checker, part in (
+            ("--all-configurations", replace(every_gate(work, root, tree), is_v4=False), "each configuration"),
+            ("--v4", replace(planted, is_v4=True), "release"),
+        ):
+            verdict, printed, words = checked(checker=checker)
+            expect(
+                f"{label} makes the round of default full: {words}",
+                "--all" in words and verdict.round_kind == "full" and f"the round builds {part}" in printed,
+            )
+        broken = affected.PlannedTest("test_broken", affected.KIND_EXECUTABLE, affected.REASON_ALL, "", False)
+        state = suite.read_state(planted.work)
+        held = suite.Landing("d" * 40, "Change a tool", ("utils/tool.py",), loop_history.iso_now(), ("test_broken",))
+        many = (*(state.landings if state is not None else ()), *(held,) * suite.FULL_LANDINGS)
+        if state is not None:
+            suite.write_state(planted.work, replace(state, landings=many))
+        plant_build(work, tree, "build", "both")
+        for is_unchanged in (False, True):
+            plant_plan(build, (ran, replace(broken, is_unchanged=is_unchanged)))
+            verdict, printed, words = checked()
+            shown = " ".join(verdict.problems)
+            is_named = f"{held.commit[:9]} left test_broken out ({held.subject}), and it changed" in printed
+            expect(
+                f"after {suite.FULL_LANDINGS} landings the round is full, and a red test of it is "
+                f"{'a hole with its landings' if is_unchanged else 'a usual red test'}: {shown}",
+                "--all" in words
+                and f"{len(many)} requests landed" in printed
+                and ("a hole, red alone too" in shown) == is_unchanged
+                and ("default: red alone too: test_broken" in shown) == (not is_unchanged)
+                and verdict.holes == (("default: test_broken",) if is_unchanged else ())
+                and is_named == is_unchanged
+                and verdict.focus == (gate.Focus("default", ("test_broken",)),),
+            )
+        suite.write_state(planted.work, suite.State(loop_history.iso_now(), head, suite.host_facts()))
+        selected = gate.select(["notes.txt"], [], False)
+        decider = "utils/assay/loop/affected.py"
+        expect(
+            "a change of a file that decides the skip makes the round full, because its defect can skip its own test, "
+            "and so does a run in a tree of its own.  Another change does not",
+            planted.full_reason(selected, ("notes.txt",)) == ""
+            and decider in planted.full_reason(selected, ("notes.txt", decider))
+            and replace(planted, own_tree=tree).full_reason(selected, ("notes.txt",)) != "",
+        )
+
+
 def touched_cases(expect: testing.Expect) -> None:
     """Hold the runs with no full suite of a change with no C++ file: the touched tests, nothing, or each test."""
     with tempfile.TemporaryDirectory(prefix="gate-touched-") as work_text:
@@ -3247,6 +3374,7 @@ def base_run_cases(expect: testing.Expect) -> None:
             batch_verdict.focus == (gate.Focus("release-v3", ("test_broken",)),)
             and set(ran) == {"build-release-v3", "build-bench-fuzz"}
             and ran["build-release-v3"][-1].startswith(f"-j {POOL_SLOTS} --only ")
+            and ran["build-release-v3"][-1].endswith(" --all")
             and ran["build-bench-fuzz"] == [f"-j {POOL_SLOTS} --build-only --labels {BENCH_LABELS}"]
             and base_verdict.configurations == ("release-v3", "bench-fuzz")
             and base_verdict.problems == batch_verdict.problems
@@ -3255,9 +3383,9 @@ def base_run_cases(expect: testing.Expect) -> None:
             and printed.count("memory: ") == len(base_verdict.configurations)
         )
         label = (
-            f"the run of the base runs the red tests of the focus with --only, a configuration with no red test in the "
-            f"mode of the changed inputs, and no other configuration.  Its problems are those of the batch: the batch "
-            f"gives {batch_verdict.focus}, and the base runs {sorted(ran)} with {base_verdict.problems}"
+            f"the run of the base runs the red tests of the focus with --only and --all, a configuration with no red "
+            f"test in the mode of the changed inputs, and no other configuration.  Its problems are those of the batch: "
+            f"the batch gives {batch_verdict.focus}, and the base runs {sorted(ran)} with {base_verdict.problems}"
         )
         expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
         notes = commit_change(root, "notes.txt", "a change of the notes\n")
@@ -4039,6 +4167,7 @@ def main(argv: list[str]) -> int:
             fresh_ledger_cases,
             host_use_cases,
             changed_tests_cases,
+            round_cases,
             touched_cases,
             thread_cases,
             memory_cases,

@@ -22,12 +22,15 @@ Counted rules
 
 Selection
     The gate holds one invariant: a landing cannot make a test red in a
-    configuration of the gate when the test can see the change.  Each
-    configuration of objects then runs for each change, in one of three
-    modes (Mode):
+    configuration of the gate when the test can see the change.  The key of a
+    test tells what the test can see, and a full round of default finds a key
+    that misses an input (assay.loop.suite).  Each configuration of objects
+    then runs for each change, in one of three modes (Mode):
       * The full suite, `loop test BUILD --all`.  select() gives these
         configurations:
-          - default for each change
+          - default for each change, with --all only in a full round.  Each
+            other round of default runs `loop test BUILD --own-passes`, the
+            tests of the changed inputs (Gate.full_reason())
           - release-v3 and tsan for a change of a C++ file or of a build
             file.  The configuration release compiles for the host level
             (x86-64-v4 on luks-a), and it runs only with --v4, with a
@@ -85,8 +88,8 @@ Selection
 
     A test of the master guard that reads no build gives the same result in
     each configuration (the tests that read the build of assay.loop.affected).
-    default runs the full suite for each change.  The gate then gives each
-    other configuration of the first two modes the option --build-only of
+    default runs for each change.  The gate then gives each other
+    configuration of the first two modes the option --build-only of
     `loop test`, which skips such a test.  The run of the base can have no
     default, and its configurations do not get the option.
 
@@ -944,8 +947,9 @@ from assay.core.exit import ExitCode
 from assay.guard import counts_file
 from assay.guard.engines.buildsys import cell_budgets
 from assay.guard.engines.buildsys.parse_builds import COUNTED_RULES
-from assay.loop import affected, heavy, tiers
+from assay.loop import affected, heavy, suite, tiers
 from assay.loop import cells as cell_command
+from assay.loop import history as loop_history
 from assay.loop import inputs as guard_inputs
 from assay.readers import cmake as cmake_reader
 from assay.readers import ctest as ctest_reader
@@ -1040,7 +1044,7 @@ BUDGET_TESTS = {f"{RULE_TEST_PREFIX}{rule.replace('-', '_')}": rule for rule in 
 LOWER_RULES = ("object-size", "step-cost", "step-memory")
 # The rule of a failing item of a finding line (the failing items).
 ITEM_RULE = re.compile(r" \[(?P<rule>[^\]\s]+)\]$")
-# The configuration that runs the full suite for each change.  Its build gives the tests that read a build (the
+# The configuration that runs for each change with no --build-only.  Its build gives the tests that read a build (the
 # selection).
 ALWAYS = "default"
 # The target of test/layer/CMakeLists.txt that compiles each header with a check file alone, and that the target all does
@@ -1234,13 +1238,14 @@ class Run:
     """One configuration of a run of the gate: its mode, the names of the tests of the mode TOUCHED, and --build-only.
 
     With `is_build_only`, the run skips each test of the master guard that reads no build, and default runs it (the
-    selection).
+    selection).  `is_round` marks the round of ALWAYS, which writes the tests that it left out (assay.loop.suite).
     """
 
     configuration: Configuration
     mode: Mode
     names: tuple[str, ...] = ()
     is_build_only: bool = False
+    is_round: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1301,7 +1306,8 @@ class Plan:
     configurations of the full suite, the parse configurations and the vessel in their modes, or the runs of a focus
     (the run of the base).  `others` holds the configurations of objects with no full suite, which run the tests of the
     change (other_plan()).  `counted` gives the counted rules of the reduce, and `is_each` tells that the change can
-    change each build (changes_each_build()).
+    change each build (changes_each_build()).  `full_reason` tells why the round of ALWAYS is full, or it is "" for a
+    round of the changed tests and for a plan with no round (assay.loop.suite).
     """
 
     candidate: Candidate
@@ -1309,6 +1315,7 @@ class Plan:
     others: tuple[Configuration, ...] = ()
     counted: tuple[str, ...] = ()
     is_each: bool = True
+    full_reason: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1332,7 +1339,9 @@ class Verdict:
     use of the host).  `step_times` gives the wall seconds of each step of the run, in the sequence of their ends
     (Step.step_times).  Its first step, prepare, is the move of the warm tree and the selection.  `fixed` holds each
     problem that each run of the same tree repeats: a compile error, a parse error or a rule finding with a diagnostic
-    (the fixed problems).
+    (the fixed problems).  `round_kind` gives the kind of the round of ALWAYS, full or changed, or "" for a run with no
+    such round.  `left_out` is the count of the tests that this round left out, and `holes` gives each hole as
+    CONFIGURATION: TEST (assay.loop.suite).
     """
 
     configurations: tuple[str, ...]
@@ -1356,6 +1365,9 @@ class Verdict:
     host_cpus: int = 0
     step_times: tuple[tuple[str, float], ...] = ()
     fixed: tuple[str, ...] = ()
+    round_kind: str = ""
+    left_out: int = 0
+    holes: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         """Give each problem as its own item when the verdict has no items, so a problem always has an item."""
@@ -2609,7 +2621,9 @@ class Gate:
         A run of the full suite with `is_plain` runs the tests of the changed inputs.  The run of the touched tests
         writes the file of --only into the directory of the logs, with the name of its round (log_name()).  A run with
         `is_build_only` gets --build-only.  A configuration of OWN_TEST_LABELS gets --labels with its labels in each
-        mode.
+        mode.  The round of ALWAYS gets --own-passes when it gets no --all, so no pass of a different work tree leaves a
+        test out.  A run of named tests with no --build-only is a run of the base.  It gets --all, so a pass with the
+        same inputs hides no test that is red on the base (assay.loop.suite, the holes).
         """
         labels = OWN_TEST_LABELS.get(run.configuration.name)
         own = ["--labels", labels] if labels is not None else []
@@ -2617,9 +2631,11 @@ class Gate:
             self.logs.mkdir(parents=True, exist_ok=True)
             only = self.logs / log_name(run.configuration, "only.txt", is_again)
             only.write_text("".join(f"{name}\n" for name in run.names), encoding="utf-8")
-            words = ["--only", str(only), "--build-only"] if run.is_build_only else ["--only", str(only)]
-            return [*words, *own]
-        words = ["--all"] if run.mode is Mode.FULL and not is_plain else []
+            return ["--only", str(only), "--build-only" if run.is_build_only else "--all", *own]
+        if run.mode is Mode.FULL and not is_plain:
+            words = ["--all"]
+        else:
+            words = ["--own-passes"] if run.is_round else []
         return [*words, "--build-only", *own] if run.is_build_only else [*words, *own]
 
     def touched_names(self, change: guard_inputs.Change) -> tuple[str, ...]:
@@ -2695,6 +2711,7 @@ class Gate:
         others: tuple[Configuration, ...] = ()
         counted: tuple[str, ...] = ()
         is_each = True
+        full_reason = ""
         title = candidate.title or f"the commit {candidate.commit[:9]}"
         if candidate.focus:
             plan = focused_runs(candidate.focus, self.vessel)
@@ -2723,8 +2740,13 @@ class Gate:
                 self.is_every or candidate.is_every or bool(candidate.lowers),
                 self.is_v4 or bool(candidate.lowers),
             )
+            is_round = not candidate.is_base
+            full_reason = self.full_reason(selected, candidate.changed) if is_round else ""
+            always = Mode.CHANGED if is_round and not full_reason else Mode.FULL
             plan = tuple(
-                Run(item, Mode.PARSE) if item.is_parse else Run(item, Mode.FULL, is_build_only=item.name != ALWAYS)
+                Run(item, always, is_round=is_round)
+                if item.name == ALWAYS
+                else Run(item, Mode.PARSE if item.is_parse else Mode.FULL, is_build_only=not item.is_parse)
                 for item in selected
             )
             others = tuple(
@@ -2752,7 +2774,26 @@ class Gate:
                 f"loop land: the change can change {' '.join(candidate.built)}, so the gate writes it from the build "
                 f"of {ALWAYS} before the tests of each configuration"
             )
-        return Plan(candidate, plan, others, counted, is_each)
+        return Plan(candidate, plan, others, counted, is_each, full_reason)
+
+    def full_reason(self, selected: Sequence[Configuration], changed: Sequence[str]) -> str:
+        """Return why the round of ALWAYS runs each test, or "" for a round of the changed tests (assay.loop.suite).
+
+        Args:
+            selected: The configurations of the full suite and the parse configurations of the change (select())
+            changed: The paths that the change touches
+        """
+        names = frozenset(item.name for item in selected)
+        deciding = sorted(suite.DECIDING_FILES.intersection(changed))
+        if self.own_tree is not None:
+            return "a run in a tree of its own runs each test"
+        if names & ON_REQUEST:
+            return f"the round builds {' '.join(sorted(names & ON_REQUEST))}, as --v4 does"
+        if names >= {item.name for item in CONFIGURATIONS} - ON_REQUEST:
+            return "the round builds each configuration, as --all-configurations does"
+        if deciding:
+            return f"the change touches {' '.join(deciding)}, which decides the tests that run"
+        return suite.due_reason(suite.read_state(self.work), loop_history.iso_now(), suite.host_facts())
 
     def check(self, candidate: Candidate, is_retry: bool) -> Verdict:
         """Give the warm tree the commit, select the configurations, and run them at the same time (the threads).
@@ -2787,6 +2828,11 @@ class Gate:
         selection = self.plan_of(candidate, based)
         candidate, plan, others = selection.candidate, selection.runs, selection.others
         counted, is_each = selection.counted, selection.is_each
+        if selection.full_reason:
+            shown = "this round is full" if not is_retry else "a round again is no full round, so the next one is"
+            check_report.write_line(
+                f"loop land: a full round of {ALWAYS} is due, because {selection.full_reason}: {shown}"
+            )
         step = Step(self, candidate, environment)
         step.time_step("prepare", started)
         try:
@@ -2894,6 +2940,9 @@ class Gate:
             os.cpu_count() or 0,
             tuple(step.step_times),
             tuple(problem for item in outcomes for problem in item.problems if problem in step.fixed),
+            step.round.kind if step.round is not None else "",
+            len(step.round.left_out) if step.round is not None else 0,
+            tuple(sorted(step.holes)),
         )
 
     def ratchet(
@@ -2955,8 +3004,9 @@ class Step:
     (raise_budgets(), written_row_texts()).  `step_times` gets the name and the wall seconds of each step at its end:
     each command of run_logged(), with the name of its log, and each wait of wait_built().  Each thread of the step
     appends to it, and the check reads it after each thread ended.  `fixed` gets each problem that each run of the same
-    tree repeats (fixed_problem()), and `timed_out` the log of each command that ran past its limit.  Each thread adds
-    to them, and the check reads them after each thread ended.
+    tree repeats (fixed_problem()), and `timed_out` the log of each command that ran past its limit.  `holes` gets each
+    hole as CONFIGURATION: TEST (holes_of()).  Each thread adds to them, and the check reads them after each thread
+    ended.  `round` holds the round of ALWAYS, and the thread of ALWAYS is its one writer (keep_round()).
     """
 
     __slots__ = (
@@ -2968,7 +3018,9 @@ class Step:
         "environment",
         "fixed",
         "gate",
+        "holes",
         "raise_problems",
+        "round",
         "step_times",
         "stop",
         "timed_out",
@@ -2989,6 +3041,8 @@ class Step:
         self.step_times: list[tuple[str, float]] = []
         self.fixed: set[str] = set()
         self.timed_out: set[str] = set()
+        self.holes: set[str] = set()
+        self.round: suite.Round | None = None
         if not candidate.built:
             self.built_ready.set()
         self._said = threading.Lock()
@@ -4029,9 +4083,57 @@ class Step:
                 f"loop land: {configuration.name}: FLAKY, red in the suite and green alone: {' '.join(flaky)}, "
                 f"output in {logs / log_name(configuration, SUITE_REPORT, is_again)}"
             )
-        if still:
-            return [f"{configuration.name}: red alone too: {' '.join(still)}, see {logs / log}"], tuple(still), flaky
-        return [], (), flaky
+        holes = self.holes_of(configuration, still)
+        usual = [name for name in still if name not in holes]
+        problems = [f"{configuration.name}: red alone too: {' '.join(usual)}, see {logs / log}"] if usual else []
+        if holes:
+            problems.append(
+                f"{configuration.name}: a hole, red alone too with the inputs of the last pass: {' '.join(holes)}, see "
+                f"{logs / log}"
+            )
+        return problems, tuple(still), flaky
+
+    def holes_of(self, configuration: Configuration, still: Sequence[str]) -> list[str]:
+        """Return the tests of `still` that are holes, and say what the gate knows of each one (assay.loop.suite).
+
+        The plan of the run tells the tests whose inputs are the inputs of their last pass.  A build with no plan, such
+        as the build of the vessel, gives no hole.  A plan that does not read gives a line and no hole.
+        """
+        path = build_directory(self.gate.tree, configuration) / affected.STATE_DIRECTORY / affected.PLAN_FILE
+        if not still or not path.is_file():
+            return []
+        try:
+            unchanged = frozenset(item.name for item in affected.read_plan(path) if item.is_unchanged)
+        except affected.RunnerError as problem:
+            self.say(f"loop land: {configuration.name}: the gate cannot tell a hole from a usual red test: {problem}")
+            return []
+        holes = [name for name in still if name in unchanged]
+        state = suite.read_state(self.gate.work) if configuration.name == ALWAYS else None
+        for line in suite.hole_lines(state, holes, self.candidate.changed):
+            self.say(f"loop land: {configuration.name}: {line}")
+        self.holes.update(f"{configuration.name}: {name}" for name in holes)
+        return holes
+
+    def keep_round(self, is_full: bool) -> None:
+        """Write the round of ALWAYS into the logs, and say its kind and how many tests it left out (assay.loop.suite).
+
+        With no such file, the landing makes the next round full.
+        """
+        plan = build_directory(self.gate.tree, BY_NAME[ALWAYS]) / affected.STATE_DIRECTORY / affected.PLAN_FILE
+        try:
+            planned = affected.read_plan(plan)
+            held = suite.Round(is_full, tuple(sorted(item.name for item in planned if item.is_skipped)))
+            suite.write_round(self.gate.logs, held)
+        except (affected.RunnerError, OSError) as problem:
+            self.say(f"loop land: {ALWAYS}: the gate cannot tell which tests the round left out: {problem}")
+            return
+        self.round = held
+        self.say(
+            f"loop land: {ALWAYS}: a {held.kind} round, which left out {len(held.left_out)} of {len(planned)} tests, "
+            f"because their inputs are the inputs of their last pass"
+            if held.left_out
+            else f"loop land: {ALWAYS}: a {held.kind} round, which ran each of {len(planned)} tests"
+        )
 
     def run_vessel(
         self, run: Run, share: heavy.Share, is_again: bool
@@ -4106,7 +4208,10 @@ class Step:
         if configuration.is_parse:
             return self.run_parse(configuration, share), (), ()
         words = self.gate.loop_words(run, is_retry or is_again, is_again)
-        return self.run_objects(configuration, words, share, is_again)
+        problems, red, flaky = self.run_objects(configuration, words, share, is_again)
+        if run.is_round and not is_again and (red or not problems):
+            self.keep_round("--all" in words)
+        return problems, red, flaky
 
     def log_kill(self, name: str, problem: str, gb_per_job: float) -> None:
         """Append one line of a kill for lack of memory to KILL_LOG of the work directory (the kill for memory).

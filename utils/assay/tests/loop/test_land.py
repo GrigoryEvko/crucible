@@ -79,7 +79,7 @@ from assay.core import report as check_report
 from assay.core import rows as rows_grammar
 from assay.core.exit import ExitCode
 from assay.guard.engines.buildsys import cell_budgets
-from assay.loop import gate, heavy, land
+from assay.loop import gate, heavy, land, suite
 
 # The files of the planted repository.
 PLANTED = {
@@ -4950,6 +4950,48 @@ def linked_ledger_cases(expect: testing.Expect) -> None:
             )
 
 
+def suite_cases(expect: testing.Expect) -> None:
+    """Hold the note of a landing for the next full round: each request of the batch with its own files, and no check."""
+    with tempfile.TemporaryDirectory(prefix="land-suite-") as work_text:
+        work = Path(work_text) / "land"
+        logs = work / gate.LOGS / "run-000001"
+
+        def rounds(held: suite.Round) -> land.Check:
+            """Return a planted gate that accepts each commit and writes a round into its logs."""
+
+            def check(_candidate: gate.Candidate, _is_retry: bool) -> gate.Verdict:
+                suite.write_round(logs, held)
+                return gate.Verdict(("default",), (), 1.0, logs=str(logs))
+
+            return check
+
+        root = Path(work_text) / "repo-full"
+        planted_repository(root)
+        landed(root, own_requests(root, ("one\n",)), rounds(suite.Round(True, ())))
+        full = suite.read_state(work)
+        expect(
+            "a landing with a full round makes the state with the commit that landed",
+            full is not None and full.commit == git.head(root) and full.landings == (),
+        )
+        root = Path(work_text) / "repo-changed"
+        planted_repository(root)
+        landed(root, own_requests(root, ("one\n",)), rounds(suite.Round(False, ("test_a",))), is_check=True)
+        expect("a run with --check notes nothing", suite.read_state(work) == full)
+        landed(root, own_requests(root, ("one\n", "two\n")), rounds(suite.Round(False, ("test_a",))))
+        state = suite.read_state(work)
+        tip = git.head(root)
+        noted = [(item.commit, item.subject, item.changed, item.left_out) for item in state.landings] if state else []
+        expect(
+            f"a landing with a round of the changed tests notes each request with its commit, its files and the tests "
+            f"that the round left out: {noted}",
+            noted
+            == [
+                (git.parent(root, tip), "Add r1", ("r1.txt",), ("test_a",)),
+                (tip, "Add r2", ("r2.txt",), ("test_a",)),
+            ],
+        )
+
+
 def record_cases(expect: testing.Expect) -> None:
     """Hold the record of the runs of the gate, and the driver of a tree with no copy of the module."""
     with tempfile.TemporaryDirectory(prefix="land-record-") as work_text:
@@ -5299,6 +5341,7 @@ def main(argv: list[str]) -> int:
             defect_cases,
             queue_defect_cases,
             journal_cases,
+            suite_cases,
             record_cases,
             admitted_cases,
             owner_row_cases,
