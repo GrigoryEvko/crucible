@@ -23,6 +23,8 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/os/ThreadTasks.h>
+#include <foundation/Transfer.h>
+#include <foundation/core/TypeParts.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/PageSource.h>
 
@@ -206,34 +208,51 @@ void commit_holds_the_tail(TestRunnerCtx const& test) {
     pass(test, "  commit_holds_the_tail: PASSED\n");
 }
 
-// Eight threads build the records of their own indexes, thread t the indexes
-// t, t + 8, t + 16, and so on, so each step holds records of each thread.
-// Each thread keeps its Built tokens and reads each of its records after its
-// last build, while the other threads still commit steps.
+// Builds the records of the indexes thread, thread + 8, thread + 16 and so on,
+// and keeps their Built tokens.  After the last build, it reads each record
+// again.  True when each build held and each record has its value.
+[[nodiscard]] bool build_records_of(Table const& table, std::size_t thread) noexcept {
+    core::FixedArray<SampleLink, kRecordsOfThread> links{};
+    bool is_sound = true;
+    for (std::size_t turn = 0; turn < kRecordsOfThread; ++turn) {
+        core::Result<SampleBuilt, os::Errno> taken = build_with_value(table, turn * kThreads + thread);
+        is_sound = is_sound && taken.is_ok();
+        if (taken.is_ok()) {
+            links.set(core::Index<kRecordsOfThread>::check(turn).expect("a turn of the thread"),
+                      SampleLink{std::move(taken).expect("a built record")});
+        }
+    }
+    for (std::size_t turn = 0; turn < kRecordsOfThread; ++turn) {
+        core::Option<SampleBuilt> held =
+            links.at(core::Index<kRecordsOfThread>::check(turn).expect("a turn of the thread")).built();
+        is_sound =
+            is_sound && held.is_some()
+            && table.view().at(std::move(held).expect("a built record"))->value == value_of(turn * kThreads + thread);
+    }
+    return is_sound;
+}
+
+// The table that eight threads share, over a reservation of its own.  A body of a
+// thread door captures no object that can keep a borrow of a caller (the stores of
+// a body of fixy/os/ThreadTasks.h), and a reservation holds an address.  This
+// class owns both objects, and no door of it takes or gives a borrow, which the
+// compiler checks (synchronized_by_proof of foundation/core/TypeParts.h).
+class[[= ::foundation::transfer::synchronized{}]][[= core::synchronized_by_proof{}]] SharedTable final {
+    os::Reservation reservation_ = fresh_reservation();
+    Table const table_{reservation_, place_of_test()};
+
+public:
+    [[nodiscard]] bool build_records(std::size_t thread) const noexcept { return build_records_of(table_, thread); }
+    [[nodiscard]] core::ByteCount committed_bytes() const noexcept { return table_.committed_bytes(); }
+};
+
+// Eight threads build the records of their own indexes, so each step holds
+// records of each thread.  Each thread reads its records after its last build,
+// while the other threads still commit steps.
 void threads_build_one_table(TestRunnerCtx const& test) {
-    os::Reservation reservation = fresh_reservation();
-    Table const table{reservation, place_of_test()};
+    SharedTable const table{};
     auto const body_of = [&table](std::size_t thread) noexcept {
-        return [&table, thread] noexcept {
-            core::FixedArray<SampleLink, kRecordsOfThread> links{};
-            bool is_sound = true;
-            for (std::size_t turn = 0; turn < kRecordsOfThread; ++turn) {
-                core::Result<SampleBuilt, os::Errno> taken = build_with_value(table, turn * kThreads + thread);
-                is_sound = is_sound && taken.is_ok();
-                if (taken.is_ok()) {
-                    links.set(core::Index<kRecordsOfThread>::check(turn).expect("a turn of the thread"),
-                              SampleLink{std::move(taken).expect("a built record")});
-                }
-            }
-            for (std::size_t turn = 0; turn < kRecordsOfThread; ++turn) {
-                core::Option<SampleBuilt> held =
-                    links.at(core::Index<kRecordsOfThread>::check(turn).expect("a turn of the thread")).built();
-                is_sound = is_sound && held.is_some()
-                        && table.view().at(std::move(held).expect("a built record"))->value
-                               == value_of(turn * kThreads + thread);
-            }
-            return is_sound;
-        };
+        return [&table, thread] noexcept { return table.build_records(thread); };
     };
     ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
     auto const values =

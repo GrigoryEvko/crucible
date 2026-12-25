@@ -20,6 +20,8 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/os/ThreadTasks.h>
+#include <foundation/Transfer.h>
+#include <foundation/core/TypeParts.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/PageSource.h>
 
@@ -202,22 +204,38 @@ void second_resume_dies_at_its_edge(TestRunnerCtx const& test) {
     pass(test, "  second_resume_dies_at_its_edge: PASSED\n");
 }
 
+// Builds the record of the index and runs kLives lives on it.  True when the
+// record counts each life and is free after the last one.
+[[nodiscard]] bool run_lives_on(Table const& table, std::size_t index) noexcept {
+    SampleBuilt const built = build_at(table, index);
+    alloc::RecordView<Sample, SampleTag> const view = table.view();
+    for (std::size_t life = 0; life < kLives; ++life) {
+        run_one_life(view, built);
+    }
+    alloc::LiveGeneration const lives{core::wrapping_narrow<std::uint32_t>(kLives)};
+    return view.at(built)->live_generation() == lives && view.at(built)->cell.is_in<Free>();
+}
+
+// The table that two threads share, over a reservation of its own.  A body of a
+// thread door captures no object that can keep a borrow of a caller (the stores of
+// a body of fixy/os/ThreadTasks.h), and a reservation holds an address.  This
+// class owns both objects, and no door of it takes or gives a borrow, which the
+// compiler checks (synchronized_by_proof of foundation/core/TypeParts.h).
+class[[= ::foundation::transfer::synchronized{}]][[= core::synchronized_by_proof{}]] SharedTable final {
+    os::Reservation reservation_ = fresh_reservation();
+    Table const table_{reservation_, place_of_test()};
+
+public:
+    [[nodiscard]] bool run_lives(std::size_t index) const noexcept { return run_lives_on(table_, index); }
+};
+
 // Each thread builds the record of its own index, the records 0 and 1 side by
 // side, and runs its lives on it.  A Built is not sendable, so each thread
 // builds its own and reads its record after its last life.
 void two_threads_run_lives_on_disjoint_records(TestRunnerCtx const& test) {
-    os::Reservation reservation = fresh_reservation();
-    Table const table{reservation, place_of_test()};
+    SharedTable const table{};
     auto const lives_of = [&table](std::size_t index) noexcept {
-        return [&table, index]() noexcept {
-            SampleBuilt const built = build_at(table, index);
-            alloc::RecordView<Sample, SampleTag> const view = table.view();
-            for (std::size_t life = 0; life < kLives; ++life) {
-                run_one_life(view, built);
-            }
-            alloc::LiveGeneration const lives{core::wrapping_narrow<std::uint32_t>(kLives)};
-            return view.at(built)->live_generation() == lives && view.at(built)->cell.is_in<Free>();
-        };
+        return [&table, index]() noexcept { return table.run_lives(index); };
     };
     ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
     auto const values = ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, lives_of(0), lives_of(1))

@@ -7056,6 +7056,10 @@ fixy_neg_compile_test(neg_pool_host_run_gives_back_its_worker
 fixy_neg_compile_test(neg_pool_run_gives_back_its_worker
   "no matching function for call to .run_worker_pool"
   "PoolRunBody")
+# The store gate of run_beside_each reads the captures of the body of the pool.
+fixy_neg_compile_test(neg_pool_run_stores_a_ref_in_a_cell
+  "use of deleted function .void fixy::thread::run_beside_each\\("
+  "run_beside_each: a body or a continuation of a thread door can store a borrow of its own frame")
 
 # test_sleep_roster runs the sleep and the wake of a roster of workers: no
 # lost wake in races of posts against four workers, a planted poster that
@@ -10651,6 +10655,27 @@ fixy_neg_compile_test(neg_dispatch_window_flag_private
 fixy_neg_compile_test(neg_thread_run_joined_one_body_two_times
   "neg_thread_run_joined_one_body_two_times\\.cpp:[0-9]+:[0-9]+: error: use of deleted function .void fixy::thread::run_joined"
   "run_joined takes each body by move, so that two bodies are two objects")
+# A body or a continuation of a thread door stores no borrow of its own frame in
+# an object of the caller, which reads the object after that frame ended.  The
+# closure check admits each of these, so only the store gate refuses them.
+fixy_neg_compile_test(neg_thread_run_joined_stores_a_view_in_a_lent_run
+  "use of deleted function .void fixy::thread::run_joined\\("
+  "run_joined: a body or a continuation of a thread door can store a borrow of its own frame")
+fixy_neg_compile_test(neg_thread_run_joined_stores_a_ref_in_a_lent_cell
+  "use of deleted function .void fixy::thread::run_joined\\("
+  "run_joined: a body or a continuation of a thread door can store a borrow of its own frame")
+fixy_neg_compile_test(neg_thread_run_beside_stores_a_ref_in_a_cell
+  "use of deleted function .void fixy::thread::run_beside\\("
+  "run_beside: a body or a continuation of a thread door can store a borrow of its own frame")
+fixy_neg_compile_test(neg_thread_run_beside_continuation_stores_a_view
+  "use of deleted function .void fixy::thread::run_beside\\("
+  "run_beside: a body or a continuation of a thread door can store a borrow of its own frame")
+fixy_neg_compile_test(neg_thread_run_beside_each_stores_a_ref_in_a_cell
+  "use of deleted function .void fixy::thread::run_beside_each\\("
+  "run_beside_each: a body or a continuation of a thread door can store a borrow of its own frame")
+fixy_neg_compile_test(neg_thread_run_beside_each_continuation_stores_a_ref
+  "use of deleted function .void fixy::thread::run_beside_each\\("
+  "run_beside_each: a body or a continuation of a thread door can store a borrow of its own frame")
 # A Box owns the object of its argument, so a Box of a class that the unit
 # only declares holds no property, and no door moves it to another thread.
 fixy_neg_compile_test(neg_thread_run_beside_moves_a_box_of_a_declared_class

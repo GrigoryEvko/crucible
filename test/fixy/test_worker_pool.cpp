@@ -415,12 +415,28 @@ void test_a_pool_of_the_caller_alone() {
     ::fixy::check::pass(kTestRunner, "  a pool of the caller alone runs each join inline\n");
 }
 
+// A body that a const call runs can hold a View by value, and a body that writes
+// its own state runs too (run_worker_pool).
+void test_a_body_holds_a_view_or_a_state() {
+    ::fixy::FixedArray<std::uint64_t, 4> const numbers{1u, 2u, 3u, 4u};
+    std::uint64_t const sum = run_pool(2, [held = numbers.view()](Worker&) noexcept {
+        std::uint64_t total = 0;
+        for (std::uint64_t const number : held)
+            total += number;
+        return total;
+    });
+    std::uint64_t const count = run_pool(2, [calls = std::uint64_t{0}](Worker&) mutable noexcept { return ++calls; });
+    CRUCIBLE_FATAL_INVARIANT(sum == 10 && count == 1);
+    ::fixy::check::pass(kTestRunner, "  a body holds a View by value, and a mutable body writes its state\n");
+}
+
 }  // namespace
 
 int main() {
     ::fixy::check::pass(kTestRunner, "test_worker_pool:\n");
     static_cast<void>(kSnapshot);
     test_a_pool_of_the_caller_alone();
+    test_a_body_holds_a_view_or_a_state();
     test_a_join_returns_after_its_own_b();
     test_a_join_returns_after_a_late_thief();
     test_a_cancelled_loop_returns_after_a_late_thief();

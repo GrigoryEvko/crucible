@@ -3121,6 +3121,10 @@ private:
     ::fixy::thread::OwnerThread<BackgroundThread> thread_{};
 };
 
+// The thread of one call of run_in_row_beside (the definition below).
+template <::foundation::brand::IsBrand Scope, class Continuation>
+class InRowRun;
+
 // The handle of the owner of a BackgroundThread while no pipeline runs (the
 // owner of a thread).  The frame door gives the first one, and stop() of a
 // Running handle gives the next one.  So one handle of a thread lives at a time.
@@ -3140,6 +3144,13 @@ class [[nodiscard]][[= ::foundation::linear::authority{}]][[= ::foundation::tran
     [[nodiscard]] BackgroundThread& held_() const noexcept {
         return *::fixy::Option<::fixy::Ref<BackgroundThread>>{thread_}.expect(
             "a Stopped handle that a move took opens no door");
+    }
+
+    // The run of the pipeline for InRowRun, on the thread of the context.
+    template <::foundation::brand::IsBrand, class>
+    friend class InRowRun;
+    static void run_pipeline_(PipelineCtx const& ctx, BackgroundThread& thread) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        thread.run_in_row_(ctx);
     }
 
 public:
@@ -3239,29 +3250,81 @@ public:
     // continuation, the door signals the stop of the run and joins its thread.
     // So the handle is there after the call, and no other thread has it.  The
     // continuation captures no BackgroundThread and no handle, so no door of the
-    // handle opens inside.  A start that the host refuses is the error.
+    // handle opens inside, and it stores no borrow outside the call (the stores
+    // of a body of fixy/os/ThreadTasks.h).  A start that the host refuses is the
+    // error.
     template <class Ctx, class Continuation>
         requires ::foundation::effects::CtxAdmits<Ctx, run_required_row> && ::fixy::thread::CtxStartsThreads<Ctx>
               && std::is_nothrow_invocable_v<Continuation&&, BackgroundThread const&>
     [[nodiscard]] auto run_in_row_beside(Ctx const& ctx, ::fixy::thread::ThreadOptions const& options,
                                          Continuation continuation) & noexcept CRUCIBLE_NO_THREAD_SAFETY {
-        static_assert(!reaches_background_thread_(^^Continuation),
+        constexpr bool reaches_a_thread = reaches_background_thread_(^^Continuation);
+        static_assert(!reaches_a_thread,
                       "run_in_row_beside: a capture of the continuation reaches a BackgroundThread, such as a handle "
                       "of it.  The continuation gets the thread that it shares with the run");
-        BackgroundThread& thread = held_();
-        // The body is the entry of a pipeline thread, as the entry of start_
-        // is: it takes the background context of its thread from the door, so
-        // no context crosses from the caller.
-        auto run = [&thread]() noexcept {
-            const PipelineCtx bg{
-                ::foundation::effects::host::BackgroundOwner::mint_background_context<PipelineThread>()};
-            thread.run_in_row_(bg);
-        };
-        auto beside = [&thread, owned = std::move(continuation)]() mutable noexcept {
-            std::move(owned)(static_cast<BackgroundThread const&>(thread));
-            thread.request_stop_();
-        };
-        return ::fixy::thread::run_beside(ctx, options, std::move(run), std::move(beside));
+        if constexpr (reaches_a_thread) {
+            // A continuation that the reach walk refuses gives that one error.
+            return ::fixy::Unit{};
+        } else {
+            using Run = InRowRun<Scope, Continuation>;
+            Run const in_row{*this};
+            // The body is the entry of a pipeline thread, as the entry of start_
+            // is: it takes the background context of its thread from the door, so
+            // no context crosses from the caller.
+            auto run = [&in_row]() noexcept {
+                const PipelineCtx bg{
+                    ::foundation::effects::host::BackgroundOwner::mint_background_context<PipelineThread>()};
+                in_row.run_pipeline(bg);
+            };
+            auto beside = [&in_row, turn = typename Run::Turn{std::move(continuation)}]() mutable noexcept {
+                in_row.run_continuation(std::move(turn));
+            };
+            return ::fixy::thread::run_beside(ctx, options, std::move(run), std::move(beside));
+        }
+    }
+};
+
+// The thread of one call of run_in_row_beside, which the two parts of the call
+// capture by reference.  The handle opens it, no door can keep a borrow of its
+// caller in the thread, and no door gives the thread out.  The compiler checks
+// that (synchronized_by_proof of foundation/core/TypeParts.h).  So the store gate
+// of run_beside reads no part of the thread.
+template <::foundation::brand::IsBrand Scope, class Continuation>
+class[[= ::foundation::transfer::synchronized{}]][[= ::foundation::core::synchronized_by_proof{}]] InRowRun final {
+    BackgroundThread& thread_;
+
+public:
+    // The handle that proves the owner of the thread.  The alias ties the handle
+    // to this class (the proof of a door of foundation/Transfer.h).
+    using handle_type = BackgroundThread::Stopped<Scope>;
+
+    // The one call of the continuation.  The part on the caller owns it, so the
+    // store gate reads the captures of the continuation there.
+    class[[= ::foundation::linear::authority{}]] Turn final {
+        friend handle_type;
+        friend class InRowRun;
+
+        explicit Turn(Continuation&& continuation) noexcept : continuation_{std::move(continuation)} {}
+
+        Continuation continuation_;
+
+    public:
+        Turn(Turn&& other) noexcept : continuation_{std::move(other.continuation_)} {}
+        Turn(Turn const&) = delete("a continuation runs one time");
+        Turn& operator=(Turn const&) = delete("a turn holds one continuation");
+    };
+
+    explicit InRowRun(handle_type const& handle) noexcept : thread_{handle.held_()} {}
+    InRowRun(InRowRun const&) = delete("the run stays in the frame of its door");
+    InRowRun& operator=(InRowRun const&) = delete("the run names one thread");
+
+    // Runs the pipeline on the calling thread, the pipeline thread of the context.
+    void run_pipeline(PipelineCtx const& ctx) const noexcept { handle_type::run_pipeline_(ctx, thread_); }
+
+    // Calls the continuation on the caller, and then signals the stop.
+    void run_continuation(Turn&& turn) const noexcept {
+        std::move(turn.continuation_)(static_cast<BackgroundThread const&>(thread_));
+        thread_.signal_stop();
     }
 };
 

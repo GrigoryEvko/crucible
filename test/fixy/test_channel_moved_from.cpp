@@ -384,16 +384,18 @@ void owner_end_moved_by_failed_try() {
     }
 }
 
-// A callee moves the OwnerEnd out, a thread pushes through the target, and the
-// caller pushes under the old name at the same time.  Two threads would write
-// bottom, and a push of one would overwrite the cell and the bottom of the
-// other.
+// A callee moves the OwnerEnd out, and a thread pushes through the target.  At
+// the same time the caller pushes through an end that a second move took from
+// the empty source.  The continuation owns that end, because the thread door
+// refuses a borrow of an end there (the stores of a body of
+// fixy/os/ThreadTasks.h).  If a move left its source bound, two threads would
+// write bottom, and a push of one would overwrite the cell and the bottom of the
+// other.  owner_end_moved_through_callee pushes under the old name itself.
 void owner_end_second_writer_on_two_threads() {
     Deque deque{};
     auto ends = c::mint_chase_lev_ends(deque);
     DequeOwner moved = take_through_reference(ends.owner);
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[owner-end-second-writer-threads]: a use of a moved-from channel handle aborts")
-    auto const old_name = ::foundation::core::to(ends.owner);
     ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
     auto values = ::fixy::thread::run_beside(
                       ctx, ::fixy::thread::ThreadOptions{},
@@ -406,16 +408,16 @@ void owner_end_second_writer_on_two_threads() {
                           ::foundation::linear::drop(std::move(handle));
                           return pushed;
                       },
-                      [old_name]() noexcept {
+                      [source = std::move(ends.owner)]() mutable noexcept {
                           std::uint64_t pushed = 0;
                           for (std::uint64_t item = 0; item < kDequeItems; ++item) {
-                              if (old_name->push_bottom(item).is_ok()) ++pushed;
+                              if (source.push_bottom(item).is_ok()) ++pushed;
                           }
+                          ::foundation::linear::drop(std::move(source));
                           return pushed;
                       })
                       .expect("the thread door starts the thread that pushes");
     static_cast<void>(values);
-    ::foundation::linear::drop(std::move(ends.owner));
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 }
 

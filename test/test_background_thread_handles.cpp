@@ -25,7 +25,10 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/os/ThreadTasks.h>
+#include <foundation/Linear.h>
 #include <foundation/Platform.h>
+#include <foundation/Transfer.h>
+#include <foundation/core/TypeParts.h>
 #include <foundation/effects/Effect.h>
 
 #include "trace_rig.h"
@@ -145,6 +148,46 @@ void check_empty_handles(Stopped stopped) noexcept {
     check_empty_door_ends_the_process(stopped, EmptyDoor::run_on_publish_stage_of_running, kEmptyRunning);
 }
 
+template <class Stopped>
+void check_flush_beside_a_frame(TraceRig& rig, BackgroundThread const& bt, Stopped stopped) noexcept;
+
+// The loan of a thread to its FlushedThread.  Only the check of the flush makes
+// one, so no body of a thread door gives a FlushedThread a borrow.
+class[[= ::foundation::linear::authority{}]] FlushLoan final {
+    template <class Stopped>
+    friend void check_flush_beside_a_frame(TraceRig& rig, BackgroundThread const& bt, Stopped stopped) noexcept;
+    friend class FlushedThread;
+
+    explicit FlushLoan(BackgroundThread const& thread) noexcept : thread_{thread} {}
+
+    BackgroundThread const& thread_;
+
+public:
+    FlushLoan(FlushLoan const&) = delete("the loan of a thread stays in the frame of its check");
+    FlushLoan& operator=(FlushLoan const&) = delete("the loan of a thread names one thread");
+};
+
+// The name of a thread for a body of run_beside, which captures no object that
+// can keep a borrow of the body (the stores of a body of fixy/os/ThreadTasks.h).
+// The one door that takes a borrow takes it through the closed loan, and the
+// compiler checks that (synchronized_by_proof of foundation/core/TypeParts.h).
+class[[= ::foundation::transfer::synchronized{}]][[= ::foundation::core::synchronized_by_proof{}]] FlushedThread final {
+    BackgroundThread const& thread_;
+
+public:
+    using loan_type = FlushLoan;
+
+    explicit FlushedThread(FlushLoan&& loan) noexcept : thread_{loan.thread_} {}
+    FlushedThread(FlushedThread const&) = delete("the name of a flushed thread stays in the frame of its check");
+    FlushedThread& operator=(FlushedThread const&) = delete("the name of a flushed thread names one thread");
+
+    // True when a flush comes back with the refusal that no pipeline runs.
+    [[nodiscard]] bool refuses_a_flush() const noexcept {
+        return thread_.flush(kTest).is_err_and(
+            [](crucible::FlushRefusal why) noexcept { return why == crucible::FlushRefusal::pipeline_stopped; });
+    }
+};
+
 // A frame is no run of the pipeline, so a flush of a second thread beside it
 // does not wait for its end.  The ring holds an op that no pipeline reads.
 template <class Stopped>
@@ -154,13 +197,12 @@ void check_flush_beside_a_frame(TraceRig& rig, BackgroundThread const& bt, Stopp
     CRUCIBLE_TEST_ASSERT(kTest, rig.append_entry(entry, MetaIndex::none()));
     ::fixy::Atomic<bool> is_held{false};
     ::fixy::Atomic<bool> has_returned{false};
-    auto flush = [&bt, &is_held, &has_returned]() noexcept {
+    FlushedThread const flushed{FlushLoan{bt}};
+    auto flush = [&flushed, &is_held, &has_returned]() noexcept {
         while (!is_held.load_acquire()) {
             CRUCIBLE_SPIN_PAUSE;
         }
-        CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_err_and([](crucible::FlushRefusal why) noexcept {
-            return why == crucible::FlushRefusal::pipeline_stopped;
-        }));
+        CRUCIBLE_TEST_ASSERT(kTest, flushed.refuses_a_flush());
         has_returned.store_release(true);
     };
     auto hold = [&stopped, &is_held, &has_returned]() noexcept {

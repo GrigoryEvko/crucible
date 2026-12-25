@@ -244,11 +244,26 @@
 //     the call, and the join orders that write before the read of the
 //     caller.  The call then gives a Record of the value of each body, in the
 //     order of the bodies, with Unit for a body that gives nothing.  When no
-//     body gives a value, the call gives Unit.  So a body gives its result
-//     back and writes no state of its caller.  A value crosses from the
-//     thread of its body to the caller, so it is Sendable, and it holds no
-//     borrow.  The slot takes the value by an assignment of an Option, so a
-//     linear value is refused.
+//     body gives a value, the call gives Unit.  So a body needs no slot of
+//     its caller for its result.  A value crosses from the thread of its body
+//     to the caller, so it is Sendable, and it holds no borrow.  The slot
+//     takes the value by an assignment of an Option, so a linear value is
+//     refused.
+//
+// Stores of a body
+//     A body can write an object of its caller that it captures, where the
+//     closure check admits the capture (the closure of a body).  It stores no
+//     borrow there.  The stack of its thread ends before the call returns, so
+//     a borrow of an object of the body would dangle in the object of the
+//     caller.  A continuation runs in a frame that also ends before the call
+//     returns.  So run_joined, run_beside and run_beside_each refuse a body
+//     and a continuation with a capture that can keep a borrow
+//     (StoresNoBorrowOutside of foundation/core/CaptureStore.h), as each frame
+//     door does.  A deleted twin of each door gives the reason.  The check
+//     reads types and not stores, so it also refuses a capture by reference of
+//     a large object that holds a borrow.  Such a body captures the parts that
+//     it uses, or it calls the object through a class whose doors take no
+//     borrow (synchronized_by_proof of foundation/core/TypeParts.h).
 //
 // Closure of a body
 //     run_joined checks each body with check_closure of foundation/Closure.h,
@@ -339,6 +354,7 @@
 #include <foundation/core/AllocTag.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/CallRef.h>
+#include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
 #include <foundation/core/Frame.h>
@@ -902,6 +918,35 @@ inline constexpr ::foundation::closure::DoorPolicy joined_sole_policy{::foundati
 inline constexpr ::foundation::closure::DoorPolicy joined_concurrent_policy{
     ::foundation::closure::Crossing::ConcurrentThreads, ::foundation::closure::QttGrade::One, false};
 
+// The policy of each body of a call of run_joined with a count of bodies.
+template <std::size_t BodyCount>
+inline constexpr ::foundation::closure::DoorPolicy joined_policy_v =
+    BodyCount == 1 ? joined_sole_policy : joined_concurrent_policy;
+
+// A body that stores a borrow outside the call of its door, and that the
+// closure check admits under the policy (the stores of a body).  A body that the
+// closure check refuses is none, so its one error is the verdict of that check,
+// which names the capture.
+template <typename Body, ::foundation::closure::DoorPolicy Policy>
+concept StoringThreadBody = (!::foundation::core::StoresNoBorrowOutside<Body>)
+                         && ::foundation::closure::check_closure(^^Body, Policy, "").is_admitted();
+
+// The two parts of a call beside the caller store no borrow outside it (the
+// stores of a body): the body under the policy of its door, and the
+// continuation, which takes no closure check.
+template <typename Body, ::foundation::closure::DoorPolicy Policy, typename Continuation>
+concept BesidePartsStoreNoBorrow =
+    (!StoringThreadBody<Body, Policy>) && ::foundation::core::StoresNoBorrowOutside<Continuation>;
+
+// The end of the reason of the deleted twin of a thread door whose body or
+// continuation stores a borrow outside the call.  Each twin puts the name of its
+// door before it.
+#define CRUCIBLE_STORING_THREAD_BODY_REFUSAL                                                                        \
+    "a body or a continuation of a thread door can store a borrow of its own frame in an object that outlives the " \
+    "call.  Capture that object by a const reference, or capture only the part that the body writes.  For a class " \
+    "with private members, call it through a class that states synchronized_by_proof{} (StoresNoBorrowOutside of "  \
+    "foundation/core/CaptureStore.h)"
+
 // The policy of a body of run_joined_raw_probe (the raw probe): the policy
 // of sibling bodies, with no transfer fact of a field.
 inline constexpr ::foundation::closure::DoorPolicy raw_probe_policy{::foundation::closure::Crossing::ConcurrentThreads,
@@ -938,12 +983,11 @@ consteval void check_raw_probe_body_() noexcept {
 template <typename Ctx, typename... Bodies, ::foundation::brand::IsBrand Site = CRUCIBLE_SCOPE_BRAND>
     requires(!NamesABodyAsAnLvalue<Bodies...>) && CtxStartsThreads<Ctx> && (sizeof...(Bodies) > 0)
          && JoinedBodies<Ctx, Site, Bodies...>
+         && ((!StoringThreadBody<Bodies, joined_policy_v<sizeof...(Bodies)>>) && ...)
 [[nodiscard]] ::foundation::core::scope_result_t<
     Site, ::foundation::core::Result<joined_values_t<Ctx, Site, Bodies...>, start_error_t<Bodies...>>>
 run_joined(Ctx const& ctx, ThreadOptions const& options, Bodies&&... bodies) noexcept {
-    constexpr ::foundation::closure::DoorPolicy policy =
-        sizeof...(Bodies) == 1 ? joined_sole_policy : joined_concurrent_policy;
-    (detail::check_joined_body_<policy, Bodies>(), ...);
+    (detail::check_joined_body_<joined_policy_v<sizeof...(Bodies)>, Bodies>(), ...);
     return detail::run_joined_<Ctx, Site>(ctx, options, std::index_sequence_for<Bodies...>{},
                                           static_cast<Bodies&&>(bodies)...);
 }
@@ -955,6 +999,15 @@ template <typename Ctx, typename... Bodies>
 void run_joined(Ctx const& /*ctx*/, ThreadOptions const& /*options*/, Bodies&&... /*bodies*/) =
     delete("run_joined takes each body by move, so that two bodies are two objects: write the lambda in the call, or "
            "pass std::move(body)");
+
+// A call with a body that stores a borrow outside it binds to this overload, so
+// the refusal gives its reason (the stores of a body).  The overload tests no
+// call of a body.
+template <typename Ctx, typename... Bodies>
+    requires(!NamesABodyAsAnLvalue<Bodies...>)
+             && CtxStartsThreads<Ctx> && (StoringThreadBody<Bodies, joined_policy_v<sizeof...(Bodies)>> || ...)
+void run_joined(Ctx const& /*ctx*/, ThreadOptions const& /*options*/,
+                Bodies&&... /*bodies*/) = delete("run_joined: " CRUCIBLE_STORING_THREAD_BODY_REFUSAL);
 
 namespace detail {
 
@@ -1060,6 +1113,7 @@ template <typename Ctx, typename Body, typename Continuation, typename... Refuse
           ::foundation::brand::IsBrand Site = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && (!NamesABodyAsAnLvalue<Body>)
          && CtxStartsThreads<Ctx> && JoinedBody<Body, body_context_t<Ctx, Site, 0>> && BesideContinuation<Continuation>
+         && BesidePartsStoreNoBorrow<Body, beside_caller_policy, Continuation>
 [[nodiscard]] ::foundation::core::scope_result_t<
     Site, ::foundation::core::Result<beside_values_t<Ctx, Site, Body, Continuation>, start_error_t<Body, Continuation>>>
 run_beside(Ctx const& ctx, ThreadOptions const& options, Body&& body, Continuation continuation) noexcept {
@@ -1077,6 +1131,14 @@ template <typename Ctx, typename Body, typename Continuation>
 void run_beside(Ctx const& /*ctx*/, ThreadOptions const& /*options*/, Body&& /*body*/,
                 Continuation /*continuation*/) = delete("run_beside takes its body by move: write the lambda in the "
                                                         "call, or pass std::move(body)");
+
+// A call with a body or a continuation that stores a borrow outside it binds to
+// this overload, so the refusal gives its reason (the stores of a body).
+template <typename Ctx, typename Body, typename Continuation>
+    requires(!NamesABodyAsAnLvalue<Body>)
+             && CtxStartsThreads<Ctx> && (!BesidePartsStoreNoBorrow<Body, beside_caller_policy, Continuation>)
+void run_beside(Ctx const& /*ctx*/, ThreadOptions const& /*options*/, Body&& /*body*/,
+                Continuation /*continuation*/) = delete("run_beside: " CRUCIBLE_STORING_THREAD_BODY_REFUSAL);
 
 // The index of the thread of a body of run_beside_each, from 0 to the count
 // less one (the thread beside the caller).
@@ -1126,9 +1188,17 @@ void run_beside_each_body_(::foundation::core::ErasedAddress frame) noexcept {
 // before the door.
 template <typename Ctx, std::size_t Bound, typename Body, typename Continuation>
     requires CtxStartsThreads<Ctx> && BesideEachBody<Body> && BesideContinuation<Continuation>
+          && BesidePartsStoreNoBorrow<Body, beside_each_policy, Continuation>
 [[nodiscard]] ::foundation::core::Result<detail::beside_result_t_<Continuation>, start_error_t<Continuation>>
 run_beside_each(Ctx const& ctx, ThreadOptions const& options, ::foundation::core::Index<Bound> count, Body body,
                 Continuation continuation) noexcept;
+
+// A call with a body or a continuation that stores a borrow outside it binds to
+// this overload, so the refusal gives its reason (the stores of a body).
+template <typename Ctx, std::size_t Bound, typename Body, typename Continuation>
+    requires CtxStartsThreads<Ctx> && (!BesidePartsStoreNoBorrow<Body, beside_each_policy, Continuation>)
+void run_beside_each(Ctx const& ctx, ThreadOptions const& options, ::foundation::core::Index<Bound> count, Body body,
+                     Continuation continuation) = delete("run_beside_each: " CRUCIBLE_STORING_THREAD_BODY_REFUSAL);
 
 }  // namespace fixy::thread
 
@@ -1145,6 +1215,7 @@ class ThreadTasksFrameKeyDoor final : ::foundation::NoObject<ThreadTasksFrameKey
     template <typename Ctx, std::size_t Bound, typename Body, typename Continuation>
         requires ::fixy::thread::CtxStartsThreads<Ctx> && ::fixy::thread::BesideEachBody<Body>
               && ::fixy::thread::BesideContinuation<Continuation>
+              && ::fixy::thread::BesidePartsStoreNoBorrow<Body, ::fixy::thread::beside_each_policy, Continuation>
     friend auto ::fixy::thread::run_beside_each(Ctx const& ctx, ::fixy::thread::ThreadOptions const& options,
                                                 ::foundation::core::Index<Bound> count, Body body,
                                                 Continuation continuation) noexcept
@@ -1168,6 +1239,7 @@ namespace fixy::thread {
 // join for each thread, and a frame that holds Bound tasks.
 template <typename Ctx, std::size_t Bound, typename Body, typename Continuation>
     requires CtxStartsThreads<Ctx> && BesideEachBody<Body> && BesideContinuation<Continuation>
+          && BesidePartsStoreNoBorrow<Body, beside_each_policy, Continuation>
 [[nodiscard]] ::foundation::core::Result<detail::beside_result_t_<Continuation>, start_error_t<Continuation>>
 run_beside_each(Ctx const& ctx, ThreadOptions const& options, ::foundation::core::Index<Bound> count, Body body,
                 Continuation continuation) noexcept {

@@ -1678,12 +1678,22 @@ struct ScopedPoolRun final : ::foundation::NoObject<ScopedPoolRun> {
 // one time with the options, and the call joins them before it returns (the
 // plan).  Complexity: one start and one join for each worker after the first.
 // The pool of the call holds no caller slot: the caller is worker 0.
+//
+// The door lends the body to the continuation of run_beside_each by reference,
+// so the store gate of that door reads the captures of the body (the stores of
+// a body of fixy/os/ThreadTasks.h).  A body that a const call runs goes in as a
+// const object.  No call then writes a View that it holds by value, so the gate
+// admits such a View.
 template <std::size_t MaxWorkers, class Ctx, class Body>
     requires CtxRunsWorkerPool<Ctx> && PoolRunBody<std::remove_reference_t<Body>, PoolWorker<MaxWorkers, 0>>
 [[nodiscard]] auto run_worker_pool(Ctx const& ctx, ::fixy::thread::ThreadOptions const& options,
                                    WorkerPlan<MaxWorkers> const& plan, Body&& body) noexcept {
     ::foundation::linear::lend_kept(body);
-    return detail::ScopedPoolRun::run<MaxWorkers>(ctx, options, plan, body);
+    if constexpr (PoolRunBody<std::remove_reference_t<Body> const, PoolWorker<MaxWorkers, 0>>) {
+        return detail::ScopedPoolRun::run<MaxWorkers>(ctx, options, plan, std::as_const(body));
+    } else {
+        return detail::ScopedPoolRun::run<MaxWorkers>(ctx, options, plan, body);
+    }
 }
 
 }  // namespace fixy::concurrent
