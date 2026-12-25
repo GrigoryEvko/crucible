@@ -74,6 +74,7 @@ namespace fixy::concurrent {
 inline constexpr ::foundation::closure::DoorPolicy join_half_policy{
     .crossing = ::foundation::closure::Crossing::JoinedHalves,
     .calls = ::foundation::closure::QttGrade::One,
+    .stores = ::foundation::closure::BodyStores::Refused,
 };
 
 // The policy of a body of a grain, of a map of a reduce and of the job of a
@@ -84,12 +85,15 @@ inline constexpr ::foundation::closure::DoorPolicy join_half_policy{
 inline constexpr ::foundation::closure::DoorPolicy pool_grain_policy{
     .crossing = ::foundation::closure::Crossing::ConcurrentThreads,
     .calls = ::foundation::closure::QttGrade::Omega,
+    .stores = ::foundation::closure::BodyStores::Refused,
     .calls_one_object_concurrently = true,
 };
 
 // A body of an erased job: it takes an Arg by reference, does not throw,
 // gives no value, which the thunk of the job would drop, and passes the
-// closure check of a half of a join.
+// closure check of a half of a join.  The check reads the body as an object that
+// ends with its one run.  The slot moves no body, so a door binds an object of its
+// own frame that nobody else reads, as join does.
 template <class Body, class Arg>
 concept ErasableJobBody = ::foundation::linear::LentNothrowCall<Body&, Arg&>
                        && std::is_void_v<::foundation::linear::lent_result_t<Body&, Arg&>> && !std::is_const_v<Body>
@@ -186,12 +190,12 @@ private:
 // A body of a shared job: the members of a call call the one object at the
 // same time through a const reference, so it takes an Arg by reference
 // through a const reference, does not throw, gives no value, and passes the
-// closure check of a body of a grain.
+// closure check of a body of a grain, as the const object that the slot calls.
 template <class Body, class Arg>
 concept SharedJobBody =
     ::foundation::linear::LentNothrowCall<Body const&, Arg&>
     && std::is_void_v<::foundation::linear::lent_result_t<Body const&, Arg&>> && !std::is_const_v<Body>
-    && ::foundation::closure::check_closure(^^Body, pool_grain_policy, "SharedJobSlot::bind").is_admitted();
+    && ::foundation::closure::check_closure(^^Body const&, pool_grain_policy, "SharedJobSlot::bind").is_admitted();
 
 // The slot of the job of one grain loop (the slot).  Each member of the call
 // runs the one job through a const reference.

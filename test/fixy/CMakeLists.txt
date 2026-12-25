@@ -6948,6 +6948,46 @@ fixy_neg_compile_test(neg_pool_grain_writes_a_plain_int
 fixy_neg_compile_test(neg_pool_reduce_map_writes_a_plain_int
   "static assertion failed: reduce_grains: the body captures .written."
   "a write through this reference that is not const races")
+# Rule 11 of foundation/Closure.h: a body of a door of the pool stores no borrow
+# of its own frame in an object of its caller.  Each cell of these fixtures is
+# atomic, so no race rule refuses it.
+fixy_neg_compile_test(neg_pool_join_half_stores_a_ref
+  "static assertion failed: join: the body captures .cell."
+  "The body can store a borrow of its own frame in this object")
+fixy_neg_compile_test(neg_pool_join_far_half_stores_a_ref
+  "static assertion failed: join: the body captures .cell."
+  "The body can store a borrow of its own frame in this object")
+fixy_neg_compile_test(neg_pool_grain_stores_a_ref
+  "static assertion failed: for_each_grain: the body captures .cell."
+  "The body can store a borrow of its own frame in this object")
+fixy_neg_compile_test(neg_pool_named_grain_keeps_a_ref
+  "static assertion failed: for_each_grain: the body captures .kept."
+  "The body can store a borrow of its own frame in this object")
+fixy_neg_compile_test(neg_pool_span_stores_a_ref
+  "static assertion failed: for_each_span: the body captures .cell."
+  "The body can store a borrow of its own frame in this object")
+fixy_neg_compile_test(neg_pool_reduce_map_stores_a_ref
+  "static assertion failed: reduce_grains: the body captures .cell."
+  "The body can store a borrow of its own frame in this object")
+fixy_neg_compile_test(neg_pool_reduce_map_keeps_a_ref
+  "static assertion failed: reduce_grains: the body captures .kept."
+  "The body can store a borrow of its own frame in this object")
+fixy_neg_compile_test(neg_pool_host_run_stores_a_ref
+  "static assertion failed: PoolHost::run: the body captures .cell."
+  "The body can store a borrow of its own frame in this object")
+fixy_neg_compile_test(neg_pool_host_run_keeps_a_view_between_runs
+  "static assertion failed: PoolHost::run: the body captures .kept."
+  "The body can store a borrow of its own frame in this object")
+# A run moves no body, so std::move leaves the object with its caller.
+fixy_neg_compile_test(neg_pool_host_run_of_a_moved_class_keeps_a_view
+  "static assertion failed: PoolHost::run: the body captures .kept."
+  "The body can store a borrow of its own frame in this object")
+fixy_neg_compile_test(neg_pool_host_run_of_a_moved_lambda_keeps_a_view
+  "static assertion failed: PoolHost::run: the body captures .kept."
+  "The body can store a borrow of its own frame in this object")
+fixy_neg_compile_test(neg_shared_job_body_keeps_a_ref
+  "no matching function for call to .*bind"
+  "SharedJobBody")
 fixy_neg_compile_test(neg_pool_grain_owns_a_mutable_cache
   "static assertion failed: for_each_grain: the body captures .cache."
   "Shareable")
@@ -6987,6 +7027,12 @@ fixy_neg_compile_test(neg_erased_job_body_throws
 fixy_test(test_worker_pool)
 set_tests_properties(test_worker_pool PROPERTIES PROCESSORS 8)
 target_compile_definitions(test_worker_pool PRIVATE TWO_PACKAGE_SYSFS_ROOT="${CRUCIBLE_TWO_PACKAGE_SYSFS_ROOT}")
+
+# test_stored_borrow_twins runs the right twins of the fixtures of
+# stored_borrow_rig.h: bodies of a grain, of a host and of a loop of shards that
+# hold a borrow and keep none of their own frame.
+fixy_test(test_stored_borrow_twins)
+set_tests_properties(test_stored_borrow_twins PROPERTIES PROCESSORS 2)
 
 # test_range_call runs the ranges of a grain loop: the takes of one range on
 # one thread and on four racing threads, and a mailbox of one ticket.
@@ -10463,6 +10509,17 @@ fixy_neg_compile_test(neg_spawn_grain_loop_named_cut_output
 fixy_neg_compile_test(neg_spawn_cut_loop_body_reads_a_capture
   "static assertion failed: for_each_cut: the body captures .read. \\(field __read"
   "Give the run to the door in windows\\(\\)")
+# A body of a parallel loop stores a Ref of its own local in an atomic cell of
+# its caller (rule 11 of foundation/Closure.h).
+fixy_neg_compile_test(neg_spawn_cut_loop_body_stores_a_ref
+  "static assertion failed: for_each_cut: the body captures .cell."
+  "The body can store a borrow of its own frame in this object")
+fixy_neg_compile_test(neg_spawn_grain_loop_body_stores_a_ref
+  "static assertion failed: for_each_grain_range: the body captures .cell."
+  "The body can store a borrow of its own frame in this object")
+fixy_neg_compile_test(neg_spawn_parallel_for_n_body_stores_a_ref
+  "static assertion failed: mint_parallel_for_n: the body captures .cell."
+  "The body can store a borrow of its own frame in this object")
 
 # The fourth part of the match of the reductions and their nets: the parallel
 # forms follow the tree plan and the scan plan of runs of some grains.  The
@@ -10682,11 +10739,14 @@ fixy_neg_compile_test(neg_thread_run_beside_continuation_stores_a_view
   "use of deleted function .void fixy::thread::run_beside\\("
   "run_beside: a body or a continuation of a thread door can store a borrow of its own frame")
 fixy_neg_compile_test(neg_thread_run_beside_each_stores_a_ref_in_a_cell
-  "use of deleted function .void fixy::thread::run_beside_each\\("
-  "run_beside_each: a body or a continuation of a thread door can store a borrow of its own frame")
+  "static assertion failed: run_beside_each: the body captures .cell."
+  "The body can store a borrow of its own frame in this object")
 fixy_neg_compile_test(neg_thread_run_beside_each_continuation_stores_a_ref
   "use of deleted function .void fixy::thread::run_beside_each\\("
   "run_beside_each: a body or a continuation of a thread door can store a borrow of its own frame")
+fixy_neg_compile_test(neg_thread_run_beside_each_body_keeps_a_ref
+  "static assertion failed: run_beside_each: the body captures .kept."
+  "The body can store a borrow of its own frame in this object")
 # A Box owns the object of its argument, so a Box of a class that the unit
 # only declares holds no property, and no door moves it to another thread.
 fixy_neg_compile_test(neg_thread_run_beside_moves_a_box_of_a_declared_class

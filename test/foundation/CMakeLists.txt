@@ -6441,6 +6441,19 @@ foundation_neg_compile_test(neg_closure_view_mut_at_concurrent_door
 foundation_neg_compile_test(neg_closure_borrow_at_escaping_door
   "static assertion failed: run_later: the body captures .values. \\(field values, type foundation::core::View<const int>\\)"
   "so a borrow dangles")
+foundation_neg_compile_test(neg_closure_policy_states_no_stores
+  "DoorPolicy: a policy states in its field stores what the door does"
+  "in .constexpr. expansion of .foundation::closure::refuse_unstated_stores"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression")
+# An answer that the policy itself shows as false stops the build too.
+foundation_neg_compile_test(neg_closure_policy_reaches_no_caller_beside
+  "DoorPolicy: the field stores says ReachesNoCaller, but the door does not escape"
+  "in .constexpr. expansion of .foundation::closure::check_closure"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression")
+foundation_neg_compile_test(neg_closure_policy_answer_is_no_enumerator
+  "DoorPolicy: the value of the field stores is no answer"
+  "in .constexpr. expansion of .foundation::closure::check_closure"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression")
 foundation_neg_compile_test(neg_closure_index_of_a_call_at_escaping_door
   "static assertion failed: run_later: the body captures .position. \\(field position, type foundation::core::BrandedIndex<"
   "The type names the brand of a call, and the door runs the body past the end of that call")

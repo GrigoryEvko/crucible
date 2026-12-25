@@ -1,0 +1,143 @@
+// The right twins of the fixtures of stored_borrow_rig.h: bodies that hold a
+// borrow and keep none of their own frame (rule 11 of foundation/Closure.h).
+//
+//   A grain reads a cell of its caller through a reference to const.
+//   A named body with a View runs on a host, because its call is const.
+//   A body of a loop of shards owns a Ref by value, also with independent parts.
+//   Each shard calls a copy of the body of its own, so it reads nothing that a
+//   shard before it left there.
+//   The one shard of a loop can have a body that does not copy.
+
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <fixy/concurrent/PoolHost.h>
+#include <fixy/concurrent/Spawn.h>
+
+#include <cstddef>
+
+#include "stored_borrow_rig.h"
+
+namespace {
+
+namespace rig = stored_borrow_rig;
+namespace cc = ::fixy::concurrent;
+namespace spawn = ::fixy::spawn;
+using Count = rig::core::Atomic<int>;
+using Host = cc::PoolHost<2, 1>;
+
+constexpr ::fixy::TestRunnerCtx kTestRunner{rig::eff::testing::test()};
+constexpr std::size_t kShards = 8;
+// A budget past each cache, so a loop of independent parts runs on the host.
+constexpr cc::WorkBudget kLargeBudget{.read_bytes = std::size_t{1} << 40U};
+
+[[nodiscard]] ::fixy::Box<Host> mint_host() noexcept {
+    return cc::mint_pool_host<2, 1>(rig::PoolCtx{rig::eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
+                                    rig::plan_of_two())
+        .expect("the test starts each seat of the host");
+}
+
+void test_each_grain_reads_a_cell_of_its_caller() {
+    rig::Number const number{};
+    Count sum{0};
+    int const kept = rig::read_after_pool([&number, &sum](rig::Worker& caller, rig::Cell& cell) noexcept {
+        cell.store_release(rig::core::some(rig::core::to(number)));
+        rig::Cell const& reads = cell;
+        cc::TaskScope scope{};
+        auto const grain = [&reads, &sum](rig::Worker&, rig::core::GrainId) noexcept {
+            static_cast<void>(sum.fetch_add_acq_rel(rig::read_number(reads)));
+        };
+        CRUCIBLE_FATAL_INVARIANT(
+            caller.for_each_grain(scope, rig::core::GrainPlan<1>{::fixy::ElementCount{4}}, grain).is_ok());
+    });
+    CRUCIBLE_FATAL_INVARIANT(kept == 7 && sum.load_acquire() == 28);
+    ::fixy::check::pass(kTestRunner, "  each grain reads a cell of its caller through a reference to const\n");
+}
+
+struct SumsItsView {
+    ::fixy::View<int const> numbers;
+    [[nodiscard]] int operator()(auto& /*caller*/) const noexcept {
+        int sum = 0;
+        for (int const number : numbers)
+            sum += number;
+        return sum;
+    }
+};
+
+void test_a_named_body_with_a_view_runs_on_a_host() {
+    ::fixy::FixedArray<int, 4> const numbers{1, 2, 3, 4};
+    ::fixy::Box<Host> const host = mint_host();
+    rig::PoolCtx const ctx{rig::eff::testing::bg()};
+    SumsItsView body{numbers.view()};
+    CRUCIBLE_FATAL_INVARIANT(host->run(ctx, body) == 10 && host->run(ctx, body) == 10);
+    ::fixy::check::pass(kTestRunner, "  a named body with a View runs two times on one host\n");
+}
+
+// Each call adds the calls that its object saw to the sum, so the sum is the
+// count of the shards when each shard has an object of its own.  The Ref of the
+// sum lies in the body by value.
+void test_each_shard_calls_a_copy_of_its_own() {
+    ::fixy::Box<Host> const host = mint_host();
+    rig::PoolCtx const ctx{rig::eff::testing::bg()};
+    Count fixed_sum{0};
+    Count counted_sum{0};
+    auto const count_calls = [](Count& sum) noexcept {
+        return [total = rig::core::erase_brand(rig::core::to(sum)), calls = 0](auto, auto) mutable noexcept {
+            ++calls;
+            static_cast<void>(total->fetch_add_acq_rel(calls));
+        };
+    };
+    auto const fixed = ::fixy::with_region<rig::Written>(
+        rig::make_items(), [&ctx, &host, body = count_calls(fixed_sum)](auto region) noexcept {
+            return spawn::mint_parallel_for<kShards>(ctx, spawn::independent_parts(*host), kLargeBudget,
+                                                     std::move(region), spawn::reads(), body);
+        });
+    auto const counted = ::fixy::with_region<rig::Written>(
+        rig::make_items(), [&ctx, &host, body = count_calls(counted_sum)](auto region) noexcept {
+            return spawn::mint_parallel_for_n(ctx, spawn::independent_parts(*host), kLargeBudget, std::move(region),
+                                              spawn::ShardCount{kShards}, spawn::reads(), body);
+        });
+    CRUCIBLE_FATAL_INVARIANT(fixed.size() == counted.size());
+    CRUCIBLE_FATAL_INVARIANT(fixed_sum.load_acquire() == int{kShards} && counted_sum.load_acquire() == int{kShards});
+    ::fixy::check::pass(kTestRunner, "  each shard calls a copy of the body of its own\n");
+}
+
+struct MovesOnly {
+    float value = 0.0F;
+
+    explicit MovesOnly(float written) noexcept : value{written} {}
+    MovesOnly(MovesOnly&&) noexcept = default;
+    MovesOnly& operator=(MovesOnly&&) noexcept = default;
+    MovesOnly(MovesOnly const&) = delete("the test asks for a body that does not copy");
+    MovesOnly& operator=(MovesOnly const&) = delete("the test asks for a body that does not copy");
+    ~MovesOnly() = default;
+
+    void operator()(auto shard, auto /*place*/) noexcept {
+        for (float& element : shard)
+            element = value;
+    }
+};
+
+void test_one_shard_calls_a_body_that_does_not_copy() {
+    ::fixy::Box<Host> const host = mint_host();
+    rig::PoolCtx const ctx{rig::eff::testing::bg()};
+    auto const back = ::fixy::with_region<rig::Written>(rig::make_items(), [&ctx, &host](auto region) noexcept {
+        return spawn::mint_parallel_for<1>(ctx, spawn::independent_parts(*host), kLargeBudget, std::move(region),
+                                           spawn::reads(), MovesOnly{3.0F});
+    });
+    for (float const element : back)
+        CRUCIBLE_FATAL_INVARIANT(!(element < 3.0F) && !(element > 3.0F));
+    ::fixy::check::pass(kTestRunner, "  the one shard of a loop calls a body that does not copy\n");
+}
+
+}  // namespace
+
+int main() {
+    ::fixy::check::pass(kTestRunner, "test_stored_borrow_twins:\n");
+    test_each_grain_reads_a_cell_of_its_caller();
+    test_a_named_body_with_a_view_runs_on_a_host();
+    test_each_shard_calls_a_copy_of_its_own();
+    test_one_shard_calls_a_body_that_does_not_copy();
+    ::fixy::check::pass(kTestRunner, "test_stored_borrow_twins: ALL PASSED\n");
+    return 0;
+}

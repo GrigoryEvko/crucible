@@ -106,9 +106,11 @@ using FlushResult = ::fixy::Result<::fixy::Unit, FlushRefusal>;
 
 // The policy of a job of run_on_publish_stage (the closure of a job of
 // BackgroundThread): the caller waits while the job runs on the thread of the
-// publish stage, and the door calls the job one time.
-inline constexpr ::foundation::closure::DoorPolicy publish_job_policy{::foundation::closure::Crossing::SoleThread,
-                                                                      ::foundation::closure::QttGrade::One, false};
+// publish stage, and the door calls the job one time.  The door asks the store
+// gate in an assertion.
+inline constexpr ::foundation::closure::DoorPolicy publish_job_policy{
+    ::foundation::closure::Crossing::SoleThread, ::foundation::closure::QttGrade::One,
+    ::foundation::closure::BodyStores::AskedByTheDoor};
 
 namespace detail {
 

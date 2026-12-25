@@ -53,6 +53,19 @@
 //                  argument of a grain loop, which the range of each body
 //                  holds, and InWindows for windows() of a loop of cuts.
 //                  The text of a refusal names the place
+//     stores       what the door does about a body that can store a borrow of
+//                  its own frame in an object of its caller.  Refused:
+//                  check_closure refuses the body (rule 11).  AskedByTheDoor:
+//                  the door asks StoresNoBorrowOutside of
+//                  foundation/core/CaptureStore.h itself, in a constraint or in
+//                  an assertion, and that refusal gives the reason.
+//                  ReachesNoCaller: no field names an object of the caller, as
+//                  at a door that escapes (rule 4).  OpenToAProbe: the door of a
+//                  probe of raw behavior refuses nothing, because a probe can
+//                  store a borrow of an object of its caller on purpose.  Such a
+//                  door takes the reason in words and a context that owns Test.
+//                  The field has no preset answer: its initializer refuses, so a
+//                  policy that does not state its answer does not compile
 //
 // Rules (check_closure)
 //     1. A body that owns a linear value (is_linear_type of
@@ -98,6 +111,15 @@
 //        half and a View in the other, each pass the rules of a body among
 //        others.  SendableBeside refuses such a value, because the other half
 //        can write the object that it refers to while this half reads it.
+//    11. At a door whose policy says Refused, no field can keep a borrow of the
+//        frame of the body, because that frame ends before the caller reads the
+//        objects of the body again.  The answer is the walk of
+//        foundation/core/CaptureStore.h for each field.  A body that the door
+//        takes by a reference stays an object of the caller, which reads its
+//        members and can call it again.  So the own members of it count too,
+//        also the captures of a lambda, and only the mutable ones when the
+//        reference is const.  The rule comes after the others, so a body that
+//        another rule refuses keeps that reason.
 //     The properties are those of foundation/Transfer.h.
 //
 // Cost
@@ -115,6 +137,7 @@
 #include <foundation/core/ScopeMint.h>
 #include <foundation/core/Text.h>
 #include <foundation/effects/Ctx.h>
+#include <foundation/reflect/RefusalParts.h>
 #include <foundation/reflect/StableIdentity.h>
 #include <foundation/reflect/TypeComponents.h>
 
@@ -163,10 +186,30 @@ enum class ReadRuns : unsigned char {
     InWindows = 2,
 };
 
+// What a door does about a body that can store a borrow of its own frame in an
+// object of its caller (the policy of a door).
+enum class BodyStores : unsigned char {
+    Refused = 0,
+    AskedByTheDoor = 1,
+    ReachesNoCaller = 2,
+    OpenToAProbe = 3,
+};
+
+// The initializer of the field stores of a policy that does not state its
+// answer.  It ends the constant evaluation with its reason, and the compiler
+// evaluates it only for such a policy.
+[[noreturn]] consteval BodyStores refuse_unstated_stores(std::meta::info answers) {
+    ::foundation::reflect::refuse_with_parts(
+        {"DoorPolicy: a policy states in its field stores what the door does about a body that can store a borrow of "
+         "its own frame in an object of its caller"},
+        answers);
+}
+
 // The policy of a door (the policy of a door).
 struct DoorPolicy {
     Crossing crossing = Crossing::SameThread;
     QttGrade calls = QttGrade::One;
+    BodyStores stores = refuse_unstated_stores(^^BodyStores);
     bool calls_one_object_concurrently = false;
     // False for a door that does not ask the transfer facts of a field, as
     // the raw probe of fixy/os/ThreadTasks.h does.  Rules 1, 3 and 4 still
@@ -188,6 +231,7 @@ enum class Refusal : unsigned char {
     NotSynchronized = 7,
     NotSendableBeside = 8,
     ScopeBrand = 9,
+    KeepsBorrow = 10,
 };
 
 // The most fields that closure_facts reads.  A class with more is unreadable.
@@ -415,6 +459,12 @@ private:
                         "Capture a value that names no call, such as the raw number of an index, or use a door that "
                         "joins in the frame");
                 return;
+            case Refusal::KeepsBorrow:
+                append_("The body can store a borrow of its own frame in this object, and that frame ends before the "
+                        "caller reads the object again.  Capture the object by a const reference, or capture only "
+                        "the part that the body writes.  For a class with private members, call it through a class "
+                        "that states synchronized_by_proof{} (foundation/core/TypeParts.h)");
+                return;
             case Refusal::NotSendable:
                 if (fact.kind == CaptureKind::OwnValue) {
                     append_("The value moves to another thread, and its type is not Sendable.  Capture a value that "
@@ -527,6 +577,7 @@ namespace detail {
         case Refusal::CapturedContext:
         case Refusal::Borrow:
         case Refusal::ScopeBrand:
+        case Refusal::KeepsBorrow:
         default:
             return std::meta::info{};
     }
@@ -553,7 +604,8 @@ struct FieldRefusal {
     std::meta::info part{};
 };
 
-[[nodiscard]] consteval FieldRefusal refusal_of_field(CaptureFact const& fact, DoorPolicy policy) {
+// The refusal of one field by the rules 2 to 10.
+[[nodiscard]] consteval FieldRefusal transfer_refusal_of_field(CaptureFact const& fact, DoorPolicy policy) {
     // Rule 2.
     if (policy.crossing == Crossing::SameThread) {
         if (!policy.calls_one_object_concurrently) return FieldRefusal{};
@@ -581,6 +633,63 @@ struct FieldRefusal {
     return FieldRefusal{};
 }
 
+// The region of the members of a body in the walk of
+// foundation/core/CaptureStore.h (rule 11).  callable is the type of the body as
+// the door takes it.  A body that the door takes by a reference outlives the
+// call: the caller reads a member of it, and the next call of it reads what this
+// call left there, also in a capture of a lambda.  A door that calls such a body
+// as a const object gives the type with const.
+[[nodiscard]] consteval ::foundation::core::detail::StoreRegion region_of_body(std::meta::info callable) {
+    using ::foundation::core::detail::StoreRegion;
+    const std::meta::info declared = std::meta::dealias(callable);
+    if (!std::meta::is_lvalue_reference_type(declared)
+        || !std::meta::is_class_type(::foundation::reflect::bare_type(declared))) {
+        return StoreRegion::owned;
+    }
+    return std::meta::is_const_type(std::meta::remove_reference(declared)) ? StoreRegion::read_only
+                                                                           : StoreRegion::writable;
+}
+
+// True when the field of a body can keep a borrow of the frame of the body
+// (rule 11).  region is the region of the members of the body.
+[[nodiscard]] consteval bool keeps_borrow_of_frame(std::meta::info field,
+                                                   ::foundation::core::detail::StoreRegion region) {
+    namespace store = ::foundation::core::detail;
+    const std::meta::info declared = std::meta::type_of(field);
+    if (region == store::StoreRegion::owned || std::meta::is_reference_type(declared)) {
+        return store::stores_borrow_in_(declared);
+    }
+    const std::meta::info type = ::foundation::reflect::bare_type(declared);
+    if (store::is_leaf_(type)) return false;
+    if (std::meta::is_mutable_member(field)) region = store::StoreRegion::writable;
+    if (std::meta::is_const_type(declared)) region = store::StoreRegion::read_only;
+    return store::reaches_slot_(type, region, store::StoreFacts::each_borrow);
+}
+
+// The refusal of one field: the rules 2 to 10, and then rule 11.
+[[nodiscard]] consteval FieldRefusal refusal_of_field(CaptureFact const& fact, DoorPolicy policy,
+                                                      ::foundation::core::detail::StoreRegion region) {
+    const FieldRefusal refusal = transfer_refusal_of_field(fact, policy);
+    if (refusal.reason != Refusal::None || policy.stores != BodyStores::Refused) return refusal;
+    return keeps_borrow_of_frame(fact.field, region) ? FieldRefusal{Refusal::KeepsBorrow} : FieldRefusal{};
+}
+
+// Stops the build when the field stores of a policy holds no answer, or an answer
+// that the policy itself shows as false: a door that does not escape reaches the
+// objects of its caller.  No check tells that a door with AskedByTheDoor asks.
+// answers is the enumeration BodyStores, which the error names.
+consteval void check_stated_stores(DoorPolicy policy, std::meta::info answers) {
+    if (policy.stores > BodyStores::OpenToAProbe) {
+        ::foundation::reflect::refuse_with_parts({"DoorPolicy: the value of the field stores is no answer"}, answers);
+    }
+    if (policy.stores == BodyStores::ReachesNoCaller && policy.crossing != Crossing::Escapes) {
+        ::foundation::reflect::refuse_with_parts(
+            {"DoorPolicy: the field stores says ReachesNoCaller, but the door does not escape, so a body of it can "
+             "capture an object of its caller"},
+            answers);
+    }
+}
+
 }  // namespace detail
 
 // The verdict of a door with a policy on a body (the rules).  door is the name
@@ -590,10 +699,11 @@ struct FieldRefusal {
 [[nodiscard]] consteval auto check_closure(std::meta::info callable, DoorPolicy policy,
                                            ::foundation::core::TextView door) -> ClosureVerdict {
     namespace lattices = ::foundation::algebra::lattices;
+    detail::check_stated_stores(policy, ^^BodyStores);
     ClosureVerdict verdict;
     const ClosureFacts facts = closure_facts(callable);
-    // Rule 3, a body that the door cannot read.
-    if (!facts.is_readable() && policy.crossing != Crossing::SameThread) {
+    // Rules 3 and 11, a body that the door cannot read.
+    if (!facts.is_readable() && (policy.crossing != Crossing::SameThread || policy.stores == BodyStores::Refused)) {
         verdict.reason_ = Refusal::Unreadable;
         verdict.append_(door);
         verdict.append_(": the body has state that reflection does not show.  A lambda with captures needs the sixth "
@@ -617,9 +727,10 @@ struct FieldRefusal {
                         "it");
         return verdict;
     }
+    const ::foundation::core::detail::StoreRegion region = detail::region_of_body(callable);
     std::size_t index = 0;
     for (const CaptureFact& fact : facts) {
-        const detail::FieldRefusal refusal = detail::refusal_of_field(fact, policy);
+        const detail::FieldRefusal refusal = detail::refusal_of_field(fact, policy, region);
         if (refusal.reason != Refusal::None) {
             verdict.refuse_field_(refusal.reason, index, door, fact);
             verdict.explain_(fact, refusal.part, policy);

@@ -188,7 +188,8 @@ template <class Held, class Brand>
 consteval bool leaves_its_call() {
     using Body = HoldsOne<Held>;
     constexpr ::foundation::closure::DoorPolicy escapes{::foundation::closure::Crossing::Escapes,
-                                                        ::foundation::closure::QttGrade::One};
+                                                        ::foundation::closure::QttGrade::One,
+                                                        ::foundation::closure::BodyStores::ReachesNoCaller};
     return LeavesScope<Held, Brand> || LeavesScope<Body, Brand> || ArenaKeeps<Held, ListFamily>
         || ArenaKeeps<Body, ListFamily> || HoldsNoScopeBrand<Body>
         || ::foundation::closure::check_closure(^^Body, escapes, "escapes").is_admitted();

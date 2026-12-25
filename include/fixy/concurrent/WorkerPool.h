@@ -270,7 +270,9 @@
 //   other half cannot write what it reads through it.  The workers call
 //   the one object of a body of a grain and of a map at the same time, many
 //   times each, so such a body passes pool_grain_policy, and each value that
-//   it owns is Shareable too.
+//   it owns is Shareable too.  The frame of a half, of a grain and of a map
+//   ends inside the call, so the two policies also refuse a body that can keep
+//   a borrow of that frame in an object of its caller (rule 11 of the check).
 //
 //   The claim holds for the doors of the pool and not for each body.  The
 //   closure check admits a body that borrows a shared Atomic, so a grain can
@@ -578,16 +580,23 @@ public:
     // for a b that no thief takes.
     template <class A, class B>
         requires(!::fixy::thread::NamesABodyAsAnLvalue<A, B>)
-             && JoinBody<A, PoolWorker> && ErasableJobBody<std::remove_reference_t<B>, PoolWorker>
+             && JoinBody<A, PoolWorker> && JoinBody<B, PoolWorker> && (!std::is_const_v<std::remove_reference_t<B>>)
     void join(A&& a, B&& b) noexcept {
         ::foundation::linear::lend_kept(a);
         ::foundation::linear::lend_kept(b);
         constexpr ::foundation::closure::ClosureVerdict verdict =
             ::foundation::closure::check_closure(^^A, join_half_policy, "join");
         static_assert(verdict.is_admitted(), verdict);
-        A left{static_cast<A&&>(a)};
-        B right{static_cast<B&&>(b)};
-        join_(left, right);
+        constexpr ::foundation::closure::ClosureVerdict far_verdict =
+            ::foundation::closure::check_closure(^^B, join_half_policy, "join");
+        static_assert(far_verdict.is_admitted(), far_verdict);
+        // The slot of the job asks the same check in its constraint, so a refused
+        // half stops here, and its one error names the capture.
+        if constexpr (far_verdict.is_admitted()) {
+            A left{static_cast<A&&>(a)};
+            B right{static_cast<B&&>(b)};
+            join_(left, right);
+        }
     }
 
     // A half that the caller names as an lvalue stays an object of the
@@ -605,7 +614,7 @@ public:
     for_each_grain(TaskScope& scope, ::foundation::core::GrainPlan<Grain> plan, Body const& body) noexcept {
         ::foundation::linear::lend_kept(body);
         constexpr ::foundation::closure::ClosureVerdict verdict =
-            ::foundation::closure::check_closure(^^Body, pool_grain_policy, "for_each_grain");
+            ::foundation::closure::check_closure(^^Body const&, pool_grain_policy, "for_each_grain");
         static_assert(verdict.is_admitted(), verdict);
         auto const each = [&scope, &body](PoolWorker& worker, GrainSpan span) noexcept {
             worker.run_span_(scope, span, body);
@@ -626,7 +635,7 @@ public:
                   Body const& body) noexcept {
         ::foundation::linear::lend_kept(body);
         constexpr ::foundation::closure::ClosureVerdict verdict =
-            ::foundation::closure::check_closure(^^Body, pool_grain_policy, "for_each_span");
+            ::foundation::closure::check_closure(^^Body const&, pool_grain_policy, "for_each_span");
         static_assert(verdict.is_admitted(), verdict);
         run_call_(plan.grain_count(), shape, body);
         if (scope.is_cancelled(nondet_)) return ::foundation::core::err(Cancelled::by_scope);
@@ -650,7 +659,7 @@ public:
         using Answer = ::foundation::core::Result<::foundation::core::Option<Value>, Cancelled>;
         ::foundation::linear::lend_kept(map);
         constexpr ::foundation::closure::ClosureVerdict verdict =
-            ::foundation::closure::check_closure(^^Map, pool_grain_policy, "reduce_grains");
+            ::foundation::closure::check_closure(^^Map const&, pool_grain_policy, "reduce_grains");
         static_assert(verdict.is_admitted(), verdict);
         std::size_t const grains = plan.grain_count();
         CRUCIBLE_PRE(grains <= MaxGrains);

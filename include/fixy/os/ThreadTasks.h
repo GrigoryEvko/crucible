@@ -259,8 +259,10 @@
 //     returns.  So run_joined, run_beside and run_beside_each refuse a body
 //     and a continuation with a capture that can keep a borrow
 //     (StoresNoBorrowOutside of foundation/core/CaptureStore.h), as each frame
-//     door does.  A deleted twin of each door gives the reason.  The check
-//     reads types and not stores, so it also refuses a capture by reference of
+//     door does.  A deleted twin of each door gives the reason.  The threads of
+//     run_beside_each call one object, so its body has the refusal of the
+//     closure check, which also reads the mutable members of the object.  The
+//     check reads types and not stores, so it also refuses a capture by reference of
 //     a large object that holds a borrow.  Such a body captures the parts that
 //     it uses, or it calls the object through a class whose doors take no
 //     borrow (synchronized_by_proof of foundation/core/TypeParts.h).
@@ -291,11 +293,13 @@
 //     such as the memory orders of an atomic.  Its bodies share plain state,
 //     and the order of the probe publishes it.  No type can state that, so the
 //     door does not ask the transfer facts of the state that its bodies share.
-//     It still refuses a captured context and a borrow that outlives the call
-//     (foundation/Closure.h).  The second context owns Test, which only the
-//     testing door of foundation/effects/Effect.h gives, so code that ships
-//     cannot call it.  The reason is a string literal, which names the probe
-//     at the call.
+//     It also refuses no store of a borrow, because a probe of a queue or of a
+//     cache puts an object of its caller into it.  So a body of a probe keeps
+//     no borrow of its own frame there, and no check tells it.  The door still
+//     refuses a captured context (foundation/Closure.h).  The second context
+//     owns Test, which only the testing door of foundation/effects/Effect.h
+//     gives, so code that ships cannot call it.  The reason is a string
+//     literal, which names the probe at the call.
 //
 // Thread beside the caller
 //     run_beside starts one thread that runs the body, runs the continuation
@@ -912,11 +916,14 @@ run_joined_(Ctx const& ctx, ThreadOptions const& options, std::index_sequence<Is
 
 // The policies of a body of run_joined (the closure of a body).  One body
 // runs on one thread while the caller waits, and two or more bodies run at
-// the same time.
-inline constexpr ::foundation::closure::DoorPolicy joined_sole_policy{::foundation::closure::Crossing::SoleThread,
-                                                                      ::foundation::closure::QttGrade::One, false};
+// the same time.  The door asks the store gate in its constraint (the stores of
+// a body).
+inline constexpr ::foundation::closure::DoorPolicy joined_sole_policy{
+    ::foundation::closure::Crossing::SoleThread, ::foundation::closure::QttGrade::One,
+    ::foundation::closure::BodyStores::AskedByTheDoor};
 inline constexpr ::foundation::closure::DoorPolicy joined_concurrent_policy{
-    ::foundation::closure::Crossing::ConcurrentThreads, ::foundation::closure::QttGrade::One, false};
+    ::foundation::closure::Crossing::ConcurrentThreads, ::foundation::closure::QttGrade::One,
+    ::foundation::closure::BodyStores::AskedByTheDoor};
 
 // The policy of each body of a call of run_joined with a count of bodies.
 template <std::size_t BodyCount>
@@ -948,9 +955,15 @@ concept BesidePartsStoreNoBorrow =
     "foundation/core/CaptureStore.h)"
 
 // The policy of a body of run_joined_raw_probe (the raw probe): the policy
-// of sibling bodies, with no transfer fact of a field.
-inline constexpr ::foundation::closure::DoorPolicy raw_probe_policy{::foundation::closure::Crossing::ConcurrentThreads,
-                                                                    ::foundation::closure::QttGrade::One, false, false};
+// of sibling bodies, with no transfer fact of a field.  A probe of a queue or of
+// a cache puts a borrow of an object of its caller into it on purpose, so the
+// door refuses no store.
+inline constexpr ::foundation::closure::DoorPolicy raw_probe_policy{
+    .crossing = ::foundation::closure::Crossing::ConcurrentThreads,
+    .calls = ::foundation::closure::QttGrade::One,
+    .stores = ::foundation::closure::BodyStores::OpenToAProbe,
+    .asks_transfer_facts = false,
+};
 
 namespace detail {
 
@@ -1039,9 +1052,11 @@ using beside_values_t =
                        ::foundation::core::Record<detail::joined_result_t_<body_context_t<Ctx, Site, 0>, Body>,
                                                   detail::beside_result_t_<Continuation>>>;
 
-// The policy of a body of run_beside (the thread beside the caller).
-inline constexpr ::foundation::closure::DoorPolicy beside_caller_policy{::foundation::closure::Crossing::BesideCaller,
-                                                                        ::foundation::closure::QttGrade::One, false};
+// The policy of a body of run_beside (the thread beside the caller).  The door
+// asks the store gate in its constraint.
+inline constexpr ::foundation::closure::DoorPolicy beside_caller_policy{
+    ::foundation::closure::Crossing::BesideCaller, ::foundation::closure::QttGrade::One,
+    ::foundation::closure::BodyStores::AskedByTheDoor};
 
 namespace detail {
 
@@ -1150,9 +1165,12 @@ using BesideCount = ::foundation::core::Index<Max + 1>;
 
 // The policy of a body of run_beside_each: beside the caller, more than one
 // call, and one object that many threads call at the same time (the thread
-// beside the caller).
+// beside the caller).  The door gives the check the body as a const object,
+// because one thread reads what another one left in a mutable member.  The
+// constraint of the door asks the store gate of the continuation.
 inline constexpr ::foundation::closure::DoorPolicy beside_each_policy{::foundation::closure::Crossing::BesideCaller,
-                                                                      ::foundation::closure::QttGrade::Omega, true};
+                                                                      ::foundation::closure::QttGrade::Omega,
+                                                                      ::foundation::closure::BodyStores::Refused, true};
 
 // A body of run_beside_each: each thread calls it through a reference to
 // const with the index of the thread, and it gives nothing.
@@ -1245,7 +1263,7 @@ run_beside_each(Ctx const& ctx, ThreadOptions const& options, ::foundation::core
                 Continuation continuation) noexcept {
     ::foundation::linear::lend_kept(body);
     constexpr ::foundation::closure::ClosureVerdict verdict =
-        ::foundation::closure::check_closure(^^Body, beside_each_policy, "run_beside_each");
+        ::foundation::closure::check_closure(^^Body const&, beside_each_policy, "run_beside_each");
     static_assert(verdict.is_admitted(), verdict);
     using Continued = ::foundation::core::Result<detail::beside_result_t_<Continuation>, start_error_t<Continuation>>;
     using Slot = ::foundation::core::Index<Bound>;

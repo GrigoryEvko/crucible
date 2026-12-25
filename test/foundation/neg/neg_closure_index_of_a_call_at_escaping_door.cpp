@@ -13,7 +13,8 @@
 namespace {
 
 inline constexpr ::foundation::closure::DoorPolicy escaping_policy{::foundation::closure::Crossing::Escapes,
-                                                                   ::foundation::closure::QttGrade::One};
+                                                                   ::foundation::closure::QttGrade::One,
+                                                                   ::foundation::closure::BodyStores::ReachesNoCaller};
 
 template <class Body>
 bool run_later(Body const& body) noexcept {

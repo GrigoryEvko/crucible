@@ -467,9 +467,12 @@ struct owned_thread_door {
 
 // The policy of a body of an owned thread, and of the own captures of a body
 // of mint_owner_thread (foundation/Closure.h): the body runs past the end of
-// the frame of the call, so it holds no borrow.
-inline constexpr ::foundation::closure::DoorPolicy escaping_body_policy{::foundation::closure::Crossing::Escapes,
-                                                                        ::foundation::closure::QttGrade::One, false};
+// the frame of the call, so it holds no borrow, and no capture names an object
+// of the caller.  The body of mint_owner_thread also gets its owner as a
+// parameter, which no check of the captures reads.
+inline constexpr ::foundation::closure::DoorPolicy escaping_body_policy{
+    ::foundation::closure::Crossing::Escapes, ::foundation::closure::QttGrade::One,
+    ::foundation::closure::BodyStores::ReachesNoCaller};
 
 // Starts one thread with the options, which runs the body, and gives its
 // owner (the gate, the errors).  Complexity: one allocation and one start.

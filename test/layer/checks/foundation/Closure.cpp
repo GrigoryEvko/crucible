@@ -25,11 +25,12 @@ using ::foundation::core::View;
 // The policies of the doors of the census: a fork with sibling bodies, the
 // job of a stage that the caller waits for, an owned thread, an arm of a
 // match, and a walk.
-inline constexpr DoorPolicy fork_policy{Crossing::ConcurrentThreads, QttGrade::One};
-inline constexpr DoorPolicy stage_policy{Crossing::SoleThread, QttGrade::One};
-inline constexpr DoorPolicy owned_thread_policy{Crossing::Escapes, QttGrade::One};
-inline constexpr DoorPolicy arm_policy{Crossing::SameThread, QttGrade::AtMostOne};
-inline constexpr DoorPolicy walk_policy{Crossing::SameThread, QttGrade::Omega};
+inline constexpr BodyStores asked = BodyStores::AskedByTheDoor;
+inline constexpr DoorPolicy fork_policy{Crossing::ConcurrentThreads, QttGrade::One, asked};
+inline constexpr DoorPolicy stage_policy{Crossing::SoleThread, QttGrade::One, asked};
+inline constexpr DoorPolicy owned_thread_policy{Crossing::Escapes, QttGrade::One, BodyStores::ReachesNoCaller};
+inline constexpr DoorPolicy arm_policy{Crossing::SameThread, QttGrade::AtMostOne, asked};
+inline constexpr DoorPolicy walk_policy{Crossing::SameThread, QttGrade::Omega, asked};
 
 // Callable classes with one field of each kind.  A class that a source
 // writes shows its fields on each compiler.
@@ -113,7 +114,7 @@ static_assert(check_closure(^^HoldsView, fork_policy, "fork").is_admitted());
 // Rule 8: beside the caller, each borrow is Synchronized, also a borrow to
 // const, because the caller can write the object while the body reads it.
 // A value is SendableBeside, so a value that refers to plain ints refuses.
-inline constexpr DoorPolicy beside_policy{Crossing::BesideCaller, QttGrade::One};
+inline constexpr DoorPolicy beside_policy{Crossing::BesideCaller, QttGrade::One, asked};
 static_assert(check_closure(^^ReadsLimit, beside_policy, "beside").reason() == Refusal::NotSynchronized);
 static_assert(check_closure(^^CountsInto, beside_policy, "beside").reason() == Refusal::NotSynchronized);
 static_assert(check_closure(^^AddsToCell, beside_policy, "beside").is_admitted());
@@ -175,8 +176,9 @@ struct OwnsCounts {
     ::foundation::core::Record<int, float> pair{};
     void operator()() const noexcept {}
 };
-inline constexpr DoorPolicy loop_policy{Crossing::ConcurrentThreads, QttGrade::Omega, true, true, RunLoan::Exclusive};
-inline constexpr DoorPolicy copies_policy{Crossing::ConcurrentThreads, QttGrade::Omega, true};
+inline constexpr DoorPolicy loop_policy{Crossing::ConcurrentThreads, QttGrade::Omega, asked, true, true,
+                                        RunLoan::Exclusive};
+inline constexpr DoorPolicy copies_policy{Crossing::ConcurrentThreads, QttGrade::Omega, asked, true};
 
 template <class Body>
 consteval Refusal refusal_at_loop() {
@@ -211,13 +213,61 @@ static_assert(check_closure(^^ReadsThroughThis, copies_policy, "copies").is_admi
 // A door that asks no transfer fact, as the raw probe does, still refuses a
 // captured context, a borrow that escapes and a linear body that it can call
 // more than one time.
-inline constexpr DoorPolicy raw_policy{Crossing::ConcurrentThreads, QttGrade::One, false, false};
-inline constexpr DoorPolicy raw_escape_policy{Crossing::Escapes, QttGrade::One, false, false};
+inline constexpr DoorPolicy raw_policy{Crossing::ConcurrentThreads, QttGrade::One, asked, false, false};
+inline constexpr DoorPolicy raw_escape_policy{Crossing::Escapes, QttGrade::One, BodyStores::ReachesNoCaller, false,
+                                              false};
 static_assert(check_closure(^^CountsInto, raw_policy, "raw").is_admitted());
 static_assert(check_closure(^^HoldsContext, raw_policy, "raw").reason() == Refusal::CapturedContext);
 static_assert(check_closure(^^ReadsLimit, raw_escape_policy, "raw").reason() == Refusal::Borrow);
 static_assert(check_closure(^^HoldsView, owned_thread_policy, "owned thread").reason() == Refusal::Borrow);
 static_assert(check_closure(^^HoldsScalarName, owned_thread_policy, "owned thread").reason() == Refusal::Borrow);
+
+// Rule 11: at a door that refuses the stores of a body, no field can keep a
+// borrow of the frame of the body.  A cell of a Ref is Synchronized, so the
+// transfer rules admit it, and a raw door asks no transfer rule at all.  A cell
+// of an int, a cell behind a const reference and a View by value take no such
+// borrow.  The rule also holds on the calling thread.
+struct KeptBrand {};
+using CellOfRef = Atomic<::foundation::core::Option<::foundation::core::Ref<int const, KeptBrand>>>;
+struct KeepsInCell {
+    CellOfRef& cell;
+    void operator()() const noexcept {}
+};
+struct ReadsCell {
+    CellOfRef const& cell;
+    void operator()() const noexcept {}
+};
+inline constexpr DoorPolicy closed_policy{Crossing::ConcurrentThreads, QttGrade::One, BodyStores::Refused};
+inline constexpr DoorPolicy closed_raw_policy{Crossing::ConcurrentThreads, QttGrade::One, BodyStores::Refused, false,
+                                              false};
+inline constexpr DoorPolicy closed_here_policy{Crossing::SameThread, QttGrade::One, BodyStores::Refused};
+static_assert(check_closure(^^KeepsInCell, fork_policy, "fork").is_admitted());
+static_assert(check_closure(^^KeepsInCell, closed_policy, "closed").reason() == Refusal::KeepsBorrow);
+static_assert(check_closure(^^KeepsInCell, closed_raw_policy, "closed raw").reason() == Refusal::KeepsBorrow);
+static_assert(check_closure(^^KeepsInCell, closed_here_policy, "closed here").reason() == Refusal::KeepsBorrow);
+static_assert(check_closure(^^ReadsCell, closed_policy, "closed").is_admitted());
+static_assert(check_closure(^^AddsToCell, closed_policy, "closed").is_admitted());
+static_assert(check_closure(^^HoldsView, closed_policy, "closed").is_admitted());
+static_assert(check_closure(^^CountsInto, closed_policy, "closed").reason() == Refusal::NotSynchronized);
+
+// The caller keeps a body that the door takes by a reference.  So a View of its
+// own is a slot of the caller there, and through a const reference only a mutable
+// one.  A specialization of a class template is such a body too.
+struct RemembersView {
+    mutable View<int const> kept;
+    void operator()() const noexcept {}
+};
+template <class Element>
+struct HoldsViewOf {
+    View<Element const> kept;
+    void operator()() const noexcept {}
+};
+static_assert(check_closure(^^HoldsView&, closed_here_policy, "closed here").reason() == Refusal::KeepsBorrow);
+static_assert(check_closure(^^HoldsViewOf<int>&, closed_here_policy, "closed here").reason() == Refusal::KeepsBorrow);
+static_assert(check_closure(^^RemembersView const&, closed_here_policy, "closed here").reason()
+              == Refusal::KeepsBorrow);
+static_assert(check_closure(^^HoldsView const&, closed_here_policy, "closed here").is_admitted());
+static_assert(check_closure(^^HoldsView, closed_here_policy, "closed here").is_admitted());
 
 // The escape rule reads an owner of the base by its type arguments
 // (holds_borrow_ of foundation/core/Choice.h).  A body that owns a Box of an
@@ -276,6 +326,13 @@ inline constexpr auto copies_a_seed = [seed = 3] { return seed; };
 static_assert(check_closure(^^decltype(captures_nothing), fork_policy, "fork").is_admitted());
 static_assert(check_closure(^^decltype(copies_a_seed), stage_policy, "stage").reason()
               == (closure_facts(^^decltype(copies_a_seed)).is_readable() ? Refusal::None : Refusal::Unreadable));
+// The next call of a lambda that the caller keeps reads what this call left in a
+// capture, so rule 11 reads such a lambda as it reads a named class.
+inline constexpr auto holds_a_view = [kept = View<int const>{}] { return kept.size(); };
+using KeptLambda = std::remove_const_t<decltype(holds_a_view)>;
+static_assert(check_closure(^^KeptLambda&, closed_here_policy, "closed here").reason() == Refusal::KeepsBorrow);
+static_assert(check_closure(^^KeptLambda const&, closed_here_policy, "closed here").is_admitted());
+static_assert(check_closure(^^KeptLambda, closed_here_policy, "closed here").is_admitted());
 
 // The message names the door, the field, its type, the cause and the first
 // part that refuses.

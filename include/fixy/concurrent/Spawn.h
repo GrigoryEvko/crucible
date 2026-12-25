@@ -1046,9 +1046,8 @@ concept ParallelForCall = (N > 0) && CtxRunsParts<Parts, Ctx> && perm::CtxAdmits
 
 // The gate of mint_parallel_for: the call above, and a body that holds no
 // linear value by value (HoldsNoLinearValue of foundation/Linear.h), because
-// each worker calls its copy of the body for each of its shards with no
-// consume.  Each worker copies the body when the loop has more than one
-// shard.
+// the loop calls copies of the body with no consume: each shard calls a copy
+// of its own when the loop has more than one shard.
 template <std::size_t N, typename Ctx, typename Parts, typename T, typename Whole, typename Brand, typename Body,
           typename... Inputs>
 concept CtxFitsParallelFor =
@@ -1056,14 +1055,15 @@ concept CtxFitsParallelFor =
     && (N == 1 || std::is_copy_constructible_v<Body>);
 
 // The policy of the body of the parallel loop over a region of the elements T
-// (foundation/Closure.h): the workers run at the same time, each copies the
-// one body object, and a worker calls its copy for each of its shards.  The
-// loop lends each body the run of its shard, which only this body writes
-// (design note 6).  The shards of a region of const elements write no run.
+// (foundation/Closure.h): the workers run at the same time, and each copies the
+// one body object for each of its shards.  The loop lends each body the run of
+// its shard, which only this body writes (design note 6).  The shards of a
+// region of const elements write no run.
 template <typename T>
 inline constexpr ::foundation::closure::DoorPolicy parallel_for_body_policy{
     .crossing = ::foundation::closure::Crossing::ConcurrentThreads,
     .calls = ::foundation::closure::QttGrade::Omega,
+    .stores = ::foundation::closure::BodyStores::Refused,
     .calls_one_object_concurrently = true,
     .lends_runs = std::is_const_v<T> ? ::foundation::closure::RunLoan::None : ::foundation::closure::RunLoan::Exclusive,
 };
@@ -1074,6 +1074,7 @@ inline constexpr ::foundation::closure::DoorPolicy parallel_for_body_policy{
 inline constexpr ::foundation::closure::DoorPolicy grain_loop_body_policy{
     .crossing = ::foundation::closure::Crossing::ConcurrentThreads,
     .calls = ::foundation::closure::QttGrade::Omega,
+    .stores = ::foundation::closure::BodyStores::Refused,
     .calls_one_object_concurrently = true,
     .lends_runs = ::foundation::closure::RunLoan::Exclusive,
     .read_runs = ::foundation::closure::ReadRuns::InRunArgument,
@@ -1084,6 +1085,7 @@ inline constexpr ::foundation::closure::DoorPolicy grain_loop_body_policy{
 inline constexpr ::foundation::closure::DoorPolicy cut_loop_body_policy{
     .crossing = ::foundation::closure::Crossing::ConcurrentThreads,
     .calls = ::foundation::closure::QttGrade::Omega,
+    .stores = ::foundation::closure::BodyStores::Refused,
     .calls_one_object_concurrently = true,
     .lends_runs = ::foundation::closure::RunLoan::Exclusive,
     .read_runs = ::foundation::closure::ReadRuns::InWindows,
@@ -1144,8 +1146,8 @@ concept ParallelForNCall =
                                              read_run_t<Inputs> const&...>;
 
 // The gate of mint_parallel_for_n: the call above, and a body that holds no
-// linear value by value and copies, because a member of the loop calls a copy
-// of the body for each span of shards that it takes, with no consume.
+// linear value by value and copies, because each shard calls a copy of the body
+// of its own, with no consume.
 template <typename Ctx, typename Parts, typename T, typename Whole, typename Brand, typename Body, typename... Inputs>
 concept CtxFitsParallelForN = ParallelForNCall<Ctx, Parts, T, Whole, Brand, Body, Inputs...>
                            && ::foundation::linear::HoldsNoLinearValue<Body> && std::is_copy_constructible_v<Body>;
@@ -1486,10 +1488,23 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         std::size_t threads = 1;
     };
 
-    // The state of a loop of mint_parallel_for.
+    // The run of each shard of a split.
+    template <typename Shards>
+    struct shard_runs_;
+    template <typename... Shards>
+    struct shard_runs_<::foundation::core::Record<Shards...>> {
+        using type = ::foundation::core::Record<::foundation::core::View<typename Shards::value_type>...>;
+    };
+    template <typename Shards>
+    using shard_runs_t = typename shard_runs_<Shards>::type;
+
+    // The state of a loop of mint_parallel_for: the run of each shard, the runs
+    // of the inputs, and the body.  The shards stay in the frame of the split,
+    // and the state names no region, so the closures of the runner reach no
+    // region that they could write.
     template <typename Shards, typename Runs, typename Body>
     struct shard_loop_ {
-        Shards* shards = nullptr;
+        shard_runs_t<Shards> shards{};
         Runs const* runs = nullptr;
         Body const* body = nullptr;
     };
@@ -1560,17 +1575,22 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         }
     }
 
+    // The run of each shard, through the key of the frame.  Complexity: O(N).
+    template <typename Shards, std::size_t... Is>
+    [[nodiscard]] static shard_runs_t<Shards> open_shards_(Shards& shards,
+                                                           std::index_sequence<Is...> /*shards*/) noexcept {
+        return shard_runs_t<Shards>{frame_run_(::foundation::core::ParallelForFrameKeyDoor::key_(),
+                                               shards.at(::foundation::core::index<Is>()))...};
+    }
+
     // The address of the first element of the region that the split cut, as a
     // word: the first element of shard 0, which starts at the position zero of
     // the region.  No body reaches a shard, so no shard moves while the bodies
-    // run.  A word holds no loan of the shards, so the frame of a shard gets the
-    // shards under one name.
-    template <typename Shards>
-    [[nodiscard]] static __UINTPTR_TYPE__ first_of_whole_(Shards& shards) noexcept {
-        return __builtin_bit_cast(__UINTPTR_TYPE__,
-                                  first_of_(::foundation::core::detail::BaseLayerRead{},
-                                            frame_run_(::foundation::core::ParallelForFrameKeyDoor::key_(),
-                                                       shards.at(::foundation::core::index<0>()))));
+    // run.
+    template <typename ShardRuns>
+    [[nodiscard]] static __UINTPTR_TYPE__ first_of_whole_(ShardRuns const& shards) noexcept {
+        return __builtin_bit_cast(__UINTPTR_TYPE__, first_of_(::foundation::core::detail::BaseLayerRead{},
+                                                              shards.at(::foundation::core::index<0>())));
     }
 
     // The frame of shard I (design note 3): body gets the ViewMut of the
@@ -1579,15 +1599,19 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
     // split cut each shard out of one run, so the position of the shard is the
     // distance of its first element from the first element of the whole.  A
     // shard of const elements gives the View of its elements (shard_run_t).
-    // The shard stays in the Record, and only this frame lends its run.
-    // Complexity: O(1), and the cost of body.
+    // The shard stays in the Record of the split, and only this frame lends its
+    // run.  Each shard calls a copy of the body of its own, so no shard reads
+    // what a shard before it left in the body, such as a borrow of its frame.
+    // Only the one shard of a loop can have a body that does not copy, and it
+    // calls the body itself.  Complexity: O(1), one copy of the body, and the
+    // cost of body.
     template <std::size_t I, std::size_t N, typename Shards, typename Body, typename... Runs>
-    static void run_shard_(Shards& shards, Body& body, __UINTPTR_TYPE__ whole_first, Runs const&... inputs) noexcept {
-        auto& shard = shards.at(::foundation::core::index<I>());
-        using Shard = std::remove_reference_t<decltype(shard)>;
+    static void run_shard_(shard_runs_t<Shards> const& shards, Body& source, __UINTPTR_TYPE__ whole_first,
+                           Runs const&... inputs) noexcept {
+        std::conditional_t<std::is_copy_constructible_v<Body>, std::remove_const_t<Body>, Body&> body = source;
+        using Shard = std::remove_cvref_t<decltype(std::declval<Shards&>().at(::foundation::core::index<I>()))>;
         using Element = typename Shard::value_type;
-        ::foundation::core::View<Element> const run =
-            frame_run_(::foundation::core::ParallelForFrameKeyDoor::key_(), shard);
+        ::foundation::core::View<Element> const run = shards.at(::foundation::core::index<I>());
         __UINTPTR_TYPE__ const first =
             __builtin_bit_cast(__UINTPTR_TYPE__, first_of_(::foundation::core::detail::BaseLayerRead{}, run));
         ShardPlace<N> const place{::foundation::core::index<I>(), (first - whole_first) / sizeof(Element)};
@@ -1603,18 +1627,19 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
     }
 
     // Runs on the thread of one worker of mint_parallel_for.  The worker
-    // copies the body and the runs of the inputs, so each thread calls a body
-    // of its own and reads the runs from its own frame, and it runs each shard
-    // whose index is its own modulo the thread count.  A body takes a run by
-    // value or by a const reference.
+    // copies the runs of the inputs, so each thread reads the runs from its own
+    // frame, and it runs each shard whose index is its own modulo the thread
+    // count, on a copy of the body for each shard.  A body takes a run by value
+    // or by a const reference.
     template <typename Shards, typename Runs, typename Body, std::size_t... Is>
     static void run_worker_(worker_frame_<shard_loop_<Shards, Runs, Body>> const& frame) noexcept {
         shard_loop_<Shards, Runs, Body> const& loop = *frame.loop;
-        Body body = *loop.body;
-        __UINTPTR_TYPE__ const whole_first = first_of_whole_(*loop.shards);
+        Body const& body = *loop.body;
+        __UINTPTR_TYPE__ const whole_first = first_of_whole_(loop.shards);
         auto const [... inputs] = *loop.runs;
-        ((Is % frame.threads == frame.worker ? run_shard_<Is, sizeof...(Is)>(*loop.shards, body, whole_first, inputs...)
-                                             : static_cast<void>(0)),
+        ((Is % frame.threads == frame.worker
+              ? run_shard_<Is, sizeof...(Is), Shards>(loop.shards, body, whole_first, inputs...)
+              : static_cast<void>(0)),
          ...);
     }
 
@@ -1659,10 +1684,11 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
 
     // Runs each shard on the calling thread, in shard order.
     template <typename Shards, typename Runs, typename Body, std::size_t... Is>
-    static void run_inline_(Shards& shards, Runs const& runs, Body& body, std::index_sequence<Is...>) noexcept {
+    static void run_inline_(shard_runs_t<Shards> const& shards, Runs const& runs, Body& body,
+                            std::index_sequence<Is...>) noexcept {
         __UINTPTR_TYPE__ const whole_first = first_of_whole_(shards);
         auto const& [... inputs] = runs;
-        (run_shard_<Is, sizeof...(Is)>(shards, body, whole_first, inputs...), ...);
+        (run_shard_<Is, sizeof...(Is), Shards>(shards, body, whole_first, inputs...), ...);
     }
 
     // Runs the work of one thread for each range of a shape as one grain each of
@@ -1697,8 +1723,8 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
 
     // Runs the N parts of one loop on workers, and gives true when the
     // workers ran each part (design notes 4 and 5).  Each worker runs Work on
-    // the state of the loop.  One part runs on the calling thread, whatever the
-    // budget: it has no other part to wait on, and the call gives false.
+    // the state of the loop.  A loop of one part does not come here: it has no
+    // other part to wait on, so it runs on the calling thread.
     // Waiting parts get one thread each, for each budget and each host, and a
     // door that starts no worker of theirs ends the process with the text
     // refusal.  Independent parts run on the workers of the host of the parts,
@@ -1707,14 +1733,7 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
     template <std::size_t N, auto Work, typename Ctx, typename Parts, typename Loop>
     [[nodiscard]] static bool run_on_workers_(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
                                               Loop const& loop, ::foundation::core::Fmt<> refusal) noexcept {
-        if constexpr (N == 1) {
-            static_cast<void>(ctx);
-            static_cast<void>(parts);
-            static_cast<void>(budget);
-            static_cast<void>(loop);
-            static_cast<void>(refusal);
-            return false;
-        } else if constexpr (Parts::coupling == BodyCoupling::WaitOnEachOther) {
+        if constexpr (Parts::coupling == BodyCoupling::WaitOnEachOther) {
             std::size_t const threads = parallel_for_threads_on_this_host(Parts::coupling, budget, N);
             run_workers_<N, Work>(ctx, loop, threads, parts.options()).expect(refusal);
             return true;
@@ -1752,17 +1771,27 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
             // shards that the body gives back.  The workers end before the body
             // returns, so each shard is back in the Record of the body.  The
             // body states its result, so the gate of the door reads no line of
-            // it, and a refusal of the body comes from its own assertion.
+            // it, and a refusal of the body comes from its own assertion.  It
+            // reaches a body that copies through a reference to const, so the
+            // store gate of the door admits a View that the body owns.
+            using Lent = std::conditional_t<std::is_copy_constructible_v<Body>, Body const, Body>;
             return ::fixy::split_in<N>(
-                std::move(region), [&ctx, &parts, budget, &runs, &body](auto shards) noexcept -> decltype(shards) {
+                std::move(region),
+                [&ctx, &parts, budget, &runs,
+                 &lent = static_cast<Lent&>(body)](auto shards) noexcept -> decltype(shards) {
                     using Shards = decltype(shards);
-                    bool const have_workers_run =
-                        run_on_workers_<N, choose_shard_work_<Shards, Runs, Body>(std::make_index_sequence<N>{})>(
-                            ctx, parts, budget, shard_loop_<Shards, Runs, Body>{&shards, &runs, &body},
-                            "mint_parallel_for: no worker of the shards started.  The shards wait on each other, so "
-                            "they cannot run one after another on the calling thread");
+                    shard_loop_<Shards, Runs, Body> const loop{open_shards_(shards, std::make_index_sequence<N>{}),
+                                                               &runs, &lent};
+                    bool have_workers_run = false;
+                    if constexpr (N > 1) {
+                        have_workers_run =
+                            run_on_workers_<N, choose_shard_work_<Shards, Runs, Body>(std::make_index_sequence<N>{})>(
+                                ctx, parts, budget, loop,
+                                "mint_parallel_for: no worker of the shards started.  The shards wait on each other, "
+                                "so they cannot run one after another on the calling thread");
+                    }
                     if (!have_workers_run) {
-                        run_inline_(shards, runs, body, std::make_index_sequence<N>{});
+                        run_inline_<Shards>(loop.shards, runs, lent, std::make_index_sequence<N>{});
                     }
                     return shards;
                 });
@@ -1775,7 +1804,10 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
     // until each span ended.  Shard s holds the elements [shard_start(n,
     // shards, s), shard_start(n, shards, s + 1)), and the words of the ranges
     // give each shard to one span, so no two members write one element.  So
-    // the state states shareable{}, as the state of a grain loop does.
+    // the state states shareable{}, as the state of a grain loop does.  The
+    // state names the brand of the split, so the store walk reads its type
+    // arguments as targets.  The runner gives a const Body, because each shard
+    // only copies it.
     template <class T, class SplitName, class Body, class Runs>
     struct[[= ::foundation::transfer::shareable{}]] shard_span_loop_ {
         ::foundation::core::View<T> run{};
@@ -1784,17 +1816,16 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         Body const* body = nullptr;
     };
 
-    // The shards [first, end) of a loop of mint_parallel_for_n: a copy of the
-    // body gets the run of each shard of the span, as a ViewMut with the name
-    // of the split as its brand, through the key of its frame, beside the
-    // ShardSpot of the shard and the run of each input.  A shard of no element
-    // gets no call.  Complexity: O(end - first), and the cost of each body.
+    // The shards [first, end) of a loop of mint_parallel_for_n: for each shard
+    // of the span, a copy of the body gets the run of the shard, as a ViewMut
+    // with the name of the split as its brand, through the key of its frame,
+    // beside the ShardSpot of the shard and the run of each input.  The copy is
+    // of the shard alone, as in run_shard_.  A shard of no element gets no call.
+    // Complexity: O(end - first), and the cost of each copy and each body.
     template <class T, class SplitName, class Body, class Runs>
     static void run_span_(shard_span_loop_<T, SplitName, Body, Runs> const& loop, std::size_t first,
                           std::size_t end) noexcept {
         namespace core = ::foundation::core;
-        if (first == end) return;
-        Body body = *loop.body;
         auto const& [... inputs] = *loop.runs;
         std::size_t const elements = loop.run.size();
         for (std::size_t shard = first; shard < end; ++shard) {
@@ -1803,6 +1834,7 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
             if (begin == stop) continue;
             core::View<T> const part = span_window_(loop.run, begin, stop);
             ShardSpot<SplitName> const spot{shard, begin};
+            std::remove_const_t<Body> body = *loop.body;
             if constexpr (std::is_const_v<T>) {
                 static_cast<void>(::foundation::linear::call_lent(body, part, spot, inputs...));
             } else {
@@ -1840,7 +1872,7 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         check_inputs_apart_<T, Inputs...>(runs, ::fixy::mint_borrowed(region), std::index_sequence_for<Inputs...>{});
         using Runs = std::remove_cvref_t<decltype(runs)>;
         if constexpr (detail::is_shard_element_(^^T) && verdict.is_admitted()) {
-            using Loop = shard_span_loop_<T, SplitName, Body, Runs>;
+            using Loop = shard_span_loop_<T, SplitName, Body const, Runs>;
             Loop const loop{
                 .run = frame_run_(::foundation::core::ParallelForFrameKeyDoor::key_(), region),
                 .grains = shards.raw(),
@@ -2371,7 +2403,11 @@ void mint_parallel_for(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudg
 // members take spans of whole shards.  The call returns the region whole once
 // each shard has run its body.  mint_parallel_for keeps a count of shards in
 // its type for a small fixed count, such as the two sides of a protocol.
-// Complexity: O(shards) on the members, and the cost of each body.
+// Each shard calls a copy of the body of its own.  So a body that holds a large
+// object by value pays one copy of it for each shard.  Give a large run to the
+// door in reads(), which lends each body a View of it.
+// Complexity: O(shards) on the members, one copy of the body for each shard, and
+// the cost of each body.
 template <typename Ctx, typename Parts, typename T, typename Whole, typename Brand, typename... Inputs, typename Body,
           ::foundation::brand::IsBrand SplitName>
     requires CtxFitsParallelForN<Ctx, Parts, T, Whole, Brand, Body, Inputs...>

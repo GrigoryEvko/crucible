@@ -103,6 +103,7 @@
 #include <fixy/os/OwnedThread.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/ByteSeal.h>
+#include <foundation/Closure.h>
 #include <foundation/Linear.h>
 #include <foundation/MemberOrder.h>
 #include <foundation/NoObject.h>
@@ -272,6 +273,14 @@ class HostKey final {
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
+// The policy of the body of a run (foundation/Closure.h): the calling thread
+// calls it one time, in a frame that ends before the call returns.
+inline constexpr ::foundation::closure::DoorPolicy host_run_policy{
+    .crossing = ::foundation::closure::Crossing::SameThread,
+    .calls = ::foundation::closure::QttGrade::One,
+    .stores = ::foundation::closure::BodyStores::Refused,
+};
+
 // The host (the seats, the callers).  Each door is const, and it writes only
 // the pool, whose doors are const and synchronized, and the seats, whose
 // threads only the constructor and the end of the host touch.  So the host
@@ -307,10 +316,20 @@ public:
         requires CtxVisitsPool<Ctx> && PoolRunBody<std::remove_reference_t<Body>, Worker>
     [[nodiscard]] auto run(Ctx const& ctx, Body&& body) const noexcept {
         ::foundation::linear::lend_kept(body);
+        // A body that a const call runs goes in as a const object, as at
+        // run_worker_pool, so no call writes a View that it holds by value.  The
+        // door moves no body, also not one that std::move gives, so the check
+        // reads each body as one that the caller keeps.
+        using Named = std::remove_reference_t<Body>;
+        using Called = std::conditional_t<PoolRunBody<Named const, Worker>, Named const&, Named&>;
+        constexpr ::foundation::closure::ClosureVerdict verdict =
+            ::foundation::closure::check_closure(^^Called, host_run_policy, "PoolHost::run");
+        static_assert(verdict.is_admitted(), verdict);
+        std::remove_reference_t<Called>& called = body;
         if (!has_seats_here_()) [[unlikely]] {
-            return pool_.serve_alone(body);
+            return pool_.serve_alone(called);
         }
-        return pool_.serve_visitor(ctx, body);
+        return pool_.serve_visitor(ctx, called);
     }
 
     // The count of the seats that serve a run of the calling process: 0 in a

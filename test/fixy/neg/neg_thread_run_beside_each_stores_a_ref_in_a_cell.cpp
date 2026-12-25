@@ -1,12 +1,11 @@
 // Negative compile test.  This file must fail to compile.
 //
 // Each thread of run_beside_each stores a Ref of its own local into one atomic
-// cell of the caller.  Two threads can write the cell, so the closure check
-// admits the capture.  The caller would read the stack of a thread that ended,
-// so the store gate refuses the body (the stores of a body of
-// fixy/os/ThreadTasks.h).
+// cell of the caller.  Two threads can write the cell, so no race rule refuses
+// the capture.  The caller would read the stack of a thread that ended, so rule
+// 11 of foundation/Closure.h refuses it.
 //
-// Expected diagnostic: the deleted overload of run_beside_each with the reason.
+// Expected diagnostic: the closure check of the body names the capture.
 
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/core/Atomic.h>

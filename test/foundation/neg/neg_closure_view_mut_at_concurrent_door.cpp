@@ -12,7 +12,8 @@
 namespace {
 
 inline constexpr ::foundation::closure::DoorPolicy concurrent_policy{::foundation::closure::Crossing::ConcurrentThreads,
-                                                                     ::foundation::closure::QttGrade::One};
+                                                                     ::foundation::closure::QttGrade::One,
+                                                                     ::foundation::closure::BodyStores::Refused};
 
 struct RunBrand {};
 

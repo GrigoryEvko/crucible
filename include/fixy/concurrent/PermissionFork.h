@@ -58,9 +58,11 @@ concept ThreadForkValue =
     || (::foundation::permissions::detail::LentValue<Given> && ::foundation::transfer::Sendable<Given>);
 
 // The policy of a body of the fork on threads: sibling bodies run at the same
-// time, each called one time (foundation/Closure.h).
+// time, each called one time (foundation/Closure.h).  The mint asks the store
+// gate in its constraint.
 inline constexpr ::foundation::closure::DoorPolicy fork_body_policy{::foundation::closure::Crossing::ConcurrentThreads,
-                                                                    ::foundation::closure::QttGrade::One, false};
+                                                                    ::foundation::closure::QttGrade::One,
+                                                                    ::foundation::closure::BodyStores::AskedByTheDoor};
 
 // The check of one body of the fork on threads, as a static_assert whose
 // message is the verdict.

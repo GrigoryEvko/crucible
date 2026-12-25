@@ -30,6 +30,11 @@
 // A stage can run on a thread of its own, so each gate also asks that each
 // handle of the body move to another thread (StageCrossesThreads,
 // foundation/Transfer.h).
+//
+// No gate asks which borrows a body stores.  A handle can name an object of the
+// caller, and the caller reads that object after the run, when the frame of the
+// stage has ended.  So a body puts no borrow of its own frame into an object
+// that a handle names, and no check tells it.
 
 #include <fixy/Ctx.h>
 #include <fixy/concurrent/HandleTraits.h>
