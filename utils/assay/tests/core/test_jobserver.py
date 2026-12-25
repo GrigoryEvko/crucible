@@ -9,16 +9,22 @@ run at most the jobs of the server at one time.  A wait with a stop event
 must end when the event is set.  The FIFO must go at the end of the block,
 also after an exception.  A child process must take a token through
 MAKEFLAGS and give it back.  The valve of a server with fewer tokens than
-its jobs must count, add and pull only the idle tokens.
+its jobs must count, add and pull only the idle tokens.  The slots of a
+process must come from the jobserver of a test, for a block and for the
+forked children of a list of items.
 """
 
+import contextlib
+import os
 import select
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 from assay.core import jobserver, paths, proc, testing
+from assay.core import meter as cost_meter
 
 # The jobs of the server of the cases, the workers that share them, and the time of one job, in seconds.
 JOBS = 3
@@ -250,10 +256,110 @@ def valve_cases(expect: testing.Expect) -> None:
         expect(f"a server of {jobs} jobs with {tokens} tokens is refused", refused)
 
 
+@contextlib.contextmanager
+def jobserver_of_test(makeflags: str | None) -> Iterator[None]:
+    """Give the block the environment of a test: no MAKEFLAGS, and its value in TEST_JOBSERVER_ENV, or no jobserver."""
+    with (
+        testing.environment_variable(jobserver.VARIABLE, None),
+        testing.environment_variable(cost_meter.TEST_JOBSERVER_ENV, makeflags),
+    ):
+        yield
+
+
+def slot_cases(expect: testing.Expect) -> None:
+    """Hold held_slot(): the slot of the process, then a token, and nothing with no jobserver that opens."""
+    with (
+        jobserver.serving(JOBS) as server,
+        jobserver.valve(server.path) as opened,
+        jobserver_of_test(server.makeflags),
+    ):
+        with jobserver.held_slot():
+            idle = [opened.idle()]
+            with jobserver.held_slot():
+                idle.append(opened.idle())
+        idle.append(opened.idle())
+        expect(
+            f"the first slot of a test is its own, the second is a token, and the token comes back: {idle} idle",
+            idle == [JOBS - 1, JOBS - 2, JOBS - 1],
+        )
+    held = []
+    for makeflags in (None, "-j2 --jobserver-auth=fifo:/nonexistent/jobs.fifo"):
+        with jobserver_of_test(makeflags), jobserver.held_slot(), jobserver.held_slot():
+            held.append(jobserver.own_client() is None)
+    expect("with no jobserver that opens, the block runs and holds nothing", held == [True, True])
+
+
+def timed_child(item: int) -> tuple[int, int, float, float]:
+    """Return the item, the process, and the start and the end of one job of JOB_S seconds on the slot of the child."""
+    with jobserver.held_slot():
+        started = time.monotonic()
+        time.sleep(JOB_S)
+        return item, os.getpid(), started, time.monotonic()
+
+
+def forked_cases(expect: testing.Expect) -> None:
+    """Hold each_forked(): the sequence, the bound, a child that fails, and a process with a second thread."""
+    items = range(WORKERS)
+    with (
+        jobserver.serving(JOBS) as server,
+        jobserver.valve(server.path) as opened,
+        jobserver_of_test(server.makeflags),
+    ):
+        done = jobserver.each_forked(timed_child, items)
+        peak = max(sum(start <= at < end for _, _, start, end in done) for _, _, at, _ in done)
+        expect(
+            "the results come in the sequence of the items, each from a child of its own",
+            [item for item, *_ in done] == list(items)
+            and len({os.getpid(), *(pid for _, pid, *_ in done)}) == WORKERS + 1,
+        )
+        expect(
+            f"at most {JOBS} children run on a server of {JOBS} jobs, and each token comes back: the peak is {peak}",
+            1 <= peak <= JOBS and opened.idle() == JOBS - 1,
+        )
+
+        def fails(item: int) -> int:
+            """Raise an exception for the item 1."""
+            if item == 1:
+                raise ValueError("a planted defect of one item")
+            return item
+
+        try:
+            jobserver.each_forked(fails, range(3))
+            problem = ""
+        except jobserver.ChildFailed as error:
+            problem = str(error)
+        expect(
+            "a child that fails is an error with its item and its output",
+            "the child of item 1 " in problem and "a planted defect of one item" in problem,
+        )
+        ended = threading.Event()
+        waiting = threading.Thread(target=ended.wait)
+        waiting.start()
+        try:
+            done = jobserver.each_forked(timed_child, range(2))
+        finally:
+            ended.set()
+            waiting.join()
+        expect("a process with a second thread does the work itself", {pid for _, pid, *_ in done} == {os.getpid()})
+    with jobserver_of_test(None):
+        done = jobserver.each_forked(timed_child, range(2))
+    expect("with no jobserver, each item also gets a child", os.getpid() not in {pid for _, pid, *_ in done})
+
+
 def main(argv: list[str]) -> int:
     """Run each case, and write one line for each."""
     return testing.run(
         __name__.removeprefix("assay."),
         argv,
-        (protocol_cases, try_take_cases, bound_cases, removal_cases, environment_cases, child_cases, valve_cases),
+        (
+            protocol_cases,
+            try_take_cases,
+            bound_cases,
+            removal_cases,
+            environment_cases,
+            child_cases,
+            valve_cases,
+            slot_cases,
+            forked_cases,
+        ),
     )

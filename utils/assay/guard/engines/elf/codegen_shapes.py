@@ -68,8 +68,9 @@ Compiles
     the first target.  The run then prints the counts of each pair with the
     sanitizer, and it gives no verdict for them.  Each compile of the two
     parts starts at the same time as the others, because no compile needs a
-    different one.  A run after a change of a header of the base reads the
-    code of the change.
+    different one.  Each one holds a slot of the jobserver
+    (assay.core.jobserver, the slots of a process).  A run after a change of
+    a header of the base reads the code of the change.
 
 Walk
     The rule disassembles the object with assay.readers.objdump.  A function
@@ -218,7 +219,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 
-from assay.core import proc
+from assay.core import jobserver, proc
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
 from assay.core import rows as rows_grammar
@@ -2593,7 +2594,8 @@ def compiled_functions(
     with tempfile.TemporaryDirectory(prefix="codegen-shapes-") as scratch:
         obj = Path(scratch) / "core_shapes.o"
         words = command_words(entry, obj, with_sanitizers, target)
-        result = proc.run(proc.Command(words, timeout_s=COMPILE_LIMIT_S, cwd=Path(entry.directory)))
+        with jobserver.held_slot():
+            result = proc.run(proc.Command(words, timeout_s=COMPILE_LIMIT_S, cwd=Path(entry.directory)))
         if result.exit != 0:
             named = "" if target is None else f" for -march={target}"
             raise CompileFailed(f"the compile of {entry.file}{named} fails:\n{result.err[-2000:]}")
@@ -2945,7 +2947,8 @@ def wrapper_results(plan: Plan, source: Path, expected: Mapping[str, bool], incl
             "-o",
             str(obj),
         ]
-        result = proc.run(proc.Command(command, timeout_s=COMPILE_LIMIT_S))
+        with jobserver.held_slot():
+            result = proc.run(proc.Command(command, timeout_s=COMPILE_LIMIT_S))
         if result.exit != 0:
             raise CompileFailed(
                 f"the compile of the wrappers fails for {target}: {shlex.join(command)[:300]}: {result.err[-1500:]}"

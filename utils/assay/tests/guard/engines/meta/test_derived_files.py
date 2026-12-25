@@ -8,7 +8,6 @@ when each case holds, else 1.
 
 import os
 import sys
-import threading
 from pathlib import Path
 from unittest import mock
 
@@ -19,6 +18,12 @@ from assay.guard.engines.meta.runner import MetaContext
 
 SOURCE = check_report.Finding("error", "source.txt", 0, derived_files.RULE, "a planted error of the sources")
 REASON = "the planted build does not apply"
+
+
+def first_part(context: MetaContext) -> derived_files.BuildPart:
+    """Return the error of the sources."""
+    del context
+    return [SOURCE], None
 
 
 def red_part(context: MetaContext) -> derived_files.BuildPart:
@@ -41,18 +46,14 @@ def judged(build_dir: Path | None) -> tuple[list[check_report.Finding], str]:
         found.extend(derived_files.findings(MetaContext(Path("/planted"), build_dir)))
         return 0
 
-    parts = {"red": red_part, "skipped": skipped_part}
-    with (
-        mock.patch.object(derived_files, "applies"),
-        mock.patch.object(derived_files, "source_parts", return_value=[SOURCE]),
-        mock.patch.object(derived_files, "BUILD_PARTS", parts),
-    ):
+    parts = {"sources": first_part, "red": red_part, "skipped": skipped_part}
+    with mock.patch.object(derived_files, "applies"), mock.patch.object(derived_files, "PARTS", parts):
         _, output = testing.captured(run)
     return found, output
 
 
 def process_cases(expect: testing.Expect) -> None:
-    """Hold the findings of the parts with a build, with no build, and in a process with a second thread."""
+    """Hold the findings of the parts with a build and with no build."""
     build = Path("/planted/build")
     found, output = judged(build)
     message = found[-1].message if found else ""
@@ -66,15 +67,6 @@ def process_cases(expect: testing.Expect) -> None:
     expect("the plain line names the part that did not compare its target", f"skipped.  skipped: {REASON}" in output)
     found, _ = judged(None)
     expect("with no build, each part runs in this process", found[-1].message == f"None in {os.getpid()}")
-    done = threading.Event()
-    waiting = threading.Thread(target=done.wait)
-    waiting.start()
-    try:
-        found, _ = judged(build)
-    finally:
-        done.set()
-        waiting.join()
-    expect("a process with a second thread runs each part itself", found[-1].message == f"{build} in {os.getpid()}")
 
 
 def main(argv: list[str]) -> int:

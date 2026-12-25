@@ -372,11 +372,13 @@ def probe_calls(
 ) -> dict[tuple[str, str, str], int]:
     """Compile each unit for each target, and return the count of each key of a call: its path, its kind and its name.
 
-    Each unit is its name in the row path and its source.  At most COMPILES compiles run at the same time.
+    Each unit is its name in the row path and its source.  At most COMPILES compiles run at the same time, and each one
+    holds a slot of the jobserver of the test.
 
     Raises:
         RuntimeError: If the build holds no REFERENCE_UNIT and no archive, a compile fails, or a compiler is absent
     """
+    from assay.core import jobserver
     from assay.guard.engines.elf import artifact_symbols
     from assay.readers import compdb
 
@@ -396,7 +398,8 @@ def probe_calls(
         compiler = compilers[target.name]
         obj = scratch / f"{target.name}-{unit}.o"
         words = probe_words(entry_words, source, target, compiler, obj)
-        done = subprocess.run(words, cwd=entry.directory, capture_output=True, text=True, check=False)
+        with jobserver.held_slot():
+            done = subprocess.run(words, cwd=entry.directory, capture_output=True, text=True, check=False)
         if done.returncode != 0:
             raise RuntimeError(f"the probe {unit} does not compile for {target.name}:\n{done.stderr[-6000:]}")
         ratchets = (artifact_symbols.COMPILER_RATCHET, artifact_symbols.SUPPORT_RATCHET)

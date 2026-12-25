@@ -141,16 +141,14 @@ and the archive members of their maps.  Also linear in the lines of the maps of 
 protection, and in the bytes of their input files.
 """
 
-import functools
-import multiprocessing
+import itertools
 import os
-import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
 from assay.core import configuration as build_config
+from assay.core import jobserver
 from assay.core import ledger as rule_ledger
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
@@ -185,9 +183,8 @@ TOOLCHAIN_WORD = "{toolchain}"
 BUILD_WORD = "{build}"
 SOURCE_WORD = "{source}"
 MAP_SUFFIX = ".map"
-# The processes that read the maps of a build, and the maps that one of them takes at one time (facts_of_maps()).
-MAP_PROCESSES = 8
-MAP_BATCH = 4
+# The maps that one child reads (facts_of_maps()).
+MAP_BATCH = 32
 RAISE_REASONS = (
     "a new toolchain",
     "a new library or a new kind of artifact on a link line",
@@ -455,18 +452,28 @@ def map_facts(artifact: Path, build_dir: Path) -> set[tuple[str, str]]:
 def facts_of_maps(paths: Sequence[Path], build_dir: Path) -> Iterator[set[tuple[str, str]]]:
     """Give the facts of the map of each artifact, in the sequence of the artifacts.
 
-    The maps of a build hold millions of lines, so MAP_PROCESSES processes read them.  A process with more than one
-    thread cannot fork without a risk, so it reads the maps itself.  The same holds for a small number of artifacts.
+    The maps of a build hold millions of lines, so forked children read them, MAP_BATCH maps each.  Each child runs on
+    a free slot (each_forked() of assay.core.jobserver).
 
     Raises:
         runner.BuildError: As map_facts(), at the first artifact whose map cannot be read
     """
-    read = functools.partial(map_facts, build_dir=build_dir)
-    if len(paths) < MAP_PROCESSES or threading.active_count() > 1:
-        yield from map(read, paths)
-        return
-    with ProcessPoolExecutor(MAP_PROCESSES, mp_context=multiprocessing.get_context("fork")) as pool:
-        yield from pool.map(read, paths, chunksize=MAP_BATCH)
+
+    def read(batch: Sequence[Path]) -> list[set[tuple[str, str]] | runner.BuildError]:
+        """Return the facts of each map, or its error, which this function raises at the turn of the artifact."""
+        found: list[set[tuple[str, str]] | runner.BuildError] = []
+        for path in batch:
+            try:
+                found.append(map_facts(path, build_dir))
+            except runner.BuildError as problem:
+                found.append(problem)
+        return found
+
+    batches = list(itertools.batched(paths, MAP_BATCH, strict=False))
+    for facts in itertools.chain.from_iterable(jobserver.each_forked(read, batches)):
+        if isinstance(facts, runner.BuildError):
+            raise facts
+        yield facts
 
 
 # ── The properties ─────────────────────────────────────────────────

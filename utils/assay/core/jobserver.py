@@ -55,18 +55,33 @@ The client
     process keeps one job of that process alive.  A byte that does not come
     back then cannot stop the work of a process.
 
+Slots of a process
+    A process that does more than one job at the same time holds a slot for
+    each job.  held_slot() holds one slot of the process for a block, for a
+    thread that waits for a compiler.  each_forked() does the work of each
+    item of a list in a forked child on a slot, for work in Python.
+    The two read MAKEFLAGS, and with no FIFO there, TEST_JOBSERVER_ENV of
+    assay.core.meter, where the launcher puts the jobserver of a test.  With
+    no jobserver, held_slot() holds nothing, and each_forked() makes a server
+    of its own.
+    The property PROCESSORS of a test does not tell the jobserver of its
+    jobs.  On 2026-12-25, ctest 4.4.2 took one slot of 16 for a test with the
+    value 1 and also for a test with the value 8.
+
 `guard selftest tests.core.test_jobserver` does a test of the module.
 """
 
 import contextlib
 import fcntl
+import functools
 import os
+import pickle
 import select
 import struct
 import tempfile
 import termios
 import threading
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -347,3 +362,68 @@ def client_of(environment: Mapping[str, str]) -> Iterator[Client | None]:
         return
     with connected(path) as client:
         yield client
+
+
+@functools.cache
+def _client_of_process(process: int, path: Path) -> Client | None:
+    """Return the one client of a process for a FIFO, which stays open, or None when the FIFO cannot be opened.
+
+    The number of the process is a part of the key, because a forked child has an implicit slot of its own.
+    """
+    del process
+    try:
+        return Client(path, os.open(path, os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC))
+    except OSError:
+        return None
+
+
+def own_client() -> Client | None:
+    """Return the client of this process, or None with no jobserver that opens (the slots of a process)."""
+    path = client_path(os.environ) or client_path({VARIABLE: os.environ.get(cost_meter.TEST_JOBSERVER_ENV, "")})
+    return None if path is None else _client_of_process(os.getpid(), path)
+
+
+@contextlib.contextmanager
+def held_slot() -> Iterator[None]:
+    """Hold one slot of this process for the block, or nothing with no jobserver (the slots of a process)."""
+    client = own_client()
+    with contextlib.nullcontext() if client is None else client.held():
+        yield
+
+
+class ChildFailed(RuntimeError):
+    """A forked child of each_forked() gave no result.  The message holds its status and its output."""
+
+
+def each_forked[Item, Result](work: Callable[[Item], Result], items: Sequence[Item]) -> list[Result]:
+    """Do the work of each item in a forked child on a slot, and return the results in sequence (the slots of a process).
+
+    A process with a second thread cannot fork without a risk, so it does the work itself.  The output of each child
+    comes after the end of the last one, in sequence.  Complexity: one child and one file for each item.
+
+    Raises:
+        ChildFailed: If a child gives no result, for example after an exception of the work
+    """
+    from assay.core import proc
+
+    if len(items) < 2 or threading.active_count() > 1:
+        return [work(item) for item in items]
+    with contextlib.ExitStack() as stack:
+        client = own_client()
+        if client is None:
+            server = stack.enter_context(serving(min(len(items), proc.DEFAULT_JOBS)))
+            client = stack.enter_context(connected(server.path))
+        folder = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="forked-results-")))
+
+        def keep(index: int) -> int:
+            """Write the result of one item into its file."""
+            (folder / str(index)).write_bytes(pickle.dumps(work(items[index])))
+            return 0
+
+        ends = proc.forked([functools.partial(keep, index) for index in range(len(items))], client)
+        for index, end in enumerate(ends):
+            text = proc.decoded(end.output)
+            if end.status != 0:
+                raise ChildFailed(f"the child of item {index} ended with the status {end.status}:\n{text}")
+            print(text, end="", flush=True)
+        return [pickle.loads((folder / str(index)).read_bytes()) for index in range(len(items))]
