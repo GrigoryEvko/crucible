@@ -103,29 +103,38 @@ def kept_cases(expect: testing.Expect) -> None:
         cells.COMPACTED: (0, 0, 0),
     }
     kept = cells.Cells("0" * 64, 3, {"a": whole})
-    changes: dict[str, tuple[cells.Kinds, bool]] = {
-        "the same values": ({}, True),
-        "a take in its noise": ({"work.take-instructions": (1003,)}, True),
-        "a take below its noise": ({"work.take-instructions": (990,)}, False),
-        "a take above its noise": ({"work.take-instructions": (1004,)}, False),
-        "page faults in their noise": ({cells.FAULTS: (104,), cells.COMPACTED: (32,)}, True),
-        "page faults above their noise": ({cells.FAULTS: (105,)}, False),
-        "one byte more": ({"memory.peak": (4097,)}, False),
-        "one byte less": ({"memory.peak": (4095,)}, False),
-        "a new kind": ({"memory.held-0s": (0,)}, False),
+    take = "work.take-instructions"
+    rows = {"memory.peak": {"a": 4096.0}, cells.FAULTS: {"a": 100.0}, take: {"a": 1000.0}}
+    # The change of the one run, the change of the rows, and the answer.
+    changes: dict[str, tuple[cells.Kinds, dict[str, float], bool]] = {
+        "the same values": ({}, {}, True),
+        "a take in the noise of the kept one and at its row": ({take: (1000.5,)}, {}, True),
+        "a take one above its row": ({take: (1001,)}, {}, False),
+        "a take at its row, and a kept one that is one above it": ({take: (999,)}, {take: 999.0}, False),
+        "a take below its noise": ({take: (990,)}, {}, False),
+        "a take above its noise": ({take: (1004,)}, {take: 1004.0}, False),
+        "page faults in both noises": ({cells.FAULTS: (104,), cells.COMPACTED: (32,)}, {}, True),
+        "page faults above the noise of the kept ones": ({cells.FAULTS: (105,)}, {cells.FAULTS: 104.0}, False),
+        "page faults in the noise of the kept ones, above the noise of the row": (
+            {cells.FAULTS: (104,)},
+            {cells.FAULTS: 99.0},
+            False,
+        ),
+        "one byte more": ({"memory.peak": (4097,)}, {"memory.peak": 4097.0}, False),
+        "one byte less": ({"memory.peak": (4095,)}, {}, False),
+        "a new kind": ({"memory.held-0s": (0,)}, {}, False),
     }
-    for name, (change, is_agreed) in changes.items():
+    for name, (change, row, is_agreed) in changes.items():
         one = cells.Cells("1" * 64, 3, {"a": {**{kind: runs[:1] for kind, runs in whole.items()}, **change}})
-        expect(f"a cell with {name} agrees: {is_agreed}", (cells.agreeing_cells(one, kept) == {"a"}) == is_agreed)
+        limits = {**rows, **{kind: {"a": value} for kind, value in row.items()}}
+        agreed = cells.agreeing_cells(one, kept, limits)
+        expect(f"a cell with {name} agrees: {is_agreed}", (agreed == {"a"}) == is_agreed)
+    same = cells.Cells("1" * 64, 3, {"a": whole})
+    for kind in rows:
+        less = {name: values for name, values in rows.items() if name != kind}
+        expect(f"a cell with no row of {kind} does not agree", not cells.agreeing_cells(same, kept, less))
     absent = cells.Cells("1" * 64, 3, {"a": {"memory.peak": (4096,)}, "b": whole})
-    expect("a cell with a kind less, and a new cell, do not agree", not cells.agreeing_cells(absent, kept))
-    many = cells.COSTS["work.take-instructions"].many
-    before = cells.Cells("0" * 64, 3, {str(number): {"work.take-instructions": (28, 28, 28)} for number in range(many)})
-    for count in (many - 1, many):
-        values = {str(number): {"work.take-instructions": (29 if number < count else 28,)} for number in range(many)}
-        agreed = cells.agreeing_cells(cells.Cells("1" * 64, 3, values), before)
-        left = many if count < many else 0
-        expect(f"with one instruction more in {count} cells, {left} of {many} cells agree", len(agreed) == left)
+    expect("a cell with a kind less, and a new cell, do not agree", not cells.agreeing_cells(absent, kept, rows))
     now = cells.Cells("1" * 64, 3, {"a": {"memory.peak": (4096,)}, "b": {"memory.peak": (1,)}})
     joined = cells.with_kept(now, kept, {"a"})
     expect(

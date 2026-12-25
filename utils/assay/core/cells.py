@@ -67,9 +67,16 @@ An exact loss
 
 The kept record
     A record with all its runs can serve a later program.  A cell of the later
-    program that agrees with it in one run keeps its values (agreeing_cells()).
-    The values always come from all the runs of some program, so many small
-    steps in the noise never add up with no full measure.
+    program keeps them when its one run agrees with them, and when neither is a
+    loss against the rows (agreeing_cells()).  A comparison with the kept value
+    alone would let a loss of two times the noise pass: one between the row and
+    the kept value, and one between the kept value and the run.  A cell with a
+    kind that has no row gets all its runs.  The values always come from all the
+    runs of some program, so many small steps in the noise never add up with no
+    full measure.
+
+    One limit is known.  An exact loss that shows only in some runs has one
+    chance to show in a cell that agrees, and three in each other cell.
 
 A kind
     A KIND is the group and the field of the line, such as memory.held-0s or
@@ -147,6 +154,10 @@ class Cost:
         """Tell if each of two values is in the noise of the other one."""
         return one <= self.limit_of(other) and other <= self.limit_of(one)
 
+    def is_at_row(self, value: float, row: float) -> bool:
+        """Tell if a value is no loss against its row, also not a part of many small losses."""
+        return value <= self.limit_of(row) and (not self.many or value < row + 1)
+
     def is_confirmed(self, runs: tuple[float, ...]) -> bool:
         """Tell if a second run agrees with the value of the runs, so one odd run gives no row."""
         least = sorted(runs)[:2]
@@ -184,20 +195,31 @@ def small_losses(kind: str, values: Mapping[str, float], rows: Mapping[str, floa
     return above if 0 < COSTS[kind].many <= len(above) else frozenset()
 
 
-def agreeing_cells(cells: Cells, kept: Cells) -> frozenset[str]:
-    """Return the cells of a record whose values agree with a kept record (the kept record).
+def agreeing_cells(cells: Cells, kept: Cells, rows: Mapping[str, Mapping[str, float]]) -> frozenset[str]:
+    """Return the cells of a record whose values agree with a kept record and are no loss against their rows (the kept
+    record).
 
-    Such a cell gives the same kinds, and each value is in the noise of the kept one.  It is not one of many small
-    losses.  Complexity: linear in the values.
+    Such a cell gives the same kinds as the kept record.  Each value is in the noise of the kept one, and neither of the
+    two is a loss against the row of the cell (Cost.is_at_row()).  Complexity: linear in the values.
+
+    Args:
+        cells: The record of one run of each cell
+        kept: The kept record
+        rows: The row of each cell by its kind
     """
-    present, before = values_by_kind(cells), values_by_kind(kept)
+    before = values_by_kind(kept)
     agreed = {
         name for name in cells.values if name in kept.values and cells.values[name].keys() == kept.values[name].keys()
     }
-    for kind, values in present.items():
-        rows = before.get(kind, {})
-        agreed -= {name for name in agreed if name in values and not COSTS[kind].agrees(values[name], rows[name])}
-        agreed -= small_losses(kind, values, rows)
+    for kind, values in values_by_kind(cells).items():
+        cost, limits = COSTS[kind], rows.get(kind, {})
+        agreed -= {
+            name
+            for name in agreed & values.keys()
+            if name not in limits
+            or not cost.agrees(values[name], before[kind][name])
+            or not cost.is_at_row(max(values[name], before[kind][name]), limits[name])
+        }
     return frozenset(agreed)
 
 

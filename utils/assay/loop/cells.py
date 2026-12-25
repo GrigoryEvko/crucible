@@ -55,12 +55,13 @@ The kept record
     because a contract holds its line in the code.
 
     A program with a kept record needs no run, and the rules judge that record
-    against the rows of the tree.  Else each cell runs one time first, and a
-    cell that agrees with the last kept record of the host keeps the values of
-    that record (agreeing_cells() of assay.core.cells).  Each other cell gets
-    all its runs.  No cell is left out, because only a run shows that a change
-    does not reach it.  With --fresh, --program or --cell, or with the caches
-    off, the command reads no kept record.
+    against the rows of the tree.  Else each cell runs one time first.  A cell
+    that agrees with the last kept record of the host, and that is no loss
+    against the rows of the tree, keeps the values of that record
+    (agreeing_cells() of assay.core.cells).  Each other cell gets all its runs.
+    No cell is left out, because only a run shows that a change does not reach
+    it.  With --fresh, --program or --cell, with the caches off, or for a
+    program with no loaded section, the command reads no kept record.
 
 An exact loss
     When the build holds an earlier record of the same program, the new record
@@ -111,7 +112,7 @@ import os
 import signal
 import threading
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent import futures
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -136,8 +137,9 @@ COMPACTION_COUNTER = "compact_isolated"
 SETTLE_PASSES = 4
 CALM_S = 0.25
 CALM_LIMIT_S = 15.0
-# The rule whose ledger holds the row of the page faults of each cell.
+# The rules whose ledgers hold the rows of the cells, and the one with the page faults of each cell.
 FAULT_RULE = "alloc-work"
+ROW_RULES = ("alloc-memory", FAULT_RULE)
 # The cache of the kept records, and the files of the tool that measures (the kept record).
 STORE_NAME = "alloc-cells"
 TOOL_FILES = ("utils/assay/loop/cells.py", "utils/assay/core/cells.py")
@@ -292,24 +294,37 @@ def read_list(program: Path) -> list[Cell]:
     return found
 
 
+def rows_by_kind(ledger: rule_ledger.Ledger) -> dict[str, dict[str, float]]:
+    """Return the value of each row of a ledger by its kind and its cell."""
+    found: dict[str, dict[str, float]] = {}
+    for key, entry in ledger.base.items():
+        if not isinstance(entry.value, str):
+            found.setdefault(key.kind, {})[key.entity] = float(entry.value)
+    return found
+
+
 def fault_rows(ledger: rule_ledger.Ledger) -> dict[str, float]:
     """Return the page faults of the row of each cell in the ledger of FAULT_RULE (the page faults)."""
-    return {
-        key.entity: float(entry.value)
-        for key, entry in ledger.base.items()
-        if key.kind == cell_record.FAULTS and not isinstance(entry.value, str)
-    }
+    return rows_by_kind(ledger).get(cell_record.FAULTS, {})
+
+
+def read_rows(root: Path) -> dict[str, dict[str, float]]:
+    """Return rows_by_kind() of the two ledgers of a tree, with no row of a ledger that does not read.
+
+    The rule itself refuses such a ledger.  With no row, each cell gets all its runs, with no compaction beside them.
+    """
+    found: dict[str, dict[str, float]] = {}
+    for rule in ROW_RULES:
+        try:
+            found |= rows_by_kind(rule_ledger.read(rule_ledger.rule_of(rule), root))
+        except ValueError, OSError:
+            continue
+    return found
 
 
 def read_fault_rows(root: Path) -> dict[str, float]:
-    """Return fault_rows() of the ledger of a tree, or no row for a ledger that does not read.
-
-    The rule itself refuses such a ledger.  With no row, each cell gets its runs with no compaction.
-    """
-    try:
-        return fault_rows(rule_ledger.read(rule_ledger.rule_of(FAULT_RULE), root))
-    except ValueError, OSError:
-        return {}
+    """Return the page faults of the row of each cell in the ledgers of a tree (the page faults)."""
+    return read_rows(root).get(cell_record.FAULTS, {})
 
 
 def compacted_pages() -> int:
@@ -397,10 +412,13 @@ def merged(program: str, runs: int, outcomes: Sequence[Outcome]) -> cell_record.
 
 
 def loaded_digest(program: Path) -> str:
-    """Return the digest of the parts of a program that the kernel loads: its code and its data (the kept record).
+    """Return the digest of the parts of a program that the kernel loads: the ELF header, the program headers, the code
+    and the data (the kept record).
 
-    The debug information and the identity of the build are not in it.  A file that is no ELF file gives the digest of
-    all its bytes.
+    The debug information and the identity of the build are not in it.  The place and the count of the section headers
+    are not in it either, because the debug information changes them.  A program with no loaded section gives no text,
+    because its digest would be the same for each such program.  A file that is no ELF file gives the digest of all its
+    bytes.
 
     Raises:
         OSError: If the file cannot be read
@@ -408,13 +426,25 @@ def loaded_digest(program: Path) -> str:
     """
     if not elf.is_elf(program):
         return cell_record.digest_of(program)
-    digest = hashlib.sha256()
     with elf.mapped(program) as member:
-        for section in member.sections():
-            if section.flags & elf.SHF_ALLOC and section.name != BUILD_ID_SECTION:
-                digest.update(f"{section.name} {section.address} {section.size}\n".encode())
-                if section.kind != elf.SHT_NOBITS:
-                    digest.update(member.data(section))
+        loaded = [
+            section
+            for section in member.sections()
+            if section.flags & elf.SHF_ALLOC and section.name != BUILD_ID_SECTION
+        ]
+        if not loaded:
+            return ""
+        # The header holds e_shoff after e_phoff, and the fields of the section headers after e_phentsize and e_phnum.
+        header = bytes(member.buffer[: elf.HEADER_SIZE])
+        table = int.from_bytes(header[elf.PROGRAM_TABLE_AT : elf.SECTION_TABLE_AT], "little")
+        count = int.from_bytes(header[elf.TABLE_SIZES_AT + 2 : elf.TABLE_SIZES_AT + 4], "little")
+        digest = hashlib.sha256(header[: elf.SECTION_TABLE_AT])
+        digest.update(header[elf.SECTION_TABLE_AT + 8 : elf.TABLE_SIZES_AT + 4])
+        digest.update(member.buffer[table : table + count * elf.PROGRAM_HEADER_SIZE])
+        for section in loaded:
+            digest.update(f"{section.name} {section.address} {section.size}\n".encode())
+            if section.kind != elf.SHT_NOBITS:
+                digest.update(member.data(section))
     return digest.hexdigest()
 
 
@@ -451,20 +481,17 @@ def kept_builds(program: Path, root: Path) -> tuple[Path, Path] | None:
     """Return the directory of the kept record of a program, and the one of the last kept record, for the same host and
     the tool of a tree.
 
-    The result is None when the caches are off (the kept record).
+    The result is None when the caches are off, and for a program with no loaded section (the kept record).
 
     Raises:
         OSError: If the program cannot be read
         elf.ElfError: If the program is damaged
     """
-    store = cache.cache_root(STORE_NAME)
-    if store is None:
+    store, digest = cache.cache_root(STORE_NAME), loaded_digest(program)
+    if store is None or not digest:
         return None
     facts = host_facts(root)
-    exact, last = (
-        store / hashlib.sha256(json.dumps(key).encode()).hexdigest()
-        for key in ([*facts, loaded_digest(program)], facts)
-    )
+    exact, last = (store / hashlib.sha256(json.dumps(key).encode()).hexdigest() for key in ([*facts, digest], facts))
     return exact, last
 
 
@@ -507,19 +534,37 @@ def keep_record(build: Path, root: Path) -> bool:
     return True
 
 
+def run_each(pool: futures.Executor, job: Callable[[Cell], Outcome], each_run: Sequence[Cell]) -> list[Outcome]:
+    """Run each cell of a list in a pool, and each skipped run one more time (a run).
+
+    Args:
+        pool: The threads of the runs
+        job: The run of one cell
+        each_run: The cell of each run
+    """
+    outcomes = list(pool.map(job, each_run))
+    skips = [index for index, outcome in enumerate(outcomes) if outcome.skip]
+    for index, outcome in zip(skips, pool.map(job, [each_run[index] for index in skips]), strict=True):
+        if outcome.values:
+            line = f"{outcome.cell} skipped one run, and a second run gave its values: {outcomes[index].skip}"
+            check_report.write_line(f"loop cells: {line}", is_error=True)
+        outcomes[index] = outcome
+    return outcomes
+
+
 def measure(
     program: Path,
     digest: str,
     cells: Sequence[Cell],
     runs: int,
     jobs: int,
-    rows: Mapping[str, float],
+    rows: Mapping[str, Mapping[str, float]],
     kept: cell_record.Cells | None = None,
 ) -> cell_record.Cells:
     """Run each cell `runs` times in the room, the longest first, and join the runs (the room).
 
-    With a kept record, each of its cells runs one time first.  A cell that agrees with it keeps its values, and each
-    other cell gets its other runs (the kept record).
+    With a kept record, each of its cells runs one time first.  A cell that agrees with it and with the rows keeps its
+    values, and each other cell gets its other runs (the kept record).
 
     Complexity: one process for each cell and run, one more for each skipped run, and at most SETTLE_PASSES more for
     each run beside a compaction.
@@ -530,7 +575,7 @@ def measure(
         cells: The cells to run
         runs: The count of the runs of each cell
         jobs: The most cells at one time
-        rows: The page faults of the row of each cell that has one
+        rows: The value of each row of the tree by its kind and its cell
         kept: The last kept record of this host, or None to give each cell all its runs
 
     Raises:
@@ -553,26 +598,20 @@ def measure(
                 return Outcome(cell.name, failure="the command stopped") if stop.is_set() else run_cell(program, cell)
 
         try:
-            outcomes = list(pool.map(job, each_run))
-            skips = [index for index, outcome in enumerate(outcomes) if outcome.skip]
-            for index, outcome in zip(skips, pool.map(job, [each_run[index] for index in skips]), strict=True):
-                if outcome.values:
-                    line = f"{outcome.cell} skipped one run, and a second run gave its values: {outcomes[index].skip}"
-                    check_report.write_line(f"loop cells: {line}", is_error=True)
-                outcomes[index] = outcome
+            outcomes = run_each(pool, job, each_run)
             if kept is not None:
                 record = merged(digest, runs, outcomes)
-                agreed = cell_record.agreeing_cells(record, kept)
+                agreed = cell_record.agreeing_cells(record, kept, rows)
                 other = [cell for cell in ordered if cell.name in known & record.values.keys() - agreed]
                 line = f"{len(agreed)} cells agree with the kept record in one run, and {len(other)} cells do not"
                 check_report.write_line(f"loop cells: {line}", is_error=True)
-                more = pool.map(job, [cell for cell in other for _ in range(runs - 1)])
-                outcomes += [outcome for outcome in more if not outcome.skip]
+                # Each outcome counts, also a skip: a cell with fewer runs than the record states is a skipped cell.
+                outcomes += run_each(pool, job, [cell for cell in other for _ in range(runs - 1)])
             for _ in range(SETTLE_PASSES):
                 record = merged(digest, runs, outcomes)
                 calm = {
                     name: record.values[name].get(cell_record.COMPACTED, ()).count(0)
-                    for name in cell_record.unsettled(record, rows)
+                    for name in cell_record.unsettled(record, rows.get(cell_record.FAULTS, {}))
                     if name not in agreed
                 }
                 again = [cell for cell in ordered for _ in range(runs - calm.get(cell.name, runs))]
@@ -613,7 +652,7 @@ def measure_build(build: Path, digest: str, cells: Sequence[Cell], options: argp
         jobserver.JobserverError: If the jobserver of the slots cannot be used
         OSError: If the program, the pool or the store cannot be read
     """
-    program, rows = options.program or build / PROGRAM, read_fault_rows(paths.REPO_ROOT)
+    program, rows = options.program or build / PROGRAM, read_rows(paths.REPO_ROOT)
     earlier = read_earlier(build, digest)
     cell_record.record_path(build).unlink(missing_ok=True)
     builds = None if options.is_fresh or options.program else kept_builds(program, paths.REPO_ROOT)
@@ -668,7 +707,7 @@ def main(argv: list[str]) -> int:
         parser.error(
             f"the build has no program {program}.  A build has it with the preset release-v3 or with CRUCIBLE_BENCH=ON"
         )
-    started, rows = time.monotonic(), read_fault_rows(paths.REPO_ROOT)
+    started, rows = time.monotonic(), read_rows(paths.REPO_ROOT)
     try:
         with heavy.stop_signals_handled(signal.default_int_handler):
             digest = cell_record.digest_of(program)
@@ -691,7 +730,7 @@ def main(argv: list[str]) -> int:
     except (cell_record.CellError, elf.ElfError, jobserver.JobserverError, proc.ToolFailed, OSError) as problem:
         check_report.write_line(f"loop cells: {problem}", is_error=True)
         return ExitCode.FINDINGS
-    moved = cell_record.unsettled(found, rows)
+    moved = cell_record.unsettled(found, rows.get(cell_record.FAULTS, {}))
     for line in state_lines(found, moved):
         check_report.write_line(line, is_error=True)
     check_report.write_line(

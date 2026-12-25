@@ -38,6 +38,14 @@ from assay.readers import elf
 FIXED_ADDRESSES = 0x0040000
 # The families of the cells of the planted program that end by themselves, each in its own state.
 FAMILIES = ("steady", "absent", "short", "skipped", "partly", "failed", "wrong", "mixed")
+# The kind of the instructions of one take, and the place of the entry point in the header of an ELF file (e_entry).
+TAKE = "work.take-instructions"
+ENTRY_AT = 0x18
+# A planted program with many cells.  Its list and the line of each cell are files beside it.
+SHELL_PROGRAM = """#!/bin/sh
+if [ "$1" = --list ]; then exec cat "${0%/*}/list"; fi
+exec cat "${0%/*}/${2%%/*}"
+"""
 # The planted program.  Each run of a cell makes the first free file of the cell beside the program, so runs at the same
 # time have different numbers.  Three runs of a cell have the numbers 1 to 3, and the second run of a skip has 4.  The
 # families beside, late, crowded and restless give other counts of page faults than 7.  Each of the first three adds 32
@@ -264,10 +272,10 @@ def fault_cases(expect: testing.Expect) -> None:
         "a line for each pass gives the count of its runs",
         [text.count(f" {count} runs go again") for count in (7, 4, 3)] == [1, 1, 2],
     )
-    rows = {"beside/1KiB/1KiB/1t": 127.0, "crowded/1KiB/1KiB/1t": 90.0}
+    rows = {cell_record.FAULTS: {"beside/1KiB/1KiB/1t": 127.0, "crowded/1KiB/1KiB/1t": 90.0}}
     with (
         planted_build(program_of("beside", "crowded")) as build,
-        mock.patch.object(cells, "read_fault_rows", return_value=rows),
+        mock.patch.object(cells, "read_rows", return_value=rows),
     ):
         _, text = testing.captured(lambda: cells.main([str(build), "-j", "1"]))
         found = cell_record.read_record(build)
@@ -307,7 +315,9 @@ def fault_cases(expect: testing.Expect) -> None:
 def kept_cases(expect: testing.Expect) -> None:
     """Check the runs of a known program and of a changed one, and which record the gate keeps (the kept record)."""
     text = program_of("steady", "other")
-    with planted_build(text) as build:
+    values = {"memory.peak": 4096.0, cell_record.FAULTS: 7.0, "work.take-instructions": 28.5}
+    rows = {kind: dict.fromkeys(("steady/1KiB/1KiB/1t", "other/1KiB/1KiB/1t"), row) for kind, row in values.items()}
+    with planted_build(text) as build, mock.patch.object(cells, "read_rows", return_value=rows):
         program = build / cells.PROGRAM
 
         def measured(*words: str) -> tuple[cell_record.Cells | None, str, list[int]]:
@@ -327,9 +337,20 @@ def kept_cases(expect: testing.Expect) -> None:
         _, _, runs = measured("--fresh")
         expect("--fresh reads no kept record", runs == [3, 3])
         change = 'if family == "other":\n    work["take_instructions"] = 40\nline = '
+        # The first run of the cell gives a value that differs from the kept one.  Then one run skips, or each run.
+        for skips, takes in (("run == LAST + 2", (40, 40, 40)), ("run > LAST + 1", None)):
+            last = len(list((build / "bench").glob("other.*")))
+            skip = f'if family == "other" and {skips.replace("LAST", str(last))}:\n    sys.exit(77)\n{change}'
+            testing.planted_program(build / "bench", program.name, text.replace("\nline = ", f"\n{skip}"))
+            found, _, _ = measured()
+            expect(
+                f"when a run that differs comes first and {skips} skips, the takes are {takes}",
+                found is not None
+                and found.values.get("other/1KiB/1KiB/1t", {}).get(TAKE) == takes
+                and len(found.skipped) == (takes is None),
+            )
         testing.planted_program(build / "bench", program.name, text.replace("\nline = ", f"\n{change}"))
         found, said, runs = measured()
-        take = "work.take-instructions"
         expect(
             "a changed program runs each cell one time, and only a cell that differs runs three times",
             runs == [1, 3] and "1 cells agree with the kept record in one run, and 1 cells do not" in said,
@@ -338,8 +359,8 @@ def kept_cases(expect: testing.Expect) -> None:
             "the record then holds three runs of each cell and the digest of the present program",
             found is not None
             and found.program == cell_record.digest_of(program)
-            and found.values["steady/1KiB/1KiB/1t"][take] == (28.5, 28.5, 28.5)
-            and found.values["other/1KiB/1KiB/1t"][take] == (40, 40, 40),
+            and found.values["steady/1KiB/1KiB/1t"][TAKE] == (28.5, 28.5, 28.5)
+            and found.values["other/1KiB/1KiB/1t"][TAKE] == (40, 40, 40),
         )
         builds = cells.kept_builds(program, paths.REPO_ROOT)
         assert builds is not None
@@ -354,6 +375,60 @@ def kept_cases(expect: testing.Expect) -> None:
         with planted_build(program_of("steady", family)) as build:
             testing.captured(partial(cells.main, [str(build), "-j", "1"]))
             expect(f"a record with a {family} cell is not kept", not cells.keep_record(build, paths.REPO_ROOT))
+
+
+def two_noise_cases(expect: testing.Expect) -> None:
+    """Check that no loss hides in the noise of the kept record and the noise of the rows together (the kept record).
+
+    Each program has 60 cells with a row of 28 instructions and 100 page faults.  The kept record has 19 cells with 29
+    instructions, which is no loss.  The program is a shell script, so the runs of 60 cells are short.
+    """
+    count, less = 60, cell_record.COSTS[TAKE].many - 1
+    names = [f"cell-{number}/1KiB/1KiB/1t" for number in range(count)]
+    rows = {"memory.peak": dict.fromkeys(names, 4096.0), cell_record.FAULTS: dict.fromkeys(names, 100.0)}
+    rows[TAKE] = dict.fromkeys(names, 28.0)
+
+    def kinds_of(take: float, faults: float) -> dict[str, tuple[float, ...]]:
+        """Return the values of three equal runs of a cell."""
+        runs = {"memory.peak": 4096, cell_record.FAULTS: faults, TAKE: take, cell_record.COMPACTED: 0}
+        return {kind: (value,) * 3 for kind, value in runs.items()}
+
+    # The takes and the page faults of the cells in the kept record, the same in the program, and the cells whose take
+    # is one or more above the row.
+    first, second = [29] * less + [28] * (count - less), [28] * less + [29] * less + [28] * (count - 2 * less)
+    both = [max(pair) for pair in zip(first, second, strict=True)]
+    usual = [100] * count
+    plants = {
+        "19 other cells lose one instruction": (first, usual, both, usual),
+        "the same 19 cells lose one more": (first, usual, [take + (take > 28) for take in first], usual),
+        "a cell passes its row by two times the noise of the page faults": ([28] * count, [104, *usual[1:]],
+                                                                            [28] * count, [108, *usual[1:]]),
+        "19 other cells lose one instruction, and the first 19 have none": (first, usual, second, usual),
+    }  # fmt: skip
+    for name, (kept_takes, kept_faults, takes, faults) in plants.items():
+        with planted_build() as build, mock.patch.object(cells, "read_rows", return_value=rows):
+            lines = [
+                json.dumps(
+                    {"cell": cell, "memory": {"peak": 4096}, "work": {"faults": fault, "take_instructions": take}}
+                )
+                for cell, take, fault in zip(names, takes, faults, strict=True)
+            ]
+            needs = [json.dumps({"cell": cell, "seconds": 1, "bytes": 4096, "threads": 1}) for cell in names]
+            program = build / cells.PROGRAM
+            program.with_name("list").write_text("\n".join(needs) + "\n", encoding="ascii")
+            for number, line in enumerate(lines):
+                program.with_name(f"cell-{number}").write_text(line + "\n", encoding="ascii")
+            program.write_text(SHELL_PROGRAM, encoding="ascii")
+            builds = cells.kept_builds(program, paths.REPO_ROOT)
+            assert builds is not None
+            pairs = zip(names, kept_takes, kept_faults, strict=True)
+            kept = {cell: kinds_of(take, fault) for cell, take, fault in pairs}
+            builds[1].mkdir(parents=True)
+            cell_record.write_record(builds[1], cell_record.Cells("0" * 64, 3, kept))
+            testing.captured(partial(cells.main, [str(build)]))
+            found = cell_record.read_record(build)
+        true = {cell: kinds_of(take, fault) for cell, take, fault in zip(names, takes, faults, strict=True)}
+        expect(f"when {name}, the record holds the values of the program", found is not None and found.values == true)
 
 
 def digest_cases(expect: testing.Expect) -> None:
@@ -375,9 +450,25 @@ def digest_cases(expect: testing.Expect) -> None:
         )
         expect("other code gives another digest", digests["code"] != digests["first"])
         expect("a section with no bytes in the file counts", digests["zeros"] != digests["first"])
+        segments = [elf.make_file([code], segments=[elf.PlantedSegment(1, flags, b"text")]) for flags in (5, 7)]
+        entered = segments[0][:ENTRY_AT] + b"\x40" + segments[0][ENTRY_AT + 1 :]
+        for number, data in enumerate((*segments, entered)):
+            (Path(scratch) / str(number)).write_bytes(data)
+        headers = {cells.loaded_digest(Path(scratch) / str(number)) for number in range(3)}
+        expect("other flags of a segment and another entry point give another digest", len(headers) == 3)
         (Path(scratch) / "script").write_text("#!/bin/sh\n", encoding="utf-8")
         script = Path(scratch) / "script"
         expect("a file that is no ELF file counts whole", cells.loaded_digest(script) == cell_record.digest_of(script))
+    with planted_build(program_of("steady")) as build:
+        testing.captured(lambda: cells.main([str(build)]))
+        # A program with no section headers, and one whose sections are not loaded.
+        named = elf.make_file([elf.Planted(".debug", b"a")])
+        bare = bytearray(named)
+        bare[elf.SECTION_TABLE_AT : elf.SECTION_TABLE_AT + 8] = bytes(8)
+        bare[elf.TABLE_SIZES_AT + 4 : elf.HEADER_SIZE] = bytes(elf.HEADER_SIZE - elf.TABLE_SIZES_AT - 4)
+        for name, data in (("no section header", bytes(bare)), ("no loaded section", named)):
+            (build / cells.PROGRAM).write_bytes(data)
+            expect(f"a program with {name} keeps no record", not cells.keep_record(build, paths.REPO_ROOT))
 
 
 def loss_cases(expect: testing.Expect) -> None:
@@ -609,6 +700,7 @@ def main(argv: list[str]) -> int:
         state_cases,
         fault_cases,
         kept_cases,
+        two_noise_cases,
         digest_cases,
         loss_cases,
         program_cases,
