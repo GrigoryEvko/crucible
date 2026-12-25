@@ -59,7 +59,9 @@
 //                      thread, of the pinned ConcurrentQueue of Cameron
 //                      Desrochers (utils/pins.txt): one sub-queue for each
 //                      producer token, which the consumer reads in turn, the
-//                      reference of the merge form
+//                      reference of the merge form.  On 2026-12-25, a row of
+//                      16 threads on CPUs that other work used did not end:
+//                      the push of the main thread found no room in the queue
 //   merge batch push   try_push_batch of kBatch items through the lease of
 //                      the lane of each producer of fixy/concurrent/
 //                      MergeRing.h, and try_pop_batch of up to kMergePopBatch
@@ -191,6 +193,12 @@
 //   owns the token of its lane.  Such a worker has a body of its own in
 //   run_beside.  The type of a channel holds the count of its lanes, so these
 //   rows take the counts 2, 4, 8 and 16.
+//
+//   A record of pool lend or of merge permissioned push from before 2026-12-26
+//   does not compare with a later one.  Its program had a body type for each
+//   thread, and the unit was so large that GCC left calls in the measured
+//   loops.  The end of a share and the pop of the consumer were such calls.  The
+//   op is the same, and the later record is the better measure of it.
 //
 // Phases of a row
 //   1. The window: each thread runs the op and counts it for kWindowNs.  The
