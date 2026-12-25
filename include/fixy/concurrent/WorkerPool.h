@@ -320,6 +320,7 @@
 #include <foundation/os/FpControl.h>
 #include <foundation/os/SpinHint.h>
 #include <foundation/os/WaitBudget.h>
+#include <foundation/reflect/Instance.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -358,6 +359,9 @@ private:
 struct FramePublisher final {};
 struct FrameThief final {};
 struct FrameWaiter final {};
+
+template <std::size_t MaxWorkers, std::size_t MaxCallers>
+class WorkerPool;
 
 // The frame of one depth of one worker (the join).  The joiner publishes the
 // job of its b, a thief runs it and opens the latch, and the joiner waits for
@@ -417,10 +421,15 @@ public:
 
     // The joiner: binds the job of the frame to b, before the push of its
     // depth, with the control of the register of the joiner (the mode of a
-    // job).  The job lives in its slot (fixy/concurrent/ErasedJob.h).
+    // job).  The job lives in its slot (fixy/concurrent/ErasedJob.h).  Each class
+    // makes a proof of its own, so the key of an Owner tells nothing of the life
+    // of the body.  Thus only a frame of a pool publishes, and join gives it a half
+    // that nobody reads after the run.
     template <class Body>
         requires ErasableJobBody<Body, Arg>
     void publish(PublishKey const& /*key*/, Body& body, ::foundation::os::FpControlWord const& control) noexcept {
+        static_assert(::foundation::reflect::IsInstanceOf<Owner, ^^WorkerPool>,
+                      "JobFrame::publish: only a WorkerPool binds the job of a frame, to a half of its join");
         thief_.store_release(kNoThief);
         job_.bind_(body);
         control_ = control;
@@ -473,9 +482,6 @@ private:
                                                      - sizeof(::foundation::core::Atomic<std::uint32_t>)> const pad_{};
     mutable PairLatch done_{};
 };
-
-template <std::size_t MaxWorkers, std::size_t MaxCallers>
-class WorkerPool;
 
 template <std::size_t MaxWorkers, std::size_t MaxCallers>
 class PoolHost;

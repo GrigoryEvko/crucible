@@ -7004,6 +7004,11 @@ fixy_neg_compile_test(neg_pool_join_half_gives_a_value
 fixy_neg_compile_test(neg_pool_grain_gives_a_value
   "no matching function for call to .*for_each_grain"
   "GrainBody")
+# Each class makes a proof of its own, so the key of an Owner tells nothing of a
+# body.  Only a frame of a pool publishes a job.
+fixy_neg_compile_test(neg_job_frame_publishes_a_body_of_its_caller
+  "static assertion failed: JobFrame::publish: only a WorkerPool binds the job of a frame, to a half of its join"
+  "fixy/concurrent/WorkerPool\\.h:[0-9]+:[0-9]+: error: static assertion failed")
 # Only the joiner of a frame waits for its latch and rearms it, so each door
 # of the wait takes the key of the waiter.
 fixy_neg_compile_test(neg_job_frame_rearm_needs_the_waiter_key
