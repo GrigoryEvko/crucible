@@ -409,6 +409,16 @@ Warm start
     drops the other facts of a tree.  The decision after the tests then
     parses only a module with a changed text.
 
+Reads ahead
+    After a change of a base header, each program of the build has new bytes,
+    and its fingerprint needs its hash and its scan.  On 2026-12-25, one
+    thread took 8 s to hash the 815 ELF files of the Debug build and 22 s to
+    scan them, and no test ran in that time.  So before the decision, forked
+    children read the changed files of the build that the commands name, each
+    child on a free slot (each_forked() of assay.core.jobserver).  A call that
+    holds a lease of its own has a second thread, the pump of the lease.  It
+    cannot fork, and it reads the files itself.
+
 Loop history
     After each call that builds or runs tests, the script appends one line to
     BUILD_DIR/loop-history/history.jsonl: the commit, the job count, the host
@@ -539,6 +549,7 @@ import contextlib
 import fcntl
 import hashlib
 import io
+import itertools
 import json
 import os
 import re
@@ -633,6 +644,8 @@ SHARD_LOOK_S = 0.001
 # The most time that the needed runs which are ready wait to start together (the parts).  A lease of the slot pool
 # doubles its slots each 0.25 s, so 2 s are enough for SHARDS slots when the pool has free slots.
 GATHER_S = 2.0
+# The files that one child hashes and scans (the reads ahead).
+READ_BATCH = 16
 # The time that a ctest run gets to read its tests before an idle token counts, and the looks that must find a token
 # (the parts).
 HEAD_S = 3.0
@@ -1219,6 +1232,38 @@ class Planner:
         result = stored if stored is not None else scan_elf(path, self.trees)
         self.used_scans[digest] = result.to_json()
         return result
+
+    def read_ahead(self, tests: tuple[ctest_reader.TestEntry, ...]) -> None:
+        """Hash and scan each changed file of the build that a command names, in forked children (the reads ahead).
+
+        The decision then finds each hash in the memo and each scan in the state.  After a failure of a child, the
+        decision reads each file itself, as with no reads ahead.  Complexity: one stat of each such file, and one read
+        of each changed one.
+        """
+        named = {word for test in tests for word in test.command if os.path.isabs(word) and self.trees.is_in_build(word)}
+        changed = [path for path in sorted({real(word) for word in named})
+                   if os.path.isfile(path) and not self.digests.holds(path)]
+
+        def read(batch: Sequence[str]) -> tuple[dict[str, digest_memo.Entry], dict[str, object]]:
+            """Return the kept hashes and the scans of some files."""
+            for path in batch:
+                if elf_file.is_elf(path):
+                    self.scan(path)
+                else:
+                    self.digests.digest(path)
+            hashes = self.digests.entries()
+            return {path: hashes[path] for path in batch if path in hashes}, self.used_scans
+
+        scans = self.state["scans"]
+        assert isinstance(scans, dict)
+        try:
+            results = jobserver.each_forked(read, list(itertools.batched(changed, READ_BATCH, strict=False)))
+        except jobserver.ChildFailed as problem:
+            check_report.write_line(f"loop test: the reads ahead stop: {problem}")
+            return
+        for hashes, found in results:
+            self.digests.adopt(hashes)
+            scans.update(found)
 
     def build_program(self, test: ctest_reader.TestEntry) -> str | None:
         """Return the program of a test when it is an ELF file of the build tree, else None (the executable test).
@@ -2364,6 +2409,7 @@ def run(build_dir: Path, jobs: int, should_build: bool, run_all: bool, plan_only
         if is_build_only:
             shutil.rmtree(build_dir / cost_record.FIXTURE_DIRECTORY, ignore_errors=True)
         unsettled = unsettled_fixtures(build_dir, Path(trees.source_root), tests) if only is not None else frozenset()
+        planner.read_ahead(tuple(test for test in tests if only is None or test.name in only))
         decisions = planner.decide(tests, run_all, only, is_build_only, unsettled, labels, is_own_only)
         unnamed = sum(decision.kind == KIND_UNNAMED for decision in decisions)
         unlabeled = sum(decision.kind == KIND_UNLABELED for decision in decisions)
@@ -3430,6 +3476,47 @@ def detailed(expect: testing.Expect) -> DetailedExpect:
     return expect_with_output
 
 
+def read_ahead_cases(expect: DetailedExpect) -> None:
+    """Check Planner.read_ahead() (the reads ahead) on planted files: the hashes, the scans and a child that fails."""
+    with tempfile.TemporaryDirectory(prefix="affected-ahead-") as directory:
+        build = Path(directory).resolve() / "build"
+        build.mkdir()
+        trees = Trees(source_root=str(build.parent), build_root=str(build))
+        named = build / "named.csv"
+        named.write_text("1\n")
+        paths = [build / f"program_{index}" for index in range(2 * READ_BATCH)]
+        for index, path in enumerate(paths):
+            path.write_bytes(synthetic_elf(allocated=b"\0" + str(named).encode() + b"\0", other=str(index).encode()))
+        tests = tuple(ctest_reader.TestEntry(path.name, (str(path), str(named), "/usr/bin/true")) for path in paths)
+
+        def planner_of() -> Planner:
+            """Return a planner with an empty state whose memo also keeps the hash of a file of now."""
+            planner = Planner(trees, empty_state(trees), ResultStore())
+            planner.digests = digest_memo.DigestMemo(settle_ns=0)
+            return planner
+
+        planner = planner_of()
+        planner.read_ahead(tests)
+        files = [str(path) for path in (*paths, named)]
+        with (mock.patch(f"{__name__}.scan_elf", side_effect=AssertionError),
+              mock.patch.object(hashlib, "file_digest", side_effect=AssertionError)):
+            scans = [planner.scan(str(path)) for path in paths]
+            hashes = [planner.digests.digest(path) for path in files]
+        plain = digest_memo.DigestMemo(settle_ns=0)
+        expect("after the reads ahead, the decision hashes and scans no file of the build again",
+               hashes == [plain.digest(path) for path in files]
+               and all(scan == scan_elf(str(path), trees) for scan, path in zip(scans, paths, strict=True))
+               and scans[0].files == [str(named)], str(scans[:1]))
+        planner = planner_of()
+        captured = io.StringIO()
+        with (contextlib.redirect_stdout(captured),
+              mock.patch(f"{__name__}.scan_elf", side_effect=AssertionError("a planted defect"))):
+            planner.read_ahead(tests)
+        expect("after a child that fails, the decision reads each file itself",
+               "the reads ahead stop" in captured.getvalue() and not planner.digests.holds(files[0])
+               and planner.scan(files[0]).files == [str(named)], captured.getvalue())
+
+
 def unit_cases(expect: DetailedExpect) -> None:
     """Check the scan of an ELF file, the program of a test command, the layers, the shards and the jobserver."""
     # The scan of an ELF file: each kind of section, and a file that is not an ELF64 file.
@@ -3535,6 +3622,7 @@ def unit_cases(expect: DetailedExpect) -> None:
     part_cases(expect)
     shard_cases(expect)
     parse_part_cases(expect)
+    read_ahead_cases(expect)
     run_shard_cases(expect)
     needed_run_cases(expect)
     failed_parse_cases(expect)

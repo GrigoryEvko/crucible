@@ -60,6 +60,26 @@ def settle_cases(expect: testing.Expect, scratch: Path) -> None:
     expect("a file that changed in the settle period gets no kept entry", str(path) not in memo.entries())
 
 
+def adopt_cases(expect: testing.Expect, scratch: Path) -> None:
+    """Check adopt() and holds() with the entries of a different memo (the call and the kept hashes)."""
+    path = scratch / "adopted.txt"
+    path.write_bytes(b"adopted")
+    memo = digests.DigestMemo()
+    is_held_before = memo.holds(str(path))
+    memo.adopt({str(path): [*digests.stat_fields(os.stat(path)), PLANTED]})
+    expect(
+        "an adopted entry gives its hash with no read of the file",
+        not is_held_before and memo.holds(str(path)) and memo.digest(str(path)) == PLANTED,
+    )
+    path.write_bytes(b"adopted, changed")
+    memo.forget()
+    expect(
+        "the memo does not hold a file that changed after its entry, and it gives the hash of the new bytes",
+        not memo.holds(str(path)) and memo.digest(str(path)) == sha256(b"adopted, changed"),
+    )
+    expect("the memo holds no missing path", not memo.holds(str(scratch / "absent")))
+
+
 def call_cases(expect: testing.Expect, scratch: Path) -> None:
     """Check the answers of one call, forget(), and the entries of a call (the call and the kept hashes)."""
     path = scratch / "call.txt"
@@ -113,6 +133,7 @@ def memo_cases(expect: testing.Expect) -> None:
     with tempfile.TemporaryDirectory(prefix="test-digests-") as scratch:
         kept_cases(expect, Path(scratch))
         settle_cases(expect, Path(scratch))
+        adopt_cases(expect, Path(scratch))
         call_cases(expect, Path(scratch))
 
 

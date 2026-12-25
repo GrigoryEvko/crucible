@@ -145,6 +145,21 @@ class DigestMemo:
             self._used[path] = [*fields, digest]
         return digest + mode
 
+    def holds(self, path: str) -> bool:
+        """Tell if the memo holds the hash of a file with its stat fields of now.  Complexity: one stat."""
+        kept = self._used.get(path) or self._kept.get(path)
+        try:
+            return kept is not None and kept[:5] == stat_fields(os.stat(path))
+        except OSError:
+            return False
+
+    def adopt(self, entries: Mapping[str, Entry]) -> None:
+        """Keep the entries of a different memo, such as the memo of a forked child (entries()).
+
+        The next answer for a path compares the stat fields of its entry, as for each kept hash.
+        """
+        self._kept.update(entries)
+
     def forget(self) -> None:
         """Drop the answers of this call.  The kept hashes stay, and the next answer for a path compares its stat."""
         self._answers.clear()
