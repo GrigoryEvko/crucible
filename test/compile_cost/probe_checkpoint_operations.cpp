@@ -13,7 +13,7 @@
 // limit in the Debug build and not in the Release build.
 //
 // measured: 8.791 G instructions
-// operations: 423773
+// operations: 426311
 
 #include <fixy/session/Checkpoint.h>
 

@@ -270,10 +270,15 @@ endif()
 # A probe whose count of compiler instructions is more than twice the count in
 # the probe fails, such as a gate that loses its cache.  The probes hold their
 # counts, so the check has no ledger.  A host with no exact instruction counter
-# gives a skip (test/compile_cost/check_ceilings.py).
+# gives a skip (test/compile_cost/check_ceilings.py).  The check runs at most 8
+# compiles at one time (JOBS), and ctest counts each of them.
 crucible_script_test(NAME compile_ceilings
   COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/compile_cost/check_ceilings.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
-set_tests_properties(compile_ceilings PROPERTIES SKIP_RETURN_CODE 77)
+set_tests_properties(compile_ceilings PROPERTIES SKIP_RETURN_CODE 77 PROCESSORS 8)
+
+# The search of the operations of a probe, with planted counts and no compile.
+crucible_script_test(NAME compile_ceilings_search
+  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/compile_cost/check_ceilings.py --selftest)
 
 # The compile cost of one call of the member frame door with_mut of a
 # FixedArray.  The check compiles test/compile_cost/door_cost_with_mut.cpp
