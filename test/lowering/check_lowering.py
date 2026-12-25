@@ -77,12 +77,21 @@ absent, 2 on a usage error.  Complexity: one compile and one read of the symbols
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from assay.readers import compdb
+
+# The most compiles at the same time.  test/CMakeLists.txt asks ctest for the same number of processors.
+COMPILES = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -336,6 +345,25 @@ def hint_problems(scratch: Path, targets: Sequence[Target]) -> list[str]:
     ]
 
 
+def tree_archives(build: Path, entries: Iterable[compdb.CompileEntry]) -> list[Path]:
+    """Return the archive of each library of the root CMakeLists.txt, from the compile database of the build.
+
+    The objects of such a library are in CMakeFiles/TARGET.dir of the build, and its archive is libTARGET.a.  The
+    function does not list the build directory.  Other tests make and remove files there at the same time, so the read
+    set of the test (assay.loop.readset) would not settle, and `loop test` would run the test on each call.
+
+    Raises:
+        RuntimeError: If the build holds no such archive
+    """
+    start = f"{build}/CMakeFiles/"
+    objects = (entry.output.removeprefix(start) for entry in entries if entry.output and entry.output.startswith(start))
+    targets = {path.partition("/")[0].removesuffix(".dir") for path in objects}
+    archives = [path for target in sorted(targets) if (path := build / f"lib{target}.a").is_file()]
+    if not archives:
+        raise RuntimeError(f"{build} holds no archive of a library of the root CMakeLists.txt.  Build the tree first")
+    return archives
+
+
 def probe_calls(
     build: Path,
     scratch: Path,
@@ -344,37 +372,40 @@ def probe_calls(
 ) -> dict[tuple[str, str, str], int]:
     """Compile each unit for each target, and return the count of each key of a call: its path, its kind and its name.
 
-    Each unit is its name in the row path and its source.
+    Each unit is its name in the row path and its source.  At most COMPILES compiles run at the same time.
 
     Raises:
-        RuntimeError: If the build holds no REFERENCE_UNIT, a compile fails, or a compiler is absent
+        RuntimeError: If the build holds no REFERENCE_UNIT and no archive, a compile fails, or a compiler is absent
     """
     from assay.guard.engines.elf import artifact_symbols
     from assay.readers import compdb
 
-    entry = next((item for item in compdb.entries(build) if item.file.endswith("/" + REFERENCE_UNIT)), None)
+    entries = compdb.entries(build)
+    entry = next((item for item in entries if item.file.endswith("/" + REFERENCE_UNIT)), None)
     if entry is None:
         raise RuntimeError(f"the compile database of {build} holds no {REFERENCE_UNIT}")
     entry_words = list(entry.argv())
-    tree = frozenset().union(*(defined_names(path) for path in sorted(build.glob("lib*.a"))))
+    tree = frozenset().union(*(defined_names(path) for path in tree_archives(build, entries)))
     cross = str(cross_compiler()) if any(target.is_aarch64 for target in targets) else ""
     compilers = {target.name: cross if target.is_aarch64 else entry_words[0] for target in targets}
     support = {compiler: support_names(compiler) for compiler in set(compilers.values())}
-    found: dict[tuple[str, str, str], int] = {}
-    for target in targets:
+
+    def calls_of_probe(probe: tuple[Target, str, Path]) -> list[tuple[str, str, str]]:
+        """Compile one unit for one target, and return the key of each call."""
+        target, unit, source = probe
         compiler = compilers[target.name]
-        for unit, source in units:
-            obj = scratch / f"{target.name}-{unit}.o"
-            words = probe_words(entry_words, source, target, compiler, obj)
-            done = subprocess.run(words, cwd=entry.directory, capture_output=True, text=True, check=False)
-            if done.returncode != 0:
-                raise RuntimeError(f"the probe {unit} does not compile for {target.name}:\n{done.stderr[-6000:]}")
-            for name in calls_of(obj, tree):
-                kind = (
-                    artifact_symbols.SUPPORT_RATCHET if name in support[compiler] else artifact_symbols.COMPILER_RATCHET
-                )
-                found[(f"{PROBE_PREFIX}{target.name}/{unit}", kind, name)] = 1
-    return found
+        obj = scratch / f"{target.name}-{unit}.o"
+        words = probe_words(entry_words, source, target, compiler, obj)
+        done = subprocess.run(words, cwd=entry.directory, capture_output=True, text=True, check=False)
+        if done.returncode != 0:
+            raise RuntimeError(f"the probe {unit} does not compile for {target.name}:\n{done.stderr[-6000:]}")
+        ratchets = (artifact_symbols.COMPILER_RATCHET, artifact_symbols.SUPPORT_RATCHET)
+        path = f"{PROBE_PREFIX}{target.name}/{unit}"
+        return [(path, ratchets[name in support[compiler]], name) for name in calls_of(obj, tree)]
+
+    probes = [(target, unit, source) for target in targets for unit, source in units]
+    with ThreadPoolExecutor(max_workers=COMPILES) as pool:
+        return {key: 1 for keys in pool.map(calls_of_probe, probes) for key in keys}
 
 
 def verdict(
@@ -445,10 +476,19 @@ def self_test(build: Path, root: Path) -> int:
     compile the planted unit RAW_ATOMIC_SOURCE below the floor (BELOW_FLOOR), where its atomic add calls an outline
     atomic of the support library, and the unit atomics at the floor, where it makes no call.  The planted unit
     PLATFORM_SOURCE must not compile below the floor.  At the floor, the planted unit RAW_SHIFT_SOURCE calls __ashlti3
-    from its cold function, the unit wide makes no call, and SPIN_BUDGET_SOURCE calls no shift helper.
+    from its cold function, the unit wide makes no call, and SPIN_BUDGET_SOURCE calls no shift helper.  The last case
+    holds that no compile of the probe lists the build directory (tree_archives()).
     """
     from assay.guard.engines.elf import artifact_symbols
 
+    listed: set[str] = set()
+
+    def note_listing(event: str, arguments: tuple[object, ...]) -> None:
+        """Keep the path of each directory that this process lists."""
+        if event in ("os.listdir", "os.scandir"):
+            listed.add(os.path.normpath(str(arguments[0])))
+
+    sys.addaudithook(note_listing)
     with tempfile.TemporaryDirectory(prefix="lowering-self-") as scratch:
         folder = Path(scratch)
         planted: dict[str, Path] = {}
@@ -488,6 +528,7 @@ def self_test(build: Path, root: Path) -> int:
     )
     problems, _ = verdict(found, {})
     cases = (
+        ("the probe does not list the build directory, so its read set settles", str(build) not in listed),
         ("the raw builtin of the count calls __popcountdi2 of the support library at x86-64", raw in found),
         (
             "the verdict refuses that call with no row",

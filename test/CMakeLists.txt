@@ -205,6 +205,8 @@ if(NOT CMAKE_CROSSCOMPILING)
   crucible_script_test(NAME lowering_probe_self_test
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/lowering/check_lowering.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR}
             --self-test)
+  # COMPILES of the script: each of the two runs at most eight compilers at the same time.
+  set_tests_properties(lowering_probe lowering_probe_self_test PROPERTIES PROCESSORS 8)
 endif()
 
 # ── The start steps of the base ──────────────────────────────────────
