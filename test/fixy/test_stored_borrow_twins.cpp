@@ -28,8 +28,10 @@ using Host = cc::PoolHost<2, 1>;
 
 constexpr ::fixy::TestRunnerCtx kTestRunner{rig::eff::testing::test()};
 constexpr std::size_t kShards = 8;
-// A budget past each cache, so a loop of independent parts runs on the host.
-constexpr cc::WorkBudget kLargeBudget{.read_bytes = std::size_t{1} << 40U};
+// The rule runs independent parts of the small budget on the calling thread.  So
+// one thread runs each shard, and a shard would read what a shard before it left
+// in a body that the two share.
+constexpr cc::WorkBudget kSmallBudget{.read_bytes = 64};
 
 [[nodiscard]] ::fixy::Box<Host> mint_host() noexcept {
     return cc::mint_pool_host<2, 1>(rig::PoolCtx{rig::eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
@@ -89,12 +91,12 @@ void test_each_shard_calls_a_copy_of_its_own() {
     };
     auto const fixed = ::fixy::with_region<rig::Written>(
         rig::make_items(), [&ctx, &host, body = count_calls(fixed_sum)](auto region) noexcept {
-            return spawn::mint_parallel_for<kShards>(ctx, spawn::independent_parts(*host), kLargeBudget,
+            return spawn::mint_parallel_for<kShards>(ctx, spawn::independent_parts(*host), kSmallBudget,
                                                      std::move(region), spawn::reads(), body);
         });
     auto const counted = ::fixy::with_region<rig::Written>(
         rig::make_items(), [&ctx, &host, body = count_calls(counted_sum)](auto region) noexcept {
-            return spawn::mint_parallel_for_n(ctx, spawn::independent_parts(*host), kLargeBudget, std::move(region),
+            return spawn::mint_parallel_for_n(ctx, spawn::independent_parts(*host), kSmallBudget, std::move(region),
                                               spawn::ShardCount{kShards}, spawn::reads(), body);
         });
     CRUCIBLE_FATAL_INVARIANT(fixed.size() == counted.size());
@@ -122,7 +124,7 @@ void test_one_shard_calls_a_body_that_does_not_copy() {
     ::fixy::Box<Host> const host = mint_host();
     rig::PoolCtx const ctx{rig::eff::testing::bg()};
     auto const back = ::fixy::with_region<rig::Written>(rig::make_items(), [&ctx, &host](auto region) noexcept {
-        return spawn::mint_parallel_for<1>(ctx, spawn::independent_parts(*host), kLargeBudget, std::move(region),
+        return spawn::mint_parallel_for<1>(ctx, spawn::independent_parts(*host), kSmallBudget, std::move(region),
                                            spawn::reads(), MovesOnly{3.0F});
     });
     for (float const element : back)

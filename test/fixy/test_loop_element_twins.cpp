@@ -119,6 +119,8 @@ void test_the_ranges_of_a_loop_fill_positions() {
 }  // namespace
 
 int main() {
+    // The rule reads the facts of this host, so the loops run on the seats.
+    static_cast<void>(cc::ParallelismRule::load_host_facts(::fixy::InitLoadCtx{rig::eff::testing::init()}));
     ::fixy::check::pass(kTestRunner, "test_loop_element_twins:\n");
     test_the_shards_of_a_loop_fill_positions();
     test_the_ranges_of_a_loop_fill_positions();
