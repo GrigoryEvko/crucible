@@ -567,11 +567,18 @@ struct RootDoor {
     // The span source of the process, after the init.
     [[nodiscard]] static SpanSource& spans(AllocRoot& root) noexcept { return *root.spans_.get(); }
 
-    // One step of the purge of the host source, after the init, for the one
-    // purger of the host (the purge of the host).
-    [[nodiscard]] static PurgeStep purge_host(AllocRoot& root,
-                                              ChunkPurgeWriter<HostChunkPurge> const& writer) noexcept {
-        return root.host_source_.get()->purge_step(writer);
+    // One step of the purge of the host, after the init, for the one purger of the
+    // host (the purge of the host).  The two sources flip in one call.  A carried step
+    // of the spans takes no step of the chunks, and a carried step of the chunks does
+    // not flip the spans.  Their older stacks are empty then, so the next step finds
+    // nothing in them and goes on with the chunks.
+    [[nodiscard]] static PurgeStep purge_host(AllocRoot& root, ChunkPurgeWriter<HostChunkPurge> const& chunk_writer,
+                                              SpanPurgeWriter<HostChunkPurge> const& span_writer) noexcept {
+        PurgeStep const spans = root.spans_.get()->purge_older(span_writer);
+        if (spans.progress == PurgeProgress::carried) return spans;
+        PurgeStep const chunks = root.host_source_.get()->purge_step(chunk_writer);
+        if (chunks.progress == PurgeProgress::flipped) root.spans_.get()->flip(span_writer);
+        return PurgeStep{.census = add_census(spans.census, chunks.census), .progress = chunks.progress};
     }
 
 private:
@@ -881,14 +888,15 @@ void ThreadHeapDuty::end() && noexcept {
 }
 
 PurgeStep HostChunkPurge::step_() noexcept {
-    // A process with no ready root holds no dirty chunk, so each generation is
-    // empty, and the step flips as a step over empty generations does.  A
-    // carried step would ask for the next one at once.
+    // A process with no ready root holds no dirty chunk and no span, so each
+    // generation is empty, and the step flips as a step over empty generations
+    // does.  A carried step would ask for the next one at once.
     if (!alloc_root_.is_ready()) return PurgeStep{.progress = PurgeProgress::flipped};
     // Only the door of the one purger of the host reaches this member, so the
-    // proof names the one purger of the host source.
-    ChunkPurgeWriter<HostChunkPurge> const writer{};
-    return detail::RootDoor::purge_host(alloc_root_, writer);
+    // proofs name the one purger of the two sources.
+    ChunkPurgeWriter<HostChunkPurge> const chunk_writer{};
+    SpanPurgeWriter<HostChunkPurge> const span_writer{};
+    return detail::RootDoor::purge_host(alloc_root_, chunk_writer, span_writer);
 }
 
 }  // namespace foundation::alloc

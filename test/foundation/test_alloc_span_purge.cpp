@@ -1,0 +1,439 @@
+// The purge of the free spans of a span source (the purge of
+// foundation/alloc/Spans.h).  A period here is the steps of the purge up to the one
+// that finds nothing more, and the flip after them.
+//
+//   - A free span waits one period on the older stack with its pages, and its pages go
+//     back in the next one.  The take of the purged span maps nothing, and the span reads
+//     zero with no write.
+//   - A span that a take needs in each period keeps its pages, and a span beside it that
+//     no take needs goes back.
+//   - A span of more bytes than one step goes back in parts, from its end on.  A take
+//     between two steps gets it, and it counts only the bytes that can hold data.  After
+//     its next give, the whole span counts again.
+//   - A span whose decommit the kernel refuses keeps its bytes on the node stack, and the
+//     purge ends.
+//   - A refused take finds the spans of the aged stacks.  It unmaps a purged span before
+//     one that holds pages.
+//   - When the kernel gives no address space for the heads of the aged stacks, a flip moves
+//     no span, and each span stays on its node stack.
+//   - Four threads take, write and end spans while a fifth one purges with no pause.  No
+//     span has two owners, no zeroed span holds an old byte, and no span is lost.
+//
+// The cases of a take in the middle of a flip are in test_alloc_take_refusals.cpp, which
+// moves the clock.
+
+#include <foundation/alloc/Layout.h>
+#include <foundation/alloc/Purge.h>
+#include <foundation/alloc/Spans.h>
+
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <fixy/os/Process.h>
+#include <fixy/os/ThreadTasks.h>
+#include <foundation/core/Algorithms.h>
+#include <foundation/core/Atomic.h>
+#include <foundation/core/Immortal.h>
+#include <foundation/core/Report.h>
+#include <foundation/effects/Effect.h>
+#include <foundation/os/Errno.h>
+#include <foundation/os/PageSource.h>
+#include <foundation/os/Poison.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+#include "../filtered_call.h"
+#include "limited_child.h"
+#include "smaps_record.h"
+
+namespace {
+
+namespace alloc = ::foundation::alloc;
+namespace core = ::foundation::core;
+namespace fp = ::fixy::process;
+namespace os = ::foundation::os;
+
+using ::crucible::test::require_clean_exit;
+using ::fixy::TestRunnerCtx;
+using ::fixy::check::pass;
+
+constexpr std::size_t kMiB = std::size_t{1} << 20;
+constexpr std::size_t kUnitBytes = core::kHugePageBytes.raw();
+constexpr std::size_t kStepBytes = alloc::kSpanPurgeBytesPerStep.raw();
+constexpr std::uint8_t kStamp = 0xA5;
+
+// The node 0 of the host, which each host has, and its stacks.
+constexpr os::NumaNodeId kNodeZero = os::NumaNodeId::constant<0>();
+constexpr alloc::NodeStackIndex kNodeZeroStacks{core::StaticIndex<0>{}};
+
+[[nodiscard]] alloc::SpanRequest request_of(std::size_t bytes) noexcept {
+    return alloc::SpanRequest{core::ByteCount{bytes}, os::Placement::on_node(kNodeZero)};
+}
+
+[[nodiscard]] alloc::SpanRegistry fresh_registry() noexcept {
+    return alloc::reserve_span_registry(core::ElementCount{4096}).expect("the host reserves a registry");
+}
+
+// The class of a span of the bytes, which are a class of the stacks.
+[[nodiscard]] alloc::SpanClass class_of(std::size_t bytes) noexcept {
+    return alloc::span_class_of(core::NonZeroCount::check(core::ElementCount{bytes / kUnitBytes})
+                                    .expect("a span holds one unit or more"))
+        .expect("the bytes of the case have a class");
+}
+
+// The spans on the three stacks of the class of the bytes on node 0.
+struct StackCounts final {
+    std::size_t node = 0;
+    std::size_t older = 0;
+    std::size_t purged = 0;
+
+    [[nodiscard]] friend constexpr bool operator==(StackCounts const&, StackCounts const&) noexcept = default;
+};
+
+[[nodiscard]] StackCounts counts_of(alloc::SpanSource const& source, std::size_t bytes) noexcept {
+    alloc::SpanClass const span_class = class_of(bytes);
+    return StackCounts{.node = source.held_on(kNodeZeroStacks, span_class).raw(),
+                       .older = source.aged_on(kNodeZeroStacks, span_class, alloc::AgedStack::older).raw(),
+                       .purged = source.aged_on(kNodeZeroStacks, span_class, alloc::AgedStack::purged).raw()};
+}
+
+// The one purger of the sources of the test.  One thread of a case purges its source, so
+// the purger makes the proof at each call.
+class TestPurger final {
+public:
+    [[nodiscard]] static alloc::PurgeStep step(alloc::SpanSource& source) noexcept {
+        alloc::SpanPurgeWriter<TestPurger> const writer{};
+        return source.purge_older(writer);
+    }
+
+    static void flip(alloc::SpanSource& source) noexcept {
+        alloc::SpanPurgeWriter<TestPurger> const writer{};
+        source.flip(writer);
+    }
+
+    // The steps of one period and its flip, and the sum of their censuses.
+    [[nodiscard]] static alloc::PurgeCensus run_period(alloc::SpanSource& source) noexcept {
+        alloc::PurgeStep one = step(source);
+        alloc::PurgeCensus total = one.census;
+        while (one.progress == alloc::PurgeProgress::carried) {
+            one = step(source);
+            total = alloc::add_census(total, one.census);
+        }
+        flip(source);
+        return total;
+    }
+};
+
+// The resident bytes of the mapping that holds the address.
+[[nodiscard]] std::uint64_t resident_at(TestRunnerCtx const& test, std::uintptr_t address) noexcept {
+    return ::crucible::test::record_of_mapping(test, address).expect("a mapping holds the address").resident_bytes;
+}
+
+// True when each byte of the view reads zero.
+[[nodiscard]] bool reads_zero(core::View<std::uint8_t> bytes) noexcept {
+    std::uint8_t seen = 0;
+    for (std::uint8_t const byte : bytes)
+        seen = static_cast<std::uint8_t>(seen | byte);
+    return seen == 0;
+}
+
+// The same for the zeroed form of a span that a take gave.
+[[nodiscard]] bool reads_zero_when_zeroed(alloc::UnwrittenSpan taken) noexcept {
+    alloc::NodeSpan span = std::move(taken).zeroed();
+    return reads_zero(span.view());
+}
+
+// Takes a span of the bytes, writes each byte, and ends it.  It gives the address.
+[[nodiscard]] std::uintptr_t give_written_span(alloc::SpanSource& source, std::size_t bytes) noexcept {
+    alloc::NodeSpan span = source.take(request_of(bytes)).expect("the source gives a span of the case");
+    core::fill(span.view(), kStamp);
+    return span.address();
+}
+
+void idle_span_loses_its_pages_after_two_flips(TestRunnerCtx const& test) {
+    alloc::SpanSource source{fresh_registry()};
+    std::uintptr_t const address = give_written_span(source, kStepBytes);
+    std::uint64_t const resident = resident_at(test, address);
+    CRUCIBLE_TEST_ASSERT(test, TestPurger::run_period(source).purged_spans.raw() == 0);
+    CRUCIBLE_TEST_ASSERT(test, counts_of(source, kStepBytes) == StackCounts{.older = 1});
+    CRUCIBLE_TEST_ASSERT(test, resident_at(test, address) == resident);
+    CRUCIBLE_TEST_ASSERT(test, TestPurger::run_period(source).purged_spans.raw() == 1);
+    CRUCIBLE_TEST_ASSERT(test, counts_of(source, kStepBytes) == StackCounts{.purged = 1});
+    CRUCIBLE_TEST_ASSERT(test, resident_at(test, address) == resident - kStepBytes);
+    // A purged span stays purged, and the purge asks the kernel for nothing more.  The span keeps its
+    // poison up to its next take.
+    CRUCIBLE_TEST_ASSERT(test, TestPurger::run_period(source).purged_spans.raw() == 0);
+    CRUCIBLE_TEST_ASSERT(test, os::is_poisoned_at(address) == os::kPoisonEndsAccess);
+    alloc::UnwrittenSpan again = source.take_unwritten(request_of(kStepBytes)).expect("the purged span");
+    CRUCIBLE_TEST_ASSERT(test, !os::is_poisoned_at(address));
+    CRUCIBLE_TEST_ASSERT(test, again.address() == address && again.old_bytes().raw() == 0);
+    alloc::SpanCounts const counts = source.counts();
+    CRUCIBLE_TEST_ASSERT(test, counts.fresh_maps == 1 && counts.stack_takes == 1 && counts.unmaps == 0);
+    CRUCIBLE_TEST_ASSERT(test, reads_zero_when_zeroed(std::move(again)));
+    pass(test, "  idle_span_loses_its_pages_after_two_flips: PASSED\n");
+}
+
+void used_span_keeps_its_pages(TestRunnerCtx const& test) {
+    alloc::SpanSource source{fresh_registry()};
+    std::uintptr_t idle = 0;
+    std::uintptr_t used = 0;
+    {
+        alloc::NodeSpan first = source.take(request_of(kStepBytes)).expect("the span that stays idle");
+        alloc::NodeSpan second = source.take(request_of(kStepBytes)).expect("the span that each period needs");
+        core::fill(first.view(), kStamp);
+        core::fill(second.view(), kStamp);
+        idle = first.address();
+        used = second.address();
+        // The second span ends last, so it is on the top of the stack.
+        static_cast<void>(alloc::NodeSpan{std::move(first)});
+        static_cast<void>(alloc::NodeSpan{std::move(second)});
+    }
+    std::size_t purged = 0;
+    for (std::size_t period = 0; period < 4; ++period) {
+        purged += TestPurger::run_period(source).purged_spans.raw();
+        alloc::UnwrittenSpan const span = source.take_unwritten(request_of(kStepBytes)).expect("a free span");
+        CRUCIBLE_TEST_ASSERT(test, span.address() == used && span.old_bytes().raw() == kStepBytes);
+    }
+    CRUCIBLE_TEST_ASSERT(test, purged == 1);
+    CRUCIBLE_TEST_ASSERT(test, counts_of(source, kStepBytes) == (StackCounts{.node = 1, .purged = 1}));
+    alloc::NodeSpan const kept = source.take(request_of(kStepBytes)).expect("the span on the node stack");
+    alloc::UnwrittenSpan const empty = source.take_unwritten(request_of(kStepBytes)).expect("the purged span");
+    CRUCIBLE_TEST_ASSERT(test, empty.address() == idle && empty.old_bytes().raw() == 0);
+    CRUCIBLE_TEST_ASSERT(test, source.counts().fresh_maps == 2);
+    pass(test, "  used_span_keeps_its_pages: PASSED\n");
+}
+
+void long_span_goes_back_in_parts(TestRunnerCtx const& test) {
+    constexpr std::size_t kLongBytes = 4 * kStepBytes;
+    alloc::SpanSource source{fresh_registry()};
+    std::uintptr_t const address = give_written_span(source, kLongBytes);
+    std::uint64_t const resident = resident_at(test, address);
+    static_cast<void>(TestPurger::run_period(source));
+    alloc::PurgeStep const first = TestPurger::step(source);
+    CRUCIBLE_TEST_ASSERT(test, first.progress == alloc::PurgeProgress::carried && first.census.purged_spans.raw() == 0);
+    CRUCIBLE_TEST_ASSERT(test, counts_of(source, kLongBytes) == StackCounts{.older = 1});
+    CRUCIBLE_TEST_ASSERT(test, resident_at(test, address) == resident - kStepBytes);
+    {
+        // The last step took the end of the span, so the request holds old bytes and purged ones.
+        std::size_t const bytes = kLongBytes - kUnitBytes;
+        alloc::UnwrittenSpan taken = source.take_unwritten(request_of(bytes)).expect("the span between two steps");
+        CRUCIBLE_TEST_ASSERT(test, taken.address() == address && taken.old_bytes().raw() == kLongBytes - kStepBytes);
+        alloc::NodeSpan span = std::move(taken).zeroed();
+        CRUCIBLE_TEST_ASSERT(test, reads_zero(span.view()));
+        core::fill(span.view(), kStamp);
+    }
+    CRUCIBLE_TEST_ASSERT(test, TestPurger::step(source).progress == alloc::PurgeProgress::flipped);
+    TestPurger::flip(source);
+    // The give made the whole span old again, so its pages go back in four steps.
+    for (std::size_t part = 1; part < 4; ++part) {
+        CRUCIBLE_TEST_ASSERT(test, TestPurger::step(source).progress == alloc::PurgeProgress::carried);
+    }
+    alloc::PurgeStep const last = TestPurger::step(source);
+    CRUCIBLE_TEST_ASSERT(test, last.progress == alloc::PurgeProgress::flipped && last.census.purged_spans.raw() == 1);
+    CRUCIBLE_TEST_ASSERT(test, resident_at(test, address) == resident - kLongBytes);
+    alloc::UnwrittenSpan const empty = source.take_unwritten(request_of(kLongBytes)).expect("the purged span");
+    CRUCIBLE_TEST_ASSERT(test, empty.address() == address && empty.old_bytes().raw() == 0);
+    pass(test, "  long_span_goes_back_in_parts: PASSED\n");
+}
+
+// The exit code of a child on a host that refuses a filter of its system calls.
+constexpr std::uint8_t kNoFilter = 4;
+
+void refused_decommit_keeps_the_span(TestRunnerCtx const& test) {
+    auto const body = [&test] noexcept {
+        alloc::SpanSource source{fresh_registry()};
+        std::uintptr_t const address = give_written_span(source, kStepBytes);
+        static_cast<void>(TestPurger::run_period(source));
+        std::uint64_t const resident = resident_at(test, address);
+        bool const is_filtered = ::crucible::test::filter_call({.call = ::crucible::test::FilteredSyscall::madvise,
+                                                                .argument = ::crucible::test::CallArgument::third,
+                                                                .value = os::kAdviseDontNeed,
+                                                                .error = core::some(os::Errno::enomem)});
+        if (!is_filtered) fp::exit_now(test, kNoFilter);
+        alloc::PurgeCensus const census = TestPurger::run_period(source);
+        CRUCIBLE_TEST_ASSERT(test, census.refused_spans.raw() == 1 && census.purged_spans.raw() == 0);
+        // The refusal put the span onto the node stack, and the flip of the period moved it on.
+        CRUCIBLE_TEST_ASSERT(test, counts_of(source, kStepBytes) == StackCounts{.older = 1});
+        CRUCIBLE_TEST_ASSERT(test, resident_at(test, address) == resident);
+        alloc::UnwrittenSpan taken = source.take_unwritten(request_of(kStepBytes)).expect("the span of the refusal");
+        CRUCIBLE_TEST_ASSERT(test, taken.address() == address && taken.old_bytes().raw() == kStepBytes);
+        CRUCIBLE_TEST_ASSERT(test, reads_zero_when_zeroed(std::move(taken)));
+    };
+    fp::ChildReport const report =
+        fp::wait(fp::spawn_child(test, body).expect("the test starts a child")).expect("the test waits for its child");
+    if (report.is_exit_with(kNoFilter)) {
+        core::report(core::Sink::Err, "[skipped] the host refuses a filter of the system calls of a child\n");
+        return;
+    }
+    require_clean_exit(test, report);
+    pass(test, "  refused_decommit_keeps_the_span: PASSED\n");
+}
+
+// Under a limit that holds no fresh span, a request of 5 MiB gets the purged span of 8 MiB.
+// A request of 20 MiB fits no free span.  It unmaps the purged spans of 4 MiB until its
+// mapping fits, and the span that holds pages stays.
+void refused_take_finds_the_aged_spans(TestRunnerCtx const& test) {
+    constexpr std::size_t kPurgedSpans = 16;
+    auto const body = [&test](fp::ForkedChild const& forked) noexcept {
+        alloc::SpanSource source{fresh_registry()};
+        {
+            core::FixedList<alloc::NodeSpan, kPurgedSpans> spans{};
+            for (std::size_t index = 0; index < kPurgedSpans; ++index) {
+                static_cast<void>(spans.append(source.take(request_of(4 * kMiB)).expect("a span of 4 MiB"))
+                                      .expect("the list has room for each span"));
+            }
+        }
+        std::uintptr_t const large = give_written_span(source, 8 * kMiB);
+        static_cast<void>(TestPurger::run_period(source));
+        CRUCIBLE_TEST_ASSERT(test, TestPurger::run_period(source).purged_spans.raw() == kPurgedSpans + 1);
+        std::uintptr_t const written = give_written_span(source, 2 * kMiB);
+        TestPurger::flip(source);
+        CRUCIBLE_TEST_ASSERT(test, counts_of(source, 2 * kMiB) == StackCounts{.older = 1});
+        CRUCIBLE_TEST_ASSERT(test, fp::limit_address_space(test, forked, core::ByteCount{16 * kMiB}).is_ok());
+        {
+            alloc::UnwrittenSpan const far = source.take_unwritten(request_of(5 * kMiB)).expect("the purged span");
+            CRUCIBLE_TEST_ASSERT(test, far.address() == large && far.old_bytes().raw() == 0);
+            alloc::NodeSpan served = source.take(request_of(20 * kMiB)).expect("the unmaps make the room");
+            CRUCIBLE_TEST_ASSERT(test, reads_zero(served.view()));
+        }
+        CRUCIBLE_TEST_ASSERT(test, counts_of(source, 2 * kMiB) == StackCounts{.older = 1});
+        CRUCIBLE_TEST_ASSERT(test, source.counts().unmaps != 0 && source.counts().unmaps <= kPurgedSpans);
+        alloc::UnwrittenSpan const kept = source.take_unwritten(request_of(2 * kMiB)).expect("the span with pages");
+        CRUCIBLE_TEST_ASSERT(test, kept.address() == written && kept.old_bytes().raw() == 2 * kMiB);
+    };
+    fp::ChildReport const report =
+        fp::wait(fp::spawn_child(test, body).expect("the test starts a child")).expect("the test waits for its child");
+    require_clean_exit(test, report);
+    pass(test, "  refused_take_finds_the_aged_spans: PASSED\n");
+}
+
+// The first flip maps the heads of the aged stacks.  Under a limit with no room for them, a flip
+// moves no span.  When the limit rises, the span goes back after two more flips.
+void refused_map_of_the_heads_moves_no_span(TestRunnerCtx const& test) {
+    constexpr core::ByteCount kWideRoom{std::size_t{1} << 45};
+    auto const body = [&test](fp::ForkedChild const& forked) noexcept {
+        alloc::SpanSource source{fresh_registry()};
+        std::uintptr_t const address = give_written_span(source, kStepBytes);
+        CRUCIBLE_TEST_ASSERT(test, fp::limit_address_space(test, forked, core::ByteCount{std::size_t{0}}).is_ok());
+        for (std::size_t period = 0; period < 3; ++period) {
+            CRUCIBLE_TEST_ASSERT(test, TestPurger::run_period(source).purged_spans.raw() == 0);
+            CRUCIBLE_TEST_ASSERT(test, counts_of(source, kStepBytes) == StackCounts{.node = 1});
+        }
+        CRUCIBLE_TEST_ASSERT(test, source.take_unwritten(request_of(kStepBytes)).is_ok_and([address](auto const& span) {
+            return span.address() == address && span.old_bytes().raw() == kStepBytes;
+        }));
+        CRUCIBLE_TEST_ASSERT(test, fp::limit_address_space(test, forked, kWideRoom).is_ok());
+        static_cast<void>(TestPurger::run_period(source));
+        CRUCIBLE_TEST_ASSERT(test, TestPurger::run_period(source).purged_spans.raw() == 1);
+    };
+    fp::ChildReport const report =
+        fp::wait(fp::spawn_child(test, body).expect("the test starts a child")).expect("the test waits for its child");
+    require_clean_exit(test, report);
+    pass(test, "  refused_map_of_the_heads_moves_no_span: PASSED\n");
+}
+
+// The threads of the last case that still take spans.
+constinit core::Atomic<std::uint32_t> takers_left{0};
+constexpr std::uint32_t kTakers = 4;
+constexpr std::uint32_t kTakeRounds = 300;
+
+// Takes spans, reads the first byte of each unit as zero, writes a stamp there, and reads it
+// again before the end of the span.  Each second round holds two spans at a time.
+void run_taker(alloc::SpanSource& source, std::uint8_t stamp) noexcept {
+    TestRunnerCtx const test{::foundation::effects::testing::test()};
+    auto const take_stamped = [&test, &source, stamp] noexcept {
+        alloc::NodeSpan span = source.take(request_of(2 * kStepBytes)).expect("the source gives a span");
+        core::View<std::uint8_t> bytes = span.view();
+        for (std::size_t offset = 0; offset < bytes.size(); offset += kUnitBytes) {
+            std::uint8_t& byte = *bytes.get(offset).expect("an offset of the span");
+            CRUCIBLE_TEST_ASSERT(test, byte == 0);
+            byte = stamp;
+        }
+        return span;
+    };
+    auto const is_whole = [stamp](alloc::NodeSpan& span) noexcept {
+        core::View<std::uint8_t> const bytes = span.view();
+        bool is_stamped = true;
+        for (std::size_t offset = 0; offset < bytes.size(); offset += kUnitBytes)
+            is_stamped = is_stamped && *bytes.get(offset).expect("an offset of the span") == stamp;
+        return is_stamped;
+    };
+    for (std::uint32_t round = 0; round < kTakeRounds; ++round) {
+        alloc::NodeSpan first = take_stamped();
+        if (round % 2 == 0) {
+            alloc::NodeSpan second = take_stamped();
+            CRUCIBLE_TEST_ASSERT(test, is_whole(second));
+        }
+        CRUCIBLE_TEST_ASSERT(test, is_whole(first));
+    }
+    static_cast<void>(takers_left.fetch_sub_acq_rel(1));
+}
+
+// The bodies of the threads of the last case, which share its source.
+template <::foundation::brand::IsBrand Brand>
+struct Taker final {
+    core::Ref<alloc::SpanSource, Brand> shared_source;
+    std::uint8_t stamp = 0;
+
+    void operator()() const noexcept { run_taker(*shared_source, stamp); }
+};
+
+template <::foundation::brand::IsBrand Brand>
+struct Purger final {
+    core::Ref<alloc::SpanSource, Brand> shared_source;
+
+    void operator()() const noexcept {
+        while (takers_left.load_acquire() != 0)
+            static_cast<void>(TestPurger::run_period(*shared_source));
+    }
+};
+
+// After two more periods, each span that the threads of the last case mapped is on the purged
+// stack, and each of their takes got a fresh span or a free one.
+void require_each_span_purged(TestRunnerCtx const& test, alloc::SpanSource& source) {
+    static_cast<void>(TestPurger::run_period(source));
+    static_cast<void>(TestPurger::run_period(source));
+    alloc::SpanCounts const counts = source.counts();
+    CRUCIBLE_TEST_ASSERT(test, counts.fresh_maps == counts.built_records && counts.unmaps == 0);
+    CRUCIBLE_TEST_ASSERT(test, counts.fresh_maps + counts.stack_takes == kTakers * kTakeRounds * 3 / 2);
+    CRUCIBLE_TEST_ASSERT(test, counts_of(source, 2 * kStepBytes) == StackCounts{.purged = counts.built_records});
+}
+
+void takes_and_gives_meet_the_purger(TestRunnerCtx const& test) {
+    core::Immortal<alloc::SpanSource> held_source{};
+    auto const shared_source = held_source.fill(fresh_registry());
+    takers_left.store_release(kTakers);
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    ::fixy::thread::run_joined_raw_probe(
+        bg, test, "four threads and a purger share the stacks of one source on purpose",
+        ::fixy::thread::ThreadOptions{}, Taker{shared_source, 1}, Taker{shared_source, 2}, Taker{shared_source, 3},
+        Taker{shared_source, 4}, Purger{shared_source})
+        .expect("the host starts the threads of the case");
+    require_each_span_purged(test, *held_source.get());
+    pass(test, "  takes_and_gives_meet_the_purger: PASSED\n");
+}
+
+}  // namespace
+
+// True when the test runs under qemu-user, which takes a limit of the address space and
+// ignores it.
+constexpr bool kIsUnderEmulator = CRUCIBLE_TEST_UNDER_EMULATOR != 0;
+
+int main() {
+    TestRunnerCtx const test{::foundation::effects::testing::test()};
+    idle_span_loses_its_pages_after_two_flips(test);
+    used_span_keeps_its_pages(test);
+    long_span_goes_back_in_parts(test);
+    refused_decommit_keeps_the_span(test);
+    if (kIsUnderEmulator) {
+        core::report(core::Sink::Err, "the two cases under a limit: SKIPPED (qemu-user ignores the limit)\n");
+    } else {
+        refused_take_finds_the_aged_spans(test);
+        refused_map_of_the_heads_moves_no_span(test);
+    }
+    takes_and_gives_meet_the_purger(test);
+    pass(test, "test_alloc_span_purge: PASSED\n");
+    return 0;
+}

@@ -144,6 +144,13 @@ static_assert(kAddressUnitCount << kAddressUnitShift == std::size_t{1} << kUserA
 static_assert(kSpanUnitTableBytes == 4 * kAddressUnitCount);
 static_assert(!std::is_copy_constructible_v<SpanUnitTable> && !std::is_move_constructible_v<SpanUnitTable>);
 
+// The bytes of a source.  The start of the root writes each of them, so a longer source can cost
+// each process a page.
+static_assert(sizeof(SpanSource) == 12736);
+
+// One step of the purge gives back whole units, so the bytes that a span keeps are whole units too.
+static_assert(kSpanPurgeBytesPerStep.raw() % core::kHugePageBytes.raw() == 0 && kSpanPurgeBytesPerStep.raw() != 0);
+
 // The mint takes only the allocation capability.
 static_assert(CanMintNodeSpan<core::Alloc> && !CanMintNodeSpan<int>);
 

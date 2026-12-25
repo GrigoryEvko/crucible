@@ -23,6 +23,8 @@
 //     the decay time after it, and the whole decay time for a kept reading.
 //   - A generation of the host with more runs than one bound takes carried
 //     steps of a full bound each, with no wait between them, up to its flip.
+//   - The free spans of the process and the chunks flip in one step, also when the
+//     spans take more steps than the chunks.
 //
 // The readings come from a reader of CLOCK_MONOTONIC.  Each check reads
 // only whether a purge ran, so no check waits for the clock.
@@ -37,6 +39,7 @@
 #include <fixy/os/Time.h>
 #include <foundation/alloc/Purge.h>
 #include <foundation/alloc/Root.h>
+#include <foundation/alloc/Spans.h>
 #include <foundation/alloc/Window.h>
 #include <foundation/core/Convert.h>
 #include <foundation/effects/Effect.h>
@@ -279,6 +282,49 @@ void long_generation_carries_its_steps(TestRunnerCtx const& test) {
     pass(test, "  long_generation_carries_its_steps: PASSED\n");
 }
 
+// The sum of the censuses of the steps up to the next flip, and the count of the steps.
+struct Period final {
+    ::foundation::alloc::PurgeCensus census{};
+    std::size_t steps = 0;
+};
+
+template <class Reader>
+[[nodiscard]] Period run_period(TestRunnerCtx const& test, Reader const& reader,
+                                pages::HostChunkPurger& purger) noexcept {
+    Period period{};
+    for (;;) {
+        ::foundation::alloc::PurgeStep const step =
+            purger.purge(test, read_now(test, reader)).expect("a decay of zero takes a step at each call");
+        period.census = ::foundation::alloc::add_census(period.census, step.census);
+        ++period.steps;
+        if (step.progress == ::foundation::alloc::PurgeProgress::flipped) return period;
+    }
+}
+
+// The free spans of the process and the chunks of the host flip in one step.  Three steps give the
+// pages of a free span back, and the chunks do not age in the first two of them.  So a chunk that
+// went dirty at the start of the period keeps its pages up to the next one.
+void spans_and_chunks_flip_together(TestRunnerCtx const& test) {
+    constexpr std::size_t kSpanBytes = 4 * ::foundation::alloc::kSpanPurgeBytesPerStep.raw();
+    auto const reader = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(test);
+    ::fixy::Box<pages::HostChunkPurger> purger = mint_or_end(test, kNoDecay);
+    CRUCIBLE_TEST_ASSERT(test, purger->purge(test, read_now(test, reader)).is_none());
+    // Each chunk of the cases before is purged after two periods.
+    static_cast<void>(run_period(test, reader, *purger));
+    static_cast<void>(run_period(test, reader, *purger));
+    static_cast<void>(::foundation::alloc::mint_node_span(
+                          ::foundation::effects::testing::test().alloc,
+                          ::foundation::alloc::SpanRequest{::fixy::ByteCount{kSpanBytes}, os::Placement{}})
+                          .expect("the host maps the span of the case"));
+    CRUCIBLE_TEST_ASSERT(test, run_period(test, reader, *purger).census.purged_spans.raw() == 0);
+    ::foundation::heap::RootTesting::release_host_chunks(::foundation::effects::testing::test(), 1);
+    Period const spans = run_period(test, reader, *purger);
+    CRUCIBLE_TEST_ASSERT(test, spans.steps == 4 && spans.census.purged_spans.raw() == 1);
+    CRUCIBLE_TEST_ASSERT(test, spans.census.purged_chunks.raw() == 0);
+    Period const chunks = run_period(test, reader, *purger);
+    CRUCIBLE_TEST_ASSERT(test, chunks.census.purged_spans.raw() == 0 && chunks.census.purged_chunks.raw() >= 1);
+    pass(test, "  spans_and_chunks_flip_together: PASSED\n");
+}
 }  // namespace
 
 int main() {
@@ -299,6 +345,7 @@ int main() {
     trim_keeps_the_period(test);
     next_step_waits_out_the_decay(test);
     long_generation_carries_its_steps(test);
+    spans_and_chunks_flip_together(test);
     pass(test, "test_os_chunk_purger: PASSED\n");
     return 0;
 }

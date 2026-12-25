@@ -20,9 +20,9 @@
 //   tls_heap_end_    the door that ends the heap of each thread: the duty,
 //                    the exit hook of a foreign thread, or none yet
 //   HostChunkPurge::step_()
-//                    one step of the purge of the older dirty generation of
-//                    the host source, for the one purger of the host (the
-//                    purge of the host).  foundation/alloc/Purge.h declares
+//                    one step of the purge of the free spans and of the older
+//                    dirty generation of the host source, for the one purger of the
+//                    host (the purge of the host).  foundation/alloc/Purge.h declares
 //                    it, so a purger reads no header of the heap
 //
 // Root
@@ -150,7 +150,9 @@
 //   The host source keeps the dirty chunks of each node in two generations,
 //   and a claim of a chunk takes a dirty chunk first (the dirty chunks of
 //   foundation/alloc/Window.h).  Each step of HostChunkPurge gives the pages
-//   of the older generation back to the kernel, in a bounded step.  The step
+//   of the older generation back to the kernel, in a bounded step.  The same steps
+//   purge the free spans, whose source has two generations of its own (the purge of
+//   foundation/alloc/Spans.h), and the two sources flip together.  The step
 //   is a private member, and its one friend is the door of the purger of
 //   fixy/os/ChunkPurger.h.  That purger holds the singleton claim of its tag,
 //   so the process has one purger of the host at a time.  A step reads the
@@ -162,14 +164,14 @@
 //   purger, unless it mints the one of fixy/os/ChunkPurger.h.  With no purger the
 //   epoch never flips, so no chunk and no page goes back to the kernel.
 //
-//   With a purger, a chunk that a heap gave up goes back after one to two decay
-//   times.  A free page of a heap can go from the second flip after its last use
+//   With a purger, a chunk that a heap gave up and a free span go back after one to two
+//   decay times.  A free page of a heap can go from the second flip after its last use
 //   on.  When its heap gives its chunk up between the two flips, the page goes at the
 //   third one, because the source keeps one age for a whole chunk.  The slices of a
 //   page step come with the slow paths of the heap, so the last page of a large heap
 //   goes later.  This memory stays:
-//     - Each free span, the memory of a block of more than 2 MiB.  The stacks of
-//       foundation/alloc/Spans.h keep it for the next block of its class.
+//     - Each free span of huge pages that a broker booked (the huge stacks of
+//       foundation/alloc/Spans.h).
 //     - The free pages and the bins of a thread that sleeps, also in foreign
 //       code.  It runs no tick and no page step.
 //     - The free pages of a thread that computes with no slow path and no task

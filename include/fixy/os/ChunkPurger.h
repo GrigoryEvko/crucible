@@ -1,7 +1,8 @@
 #pragma once
 
 // The purger of the host source of the allocator: the decay of the dirty
-// chunks of the process (the purge of foundation/alloc/Window.h).
+// chunks of the process (the purge of foundation/alloc/Window.h) and of its free
+// spans (the purge of foundation/alloc/Spans.h).
 //
 //   mint_host_chunk_purger(ctx, decay)
 //                    the purger of the host in a Box, or no value while
@@ -19,15 +20,17 @@
 // Decay
 //   The host source reads no clock.  It keeps the dirty chunks of each node
 //   in two generations, and the steps of a purge empty the older one and then
-//   flip them (purge_step of foundation/alloc/Window.h).  One step gives back
-//   at most kPurgeRunsPerStep runs, so one call of purge takes a bounded
-//   time.  The purger starts a generation once for each decay time D: purge
-//   takes a step when D or more passed since the start of the period.  A
-//   step that spends its bound carries the rest, and each later call takes
-//   the next step at once, until the step that flips.  The next period starts
-//   at the reading of that flip.  So each chunk that a purge gives back was
-//   dirty at least D, and at most 2D plus the time of the steps and between
-//   two calls.  The first call starts the first period and purges nothing.
+//   flip them (purge_step of foundation/alloc/Window.h).  The span source keeps
+//   its free spans in the same way, and it flips in the same call.  One step gives
+//   back at most kPurgeRunsPerStep runs of chunks and kSpanPurgeBytesPerStep bytes of
+//   spans, so one call of purge takes a bounded time.  The purger starts a
+//   generation once for each decay time D: purge takes a step when D or more
+//   passed since the start of the period.  A step that spends its bound carries
+//   the rest, and each later call takes the next step at once, until the step
+//   that flips.  The next period starts at the reading of that flip.  So each
+//   chunk that a purge gives back was dirty at least D, and at most 2D plus the
+//   time of the steps and between two calls.  The same holds for a span that no
+//   take needed.  The first call starts the first period and purges nothing.
 //   A reading before the start of the period, such as a reading that the
 //   caller kept, purges nothing, and the period keeps its start.  The time is
 //   a reading of CLOCK_MONOTONIC, which only a reader of fixy/os/Time.h

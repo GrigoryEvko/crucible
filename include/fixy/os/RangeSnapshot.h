@@ -38,6 +38,9 @@
 //       write between the two steps of the mint is lost.
 //     - The range is no shared map.  The private map takes its place, and the
 //       other processes then see no later write.
+//     - The range holds no byte of a block of the allocator.  The purge of the
+//       allocator drops the pages of a free block and counts them as zero, but
+//       the pages of this range then read the bytes of the file.
 //   A rewind changes objects that the compiler knows.  The call stands in a
 //   source file, so the compiler reads each object of the range again after
 //   it, apart from a const one.

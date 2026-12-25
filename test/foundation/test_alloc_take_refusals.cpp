@@ -57,6 +57,21 @@
 //   - A zeroed request that asks a second time after a refusal, and then gets a
 //     written span, reads zero.
 //
+// A flip of the purge of the spans stands still between its two exchanges
+// (RootTesting::with_open_flip), so the one free span of the case is on no stack.
+//   - A take waits for the end of the flip, and it gets that span.
+//   - A take waits for exactly kSpanFlipWait of the clock when the flip does not end.
+//     Then it maps a fresh span.
+//   - A child of a fork does not wait for the flip of its parent.
+//   - A take whose span is on the older stack does not wait.
+//
+// One more wrapper, of Reservation::decommit, holds the decommit of a span or loses a half
+// of it.
+//   - A take while the purger has the one free span in its hand gets a fresh span, and the
+//     decommit changes no byte of it.
+//   - After an error of the kernel in the middle of a decommit, each byte of the span counts
+//     as old, also when an earlier step gave a part of it back.
+//
 // ThreadSanitizer unmaps a part of its shadow in an unmap and then maps it again.
 // Under a limit of the address space, a mapping of another thread between the two
 // steps ends the process.  So no case with a limit lets two threads map or unmap at the
@@ -83,6 +98,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/ChunkPurger.h>
 #include <fixy/os/OwnedThread.h>
 #include <fixy/os/Process.h>
 #include <fixy/os/ThreadTasks.h>
@@ -343,6 +359,40 @@ template <class Ask>
     return unmapped;
 }
 
+// The stack that a case flips: the spans of 4 MiB of node 0.  One step of the purge gives back one
+// such span.
+constexpr std::size_t kFlippedBytes = 4 * kMiB;
+
+// What the wrapper of Reservation::decommit does with a range of kFlippedBytes.
+enum class DecommitPlan : std::uint8_t {
+    // Asks the kernel.
+    kernel,
+    // Stops its thread before the decommit until the case releases it, and then follows kernel.
+    hold,
+    // Gives the first half of the range back and then a refusal, as the kernel does when an error
+    // comes in the middle.  Then it follows kernel.
+    lose_half,
+};
+constinit core::Atomic<DecommitPlan> decommit_plan{DecommitPlan::kernel};
+constinit core::Atomic<std::uint32_t> is_purger_stopped{0};
+constinit core::Atomic<std::uint32_t> is_purger_released{0};
+
+template <class Ask>
+[[nodiscard]] core::Result<os::PurgeKind, os::DecommitRefusal>
+answer_decommit(os::Reservation const& owner, os::CommittedRange const& range, Ask ask) noexcept {
+    DecommitPlan const plan = decommit_plan.load_acquire();
+    if (plan == DecommitPlan::kernel || range.size().raw() != kFlippedBytes) return ask(range);
+    decommit_plan.store_release(DecommitPlan::kernel);
+    if (plan == DecommitPlan::lose_half) {
+        static_cast<void>(
+            ask(owner.part_of(range, range.start(), core::ByteCount{kFlippedBytes / 2}).expect("half of the range")));
+        return core::err(os::DecommitRefusal{os::Errno::enomem});
+    }
+    is_purger_stopped.store_release(1);
+    wait_for(is_purger_released);
+    return ask(range);
+}
+
 // The large span of a case, and the counted reserves of its bytes since the case started them.  Of
 // each four, the wrapper refuses the first three.  No other reserve of the case has these bytes.
 constexpr std::size_t kLargeSpanBytes = 60 * kMiB;
@@ -415,9 +465,13 @@ __real__ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE(os::Reserva
                                                                      os::ReservedRange const& range) noexcept;
 core::Result<core::Unit, os::Errno> __real__ZN10foundation2os11Reservation19advise_wipe_on_forkERKNS0_13ReservedRangeE(
     os::Reservation& self, os::ReservedRange const& range) noexcept;
-int __real___cxa_thread_atexit_impl(void (*destructor)(void*), void const* object,
+int __real___cxa_thread_atexit_impl(void (*destructor)(void*), std::uintptr_t object,
                                     std::uintptr_t object_symbol) noexcept;
 core::Result<core::Unit, os::Errno> __real__ZN10foundation2os11Reservation9try_unmapEv(os::Reservation& self) noexcept;
+core::Result<os::PurgeKind, os::DecommitRefusal>
+__real__ZN10foundation2os11Reservation8decommitERKNS0_14CommittedRangeENS0_9PurgeKindE(os::Reservation& self,
+                                                                                       os::CommittedRange const& range,
+                                                                                       os::PurgeKind kind) noexcept;
 os::MonotonicStamp __real__ZN10foundation2os21monotonic_nanosecondsEv() noexcept;
 core::Result<core::Unit, os::Errno>
 __real__ZN10foundation2os9sleep_forENS0_15RefusalSleepKeyENS_4core8QuantityINS2_4unit10NanosecondEmEE(
@@ -440,9 +494,13 @@ __wrap__ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE(os::Reserva
                                                                      os::ReservedRange const& range) noexcept;
 core::Result<core::Unit, os::Errno> __wrap__ZN10foundation2os11Reservation19advise_wipe_on_forkERKNS0_13ReservedRangeE(
     os::Reservation& self, os::ReservedRange const& range) noexcept;
-int __wrap___cxa_thread_atexit_impl(void (*destructor)(void*), void const* object,
+int __wrap___cxa_thread_atexit_impl(void (*destructor)(void*), std::uintptr_t object,
                                     std::uintptr_t object_symbol) noexcept;
 core::Result<core::Unit, os::Errno> __wrap__ZN10foundation2os11Reservation9try_unmapEv(os::Reservation& self) noexcept;
+core::Result<os::PurgeKind, os::DecommitRefusal>
+__wrap__ZN10foundation2os11Reservation8decommitERKNS0_14CommittedRangeENS0_9PurgeKindE(os::Reservation& self,
+                                                                                       os::CommittedRange const& range,
+                                                                                       os::PurgeKind kind) noexcept;
 os::MonotonicStamp __wrap__ZN10foundation2os21monotonic_nanosecondsEv() noexcept;
 core::Result<core::Unit, os::Errno>
 __wrap__ZN10foundation2os9sleep_forENS0_15RefusalSleepKeyENS_4core8QuantityINS2_4unit10NanosecondEmEE(
@@ -494,7 +552,7 @@ core::Result<core::Unit, os::Errno> __wrap__ZN10foundation2os11Reservation19advi
         return __real__ZN10foundation2os11Reservation19advise_wipe_on_forkERKNS0_13ReservedRangeE(self, range);
     });
 }
-int __wrap___cxa_thread_atexit_impl(void (*destructor)(void*), void const* object,
+int __wrap___cxa_thread_atexit_impl(void (*destructor)(void*), std::uintptr_t object,
                                     std::uintptr_t object_symbol) noexcept {
     return answer_hook([destructor, object, object_symbol] noexcept {
         return __real___cxa_thread_atexit_impl(destructor, object, object_symbol);
@@ -502,6 +560,15 @@ int __wrap___cxa_thread_atexit_impl(void (*destructor)(void*), void const* objec
 }
 core::Result<core::Unit, os::Errno> __wrap__ZN10foundation2os11Reservation9try_unmapEv(os::Reservation& self) noexcept {
     return answer_unmap([&self] noexcept { return __real__ZN10foundation2os11Reservation9try_unmapEv(self); });
+}
+core::Result<os::PurgeKind, os::DecommitRefusal>
+__wrap__ZN10foundation2os11Reservation8decommitERKNS0_14CommittedRangeENS0_9PurgeKindE(os::Reservation& self,
+                                                                                       os::CommittedRange const& range,
+                                                                                       os::PurgeKind kind) noexcept {
+    return answer_decommit(self, range, [&self, kind](os::CommittedRange const& asked) noexcept {
+        return __real__ZN10foundation2os11Reservation8decommitERKNS0_14CommittedRangeENS0_9PurgeKindE(self, asked,
+                                                                                                      kind);
+    });
 }
 os::MonotonicStamp __wrap__ZN10foundation2os21monotonic_nanosecondsEv() noexcept {
     return answer_clock([] noexcept { return __real__ZN10foundation2os21monotonic_nanosecondsEv(); });
@@ -1260,6 +1327,206 @@ void child_of_a_fork_takes_the_turn(TestRunnerCtx const& test) {
     pass(test, "  child_of_a_fork_takes_the_turn: PASSED\n");
 }
 
+constexpr alloc::SpanStack kFlippedStack{alloc::NodeStackIndex{core::StaticIndex<0>{}},
+                                         alloc::SpanClass{core::StaticIndex<1>{}}};
+static_assert(alloc::span_class_bytes(kFlippedStack.span_class).raw() == kFlippedBytes);
+
+// The address of the span that the taker of an open flip got.
+constinit core::Atomic<std::uint64_t> flip_take_place{0};
+
+// Runs a case in a child whose one free span is in the middle of a flip: it is on no stack.  A
+// thread takes a span of its class when the case allows it.  The first body runs during the flip.
+// The second one runs after the flip and the take, and it gets the address of the free span.
+template <class During, class After>
+void run_with_an_open_flip(TestRunnerCtx const& test, During const& during, After const& after) {
+    fp::ChildReport const report = run_child(test, [&during, &after] noexcept {
+        core::FixedList<std::uintptr_t, 1> const places = free_spans<1>(kFlippedBytes);
+        std::uint64_t const place = *places.get(0).expect("the list holds the address of the free span");
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        auto taker = ::fixy::thread::mint_owned_thread(bg, ::fixy::thread::ThreadOptions{}, [] noexcept {
+                         wait_for(second_taker.is_allowed);
+                         SpanTaken const taken = alloc::mint_node_span(alloc_of_test(), on_node_zero(kFlippedBytes));
+                         flip_take_place.store_release(taken.match(
+                             [](alloc::NodeSpan const& span) noexcept -> std::uint64_t { return span.address(); },
+                             [](alloc::AllocError) noexcept -> std::uint64_t { return 0; }));
+                         second_taker.state.store_release(taken.is_ok() ? TakeState::served : TakeState::refused);
+                     }).expect("the host starts the thread of the case");
+        stated_clock.store_release(kStartOfClock);
+        ::foundation::heap::RootTesting::with_open_flip(::foundation::effects::testing::test(), kFlippedStack, during);
+        second_taker.is_allowed.store_release(1);
+        std::move(taker).join();
+        after(place);
+    });
+    require_clean_exit(test, report);
+}
+
+// Lets the taker start, and waits until it reads the clock for one nanosecond less than the longest
+// wait of a flip.
+void wait_until_the_last_moment(TestRunnerCtx const& test) noexcept {
+    second_taker.is_allowed.store_release(1);
+    wait_for_reads_or_answer(3);
+    stated_clock.store_release(kStartOfClock + alloc::kSpanFlipWait.raw() - 1);
+    wait_for_reads_or_answer(clock_reads.load_acquire() + 3);
+    CRUCIBLE_TEST_ASSERT(test, second_taker.answer() == TakeState::running);
+}
+
+// The flip ends at the last moment of the wait, and the take gets the free span in place of a fresh
+// one.
+void take_waits_for_the_end_of_a_flip(TestRunnerCtx const& test) {
+    run_with_an_open_flip(
+        test, [&test] noexcept { wait_until_the_last_moment(test); },
+        [&test](std::uint64_t place) noexcept {
+            CRUCIBLE_TEST_ASSERT(test, flip_take_place.load_acquire() == place);
+            CRUCIBLE_TEST_ASSERT(test, alloc::process_span_counts().fresh_maps == 1);
+        });
+    pass(test, "  take_waits_for_the_end_of_a_flip: PASSED\n");
+}
+
+// The purger stays stopped in the middle of the flip.  The take goes on at kSpanFlipWait with a fresh
+// span.
+void stopped_flip_delays_for_the_stated_time(TestRunnerCtx const& test) {
+    run_with_an_open_flip(
+        test,
+        [&test] noexcept {
+            wait_until_the_last_moment(test);
+            stated_clock.store_release(kStartOfClock + alloc::kSpanFlipWait.raw());
+            second_taker.wait_for_answer();
+            CRUCIBLE_TEST_ASSERT(test, second_taker.answer() == TakeState::served);
+        },
+        [&test](std::uint64_t place) noexcept {
+            CRUCIBLE_TEST_ASSERT(test, flip_take_place.load_acquire() != place);
+            CRUCIBLE_TEST_ASSERT(test, alloc::process_span_counts().fresh_maps == 2);
+        });
+    pass(test, "  stopped_flip_delays_for_the_stated_time: PASSED\n");
+}
+
+// The child of a fork does not have the purger that stopped in the middle of the flip.  Its take
+// reads no clock, so it does not wait.  The flip took the free span off each stack, so the take maps a
+// fresh one.
+void child_of_a_fork_waits_for_no_flip(TestRunnerCtx const& test) {
+    run_with_an_open_flip(
+        test,
+        [&test] noexcept {
+            fp::ChildReport const report = run_child(test, [&test] noexcept {
+                clock_step.store_release(alloc::kSpanFlipWait.raw());
+                CRUCIBLE_TEST_ASSERT(test, alloc::mint_node_span(alloc_of_test(), on_node_zero(kFlippedBytes)).is_ok());
+                CRUCIBLE_TEST_ASSERT(test, alloc::process_span_counts().fresh_maps == 2);
+                CRUCIBLE_TEST_ASSERT(test, clock_reads.load_acquire() == 0);
+            });
+            require_clean_exit(test, report);
+        },
+        [&test](std::uint64_t place) noexcept { CRUCIBLE_TEST_ASSERT(test, flip_take_place.load_acquire() == place); });
+    pass(test, "  child_of_a_fork_waits_for_no_flip: PASSED\n");
+}
+
+// The first flip moved the span of 8 MiB.  The second one stands still at the stack of 4 MiB, and a
+// take of 8 MiB finds its span on the older stack with no read of the clock.
+void take_with_an_older_span_waits_for_no_flip(TestRunnerCtx const& test) {
+    constexpr std::size_t kOlderBytes = 2 * kFlippedBytes;
+    constexpr alloc::SpanStack kOlderStack{kFlippedStack.node, alloc::SpanClass{core::StaticIndex<2>{}}};
+    fp::ChildReport const report = run_child(test, [&test] noexcept {
+        static_cast<void>(free_spans<1>(kFlippedBytes));
+        core::FixedList<std::uintptr_t, 1> const places = free_spans<1>(kOlderBytes);
+        std::uint64_t const place = *places.get(0).expect("the list holds the address of the free span");
+        ::foundation::effects::Test const context = ::foundation::effects::testing::test();
+        ::foundation::heap::RootTesting::with_open_flip(context, kOlderStack, [] noexcept {});
+        stated_clock.store_release(kStartOfClock);
+        clock_step.store_release(alloc::kSpanFlipWait.raw());
+        ::foundation::heap::RootTesting::with_open_flip(context, kFlippedStack, [&test, place] noexcept {
+            alloc::NodeSpan const span =
+                alloc::mint_node_span(alloc_of_test(), on_node_zero(kOlderBytes)).expect("the older span");
+            CRUCIBLE_TEST_ASSERT(test, span.address() == place && clock_reads.load_acquire() == 0);
+        });
+    });
+    require_clean_exit(test, report);
+    pass(test, "  take_with_an_older_span_waits_for_no_flip: PASSED\n");
+}
+
+// The purger stops before the decommit of the one free span, which it has in its hand.  A take gets a
+// fresh span in that time, and the decommit does not touch it.  Then the old span is purged.
+void take_during_a_decommit_gets_another_span(TestRunnerCtx const& test) {
+    fp::ChildReport const report = run_child(test, [&test] noexcept {
+        core::FixedList<std::uintptr_t, 1> const places = free_spans<1>(kFlippedBytes);
+        std::uintptr_t const place = *places.get(0).expect("the list holds the address of the free span");
+        decommit_plan.store_release(DecommitPlan::hold);
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        auto thread = ::fixy::thread::mint_owned_thread(bg, ::fixy::thread::ThreadOptions{}, [] noexcept {
+                          TestRunnerCtx const context{::foundation::effects::testing::test()};
+                          ::fixy::Box<::fixy::pages::HostChunkPurger> purger =
+                              ::fixy::pages::mint_host_chunk_purger(context, ::fixy::pages::kHostChunkDecay)
+                                  .expect("no other purger of the host lives in the case");
+                          CRUCIBLE_TEST_ASSERT(context, purger->trim(context).purged_spans.raw() == 1);
+                      }).expect("the host starts the thread of the purger");
+        wait_for(is_purger_stopped);
+        alloc::NodeSpan taken =
+            alloc::mint_node_span(alloc_of_test(), on_node_zero(kFlippedBytes)).expect("the host maps a span");
+        CRUCIBLE_TEST_ASSERT(test, taken.address() != place);
+        core::fill(taken.view(), kStamp);
+        is_purger_released.store_release(1);
+        std::move(thread).join();
+        bool is_whole = true;
+        for (std::uint8_t const byte : taken.view())
+            is_whole = is_whole && byte == kStamp;
+        CRUCIBLE_TEST_ASSERT(test, is_whole && alloc::process_span_counts().fresh_maps == 2);
+        alloc::NodeSpan const purged =
+            alloc::mint_node_span(alloc_of_test(), on_node_zero(kFlippedBytes)).expect("the purged span");
+        CRUCIBLE_TEST_ASSERT(test, purged.address() == place);
+    });
+    require_clean_exit(test, report);
+    pass(test, "  take_during_a_decommit_gets_another_span: PASSED\n");
+}
+
+// The one purger of the source of the next case.
+class CasePurger final {
+public:
+    [[nodiscard]] static alloc::PurgeStep step(alloc::SpanSource& source) noexcept {
+        alloc::SpanPurgeWriter<CasePurger> const writer{};
+        return source.purge_older(writer);
+    }
+    static void flip(alloc::SpanSource& source) noexcept {
+        alloc::SpanPurgeWriter<CasePurger> const writer{};
+        source.flip(writer);
+    }
+};
+
+// Takes a span whose bytes can all be old, and makes sure that its zeroed form reads zero.  Then it
+// writes a stamp to each byte and ends the span.
+void take_old_span_and_write_it(TestRunnerCtx const& test, alloc::SpanSource& source, std::size_t bytes) noexcept {
+    alloc::UnwrittenSpan taken = source.take_unwritten(on_node_zero(bytes)).expect("the span of the case");
+    CRUCIBLE_TEST_ASSERT(test, taken.old_bytes().raw() == bytes);
+    alloc::NodeSpan span = std::move(taken).zeroed();
+    std::uint8_t seen = 0;
+    for (std::uint8_t const byte : span.view())
+        seen = static_cast<std::uint8_t>(seen | byte);
+    CRUCIBLE_TEST_ASSERT(test, seen == 0);
+    core::fill(span.view(), kStamp);
+}
+
+// The first step gives the second half of a span of two steps back.  The kernel loses a part of the
+// other half and then gives an error.  From then on each byte of the span counts as old: for a take
+// from the node stack, and also after the next flip, when the span has old data in each byte again.
+void refused_part_counts_each_byte_as_old(TestRunnerCtx const& test) {
+    constexpr std::size_t kTwoSteps = 2 * kFlippedBytes;
+    fp::ChildReport const report = run_child(test, [&test] noexcept {
+        alloc::SpanSource source{
+            alloc::reserve_span_registry(core::ElementCount{64}).expect("the host reserves a registry")};
+        {
+            alloc::NodeSpan span = source.take(on_node_zero(kTwoSteps)).expect("the host maps the span of the case");
+            core::fill(span.view(), kStamp);
+        }
+        CasePurger::flip(source);
+        CRUCIBLE_TEST_ASSERT(test, CasePurger::step(source).progress == alloc::PurgeProgress::carried);
+        decommit_plan.store_release(DecommitPlan::lose_half);
+        CRUCIBLE_TEST_ASSERT(test, CasePurger::step(source).census.refused_spans.raw() == 1);
+        take_old_span_and_write_it(test, source, kTwoSteps);
+        CasePurger::flip(source);
+        take_old_span_and_write_it(test, source, kTwoSteps);
+        CRUCIBLE_TEST_ASSERT(test, source.counts().fresh_maps == 1);
+    });
+    require_clean_exit(test, report);
+    pass(test, "  refused_part_counts_each_byte_as_old: PASSED\n");
+}
+
 // After each unmap, another owner takes the room and gives a free span back.  So the take always
 // finds a free span and never the room, and it ends after one unmap for each record of the source.
 void gives_during_the_loop_do_not_hold_a_take(TestRunnerCtx const& test) {
@@ -1415,6 +1682,12 @@ int main() {
         child_of_a_fork_takes_the_turn(test);
         gives_during_the_loop_do_not_hold_a_take(test);
     }
+    take_waits_for_the_end_of_a_flip(test);
+    stopped_flip_delays_for_the_stated_time(test);
+    child_of_a_fork_waits_for_no_flip(test);
+    take_with_an_older_span_waits_for_no_flip(test);
+    take_during_a_decommit_gets_another_span(test);
+    refused_part_counts_each_byte_as_old(test);
     unmaps_meet_takes_and_gives(test);
     second_request_after_a_refusal_reads_zero(test);
     full_heap_table(test);

@@ -40,7 +40,12 @@
 //                                  starts at an address, or none
 //     source.has_unit_table()      whether a first span reserved the table
 //     source.counts()              the counts of the takes and the gives
+//     source.purge_older(writer)   one bounded step of the purge of the spans that
+//                                  are free since a time before the last flip
+//     source.flip(writer)          the end of a period of the purge
 //     source.held_on(node, class)  the spans on one stack, for a test
+//     source.aged_on(node, class, stack)
+//                                  the spans on one aged stack, for a test
 //     source.stack_head(node, class), source.try_take_from(node, class, head)
 //                                  the one step of a take from a stack, from
 //                                  a head that the caller read (the testing
@@ -97,8 +102,8 @@
 //   nodes hold the address space or the committed memory.  Such spans collect when a
 //   program changes its sizes, and when the host moves a thread to another node.  So a
 //   refused mapping goes on in these steps:
-//     1. The smallest free span that fits serves the request, from the stacks and the
-//        huge stacks of any node.  A far span or a longer one is better than a refusal.
+//     1. The smallest free span that fits serves the request, from the stacks, the aged
+//        stacks and the huge stacks of any node.  A far span or a longer one is better than a refusal.
 //        Its give puts it back onto its own stack.  A request with no stack goes on with
 //        step 2
 //     2. The take waits for its turn, and it searches the stacks after each sleep of the
@@ -112,8 +117,9 @@
 //        foundation/os/PageSource.h).  The trial takes at most five system calls and touches
 //        no page.  When the answer is no, no span leaves.  The answer is an estimate: a yes
 //        does not promise that the request fits
-//     4. The take unmaps one free span, the smallest first.  Then it searches the stacks and
-//        maps again, until a span or the mapping fits.  So no span leaves after that
+//     4. The take unmaps one free span, a purged one first, and then the smallest.  Then it
+//        searches the stacks and maps again, until a span or the mapping fits.  So no span
+//        leaves after that
 //   A take that gets no span gives the error of its last mapping.
 //
 //   Bound
@@ -159,10 +165,65 @@
 // Bound
 //   No byte cap bounds the stacks.  A free span of a class serves the next
 //   request of its class on its node, so the free spans of a class on a node
-//   are at most the peak of its live spans.  The purge door of the allocator
-//   gives a free span back to the kernel after the decay of 10 s.  Until it
-//   exists, a stack keeps each span that the give hands it, and only a refused
-//   take unmaps some (the refusals).
+//   are at most the peak of its live spans.  The purge gives the pages of a free
+//   span back, and only a refused take unmaps one (the refusals).
+//
+// Purge
+//   A free span keeps its pages on the node stack.  So a program that takes and gives
+//   spans in turns meets no page fault.  The purge gives back the pages of each span
+//   that no take needed for a whole period.  Each class has two more stacks on each
+//   node, the older stack and the purged stack (the aged stacks).  Only the purge puts
+//   a span there:
+//     1. A flip ends each period.  It moves the chain of each node stack onto the older
+//        stack of its class, which is empty then.  So each span of an older stack is free
+//        since a time before the flip.
+//     2. The steps of the next period take the spans from the older stacks.  One step gives
+//        back at most kSpanPurgeBytesPerStep bytes, from the end of a span on.  A span that
+//        keeps a part of its pages goes back onto its older stack, so a take can get it
+//        between two steps.  A span with no page left goes onto the purged stack.
+//   So a span whose pages go back was free for one period or more, and the last page goes
+//   in the period after that.  The caller of the purge states the period (the decay of
+//   fixy/os/ChunkPurger.h).  With no purger, each free span keeps its pages.
+//
+//   Take
+//     A take reads the node stack first, and a hit there reads no word of the purge.  A take
+//     that misses reads the older stack, then the purged stack, and then it maps.  A purged
+//     span costs no system call, and its pages fault in as those of a fresh one.  The record
+//     counts the purged bytes, which lie at the end of the span and read zero.  So zeroed()
+//     clears only the bytes before them.
+//
+//   Flip
+//     A move takes the chain from one stack with one exchange, and puts it onto the other one
+//     with a second exchange.  It writes no link, so its time does not depend on the count of
+//     the spans.  Between the two exchanges the chain is on no stack.  A take that misses in
+//     that time would map a fresh span beside free ones.  So a take whose node stack and older
+//     stack are empty waits for the end of the flip, and then it reads both again.  It waits for
+//     at most kSpanFlipWait, because the purger can lose its CPU in the middle.  Then it maps.
+//
+//     The first flip that moves a span maps the heads of the aged stacks.  When the kernel refuses
+//     that map, the flip moves no span, and the next one tries again.
+//
+//   Refused decommit
+//     The kernel can refuse to take pages, such as a range that a lock holds.  The span then
+//     goes back onto its node stack, and it waits for the next two flips.
+//
+//   Purger
+//     One thread at a time purges a source, which the SpanPurgeWriter of the caller proves.  So
+//     only one thread puts a chain onto an older stack, and nothing can come there between the
+//     two exchanges.  The purger holds the turn of the refused takes while it holds a span, when
+//     the turn is free.  A refused take thus does not miss that span.
+//
+//     A take that nothing refused can miss that span.  The purger holds one span at a time, for
+//     one decommit of at most kSpanPurgeBytesPerStep bytes, which takes about 0.5 ms.  A take
+//     that finds no other free span of its class in that time does not wait, and it maps a fresh
+//     one.
+//
+//   Fork
+//     The mark of a flip names the fork epoch of its process, so a take in a child waits for no
+//     flip of its parent.  A fork in the middle of a flip or of a step leaves the chain or the
+//     span of the purger on no stack of the child.  The spans stay mapped there.
+//
+//   The huge stacks take no part, because the pages of their spans come from a broker.
 //
 // Zero and poison
 //   The type of a span tells what its bytes hold.  A plain take gives an
@@ -172,7 +233,8 @@
 //
 //   The span counts its old bytes: the bytes from its start that can hold data.
 //   A fresh span has none, because the kernel gives zero pages.  In a span from
-//   a stack, each byte of the request can be old.  zeroed() writes zero over the
+//   a stack, each byte of the request can be old, except the bytes that the
+//   purge gave back.  zeroed() writes zero over the
 //   old bytes alone, on the calling thread, so a zeroed take of a fresh span
 //   touches no page.  A clear of two times the cache of level 3 or more goes past
 //   the caches, and a smaller one through them (the rule of a clear of
@@ -184,7 +246,7 @@
 // Registry
 //   A source holds one record of 128 bytes for each span that it mapped: the
 //   link, the stacks (the node and the class, or none), the first byte, the
-//   mapped bytes, the reservation of the span and its lease cell.  The
+//   mapped bytes, the purged bytes, the reservation of the span and its lease cell.  The
 //   record table of the source builds each record, and each read goes
 //   through the Built of a record, so the source casts no address.  A stack
 //   holds links, so a pop gives the Built of a record with no check.  A
@@ -268,6 +330,7 @@
 #include <foundation/Platform.h>
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Layout.h>
+#include <foundation/alloc/Purge.h>
 #include <foundation/alloc/RecordLease.h>
 #include <foundation/alloc/RecordTable.h>
 #include <foundation/alloc/TakeRefusal.h>
@@ -376,6 +439,23 @@ inline constexpr ::foundation::os::Nanoseconds kRefusalTurnWait{std::uint64_t{50
 inline constexpr ::foundation::os::Nanoseconds kRefusalTurnSpin{std::uint64_t{50} * 1000};
 inline constexpr ::foundation::os::Nanoseconds kRefusalTurnSleep{std::uint64_t{100} * 1000};
 
+// The most bytes that one step of the purge gives back (the purge): 4 MiB.  The kernel took about
+// 550 us for them on the development host, and a purger with other work waits that long for a step.
+inline constexpr ::foundation::core::ByteCount kSpanPurgeBytesPerStep{std::size_t{4} << 20};
+
+// The longest wait of a take for the end of a flip (the purge): 200 us.  A flip took less than 30 us
+// on the development host, for each count of spans.  Only a purger that loses its CPU takes longer.
+inline constexpr ::foundation::os::Nanoseconds kSpanFlipWait{std::uint64_t{200} * 1000};
+
+// The two stacks of a class on a node that only the purge fills (the purge).
+enum class AgedStack : std::uint8_t {
+    // The spans that are free since a time before the last flip.
+    older,
+    // The spans with no page.
+    purged,
+};
+inline constexpr std::size_t kAgedStackCount = 2;
+
 class SpanRecord;
 class SpanVoucher;
 
@@ -467,6 +547,9 @@ private:
     std::uintptr_t first_ = 0;
     ::foundation::core::ByteCount mapped_bytes_{std::size_t{0}};
     ::foundation::core::Option<::foundation::os::Reservation> reservation_{};
+    // The bytes at the end of the span whose pages the purge gave back.  It is zero
+    // for a span that is on no aged stack (the purge).
+    ::foundation::core::ByteCount purged_bytes_{std::size_t{0}};
     // The units of the span that a census measured huge (huge stacks and
     // demand).  A fresh mapping, advised MADV_NOHUGEPAGE, holds none.
     ::foundation::os::SpanUnitSet huge_units_{};
@@ -476,7 +559,7 @@ private:
     LeaseCell<SpanRegistryTag> lease_{};
     std::uint8_t spare_[128 - sizeof(::foundation::core::Atomic<SpanLink>)
                         - sizeof(::foundation::core::Option<SpanStack>) - sizeof(std::uintptr_t)
-                        - sizeof(::foundation::core::ByteCount)
+                        - 2 * sizeof(::foundation::core::ByteCount)
                         - sizeof(::foundation::core::Option<::foundation::os::Reservation>)
                         - sizeof(::foundation::os::SpanUnitSet) - sizeof(LeaseCell<SpanRegistryTag>)]{};
 };
@@ -841,8 +924,8 @@ public:
     // of the unit table gives span_table_refused.  The take writes no byte of
     // the span.  Complexity: one pop of a stack, or the calls of a fresh
     // mapping.  A refused mapping waits at most kRefusalTurnWait, and it unmaps
-    // at most each free span.
-    [[nodiscard]] ::foundation::core::Result<UnwrittenSpan, AllocError>
+    // at most each free span.  Each step of a take from a node stack stands in place.
+    [[nodiscard, gnu::flatten]] ::foundation::core::Result<UnwrittenSpan, AllocError>
     take_unwritten(SpanRequest const& request) noexcept;
 
     // The span of take_unwritten() with a zero in each byte.  Complexity: the take,
@@ -874,6 +957,31 @@ public:
     // stack.
     [[nodiscard]] ::foundation::core::ElementCount held_on(NodeStackIndex node, SpanClass span_class) const noexcept;
 
+    // The same count for one aged stack of the class on the node (the purge).
+    [[nodiscard]] ::foundation::core::ElementCount aged_on(NodeStackIndex node, SpanClass span_class,
+                                                           AgedStack stack) const noexcept;
+
+    // One step of the purge (the purge): it gives back the pages of the spans of the
+    // older stacks, at most kSpanPurgeBytesPerStep bytes.  Its progress is carried when
+    // an older stack still holds a span at the end, and else flipped: the caller can end
+    // the period with flip().  The writer proves the one purger of the source.
+    // Complexity: O(kNodeStackCount * kSpanClassCount) reads, and one decommit for each
+    // span of the step.
+    template <class Owner>
+    [[nodiscard]] PurgeStep purge_older(SpanPurgeWriter<Owner> const& /*writer*/) noexcept {
+        return purge_older_();
+    }
+
+    // The end of a period of the purge (the purge): the spans of each node stack move onto
+    // their older stack.  Each older stack is empty at the call: the last step of
+    // purge_older() gave flipped, or the process ends.  Complexity:
+    // O(kNodeStackCount * kSpanClassCount), and two exchanges for each stack that holds a
+    // span.
+    template <class Owner>
+    void flip(SpanPurgeWriter<Owner> const& /*writer*/) noexcept {
+        flip_();
+    }
+
     // The head of the stack of the class on the node, read with acquire (the
     // testing door of the tag).
     [[nodiscard]] StackHead stack_head(NodeStackIndex node, SpanClass span_class) const noexcept;
@@ -889,6 +997,24 @@ public:
 private:
     friend struct detail::NodeSpanDoor;
     friend class SpanFeedDoor;
+    // The testing door that stops a flip between its two exchanges
+    // (foundation/heap/RootTesting.h).
+    friend class detail::RootTestingDoor;
+
+    // The heads of the aged stacks of one node (the purge), on lines of their own, and the bytes to
+    // the end of the third line.
+    struct alignas(64) AgedStacks final {
+        ::foundation::core::Atomic<StackHead> older[kSpanClassCount]{};
+        ::foundation::core::Atomic<StackHead> purged[kSpanClassCount]{};
+        std::uint8_t spare[192 - 8 * kAgedStackCount * kSpanClassCount]{};
+    };
+
+    // A free span that a take popped, and the bytes from its start that can hold data (zero
+    // and poison).
+    struct FreeSpan final {
+        SpanBuilt record;
+        ::foundation::core::ByteCount written{std::size_t{0}};
+    };
 
     // The heads of the stacks of one node, the heads of its huge stacks, and
     // the demand word of each huge class, on lines of their own, and the
@@ -952,6 +1078,55 @@ private:
     // The span of a record that a take popped or mapped, with the start of its life.
     [[nodiscard]] UnwrittenSpan span_of_(SpanBuilt record, ::foundation::core::ByteCount bytes,
                                          SpanOrigin origin) noexcept;
+    // The same span for a free span that can have purged bytes.
+    [[nodiscard]] UnwrittenSpan reused_span_of_(FreeSpan const& free, ::foundation::core::ByteCount bytes) noexcept;
+
+    // The aged stacks of the nodes (the purge).  The purger maps them at the first flip that moves a
+    // span, and it starts the ones of each node up to the last node that had a free span.  So a
+    // process with no purge holds no page of them, and a purge writes only the lines of the nodes
+    // of its host.  try_start_aged_ gives false when the kernel gives no address space.  aged_of_
+    // takes a node whose stacks started.
+    [[nodiscard]] bool has_aged_() const noexcept { return aged_nodes_.load_acquire() != 0; }
+    [[nodiscard]] bool has_aged_of_(NodeStackIndex node) const noexcept {
+        return node.raw() < aged_nodes_.load_acquire();
+    }
+    [[nodiscard]] bool try_start_aged_(NodeStackIndex last) noexcept;
+    [[nodiscard]] AgedStacks& aged_of_(NodeStackIndex node) const noexcept;
+
+    // The pieces of a purge (the purge).  Each pop of an aged stack goes through pop_aged_,
+    // except the one of the purger: it takes the purged bytes out of the record.
+    [[nodiscard]] ::foundation::core::Option<FreeSpan> pop_aged_(::foundation::core::Atomic<StackHead>& head) noexcept;
+    // The rest of a take whose node stack is empty: a fresh mapping of the units on the node, or
+    // what the free spans can do for a refused one (the refusals).  It stands out of line, so the
+    // take from a node stack pays for no frame of it.  Each step of it stands in place.
+    [[nodiscard, gnu::flatten, gnu::noinline]] ::foundation::core::Result<UnwrittenSpan, AllocError>
+    take_fresh_(SpanRequest const& request, ::foundation::core::NonZeroCount units,
+                ::foundation::core::Option<::foundation::os::NumaNodeId> node) noexcept;
+    // The same in a source whose purge moved a span: a free span of the class of the units, or a
+    // fresh one.
+    [[nodiscard, gnu::cold, gnu::noinline]] ::foundation::core::Result<UnwrittenSpan, AllocError>
+    take_aged_or_fresh_(SpanRequest const& request, ::foundation::core::NonZeroCount units,
+                        ::foundation::core::Option<::foundation::os::NumaNodeId> node) noexcept;
+    // A free span for a take that found its node stack empty: from the older stack, and after the
+    // end of a flip from the node stack, the older stack and the purged stack, or none.
+    [[nodiscard]] ::foundation::core::Option<FreeSpan> pop_past_node_stack_(SpanStack own) noexcept;
+    void wait_for_flip_() const noexcept;
+    [[nodiscard]] PurgeStep purge_older_() noexcept;
+    // Gives back at most the bytes from the end of a span that the purger popped, and puts the
+    // span onto its next stack.  It gives the bytes that the step spent.
+    [[nodiscard]] ::foundation::core::ByteCount purge_part_(SpanBuilt record, ::foundation::core::ByteCount most,
+                                                            PurgeCensus& census) noexcept;
+    // True when the kernel took the pages of the part of the span of a record from the offset on.
+    [[nodiscard]] bool decommit_part_(SpanBuilt record, ::foundation::core::ByteCount offset,
+                                      ::foundation::core::ByteCount part) noexcept;
+    void flip_() noexcept;
+    // The two exchanges of a move: the chain of a stack, which is empty then, and the same chain
+    // onto an empty stack.
+    [[nodiscard]] SpanLink detach_chain_(::foundation::core::Atomic<StackHead>& head) noexcept;
+    void attach_chain_(::foundation::core::Atomic<StackHead>& head, SpanLink chain) noexcept;
+    // The mark of a flip, from before its first exchange to after its last one.
+    void begin_flip_() noexcept;
+    void end_flip_() noexcept { flip_mark_.store_release(0U); }
 
     // What the free spans can do for a request whose mapping the kernel refused (the refusals).
     // The take waits for its turn for at most longest_wait.
@@ -963,16 +1138,18 @@ private:
     // It does the steps of a refused take, and it waits for no other take (the turn).
     [[nodiscard, gnu::cold, gnu::noinline]] ::foundation::core::Result<UnwrittenSpan, AllocError>
     take_again_(SpanRequest const& request) noexcept;
-    // The smallest free span of the class or of a larger one, from the stacks and the huge
-    // stacks of any node, or none.  A request with no stack gets none.
-    [[nodiscard]] ::foundation::core::Option<SpanBuilt>
+    // The smallest free span of the class or of a larger one, from the stacks, the aged stacks
+    // and the huge stacks of any node, or none.  A request with no stack gets none.
+    [[nodiscard]] ::foundation::core::Option<FreeSpan>
     pop_from_each_node_(::foundation::core::Option<SpanStack> const& stack) noexcept;
-    [[nodiscard]] ::foundation::core::Option<SpanBuilt> pop_fitting_(SpanClass span_class) noexcept;
+    [[nodiscard]] ::foundation::core::Option<FreeSpan> pop_fitting_(SpanClass span_class) noexcept;
+    [[nodiscard]] ::foundation::core::Option<FreeSpan> pop_of_class_(SpanClass span_class) noexcept;
     // False when the kernel would refuse a mapping of the bytes also after the unmap of each free
     // span (the refusals).
     [[nodiscard]] bool can_unmaps_help_(::foundation::core::ByteCount wanted) const noexcept;
-    // Unmaps one free span, the smallest first, and the spans of the huge stacks last.  False when
-    // no span is free, and when the kernel refused the unmap.
+    // Unmaps one free span: a purged one first, because a later take loses no page with it, then
+    // the smallest, and the spans of the huge stacks last.  False when no span is free, and when
+    // the kernel refused the unmap.
     [[nodiscard]] bool unmap_one_free_span_() noexcept;
     // The bytes of the free spans, by a walk of the links of each stack.  A thread that takes or
     // gives a span during the walk can lead it to another stack, so the count is then an estimate.
@@ -1025,8 +1202,15 @@ private:
     NodeStacks nodes_[kNodeStackCount]{};
     alignas(64)::foundation::core::Atomic<StackHead> free_records_{};
     // The mark of the process whose thread has the turn of the refused takes, or zero (the
-    // refusals).
+    // refusals), and the mark of the process whose purger is in the middle of a flip, or zero (the
+    // purge).
     ::foundation::core::Atomic<std::uint64_t> refusal_turn_{0U};
+    ::foundation::core::Atomic<std::uint64_t> flip_mark_{0U};
+    // The aged stacks of node 0, and the count of the nodes whose aged stacks started.  The count is
+    // zero before the first flip that moves a span.  A take of a process with no purger reads no
+    // other word of the purge.
+    ::foundation::core::Atomic<AgedStacks*> aged_first_{nullptr};
+    ::foundation::core::Atomic<std::uint32_t> aged_nodes_{0U};
     ::foundation::core::Atomic<std::uint32_t> next_record_{0U};
     ::foundation::core::CacheLine<SpanTallies> tallies_{};
     // The word on which a broker that feeds the source parks.  A miss of a
@@ -1035,6 +1219,9 @@ private:
     // mark: the first miss of the child issues one futex wake with no waiter,
     // which is harmless.
     alignas(64)::foundation::os::WakeWord demand_wake_{};
+    // The reservation of the aged stacks, which the purger puts here.  Only the end of the source
+    // reads it.
+    ::foundation::core::Option<::foundation::os::Reservation> aged_range_{};
 };
 
 namespace detail {

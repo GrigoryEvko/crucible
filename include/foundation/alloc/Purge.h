@@ -10,11 +10,12 @@
 //                            next step
 //   ChunkPurgeWriter<Owner>  the proof of the one purger of a source that
 //                            Owner holds
+//   SpanPurgeWriter<Owner>   the same proof for a span source
 //   HostChunkPurgeDoor       the door of the one purger of the host
-//   HostChunkPurge::step_()  one step of the purge of the older dirty
-//                            generation of the host source, which only the
-//                            door reaches (the purge of the host of
-//                            foundation/alloc/Root.h)
+//   HostChunkPurge::step_()  one step of the purge of the host: the free spans
+//                            and the older dirty generation of the host
+//                            source, which only the door reaches (the purge of
+//                            the host of foundation/alloc/Root.h)
 //
 // The header reads no type of the heap, so a purger includes it with no
 // header of the window or of the root.  This header is in the layer
@@ -40,6 +41,10 @@ struct PurgeCensus final {
     ::foundation::core::ElementCount refused_runs{std::size_t{0}};
     ::foundation::core::ElementCount refused_chunks{std::size_t{0}};
     ::foundation::core::ElementCount deferred_chunks{std::size_t{0}};
+    // The free spans with no page left, and the ones whose decommit the kernel
+    // refused (the purge of foundation/alloc/Spans.h).
+    ::foundation::core::ElementCount purged_spans{std::size_t{0}};
+    ::foundation::core::ElementCount refused_spans{std::size_t{0}};
 };
 
 // The sum of two censuses, such as of the steps of one generation.  The
@@ -51,6 +56,8 @@ struct PurgeCensus final {
         .refused_runs = ::foundation::core::ElementCount{total.refused_runs.raw() + more.refused_runs.raw()},
         .refused_chunks = ::foundation::core::ElementCount{total.refused_chunks.raw() + more.refused_chunks.raw()},
         .deferred_chunks = ::foundation::core::ElementCount{total.deferred_chunks.raw() + more.deferred_chunks.raw()},
+        .purged_spans = ::foundation::core::ElementCount{total.purged_spans.raw() + more.purged_spans.raw()},
+        .refused_spans = ::foundation::core::ElementCount{total.refused_spans.raw() + more.refused_spans.raw()},
     };
 }
 
@@ -82,6 +89,12 @@ struct ChunkSourcePurge final {};
 template <class Owner>
 using ChunkPurgeWriter = ::foundation::SoleWriterProof<Owner, ChunkSourcePurge>;
 
+// The role of the one purger of a span source, and its proof, by the same rule
+// (the purge of foundation/alloc/Spans.h).
+struct SpanSourcePurge final {};
+template <class Owner>
+using SpanPurgeWriter = ::foundation::SoleWriterProof<Owner, SpanSourcePurge>;
+
 // The door of the one purger of the host to the purge of the host source
 // (the purge of the host of foundation/alloc/Root.h).  HostChunkPurge
 // befriends it.  Its one definition is in fixy/os/ChunkPurger.h, which the
@@ -107,12 +120,15 @@ class HostChunkPurge final : ::foundation::NoObject<HostChunkPurge> {
     friend class HostChunkPurgeDoor;
     friend class detail::RootTestingDoor;
 
-    // One step of the purge of the older dirty generation of the host source
-    // of the root (purge_step of foundation/alloc/Window.h), with the proof
-    // of its one purger that this class makes.  In a process whose root is not
-    // ready, the step makes no root: it finds no chunk, and its progress is
-    // flipped (src/foundation/alloc/Root.cpp).  Complexity: one step of the
-    // purge of the host source, at most kPurgeRunsPerStep madvise calls.
+    // One step of the purge of the free spans of the process (purge_older of
+    // foundation/alloc/Spans.h).  When they have nothing more for this period, the
+    // same call takes one step of the purge of the older dirty generation of the
+    // host source (purge_step of foundation/alloc/Window.h).  The two sources flip
+    // together.  This class makes the proof of their one purger.  In a process
+    // whose root is not ready, the step makes no root: it finds no chunk and no
+    // span, and its progress is flipped (src/foundation/alloc/Root.cpp).
+    // Complexity: one step of each purge, so at most kSpanPurgeBytesPerStep bytes
+    // of spans, and kPurgeRunsPerStep madvise calls for the chunks.
     [[nodiscard]] static PurgeStep step_() noexcept;
 };
 

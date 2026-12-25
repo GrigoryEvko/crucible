@@ -18,6 +18,11 @@
 //                                   calls body with the host source of a ready
 //                                   root, for the test doors of a chunk source
 //                                   in fixy/os/ChunkSourceTesting.h
+//   RootTesting::with_open_flip(test, stack, body)
+//                                   takes the chain of a node stack of the span
+//                                   source of the process as a flip does, calls
+//                                   body between the two exchanges, and ends the
+//                                   flip (the purge of foundation/alloc/Spans.h)
 //   RootTesting::purge_with_no_root(test)
 //                                   one step of the purge of the host in a
 //                                   process with no ready root
@@ -73,6 +78,7 @@
 #include <foundation/alloc/Metadata.h>
 #include <foundation/alloc/Purge.h>
 #include <foundation/alloc/Root.h>
+#include <foundation/alloc/Spans.h>
 #include <foundation/alloc/Window.h>
 #include <foundation/core/Index.h>
 #include <foundation/effects/Effect.h>
@@ -126,6 +132,20 @@ class RootTestingDoor final : ::foundation::NoObject<RootTestingDoor> {
     [[nodiscard]] static ChunkSource& host_source_() noexcept {
         CRUCIBLE_PRE(alloc_root_.is_ready());
         return *alloc_root_.host_source_.get();
+    }
+
+    // A flip of one stack of the span source of the process that stands still between
+    // its two exchanges while body runs.  The process of the test has no purger, so the
+    // calling thread is the one that flips.
+    template <class Body>
+    static void with_open_flip_(SpanStack stack, Body const& body) noexcept {
+        SpanSource& source = process_span_source_();
+        CRUCIBLE_FATAL_INVARIANT(source.try_start_aged_(stack.node));
+        source.begin_flip_();
+        SpanLink const chain = source.detach_chain_(source.nodes_[stack.node.raw()].heads[stack.span_class.raw()]);
+        ::foundation::linear::call_lent(body);
+        source.attach_chain_(source.aged_of_(stack.node).older[stack.span_class.raw()], chain);
+        source.end_flip_();
     }
 
     // One step of the purge of the host while no root is ready, so the step
@@ -203,6 +223,17 @@ public:
     static void with_host_source(::foundation::effects::Test const& test, Body const& body) noexcept {
         static_cast<void>(test);
         ::foundation::linear::call_lent(body, ::foundation::alloc::detail::RootTestingDoor::host_source_());
+    }
+
+    // Calls body in the middle of a flip of one node stack of the span source of the
+    // process, whose chain is on no stack in that time.  After the call, the chain is on
+    // the older stack.  That stack is empty at the call, and the process has no purger.
+    // Complexity: the body and four exchanges.
+    template <class Body>
+    static void with_open_flip(::foundation::effects::Test const& test, ::foundation::alloc::SpanStack stack,
+                               Body const& body) noexcept {
+        static_cast<void>(test);
+        ::foundation::alloc::detail::RootTestingDoor::with_open_flip_(stack, body);
     }
 
     // One step of the purge of the host in a process with no ready root.  The

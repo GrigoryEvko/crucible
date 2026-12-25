@@ -4417,6 +4417,12 @@ foundation_neg_compile_test(neg_span_voucher_from_word
 # does not copy, and a temporary NodeSpan gives no view.
 foundation_test(test_alloc_spans)
 target_link_libraries(test_alloc_spans PRIVATE fixy)
+# The purge of the free spans: the pages after two flips, the parts of a long span, a
+# refused decommit, a refused take, and four threads beside a purger.  The tsan preset
+# runs it with no suppression.
+foundation_test(test_alloc_span_purge)
+target_link_libraries(test_alloc_span_purge PRIVATE fixy)
+crucible_test_reads_emulator(test_alloc_span_purge)
 foundation_neg_compile_test(neg_node_span_copy
   "use of deleted function .*NodeSpan::NodeSpan\\(const foundation::alloc::NodeSpan&\\)"
   "neg_node_span_copy\\.cpp:[0-9]+:[0-9]+: error:")
@@ -4500,6 +4506,7 @@ foreach(_door
     _ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE
     _ZN10foundation2os11Reservation19advise_wipe_on_forkERKNS0_13ReservedRangeE
     _ZN10foundation2os11Reservation9try_unmapEv
+    _ZN10foundation2os11Reservation8decommitERKNS0_14CommittedRangeENS0_9PurgeKindE
     _ZN10foundation2os21monotonic_nanosecondsEv
     _ZN10foundation2os9sleep_forENS0_15RefusalSleepKeyENS_4core8QuantityINS2_4unit10NanosecondEmEE
     __cxa_thread_atexit_impl)
