@@ -768,7 +768,7 @@ def hardening_unexplained(verdicts: dict[str, shapes.Verdict], held: Sequence[st
 
 
 def build_probe_cases(expect: testing.Expect) -> None:
-    """Compile the probe unit of the build with and without a second test of the limits.
+    """Compile the probe unit of the build with and without a second test of the limits, each compile at the same time.
 
     The probe unit of the build tells the case.
     """
@@ -782,8 +782,16 @@ def build_probe_cases(expect: testing.Expect) -> None:
     expect("the compile database of the build compiles the probe unit", entry is not None)
     if entry is None:
         return
+    with tempfile.TemporaryDirectory(prefix="codegen-shapes-plant-") as scratch:
+        include = Path(scratch) / "include"
+        planted_header = include / PLANT_HEADER.relative_to("include")
+        planted_header.parent.mkdir(parents=True)
+        planted_header.write_text(plant_window(REPO_ROOT / PLANT_HEADER), encoding="utf-8")
+        runs = [(directory, target) for directory in (None, include) for target in shapes.TARGETS]
+        judged = shapes.each_at_once(lambda run: judged_probes(entry, run[0], shapes.PROBES, run[1]), runs)
+    results = dict(zip(runs, judged, strict=True))
     for target in shapes.TARGETS:
-        failed, verdicts, held = judged_probes(entry, None, shapes.PROBES, target)
+        failed, verdicts, held = results[None, target]
         expect(
             f"each pair of PROBES holds on the probe unit of the build for -march={target}: "
             f"{', '.join(sorted(failed)) or 'each pair holds'}",
@@ -796,19 +804,14 @@ def build_probe_cases(expect: testing.Expect) -> None:
             f"{', '.join(unexplained) or 'each claim names them'}",
             not unexplained,
         )
-    with tempfile.TemporaryDirectory(prefix="codegen-shapes-plant-") as scratch:
-        include = Path(scratch) / "include"
-        planted_header = include / PLANT_HEADER.relative_to("include")
-        planted_header.parent.mkdir(parents=True)
-        planted_header.write_text(plant_window(REPO_ROOT / PLANT_HEADER), encoding="utf-8")
-        for target in shapes.TARGETS:
-            failed, _, _ = judged_probes(entry, include, shapes.PROBES, target)
-            expect(
-                f"for -march={target}, a second test of the limits in View::window fails the probes view_window, "
-                f"view_append, view_window_sum and window_loan_open, and no other: "
-                f"{', '.join(sorted(failed)) or 'no probe fails'}",
-                failed == {"view_window", "view_append", "view_window_sum", "window_loan_open"},
-            )
+    for target in shapes.TARGETS:
+        failed, _, _ = results[include, target]
+        expect(
+            f"for -march={target}, a second test of the limits in View::window fails the probes view_window, "
+            f"view_append, view_window_sum and window_loan_open, and no other: "
+            f"{', '.join(sorted(failed)) or 'no probe fails'}",
+            failed == {"view_window", "view_append", "view_window_sum", "window_loan_open"},
+        )
 
 
 def main(argv: list[str]) -> int:

@@ -66,9 +66,10 @@ Compiles
     The verdict reads these compiles.  When the command holds a sanitizer
     word, the rule also compiles the command with its sanitizer words for
     the first target.  The run then prints the counts of each pair with the
-    sanitizer, and it gives no verdict for them.  The compiles of the
-    targets run at the same time.  A run after a change of a header of the
-    base reads the code of the change.
+    sanitizer, and it gives no verdict for them.  Each compile of the two
+    parts starts at the same time as the others, because no compile needs a
+    different one.  A run after a change of a header of the base reads the
+    code of the change.
 
 Walk
     The rule disassembles the object with assay.readers.objdump.  A function
@@ -2714,9 +2715,9 @@ def target_findings(probe: compdb.CompileEntry, probes: Sequence[Probe], hardene
 
     The targets, the compiles and the costs give the compiles and the lines.
     """
+    kinds = (False, True) if has_sanitizer(probe) and target == TARGETS[0] else (False,)
     try:
-        functions = compiled_codes(probe, False, target)
-        instrumented = compiled_codes(probe, True, target) if has_sanitizer(probe) and target == TARGETS[0] else None
+        functions, *instrumented = each_at_once(lambda kind: compiled_codes(probe, kind, target), kinds)
     except CompileFailed as problem:
         return Examination(
             [check_report.Finding("error", PROBE_SOURCE, 0, RULE, " ".join(str(problem).split()), "compile")]
@@ -2729,9 +2730,8 @@ def target_findings(probe: compdb.CompileEntry, probes: Sequence[Probe], hardene
         )
         return Examination([check_report.Finding("error", PROBE_SOURCE, 0, RULE, message, "missing", target)])
     pairs, shown, verdicts = pair_findings(functions, probes, hardened, target)
-    return Examination(
-        pairs, [*shown, *count_lines(verdicts, instrumented, probes, target)], cost_lines(verdicts, probes, target)
-    )
+    counts = count_lines(verdicts, next(iter(instrumented), None), probes, target)
+    return Examination(pairs, [*shown, *counts], cost_lines(verdicts, probes, target))
 
 
 # ── The wrappers ───────────────────────────────────────────────────
@@ -3156,9 +3156,19 @@ def examine(context: runner.ElfContext) -> Examination:
     if machine != EXPECTED_MACHINE:
         raise runner.NotApplicable(f"the expectations apply to {EXPECTED_MACHINE}, and this host is {machine}")
     parts = parts_of(context)
-    result = core_findings(context) if CORE in parts else Examination()
-    if CONSTANT_TIME in parts:
-        result.found.extend(constant_time_findings(context))
+    if len(parts) > 1:
+        # The context keeps each fact of the build after its first read, so the two parts read none of them twice.
+        foundation_entries(context)
+
+    def examine_part(part: str) -> Examination:
+        """Return the result of one part."""
+        return core_findings(context) if part == CORE else Examination(constant_time_findings(context))
+
+    result = Examination()
+    for examined in each_at_once(examine_part, [part for part in PARTS if part in parts]):
+        result.found.extend(examined.found)
+        result.shown.extend(examined.shown)
+        result.costs.extend(examined.costs)
     return result
 
 

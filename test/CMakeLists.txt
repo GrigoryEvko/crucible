@@ -6476,6 +6476,8 @@ foreach(_assay_test guard.engines.elf.test_runner guard.engines.elf.test_artifac
   set_tests_properties(${_assay_test_name} PROPERTIES LABELS "ci_guard;elf"
     ENVIRONMENT "ASSAY_TEST_CXX=${CRUCIBLE_REAL_CXX};ASSAY_TEST_BUILD_DIR=${CMAKE_BINARY_DIR}")
 endforeach()
+# The test of codegen-shapes runs six compilers at the same time, so ctest -j counts each one.
+set_tests_properties(assay_guard_engines_elf_test_codegen_shapes PROPERTIES PROCESSORS 6)
 foreach(_assay_test core.test_rows core.test_registry core.test_ledger core.test_proc core.test_git
         core.test_paths core.test_testing core.test_record core.test_cost_store core.test_value core.test_budget
         core.test_configuration core.test_cache_root
