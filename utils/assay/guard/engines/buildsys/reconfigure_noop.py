@@ -33,7 +33,9 @@ Rule
        The log keeps the list of an output that the default build does not
        make, such as an object of a target that is not in all.  The list names
        deleted files after some time, and no build runs its edge.  So a list of
-       an output that did not run gives no finding.
+       an output that did not run gives no finding.  When no edge ran, the rule
+       does not read the log.  The rule build-graph reports a log that cannot
+       be read.
 
     The rule reads the build log of builds that ran, and not the output of
     `ninja -n`.  A glob with CONFIGURE_DEPENDS makes the build manifest wait
@@ -307,7 +309,9 @@ def dirty_edges(
 
 def missing_findings(context: BuildContext, build: Path, ran: frozenset[str]) -> list[check_report.Finding]:
     """Return one error for each output that ran when its list in the dependency log names a file that is not on the
-    disk."""
+    disk.  With no output that ran, the function reads nothing (the rule)."""
+    if not ran:
+        return []
     try:
         missing = build_graph.missing_dependencies(build)
     except ninja_reader.NinjaError as problem:

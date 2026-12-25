@@ -10,9 +10,10 @@ case holds, else 1.
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 from assay.core import testing
-from assay.guard.engines.buildsys import reconfigure_noop
+from assay.guard.engines.buildsys import build_graph, reconfigure_noop
 from assay.readers import cmake as cmake_reader
 
 # The edge gone.out has a dependency file that names a header that is not on the disk.  PART is ALL when the default
@@ -50,17 +51,24 @@ def kinds_of(part: str) -> list[str]:
 
 
 def list_cases(expect: testing.Expect) -> None:
-    """Judge the list of an edge that each build runs, and give no finding for the list of an edge that none runs."""
-    kinds = kinds_of("ALL")
-    expect(
-        f"an edge of the default build with a missing dependency is an error, and it runs in each build: {kinds}",
-        kinds == ["dirty-edge", "dirty-edge", "missing-dependency"],
-    )
-    kinds = kinds_of("")
-    expect(
-        f"an old list of an output that the default build does not make gives no finding: {kinds}",
-        kinds == [],
-    )
+    """Judge the list of an edge that each build runs, and give no finding for the list of an edge that none runs.
+
+    The rule reads the dependency log one time when an edge ran, and it does not read it when no edge ran.
+    """
+    read = build_graph.missing_dependencies
+    with mock.patch.object(build_graph, "missing_dependencies", side_effect=read) as reads:
+        kinds = kinds_of("ALL")
+        expect(
+            f"an edge of the default build with a missing dependency is an error, and it runs in each build: {kinds}",
+            kinds == ["dirty-edge", "dirty-edge", "missing-dependency"] and reads.call_count == 1,
+        )
+        reads.reset_mock()
+        kinds = kinds_of("")
+        expect(
+            f"an old list of an output that the default build does not make gives no finding, and with no edge that ran "
+            f"the rule reads no list: {kinds}, {reads.call_count} reads",
+            kinds == [] and reads.call_count == 0,
+        )
 
 
 def main(argv: list[str]) -> int:
