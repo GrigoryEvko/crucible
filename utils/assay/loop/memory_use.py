@@ -16,26 +16,46 @@ Samples
       * process_gb  the anonymous memory, the shared memory and the memory of
                     the kernel, less the slab that the kernel can take back.
                     The kernel cannot take the rest back without swap.
+      * outside_gb  the anonymous memory of the processes that belong to no
+                    lease (the memory outside the pool).
       * budget_gb   the memory of the group less its inactive page cache, as
                     available_gb() of assay.loop.heavy counts it.  It holds the
                     active page cache, which the kernel can also take back.
+      * whole_gb    the whole memory of the group with its page cache, which
+                    the kernel compares with the limit.
       * reserved_gb the sum of the reservations of the leases of the pool.
       * slots       the sum of their slots.
       * some_s and full_s  the seconds since the start in which some task, or
                     each task, of the group waited for memory (memory.pressure).
+                    The page cache alone can bring the group to its limit, and
+                    a task then waits while the kernel takes it back.  So a
+                    stall alone does not tell that the processes need more.
+      * high_events the count since the start of the times that the group was
+                    above memory.high (memory.events).
     The block writes the samples to a file with one line for each sample and
     with the names of COLUMNS as its first line.
 
+Memory outside the pool
+    The group also holds the sessions of the user, their agents and the
+    programs that a person starts by hand.  The pool cannot bound them.  The
+    name of the marker of a lease gives the process that holds it.  Each
+    descendant of such a process is a job of the pool, and each other process
+    of the group is outside.  A forked child shares pages with its parent, and
+    each of the two counts such a page.
+
 Summary
     use() gives the MemoryUse of the samples: the sample with the most
-    process_gb, the largest reservation, the means and the stall time.  A host
-    with no control group with a limit gives None and no file.
+    process_gb, the largest reservation, the means, the memory outside the pool
+    at the start and at its maximum, and the stall time.  A host with no control
+    group with a limit gives None and no file.
 
-Complexity: one read of five small files and of the marker of each lease for each sample.
+Complexity: one read of seven small files, of the marker of each lease and of one file of each process of the group for
+each sample.  On 2026-12-25, the read of 254 processes took 12 ms.
 
 `guard selftest tests.loop.test_memory_use` does the test of the module.
 """
 
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -51,10 +71,18 @@ SAMPLE_S = 1.0
 FILE_NAME = "memory.tsv"
 STAT_FILE = "memory.stat"
 PRESSURE_FILE = "memory.pressure"
+EVENTS_FILE = "memory.events"
 # The fields of memory.stat of the memory that the kernel cannot take back without swap, and the field that it can.
 PROCESS_FIELDS = ("anon", "shmem", "kernel")
 TAKEN_BACK_FIELD = "slab_reclaimable"
 MICROSECONDS = 1e6
+# The counter of memory.events of the times above memory.high.
+HIGH_FIELD = "high"
+# The directory of the processes, and the parent and the anonymous memory in kB of the file status of one (the memory
+# outside the pool).  A kernel thread and an ended process have no such memory.
+PROCESSES = Path("/proc")
+PARENT_PATTERN = re.compile(rb"^PPid:\t(\d+)$", re.MULTILINE)
+ANONYMOUS_PATTERN = re.compile(rb"^RssAnon:\s+(\d+) kB$", re.MULTILINE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,11 +91,14 @@ class Sample:
 
     second: float
     process_gb: float
+    outside_gb: float
     budget_gb: float
+    whole_gb: float
     reserved_gb: float
     slots: int
     some_s: float
     full_s: float
+    high_events: int
 
 
 COLUMNS = tuple(field.name for field in fields(Sample))
@@ -77,8 +108,9 @@ COLUMNS = tuple(field.name for field in fields(Sample))
 class MemoryUse:
     """The summary of the samples of a run (the summary).
 
-    `limit_gb` is the limit of the control group.  `peak` is the sample with the most process_gb.  `most_reserved_gb`
-    and `most_budget_gb` are the largest values of their columns, and the means are over all samples.
+    `limit_gb` is the limit of the control group.  `peak` is the sample with the most process_gb.  Each field `most_`
+    is the largest value of its column, `start_outside_gb` is the first value of outside_gb, and the means are over all
+    samples.
     """
 
     limit_gb: float
@@ -87,9 +119,13 @@ class MemoryUse:
     mean_process_gb: float
     mean_reserved_gb: float
     most_reserved_gb: float
+    start_outside_gb: float
+    most_outside_gb: float
     most_budget_gb: float
+    most_whole_gb: float
     some_s: float
     full_s: float
+    high_events: int
 
 
 def limited_group(chain: list[Path]) -> Path | None:
@@ -113,12 +149,50 @@ def pressure_seconds(path: Path) -> tuple[float, float]:
     return totals["some"], totals["full"]
 
 
-def memory_of(group: Path) -> tuple[float, float]:
-    """Return process_gb and budget_gb of a control group (the samples)."""
+def memory_of(group: Path) -> tuple[float, float, float]:
+    """Return process_gb, budget_gb and whole_gb of a control group (the samples)."""
     stat = group / STAT_FILE
     held = sum(heavy.counter_of(stat, name) for name in PROCESS_FIELDS) - heavy.counter_of(stat, TAKEN_BACK_FIELD)
     current = heavy.cgroup_bytes(group / "memory.current") or 0
-    return held / heavy.BYTES_PER_GB, (current - heavy.reclaimable_bytes(group)) / heavy.BYTES_PER_GB
+    budget = current - heavy.reclaimable_bytes(group)
+    return held / heavy.BYTES_PER_GB, budget / heavy.BYTES_PER_GB, current / heavy.BYTES_PER_GB
+
+
+def lease_holders(pool: heavy.Pool) -> frozenset[int]:
+    """Return the process that holds each lease of a pool, from the name of its marker (the memory outside the pool)."""
+    markers = (pool.directory / heavy.LEASES_NAME).glob(f"*{heavy.MARKER_SUFFIX}")
+    names = (path.name.partition("-")[0] for path in markers)
+    return frozenset(int(name) for name in names if name.isdigit())
+
+
+def outside_of(group: Path, holders: frozenset[int], processes: Path = PROCESSES) -> float:
+    """Return outside_gb of a control group: the memory of each process with no lease holder above it.
+
+    A process that ends during the read does not count.  Complexity: one read for each process of the group and of the
+    groups below it.
+    """
+    memory: dict[int, int] = {}
+    children: dict[int, list[int]] = {}
+    for directory, _, _ in group.walk():
+        try:
+            numbers = (directory / "cgroup.procs").read_text(encoding="ascii").split()
+        except OSError:
+            continue
+        for number in numbers:
+            try:
+                status = (processes / number / "status").read_bytes()
+            except OSError:
+                continue
+            parent, anonymous = PARENT_PATTERN.search(status), ANONYMOUS_PATTERN.search(status)
+            if parent is not None and anonymous is not None:
+                memory[int(number)] = int(anonymous[1])
+                children.setdefault(int(parent[1]), []).append(int(number))
+    pending = list(holders)
+    while pending:
+        process = pending.pop()
+        memory.pop(process, None)
+        pending += children.pop(process, [])
+    return sum(memory.values()) * 1024 / heavy.BYTES_PER_GB
 
 
 class Sampler:
@@ -161,21 +235,26 @@ class Sampler:
         assert self._group is not None
         started = self._clock()
         some_at_start, full_at_start = pressure_seconds(self._group / PRESSURE_FILE)
+        high_at_start = heavy.counter_of(self._group / EVENTS_FILE, HIGH_FIELD)
         self._path.parent.mkdir(parents=True, exist_ok=True)
         with open(self._path, "w", encoding="ascii", buffering=1) as handle:
             handle.write("\t".join(COLUMNS) + "\n")
             while True:
-                process_gb, budget_gb = memory_of(self._group)
+                process_gb, budget_gb, whole_gb = memory_of(self._group)
+                outside_gb = outside_of(self._group, lease_holders(self._pool))
                 markers = heavy.Lease(self._pool, 1, False).markers()
                 some_s, full_s = pressure_seconds(self._group / PRESSURE_FILE)
                 sample = Sample(
                     round(self._clock() - started, 1),
                     round(process_gb, 2),
+                    round(outside_gb, 2),
                     round(budget_gb, 2),
+                    round(whole_gb, 2),
                     round(sum(marker.reserved_gb for marker in markers), 2),
                     sum(marker.held for marker in markers),
                     round(some_s - some_at_start, 3),
                     round(full_s - full_at_start, 3),
+                    heavy.counter_of(self._group / EVENTS_FILE, HIGH_FIELD) - high_at_start,
                 )
                 self._samples.append(sample)
                 handle.write("\t".join(map(str, astuple(sample))) + "\n")
@@ -195,7 +274,11 @@ class Sampler:
             round(sum(sample.process_gb for sample in samples) / count, 1),
             round(sum(sample.reserved_gb for sample in samples) / count, 1),
             max(sample.reserved_gb for sample in samples),
+            samples[0].outside_gb,
+            max(sample.outside_gb for sample in samples),
             max(sample.budget_gb for sample in samples),
+            max(sample.whole_gb for sample in samples),
             samples[-1].some_s,
             samples[-1].full_s,
+            samples[-1].high_events,
         )
