@@ -3744,8 +3744,11 @@ class Step:
                 if after != before:
                     lines.append(f"{rule}: {len(after) - len(before)} new rows and {lowered} lower rows")
         try:
+            unkept = "no record of the cells is kept, because a write of their rows failed"
             if is_good:
-                cell_command.keep_record(build, tree)
+                unkept = cell_command.keep_record(build, tree)
+            if unkept:
+                self.say(f"loop land: {unkept}")
         except (cell_record.CellError, elf_reader.ElfError, OSError) as problem:
             lines.append(f"the record of the cells is not kept, so the next round measures each cell: {problem}")
         return tuple(lines)

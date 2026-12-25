@@ -2564,10 +2564,12 @@ def cell_write_cases(expect: testing.Expect) -> None:
         cell_record.record_path(build).rename(build / "cells.txt")
         (build / "alloc-memory.txt").write_text(better, encoding="utf-8")
         (build / "alloc-work.txt").write_text(first, encoding="utf-8")
-        with mock.patch.object(cell_command, "keep_record", return_value=True) as keep:
+        with mock.patch.object(cell_command, "keep_record", return_value="the kept record leaves out a cell") as keep:
             verdict, printed = testing.captured(lambda: planted.check(candidate, False))
         expect(
-            "a green round keeps the record of the build of the cells", keep.call_args_list == [mock.call(build, tree)]
+            "a green round keeps the record of the build of the cells, and prints what the record leaves out",
+            keep.call_args_list == [mock.call(build, tree)]
+            and "loop land: the kept record leaves out a cell" in printed,
         )
         lines = ("alloc-memory: 1 new rows and 1 lower rows", "alloc-work: 1 new rows and 0 lower rows")
         landed = [git.show(root, verdict.final, path) for path in paths_of.values()] if verdict.final else []
@@ -2590,9 +2592,12 @@ def cell_write_cases(expect: testing.Expect) -> None:
         )
         (build / "alloc-memory.txt").write_text(base, encoding="utf-8")
         (build / "alloc-work.txt").write_text("fails", encoding="utf-8")
-        with mock.patch.object(cell_command, "keep_record", return_value=True) as keep:
+        with mock.patch.object(cell_command, "keep_record", return_value="") as keep:
             verdict, printed = testing.captured(lambda: planted.check(candidate, False))
-        expect("a round whose write fails keeps no record", not keep.called)
+        expect(
+            "a round whose write fails keeps no record, and a line tells it",
+            not keep.called and "is kept, because a write of their rows failed" in printed,
+        )
         holds = (
             verdict.is_accepted
             and len(verdict.lowered) == 1

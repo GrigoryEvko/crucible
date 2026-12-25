@@ -229,6 +229,12 @@ def with_kept(cells: Cells, kept: Cells, names: Collection[str]) -> Cells:
     return replace(cells, values=values)
 
 
+def without(cells: Cells, names: Collection[str]) -> Cells:
+    """Return a record with no value and no note of the named cells."""
+    values = {name: kinds for name, kinds in cells.values.items() if name not in names}
+    return replace(cells, values=values, notes={name: notes for name, notes in cells.notes.items() if name in values})
+
+
 def with_earlier_losses(cells: Cells, earlier: Cells) -> Cells:
     """Return a record that also holds each larger value of an exact kind of an earlier record of the same program.
 

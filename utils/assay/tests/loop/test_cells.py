@@ -330,7 +330,7 @@ def kept_cases(expect: testing.Expect) -> None:
 
         first, _, runs = measured()
         expect("a program with no kept record gets three runs of each cell", runs == [3, 3] and first is not None)
-        expect("a whole record is kept", cells.keep_record(build, paths.REPO_ROOT))
+        expect("a whole record is kept, with no line", not cells.keep_record(build, paths.REPO_ROOT))
         again, said, runs = measured()
         expect("a known program runs no cell, and its record is the same", runs == [0, 0] and again == first)
         expect("one line tells that the program is known", "the program is known" in said)
@@ -370,11 +370,54 @@ def kept_cases(expect: testing.Expect) -> None:
         with testing.environment_variable(cache_root.ROOT_VARIABLE, "off"):
             _, _, runs = measured()
             expect("with the caches off, each cell gets three runs", runs == [3, 3])
-            expect("with the caches off, no record is kept", not cells.keep_record(build, paths.REPO_ROOT))
-    for family in ("skipped", "failed", "restless"):
-        with planted_build(program_of("steady", family)) as build:
+            line = cells.keep_record(build, paths.REPO_ROOT)
+            expect("with the caches off, no record is kept", "is kept, because the caches are off" in line)
+
+
+def left_out_cases(expect: testing.Expect) -> None:
+    """Check the line of a record that the gate keeps in part or not at all, and the runs after it (the kept record)."""
+    reasons = {
+        "steady skipped": "no record of the cells is kept, because 0 cells failed and 1 cells skipped",
+        "steady failed": "no record of the cells is kept, because 1 cells failed and 0 cells skipped",
+        "restless": "no record of the cells is kept, because the page faults of no cell stand",
+    }
+    for named, reason in reasons.items():
+        with planted_build(program_of(*named.split())) as build:
             testing.captured(partial(cells.main, [str(build), "-j", "1"]))
-            expect(f"a record with a {family} cell is not kept", not cells.keep_record(build, paths.REPO_ROOT))
+            line = cells.keep_record(build, paths.REPO_ROOT)
+            kept = cells.kept_builds(build / cells.PROGRAM, paths.REPO_ROOT)
+            expect(f"a build with the cells {named} keeps no record: {line}", line == reason)
+            expect("the store then holds no record", kept is not None and not any(path.exists() for path in kept))
+            cell_record.record_path(build).unlink()
+            line = cells.keep_record(build, paths.REPO_ROOT)
+            expect("a build with no record gives a line", line.endswith("is kept, because the build has none"))
+    families = ("steady", "restless")
+    text = program_of(*families)
+    names = [f"{family}/1KiB/1KiB/1t" for family in families]
+    values = {"memory.peak": 4096.0, cell_record.FAULTS: 7.0, TAKE: 28.5}
+    rows = {kind: dict.fromkeys(names, row) for kind, row in values.items()}
+    with planted_build(text) as build, mock.patch.object(cells, "read_rows", return_value=rows):
+        testing.captured(lambda: cells.main([str(build), "-j", "1"]))
+        line = cells.keep_record(build, paths.REPO_ROOT)
+        expect(
+            f"a cell whose page faults do not stand is left out of the kept record, and a line names it: {line}",
+            line == f"the kept record leaves out 1 of 2 cells, because their page faults do not stand: {names[1]}",
+        )
+        for program, runs in (("the known program", [0, 3]), ("a later program", [1, 3])):
+            if program == "a later program":
+                testing.planted_program(build / "bench", cells.PROGRAM.name, f"{text}# a later build\n")
+            before = [len(list((build / "bench").glob(f"{family}.*"))) for family in families]
+            cell_record.record_path(build).unlink()
+            testing.captured(lambda: cells.main([str(build), "-j", "1"]))
+            after = [len(list((build / "bench").glob(f"{family}.*"))) for family in families]
+            found = cell_record.read_record(build)
+            expect(
+                f"{program} then runs its cells {runs} times, and its record holds three runs of each cell",
+                [new - old for old, new in zip(before, after, strict=True)] == runs
+                and found is not None
+                and found.program == cell_record.digest_of(build / cells.PROGRAM)
+                and [len(found.values[name][TAKE]) for name in names] == [3, 3],
+            )
 
 
 def two_noise_cases(expect: testing.Expect) -> None:
@@ -468,7 +511,8 @@ def digest_cases(expect: testing.Expect) -> None:
         bare[elf.TABLE_SIZES_AT + 4 : elf.HEADER_SIZE] = bytes(elf.HEADER_SIZE - elf.TABLE_SIZES_AT - 4)
         for name, data in (("no section header", bytes(bare)), ("no loaded section", named)):
             (build / cells.PROGRAM).write_bytes(data)
-            expect(f"a program with {name} keeps no record", not cells.keep_record(build, paths.REPO_ROOT))
+            line = cells.keep_record(build, paths.REPO_ROOT)
+            expect(f"a program with {name} keeps no record", "the program has no loaded section" in line)
 
 
 def loss_cases(expect: testing.Expect) -> None:
@@ -700,6 +744,7 @@ def main(argv: list[str]) -> int:
         state_cases,
         fault_cases,
         kept_cases,
+        left_out_cases,
         two_noise_cases,
         digest_cases,
         loss_cases,

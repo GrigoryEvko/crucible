@@ -54,11 +54,15 @@ The kept record
     changed comment gives the same key.  A moved line can give another one,
     because a contract holds its line in the code.
 
-    A program with a kept record needs no run, and the rules judge that record
-    against the rows of the tree.  Else each cell runs one time first.  A cell
-    that agrees with the last kept record of the host, and that is no loss
-    against the rows of the tree, keeps the values of that record
-    (agreeing_cells() of assay.core.cells).  Each other cell gets all its runs.
+    A cell whose page faults do not stand is not in the kept record.  The line
+    of keep_record() names each such cell, or the reason to keep nothing.
+
+    A program with a kept record needs no run of the cells that it holds, and
+    the rules judge that record against the rows of the tree.  Else each cell
+    runs one time first.  A cell that agrees with the last kept record of the
+    host, and that is no loss against the rows of the tree, keeps the values of
+    that record (agreeing_cells() of assay.core.cells).  Each other cell gets
+    all its runs.
     No cell is left out, because only a run shows that a change does not reach
     it.  With --fresh, --program or --cell, with the caches off, or for a
     program with no loaded section, the command reads no kept record.
@@ -510,11 +514,15 @@ def read_kept(directory: Path, runs: int) -> cell_record.Cells | None:
     return kept
 
 
-def keep_record(build: Path, root: Path) -> bool:
-    """Keep the record of a build of a tree for later programs, and tell if it is whole (the kept record).
+def keep_record(build: Path, root: Path) -> str:
+    """Keep the record of a build of a tree for later programs, and tell what it does not keep (the kept record).
 
-    Only the gate calls this function, after a green round.  A record with a failed cell, a skipped cell or a count that
-    does not stand is not kept.
+    Only the gate calls this function, after a green round.  The kept record leaves out each cell whose page faults do
+    not stand, so a later program gives that cell all its runs.  A record with a failed cell or a skipped cell is not
+    kept.
+
+    Returns:
+        "" when the kept record holds each cell, else a line with the reason
 
     Raises:
         OSError: If the store cannot be written
@@ -522,16 +530,23 @@ def keep_record(build: Path, root: Path) -> bool:
         elf.ElfError: If the program is damaged
     """
     record = cell_record.read_record(build)
+    if record is None:
+        return "no record of the cells is kept, because the build has none"
     builds = kept_builds(build / PROGRAM, root)
-    if record is None or builds is None or record.failed or record.skipped:
-        return False
-    if cell_record.unsettled(record, read_fault_rows(root)):
-        return False
+    if builds is None:
+        return "no record of the cells is kept, because the caches are off or the program has no loaded section"
+    if record.failed or record.skipped:
+        states = f"{len(record.failed)} cells failed and {len(record.skipped)} cells skipped"
+        return f"no record of the cells is kept, because {states}"
+    moved = cell_record.unsettled(record, read_fault_rows(root))
+    if moved.keys() == record.values.keys():
+        return "no record of the cells is kept, because the page faults of no cell stand"
     for directory in builds:
         directory.mkdir(parents=True, exist_ok=True)
-        cell_record.write_record(directory, record)
+        cell_record.write_record(directory, cell_record.without(record, moved))
     cache.hold_bound(builds[0].parent, cache.LIMITS[STORE_NAME])
-    return True
+    left = f"{len(moved)} of {len(record.values)} cells, because their page faults do not stand: {' '.join(moved)}"
+    return f"the kept record leaves out {left}" if moved else ""
 
 
 def run_each(pool: futures.Executor, job: Callable[[Cell], Outcome], each_run: Sequence[Cell]) -> list[Outcome]:
@@ -657,9 +672,14 @@ def measure_build(build: Path, digest: str, cells: Sequence[Cell], options: argp
     cell_record.record_path(build).unlink(missing_ok=True)
     builds = None if options.is_fresh or options.program else kept_builds(program, paths.REPO_ROOT)
     kept = read_kept(builds[0], options.runs) if builds is not None else None
-    if kept is not None and kept.values.keys() == {cell.name for cell in cells}:
+    if kept is not None:
         check_report.write_line("loop cells: the program is known, so its kept record stands with no run")
         found = replace(kept, program=digest)
+        absent = [cell for cell in cells if cell.name not in kept.values]
+        if absent:
+            check_report.write_line(f"loop cells: {len(absent)} cells are not in the kept record, and they run")
+            measured = measure(program, digest, absent, kept.runs, options.jobs, rows)
+            found = replace(measured, values={**kept.values, **measured.values}, notes={**kept.notes, **measured.notes})
     else:
         last = read_kept(builds[1], options.runs) if builds is not None else None
         found = measure(program, digest, cells, options.runs, options.jobs, rows, last)
