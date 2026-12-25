@@ -11,8 +11,9 @@
 //     of the two forks runs each of its hooks one time.
 //   - An owner registers its hooks inside a fork.  Its parent hook and its child
 //     hook wait for the next fork, and an owner with no prepare does not wait.
-//   - A hook forks.  The inner child raises the epoch and runs the child hooks
-//     of the held rows, and the outer fork runs each of its hooks one time.
+//   - A prepare hook and a parent hook fork.  The inner child raises the epoch
+//     and runs the child hooks of the held rows, but not the one of the row of
+//     the hook.  The outer fork runs each of its hooks one time.
 //   - The kernel refuses a fork two times.  Each prepare hook gets its parent
 //     hook.
 //   - Four threads fork beside the cache of released spans, whose hooks hold its
@@ -220,19 +221,25 @@ constinit Counter outer_prepares{0};
 constinit Counter outer_parents{0};
 constinit Counter outer_children{0};
 constinit Counter inner_forks{0};
+constinit Counter forking_children{0};
 
-// Forks inside the outer fork.  The later row is held then, and this row is not.
+// Forks inside the outer fork, as the prepare hook and as the parent hook of its row.  The later row is held
+// at both times.  The row of the hook is not held: its prepare did not come to its end, or its parent hook
+// runs.  So the inner child runs the child hook of the later row alone.
 void fork_inside_the_hook() noexcept {
     add_one(inner_forks);
     std::uint64_t const epoch = os::current_fork_epoch().raw();
     CRUCIBLE_TEST_ASSERT(kTest, is_clean_child([epoch] noexcept {
                              CRUCIBLE_TEST_ASSERT(kTest, os::current_fork_epoch().raw() == epoch + 1);
                              CRUCIBLE_TEST_ASSERT(kTest, outer_children.load_acquire() == 1);
+                             CRUCIBLE_TEST_ASSERT(kTest, forking_children.load_acquire() == 0);
                          }));
 }
 
 void fork_inside_a_hook_leaves_the_outer_fork_whole() noexcept {
-    register_hooks(os::ForkHooks{.prepare = &fork_inside_the_hook, .parent = nullptr, .child = nullptr});
+    register_hooks(os::ForkHooks{.prepare = &fork_inside_the_hook,
+                                 .parent = &fork_inside_the_hook,
+                                 .child = [] noexcept { add_one(forking_children); }});
     register_hooks(os::ForkHooks{.prepare = [] noexcept { add_one(outer_prepares); },
                                  .parent = [] noexcept { add_one(outer_parents); },
                                  .child = [] noexcept { add_one(outer_children); }});
@@ -240,9 +247,10 @@ void fork_inside_a_hook_leaves_the_outer_fork_whole() noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, is_clean_child([epoch] noexcept {
                              CRUCIBLE_TEST_ASSERT(kTest, os::current_fork_epoch().raw() == epoch + 1);
                              CRUCIBLE_TEST_ASSERT(kTest, outer_children.load_acquire() == 1);
+                             CRUCIBLE_TEST_ASSERT(kTest, forking_children.load_acquire() == 1);
                              CRUCIBLE_TEST_ASSERT(kTest, outer_parents.load_acquire() == 0);
                          }));
-    CRUCIBLE_TEST_ASSERT(kTest, inner_forks.load_acquire() == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, inner_forks.load_acquire() == 2);
     CRUCIBLE_TEST_ASSERT(kTest, outer_prepares.load_acquire() == 1 && outer_parents.load_acquire() == 1);
 }
 

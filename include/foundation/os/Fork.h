@@ -33,6 +33,9 @@
 //   state of the door is process-wide (CRUCIBLE_PROCESS_WIDE).  So the C
 //   library holds the handlers one time, also with two shared libraries that
 //   hold the base, and each run of a handler belongs to a fork of its own.
+//   The C library (glibc 2.43) can end the process when one thread closes a
+//   library with fork handlers while another thread forks.  A library that
+//   holds the base stays loaded (nodelete), so its close does not do this.
 //
 // Order of the hooks
 //   The child handler raises the epoch first, then runs the child hooks of
