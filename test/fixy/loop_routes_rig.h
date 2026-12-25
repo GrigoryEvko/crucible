@@ -185,7 +185,9 @@ void check_grain_loop_with_an_output(auto const& make_parts, auto const& held, R
 }
 
 // The two loops of ranges: the cut loop with no window and with two windows, and the
-// grain loop with each of its plans.  Counts five times kUnits elements.
+// grain loop with each of its plans.  A RunPair plan has no loop, because the grain
+// loop takes one run (GrainLoopCall of fixy/concurrent/Spawn.h).  Counts five times
+// kUnits elements.
 void check_range_routes(auto const& make_parts, auto const& held) noexcept {
     Items const owner = rig::make_items();
     ::fixy::FixedArray<std::size_t, 1> const sizes{kUnits};

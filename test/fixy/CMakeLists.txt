@@ -10560,6 +10560,11 @@ fixy_neg_compile_test(neg_spawn_cut_loop_element_keeps_a_ref
   "static assertion failed: for_each_cut: each range reads its windows while a second range writes its outputs"
   "non-constant condition for static assertion"
   "error: .__builtin_unreachable\\(\\). is not a constant expression")
+fixy_neg_compile_test(neg_spawn_grain_loop_element_keeps_a_ref
+  "for_each_grain_range: the loop lends an element of type foundation::core::Option<foundation::core::Ref<const stored_borrow_rig::SharedNumber"
+  "static assertion failed: for_each_grain_range: each range reads the run while a second range writes its slots"
+  "non-constant condition for static assertion"
+  "error: .__builtin_unreachable\\(\\). is not a constant expression")
 
 # The fourth part of the match of the reductions and their nets: the parallel
 # forms follow the tree plan and the scan plan of runs of some grains.  The
