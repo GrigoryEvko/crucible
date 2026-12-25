@@ -6,9 +6,10 @@
 # only the known lines stay: the token that no fold consumes (62) and the token
 # that an instance moves two times (71).  The plugin of main read no original
 # for an instance, so it gave the finding unconsumed at 32, 38, 46, 53 and 61
-# too.  The second compile collects at each point, so a collection runs
-# between the definition of each template and its instance, and the original
-# of the template lives through it.
+# too.  The compile of collected.cpp collects at each point, so a collection
+# runs between the definition of each template and its instance, and the
+# original of the template lives through it.  That unit holds the same functions
+# and includes nothing, because each collection walks the trees of each header.
 
 compile instances src/instances.cpp must-consume=on
 flag instances -freflection
@@ -17,9 +18,9 @@ judge instances
 finding instances must-consume unconsumed src/instances.cpp:62:11 | planted::counted_one_of_two: kept_token (planted::Token)
 finding instances must-consume double-consume src/instances.cpp:71:9 | planted::moved_twice_in_instance: token (planted::Token)
 
-compile collected src/instances.cpp must-consume=on
+compile collected src/collected.cpp must-consume=on
 flag collected -freflection --param=ggc-min-expand=0 --param=ggc-min-heapsize=0
 exit collected pass
 judge collected
-finding collected must-consume unconsumed src/instances.cpp:62:11 | planted::counted_one_of_two: kept_token (planted::Token)
-finding collected must-consume double-consume src/instances.cpp:71:9 | planted::moved_twice_in_instance: token (planted::Token)
+finding collected must-consume unconsumed src/collected.cpp:62:11 | planted::counted_one_of_two: kept_token (planted::Token)
+finding collected must-consume double-consume src/collected.cpp:71:9 | planted::moved_twice_in_instance: token (planted::Token)
