@@ -46,6 +46,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from assay.core import jobserver
 from assay.core import ledger as rule_ledger
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
@@ -190,7 +191,8 @@ def inspected_builds(
 ) -> list[Inspection] | int:
     """Return the inspection of each build of a write, or the status of a build that the write cannot use.
 
-    Complexity: one inspection of each build.
+    A forked child inspects each build on a free slot (each_forked() of assay.core.jobserver), and the first build of
+    the request that the write cannot use gives the status.  Complexity: one inspection of each build.
 
     Returns:
         The inspection of each build.  1 when a build cannot be read, its ledger has a row problem or it gives an
@@ -201,19 +203,25 @@ def inspected_builds(
             f"guard write: the rule {rule.id} does not apply: the call gives no --build-dir DIR", is_error=True
         )
         return runner.SKIPPED
-    found: list[Inspection] = []
-    for build in request.builds:
+
+    def inspect(build: Path) -> Inspection | runner.NotApplicable | runner.BuildError:
+        """Return the inspection of one build, or the exception of a build that the write cannot use."""
         try:
-            inspection = examine(runner.ElfContext(request.root, build))
-        except runner.NotApplicable as reason:
+            return examine(runner.ElfContext(request.root, build))
+        except (runner.NotApplicable, runner.BuildError) as problem:
+            return problem
+
+    found: list[Inspection] = []
+    for build, inspection in zip(request.builds, jobserver.each_forked(inspect, request.builds), strict=True):
+        if isinstance(inspection, runner.NotApplicable):
             check_report.write_line(
-                f"guard write: the rule {rule.id} does not apply to {build}: {reason}.  The write writes nothing",
+                f"guard write: the rule {rule.id} does not apply to {build}: {inspection}.  The write writes nothing",
                 is_error=True,
             )
             return runner.SKIPPED
-        except runner.BuildError as problem:
+        if isinstance(inspection, runner.BuildError):
             check_report.write_line(
-                f"guard write: the ledger of {rule.id} is not written: {build}: {problem}", is_error=True
+                f"guard write: the ledger of {rule.id} is not written: {build}: {inspection}", is_error=True
             )
             return 1
         problems = [*policy.row_problems(inspection.ledger), *inspection.unadmitted]

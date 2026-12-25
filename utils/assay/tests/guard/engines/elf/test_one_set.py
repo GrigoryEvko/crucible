@@ -243,7 +243,21 @@ def reduce_cases(expect: testing.Expect, root: Path, policy: one_set.WritePolicy
         request = runner.WriteRequest(root, first, mode, more_builds=(second,))
         return quiet(lambda: one_set.writer(examine, policy)(rule, request))
 
+    def unread(_rule: rule_registry.Rule, context: runner.ElfContext) -> one_set.Inspection:
+        """Give the inspection of the first build, and the error of a build that cannot be read for the second one."""
+        if context.build_dir == second:
+            raise runner.BuildError("a planted defect of the build")
+        return examine(_rule, context)
+
     before = rule_ledger.read(rule, root)
+    request = runner.WriteRequest(root, first, rule_ledger.WriteMode.LOWER, more_builds=(second,))
+    status, text = quiet(lambda: one_set.writer(unread, policy)(rule, request))
+    expect(
+        "a reduce with a second build that cannot be read names that build, and it writes nothing",
+        status == 1
+        and f"{second}: a planted defect of the build" in text
+        and rule_ledger.read(rule, root).expected() == before.expected(),
+    )
     status, _ = reduced()
     after = rule_ledger.read(rule, root)
     expect(
