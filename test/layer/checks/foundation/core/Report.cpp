@@ -9,6 +9,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
+#include <meta>
 #include <type_traits>
 
 namespace foundation::core {
@@ -100,14 +102,21 @@ static_assert(!FormsText<9>);
 static_assert(!FormsText<11>);
 static_assert(!FormsText<12>);
 
-// A site walks each name to its terminating zero, so a null name and a
-// name with no zero stop the build.  The two letters are one character
-// each with no zero after the first.
+// A site reads that each name has a terminating zero, so a null name and a
+// name with no zero stop the build, for the file and for the function.  The two
+// letters are one character each with no zero after the first.  Each of the two
+// constant arrays holds more than one character, and only one of them ends with
+// a zero.  So the first character alone does not tell that a name has an end.
 struct TwoLetters {
     char first = 'a';
     char second = 'b';
 };
 inline constexpr TwoLetters two_letters{};
+// The site of two names whose letters are constant arrays in static storage.
+[[nodiscard]] consteval Site site_of_letters(std::initializer_list<char> file, std::initializer_list<char> function) {
+    return Site{std::meta::extract<char const*>(std::meta::reflect_constant_array(file)), 3,
+                std::meta::extract<char const*>(std::meta::reflect_constant_array(function))};
+}
 [[nodiscard]] consteval bool builds_site(int which) noexcept {
     switch (which) {
         case 0:
@@ -122,15 +131,34 @@ inline constexpr TwoLetters two_letters{};
         case 3:
             static_cast<void>(Site{"file.cpp", 3, &two_letters.first});
             return true;
+        case 4:
+            static_cast<void>(Site{"file.cpp", 3, nullptr});
+            return true;
+        case 5:
+            static_cast<void>(Site{&two_letters.first, 3, "function"});
+            return true;
+        case 6:
+            static_cast<void>(site_of_letters({'a', 'b'}, {'a', 'b', '\0'}));
+            return true;
+        case 7:
+            static_cast<void>(site_of_letters({'a', 'b', '\0'}, {'a', 'b'}));
+            return true;
+        case 8:
+            static_cast<void>(site_of_letters({'a', 'b', '\0'}, {'a', 'b', '\0'}));
+            return true;
         default:
             return false;
     }
 }
 template <int Which>
 concept BuildsSite = requires { typename std::integral_constant<bool, builds_site(Which)>; };
-static_assert(BuildsSite<0> && BuildsSite<1>);
+static_assert(BuildsSite<0> && BuildsSite<1> && BuildsSite<8>);
 static_assert(!BuildsSite<2>);
 static_assert(!BuildsSite<3>);
+static_assert(!BuildsSite<4>);
+static_assert(!BuildsSite<5>);
+static_assert(!BuildsSite<6>);
+static_assert(!BuildsSite<7>);
 
 // A report takes an integer, a bool, a TextView, a float or a double.  A
 // character, a long double, each other floating type, a pointer, an array,

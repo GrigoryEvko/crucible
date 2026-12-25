@@ -117,12 +117,18 @@ public:
     consteval Site(char const* file = __builtin_FILE(), int line = __builtin_LINE(),
                    char const* function = __builtin_FUNCTION()) noexcept
         : file_{file}, function_{function}, line_{static_cast<std::uint32_t>(line)} {
-        // The constructor walks to the terminating zero of each name.  A
-        // read of a null name, or past the end of a constant array with no
-        // zero, is no constant expression, so the build stops at the call.
-        // The report then never reads past the end of a name.
-        for (char const* cursor = file; *cursor != '\0'; ++cursor) {}
-        for (char const* cursor = function; *cursor != '\0'; ++cursor) {}
+        // The constructor compares each name with the empty text.  GCC
+        // folds the comparison only for a name with a terminating zero.  So
+        // a null name, or a constant array with no zero, is no constant
+        // expression, and the build stops at the call.  The report then
+        // never reads past the end of a name.
+        // The name of a function template holds its template arguments, and
+        // it can have more than 20,000 characters.  GCC folds the builtin in
+        // one step, and a loop over the characters would take seconds in a
+        // unit with such names.  Each result initializes a variable, because
+        // GCC does not evaluate a call that a cast to void drops.
+        [[maybe_unused]] bool const has_empty_file = __builtin_strcmp(file, "") == 0;
+        [[maybe_unused]] bool const has_empty_function = __builtin_strcmp(function, "") == 0;
     }
 
 private:
