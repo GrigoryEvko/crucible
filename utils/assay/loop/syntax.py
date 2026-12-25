@@ -608,6 +608,19 @@ def locked(build_dir: Path) -> Iterator[None]:
         yield
 
 
+def is_locked(build_dir: Path) -> bool:
+    """Tell if a different process holds the lock of a parse build now, so a run of this process would wait (the run)."""
+    path = build_dir / LOCK_FILE
+    if not path.is_file():
+        return False
+    with open(path, "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
 def plan_of(build_dir: Path, root: Path, jobs: int) -> Plan:
     """Do step 1 of the run, and find the units of a parse build that keep their reports (the check).
 

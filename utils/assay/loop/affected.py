@@ -232,14 +232,26 @@ Parse builds
     each parse build again, and a configure uses one processor for 30 to
     45 s.  The parse keeps the report of each unit that the tree did not
     change (the kept reports of assay.loop.syntax), so it parses only what
-    changed.  The parse of a parse build is a build, and its time goes into
-    the build time of the loop history.  The test guard_parse_builds then
-    only judges the reports.
-    A unit that does not parse stops the call before the tests, as a build
-    with an error does.  The change of the tree selects only one line: for
-    a change of an arm, the script prints the command that configures each
-    parse build that is not configured (the change of an arm of
-    assay.loop.syntax).
+    changed.
+
+    The tests run beside the parse, and its time goes into the test time of
+    the loop history.  On 2026-12-25, a round of the gate with a header of
+    the base waited 579 s for the parse before its first test.  parse_parts()
+    gives the tests that wait for it:
+      * The test guard_parse_builds, which only judges the reports.
+      * The tests that no other test needs, when this call parses.  They
+        include the longest tests, which would take each slot that the parse
+        waits for.  When a different process holds the lock of each parse
+        build, such as a parse configuration of the gate, this call only
+        waits for it, and these tests start as with no parse.
+      * A layer that stays alone.  When it is the first layer, the parse
+        waits for it.
+    A unit that does not parse stops the call and its tests.  The script then
+    prints only that failure, and it records no pass.  A red test of the same
+    defect then does not come before it.  The change of the tree selects only
+    one line: for a change of an arm, the script prints the command that
+    configures each parse build that is not configured (the change of an arm
+    of assay.loop.syntax).
 
 Layers
     ctest runs a test after each test that its property DEPENDS names.  In a
@@ -1776,12 +1788,49 @@ def first_layer(tests: tuple[ctest_reader.TestEntry, ...], layers: list[list[str
 class Part:
     """Some tests of one layer that start together (the parts): the name of the part, the tests in the sequence of the
     layer, and the positions of the parts that must end before.  `is_beside` marks a part that no later layer needs,
-    beside a part that one needs."""
+    beside a part that one needs.  `is_alone` marks a layer that stays alone, and `is_after_parse` a part that waits for
+    the parse runs (the parse builds)."""
 
     name: str
     tests: list[str]
     after: frozenset[int]
     is_beside: bool = False
+    is_alone: bool = False
+    is_after_parse: bool = False
+
+
+@dataclass(frozen=True)
+class ParseRuns:
+    """The parse runs of one call (the parse builds): the command of each one.
+
+    `is_elsewhere` tells that a different process parses each parse build now, so the runs only wait for it."""
+
+    commands: list[list[str]]
+    is_elsewhere: bool
+
+
+class ParseFailed(Exception):
+    """A unit of a parse build does not parse, so the call stopped its tests (the parse builds)."""
+
+
+def parse_parts(tests: tuple[ctest_reader.TestEntry, ...], layers: list[list[str]], is_elsewhere: bool) -> list[Part]:
+    """Return the parts of the layers in a call with parse runs (the parse builds).
+
+    The test of the parse builds gets a last part of its own.  That part and each layer that stays alone wait for the
+    parse runs, and such a layer also waits for that part.  A first layer that stays alone waits for neither, because
+    the parse runs wait for it.  A part beside the later layers waits for the parse runs when they parse in this call.
+    """
+    others = [[name for name in layer if name != PARSE_BUILDS_TEST] for layer in layers]
+    parts = layer_parts(tests, [layer for layer in others if layer])
+    has_judge = others != layers
+    judge = frozenset({len(parts)}) if has_judge else frozenset[int]()
+    found = [
+        replace(part, after=part.after | judge, is_after_parse=True) if part.is_alone and index > 0
+        else replace(part, is_after_parse=part.is_beside and not is_elsewhere)
+        for index, part in enumerate(parts)
+    ]
+    first = frozenset({0}) if parts and parts[0].is_alone else frozenset[int]()
+    return [*found, Part("parse", [PARSE_BUILDS_TEST], first, is_after_parse=True)] if has_judge else found
 
 
 def layer_parts(tests: tuple[ctest_reader.TestEntry, ...], layers: list[list[str]]) -> list[Part]:
@@ -1811,7 +1860,7 @@ def layer_parts(tests: tuple[ctest_reader.TestEntry, ...], layers: list[list[str
     before: frozenset[int] = frozenset()
     for index, (layer, held) in enumerate(zip(layers, needed_of, strict=True)):
         if not alone.isdisjoint(layer):
-            parts.append(Part(str(index), layer, frozenset(range(len(parts)))))
+            parts.append(Part(str(index), layer, frozenset(range(len(parts))), is_alone=True))
             before = frozenset({len(parts) - 1})
             continue
         is_held = frozenset(held)
@@ -1923,14 +1972,15 @@ def shard_exit(item: proc.Running, within_s: float) -> int | None:
 
 
 def run_shards(commands: list[list[str]], jobs: int, after: Sequence[frozenset[int]] = (),
-               beside: frozenset[int] = frozenset()) -> list[int]:
+               beside: frozenset[int] = frozenset(), parses: frozenset[int] = frozenset()) -> list[int]:
     """Run some ctest runs at the same time with one jobserver, and return the exit code of each (the shards).
 
     A run holds one slot of the jobserver that MAKEFLAGS names, and it gives the slot back at its end.  The first
     slot is the implicit slot of this process, and each other slot is a token.  With no such jobserver, the script
     makes one of `jobs` jobs for the runs.  An exception in a wait stops each other run.
 
-    `after` gives the runs that must end before each run (the parts), and each of them is earlier in `commands`.
+    `after` gives the runs that must end before each run (the parts).  `parses` holds the parse runs (the parse
+    builds).  When one of them fails, the function stops each other run, and it lets each parse run end.
     `beside` holds the runs that no other run needs, and each other run is a needed run.  The needed runs that are
     ready take their slots together for at most GATHER_S, and then each one with a slot starts.  A needed run with no
     slot waits on the FIFO as each ctest run does.  When a run ends that a later needed run waits for, the function
@@ -1941,6 +1991,7 @@ def run_shards(commands: list[list[str]], jobs: int, after: Sequence[frozenset[i
 
     Raises:
         RunnerError: If a program cannot start, or the jobserver cannot be used
+        ParseFailed: If a parse run fails
     """
     waits = tuple(after) or (frozenset[int](),) * len(commands)
     running: dict[int, proc.Running] = {}
@@ -1961,6 +2012,7 @@ def run_shards(commands: list[list[str]], jobs: int, after: Sequence[frozenset[i
             waiting = list(range(len(commands)))
             gathered: set[int] = set()
             needed_until = 0.0
+            has_failed = False
 
             def start(given: Mapping[int, jobserver.Slot]) -> None:
                 """Start each run that has a slot."""
@@ -1986,7 +2038,7 @@ def run_shards(commands: list[list[str]], jobs: int, after: Sequence[frozenset[i
                                 or (time.monotonic() > needed_until and has_idle_token(client))):
                     start(dict(zip(ready, take_slots(client, min(len(ready), jobs), 0.0), strict=False)))
                 for index, item in list(running.items()):
-                    code = shard_exit(item, SHARD_LOOK_S if rest else SHARD_POLL_S)
+                    code = shard_exit(item, SHARD_LOOK_S if rest else SHARD_POLL_S) if index in running else None
                     if code is None:
                         continue
                     codes[index] = code
@@ -1996,6 +2048,14 @@ def run_shards(commands: list[list[str]], jobs: int, after: Sequence[frozenset[i
                         kept.append(slot)
                     else:
                         client.give(slot)
+                    if code != 0 and index in parses:
+                        has_failed = True
+                        waiting = [later for later in waiting if later in parses]
+                        for other in running.keys() - parses:
+                            running.pop(other).stop()
+                            client.give(slots.pop(other))
+            if has_failed:
+                raise ParseFailed
             return [codes[index] for index in range(len(commands))]
     except jobserver.JobserverError as problem:
         raise RunnerError(str(problem)) from None
@@ -2007,9 +2067,11 @@ def run_shards(commands: list[list[str]], jobs: int, after: Sequence[frozenset[i
 
 
 def run_tests(build_dir: Path, layers: list[list[str]], state_dir: Path, jobs: int, ctest_arguments: list[str],
-              tests: tuple[ctest_reader.TestEntry, ...] = (),
-              shard_count: int = SHARDS) -> tuple[int, dict[str, ctest_reader.TestStatus]]:
+              tests: tuple[ctest_reader.TestEntry, ...] = (), shard_count: int = SHARDS,
+              parse: ParseRuns | None = None) -> tuple[int, dict[str, ctest_reader.TestStatus]]:
     """Run the parts of the layers of the selected tests (the parts), each in shards (the shards).
+
+    The runs of `parse` go on beside the parts, and parse_parts() tells the parts that wait for them.
 
     A part of two tests or more for each shard runs as `shard_count` ctest runs at the same time, or fewer.  A smaller
     part and a part beside the later layers run in one ctest run.  The one run of the last part has the build directory
@@ -2017,6 +2079,10 @@ def run_tests(build_dir: Path, layers: list[list[str]], state_dir: Path, jobs: i
     gives the DEPENDS of the tests.  Return the first exit code of a run that is not 0, or 0, and the status of each
     test of the merged JUnit report.  A run that gives no report makes the exit code 2 when it was 0.  With no report at
     all, the statuses are empty.
+
+    Raises:
+        RunnerError: As run_shards()
+        ParseFailed: If a run of `parse` fails
     """
     report = state_dir / "junit.xml"
     for stale in (*sorted(state_dir.glob("run*.txt")), *sorted(state_dir.glob("junit*.xml"))):
@@ -2026,14 +2092,12 @@ def run_tests(build_dir: Path, layers: list[list[str]], state_dir: Path, jobs: i
     written: list[Path] = []
     commands: list[list[str]] = []
     run_reports: list[Path] = []
-    after: list[frozenset[int]] = []
     runs_of: list[range] = []
-    parts = layer_parts(tests, layers)
+    parts = layer_parts(tests, layers) if parse is None else parse_parts(tests, layers, parse.is_elsewhere)
     for position, part in enumerate(parts):
         is_sharded = len(part.tests) >= 2 * shard_count and not part.is_beside
         shards = test_shards(tests, part.tests, shard_count) if is_sharded else {0: part.tests}
         runs_of.append(range(len(commands), len(commands) + len(shards)))
-        waits = frozenset(run for earlier in part.after for run in runs_of[earlier])
         for number, shard_names in shards.items():
             suffix = part.name if len(shards) == 1 else f"{part.name}-{number}"
             selection, run_report = state_dir / f"run-{suffix}.txt", state_dir / f"junit-{suffix}.xml"
@@ -2044,14 +2108,24 @@ def run_tests(build_dir: Path, layers: list[list[str]], state_dir: Path, jobs: i
                              "--fixture-exclude-setup", guard_inputs.TREE_FIXTURE, "--output-junit", str(run_report),
                              f"-j{jobs * shard_count if part.is_beside else jobs}", *ctest_arguments])
             run_reports.append(run_report)
-            after.append(waits)
         if len(parts) > 1 or len(shards) > 1:
-            waited = " and ".join(parts[earlier].name for earlier in sorted(part.after))
+            waited = " and ".join([*(f"layer {parts[earlier].name}" for earlier in sorted(part.after)),
+                                   *(["the parse runs"] if part.is_after_parse else [])])
             check_report.write_line(f"loop test: the {len(part.tests)} tests of layer {part.name} run in {len(shards)} "
-                                    f"ctest runs{f', after layer {waited}' if waited else ''}.")
+                                    f"ctest runs{f', after {waited}' if waited else ''}.")
+    count = len(commands)
+    commands += parse.commands if parse is not None else []
+    parses = frozenset(range(count, len(commands)))
+    after = [frozenset(run for earlier in part.after for run in runs_of[earlier])
+             | (parses if part.is_after_parse else frozenset())
+             for part, runs in zip(parts, runs_of, strict=True) for _ in runs]
+    after += [frozenset(runs_of[0]) if parts and parts[0].is_alone else frozenset()] * len(parses)
     beside = frozenset(run for part, runs in zip(parts, runs_of, strict=True) if part.is_beside for run in runs)
-    codes = [_run_inherited(commands[0])] if len(commands) == 1 else run_shards(commands, jobs, after, beside)
-    for run_report, run_status in zip(run_reports, codes, strict=True):
+    if len(commands) == 1 and not parses:
+        codes = [_run_inherited(commands[0])]
+    else:
+        codes = run_shards(commands, jobs, after, beside, parses)
+    for run_report, run_status in zip(run_reports, codes[:count], strict=True):
         status = status or run_status
         if run_report.is_file():
             written.append(run_report)
@@ -2122,22 +2196,17 @@ def needs_parse_builds(source_root: Path) -> bool:
         return False
 
 
-def parse_configured(source_root: Path, jobs: int) -> int:
-    """Run `loop syntax` on each configured parse build of the tree at the same time (the parse builds).
+def parse_runs(source_root: Path, jobs: int) -> ParseRuns | None:
+    """Return a run of `loop syntax` for each configured parse build of the tree, or None with none (the parse builds).
 
-    Complexity: one run of `loop syntax` for each configured parse build, and one read of the change when a parse
-    build is not configured.
-
-    Returns:
-        0 when each parse build that runs parses each unit, else 1
-
-    Raises:
-        RunnerError: If a run cannot start, or the jobserver cannot be used
+    Complexity: one look at the lock of each configured parse build, and one read of the change when a parse build is
+    not configured.
     """
     from assay.core import configuration as build_config
     from assay.loop import syntax
 
     commands: list[list[str]] = []
+    is_elsewhere = True
     advised: bool | None = None
     for preset in syntax.PARSE_PRESETS:
         try:
@@ -2154,9 +2223,10 @@ def parse_configured(source_root: Path, jobs: int) -> int:
                 )
             continue
         check_report.write_line(f"loop test: the script parses the parse build {parse_build}")
+        is_elsewhere = is_elsewhere and syntax.is_locked(parse_build)
         commands.append([sys.executable, str(LOOP), "syntax", str(parse_build), "-j", str(jobs), "--root",
                          str(source_root)])
-    return int(any(run_shards(commands, jobs))) if commands else 0
+    return ParseRuns(commands, is_elsewhere) if commands else None
 
 
 def update_state(state: dict[str, object], planner: Planner, decisions: list[Decision],
@@ -2275,22 +2345,16 @@ def run(build_dir: Path, jobs: int, should_build: bool, run_all: bool, plan_only
         planner = Planner(trees, state, ResultStore())
         warmer = threading.Thread(target=planner.warm, name="loop-test-warm", daemon=True)
         warmer.start()
+        parse: ParseRuns | None = None
         if should_build and not plan_only:
             with recorder.start_build():
                 status = build(build_dir, jobs)
-                is_parsed = status == 0 and not is_build_only
-                parse_status = parse_configured(Path(trees.source_root), jobs) if is_parsed else 0
-            recorder.finish_build(status or parse_status)
+            recorder.finish_build(status)
             if status != 0:
                 print(f"loop test: the build failed with exit code {status}.  No test ran.")
                 save_history(recorder, build_dir)
                 return 1
-            if parse_status != 0:
-                check_report.write_line(
-                    "loop test: a unit of a parse build does not parse (the lines above).  No test ran."
-                )
-                save_history(recorder, build_dir)
-                return 1
+            parse = None if is_build_only else parse_runs(Path(trees.source_root), jobs)
         elif not should_build:
             print("loop test: --no-build: the script does not make sure that each executable is current.")
         if note:
@@ -2317,9 +2381,19 @@ def run(build_dir: Path, jobs: int, should_build: bool, run_all: bool, plan_only
         if plan_only:
             return 0
         status, statuses = 0, {}
-        if selected:
-            with recorder.test_timer:
-                status, statuses = run_tests(build_dir, layers, state_dir, jobs, ctest_arguments, tests)
+        try:
+            if selected:
+                with recorder.test_timer:
+                    status, statuses = run_tests(build_dir, layers, state_dir, jobs, ctest_arguments, tests,
+                                                 parse=parse)
+            elif parse is not None:
+                run_shards(parse.commands, jobs, parses=frozenset(range(len(parse.commands))))
+        except ParseFailed:
+            check_report.write_line("loop test: a unit of a parse build does not parse (the lines of `loop syntax` "
+                                    "above).  The script stopped the tests, and it records no pass.")
+            recorder.finish_tests(1, {"selected": len(selected), "skipped": len(skipped)})
+            save_history(recorder, build_dir)
+            return 1
         if selected and not statuses:
             print(f"loop test: ctest gave no JUnit report (exit code {status}).  The script records no pass.")
             recorder.finish_tests(status or 2, {"selected": len(selected), "skipped": len(skipped)})
@@ -2952,8 +3026,19 @@ sys.exit(1)
 """
 
 
+def parsed(source_root: Path) -> tuple[int, ParseRuns | None]:
+    """Run the parse runs of a tree with no test, and return 1 when a run fails, else 0, and the runs."""
+    runs = parse_runs(source_root, 4)
+    try:
+        if runs is not None:
+            run_shards(runs.commands, 4, parses=frozenset(range(len(runs.commands))))
+    except ParseFailed:
+        return 1, runs
+    return 0, runs
+
+
 def parse_cases(expect: Callable[[str, bool, str], None]) -> None:
-    """Check parse_configured (the parse builds) on a fake git work tree, first with no configured parse build.
+    """Check parse_runs() (the parse builds) on a fake git work tree, first with no configured parse build.
 
     The last case configures one parse build with no cmake in its cache.  The script then parses that build with no
     change of the tree, and the parse fails.
@@ -2977,12 +3062,12 @@ def parse_cases(expect: Callable[[str, bool, str], None]) -> None:
             unit.write_text(text)
             captured = io.StringIO()
             with contextlib.redirect_stdout(captured):
-                status = parse_configured(source_root, 4)
+                _, runs = parsed(source_root)
             output = captured.getvalue()
             names = all(f"cmake --preset {preset}" in output for preset in syntax.PARSE_PRESETS)
             expect(
-                f"parse_configured parses nothing for {label}, and names each parse build only for an arm",
-                status == 0 and names == should_name,
+                f"parse_runs parses nothing for {label}, and names each parse build only for an arm",
+                runs is None and names == should_name,
                 output,
             )
         unit.write_text(PLAIN_UNIT)
@@ -2991,16 +3076,20 @@ def parse_cases(expect: Callable[[str, bool, str], None]) -> None:
         cmake_reader.plant(parse_build, cache={build_config.SYNTAX_OPTION: ("BOOL", "ON")})
         captured = io.StringIO()
         with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
-            status = parse_configured(source_root, 4)
+            status, runs = parsed(source_root)
         output = captured.getvalue()
         expect(
-            "parse_configured parses a configured parse build also for a tree with no change, and a parse that fails "
-            "gives 1",
+            "parse_runs parses a configured parse build also for a tree with no change, and a parse that fails is an "
+            "error",
             status == 1
             and f"the script parses the parse build {parse_build}" in output
             and "cmake --preset syntax-aarch64" not in output,
             output,
         )
+        with contextlib.redirect_stdout(io.StringIO()), syntax.locked(parse_build):
+            held = parse_runs(source_root, 4)
+        expect("the parse is elsewhere only while a different process holds the lock of the parse build",
+               runs is not None and not runs.is_elsewhere and held is not None and held.is_elsewhere, f"{runs} {held}")
         # The cmake of each parse build writes its mark, waits for the mark of the other build for at most 120 s, and
         # fails.  So the two marks tell if each build saw the other one.
         other_build = source_root / "build-syntax-aarch64"
@@ -3010,10 +3099,84 @@ def parse_cases(expect: Callable[[str, bool, str], None]) -> None:
                 own=str(own / "met"), other=str(other / "met")))
             cmake_reader.plant(own, cache={build_config.SYNTAX_OPTION: ("BOOL", "ON"), "CMAKE_COMMAND": program})
         with contextlib.redirect_stdout(io.StringIO()):
-            status = parse_configured(source_root, 4)
+            status, _ = parsed(source_root)
         marks = [(build / "met").read_text() for build in (parse_build, other_build)]
-        expect("parse_configured runs the parse builds at the same time, and each one that fails gives 1",
+        expect("the parse runs go on at the same time, and each one that fails is an error",
                status == 1 and marks == ["met", "met"], str(marks))
+
+
+def parse_part_cases(expect: Callable[[str, bool, str], None]) -> None:
+    """Check parse_parts() (the parse builds) on planted tests: who waits for the parse runs, and for whom they wait."""
+    judge = PARSE_BUILDS_TEST
+    serial = ctest_reader.TestEntry("serial", ("/s/b/t",), {SERIAL_PROPERTY: ("TRUE",)})
+    planted = (planted_entry("alpha"), planted_entry("beta", "alpha"), planted_entry("long"), planted_entry(judge),
+               serial)
+    layers = [["alpha", "long", judge], ["beta"], ["serial"]]
+
+    def shown(parts: list[Part]) -> list[tuple[list[str], list[int], bool]]:
+        """Return the tests of each part, the parts before it, and whether it waits for the parse runs."""
+        return [(part.tests, sorted(part.after), part.is_after_parse) for part in parts]
+
+    parts = shown(parse_parts(planted, layers, is_elsewhere=False))
+    expect("the test of the parse builds, the tests that no test needs and the serial tests wait for the parse, and the "
+           "serial tests also wait for that test",
+           parts == [(["alpha"], [], False), (["long"], [], True), (["beta"], [0], False),
+                     (["serial"], [0, 1, 2, 4], True), ([judge], [], True)], str(parts))
+    parts = shown(parse_parts(planted, layers, is_elsewhere=True))
+    expect("the tests that no test needs do not wait for a parse of a different process",
+           parts[1] == (["long"], [], False) and parts[3][2] and parts[4][2], str(parts))
+    lead = ctest_reader.TestEntry("measure", ("/s/b/t",), {LABELS_PROPERTY: (FIRST_LABEL,)})
+    parts = shown(parse_parts((lead, *planted), [["measure"], ["alpha", judge]], is_elsewhere=False))
+    expect("a first layer that stays alone waits for no parse, and the test of the parse builds waits for that layer",
+           parts == [(["measure"], [], False), (["alpha"], [0], False), ([judge], [0], True)], str(parts))
+    parts = shown(parse_parts(planted, [["alpha"]], is_elsewhere=False))
+    expect("a call without the test of the parse builds gets no part for it", parts == [(["alpha"], [], False)],
+           str(parts))
+
+
+# A planted test run that writes its process number, and then waits for at most 120 s.  Nobody ends its wait.
+STUCK_RUN = """import os, pathlib, sys, time
+own = pathlib.Path(sys.argv[1])
+own.with_name("written").write_text(str(os.getpid()))
+own.with_name("written").rename(own)
+time.sleep(120)
+"""
+# A planted parse run that fails when the test run goes on.
+FAILED_PARSE = """import pathlib, sys, time
+until = time.monotonic() + 120
+while not pathlib.Path(sys.argv[1]).exists() and time.monotonic() < until:
+    time.sleep(0.005)
+sys.exit(1)
+"""
+# A planted parse run that writes its file after the end of the test run, or ends with no file after 60 s.
+LATE_PARSE = """import os, pathlib, sys, time
+test, own = map(pathlib.Path, sys.argv[1:])
+until = time.monotonic() + 60
+while not test.exists() and time.monotonic() < until:
+    time.sleep(0.005)
+while time.monotonic() < until:
+    if not os.path.exists(f"/proc/{test.read_text()}"):
+        own.touch()
+        break
+    time.sleep(0.005)
+"""
+
+
+def failed_parse_cases(expect: Callable[[str, bool, str], None]) -> None:
+    """Check that a parse run that fails stops each test run, and lets each other parse run end (the parse builds)."""
+    with (tempfile.TemporaryDirectory(prefix="affected-parses-") as directory, jobserver.serving(3) as server,
+          testing.environment_variable(jobserver.VARIABLE, server.makeflags)):
+        test, late = str(Path(directory) / "test"), Path(directory) / "late"
+        commands = [[sys.executable, "-c", STUCK_RUN, test], [sys.executable, "-c", "pass"],
+                    [sys.executable, "-c", FAILED_PARSE, test], [sys.executable, "-c", LATE_PARSE, test, str(late)]]
+        none = frozenset[int]()
+        try:
+            run_shards(commands, 3, (none, frozenset({2, 3}), none, none), parses=frozenset({2, 3}))
+            has_failed = False
+        except ParseFailed:
+            has_failed = True
+        expect("a parse run that fails stops the test run that goes on, and the other parse run then ends its work",
+               has_failed and late.exists(), f"{has_failed} {late.exists()}")
 
 
 def planted_entry(name: str, *depends: str) -> ctest_reader.TestEntry:
@@ -3371,8 +3534,10 @@ def unit_cases(expect: DetailedExpect) -> None:
     layer_cases(expect)
     part_cases(expect)
     shard_cases(expect)
+    parse_part_cases(expect)
     run_shard_cases(expect)
     needed_run_cases(expect)
+    failed_parse_cases(expect)
     jobserver_cases(expect)
 
 
@@ -3527,6 +3692,20 @@ def call_cases(ctest: str, expect: DetailedExpect) -> None:
                scratch.owner_of(private.name, heavy.PRIVATE_LABEL) is not None
                and any(private.glob("[0-9]" * heavy.SLOT_WIDTH)),
                str(private))
+        # A parse build with no cmake in its cache.  Its parse then fails.  The fake tree also holds the red test
+        # exe_bad.
+        (fake.source_dir / "CMakePresets.json").write_text(PARSE_PRESETS_TEXT)
+        parse_build = fake.source_dir / "build-syntax-x86-64"
+        parse_build.mkdir()
+        cmake.plant(parse_build, cache={"CRUCIBLE_SYNTAX_ONLY": ("BOOL", "ON")})
+        kept = (fake.build_dir / STATE_DIRECTORY / "state.json").read_bytes()
+        for words in ((), ("--only", str(selects_none))):
+            status, output = fake.call(*words, should_build=True)
+            expect("a unit that does not parse is the one failure of the call, with no red test and no pass on record",
+                   status == 1 and "a unit of a parse build does not parse" in output
+                   and "tests selected:" not in output
+                   and (fake.build_dir / STATE_DIRECTORY / "state.json").read_bytes() == kept, output)
+        shutil.rmtree(parse_build)
 
         cmake.plant(fake.build_dir, cache={"CMAKE_HOME_DIRECTORY": str(fake.source_dir)})
         status, output = fake.call()
