@@ -32,10 +32,14 @@ Trace
 
 Calls
     The filter stops these calls:
-      * open, openat and openat2 with read access: an access mode that is not
-        O_WRONLY, and no O_PATH.  The filter lets a write-only open of open and
-        openat go through with no stop.  The flags of openat2 are in memory.
-        The launcher reads them, and it ignores a write-only open.
+      * open, openat and openat2 with read access or with O_PATH.  An access
+        mode that is not O_WRONLY gives read access.  The filter lets a
+        write-only open of open and openat go through with no stop.  The flags
+        of openat2 are in memory.  The launcher reads them, and it ignores a
+        write-only open.  An open with O_PATH reads no byte, but a later
+        openat can start at its directory, at the real path.  So the links on
+        the way must go into the read set at the first open.  The file doors
+        of the base open a directory this way (src/fixy/os/Fs.cpp).
       * execve and execveat: the program file of a process.
       * getdents and getdents64: the listing of a directory.  The launcher
         reads the directory from /proc/PID/fd of the caller.
@@ -196,8 +200,8 @@ def filter_program(architecture: Architecture) -> bytes:
     """Return the classic BPF program of the filter of the calls, as the bytes of its struct sock_filter array.
 
     The program lets each call of a different architecture go through.  For open and openat, it lets a write-only
-    open and an open with O_PATH go through.  It stops each other call of the calls with RETURN_NOTIFY, and lets each
-    other call go through.  Complexity: linear in the number of traced calls.
+    open with no O_PATH go through.  It stops each other call of the calls with RETURN_NOTIFY, and lets each other
+    call go through.  Complexity: linear in the number of traced calls.
     """
     filtered = sorted(number for number, shape in architecture.calls.items() if shape.has_access_filter)
     plain = sorted(number for number, shape in architecture.calls.items() if not shape.has_access_filter)
@@ -216,7 +220,7 @@ def filter_program(architecture: Architecture) -> bytes:
         labels[f"flags {number}"] = len(code)
         code += [
             (BPF_LOAD_WORD, 0, 0, DATA_ARGUMENTS + 8 * architecture.calls[number].flags),
-            (BPF_JUMP_SET, "allow", 0, PATH_ONLY),
+            (BPF_JUMP_SET, "notify", 0, PATH_ONLY),
             (BPF_AND, 0, 0, ACCESS_MODE),
             (BPF_JUMP_EQUAL, "allow", "notify", WRITE_ONLY),
         ]
@@ -454,7 +458,7 @@ class Tracer:
         flags = arguments[shape.flags] if shape.flags >= 0 else 0
         if shape.in_memory:
             flags = int.from_bytes(self.memory(pid, arguments[shape.flags], 8) or bytes(8), "little")
-        if shape.kind == readset.READ and (flags & PATH_ONLY or flags & ACCESS_MODE == WRITE_ONLY):
+        if shape.kind == readset.READ and not flags & PATH_ONLY and flags & ACCESS_MODE == WRITE_ONLY:
             return None
         raw = self.text(pid, arguments[shape.path])
         if raw is None:

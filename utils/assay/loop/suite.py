@@ -79,7 +79,10 @@ Holes
     full round that left the test out, with the files that it changed.  The
     mark stays until the test passes or its inputs change, so a hole is a hole
     in each later round too.  The run of the base runs the test with --all, so
-    a pass with the same inputs does not hide that the base is red too.
+    a pass with the same inputs does not hide that the base is red too.  A
+    test is never called a hole when a test of its DEPENDS runs too, because
+    the plan cannot know what that test writes, and the run of the base still
+    clears a request that is not the cause.
 
 State
     STATE_FILE of the work directory of the gate holds the time, the commit

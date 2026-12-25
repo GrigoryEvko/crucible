@@ -2801,6 +2801,14 @@ def traced_cases(ctest: str, expect: Callable[[str, bool, str], None]) -> None:
                "script test that reads a file of the build tree", skipped_tests(build_dir) == ["script_source"], output)
 
 
+# The programs of two planted tests that open a directory with O_PATH, and then a file of it.  The first one uses openat.
+# The second one uses openat2, as the file doors of the base do, with the flags of the open in memory.
+PATH_OPENAT = "import os, sys; way = os.open(sys.argv[1], os.O_PATH); "
+PATH_OPENAT2 = ("import ctypes, os, struct, sys; how = struct.pack('QQQ', os.O_PATH, 0, 0); "
+                "way = ctypes.CDLL(None).syscall(437, -100, os.fsencode(sys.argv[1]), how, 24); ")
+PATH_READ = "sys.exit(os.read(os.open('name.txt', os.O_RDONLY, dir_fd=way), 3) != b'one')"
+
+
 def sight_cases(ctest: str, expect: Callable[[str, bool, str], None]) -> None:
     """Check which changes a skip sees (the sight of assay.loop.suite), with one traced script test for each kind of
     input.
@@ -2827,7 +2835,7 @@ def sight_cases(ctest: str, expect: Callable[[str, bool, str], None]) -> None:
             (targets / f"{word}.txt").write_text(f"{word}\n")
             (targets / word / "name.txt").write_text(f"{word}\n")
         (data / "source.txt").write_text("one\n")
-        linked = {links / "file": ".txt", links / "folder": "", links / "entered": ""}
+        linked = {links / "file": ".txt", **{links / name: "" for name in ("folder", "entered", "path", "path2")}}
         for link, end in linked.items():
             link.symlink_to(f"../targets/one{end}")
         cmake.cache_file(build_dir).write_text("")
@@ -2847,6 +2855,8 @@ def sight_cases(ctest: str, expect: Callable[[str, bool, str], None]) -> None:
             "link_of_file": 'read -r line < "${0%/*}/links/file"; test "$line" = one',
             "link_of_folder": 'read -r line < "${0%/*}/links/folder/name.txt"; test "$line" = one',
             "link_entered": 'cd "${0%/*}/links/entered" && read -r line < name.txt && test "$line" = one',
+            "link_openat": f'"{sys.executable}" -S -c "{PATH_OPENAT}{PATH_READ}" ' + '"${0%/*}/links/path"',
+            "link_openat2": f'"{sys.executable}" -S -c "{PATH_OPENAT2}{PATH_READ}" ' + '"${0%/*}/links/path2"',
             "writer": 'cat "${0%/*}/source.txt" > "${0%/*}/written.txt"',
             "reader": 'read -r line < "${0%/*}/written.txt"; test "$line" = one',
             "probe": '! test -e "${0%/*}/probed/file.txt"',
@@ -2862,7 +2872,7 @@ def sight_cases(ctest: str, expect: Callable[[str, bool, str], None]) -> None:
             + f'set_tests_properties([=[reader]=] PROPERTIES {DEPENDS_PROPERTY} "writer")\n')
         # Each test that a skip sees and that is red after the change of its input.
         seen = {"open_of_absent_file", "listing", "tool", "mode", "link_of_file", "link_of_folder", "link_entered",
-                "reader"}
+                "link_openat", "link_openat2", "reader"}
         status, output = call_script(build_dir)
         if not (build_dir / "test-records" / f"probe{readset.SUFFIX}").is_file():
             check_report.write_line("loop test --self-test: note: the host refused the filter of the trace, so the "
