@@ -1229,8 +1229,11 @@ set(CRUCIBLE_REFUSAL_STOP_REGEX
 # One glob finds the source of each fixture, and the variable of its name
 # holds its path.  A name with two files gets a list of two, and its
 # registration refuses it.  On 2026-10-18, a glob for each of the 697
-# registrations made each configure 0.75 s longer.
-file(GLOB _crucible_neg_sources LIST_DIRECTORIES false "${CMAKE_CURRENT_SOURCE_DIR}/*_neg/*.cpp")
+# registrations made each configure 0.75 s longer.  With CONFIGURE_DEPENDS,
+# each build looks for a new or a removed file and then configures again.  So
+# the build of a change with an unregistered fixture stops at the check of
+# the registrations below.
+file(GLOB _crucible_neg_sources CONFIGURE_DEPENDS LIST_DIRECTORIES false "${CMAKE_CURRENT_SOURCE_DIR}/*_neg/*.cpp")
 foreach(_crucible_neg_source IN LISTS _crucible_neg_sources)
   get_filename_component(_crucible_neg_name "${_crucible_neg_source}" NAME_WLE)
   list(APPEND _crucible_neg_source_${_crucible_neg_name} "${_crucible_neg_source}")
@@ -5998,9 +6001,8 @@ crucible_neg_compile_test(neg_cipher_open_rejects_read_root_key
 
 # Each fixture file under test/*_neg/ has a registration above.  A file with
 # no registration never compiles, so the gate that it names has no witness.
-file(GLOB neg_fixture_sources LIST_DIRECTORIES false "${CMAKE_CURRENT_SOURCE_DIR}/*_neg/*.cpp")
 get_property(neg_registered_sources DIRECTORY PROPERTY CRUCIBLE_NEG_REGISTERED_SOURCES)
-set(neg_unregistered_sources ${neg_fixture_sources})
+set(neg_unregistered_sources ${_crucible_neg_sources})
 if(neg_registered_sources)
   list(REMOVE_ITEM neg_unregistered_sources ${neg_registered_sources})
 endif()
@@ -6480,7 +6482,8 @@ foreach(_assay_test core.test_rows core.test_registry core.test_ledger core.test
         core.test_jobserver core.test_digests core.test_scratch core.test_meter core.test_cells
         guard.engines.buildsys.test_runner
         guard.engines.buildsys.test_planted guard.engines.buildsys.test_held guard.engines.buildsys.test_cost_totals
-        guard.engines.buildsys.test_reconfigure_noop guard.engines.buildsys.test_cell_budgets
+        guard.engines.buildsys.test_reconfigure_noop guard.engines.buildsys.test_configure_inputs
+        guard.engines.buildsys.test_cell_budgets
         readers.test_compdb readers.test_python
         readers.test_tool_reports readers.test_bench
         readers.test_sections readers.test_prose

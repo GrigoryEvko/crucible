@@ -62,9 +62,11 @@ option(CRUCIBLE_HAVE_BPF
 # Stop the configure when the BPF compiler does not have the patch 0014: the
 # line information of the object of the probe must name the probe through
 # the map of the source root.  The probe reads no header.  Its object goes in
-# CMakeFiles of the build directory, and the function removes it.
+# CMakeFiles of the build directory, and the function removes it.  Only the
+# process of the probe reads it, so the configure names it as its input.
 function(_crucible_probe_bpf_line_prefix_map compiler)
   set(probe "${CMAKE_SOURCE_DIR}/cmake/probes/bpf_line_prefix_map.c")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${probe}")
   set(object "${CMAKE_BINARY_DIR}/CMakeFiles/bpf_line_prefix_map.o")
   execute_process(
     COMMAND "${compiler}" -O2 -gbtf -mcpu=v3 "-fdebug-prefix-map=${CMAKE_SOURCE_DIR}=." -c "${probe}" -o "${object}"

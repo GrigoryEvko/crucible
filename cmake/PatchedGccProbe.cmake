@@ -43,12 +43,15 @@ endfunction()
 
 # Compile PROBE (a file in cmake/probes/) with CXX and each argument after
 # OUTPUT_VAR.  Set EXIT_VAR to the exit status and OUTPUT_VAR to the
-# diagnostics.  The probe file is the last argument of the compiler.
+# diagnostics.  The probe file is the last argument of the compiler.  Only
+# this process reads the file, so the configure names it as its input.
 function(crucible_compile_gcc_probe cxx probe exit_var output_var)
+  set(source "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/probes/${probe}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
   execute_process(
     COMMAND "${CMAKE_COMMAND}" -E env LC_ALL=C
             "${cxx}" -std=c++26 -fcontracts -fdiagnostics-color=never ${ARGN}
-            "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/probes/${probe}"
+            "${source}"
     RESULT_VARIABLE exit_code
     OUTPUT_VARIABLE probe_output
     ERROR_VARIABLE probe_output)
