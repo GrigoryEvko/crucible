@@ -1,7 +1,7 @@
 """loop cells — measure each cell of the allocator in a build, and write the record of the build.
 
 Usage
-    loop cells BUILD_DIR [-j N] [--runs N] [--program PATH] [--cell NAME]...
+    loop cells BUILD_DIR [-j N] [--runs N] [--program PATH] [--cell NAME]... [--fresh]
 
     The command runs the program bench_alloc_cells of the build with
     `--cell NAME --counts`, some times for each cell.  It writes the values
@@ -46,6 +46,28 @@ The page faults
     not stand after the last pass gets a line with its counts, and the last
     line of the command gives the number of these cells.
 
+The kept record
+    The gate keeps the record of each green round in the cache STORE_NAME
+    (keep_record()), so no request writes one.  The key is the digest of the
+    parts of the program that the kernel loads (loaded_digest()), and the facts
+    of the host and of the tool that can change a value (host_facts()).  A
+    changed comment gives the same key.  A moved line can give another one,
+    because a contract holds its line in the code.
+
+    A program with a kept record needs no run, and the rules judge that record
+    against the rows of the tree.  Else each cell runs one time first, and a
+    cell that agrees with the last kept record of the host keeps the values of
+    that record (agreeing_cells() of assay.core.cells).  Each other cell gets
+    all its runs.  No cell is left out, because only a run shows that a change
+    does not reach it.  With --fresh, --program or --cell, or with the caches
+    off, the command reads no kept record.
+
+An exact loss
+    When the build holds an earlier record of the same program, the new record
+    keeps each larger value of an exact kind.  The gate runs a red test one
+    more time alone, and a loss that shows only in some runs would then look
+    like a flaky test.  The gate removes the record at the start of a round.
+
 The room
     The values do not follow the load of the host, so cells run side by side.
       * The slots.  A cell takes one slot of a jobserver for each of its
@@ -61,8 +83,8 @@ The room
     short one.
 
 The record
-    The command removes the earlier record before the first run.  A record
-    then never holds the values of an earlier program.  The command writes the
+    The command removes the earlier record before the first run, so a record
+    never holds the values of an earlier program.  The command writes the
     record also when a cell failed, because a judge must see the failure.
     It takes the digest of the program before the list and again after the
     last run.  When the two differ, a build replaced the program in the middle,
@@ -81,7 +103,9 @@ when a signal stopped the command.
 Complexity: one process for each cell and run.
 """
 
+import argparse
 import contextlib
+import hashlib
 import json
 import os
 import signal
@@ -89,16 +113,17 @@ import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent import futures
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from assay.core import cache, cli, jobserver, paths, proc
 from assay.core import cells as cell_record
-from assay.core import cli, jobserver, paths, proc
 from assay.core import ledger as rule_ledger
 from assay.core import meter as cost_meter
 from assay.core import report as check_report
 from assay.core.exit import ExitCode
 from assay.loop import heavy
+from assay.readers import elf
 
 PROGRAM = Path("bench") / "bench_alloc_cells"
 # The start of each command: the program then gets the same addresses in each run (a run).
@@ -113,6 +138,14 @@ CALM_S = 0.25
 CALM_LIMIT_S = 15.0
 # The rule whose ledger holds the row of the page faults of each cell.
 FAULT_RULE = "alloc-work"
+# The cache of the kept records, and the files of the tool that measures (the kept record).
+STORE_NAME = "alloc-cells"
+TOOL_FILES = ("utils/assay/loop/cells.py", "utils/assay/core/cells.py")
+# The section of a program that holds the identity of its build, and the files of the kernel that tell the size of the
+# last cache and the mode of the large pages (the kept record).
+BUILD_ID_SECTION = ".note.gnu.build-id"
+LAST_CACHE = Path("/sys/devices/system/cpu/cpu0/cache/index3/size")
+LARGE_PAGES = Path("/sys/kernel/mm/transparent_hugepage/enabled")
 # The exit code of the program for a cell that the host cannot run.
 SKIPPED = 77
 # The part of the available memory that the cells of one moment can take, and the room of a host that gives no count.
@@ -363,10 +396,130 @@ def merged(program: str, runs: int, outcomes: Sequence[Outcome]) -> cell_record.
     return cell_record.Cells(program, runs, values, notes, only_skipped, failed)
 
 
+def loaded_digest(program: Path) -> str:
+    """Return the digest of the parts of a program that the kernel loads: its code and its data (the kept record).
+
+    The debug information and the identity of the build are not in it.  A file that is no ELF file gives the digest of
+    all its bytes.
+
+    Raises:
+        OSError: If the file cannot be read
+        elf.ElfError: If the ELF file is damaged
+    """
+    if not elf.is_elf(program):
+        return cell_record.digest_of(program)
+    digest = hashlib.sha256()
+    with elf.mapped(program) as member:
+        for section in member.sections():
+            if section.flags & elf.SHF_ALLOC and section.name != BUILD_ID_SECTION:
+                digest.update(f"{section.name} {section.address} {section.size}\n".encode())
+                if section.kind != elf.SHT_NOBITS:
+                    digest.update(member.data(section))
+    return digest.hexdigest()
+
+
+def host_facts(root: Path) -> list[str]:
+    """Return what can change a value with no change of the program (the kept record): the tool of a tree, the kernel,
+    the processor and its last cache, the mode of the large pages, and the C library.
+
+    Raises:
+        OSError: If a file of the tool or the C library cannot be read
+    """
+    tool = [cell_record.digest_of(root / name) for name in TOOL_FILES]
+    model = {line for line in read_fact(Path("/proc/cpuinfo")).splitlines() if line.startswith("model name")}
+    maps = read_fact(Path("/proc/self/maps")).splitlines()
+    libraries = sorted({line.split()[-1] for line in maps if "/libc.so" in line})
+    return [
+        str(cell_record.FORMAT),
+        *tool,
+        os.uname().release,
+        *sorted(model),
+        *(read_fact(path) for path in (LAST_CACHE, LARGE_PAGES)),
+        *(cell_record.digest_of(Path(name)) for name in libraries),
+    ]
+
+
+def read_fact(path: Path) -> str:
+    """Return the text of a file of the kernel, or no text for a host that has no such file."""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def kept_builds(program: Path, root: Path) -> tuple[Path, Path] | None:
+    """Return the directory of the kept record of a program, and the one of the last kept record, for the same host and
+    the tool of a tree.
+
+    The result is None when the caches are off (the kept record).
+
+    Raises:
+        OSError: If the program cannot be read
+        elf.ElfError: If the program is damaged
+    """
+    store = cache.cache_root(STORE_NAME)
+    if store is None:
+        return None
+    facts = host_facts(root)
+    exact, last = (
+        store / hashlib.sha256(json.dumps(key).encode()).hexdigest()
+        for key in ([*facts, loaded_digest(program)], facts)
+    )
+    return exact, last
+
+
+def read_kept(directory: Path, runs: int) -> cell_record.Cells | None:
+    """Return a kept record with at least `runs` runs of each cell, or None (the kept record).
+
+    The read gives the record the time of its last use, which the limits of the cache read.
+    """
+    try:
+        kept = cell_record.read_record(directory)
+        if kept is None or kept.runs < runs:
+            return None
+        os.utime(cell_record.record_path(directory))
+    except cell_record.CellError, OSError:
+        return None
+    return kept
+
+
+def keep_record(build: Path, root: Path) -> bool:
+    """Keep the record of a build of a tree for later programs, and tell if it is whole (the kept record).
+
+    Only the gate calls this function, after a green round.  A record with a failed cell, a skipped cell or a count that
+    does not stand is not kept.
+
+    Raises:
+        OSError: If the store cannot be written
+        cell_record.CellError: If the record does not read
+        elf.ElfError: If the program is damaged
+    """
+    record = cell_record.read_record(build)
+    builds = kept_builds(build / PROGRAM, root)
+    if record is None or builds is None or record.failed or record.skipped:
+        return False
+    if cell_record.unsettled(record, read_fault_rows(root)):
+        return False
+    for directory in builds:
+        directory.mkdir(parents=True, exist_ok=True)
+        cell_record.write_record(directory, record)
+    cache.hold_bound(builds[0].parent, cache.LIMITS[STORE_NAME])
+    return True
+
+
 def measure(
-    program: Path, digest: str, cells: Sequence[Cell], runs: int, jobs: int, rows: Mapping[str, float]
+    program: Path,
+    digest: str,
+    cells: Sequence[Cell],
+    runs: int,
+    jobs: int,
+    rows: Mapping[str, float],
+    kept: cell_record.Cells | None = None,
 ) -> cell_record.Cells:
     """Run each cell `runs` times in the room, the longest first, and join the runs (the room).
+
+    With a kept record, each of its cells runs one time first.  A cell that agrees with it keeps its values, and each
+    other cell gets its other runs (the kept record).
 
     Complexity: one process for each cell and run, one more for each skipped run, and at most SETTLE_PASSES more for
     each run beside a compaction.
@@ -378,6 +531,7 @@ def measure(
         runs: The count of the runs of each cell
         jobs: The most cells at one time
         rows: The page faults of the row of each cell that has one
+        kept: The last kept record of this host, or None to give each cell all its runs
 
     Raises:
         cell_record.CellError: If the program is a different file after the last run (the record)
@@ -385,7 +539,9 @@ def measure(
         OSError: If the program or the pool cannot be read
     """
     ordered = sorted(cells, key=lambda cell: (-cell.seconds, -cell.size, cell.name))
-    each_run = [cell for cell in ordered for _ in range(runs)]
+    known = frozenset(kept.values) if kept is not None else frozenset()
+    agreed: frozenset[str] = frozenset()
+    each_run = [cell for cell in ordered for _ in range(1 if cell.name in known else runs)]
     available = heavy.available_gb()
     room = Room(int((UNKNOWN_GB if available is None else available) * MEMORY_SHARE * heavy.BYTES_PER_GB))
     stop = threading.Event()
@@ -404,11 +560,20 @@ def measure(
                     line = f"{outcome.cell} skipped one run, and a second run gave its values: {outcomes[index].skip}"
                     check_report.write_line(f"loop cells: {line}", is_error=True)
                 outcomes[index] = outcome
+            if kept is not None:
+                record = merged(digest, runs, outcomes)
+                agreed = cell_record.agreeing_cells(record, kept)
+                other = [cell for cell in ordered if cell.name in known & record.values.keys() - agreed]
+                line = f"{len(agreed)} cells agree with the kept record in one run, and {len(other)} cells do not"
+                check_report.write_line(f"loop cells: {line}", is_error=True)
+                more = pool.map(job, [cell for cell in other for _ in range(runs - 1)])
+                outcomes += [outcome for outcome in more if not outcome.skip]
             for _ in range(SETTLE_PASSES):
                 record = merged(digest, runs, outcomes)
                 calm = {
                     name: record.values[name].get(cell_record.COMPACTED, ()).count(0)
                     for name in cell_record.unsettled(record, rows)
+                    if name not in agreed
                 }
                 again = [cell for cell in ordered for _ in range(runs - calm.get(cell.name, runs))]
                 if not again:
@@ -424,7 +589,42 @@ def measure(
             raise
     if cell_record.digest_of(program) != digest:
         raise cell_record.CellError(f"{program} changed while its cells ran.  Measure the cells again")
-    return merged(digest, runs, outcomes)
+    found = merged(digest, runs, outcomes)
+    return found if kept is None else cell_record.with_kept(found, kept, agreed)
+
+
+def read_earlier(build: Path, digest: str) -> cell_record.Cells | None:
+    """Return the record that a build holds when it measures the present program, and else None (an exact loss)."""
+    try:
+        earlier = cell_record.read_record(build)
+    except cell_record.CellError:
+        return None
+    return earlier if earlier is not None and earlier.program == digest else None
+
+
+def measure_build(build: Path, digest: str, cells: Sequence[Cell], options: argparse.Namespace) -> cell_record.Cells:
+    """Return the record of each cell of the program of a build, from the kept record when it is there.
+
+    The record also holds each exact loss of an earlier record of the same program in the build.  So only a new round of
+    the gate, which removes the record, starts with none.
+
+    Raises:
+        cell_record.CellError: If the program is a different file after the last run (the record)
+        jobserver.JobserverError: If the jobserver of the slots cannot be used
+        OSError: If the program, the pool or the store cannot be read
+    """
+    program, rows = options.program or build / PROGRAM, read_fault_rows(paths.REPO_ROOT)
+    earlier = read_earlier(build, digest)
+    cell_record.record_path(build).unlink(missing_ok=True)
+    builds = None if options.is_fresh or options.program else kept_builds(program, paths.REPO_ROOT)
+    kept = read_kept(builds[0], options.runs) if builds is not None else None
+    if kept is not None and kept.values.keys() == {cell.name for cell in cells}:
+        check_report.write_line("loop cells: the program is known, so its kept record stands with no run")
+        found = replace(kept, program=digest)
+    else:
+        last = read_kept(builds[1], options.runs) if builds is not None else None
+        found = measure(program, digest, cells, options.runs, options.jobs, rows, last)
+    return found if earlier is None else cell_record.with_earlier_losses(found, earlier)
 
 
 def value_lines(cells: cell_record.Cells) -> list[str]:
@@ -458,6 +658,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--runs", type=int, default=RUNS, metavar="N", help=f"the runs of each cell; preset {RUNS}")
     parser.add_argument("--program", type=Path, metavar="PATH", help=f"the program; preset BUILD_DIR/{PROGRAM}")
     parser.add_argument("--cell", dest="names", action="append", default=[], metavar="NAME", help="only this cell")
+    parser.add_argument("--fresh", dest="is_fresh", action="store_true", help="read no kept record")
     options = parser.parse_args(argv)
     build: Path = options.build_dir.resolve()
     program: Path = (options.program or build / PROGRAM).resolve()
@@ -470,9 +671,9 @@ def main(argv: list[str]) -> int:
     started, rows = time.monotonic(), read_fault_rows(paths.REPO_ROOT)
     try:
         with heavy.stop_signals_handled(signal.default_int_handler):
-            if not options.names:
-                cell_record.record_path(build).unlink(missing_ok=True)
             digest = cell_record.digest_of(program)
+            if not options.names and read_earlier(build, digest) is None:
+                cell_record.record_path(build).unlink(missing_ok=True)
             cells = read_list(program)
             unknown = sorted(set(options.names) - {cell.name for cell in cells})
             if unknown:
@@ -482,12 +683,12 @@ def main(argv: list[str]) -> int:
                 found = measure(program, digest, named, options.runs, options.jobs, rows)
                 check_report.write_line("\n".join(value_lines(found)))
             else:
-                found = measure(program, digest, cells, options.runs, options.jobs, rows)
+                found = measure_build(build, digest, cells, options)
                 cell_record.write_record(build, found)
     except KeyboardInterrupt:
         check_report.write_line("loop cells: a signal stopped the command.  Its programs ended first", is_error=True)
         return heavy.SIGNAL_EXIT_BASE + signal.SIGINT
-    except (cell_record.CellError, jobserver.JobserverError, proc.ToolFailed, OSError) as problem:
+    except (cell_record.CellError, elf.ElfError, jobserver.JobserverError, proc.ToolFailed, OSError) as problem:
         check_report.write_line(f"loop cells: {problem}", is_error=True)
         return ExitCode.FINDINGS
     moved = cell_record.unsettled(found, rows)

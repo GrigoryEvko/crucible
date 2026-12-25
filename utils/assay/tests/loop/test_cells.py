@@ -21,16 +21,18 @@ import sys
 import tempfile
 import threading
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from unittest import mock
 
+from assay.core import cache_root, jobserver, paths, proc, testing
 from assay.core import cells as cell_record
-from assay.core import jobserver, paths, proc, testing
 from assay.core import ledger as rule_ledger
 from assay.core import meter as cost_meter
 from assay.core.exit import ExitCode
 from assay.loop import cells, heavy
+from assay.readers import elf
 
 # The word of /proc/self/personality of a process with fixed addresses (ADDR_NO_RANDOMIZE of <linux/personality.h>).
 FIXED_ADDRESSES = 0x0040000
@@ -114,7 +116,7 @@ def planted_build(text: str = program_of(*FAMILIES), jobs: int = 3) -> Iterator[
     """Give a build directory with a planted program, and a jobserver of `jobs` slots in MAKEFLAGS, for the block.
 
     The file vmstat of the build takes the place of the counters of the kernel, so no compaction of the host changes a
-    case.
+    case.  The caches are in the build, so no case reads or writes a kept record of the host.
     """
     with tempfile.TemporaryDirectory() as scratch, jobserver.serving(jobs) as server:
         build = Path(scratch)
@@ -123,6 +125,7 @@ def planted_build(text: str = program_of(*FAMILIES), jobs: int = 3) -> Iterator[
         (build / "vmstat").write_text("nr_free_pages 9\ncompact_isolated 64\n", encoding="ascii")
         with (
             testing.environment_variable(jobserver.VARIABLE, server.makeflags),
+            testing.environment_variable(cache_root.ROOT_VARIABLE, str(build / "caches")),
             mock.patch.object(cells, "VMSTAT", build / "vmstat"),
             mock.patch.object(cells, "CALM_S", 0.01),
         ):
@@ -299,6 +302,101 @@ def fault_cases(expect: testing.Expect) -> None:
     with planted_build() as build:
         (build / "vmstat").write_text("nr_free_pages 9\n", encoding="ascii")
         expect("a kernel with no counter of a compaction gives 0 pages", cells.compacted_pages() == 0)
+
+
+def kept_cases(expect: testing.Expect) -> None:
+    """Check the runs of a known program and of a changed one, and which record the gate keeps (the kept record)."""
+    text = program_of("steady", "other")
+    with planted_build(text) as build:
+        program = build / cells.PROGRAM
+
+        def measured(*words: str) -> tuple[cell_record.Cells | None, str, list[int]]:
+            """Measure the build with no earlier record, and return the record, the output and the runs of each cell."""
+            cell_record.record_path(build).unlink(missing_ok=True)
+            before = [len(list((build / "bench").glob(f"{family}.*"))) for family in ("steady", "other")]
+            _, said = testing.captured(lambda: cells.main([str(build), *words]))
+            after = [len(list((build / "bench").glob(f"{family}.*"))) for family in ("steady", "other")]
+            return cell_record.read_record(build), said, [new - old for old, new in zip(before, after, strict=True)]
+
+        first, _, runs = measured()
+        expect("a program with no kept record gets three runs of each cell", runs == [3, 3] and first is not None)
+        expect("a whole record is kept", cells.keep_record(build, paths.REPO_ROOT))
+        again, said, runs = measured()
+        expect("a known program runs no cell, and its record is the same", runs == [0, 0] and again == first)
+        expect("one line tells that the program is known", "the program is known" in said)
+        _, _, runs = measured("--fresh")
+        expect("--fresh reads no kept record", runs == [3, 3])
+        change = 'if family == "other":\n    work["take_instructions"] = 40\nline = '
+        testing.planted_program(build / "bench", program.name, text.replace("\nline = ", f"\n{change}"))
+        found, said, runs = measured()
+        take = "work.take-instructions"
+        expect(
+            "a changed program runs each cell one time, and only a cell that differs runs three times",
+            runs == [1, 3] and "1 cells agree with the kept record in one run, and 1 cells do not" in said,
+        )
+        expect(
+            "the record then holds three runs of each cell and the digest of the present program",
+            found is not None
+            and found.program == cell_record.digest_of(program)
+            and found.values["steady/1KiB/1KiB/1t"][take] == (28.5, 28.5, 28.5)
+            and found.values["other/1KiB/1KiB/1t"][take] == (40, 40, 40),
+        )
+        builds = cells.kept_builds(program, paths.REPO_ROOT)
+        assert builds is not None
+        cell_record.record_path(builds[1]).write_text("damaged", encoding="utf-8")
+        _, _, runs = measured()
+        expect("a damaged kept record is no kept record", runs == [3, 3])
+        with testing.environment_variable(cache_root.ROOT_VARIABLE, "off"):
+            _, _, runs = measured()
+            expect("with the caches off, each cell gets three runs", runs == [3, 3])
+            expect("with the caches off, no record is kept", not cells.keep_record(build, paths.REPO_ROOT))
+    for family in ("skipped", "failed", "restless"):
+        with planted_build(program_of("steady", family)) as build:
+            testing.captured(partial(cells.main, [str(build), "-j", "1"]))
+            expect(f"a record with a {family} cell is not kept", not cells.keep_record(build, paths.REPO_ROOT))
+
+
+def digest_cases(expect: testing.Expect) -> None:
+    """Check that the key of a program holds only what the kernel loads (the kept record)."""
+    code = elf.Planted(".text", b"code", flags=elf.SHF_ALLOC | elf.SHF_EXECINSTR)
+    plants = {
+        "first": [code, elf.Planted(cells.BUILD_ID_SECTION, b"one", flags=elf.SHF_ALLOC), elf.Planted(".debug", b"a")],
+        "debug": [code, elf.Planted(cells.BUILD_ID_SECTION, b"two", flags=elf.SHF_ALLOC), elf.Planted(".debug", b"b")],
+        "code": [elf.Planted(".text", b"node", flags=elf.SHF_ALLOC | elf.SHF_EXECINSTR)],
+        "zeros": [code, elf.Planted(".bss", kind=elf.SHT_NOBITS, flags=elf.SHF_ALLOC, size=64)],
+    }
+    with tempfile.TemporaryDirectory() as scratch:
+        digests = {}
+        for name, sections in plants.items():
+            (Path(scratch) / name).write_bytes(elf.make_file(sections))
+            digests[name] = cells.loaded_digest(Path(scratch) / name)
+        expect(
+            "other debug information and another build id give the same digest", digests["first"] == digests["debug"]
+        )
+        expect("other code gives another digest", digests["code"] != digests["first"])
+        expect("a section with no bytes in the file counts", digests["zeros"] != digests["first"])
+        (Path(scratch) / "script").write_text("#!/bin/sh\n", encoding="utf-8")
+        script = Path(scratch) / "script"
+        expect("a file that is no ELF file counts whole", cells.loaded_digest(script) == cell_record.digest_of(script))
+
+
+def loss_cases(expect: testing.Expect) -> None:
+    """Check that a second call keeps an exact loss of the same program (an exact loss)."""
+    name = "steady/1KiB/1KiB/1t"
+    with planted_build(program_of("steady")) as build:
+        testing.captured(lambda: cells.main([str(build)]))
+        found = cell_record.read_record(build)
+        assert found is not None
+        for program, runs in ((found.program, (4096, 4096, 4096, 8192)), ("0" * 64, (4096, 4096, 4096))):
+            kinds = {**found.values[name], "memory.peak": (4096, 8192, 4096)}
+            cell_record.write_record(build, replace(found, program=program, values={name: kinds}))
+            testing.captured(lambda: cells.main([str(build)]))
+            again = cell_record.read_record(build)
+            owner = "the same program" if program == found.program else "another program"
+            expect(
+                f"after an earlier loss of {owner}, the peaks are {runs}",
+                again is not None and again.values[name]["memory.peak"] == runs,
+            )
 
 
 def program_cases(expect: testing.Expect) -> None:
@@ -510,6 +608,9 @@ def main(argv: list[str]) -> int:
         list_cases,
         state_cases,
         fault_cases,
+        kept_cases,
+        digest_cases,
+        loss_cases,
         program_cases,
         stop_cases,
         call_cases,

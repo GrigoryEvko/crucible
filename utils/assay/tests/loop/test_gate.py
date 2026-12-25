@@ -53,6 +53,7 @@ from assay.core import cells as cell_record
 from assay.core import git, paths, proc, testing
 from assay.core import ledger as rule_ledger
 from assay.core import registry as rule_registry
+from assay.loop import cells as cell_command
 from assay.loop import gate, heavy, syntax
 from assay.loop import inputs as guard_inputs
 from assay.readers import cmake as cmake_reader
@@ -2563,7 +2564,11 @@ def cell_write_cases(expect: testing.Expect) -> None:
         cell_record.record_path(build).rename(build / "cells.txt")
         (build / "alloc-memory.txt").write_text(better, encoding="utf-8")
         (build / "alloc-work.txt").write_text(first, encoding="utf-8")
-        verdict, printed = testing.captured(lambda: planted.check(candidate, False))
+        with mock.patch.object(cell_command, "keep_record", return_value=True) as keep:
+            verdict, printed = testing.captured(lambda: planted.check(candidate, False))
+        expect(
+            "a green round keeps the record of the build of the cells", keep.call_args_list == [mock.call(build, tree)]
+        )
         lines = ("alloc-memory: 1 new rows and 1 lower rows", "alloc-work: 1 new rows and 0 lower rows")
         landed = [git.show(root, verdict.final, path) for path in paths_of.values()] if verdict.final else []
         holds = (
@@ -2585,7 +2590,9 @@ def cell_write_cases(expect: testing.Expect) -> None:
         )
         (build / "alloc-memory.txt").write_text(base, encoding="utf-8")
         (build / "alloc-work.txt").write_text("fails", encoding="utf-8")
-        verdict, printed = testing.captured(lambda: planted.check(candidate, False))
+        with mock.patch.object(cell_command, "keep_record", return_value=True) as keep:
+            verdict, printed = testing.captured(lambda: planted.check(candidate, False))
+        expect("a round whose write fails keeps no record", not keep.called)
         holds = (
             verdict.is_accepted
             and len(verdict.lowered) == 1

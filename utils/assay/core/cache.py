@@ -182,6 +182,9 @@ LIMITS: dict[str, int] = {
     # one file of one 4 KB block.  On 2026-10-17, the entries of one tree held 1.6 MB.  Each change of a module adds one
     # entry.
     "python-shapes": 64 << 20,
+    # The kept records of the cells of the allocator (utils/assay/loop/cells.py), about 90 KB for each program that the
+    # gate measured.  The limit holds about 180 programs.
+    "alloc-cells": 16 << 20,
 }
 # The bytes on the disk of one entry of the cost store.  An entry holds approximately 200 bytes, and the file system
 # gives each file one block of 4 KB.

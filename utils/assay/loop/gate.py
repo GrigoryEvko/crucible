@@ -758,10 +758,11 @@ Write of the cells
     of that build measures the cells, and the tests of the two rules judge
     the record.  They require that test as a fixture of ctest, so each run of
     a rule comes after a measure in the same call.  A round starts with no
-    record, because the gate removes the one of the round before it.  So a
-    round measures again when no object changes, because the kernel and the
-    processor of the host change the values too.  A change that no build of
-    that configuration reads runs no test there, and it measures nothing.
+    record, because the gate removes the one of the round before it.  A program
+    that a green round measured on the same host gives its kept record with no
+    run (the kept record of assay.loop.cells).  The gate alone keeps a record,
+    outside the tree of the request.  A change that no build of that
+    configuration reads runs no test there, and it measures nothing.
     The round names each cell whose page faults do not stand, with their
     count (unsettled_lines()).
 
@@ -935,6 +936,7 @@ from assay.loop import cells as cell_command
 from assay.loop import inputs as guard_inputs
 from assay.readers import cmake as cmake_reader
 from assay.readers import ctest as ctest_reader
+from assay.readers import elf as elf_reader
 from assay.readers import ninja as ninja_reader
 from assay.setup import pins as cmake_pin
 
@@ -3718,13 +3720,15 @@ class Step:
         """Write the rows of the new and of the better cells of the allocator, and give a line for each changed ledger.
 
         `built` holds the configurations that the round built with no problem.  With no build of CELLS, or with no record
-        in it, the gate writes nothing (the write of the cells).  Complexity: one write for each of the two rules.
+        in it, the gate writes nothing (the write of the cells).  When the two writes end well, the gate keeps the record
+        for later programs.  Complexity: one write for each of the two rules.
         """
         tree = self.gate.tree
         build = build_directory(tree, CELLS)
         if CELLS.name not in built or not cell_record.record_path(build).is_file():
             return ()
         lines: list[str] = []
+        is_good = True
         with self.leased() as share:
             for rule in sorted(cell_budgets.RULES):
                 path, log = tree / rule_ledger.shown_path(rule), f"write-{rule}.log"
@@ -3733,11 +3737,17 @@ class Step:
                 status = self.run_logged(command, log, share, proc.TOOL_S)
                 if status != ExitCode.OK:
                     lines.append(f"the write of {rule} exits {status} and writes no row, see {self.gate.logs / log}")
+                    is_good = False
                     continue
                 after = ledger_values(path.read_text(encoding="utf-8")) if path.is_file() else {}
                 lowered = sum(1 for key, value in before.items() if after.get(key, value) != value)
                 if after != before:
                     lines.append(f"{rule}: {len(after) - len(before)} new rows and {lowered} lower rows")
+        try:
+            if is_good:
+                cell_command.keep_record(build, tree)
+        except (cell_record.CellError, elf_reader.ElfError, OSError) as problem:
+            lines.append(f"the record of the cells is not kept, so the next round measures each cell: {problem}")
         return tuple(lines)
 
     def ratchet_rows(self, outcomes: Sequence[Outcome], counted: Sequence[str]) -> tuple[str, ...]:
