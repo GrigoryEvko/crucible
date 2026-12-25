@@ -2,7 +2,11 @@
 
 // A job whose type a pool erases, so a thief on another thread can run it.
 //
-//   slot.bind(body)   binds the job of the slot to body, which takes an Arg
+//   frame.publish(key, body, control)
+//                     binds the job of the slot of a frame of a pool to body,
+//                     which takes an Arg (JobFrame of
+//                     fixy/concurrent/WorkerPool.h)
+//   shared.bind(body) binds the job of a grain loop to body
 //   slot.run(arg)     calls body(arg)
 //
 // The two routes
@@ -92,8 +96,8 @@ inline constexpr ::foundation::closure::DoorPolicy pool_grain_policy{
 // A body of an erased job: it takes an Arg by reference, does not throw,
 // gives no value, which the thunk of the job would drop, and passes the
 // closure check of a half of a join.  The check reads the body as an object that
-// ends with its one run.  The slot moves no body, so a door binds an object of its
-// own frame that nobody else reads, as join does.
+// ends with its one run.  The slot moves no body, so only the frame of a pool
+// binds it, and to a half that lives in the frame of the join (JobSlot below).
 template <class Body, class Arg>
 concept ErasableJobBody = ::foundation::linear::LentNothrowCall<Body&, Arg&>
                        && std::is_void_v<::foundation::linear::lent_result_t<Body&, Arg&>> && !std::is_const_v<Body>
@@ -104,6 +108,10 @@ class JobSlot;
 
 template <class Arg>
 class SharedJobSlot;
+
+// The frame of one depth of one worker of a pool (fixy/concurrent/WorkerPool.h).
+template <class Arg, class Owner>
+class JobFrame;
 
 // The job (the two routes).
 template <class Arg>
@@ -172,18 +180,24 @@ class JobSlot : ::foundation::Pinned<JobSlot<Arg>> {
 public:
     constexpr JobSlot() noexcept = default;
 
-    // The joiner: binds the job of its next frame to body (the one route).
-    // Complexity: O(1).
-    template <class Body>
-        requires ErasableJobBody<Body, Arg>
-    void bind(Body& body) noexcept {
-        job_.bind_(body);
-    }
-
     // The thief: runs the job with arg.
     void run(Arg& arg) const noexcept { job_.run(arg); }
 
 private:
+    template <class FrameArg, class Owner>
+    friend class JobFrame;
+
+    // The joiner: binds the job of its next frame to body (the two routes).  The
+    // slot calls the object of its binder, and that object can keep a borrow of
+    // its own frame in a member.  So the door is private: only a JobFrame calls
+    // it, with the key of the publisher, and join gives it a half that nobody
+    // reads after the run.  Complexity: O(1).
+    template <class Body>
+        requires ErasableJobBody<Body, Arg>
+    void bind_(Body& body) noexcept {
+        job_.bind_(body);
+    }
+
     ErasedJob<Arg> job_{};
 };
 

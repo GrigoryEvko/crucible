@@ -422,7 +422,7 @@ public:
         requires ErasableJobBody<Body, Arg>
     void publish(PublishKey const& /*key*/, Body& body, ::foundation::os::FpControlWord const& control) noexcept {
         thief_.store_release(kNoThief);
-        job_.bind(body);
+        job_.bind_(body);
         control_ = control;
     }
 

@@ -6921,12 +6921,14 @@ fixy_neg_compile_test(neg_concurrent_park_word_park_without_alloc
 fixy_test(test_pair_latch)
 set_tests_properties(test_pair_latch PROPERTIES PROCESSORS 2)
 
-# The bind of a slot of an erased job admits only a body that does not throw
-# and that passes the closure check of a body that runs beside others.  A job
-# lives in its slot, so it does not move.
-fixy_neg_compile_test(neg_erased_job_body_writes_a_plain_int
-  "no matching function for call to .*bind"
-  "ErasableJobBody")
+# Only the frame of a pool binds a job slot, because the slot calls the object of
+# its binder.  A job lives in its slot, so it does not move.
+fixy_neg_compile_test(neg_job_slot_binds_a_class_of_its_caller
+  "error: .void fixy::concurrent::JobSlot<Arg>::bind_\\(Body&\\) \\[with Body = KeepsNumber; Arg = Member\\]. is private within this context"
+  "fixy/concurrent/ErasedJob\\.h:[0-9]+:[0-9]+: note: declared private here")
+fixy_neg_compile_test(neg_job_slot_binds_a_lambda_of_its_caller
+  "error: .void fixy::concurrent::JobSlot<Arg>::bind_\\(Body&\\) \\[with Body = main\\(\\)::<lambda\\(Member&\\)>; Arg = Member\\]. is private within this context"
+  "fixy/concurrent/ErasedJob\\.h:[0-9]+:[0-9]+: note: declared private here")
 fixy_neg_compile_test(neg_erased_job_moves_out_of_its_slot
   "use of deleted function .fixy::concurrent::ErasedJob<Arg>::ErasedJob\\(fixy::concurrent::ErasedJob<Arg>&&\\)"
   "a job lives in its slot")
@@ -7015,9 +7017,12 @@ fixy_neg_compile_test(neg_pool_worker_index_needs_nondet
 fixy_neg_compile_test(neg_task_scope_is_cancelled_needs_nondet
   "no matching function for call to .fixy::concurrent::TaskScope::is_cancelled\\(\\)"
   "candidate expects 1 argument, 0 provided")
-fixy_neg_compile_test(neg_erased_job_body_throws
-  "no matching function for call to .*bind"
-  "ErasableJobBody")
+fixy_neg_compile_test(neg_pool_join_far_half_throws
+  "no matching function for call to .*join"
+  "JoinBody")
+fixy_neg_compile_test(neg_pool_join_far_half_writes_a_plain_int
+  "static assertion failed: join: the body captures .written."
+  "a write through this reference that is not const races")
 
 # test_worker_pool runs the pool: joins over a fib tree, a loop that runs each
 # grain one time, a reduce with the same bits for 1 to 64 workers, a pool on
