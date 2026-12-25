@@ -17,8 +17,9 @@ What the reader gives
     command with shlex only when the caller asks, because a split of each of
     thousands of commands costs most of the time of a read.
     database_file(build_dir) gives the path of the file, for a check of its
-    stat fields.  plant() writes a planted database for a test, as rows or
-    as text.
+    stat fields.  root_archives() gives the archives of the libraries of the
+    root CMakeLists.txt, with no listing of the build.  plant() writes a
+    planted database for a test, as rows or as text.
 
 Errors
     CompdbError names the file and the command that writes it.
@@ -164,6 +165,20 @@ def entries(build_dir: Path) -> tuple[CompileEntry, ...]:
     if not isinstance(rows, list):
         raise CompdbError(f"{path} cannot be read: the top level is not an array of compiles.  {WRITER}")
     return tuple(entry_of(row, index, str(path)) for index, row in enumerate(rows))
+
+
+def root_archives(build_dir: Path, compiles: Iterable[CompileEntry]) -> list[Path]:
+    """Return the archive of each library of the root CMakeLists.txt that the build made, sorted by its name.
+
+    The objects of such a library are in CMakeFiles/TARGET.dir of the build, and its archive is libTARGET.a.  The
+    function does not list the build directory.  Other tests make and remove files there at the same time, so the read
+    set of a test that lists it does not settle (assay.loop.readset), and `loop test` runs that test on each call.
+    Complexity: linear in the compiles.
+    """
+    start = f"{build_dir}/CMakeFiles/"
+    objects = (item.output.removeprefix(start) for item in compiles if item.output and item.output.startswith(start))
+    targets = {path.partition("/")[0].removesuffix(".dir") for path in objects}
+    return [path for target in sorted(targets) if (path := build_dir / f"lib{target}.a").is_file()]
 
 
 def plant(build_dir: Path, rows: Iterable[Mapping[str, object]] | str) -> Path:

@@ -13,7 +13,8 @@ The boundary
     object with no exceptions holds no exception table, so it adds no refusal.
 Refusals
     The check reads each object of VESSEL_OBJECTS and each member of the
-    archives of the build root (lib*.a), and it refuses:
+    archives of the libraries of the root CMakeLists.txt (root_archives() of
+    assay.readers.compdb), and it refuses:
     - a weak function with a copy on each side, when a copy has an exception
       table with a call-site entry, a landing pad that runs a cleanup.  Give
       the function noexcept, or move its raise path out of the inline code
@@ -241,8 +242,10 @@ def main(arguments: Sequence[str]) -> int:
     sys.path.insert(0, str(root / "utils"))
     if is_self_test:
         return self_test(build)
+    from assay.readers import compdb
+
     vessel = sorted(build.joinpath(VESSEL_OBJECTS).rglob("*.o"))
-    base = sorted(build.glob("lib*.a"))
+    base = compdb.root_archives(build, compdb.entries(build))
     if not vessel or not base:
         print(
             f"check_inline_copies: the build holds {len(vessel)} vessel objects and {len(base)} archives of the base: "

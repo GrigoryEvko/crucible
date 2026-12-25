@@ -48,6 +48,18 @@ def read_cases(expect: Callable[[str, bool], None], build: Path) -> None:
                for sample in samples))
 
 
+def archive_cases(expect: Callable[[str, bool], None], build: Path) -> None:
+    """Check root_archives(): the libraries of the root CMakeLists.txt with an archive, and no other file."""
+    outputs = ("CMakeFiles/base.dir/src/a.cpp.o", "CMakeFiles/base.dir/src/b.cpp.o", "CMakeFiles/program.dir/c.cpp.o",
+               "test/CMakeFiles/inner.dir/d.cpp.o", "CMakeFiles/also.dir/e.cpp.o")
+    compdb.plant(build, [{"directory": str(build), "file": f"/r/{index}.cpp", "output": output, "command": "g++ -c x"}
+                         for index, output in enumerate(outputs)])
+    for name in ("libbase.a", "libalso.a", "libinner.a", "libstale.a"):
+        (build / name).touch()
+    expect("root_archives() names the archive of each library of the root, and no archive of an old or inner target",
+           compdb.root_archives(build, compdb.entries(build)) == [build / "libalso.a", build / "libbase.a"])
+
+
 def error_cases(expect: Callable[[str, bool], None], build: Path) -> None:
     """Check each refusal: a missing file, a file that is not JSON, the wrong top level and a malformed compile."""
     compdb.database_file(build).unlink(missing_ok=True)
@@ -100,6 +112,7 @@ def main(argv: list[str]) -> int:
 
     with tempfile.TemporaryDirectory(prefix="assay-compdb-") as scratch:
         read_cases(expect, Path(scratch))
+        archive_cases(expect, Path(scratch))
         error_cases(expect, Path(scratch))
     if failures:
         print(f"tests.readers.test_compdb: FAILED, {len(failures)} case(s) did not hold")

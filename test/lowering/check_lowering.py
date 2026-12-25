@@ -81,14 +81,10 @@ import os
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from assay.readers import compdb
 
 # The most compiles at the same time.  test/CMakeLists.txt asks ctest for the same number of processors.
 COMPILES = 8
@@ -345,25 +341,6 @@ def hint_problems(scratch: Path, targets: Sequence[Target]) -> list[str]:
     ]
 
 
-def tree_archives(build: Path, entries: Iterable[compdb.CompileEntry]) -> list[Path]:
-    """Return the archive of each library of the root CMakeLists.txt, from the compile database of the build.
-
-    The objects of such a library are in CMakeFiles/TARGET.dir of the build, and its archive is libTARGET.a.  The
-    function does not list the build directory.  Other tests make and remove files there at the same time, so the read
-    set of the test (assay.loop.readset) would not settle, and `loop test` would run the test on each call.
-
-    Raises:
-        RuntimeError: If the build holds no such archive
-    """
-    start = f"{build}/CMakeFiles/"
-    objects = (entry.output.removeprefix(start) for entry in entries if entry.output and entry.output.startswith(start))
-    targets = {path.partition("/")[0].removesuffix(".dir") for path in objects}
-    archives = [path for target in sorted(targets) if (path := build / f"lib{target}.a").is_file()]
-    if not archives:
-        raise RuntimeError(f"{build} holds no archive of a library of the root CMakeLists.txt.  Build the tree first")
-    return archives
-
-
 def probe_calls(
     build: Path,
     scratch: Path,
@@ -386,8 +363,11 @@ def probe_calls(
     entry = next((item for item in entries if item.file.endswith("/" + REFERENCE_UNIT)), None)
     if entry is None:
         raise RuntimeError(f"the compile database of {build} holds no {REFERENCE_UNIT}")
+    archives = compdb.root_archives(build, entries)
+    if not archives:
+        raise RuntimeError(f"{build} holds no archive of a library of the root CMakeLists.txt.  Build the tree first")
     entry_words = list(entry.argv())
-    tree = frozenset().union(*(defined_names(path) for path in tree_archives(build, entries)))
+    tree = frozenset().union(*(defined_names(path) for path in archives))
     cross = str(cross_compiler()) if any(target.is_aarch64 for target in targets) else ""
     compilers = {target.name: cross if target.is_aarch64 else entry_words[0] for target in targets}
     support = {compiler: support_names(compiler) for compiler in set(compilers.values())}
@@ -480,7 +460,7 @@ def self_test(build: Path, root: Path) -> int:
     atomic of the support library, and the unit atomics at the floor, where it makes no call.  The planted unit
     PLATFORM_SOURCE must not compile below the floor.  At the floor, the planted unit RAW_SHIFT_SOURCE calls __ashlti3
     from its cold function, the unit wide makes no call, and SPIN_BUDGET_SOURCE calls no shift helper.  The last case
-    holds that no compile of the probe lists the build directory (tree_archives()).
+    holds that the probe does not list the build directory (root_archives() of assay.readers.compdb).
     """
     from assay.guard.engines.elf import artifact_symbols
 
