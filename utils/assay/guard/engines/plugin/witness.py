@@ -213,8 +213,8 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from assay.core import jobserver, proc, ruletable
 from assay.core import kinds as plugin_kinds
-from assay.core import proc, ruletable
 from assay.core import report as check_report
 from assay.core import rows as rows_grammar
 from assay.core.exit import ExitCode
@@ -1075,8 +1075,10 @@ def read_object(output: Path) -> tuple[plugin_sections.Section | None, str]:
 class Compiler:
     """The compiler, the plugin and the repository of the witness, and the gate of its compiler processes.
 
-    At most JOBS compiler processes run at one time.  run() is safe to call
-    from many threads, because each compiler is its own process.
+    At most JOBS compiler processes run at one time, and each one holds a
+    slot of the jobserver of the test (held_slot() of assay.core.jobserver).
+    run() is safe to call from many threads, because each compiler is its own
+    process.
     """
 
     def __init__(self, cxx: str, plugin: Path, repo: Path, build_dir: Path | None, jobs: int) -> None:
@@ -1097,7 +1099,7 @@ class Compiler:
         Raises:
             proc.CannotStart: If the compiler cannot start
         """
-        with self.slots:
+        with self.slots, jobserver.held_slot():
             try:
                 return proc.run(proc.Command(argv, timeout_s=timeout_s, cwd=cwd, env=_cache_environment(cache)))
             except proc.TimedOut as problem:
