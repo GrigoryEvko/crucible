@@ -185,10 +185,13 @@ struct RowBlock {
                                    .expect("the block is inside the left");
         auto const bias_rows = bias.slice(::fixy::index<0>(), first_row, ::fixy::ElementCount{rows})
                                    .expect("the block is inside the bias");
+        // The body names the view and not the member, so it captures no RowBlock,
+        // whose views a body could write.
+        ::fixy::StridedView<float const, 2> const& whole_right = right;
         with_kernel_context([&](KernelCtx const& ctx) noexcept {
             ::fixy::run_kernel(
                 ctx, cpu::multiply_add_bias, target, ::fixy::side_as<::fixy::side::LeftFactor>(left_rows),
-                ::fixy::side_as<::fixy::side::RightFactor>(right), ::fixy::side_as<cpu::side::Bias>(bias_rows));
+                ::fixy::side_as<::fixy::side::RightFactor>(whole_right), ::fixy::side_as<cpu::side::Bias>(bias_rows));
         });
     }
 };

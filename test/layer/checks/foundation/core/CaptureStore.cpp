@@ -420,6 +420,79 @@ consteval bool is_borrow_refused() {
 static_assert(is_borrow_refused<NamedTarget<ViewHolder const, ViewHolder>>());
 static_assert(!is_borrow_refused<NamedTarget<ViewHolder, ViewHolder const>>());
 
+// A class outside the base proves nothing with a scope brand that it names, so
+// the walk reads its members: a Keeper names the brand itself, and a Noted names
+// it in its loan.  A class of the base that names the brand only through another
+// argument hides none of them: an Option of a Keeper gives the Keeper, an Option
+// of a ViewMut gives the elements of the run, and an Atomic of a pointer and a
+// View of branded values are slots themselves.  A Ref with a brand that only
+// names the scope is a slot too, because to() gives such a Ref for a local of the
+// body.  The same objects by value or behind a const reference take no borrow,
+// and a class with a loan and a number has no slot.
+//
+// The walk trusts a class of the base that takes the brand of the call as an
+// argument, and it reads none of its members.  Each such class names what it
+// holds in its other arguments, apart from three: HeapScope of
+// foundation/heap/HeapScope.h holds a Ref to the state of its heap, ArenaFrame
+// of foundation/core/ArenaFrame.h holds a pointer to its arena, and the source
+// of a kernel context of foundation/effects/Ctx.h holds a pointer to a const
+// FpScope.  No body can store a borrow of its frame through one of the three.  A
+// further member there, or a further branded class with a hidden pointer, must
+// keep that true.
+template <class Scope>
+struct Keeper {
+    core::View<int const> note{};
+};
+template <class Loan>
+struct Noted {
+    Loan part;
+    core::View<int const> note{};
+};
+template <class Loan>
+struct Counted {
+    Loan part;
+    int count = 0;
+};
+template <class Captured>
+struct Captures {
+    Captured captured;
+};
+template <class Captured>
+consteval bool is_capture_refused() {
+    return core::detail::stores_borrow_outside_(^^Captures<Captured>, core::detail::BodyForm::unnamed);
+}
+consteval bool does_a_brand_hide_no_slot() {
+    using FrameScope = CRUCIBLE_SCOPE_BRAND;
+    using Loan = core::Ref<int const, FrameScope>;
+    return is_capture_refused<Keeper<FrameScope>&>() && is_capture_refused<Noted<Loan>&>()
+        && is_capture_refused<core::Option<Keeper<FrameScope>>&>() && is_capture_refused<core::Option<Noted<Loan>>&>()
+        && is_capture_refused<core::FixedList<Keeper<FrameScope>, 2>&>()
+        && is_capture_refused<core::FixedArray<Keeper<FrameScope>, 2>&>()
+        && is_capture_refused<core::Record<Keeper<FrameScope>, int>&>()
+        && is_capture_refused<core::Option<core::ViewMut<ViewHolder, FrameScope>>&>()
+        && is_capture_refused<core::Option<core::Ref<ViewHolder, FrameScope>> const&>()
+        && is_capture_refused<core::Atomic<Keeper<FrameScope>*> const&>()
+        && is_capture_refused<core::Atomic<Counted<Loan> const*>&>()
+        && is_capture_refused<core::View<Counted<Loan> const>&>()
+        && is_capture_refused<core::Option<core::Ref<int const, core::ScopedObjectBrand<FrameScope>>>&>();
+}
+consteval bool does_a_brand_admit_each_right_capture() {
+    using FrameScope = CRUCIBLE_SCOPE_BRAND;
+    using Loan = core::Ref<int const, FrameScope>;
+    return !is_capture_refused<Keeper<FrameScope>>() && !is_capture_refused<Keeper<FrameScope> const&>()
+        && !is_capture_refused<core::Option<Keeper<FrameScope>>>()
+        && !is_capture_refused<core::Option<Keeper<FrameScope>> const&>()
+        && !is_capture_refused<core::Record<Keeper<FrameScope>, int> const&>()
+        && !is_capture_refused<core::FixedArray<Keeper<FrameScope>, 2>>() && !is_capture_refused<Counted<Loan>&>()
+        && !is_capture_refused<core::Option<Loan>&>()
+        && !is_capture_refused<core::Option<core::ViewMut<int, FrameScope>>&>()
+        && !is_capture_refused<core::Record<Noted<Loan>, Loan>>()
+        && !is_capture_refused<core::Record<Noted<Loan>, Loan> const&>()
+        && !is_capture_refused<core::Record<Loan, core::View<int const>> const&>();
+}
+static_assert(does_a_brand_hide_no_slot());
+static_assert(does_a_brand_admit_each_right_capture());
+
 // The test of the namespace walks up through each enclosing class and
 // function, and an unnamed namespace and the global namespace are outside the
 // base.

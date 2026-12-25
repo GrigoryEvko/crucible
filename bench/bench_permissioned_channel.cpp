@@ -274,8 +274,9 @@ template <class Consumer>
         channel, std::move(producer_perm), std::move(consumer_perm),
         [&control, &spread, &result](auto producer, auto consumer) noexcept {
             Item next = 0;
-            // The push reaches the linear producer end through a Ref.
-            auto push = [&control, target = ::fixy::to(producer), &next]() noexcept {
+            // The push reaches the linear producer end through a Ref.  It is const,
+            // so no continuation of run_beside can write that Ref.
+            auto const push = [&control, target = ::fixy::to(producer), &next]() noexcept {
                 push_one(control, *target, ++next);
             };
             auto measure = [&control, &spread, &push]() noexcept {
@@ -301,8 +302,9 @@ template <class Consumer>
     RowResult result{};
     cc::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
                   [&control, &spread, &result](auto producer, auto consumer) noexcept {
-                      // The pop reaches the linear consumer end through a Ref.
-                      auto pop = [&control, source = ::fixy::to(consumer)]() noexcept {
+                      // The pop reaches the linear consumer end through a Ref.  It is
+                      // const, so no continuation of run_beside can write that Ref.
+                      auto const pop = [&control, source = ::fixy::to(consumer)]() noexcept {
                           pop_one(control, [source]() noexcept { return source->try_pop(); });
                       };
                       auto measure = [&control, &spread, &pop]() noexcept {
@@ -404,8 +406,9 @@ template <std::uint32_t Threads, std::size_t... Producers>
     RowResult result{};
     cc::with_consumer(channel, std::move(consumer_perm),
                       [&control, &spread, &run, &channel, &result, merge](auto consumer) noexcept {
-                          // The pop reaches the linear consumer end through a Ref.
-                          auto pop = [&control, source = ::fixy::to(consumer), merge]() noexcept {
+                          // The pop reaches the linear consumer end through a Ref.  It
+                          // is const, as in the row above.
+                          auto const pop = [&control, source = ::fixy::to(consumer), merge]() noexcept {
                               pop_one(control, [source, merge]() noexcept { return source->try_pop(merge); });
                           };
                           auto measure = [&control, &spread, &run, &pop]() noexcept {

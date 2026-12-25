@@ -1426,6 +1426,21 @@ foundation_neg_compile_test(neg_with_write_view_body_holds_a_linear_value
 foundation_neg_compile_test(neg_with_write_view_body_stores_a_borrow
   "use of deleted function .void foundation::permissions::with_write_view\\("
   "a body of a frame door stores no borrow outside the frame")
+# A scope brand in the type of a class of the caller hides no View of that class,
+# and an Option of such a class hides none either.  A View of branded values and
+# a Ref with a brand that only names the scope are slots themselves.
+foundation_neg_compile_test(neg_with_write_view_body_stores_a_view_beside_a_loan
+  "use of deleted function .void foundation::permissions::with_write_view\\("
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_with_mut_body_stores_a_view_in_a_branded_option
+  "use of deleted function .void foundation::core::with_mut\\("
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_with_mut_body_stores_a_view_of_branded_values
+  "use of deleted function .void foundation::core::with_mut\\("
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_with_mut_body_stores_a_ref_of_a_scoped_local
+  "use of deleted function .void foundation::core::with_mut\\("
+  "a body of a frame door stores no borrow outside the frame")
 
 # ── The lift from a marker to its effect row ─────────────────────────
 foundation_test(test_lift)

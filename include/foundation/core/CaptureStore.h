@@ -65,11 +65,18 @@
 //       each region, with an error that names the class and the cause.  A
 //       unit that captures such an object includes the header that completes
 //       its class
-//     * a borrow of a frame, a class whose type arguments name a scope brand
-//       (foundation/Brand.h), is no borrow slot.  Only that frame makes a
-//       value of its brand, so a body of an inner frame writes none into it.
-//       Its type arguments name its targets.  A ViewMut and a RefMut of an
-//       outer frame are such borrows, and a Ref of a scope brand too
+//     * a borrow of a frame, a class of the base with the scope brand of a call
+//       (foundation/Brand.h) as a type argument, is no borrow slot.  Only that
+//       frame makes a value of its brand, so a body of an inner frame writes
+//       none into it.  Its other type arguments name its targets.  A ViewMut and
+//       a RefMut of an outer frame are such borrows, and a Ref of a scope brand
+//       too
+//     * each other class that names a scope brand gives its parts as a class
+//       with no brand does.  A class of a caller can hold any borrow beside its
+//       brand, such as a class Noted<Loan> with a Loan and a View.  A class of
+//       the base that names the brand only through another argument, such as an
+//       Option of a loan or a PublishSlot of a branded value, holds or reaches
+//       that value as its own members do
 //     * an owner holds its storage through pointers that no caller sets: a
 //       class on OwnerCore (foundation/core/Owner.h), a class that states
 //       by_arguments{}, synchronized{} or payload_cell{}, or owns_its_storage{}.
@@ -342,6 +349,27 @@ consteval void push_members_(StoreWalk& walk, TypeParts const& parts, StoreRegio
     }
 }
 
+// True for an argument that is the brand of a call itself.  A brand that only
+// names one, such as BrandedElement or ScopedObjectBrand, tells a fact and no
+// life of an object (is_call_brand_ of foundation/core/TypeParts.h).
+[[nodiscard]] consteval bool is_brand_of_call_(TypePart const& argument) {
+    return argument.has(PartFact::is_scope_brand) && is_call_brand_(argument.type);
+}
+
+// True for a borrow of a frame: a class of the base that takes the brand of the
+// call as an argument.  Such a class has the brand in its own parameter, so only
+// that frame makes a value of it.  A class outside the base proves nothing with
+// the brand, and a class that names the brand only through another argument,
+// such as an Option of a loan, is no borrow of the frame itself.
+[[nodiscard]] consteval bool is_loan_of_frame_(std::meta::info type, TypeParts const& parts) {
+    if (!parts.is_frame_borrow || !::foundation::reflect::is_class_of_the_base_(type)) return false;
+    PartRun const run = parts.run();
+    for (std::size_t index = 0; index < parts.argument_count; ++index) {
+        if (is_brand_of_call_(run[index])) return true;
+    }
+    return false;
+}
+
 // How a walk reads the borrow slots that it reaches in the writable region:
 // the gate stops at the first one, and the check of a marked class lists the
 // target of each one (the check of synchronized_by_proof).
@@ -426,14 +454,18 @@ struct SlotPlan {
             continue;
         }
         PartRun const run = parts.run();
-        if (parts.is_frame_borrow) {
+        if (is_loan_of_frame_(type, parts)) {
             for (std::size_t index = 0; index < parts.argument_count; ++index) {
                 TypePart const argument = run[index];
                 StoreNode const target = indirect_node_(argument.type, target_region_(argument));
-                if (!argument.has(PartFact::is_scope_brand) && !holds_no_value_of_(target)) walk.push(target);
+                if (!is_brand_of_call_(argument) && !holds_no_value_of_(target)) walk.push(target);
             }
             continue;
         }
+        // The parts of a class that names a scope brand hide its members, so the
+        // walk reads the held parts of each such class that is no loan.
+        TypeParts const& shown =
+            parts.is_frame_borrow ? std::meta::extract<TypeParts const&>(kept_held_parts_of(type)) : parts;
         bool const is_epoch_gate = plan.facts == StoreFacts::epoch_borrow;
         if (parts.is_borrow) {
             bool const holds_no_epoch_borrow = is_epoch_gate && is_arena_tag_(parts.owner_brand);
@@ -451,10 +483,10 @@ struct SlotPlan {
         }
         if (parts.keeps_own_borrows || (is_epoch_gate && is_stated_address_(parts))) continue;
         // A door of a union builds a member again when it makes it active.
-        if (!parts.is_storage_owner) {
-            push_members_(walk, parts, region, node.is_rebuilt || std::meta::is_union_type(type));
+        if (!shown.is_storage_owner) {
+            push_members_(walk, shown, region, node.is_rebuilt || std::meta::is_union_type(type));
         }
-        if (!parts.is_storage_owner && !parts.holds_bytes) continue;
+        if (!shown.is_storage_owner && !shown.holds_bytes) continue;
         // An owner and a class with raw storage build each value of a type
         // argument in place.
         for (std::size_t index = 0; index < parts.argument_count; ++index) {

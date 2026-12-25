@@ -7955,6 +7955,14 @@ fixy_neg_compile_test(neg_handle_publish_once_copied
 fixy_neg_compile_test(neg_handle_publish_slot_pointer_pointee
   "static assertion failed"
   "PublishSlot<T> hands off a T\\*, so T is the pointee")
+# A PublishSlot of a value that names a scope brand is no loan of that scope, so
+# the store gate of a frame door follows its pointer and refuses its store.
+fixy_neg_compile_test(neg_publish_slot_reaches_a_view_of_the_caller
+  "use of deleted function .void foundation::core::with_mut\\("
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_publish_slot_takes_a_local_of_a_frame_body
+  "use of deleted function .void foundation::core::with_mut\\("
+  "a body of a frame door stores no borrow outside the frame")
 
 # A publish takes a Ref, which is never null.  A raw pointer and the null
 # pointer do not reach it, so no publish stores the empty state of a slot.
@@ -10662,6 +10670,9 @@ fixy_neg_compile_test(neg_thread_run_joined_stores_a_view_in_a_lent_run
   "use of deleted function .void fixy::thread::run_joined\\("
   "run_joined: a body or a continuation of a thread door can store a borrow of its own frame")
 fixy_neg_compile_test(neg_thread_run_joined_stores_a_ref_in_a_lent_cell
+  "use of deleted function .void fixy::thread::run_joined\\("
+  "run_joined: a body or a continuation of a thread door can store a borrow of its own frame")
+fixy_neg_compile_test(neg_thread_run_joined_stores_a_view_in_a_branded_class
   "use of deleted function .void fixy::thread::run_joined\\("
   "run_joined: a body or a continuation of a thread door can store a borrow of its own frame")
 fixy_neg_compile_test(neg_thread_run_beside_stores_a_ref_in_a_cell

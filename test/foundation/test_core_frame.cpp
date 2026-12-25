@@ -12,11 +12,14 @@
 #include <fixy/check/Check.h>
 #include <foundation/Quarantine.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/BumpArena.h>
 #include <foundation/core/Keyed.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/List.h>
 #include <foundation/core/OneOf.h>
+#include <foundation/core/Quantity.h>
+#include <foundation/core/Record.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 #include <foundation/effects/Effect.h>
@@ -194,6 +197,42 @@ void test_fixed_list() {
         CRUCIBLE_TEST_ASSERT(kTest, labels == 12);
     }
     CRUCIBLE_TEST_ASSERT(kTest, ends == 3);
+}
+
+// A body reads two values of an outer frame that one Record holds: a loan of an
+// arena beside a class with a loan and a View, and a loan beside a View.  It
+// takes the Record by a const reference or as a copy, so it writes no slot of
+// it, and the store check admits it (foundation/core/CaptureStore.h).
+template <class Loan>
+struct NotedLoan {
+    Loan part;
+    View<int const> note{};
+};
+void test_reads_two_values_of_an_outer_frame() {
+    using Bytes = ::foundation::core::Quantity<::foundation::core::unit::Byte, std::size_t>;
+    int const total =
+        ::foundation::core::with_bump_arena(allocation(), Bytes{4096}, []<class Arena>(Arena& arena) noexcept -> int {
+            using Loan = ::foundation::core::Ref<int const, typename Arena::brand_type>;
+            Loan const three{arena.template make<int>(allocation(), 3)};
+            FixedArray<int, 2> const numbers{4, 5};
+            ::foundation::core::Record<NotedLoan<Loan>, Loan> const noted{
+                NotedLoan<Loan>{.part = three, .note = numbers.view()}, three};
+            ::foundation::core::Record<Loan, View<int const>> const pair{three, numbers.view()};
+            int sum = 0;
+            static_cast<void>(with_mut(FixedList<int, 2>{}, [&noted, &pair, &sum](auto /*run*/) noexcept {
+                sum += *noted.at(::foundation::core::index<1>()) + *pair.at(::foundation::core::index<0>());
+                for (int const number : noted.at(::foundation::core::index<0>()).note)
+                    sum += number;
+                for (int const number : pair.at(::foundation::core::index<1>()))
+                    sum += number;
+            }));
+            static_cast<void>(with_mut(FixedList<int, 2>{}, [copied = noted, &sum](auto /*run*/) noexcept {
+                for (int const number : copied.at(::foundation::core::index<0>()).note)
+                    sum += number;
+            }));
+            return sum;
+        });
+    CRUCIBLE_TEST_ASSERT(kTest, total == 33);
 }
 
 // The frame door of an Option runs the arm of its state in place.  A full
@@ -1114,6 +1153,7 @@ int main() {
     test_heap_array();
     test_masked_array();
     test_fixed_list();
+    test_reads_two_values_of_an_outer_frame();
     test_option();
     test_result();
     test_one_of();

@@ -151,40 +151,66 @@ void check_empty_handles(Stopped stopped) noexcept {
 template <class Stopped>
 void check_flush_beside_a_frame(TraceRig& rig, BackgroundThread const& bt, Stopped stopped) noexcept;
 
-// The loan of a thread to its FlushedThread.  Only the check of the flush makes
-// one, so no body of a thread door gives a FlushedThread a borrow.
+// The loan of a thread and of its handle to a FlushBesideAFrame.  Only the check
+// of the flush makes one, so no body of a thread door gives that class a borrow.
+template <class Stopped>
 class[[= ::foundation::linear::authority{}]] FlushLoan final {
-    template <class Stopped>
-    friend void check_flush_beside_a_frame(TraceRig& rig, BackgroundThread const& bt, Stopped stopped) noexcept;
-    friend class FlushedThread;
+    template <class Handle>
+    friend void check_flush_beside_a_frame(TraceRig& rig, BackgroundThread const& bt, Handle stopped) noexcept;
+    template <class Handle>
+    friend class FlushBesideAFrame;
 
-    explicit FlushLoan(BackgroundThread const& thread) noexcept : thread_{thread} {}
+    FlushLoan(BackgroundThread const& thread, Stopped& stopped) noexcept : thread_{thread}, stopped_{stopped} {}
 
     BackgroundThread const& thread_;
+    Stopped& stopped_;
 
 public:
     FlushLoan(FlushLoan const&) = delete("the loan of a thread stays in the frame of its check");
     FlushLoan& operator=(FlushLoan const&) = delete("the loan of a thread names one thread");
 };
 
-// The name of a thread for a body of run_beside, which captures no object that
-// can keep a borrow of the body (the stores of a body of fixy/os/ThreadTasks.h).
-// The one door that takes a borrow takes it through the closed loan, and the
-// compiler checks that (synchronized_by_proof of foundation/core/TypeParts.h).
-class[[= ::foundation::transfer::synchronized{}]][[= ::foundation::core::synchronized_by_proof{}]] FlushedThread final {
+// The two sides of a flush beside a frame, which the body and the continuation
+// of run_beside capture by reference.  A body captures no object that can keep a
+// borrow of its frame (the stores of a body of fixy/os/ThreadTasks.h), and a
+// handle reaches the borrows of its thread.  The one door here that takes a
+// borrow takes it through the closed loan, and the compiler checks that
+// (synchronized_by_proof of foundation/core/TypeParts.h).
+template <class Stopped>
+class[[= ::foundation::transfer::synchronized{}]][[= ::foundation::core::synchronized_by_proof{}]]
+    FlushBesideAFrame final {
     BackgroundThread const& thread_;
+    Stopped& stopped_;
+    mutable ::fixy::Atomic<bool> is_held_{false};
+    mutable ::fixy::Atomic<bool> has_returned_{false};
 
 public:
-    using loan_type = FlushLoan;
+    using loan_type = FlushLoan<Stopped>;
 
-    explicit FlushedThread(FlushLoan&& loan) noexcept : thread_{loan.thread_} {}
-    FlushedThread(FlushedThread const&) = delete("the name of a flushed thread stays in the frame of its check");
-    FlushedThread& operator=(FlushedThread const&) = delete("the name of a flushed thread names one thread");
+    explicit FlushBesideAFrame(loan_type&& loan) noexcept : thread_{loan.thread_}, stopped_{loan.stopped_} {}
+    FlushBesideAFrame(FlushBesideAFrame const&) = delete("the two sides stay in the frame of their check");
+    FlushBesideAFrame& operator=(FlushBesideAFrame const&) = delete("the two sides name one thread");
 
-    // True when a flush comes back with the refusal that no pipeline runs.
-    [[nodiscard]] bool refuses_a_flush() const noexcept {
-        return thread_.flush(kTest).is_err_and(
-            [](crucible::FlushRefusal why) noexcept { return why == crucible::FlushRefusal::pipeline_stopped; });
+    // The second thread: it flushes while the frame is open.  The flush comes
+    // back with the refusal that no pipeline runs.
+    void flush() const noexcept {
+        while (!is_held_.load_acquire()) {
+            CRUCIBLE_SPIN_PAUSE;
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, thread_.flush(kTest).is_err_and([](crucible::FlushRefusal why) noexcept {
+            return why == crucible::FlushRefusal::pipeline_stopped;
+        }));
+        has_returned_.store_release(true);
+    }
+
+    // The thread of the handle: it holds the frame until the flush returned.
+    void hold() const noexcept {
+        stopped_.with_trace_build_state([&is_held = is_held_, &has_returned = has_returned_](BuildState&) noexcept {
+            is_held.store_release(true);
+            while (!has_returned.load_acquire()) {
+                CRUCIBLE_SPIN_PAUSE;
+            }
+        });
     }
 };
 
@@ -195,28 +221,12 @@ void check_flush_beside_a_frame(TraceRig& rig, BackgroundThread const& bt, Stopp
     TraceRing::Entry entry{};
     entry.schema_hash = crucible::SchemaHash{0x200};
     CRUCIBLE_TEST_ASSERT(kTest, rig.append_entry(entry, MetaIndex::none()));
-    ::fixy::Atomic<bool> is_held{false};
-    ::fixy::Atomic<bool> has_returned{false};
-    FlushedThread const flushed{FlushLoan{bt}};
-    auto flush = [&flushed, &is_held, &has_returned]() noexcept {
-        while (!is_held.load_acquire()) {
-            CRUCIBLE_SPIN_PAUSE;
-        }
-        CRUCIBLE_TEST_ASSERT(kTest, flushed.refuses_a_flush());
-        has_returned.store_release(true);
-    };
-    auto hold = [&stopped, &is_held, &has_returned]() noexcept {
-        stopped.with_trace_build_state([&is_held, &has_returned](BuildState&) noexcept {
-            is_held.store_release(true);
-            while (!has_returned.load_acquire()) {
-                CRUCIBLE_SPIN_PAUSE;
-            }
-        });
-    };
+    FlushBesideAFrame<Stopped> const sides{FlushLoan<Stopped>{bt, stopped}};
     ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
-    CRUCIBLE_TEST_ASSERT(
-        kTest,
-        ::fixy::thread::run_beside(bg, ::fixy::thread::ThreadOptions{}, std::move(flush), std::move(hold)).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::thread::run_beside(
+                                    bg, ::fixy::thread::ThreadOptions{}, [&sides]() noexcept { sides.flush(); },
+                                    [&sides]() noexcept { sides.hold(); })
+                                    .is_ok());
 }
 
 // A region callback that flushes its thread.  The frame gives it the thread
