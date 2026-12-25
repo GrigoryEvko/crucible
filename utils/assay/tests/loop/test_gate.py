@@ -2884,7 +2884,10 @@ def round_cases(expect: testing.Expect) -> None:
 
 
 def kept_rule_cases(expect: testing.Expect) -> None:
-    """Hold the kept pass of the rule reconfigure-noop: when the gate leaves the rule out, and when it runs again."""
+    """Hold the kept pass of the rule reconfigure-noop: when the gate leaves the rule out, and when it runs again.
+
+    test_reconfigure_key holds the key of the real tree.
+    """
     with tempfile.TemporaryDirectory(prefix="gate-kept-rule-") as work_text:
         work = Path(work_text)
         root = work / "repo"
@@ -2908,8 +2911,6 @@ def kept_rule_cases(expect: testing.Expect) -> None:
             did_run = (build / "checks.txt").is_file()
             return did_run and "leaves the rule reconfigure-noop out" not in printed
 
-        key = gate.reconfigure_key(paths.REPO_ROOT)
-        expect(f"the inputs of the rule of this tree give a key: {key}", len(key) == 64)
         expect("with no kept pass, the rule runs and its pass is kept", runs_rule() and kept.is_file())
         expect("in the same build, the kept pass leaves the rule out", not runs_rule())
         expect(

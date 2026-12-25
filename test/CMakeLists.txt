@@ -6510,6 +6510,7 @@ foreach(_assay_test core.test_rows core.test_registry core.test_ledger core.test
         loop.test_levels
         loop.test_cells
         loop.test_caps
+        loop.test_reconfigure_key
         loop.test_bench_record loop.test_bench_compare loop.test_bench_scale loop.test_bench_leftovers
         loop.test_gauge_plugin
         core.test_calls loop.test_evidence loop.evidence.test_store loop.evidence.test_status

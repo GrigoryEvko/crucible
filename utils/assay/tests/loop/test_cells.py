@@ -707,7 +707,10 @@ def order_cases(expect: testing.Expect) -> None:
             "two cells in the share of the memory run together",
             most_at_one_time(build, 4.0, 2, testing.WAIT_LIMIT_S) >= 2,
         )
+    # A scratch directory stands for the tree of the lease, so the case runs no git command on the real tree.
     with (
+        tempfile.TemporaryDirectory(prefix="cells-lease-") as tree,
+        mock.patch.object(paths, "REPO_ROOT", Path(tree)),
         testing.environment_variable(jobserver.VARIABLE, None),
         testing.environment_variable(cost_meter.TEST_JOBSERVER_ENV, None),
         heavy.private_pool(),
