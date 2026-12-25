@@ -1,0 +1,143 @@
+"""The test of the memory of a run of the gate (assay.loop.memory_use), on planted control groups and a planted pool.
+
+`guard selftest tests.loop.test_memory_use` runs the test.  A planted clock
+and a planted period give the samples, so no case waits for a time.  Exit 0
+when each case holds, else 1.
+"""
+
+import dataclasses
+import json
+import sys
+import tempfile
+import threading
+from pathlib import Path
+from unittest import mock
+
+from assay.core import testing
+from assay.loop import heavy, memory_use
+
+GIB = heavy.BYTES_PER_GB
+
+
+def plant_group(group: Path, limit_gb: int | None, *, anon_gb: int = 1, stall_us: int = 0) -> Path:
+    """Write the files of a control group: its limit, its memory with a page cache of 9 GB, and its stalls."""
+    group.mkdir(parents=True, exist_ok=True)
+    limit = "max" if limit_gb is None else str(limit_gb * GIB)
+    texts = {
+        "memory.high": limit,
+        "memory.max": "max",
+        "memory.current": str((anon_gb + 1 + 9) * GIB),
+        "memory.stat": f"anon {anon_gb * GIB}\nshmem 0\nkernel {GIB}\nslab_reclaimable {GIB // 2}\n"
+        f"inactive_file {6 * GIB}\nactive_file {3 * GIB}\n",
+        "memory.pressure": f"some avg10=0.00 avg60=0.00 avg300=0.00 total={stall_us * 2}\n"
+        f"full avg10=0.00 avg60=0.00 avg300=0.00 total={stall_us}\n",
+    }
+    for name, text in texts.items():
+        (group / name).write_text(text, encoding="ascii")
+    return group
+
+
+def group_cases(expect: testing.Expect, scratch: Path) -> None:
+    """Hold the group with the smallest limit, the two readings of its memory, and a pressure file with no lines."""
+    inner, middle, outer = (
+        plant_group(scratch / "outer" / "middle" / "inner", None),
+        plant_group(scratch / "outer" / "middle", 20),
+        plant_group(scratch / "outer", 40),
+    )
+    expect(
+        "the samples read the group of the chain with the smallest limit",
+        memory_use.limited_group([inner, middle, outer]) == middle and memory_use.limited_group([inner]) is None,
+    )
+    expect(
+        "the process memory holds no page cache and no slab that the kernel takes back, and the budget holds the "
+        f"active page cache: {memory_use.memory_of(middle)}",
+        memory_use.memory_of(middle) == (1.5, 5.0),
+    )
+    expect(
+        "a pressure file that is not there gives no stall",
+        memory_use.pressure_seconds(scratch / "absent") == (0.0, 0.0),
+    )
+
+
+def sampler_cases(expect: testing.Expect, scratch: Path) -> None:
+    """Hold the samples of a run with a lease of the pool, their file and their summary."""
+    group = plant_group(scratch / "group", 100, anon_gb=2, stall_us=1_000_000)
+    pool = heavy.Pool(scratch / "pool", 8)
+    path = scratch / "logs" / memory_use.FILE_NAME
+    # The wait after a sample changes the group for the next one, and the wait after the third one ends the samples.
+    later = [
+        lambda: plant_group(group, 100, anon_gb=30, stall_us=1_500_000),
+        lambda: plant_group(group, 100, anon_gb=3, stall_us=2_000_000),
+    ]
+    seconds = iter(range(10))
+
+    def wait(_event: threading.Event, _timeout: float | None = None) -> bool:
+        """Change the group, or tell that the run ends."""
+        if not later:
+            return True
+        later.pop(0)()
+        return False
+
+    lease = heavy.Lease(pool, 4, False, gb_per_job=2.0)
+    lease.register()
+    try:
+        lease.take(3)
+        lease.mark()
+        with mock.patch.object(threading.Event, "wait", wait):
+            sampler = memory_use.Sampler(path, group, pool, clock=lambda: float(next(seconds)))
+            sampler._run()
+    finally:
+        lease.close()
+    use = sampler.use()
+    peak = memory_use.Sample(2.0, 30.5, 34.0, 6.0, 3, 1.0, 0.5)
+    expect(f"the peak is the sample with the most process memory: {use}", use is not None and use.peak == peak)
+    expect(
+        "the summary holds the limit, the count, the means, the largest values and the stalls of the run",
+        use is not None
+        and (use.limit_gb, use.samples, use.mean_process_gb, use.mean_reserved_gb) == (100.0, 3, 12.2, 6.0)
+        and (use.most_reserved_gb, use.most_budget_gb, use.some_s, use.full_s) == (6.0, 34.0, 2.0, 1.0),
+    )
+    lines = path.read_text(encoding="ascii").splitlines()
+    expect(
+        "the file holds the names of the columns and one line for each sample",
+        lines[0].split("\t") == list(memory_use.COLUMNS)
+        and len(lines) == 4
+        and lines[2].split("\t")[:2] == ["2.0", "30.5"],
+    )
+    expect(
+        "the record of a round can hold the summary as JSON",
+        use is not None and json.loads(json.dumps(dataclasses.asdict(use)))["peak"]["slots"] == 3,
+    )
+
+
+def block_cases(expect: testing.Expect, scratch: Path) -> None:
+    """Hold the block: at least one sample, no thread after it, and no file on a host with no limit."""
+    group = plant_group(scratch / "block", 100)
+    path = scratch / "block.tsv"
+    with memory_use.Sampler(path, group, heavy.Pool(scratch / "empty", 8)) as sampler:
+        pass
+    use = sampler.use()
+    is_ended = all(thread.name != "memory-use" for thread in threading.enumerate())
+    expect("a block with no time still gives one sample, and its thread ends with it", use is not None and is_ended)
+    absent = scratch / "absent.tsv"
+    with mock.patch.object(heavy, "cgroup_chain", return_value=[]), memory_use.Sampler(absent) as sampler:
+        pass
+    expect("a host with no control group with a limit gives no summary and no file", sampler.use() is None)
+    expect("such a host gets no file", not absent.exists())
+
+
+def cases(expect: testing.Expect) -> None:
+    """Run the cases in one scratch directory."""
+    with tempfile.TemporaryDirectory(prefix="test-memory-use-") as scratch:
+        group_cases(expect, Path(scratch))
+        sampler_cases(expect, Path(scratch))
+        block_cases(expect, Path(scratch))
+
+
+def main(argv: list[str]) -> int:
+    """Run the cases, and return 0 when each case holds."""
+    return testing.run(__name__.removeprefix("assay."), argv, (cases,))
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

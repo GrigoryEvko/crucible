@@ -56,7 +56,7 @@ from assay.core import git, paths, proc, testing
 from assay.core import ledger as rule_ledger
 from assay.core import registry as rule_registry
 from assay.guard import counts_file
-from assay.loop import affected, gate, heavy, suite, syntax
+from assay.loop import affected, gate, heavy, memory_use, suite, syntax
 from assay.loop import cells as cell_command
 from assay.loop import history as loop_history
 from assay.loop import inputs as guard_inputs
@@ -4162,7 +4162,13 @@ def live_run_cases(expect: testing.Expect) -> None:
             return gate.Verdict(("debug",), (), 1.0, logs=str(self.logs))
 
         candidate = gate.Candidate("a" * 40, "b" * 40, ())
-        with mock.patch.object(gate.Gate, "check", probed):
+        limited = Path(work_text) / "group"
+        limited.mkdir()
+        (limited / "memory.max").write_text(str(heavy.BYTES_PER_GB), encoding="ascii")
+        with (
+            mock.patch.object(gate.Gate, "check", probed),
+            mock.patch.object(heavy, "cgroup_chain", return_value=[limited]),
+        ):
             verdict = planted.check_in_run(candidate, False)
             try:
                 planted.check_in_run(candidate, True)
@@ -4178,6 +4184,12 @@ def live_run_cases(expect: testing.Expect) -> None:
             and verdict.logs == str(planted.work / gate.LOGS / runs[0])
             and is_raised
             and not any(heavy.is_held(planted.work / gate.LOGS / run / gate.LIVE) for run in runs),
+        )
+        expect(
+            f"the verdict of a check holds the memory of its run, and the logs hold the samples: {verdict.memory}",
+            verdict.memory is not None
+            and verdict.memory.limit_gb == 1.0
+            and (Path(verdict.logs) / memory_use.FILE_NAME).is_file(),
         )
 
 

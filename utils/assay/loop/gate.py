@@ -391,7 +391,10 @@ Use of the host
     and the count of the CPUs of the host (host_cpus).
     The record of each run then holds them (assay.loop.land, the record).
     The busy share counts each process of the host, so a run with idle CPUs
-    shows a slot or a step that waits.
+    shows a slot or a step that waits.  The record also holds the memory that
+    the control group of the run really held, beside the reservations of the
+    slot pool, and the time of its stalls (assay.loop.memory_use).  The file
+    memory.tsv of the logs holds a sample for each second.
 
 Jobserver
     Each configuration of a check holds a lease of the slot pool of the host
@@ -959,7 +962,7 @@ from assay.core.exit import ExitCode
 from assay.guard import counts_file
 from assay.guard.engines.buildsys import cell_budgets, reconfigure_noop
 from assay.guard.engines.buildsys.parse_builds import COUNTED_RULES
-from assay.loop import affected, heavy, suite, tiers
+from assay.loop import affected, heavy, memory_use, suite, tiers
 from assay.loop import cells as cell_command
 from assay.loop import history as loop_history
 from assay.loop import inputs as guard_inputs
@@ -1355,7 +1358,8 @@ class Verdict:
     problem that each run of the same tree repeats: a compile error, a parse error or a rule finding with a diagnostic
     (the fixed problems).  `round_kind` gives the kind of the round of ALWAYS, full or changed, or "" for a run with no
     such round.  `left_out` is the count of the tests that this round left out, and `holes` gives each hole as
-    CONFIGURATION: TEST (assay.loop.suite).
+    CONFIGURATION: TEST (assay.loop.suite).  `memory` holds the memory of the run, which check_in_run() adds
+    (assay.loop.memory_use), or None on a host with no control group with a limit.
     """
 
     configurations: tuple[str, ...]
@@ -1382,6 +1386,7 @@ class Verdict:
     round_kind: str = ""
     left_out: int = 0
     holes: tuple[str, ...] = ()
+    memory: memory_use.MemoryUse | None = None
 
     def __post_init__(self) -> None:
         """Give each problem as its own item when the verdict has no items, so a problem always has an item."""
@@ -3009,7 +3014,10 @@ class Gate:
                     f"{BASE_TREE_FLOOR_GB:.0f} GiB, so the run of the base runs in the warm tree of the lane"
                 )
         with hold_run(self.work, self.cited()) as run:
-            return replace(self, run=run, is_base=is_base).check(candidate, is_retry)
+            gate = replace(self, run=run, is_base=is_base)
+            with memory_use.Sampler(gate.logs / memory_use.FILE_NAME) as sampler:
+                verdict = gate.check(candidate, is_retry)
+            return replace(verdict, memory=sampler.use())
 
 
 # ── The step of a check ────────────────────────────────────────────────────
