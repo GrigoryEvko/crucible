@@ -311,6 +311,14 @@ Shards
     a test with the property RUN_SERIAL apart only from the tests of its own
     run.  Such a test then goes into a last layer of its own (serial_last()).
 
+First layer
+    ctest keeps the slot of a test that ended for its next test.  So a test
+    that takes slots for its own processes gets almost none while ctest has
+    tests that wait.  On 2026-12-25, the measure of the cells of the
+    allocator got about 4 of 101 slots, and it took 47 s in place of 9 s.  A
+    test with the label FIRST_LABEL goes into a first layer, with each test
+    that requires its fixture (first_layer()).  Each other slot is free then.
+
 Jobserver
     A parent make, or a different program that operates a GNU make jobserver,
     gives its children the variable MAKEFLAGS with a word
@@ -536,6 +544,10 @@ PLAN_FILE = "plan.json"
 PLAN_FORMAT = 1
 # The property of a test that runs alone (the shards).
 SERIAL_PROPERTY = "RUN_SERIAL"
+# The label of a test that takes slots for its own processes, and the properties of its fixture (the first layer).
+FIRST_LABEL = "first"
+SETUP_PROPERTY = "FIXTURES_SETUP"
+REQUIRED_PROPERTY = "FIXTURES_REQUIRED"
 # The ctest runs of one layer at the same time, and the directory of their test directories in the state directory
 # (the shards).
 SHARDS = 8
@@ -1617,6 +1629,21 @@ def serial_last(tests: tuple[ctest_reader.TestEntry, ...], layers: list[list[str
     return [layer for layer in [*kept, last] if layer]
 
 
+def first_layer(tests: tuple[ctest_reader.TestEntry, ...], layers: list[list[str]]) -> list[list[str]]:
+    """Move each test with the label FIRST_LABEL, and each test that requires its fixture, to a first layer (the first
+    layer).
+
+    The tests of the first layer keep the sequence of the layers.  Complexity: O(n) for n tests.
+    """
+    leading = [test for test in tests if FIRST_LABEL in test.words_of(LABELS_PROPERTY)]
+    fixtures = {word for test in leading for word in test.words_of(SETUP_PROPERTY)}
+    first = {test.name for test in leading}
+    first |= {test.name for test in tests if fixtures.intersection(test.words_of(REQUIRED_PROPERTY))}
+    lead = [name for layer in layers for name in layer if name in first]
+    kept = [[name for name in layer if name not in first] for layer in layers]
+    return [layer for layer in [lead, *kept] if layer]
+
+
 def test_shards(tests: tuple[ctest_reader.TestEntry, ...], names: list[str], count: int) -> dict[int, list[str]]:
     """Return the tests of one layer in at most `count` shards, by the number of each shard (the shards).
 
@@ -2016,9 +2043,9 @@ def run(build_dir: Path, jobs: int, should_build: bool, run_all: bool, plan_only
         write_list(state_dir / "skipped.txt", skipped)
         write_plan(state_dir / PLAN_FILE, decisions)
         print_plan(decisions, build_dir)
-        layers = serial_last(tests, test_layers(tests, selected, jobs))
+        layers = first_layer(tests, serial_last(tests, test_layers(tests, selected, jobs)))
         if len(layers) > 1:
-            check_report.write_line(f"loop test: {len(layers)} layers of the property DEPENDS, with "
+            check_report.write_line(f"loop test: {len(layers)} layers, with "
                                     f"{', '.join(str(len(layer)) for layer in layers)} tests.  ctest runs each layer "
                                     f"after the layer before it.")
         if plan_only:
@@ -2621,6 +2648,17 @@ def shard_cases(expect: Callable[[str, bool, str], None]) -> None:
            layers == [["alpha"], ["beta"], ["alone"]], str(layers))
     expect("serial_last keeps the layers of no RUN_SERIAL test",
            serial_last(planted, [["alpha"], ["beta"]]) == [["alpha"], ["beta"]], "")
+    measure = {LABELS_PROPERTY: ("build", FIRST_LABEL), SETUP_PROPERTY: ("record",)}
+    fixture = (*planted[:2], ctest_reader.TestEntry("measure", ("/s/b/t",), measure),
+               ctest_reader.TestEntry("judge", ("/s/b/t",), {REQUIRED_PROPERTY: ("record", "other")}))
+    layers = first_layer(fixture, [["alpha", "judge", "measure"], ["beta"]])
+    expect("first_layer puts a test with the label first and each test that requires its fixture into a first layer",
+           layers == [["judge", "measure"], ["alpha"], ["beta"]], str(layers))
+    layers = first_layer(fixture, [["alpha", "judge"], ["beta"]])
+    expect("first_layer also moves a judge whose measure ctest adds", layers == [["judge"], ["alpha"], ["beta"]],
+           str(layers))
+    expect("first_layer keeps the layers of tests with no such label",
+           first_layer(planted, [["alpha"], ["beta"]]) == [["alpha"], ["beta"]], "")
 
 
 def run_shard_cases(expect: Callable[[str, bool, str], None]) -> None:
@@ -2813,12 +2851,12 @@ def call_cases(ctest: str, expect: DetailedExpect) -> None:
                and "1 failed, 1 gave their skip code, 1 did not run." in output, output)
         state_dir = fake.build_dir / STATE_DIRECTORY
         expect("a test with fewer dependencies than the jobs runs in the ctest run of its dependencies",
-               "layers of the property DEPENDS" not in output and not (state_dir / "run-1.txt").exists(), output)
+               " layers, with " not in output and not (state_dir / "run-1.txt").exists(), output)
         # The PATH of the first call.  The next call then sees a different environment again.
         status, output = fake.call("-j", "2", path=f"{wrong}:{os.environ.get('PATH', '')}")
         merged = ctest_reader.results(state_dir / "junit.xml")
         expect("a wide test runs in a second ctest run, and junit.xml holds the tests of the two runs",
-               "2 layers of the property DEPENDS" in output
+               "2 layers, with " in output
                and (state_dir / "run-1.txt").read_text() == "census_reader\ndisabled_test\n"
                and merged.get("census_reader") is ctest_reader.TestStatus.RUN
                and merged.get("neg_fixture") is ctest_reader.TestStatus.RUN

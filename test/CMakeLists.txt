@@ -6381,14 +6381,15 @@ crucible_build_rule_tests(${CRUCIBLE_CHECK_WARNINGS_DIR} NO_CHECK reconfigure-no
 set_tests_properties(guard_parse_builds PROPERTIES FIXTURES_REQUIRED tsast_trees)
 set_property(TEST guard_session_oracle APPEND PROPERTY LABELS session_oracle)
 # The record of the cells of the allocator, in the one build whose cells have rows (CMakeLists.txt, bench_alloc_cells).
-# The rules alloc-memory and alloc-work judge the record, so their tests wait for it.  The test measures the cells on
-# each call of `loop test`, because the kernel and the processor of the host change the values too.  The cells run at
-# the same time on the free slots of the jobserver of ctest (utils/assay/loop/cells.py).  The launcher does not trace
-# the test, because the program has a tracer of its own that counts the system calls.
+# The rules alloc-memory and alloc-work judge the record, so their tests wait for it.  Each call of `loop test` runs the
+# test, and a program that the gate measured before gives its kept record.  The cells run at the same time on the free
+# slots of the jobserver of ctest (utils/assay/loop/cells.py).  With the label first, `loop test` runs the test and the
+# two rules before each other test, when each slot is free.  The launcher does not trace the test, because the program
+# has a tracer of its own that counts the system calls.
 if(TARGET bench_alloc_cells AND NOT CRUCIBLE_BENCH)
   crucible_script_test(NAME alloc_cells_record TRACE never
     COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/loop cells ${CMAKE_BINARY_DIR})
-  set_tests_properties(alloc_cells_record PROPERTIES LABELS "ci_guard;build" FIXTURES_SETUP alloc_cells)
+  set_tests_properties(alloc_cells_record PROPERTIES LABELS "ci_guard;build;first" FIXTURES_SETUP alloc_cells)
   set_tests_properties(guard_alloc_memory guard_alloc_work PROPERTIES FIXTURES_REQUIRED alloc_cells)
 endif()
 # Stop the configure step of a build whose cells have rows when no test writes the record.  A target that stands after
