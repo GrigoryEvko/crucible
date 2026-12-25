@@ -10061,11 +10061,14 @@ target_link_libraries(test_os_errno PRIVATE fixy)
 foundation_test(test_os_thread_exit)
 target_link_libraries(test_os_thread_exit PRIVATE fixy)
 
-# The door of the fork: a fork after the arm raises the epoch of the child
-# and leaves the epoch of the parent, and the prepare, the parent and the
-# child hooks run in their order.  The forks come from the death test of fixy.
+# The door of the fork: a fork raises the epoch of the child and leaves the
+# epoch of the parent, and the prepare, the parent and the child hooks run in
+# their order.  Two threads fork at one time, an owner registers inside a fork,
+# a hook forks, and the kernel refuses a fork.  The forks come from the child
+# door of fixy.
 foundation_test(test_os_fork)
 target_link_libraries(test_os_fork PRIVATE fixy)
+target_sources(test_os_fork PRIVATE $<TARGET_OBJECTS:fixy_test_thread_limit>)
 
 # The dense slot of a thread: one slot for each live thread, the free of a
 # slot at the end of its thread with a later generation, the bind of a slot,

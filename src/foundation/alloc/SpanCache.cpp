@@ -14,9 +14,14 @@ namespace foundation::alloc::detail {
 // holder is one object of the process (CRUCIBLE_PROCESS_WIDE), so the hook
 // of a library that the process loads later finds it filled, and it fills
 // nothing.  The loader runs the hooks of a loaded library under its own lock,
-// so two hooks never fill at one time.  A table of fork hooks with no free
-// row ends the process with its reason, and a C library that refuses the
-// handlers is a broken host.
+// so two hooks never fill at one time.
+//
+// The prepare takes the lock of the cache, and the parent hook and the child
+// hook give it back.  So of two threads that fork at one time, the second one
+// waits in its prepare until the first fork is over in the parent.
+// foundation/os/Fork.h tells why no two such locks can stop both forks (two
+// forks at one time).  A table of fork hooks with no free row ends the process
+// with its reason, and a C library that refuses the handlers is a broken host.
 //
 // The header declares the function with its attribute, and a call of the
 // cache names it, so each link that calls the cache takes this file from

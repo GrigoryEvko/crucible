@@ -34,6 +34,9 @@
 //                          (Topology.h)
 //   process_arguments      fixy/os: the arguments of the process and their
 //                          run of reserved arguments (Args.h)
+//   fork_handlers          foundation/os: the registration of the handlers of a
+//                          fork with the C library (Fork.h), before each step
+//                          that adds hooks to the fork door
 //   vector_moves          foundation/os: the record of the wide moves of
 //                          the core (WideAtomic.h)
 //   spin_arms              foundation/os: the arms of the spin hint
@@ -62,6 +65,7 @@ enum class StartStep : int {
     vdso_functions = 103,
     process_cpu_count = 104,
     process_arguments = 105,
+    fork_handlers = 106,
     vector_moves = 107,
     spin_arms = 108,
     span_cache = 109,
