@@ -135,6 +135,29 @@ def path_cases(expect: testing.Expect) -> None:
     )
 
 
+def pool_cases(expect: testing.Expect) -> None:
+    """Hold facts_of_maps() with as many artifacts as processes: the sequence, and the error of a link with no map."""
+    with TemporaryDirectory(prefix="artifacts-maps-") as scratch_text:
+        scratch = Path(scratch_text)
+        paths = [scratch / f"program_{index}" for index in range(2 * artifacts.MAP_PROCESSES)]
+        for index, path in enumerate(paths):
+            text = planted_map(["unit.o", f"/usr/lib64/libplanted.a(member_{index}.o)"])
+            path.with_name(path.name + artifacts.MAP_SUFFIX).write_text(text, encoding="utf-8")
+        expect(
+            "the processes give the facts of each map in the sequence of the artifacts",
+            list(artifacts.facts_of_maps(paths, scratch / "build"))
+            == [{(artifacts.STATIC_MEMBER, f"libplanted.a(member_{index}.o)")} for index in range(len(paths))],
+        )
+        bad = paths[artifacts.MAP_PROCESSES]
+        bad.with_name(bad.name + artifacts.MAP_SUFFIX).unlink()
+        read: list[object] = []
+        problem = raised(lambda: read.extend(artifacts.facts_of_maps(paths, scratch / "build")), runner.BuildError)
+        expect(
+            "a link with no map is an error of its artifact, after the facts of each artifact before it",
+            problem is not None and f"the link of {bad} wrote no map" in problem and len(read) <= paths.index(bad),
+        )
+
+
 def planted_context(scratch: Path, compiler: str) -> runner.ElfContext:
     """Write the planted tree, build its programs, and give the context of the build."""
     tree = scratch / "tree"
@@ -570,6 +593,7 @@ def unread_group_cases(expect: testing.Expect) -> None:
 def cases(expect: testing.Expect) -> None:
     """Run the cases with planted facts, and the compile cases on planted builds."""
     path_cases(expect)
+    pool_cases(expect)
     unread_group_cases(expect)
     directory_cases(expect)
     problem_cases(expect)

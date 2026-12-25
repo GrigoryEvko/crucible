@@ -141,8 +141,12 @@ and the archive members of their maps.  Also linear in the lines of the maps of 
 protection, and in the bytes of their input files.
 """
 
+import functools
+import multiprocessing
 import os
-from collections.abc import Callable, Iterable, Mapping, Sequence
+import threading
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -181,6 +185,9 @@ TOOLCHAIN_WORD = "{toolchain}"
 BUILD_WORD = "{build}"
 SOURCE_WORD = "{source}"
 MAP_SUFFIX = ".map"
+# The processes that read the maps of a build, and the maps that one of them takes at one time (facts_of_maps()).
+MAP_PROCESSES = 8
+MAP_BATCH = 4
 RAISE_REASONS = (
     "a new toolchain",
     "a new library or a new kind of artifact on a link line",
@@ -445,6 +452,23 @@ def map_facts(artifact: Path, build_dir: Path) -> set[tuple[str, str]]:
     return found
 
 
+def facts_of_maps(paths: Sequence[Path], build_dir: Path) -> Iterator[set[tuple[str, str]]]:
+    """Give the facts of the map of each artifact, in the sequence of the artifacts.
+
+    The maps of a build hold millions of lines, so MAP_PROCESSES processes read them.  A process with more than one
+    thread cannot fork without a risk, so it reads the maps itself.  The same holds for a small number of artifacts.
+
+    Raises:
+        runner.BuildError: As map_facts(), at the first artifact whose map cannot be read
+    """
+    read = functools.partial(map_facts, build_dir=build_dir)
+    if len(paths) < MAP_PROCESSES or threading.active_count() > 1:
+        yield from map(read, paths)
+        return
+    with ProcessPoolExecutor(MAP_PROCESSES, mp_context=multiprocessing.get_context("fork")) as pool:
+        yield from pool.map(read, paths, chunksize=MAP_BATCH)
+
+
 # ── The properties ─────────────────────────────────────────────────
 
 
@@ -706,6 +730,7 @@ def read_build(context: runner.ElfContext, build_dir: Path) -> Reading:
     counts: dict[str, int] = {}
     missing: dict[tuple[str, str, str], tuple[str, int]] = {}
     problems: dict[Problem, list[str]] = {}
+    maps = facts_of_maps([item.path for item in linked], build_dir)
     for artifact in linked:
         group, path = group_of(artifact.directory), artifact.path
         counts[group] = counts.get(group, 0) + 1
@@ -717,7 +742,7 @@ def read_build(context: runner.ElfContext, build_dir: Path) -> Reading:
             raise runner.BuildError(f"the ELF reader cannot read {path}: {unreadable}") from None
         facts = member_facts(entries, words)
         if STATIC_MEMBER in kinds:
-            facts |= map_facts(path, build_dir)
+            facts |= next(maps)
         shown = build_census.shown(path, context.root)
         for kind, entity in facts:
             if kind in kinds:
