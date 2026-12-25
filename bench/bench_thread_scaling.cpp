@@ -174,7 +174,7 @@
 //
 // Permissioned rows
 //   The rows of the permissioned channel run each worker beside the main
-//   thread through run_beside of fixy/os/ThreadTasks.h, and not on a raw
+//   thread through the doors of fixy/os/ThreadTasks.h, and not on a raw
 //   thread.  The main thread opens the frames of its own producer end and of
 //   the consumer end (the frame doors of fixy/concurrent/
 //   PermissionedChannel.h), and the workers start and join in the inner body.
@@ -183,8 +183,14 @@
 //   in its body, on its own stack.  So no end shares a line with an object of
 //   the frame of the main thread.  A body borrows only the atomics of the row
 //   (RowControl) and the channel, which is synchronized, as the door of the
-//   thread asks.  The count of the bodies is a count of template arguments, so
-//   these rows take the counts 2, 4, 8 and 16.
+//   thread asks.
+//
+//   The producer workers of a merge row share one body, and so do the workers
+//   of a pool row: run_beside_each calls it with the index of each thread.  The
+//   consumer of a row owns its end, and each producer worker of a lanes row
+//   owns the token of its lane.  Such a worker has a body of its own in
+//   run_beside.  The type of a channel holds the count of its lanes, so these
+//   rows take the counts 2, 4, 8 and 16.
 //
 // Phases of a row
 //   1. The window: each thread runs the op and counts it for kWindowNs.  The
@@ -1758,6 +1764,38 @@ template <class Measure, class Body, class... Rest>
     return std::move(values.at(::foundation::core::index<1>()));
 }
 
+// The workers of run_counted_workers, at most: a row of 16 threads has 15
+// threads beside the main thread.
+constexpr std::size_t kMaxCountedWorkers = 15;
+
+// Runs the measure of the main thread beside count workers on the slots from
+// slot 1 on.  Each worker calls the one shared worker with the line of its
+// slot, so the count of the threads is no count of types.  A type for each
+// thread of each row makes the compile of this unit minutes longer.  The spread
+// does not give its CPUs in ascending order, so each worker pins itself to the
+// CPU of its slot before it runs.
+template <class Worker, class Measure>
+[[nodiscard]] RowResult run_counted_workers(bench::Spread const& spread, std::uint32_t count, Worker const& worker,
+                                            Measure& measure) noexcept {
+    ::fixy::FixedList<::fixy::CpuIndex, kMaxCountedWorkers> cpus{};
+    for (std::uint32_t slot = 1; slot <= count; ++slot) {
+        static_cast<void>(
+            cpus.append(spread.of_slot(bench::ThreadSlot{slot}).expect("a row has at most the slots of the spread"))
+                .expect("a counted row has at most kMaxCountedWorkers workers"));
+    }
+    return ::fixy::thread::run_beside_each(
+               Starter{eff::testing::bg()}, ::fixy::thread::ThreadOptions{.name = "scaling-beside"},
+               ::fixy::thread::BesideCount<kMaxCountedWorkers>::check(count).expect(
+                   "a counted row has at most kMaxCountedWorkers workers"),
+               [cpus, worker](::fixy::thread::BesideIndex index) noexcept {
+                   bench::pin_calling_thread_to(*cpus.get(index.raw()).expect("each worker has a CPU"))
+                       .expect("the pin of a worker to the CPU of its slot");
+                   worker(LineIndex::check(index.raw() + 1).expect("a slot of a row is below kMaxThreads"));
+               },
+               [&measure]() noexcept { return measure(); })
+        .expect("the thread door starts the workers of a row");
+}
+
 // The items of each batch push of a permissioned row.  No thread writes them.
 constexpr ::fixy::FixedArray<Item, kBatch> kPermissionedBatch{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
 
@@ -1777,20 +1815,27 @@ template <OpKind Kind, class Producer>
     }
 }
 
-// The body of the producer worker of the slot Slot of a permissioned row: it
-// opens the frame of its end on its own stack and pushes into it until the
-// row stops.  The lend comes before the worker counts itself ready, so it is
-// outside the windows.  The end goes back to the pool of the channel at the
-// end of its frame, and the end of a lane ends the lane.
+// Opens the frame of the producer end of a worker of a permissioned row on the
+// stack of the worker, and pushes into the end until the row stops.  The lend
+// comes before the worker counts itself ready, so it is outside the windows.
+// The end goes back to the pool of the channel at the end of its frame, and the
+// end of a lane ends the lane.
+template <OpKind Kind, class Channel, class SlotToken>
+void run_permissioned_pusher(RowControl& control, Channel& channel, SlotToken&& token, LineIndex line) noexcept {
+    with_slot_producer<Kind>(channel, std::forward<SlotToken>(token), [&control, line](auto end) noexcept {
+        // Each worker writes only the line of its own slot, through the frame of its loop.
+        run_producer_loop<Kind>(
+            control, [&control, &end] [[gnu::always_inline]] () noexcept { push_permissioned<Kind>(control, end); },
+            line);
+    });
+}
+
+// The body of the producer worker of the slot Slot of a lanes row, which owns
+// the token of its lane.
 template <OpKind Kind, std::size_t Slot, class Channel, class SlotToken>
 [[nodiscard]] auto make_beside_pusher(RowControl& control, Channel& channel, SlotToken token) noexcept {
     return [&control, &channel, token = std::move(token)]() mutable noexcept {
-        with_slot_producer<Kind>(channel, std::move(token), [&control](auto end) noexcept {
-            // Each worker writes only the line of its own slot, through the frame of its loop.
-            run_producer_loop<Kind>(
-                control, [&control, &end] [[gnu::always_inline]] () noexcept { push_permissioned<Kind>(control, end); },
-                LineIndex{::fixy::index<Slot>()});
-        });
+        run_permissioned_pusher<Kind>(control, channel, std::move(token), LineIndex{::fixy::index<Slot>()});
     };
 }
 
@@ -1882,10 +1927,23 @@ run_permissioned_row_on(bench::Spread const& spread, std::index_sequence<Produce
                             CRUCIBLE_SPIN_PAUSE;
                         return finish_row<Kind>(control, ThreadCount{Threads}, place, main_cpu, push);
                     };
-                    result = run_beside_workers(
-                        spread, bench::ThreadSlot{1}, measure,
-                        make_beside_pusher<Kind, Producers + 1>(control, channel, std::move(worker_tokens))...,
-                        make_beside_popper<Kind, Threads>(control, std::move(consumer)));
+                    if constexpr (Kind == OpKind::LanesPermissionedPush) {
+                        result = run_beside_workers(
+                            spread, bench::ThreadSlot{1}, measure,
+                            make_beside_pusher<Kind, Producers + 1>(control, channel, std::move(worker_tokens))...,
+                            make_beside_popper<Kind, Threads>(control, std::move(consumer)));
+                    } else {
+                        auto measure_beside_pushers = [&control, &spread, &channel, &measure]() noexcept {
+                            return run_counted_workers(
+                                spread, Threads - 2,
+                                [&control, &channel](LineIndex line) noexcept {
+                                    run_permissioned_pusher<Kind>(control, channel, NoSlotToken{}, line);
+                                },
+                                measure);
+                        };
+                        result = run_beside_workers(spread, bench::ThreadSlot{Threads - 1}, measure_beside_pushers,
+                                                    make_beside_popper<Kind, Threads>(control, std::move(consumer)));
+                    }
                 });
         });
     return result;
@@ -1909,28 +1967,32 @@ template <OpKind Kind, std::uint32_t Threads, std::size_t... Producers>
                                                       std::move(main_token), std::move(worker_tokens)...);
     } else {
         Channel channel{std::move(producer_root)};
-        return run_permissioned_row_on<Kind, Threads>(spread, pushers, channel, std::move(consumer_perm), NoSlotToken{},
-                                                      (static_cast<void>(Producers), NoSlotToken{})...);
+        return run_permissioned_row_on<Kind, Threads>(spread, pushers, channel, std::move(consumer_perm),
+                                                      NoSlotToken{});
     }
 }
 
+// The indexes of the producer workers of a lanes row of Threads threads.  The
+// producers of a merge row share one body, so that row has no such index.
+template <OpKind Kind, std::uint32_t Threads>
+using PusherIndexes = std::make_index_sequence<Kind == OpKind::LanesPermissionedPush ? Threads - 2 : 0>;
+
 // The permissioned row of a count of threads, or no row for a count that the
-// bench builds no row of.  The workers of a row hold the ends of the channel
-// in the bodies of run_beside, so a count of threads is a count of bodies, and
-// the rows take the counts 2, 4, 8 and 16.
+// bench builds no row of.  The type of the channel of a row holds the count of
+// its lanes, so the rows take the counts 2, 4, 8 and 16.
 template <OpKind Kind>
 [[nodiscard]] ::fixy::Option<RowResult> run_permissioned_row_of(bench::Spread const& spread,
                                                                 ThreadCount threads) noexcept {
     if (threads.raw() > spread.count()) return ::fixy::none;
     switch (threads.raw()) {
         case 2:
-            return ::fixy::some(run_permissioned_row<Kind, 2>(spread, std::make_index_sequence<0>{}));
+            return ::fixy::some(run_permissioned_row<Kind, 2>(spread, PusherIndexes<Kind, 2>{}));
         case 4:
-            return ::fixy::some(run_permissioned_row<Kind, 4>(spread, std::make_index_sequence<2>{}));
+            return ::fixy::some(run_permissioned_row<Kind, 4>(spread, PusherIndexes<Kind, 4>{}));
         case 8:
-            return ::fixy::some(run_permissioned_row<Kind, 8>(spread, std::make_index_sequence<6>{}));
+            return ::fixy::some(run_permissioned_row<Kind, 8>(spread, PusherIndexes<Kind, 8>{}));
         case 16:
-            return ::fixy::some(run_permissioned_row<Kind, 16>(spread, std::make_index_sequence<14>{}));
+            return ::fixy::some(run_permissioned_row<Kind, 16>(spread, PusherIndexes<Kind, 16>{}));
         default:
             return ::fixy::none;
     }
@@ -1969,58 +2031,46 @@ template <OpKind Kind, class Session>
     }
 }
 
-// The worker of the slot Slot of a pool row: it runs the op of the row on the
-// session until the row stops.
-template <OpKind Kind, std::size_t Slot, class Session>
-[[nodiscard]] auto make_pool_worker(RowControl& control, Session& session) noexcept {
-    return [&control, &session]() noexcept {
-        run_producer_loop<Kind>(
-            control, [&session] [[gnu::always_inline]] () noexcept { run_pool_op<Kind>(session); },
-            LineIndex{::fixy::index<Slot>()});
-    };
-}
-
-// One pool row with Threads threads: the main thread and the workers of the
-// slots 1 to Threads - 1 run the op on one session, which lives in the frame
-// of the row.  The row mints the reader root in its frame, so the brand of the
-// root stays in the scope that made it.  The session states synchronized{},
-// so each worker borrows it.
-template <OpKind Kind, std::uint32_t Threads, std::size_t... Workers>
-[[nodiscard, gnu::noinline]] RowResult run_pool_row(bench::Spread const& spread,
-                                                    std::index_sequence<Workers...> /*workers*/) {
+// One pool row: the main thread and a worker on each other slot of the row run
+// the op on one session, which lives in the frame of the row.  The row mints
+// the reader root in its frame, so the brand of the root stays in the scope
+// that made it.  The session states synchronized{}, so each worker borrows it.
+template <OpKind Kind>
+[[nodiscard, gnu::noinline]] RowResult run_pool_row(bench::Spread const& spread, ThreadCount threads) {
     RowControl control{};
     auto root = perm::mint_permission_root<PoolRowReaderTag>();
     PoolRowSession<::foundation::brand::brand_of_t<decltype(root)>> session{std::move(root), Item{0}};
     ::fixy::CpuIndex const main_cpu =
         spread.of_slot(bench::kMeasuringSlot).expect("a row has the slot of the main thread");
-    ConsumerPlace const place = last_slot_place_of(spread, ThreadCount{Threads});
+    ConsumerPlace const place = last_slot_place_of(spread, threads);
     auto op = [&session] [[gnu::always_inline]] () noexcept { run_pool_op<Kind>(session); };
-    auto measure = [&control, &op, main_cpu, place]() noexcept {
-        while (control.ready.value.load_acquire() + 1 < Threads)
+    auto measure = [&control, &op, main_cpu, place, threads]() noexcept {
+        while (control.ready.value.load_acquire() + 1 < threads.raw())
             CRUCIBLE_SPIN_PAUSE;
-        return finish_row<Kind>(control, ThreadCount{Threads}, place, main_cpu, op);
+        return finish_row<Kind>(control, threads, place, main_cpu, op);
     };
-    return run_beside_workers(spread, bench::ThreadSlot{1}, measure,
-                              make_pool_worker<Kind, Workers + 1>(control, session)...);
+    // Each worker runs the op until the row stops.
+    return run_counted_workers(
+        spread, threads.raw() - 1,
+        [&control, &session](LineIndex line) noexcept {
+            run_producer_loop<Kind>(
+                control, [&session] [[gnu::always_inline]] () noexcept { run_pool_op<Kind>(session); }, line);
+        },
+        measure);
 }
 
-// The pool row of a count of threads, or no row for a count that the bench
-// builds no row of.  A count of threads is a count of bodies, so the rows take
-// the counts 1, 2, 4, 8 and 16.
+// The pool row of a count of threads, or no row for a count other than 1, 2, 4,
+// 8 and 16.
 template <OpKind Kind>
 [[nodiscard]] ::fixy::Option<RowResult> run_pool_row_of(bench::Spread const& spread, ThreadCount threads) noexcept {
     if (threads.raw() > spread.count()) return ::fixy::none;
     switch (threads.raw()) {
         case 1:
-            return ::fixy::some(run_pool_row<Kind, 1>(spread, std::make_index_sequence<0>{}));
         case 2:
-            return ::fixy::some(run_pool_row<Kind, 2>(spread, std::make_index_sequence<1>{}));
         case 4:
-            return ::fixy::some(run_pool_row<Kind, 4>(spread, std::make_index_sequence<3>{}));
         case 8:
-            return ::fixy::some(run_pool_row<Kind, 8>(spread, std::make_index_sequence<7>{}));
         case 16:
-            return ::fixy::some(run_pool_row<Kind, 16>(spread, std::make_index_sequence<15>{}));
+            return ::fixy::some(run_pool_row<Kind>(spread, threads));
         default:
             return ::fixy::none;
     }
