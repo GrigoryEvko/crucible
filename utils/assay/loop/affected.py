@@ -404,9 +404,13 @@ Record
     in BUILD_DIR/affected-tests/state.json.  A test that ctest does not run
     gets no record, and a test whose inputs changed while it ran gets none.
     The two run on the next call.  A test that fails gets its fingerprint in
-    the failures of the state.  The script never reports a test as passed that it did not
-    run.  It prints the number of tests that it skipped and the reason, and
-    it writes their names to BUILD_DIR/affected-tests/skipped.txt.  A lock on
+    the failures of the state.  A test that fails with the inputs of its last
+    pass also gets it in the holes of the state.  It stays there until the
+    test passes or fails with different inputs, so each run after the first
+    red one knows it too (the plan).  The script never reports a test as
+    passed that it did not run.  It prints the number of tests that it
+    skipped and the reason, and it writes their names to
+    BUILD_DIR/affected-tests/skipped.txt.  A lock on
     BUILD_DIR/affected-tests/lock keeps two calls on one build directory
     apart.
 
@@ -424,11 +428,15 @@ Plan
     After its decision, each call writes its plan,
     BUILD_DIR/affected-tests/plan.json (write_plan()).  It holds one entry
     for each registered test.  An entry holds the name, the kind, the reason
-    of the decision, the shared key and the skip.  A test with no shared key
-    has an empty text there.  The plan is the list of the work that the call
-    must do.  `loop audit` compares it
-    with the tests that ran (assay.loop.audit).  read_plan() is the one
-    reader of the file.
+    of the decision, the shared key, the skip and the mark `unchanged`.  A
+    test with no shared key has an empty text there.  The mark tells that
+    this build directory holds a pass or a hole of the test with the same
+    fingerprint, also when --all runs the test (the record).  A test that is
+    red with this mark read an input that its fingerprint does not hold, or
+    its result changes with no input (assay.loop.suite, the holes).
+    The plan is the list of the work that the call must do.  `loop audit`
+    compares it with the tests that ran (assay.loop.audit).  read_plan() is
+    the one reader of the file.
 
 Shared store
     The result of each run with the status 0 also goes into one store: the
@@ -455,6 +463,11 @@ Shared store
         its row.
       * --all runs each test, and it writes the store after each run with the
         status 0.
+      * With --own-passes, a result of the store skips no test.  Only a pass
+        in this build directory does.  The landing gate gives the option,
+        because an author runs the changed tests in a work tree before the
+        landing.  The store then holds their passes, and the gate would skip
+        exactly the tests that the change can make red.
       * hold_bound() of assay.core.cache keeps the store in its row of LIMITS
         after each call.  It also keeps the cache of the rows of the measured
         ledgers there (the memo of the rows of assay.core.meter).
@@ -480,12 +493,13 @@ Programs
     version.
 
 Usage:
-    loop test BUILD_DIR [-j N] [--no-build] [--all] [--only FILE] [--build-only] [--labels REGEX] [--plan]
-              [-- CTEST_ARGUMENT...]
+    loop test BUILD_DIR [-j N] [--no-build] [--all] [--own-passes] [--only FILE] [--build-only] [--labels REGEX]
+              [--plan] [-- CTEST_ARGUMENT...]
     guard selftest loop.affected [--ctest CTEST]
 
 --no-build  Do not build first.  Then a stale executable can look unchanged.
 --all       Run each executable test, and record each pass.
+--own-passes  Skip a test only for a pass in this build directory (the shared store).
 --only      Select only the tests that FILE names (the tests that read the build).
 --build-only  Skip each test of the master guard that reads no build (the tests that read the build), and each
               test that configuration default of the gate runs: a negative fixture, a self-test of a tool and the
@@ -583,7 +597,7 @@ LABELS_PROPERTY = "LABELS"
 BUILD_DIR_OPTION = "--build-dir"
 # The plan of the last call in the state directory, and its format (the plan).
 PLAN_FILE = "plan.json"
-PLAN_FORMAT = 1
+PLAN_FORMAT = 2
 # The property of a test that runs alone (the shards).
 SERIAL_PROPERTY = "RUN_SERIAL"
 # The label of a test that takes slots for its own processes, and the properties of its fixture (the first layer).
@@ -689,7 +703,8 @@ class Decision:
     `static` is the fingerprint with no read set (the read set).  An executable test, a script test and a test of the
     master guard have it.  A test that always runs for a reason that a read set can lift has it too.  `reads` is the
     usable read set of an executable test or a script test, or None.  `is_build_free` tells that a traced script test
-    reads no file of a build (the script test).
+    reads no file of a build (the script test).  `is_unchanged` tells that this build directory holds a pass or a hole
+    with the same fingerprint (the plan).
     """
 
     test: ctest_reader.TestEntry
@@ -701,6 +716,7 @@ class Decision:
     static: str = ""
     reads: readset.ReadSet | None = None
     is_build_free: bool = False
+    is_unchanged: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1081,7 +1097,7 @@ def record_digest(build_root: str, name: str) -> str:
 def empty_state(trees: Trees) -> dict[str, object]:
     """Return a state with no record."""
     return {"version": STATE_VERSION, "source": trees.source_root, "build": trees.build_root, "passed": {},
-            "failed": {}, "scans": {}, "digests": {}}
+            "failed": {}, "holes": {}, "scans": {}, "digests": {}}
 
 
 def kept_digests(state: Mapping[str, object]) -> dict[str, list[object]]:
@@ -1093,6 +1109,14 @@ def kept_digests(state: Mapping[str, object]) -> dict[str, list[object]]:
     if not isinstance(kept, dict):
         return {}
     return {path: value for path, value in kept.items() if isinstance(path, str) and isinstance(value, list)}
+
+
+def kept_holes(state: Mapping[str, object]) -> dict[str, str]:
+    """Return the fingerprint of each test of a state that was red with the inputs of its last pass (the record)."""
+    kept = state.get("holes")
+    if not isinstance(kept, dict):
+        return {}
+    return {name: value for name, value in kept.items() if isinstance(name, str) and isinstance(value, str)}
 
 
 def load_state(path: Path, trees: Trees) -> tuple[dict[str, object], str]:
@@ -1446,8 +1470,11 @@ class Planner:
 
     def decide(self, tests: tuple[ctest_reader.TestEntry, ...], run_all: bool,
                only: frozenset[str] | None = None, is_build_only: bool = False,
-               unsettled: frozenset[str] = frozenset(), labels: re.Pattern[str] | None = None) -> list[Decision]:
+               unsettled: frozenset[str] = frozenset(), labels: re.Pattern[str] | None = None,
+               is_own_only: bool = False) -> list[Decision]:
         """Return the decision for each test (the record, the shared store).
+
+        With `is_own_only`, only a pass of this build directory skips a test, and no result of the shared store does.
 
         With `only`, each test that it does not name gets the kind KIND_UNNAMED, and the script skips it (the tests
         that read the build).  A fixture of `unsettled` runs also when `only` does not name it.  With `labels`, each
@@ -1457,6 +1484,7 @@ class Planner:
         """
         passed, failed = self.state["passed"], self.state["failed"]
         assert isinstance(passed, dict) and isinstance(failed, dict)
+        holes = kept_holes(self.state)
         decisions: list[Decision] = []
         for test in tests:
             is_unsettled = test.name in unsettled and is_fixture(test.command)
@@ -1477,6 +1505,7 @@ class Planner:
                 decision.is_skipped = True
             elif decision.kind in FINGERPRINTED:
                 recorded = passed.get(test.name)
+                decision.is_unchanged = decision.fingerprint in (recorded, holes.get(test.name))
                 if run_all:
                     decision.reason = REASON_ALL
                 elif recorded == decision.fingerprint:
@@ -1484,7 +1513,7 @@ class Planner:
                     decision.is_skipped = True
                 elif failed.get(test.name) == decision.fingerprint:
                     decision.reason = REASON_FAILED
-                elif self.store.holds_pass(decision.shared):
+                elif not is_own_only and self.store.holds_pass(decision.shared):
                     decision.reason = REASON_STORE
                     decision.is_skipped = True
                 elif recorded is None:
@@ -1555,13 +1584,15 @@ def write_list(path: Path, names: list[str]) -> None:
 
 @dataclass(frozen=True, slots=True)
 class PlannedTest:
-    """One entry of the plan of a call (the plan): the name, the kind, the reason, the shared key and the skip."""
+    """One entry of the plan of a call (the plan): the name, the kind, the reason, the shared key, the skip and the mark
+    of a test whose inputs are the inputs of its last pass."""
 
     name: str
     kind: str
     reason: str
     shared: str
     is_skipped: bool
+    is_unchanged: bool = False
 
 
 def write_plan(path: Path, decisions: list[Decision]) -> None:
@@ -1573,6 +1604,7 @@ def write_plan(path: Path, decisions: list[Decision]) -> None:
             "reason": decision.reason,
             "shared": decision.shared,
             "skipped": decision.is_skipped,
+            "unchanged": decision.is_unchanged,
         }
         for decision in decisions
     ]
@@ -1597,11 +1629,12 @@ def read_plan(path: Path) -> tuple[PlannedTest, ...]:
     planned: list[PlannedTest] = []
     for entry in entries:
         fields = entry if isinstance(entry, dict) else {}
-        name, kind, reason, shared, skipped = (fields.get(key) for key in ("name", "kind", "reason", "shared", "skipped"))
+        name, kind, reason, shared, skipped, unchanged = (
+            fields.get(key) for key in ("name", "kind", "reason", "shared", "skipped", "unchanged"))
         if not (isinstance(name, str) and isinstance(kind, str) and isinstance(reason, str)
-                and isinstance(shared, str) and isinstance(skipped, bool)):
+                and isinstance(shared, str) and isinstance(skipped, bool) and isinstance(unchanged, bool)):
             raise RunnerError(f"the plan {path} holds an entry that is not a test: {entry!r}")
-        planned.append(PlannedTest(name, kind, reason, shared, skipped))
+        planned.append(PlannedTest(name, kind, reason, shared, skipped, unchanged))
     return tuple(planned)
 
 
@@ -2104,8 +2137,10 @@ def update_state(state: dict[str, object], planner: Planner, decisions: list[Dec
     """
     passed, failed = state["passed"], state["failed"]
     assert isinstance(passed, dict) and isinstance(failed, dict)
+    holes = kept_holes(state)
+    state["holes"] = holes
     names = {test.name for test in tests}
-    for part in (passed, failed):
+    for part in (passed, failed, holes):
         for name in [name for name in part if name not in names]:
             del part[name]
     planner.forget()
@@ -2132,10 +2167,15 @@ def update_state(state: dict[str, object], planner: Planner, decisions: list[Dec
         if status == ctest_reader.TestStatus.RUN and is_same:
             passed[name] = after.fingerprint
             failed.pop(name, None)
+            holes.pop(name, None)
             planner.store.put(after.shared, record_digest(planner.trees.build_root, name))
         elif status == ctest_reader.TestStatus.FAIL and decision.kind in FINGERPRINTED:
             passed.pop(name, None)
             failed[name] = decision.fingerprint
+            if decision.is_unchanged:
+                holes[name] = decision.fingerprint
+            else:
+                holes.pop(name, None)
             planner.store.remove(decision.shared)
         else:
             passed.pop(name, None)
@@ -2179,9 +2219,10 @@ def unsettled_fixtures(build_dir: Path, source_root: Path,
 
 def run(build_dir: Path, jobs: int, should_build: bool, run_all: bool, plan_only: bool,
         ctest_arguments: list[str], only: frozenset[str] | None = None, is_build_only: bool = False,
-        labels: re.Pattern[str] | None = None) -> int:
+        labels: re.Pattern[str] | None = None, is_own_only: bool = False) -> int:
     """Build, decide, run and record.  Return the exit code of the script.
 
+    With `is_own_only`, only a pass of this build directory skips a test (the shared store).
     With `only`, the script selects only the tests that it names.  With `labels`, it selects only the tests with a
     label that the pattern matches in full.  With `is_build_only`, it skips each test of the
     kind KIND_GUARD (the tests that read the build) and each test that configuration default runs (the one run of a
@@ -2226,7 +2267,7 @@ def run(build_dir: Path, jobs: int, should_build: bool, run_all: bool, plan_only
         if is_build_only:
             shutil.rmtree(build_dir / cost_record.FIXTURE_DIRECTORY, ignore_errors=True)
         unsettled = unsettled_fixtures(build_dir, Path(trees.source_root), tests) if only is not None else frozenset()
-        decisions = planner.decide(tests, run_all, only, is_build_only, unsettled, labels)
+        decisions = planner.decide(tests, run_all, only, is_build_only, unsettled, labels, is_own_only)
         unnamed = sum(decision.kind == KIND_UNNAMED for decision in decisions)
         unlabeled = sum(decision.kind == KIND_UNLABELED for decision in decisions)
         build_free = sum(decision.reason == REASON_BUILD_FREE for decision in decisions)
@@ -2725,6 +2766,101 @@ def traced_cases(ctest: str, expect: Callable[[str, bool, str], None]) -> None:
         _status, output = call_script(build_dir, "--all", "--build-only")
         expect("--build-only skips a traced script test that reads no file of a build, also with --all, and it runs a "
                "script test that reads a file of the build tree", skipped_tests(build_dir) == ["script_source"], output)
+
+
+def sight_cases(ctest: str, expect: Callable[[str, bool, str], None]) -> None:
+    """Check which changes a skip sees (the sight of assay.loop.suite), with one traced script test for each kind of
+    input.
+
+    Each test passes at first.  Then the input of each one changes so that the test would be red.  A test whose input is
+    a key part runs again.  A test whose input is no key part is skipped, and a run with --all finds it: the test is
+    red, and the plan marks it as unchanged.  On a host that refuses the filter of the trace, the function writes a
+    note and checks nothing (traced_cases()).
+    """
+    if os.environ.get(test_launcher.TRACED_ENV):
+        expect("the launcher of this self-test does not trace it, because the trace refuses the listener of each case",
+               False, "")
+        return
+    work = cache.work_root()
+    work.mkdir(parents=True, exist_ok=True)
+    with (tempfile.TemporaryDirectory(prefix="affected-sight-", dir=work) as directory,
+          tempfile.TemporaryDirectory(prefix="affected-sight-", dir="/tmp") as runtime):
+        source_dir = Path(directory) / "src"
+        build_dir, data = source_dir / "build", source_dir / "data"
+        for made in (build_dir, data / "listed", data / "probed", data / "tools"):
+            made.mkdir(parents=True)
+        cmake.cache_file(build_dir).write_text("")
+        cmake.plant(build_dir, cache={"CMAKE_HOME_DIRECTORY": str(source_dir), "CMAKE_CTEST_COMMAND": ctest})
+        (build_dir / cost_meter.KIND_FILE).write_text("x86_64-debug-asan\n")
+        tool, volatile = data / "tools" / "tool", Path(runtime) / "volatile.txt"
+        tool.write_text("#!/bin/sh\nexit 0\n")
+        tool.chmod(0o755)
+        volatile.write_text("0\n")
+        # Each script is red after the change of its input.  $0 is a name in the directory of the data.
+        scripts = {
+            "open_of_absent_file": '! cat "${0%/*}/absent.txt" 2>/dev/null',
+            "listing": 'test -z "$(ls "${0%/*}/listed")"',
+            "tool": '"${0%/*}/tools/tool"',
+            "probe": '! test -e "${0%/*}/probed/file.txt"',
+            "runtime_file": f'read -r line < "{volatile}"; test "$line" = 0',
+            "clock": "test $(date +%s) -gt 0",
+            "variable": 'test -z "$PLANTED_VARIABLE"',
+        }
+        shell = shutil.which("sh") or "/bin/sh"
+        launched = f'"{sys.executable}" "-S" "{LOOP}" "{LAUNCHER_SUBCOMMAND}" "--build-dir" "{build_dir}"'
+        (build_dir / "CTestTestfile.cmake").write_text("".join(
+            f'add_test([=[{name}]=] {launched} "--name" "{name}" "{shell}" "-c" [=[{script}]=] "{data}/x")\n'
+            for name, script in scripts.items()))
+        status, output = call_script(build_dir)
+        if not (build_dir / "test-records" / f"probe{readset.SUFFIX}").is_file():
+            check_report.write_line("loop test --self-test: note: the host refused the filter of the trace, so the "
+                                    "cases of the sight check nothing")
+            return
+        expect("each planted test passes before the change of its input", status == 0, output)
+        status, output = call_script(build_dir)
+        expect("with no change, each planted test is skipped", set(skipped_tests(build_dir)) == set(scripts), output)
+        (data / "absent.txt").write_text("a\n")
+        (data / "listed" / "new.txt").write_text("a\n")
+        (data / "probed" / "file.txt").write_text("a\n")
+        tool.write_text("#!/bin/sh\nexit 1\n")
+        volatile.write_text("1\n")
+        planted = (("PLANTED_VARIABLE", "set"),)
+        status, output = call_script(build_dir, variables=planted)
+        skipped = set(skipped_tests(build_dir))
+        expect("a skip sees a file that appears at a path that the test opened, a new name in a directory that it listed "
+               "and a changed tool that it ran", status == 1 and not skipped & {"open_of_absent_file", "listing", "tool"},
+               output)
+        expect("a skip does not see a file that the test only probes, a file of a runtime root and the clock, and the "
+               "launcher keeps a variable of the shell from the test",
+               skipped == {"probe", "runtime_file", "clock", "variable"}, output)
+        status, output = call_script(build_dir, "--all", variables=planted)
+        results = ctest_reader.results(build_dir / STATE_DIRECTORY / "junit.xml")
+        red = {name for name, result in results.items() if result is ctest_reader.TestStatus.FAIL}
+        unchanged = {item.name for item in read_plan(build_dir / STATE_DIRECTORY / PLAN_FILE) if item.is_unchanged}
+        expect("a run with --all finds each test that a skip left out and that is red, and the plan marks it as "
+               "unchanged", red & unchanged == {"probe", "runtime_file"}, f"{sorted(red)} {sorted(unchanged)}\n{output}")
+        expect("a red test whose input a skip sees is not marked as unchanged",
+               red - unchanged == {"open_of_absent_file", "listing", "tool"}, f"{sorted(red)} {sorted(unchanged)}")
+        for words in ((), ("--all",)):
+            _status, output = call_script(build_dir, *words)
+            unchanged = {item.name for item in read_plan(build_dir / STATE_DIRECTORY / PLAN_FILE) if item.is_unchanged}
+            expect(f"a test that stays red with the inputs of its last pass runs and keeps its mark in each later run, "
+                   f"with the words {words}", not {"probe", "runtime_file"} & set(skipped_tests(build_dir))
+                   and red & unchanged == {"probe", "runtime_file"}, f"{sorted(unchanged)}\n{output}")
+        (data / "probed" / "file.txt").unlink()
+        call_script(build_dir)
+        state = json.loads((build_dir / STATE_DIRECTORY / "state.json").read_text())
+        expect("a pass removes the mark of a hole", set(state["holes"]) == {"runtime_file"}, str(state["holes"]))
+        del state["passed"]["clock"]
+        (build_dir / STATE_DIRECTORY / "state.json").write_text(json.dumps(state))
+        call_script(build_dir, "--own-passes")
+        is_run_again = "clock" not in skipped_tests(build_dir)
+        state = json.loads((build_dir / STATE_DIRECTORY / "state.json").read_text())
+        del state["passed"]["clock"]
+        (build_dir / STATE_DIRECTORY / "state.json").write_text(json.dumps(state))
+        call_script(build_dir)
+        expect("with --own-passes, a pass of the shared store skips no test, and with no such option it does",
+               is_run_again and "clock" in skipped_tests(build_dir), str(skipped_tests(build_dir)))
 
 
 # The presets of the fake tree of the parse cases: one binaryDir for each parse build, and no build is configured.
@@ -3357,6 +3493,7 @@ def self_test(ctest: str) -> int:
     def traces(expect: testing.Expect) -> None:
         """The traced tests."""
         traced_cases(ctest, detailed(expect))
+        sight_cases(ctest, detailed(expect))
 
     def units(expect: testing.Expect) -> None:
         """The functions of the module."""
@@ -3394,6 +3531,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("-j", "--jobs", type=int, default=proc.DEFAULT_JOBS)
     parser.add_argument("--no-build", action="store_true")
     parser.add_argument("--all", action="store_true")
+    parser.add_argument("--own-passes", action="store_true", help="skip a test only for a pass in this build "
+                                                                  "directory, and for no result of the shared store")
     parser.add_argument("--plan", action="store_true")
     parser.add_argument("--only", type=Path, default=None, help="a file with one test name on each line: the script "
                                                                 "selects only those tests")
@@ -3447,7 +3586,7 @@ def main(argv: list[str]) -> int:
                 stack.callback(os.environ.pop, jobserver.VARIABLE, None)
         try:
             return run(build_dir, options.jobs, not options.no_build, options.all, options.plan, ctest_arguments,
-                       only, options.build_only, labels)
+                       only, options.build_only, labels, options.own_passes)
         except RunnerError as error:
             print(f"loop test: {error}")
             return 2

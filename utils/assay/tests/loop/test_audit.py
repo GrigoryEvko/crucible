@@ -269,7 +269,8 @@ def plan_cases(expect: testing.Expect) -> None:
         path = Path(scratch) / affected.PLAN_FILE
         path.write_text("{", encoding="utf-8")
         refused = []
-        for text in ("{", '{"format": 9, "tests": []}', '{"format": 1, "tests": [{"name": 3}]}'):
+        entry = f'{{"format": {affected.PLAN_FORMAT}, "tests": [{{"name": 3}}]}}'
+        for text in ("{", '{"format": 9, "tests": []}', entry):
             path.write_text(text, encoding="utf-8")
             try:
                 affected.read_plan(path)
