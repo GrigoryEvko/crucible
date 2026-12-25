@@ -256,8 +256,8 @@ Layers
     For this reason, the script gives ctest the selected tests in layers
     (test_layers()).  A test with no dependency is in layer 0.  Each other
     test is in the highest layer of its dependencies, and a wide test is one
-    layer above that layer.  ctest runs each layer in a run of its own, one
-    run after the other, with the same words.  In a run, ctest starts a test
+    layer above that layer.  ctest runs each layer in runs of its own, with
+    the same words (the parts, the shards).  In a run, ctest starts a test
     after its dependencies in the same run, and these are fewer than its
     jobs.  Then ctest sorts the other tests by cost, and the longest test
     starts first.
@@ -267,22 +267,36 @@ Layers
     assay.readers.ctest puts the JUnit reports of the runs into one report,
     BUILD_DIR/affected-tests/junit.xml.
 
-    The four census tests are wide, and they go into layer 1.  The tests
-    with the fixture of the parse trees have 8 setup tests as dependencies,
-    and they stay in layer 0.  A test of a subsequent layer waits for all of
-    the layers before it, and not only for its own dependencies.  The census
-    layer then adds its own time, about 4 s, to the end of the test phase.
-    A run of a subsequent layer adds the setup tests of each fixture in the
+    The census tests guard_plugin and guard_instruction_total are wide, and
+    they go into layer 1.  The tests with the fixture of the parse trees have
+    8 setup tests as dependencies, and they stay in layer 0.  A run of a
+    subsequent layer adds the setup tests of each fixture in the
     FIXTURES_REQUIRED of its tests, unless the option
     `--fixture-exclude-setup` names the fixture.  This occurs only when the
     jobs are as many as these setup tests or fewer.
 
-    Each run of ctest writes the files of ctest in Testing/Temporary of the
-    build directory again.  LastTest.log then holds the log of the last
+    Each run of ctest writes the files of ctest in Testing/Temporary of its
+    test directory again.  The run of the last layer has the build directory
+    as its test directory, so LastTest.log there holds the log of the last
     layer.  A run with no failure keeps LastTestsFailed.log of an earlier
     run, and a run with a failure writes it again.  After a failure in the
     last layer, `ctest --rerun-failed` then does not see a failure of an
     earlier layer.  The merged junit.xml holds each failure.
+
+Parts
+    A census test needs only the fixtures.  On 2026-12-25, guard_plugin took
+    22 s of the gate, and it started only after the longest test of layer 0,
+    although the fixtures ended much earlier.  So layer_parts() divides a
+    layer into the tests that a later layer needs, also through a different
+    test, and the other tests.  The next layer waits only for the first
+    ones, and the other tests go on beside it.  The first layer and the last
+    layer of the RUN_SERIAL tests stay alone.
+
+    The parts run at the same time, so two ctest runs must not have one test
+    directory.  The numbers of the shard directories are different for each
+    part.  Only the one run of the last part has the build directory.  A
+    part that no later layer needs comes first in its layer, so its long
+    tests get the first slots.
 
 Shards
     One ctest run starts its tests one after the other.  On 2026-10-17, one
@@ -293,7 +307,7 @@ Shards
     store holds is a short test.  The start of each test then held the end
     of the run.
 
-    For this reason, the script divides a layer of two tests or more for
+    For this reason, the script divides a part of two tests or more for
     each shard into SHARDS ctest runs at the same time (test_shards()).
     Each group of tests that DEPENDS connects goes into one shard, by the
     CRC-32 of the first name of the group.  A test then stays in the same
@@ -1623,10 +1637,24 @@ def serial_last(tests: tuple[ctest_reader.TestEntry, ...], layers: list[list[str
     The shards of a layer are different ctest runs, and ctest keeps a RUN_SERIAL test apart only from the tests of its
     own run.  The last layer then runs in one ctest run, after each other layer.  Complexity: O(n) for n tests.
     """
-    serial = {test.name for test in tests if any(word.upper() in TRUE_WORDS for word in test.words_of(SERIAL_PROPERTY))}
+    serial = serial_names(tests)
     kept = [[name for name in layer if name not in serial] for layer in layers]
     last = [name for layer in layers for name in layer if name in serial]
     return [layer for layer in [*kept, last] if layer]
+
+
+def serial_names(tests: tuple[ctest_reader.TestEntry, ...]) -> frozenset[str]:
+    """Return each test with the property RUN_SERIAL (the shards)."""
+    return frozenset(
+        test.name for test in tests if any(word.upper() in TRUE_WORDS for word in test.words_of(SERIAL_PROPERTY)))
+
+
+def leading_names(tests: tuple[ctest_reader.TestEntry, ...]) -> frozenset[str]:
+    """Return each test with the label FIRST_LABEL, and each test that requires its fixture (the first layer)."""
+    leading = [test for test in tests if FIRST_LABEL in test.words_of(LABELS_PROPERTY)]
+    fixtures = {word for test in leading for word in test.words_of(SETUP_PROPERTY)}
+    judges = (test.name for test in tests if fixtures.intersection(test.words_of(REQUIRED_PROPERTY)))
+    return frozenset((*(test.name for test in leading), *judges))
 
 
 def first_layer(tests: tuple[ctest_reader.TestEntry, ...], layers: list[list[str]]) -> list[list[str]]:
@@ -1635,13 +1663,60 @@ def first_layer(tests: tuple[ctest_reader.TestEntry, ...], layers: list[list[str
 
     The tests of the first layer keep the sequence of the layers.  Complexity: O(n) for n tests.
     """
-    leading = [test for test in tests if FIRST_LABEL in test.words_of(LABELS_PROPERTY)]
-    fixtures = {word for test in leading for word in test.words_of(SETUP_PROPERTY)}
-    first = {test.name for test in leading}
-    first |= {test.name for test in tests if fixtures.intersection(test.words_of(REQUIRED_PROPERTY))}
+    first = leading_names(tests)
     lead = [name for layer in layers for name in layer if name in first]
     kept = [[name for name in layer if name not in first] for layer in layers]
     return [layer for layer in [lead, *kept] if layer]
+
+
+@dataclass(frozen=True)
+class Part:
+    """Some tests of one layer that start together (the parts): the name of the part, the tests in the sequence of the
+    layer, and the positions of the parts that must end before."""
+
+    name: str
+    tests: list[str]
+    after: frozenset[int]
+
+
+def layer_parts(tests: tuple[ctest_reader.TestEntry, ...], layers: list[list[str]]) -> list[Part]:
+    """Divide each layer into the tests that a later layer needs and the tests that go on beside the later layers (the
+    parts).
+
+    A part of a layer waits for the needed tests of the layer before it.  The first layer and the layer of the
+    RUN_SERIAL tests stay alone: such a layer waits for each part before it, and each part after it waits for it.  The
+    part beside the later layers comes first in its layer, so its long tests get their slots first.  Complexity:
+    O(n + e) for n tests and e names of DEPENDS between them.
+    """
+    chosen = {name for layer in layers for name in layer}
+    depends = {test.name: [name for name in test.words_of(DEPENDS_PROPERTY) if name in chosen]
+               for test in tests if test.name in chosen}
+    alone = serial_names(tests) | leading_names(tests)
+    needed: set[str] = set()
+    needed_of: list[list[str]] = []
+    for layer in reversed(layers):
+        needed_of.insert(0, [name for name in layer if name in needed])
+        pending = list(layer)
+        while pending:
+            for dependency in depends.get(pending.pop(), ()):
+                if dependency not in needed:
+                    needed.add(dependency)
+                    pending.append(dependency)
+    parts: list[Part] = []
+    before: frozenset[int] = frozenset()
+    for index, (layer, held) in enumerate(zip(layers, needed_of, strict=True)):
+        if not alone.isdisjoint(layer):
+            parts.append(Part(str(index), layer, frozenset(range(len(parts)))))
+            before = frozenset({len(parts) - 1})
+            continue
+        is_held = frozenset(held)
+        beside = [name for name in layer if name not in is_held]
+        if beside:
+            parts.append(Part(f"{index}-beside" if held else str(index), beside, before))
+        if held:
+            parts.append(Part(str(index), held, before))
+            before = frozenset({len(parts) - 1})
+    return parts
 
 
 def test_shards(tests: tuple[ctest_reader.TestEntry, ...], names: list[str], count: int) -> dict[int, list[str]]:
@@ -1710,15 +1785,16 @@ def shard_exit(item: proc.Running) -> int | None:
     return None if completed is None else completed.exit
 
 
-def run_shards(commands: list[list[str]], jobs: int) -> list[int]:
-    """Run the ctest runs of one layer at the same time with one jobserver, and return the exit code of each (the shards).
+def run_shards(commands: list[list[str]], jobs: int, after: Sequence[frozenset[int]] = ()) -> list[int]:
+    """Run some ctest runs at the same time with one jobserver, and return the exit code of each (the shards).
 
     A run holds one slot of the jobserver that MAKEFLAGS names, and it gives the slot back at its end.  The first
     slot is the implicit slot of this process, and each other slot is a token.  A run starts when a slot is free.
     Thus a run that waits for a slot starts when an earlier run ends, and the slots of the runs that ended go to
     the runs that still go on.  With no such jobserver, the script makes one of `jobs` jobs for the runs.  An
-    exception in a wait stops each other run.
-    Complexity: each turn of the loop polls each run that goes on, and a layer has at most SHARDS runs.
+    exception in a wait stops each other run.  `after` gives the runs that must end before each run (the parts), and
+    each of them is earlier in `commands`.  With no `after`, no run waits for a different one.
+    Complexity: each turn of the loop polls each run that goes on, and a part has at most SHARDS runs.
 
     Raises:
         RunnerError: If a program cannot start, or the jobserver cannot be used
@@ -1738,10 +1814,12 @@ def run_shards(commands: list[list[str]], jobs: int) -> list[int]:
             stack.callback(give_slots, client, slots)
             waiting = list(range(len(commands)))
             while waiting or running:
-                if waiting:
+                ready = next((index for index in waiting if not after or after[index] <= codes.keys()), None)
+                if ready is not None:
                     slot = client.try_take() if running else client.take()
                     if slot is not None:
-                        index = waiting.pop(0)
+                        index = ready
+                        waiting.remove(index)
                         slots[index] = slot
                         running[index] = proc.start(proc.Command(
                             commands[index], timeout_s=proc.BUILD_S, env=environment, stdout=proc.Output.INHERIT,
@@ -1766,12 +1844,14 @@ def run_shards(commands: list[list[str]], jobs: int) -> list[int]:
 def run_tests(build_dir: Path, layers: list[list[str]], state_dir: Path, jobs: int, ctest_arguments: list[str],
               tests: tuple[ctest_reader.TestEntry, ...] = (),
               shard_count: int = SHARDS) -> tuple[int, dict[str, ctest_reader.TestStatus]]:
-    """Run each layer of the selected tests, one layer after the other (the layers), in shards (the shards).
+    """Run the parts of the layers of the selected tests (the parts), each in shards (the shards).
 
-    A layer of two tests or more for each shard runs as `shard_count` ctest runs at the same time, or fewer.  A smaller
-    layer runs in one ctest run of the build directory.  `tests` gives the DEPENDS of the tests.  Return the
-    first exit code of a run that is not 0, or 0, and the status of each test of the merged JUnit report.  A run that
-    gives no report makes the exit code 2 when it was 0.  With no report at all, the statuses are empty.
+    A part of two tests or more for each shard runs as `shard_count` ctest runs at the same time, or fewer.  A smaller
+    part runs in one ctest run.  The one run of the last part has the build directory as its test directory, and each
+    other run has a directory of its own, because parts run beside each other.  `tests` gives the DEPENDS of the
+    tests.  Return the first exit code of a run that is not 0, or 0, and the status of each test of the merged JUnit
+    report.  A run that gives no report makes the exit code 2 when it was 0.  With no report at all, the statuses are
+    empty.
     """
     report = state_dir / "junit.xml"
     for stale in (*sorted(state_dir.glob("run*.txt")), *sorted(state_dir.glob("junit*.xml"))):
@@ -1779,31 +1859,40 @@ def run_tests(build_dir: Path, layers: list[list[str]], state_dir: Path, jobs: i
     ctest = build_program(build_dir, "ctest")
     status = 0
     written: list[Path] = []
-    for index, names in enumerate(layers):
-        shards = test_shards(tests, names, shard_count) if len(names) >= 2 * shard_count else {0: names}
-        commands: list[list[str]] = []
-        layer_reports: list[Path] = []
+    commands: list[list[str]] = []
+    run_reports: list[Path] = []
+    after: list[frozenset[int]] = []
+    runs_of: list[range] = []
+    parts = layer_parts(tests, layers)
+    for position, part in enumerate(parts):
+        is_sharded = len(part.tests) >= 2 * shard_count
+        shards = test_shards(tests, part.tests, shard_count) if is_sharded else {0: part.tests}
+        runs_of.append(range(len(commands), len(commands) + len(shards)))
+        waits = frozenset(run for earlier in part.after for run in runs_of[earlier])
         for number, shard_names in shards.items():
-            suffix = f"{index}" if len(shards) == 1 else f"{index}-{number}"
-            selection, layer_report = state_dir / f"run-{suffix}.txt", state_dir / f"junit-{suffix}.xml"
+            suffix = part.name if len(shards) == 1 else f"{part.name}-{number}"
+            selection, run_report = state_dir / f"run-{suffix}.txt", state_dir / f"junit-{suffix}.xml"
             write_list(selection, shard_names)
-            test_dir = build_dir if len(shards) == 1 else shard_directory(build_dir, state_dir, number)
+            is_last = position == len(parts) - 1 and len(shards) == 1
+            test_dir = build_dir if is_last else shard_directory(build_dir, state_dir, position * shard_count + number)
             commands.append([ctest, "--test-dir", str(test_dir), "--tests-from-file", str(selection),
-                             "--fixture-exclude-setup", guard_inputs.TREE_FIXTURE, "--output-junit", str(layer_report),
+                             "--fixture-exclude-setup", guard_inputs.TREE_FIXTURE, "--output-junit", str(run_report),
                              f"-j{jobs}", *ctest_arguments])
-            layer_reports.append(layer_report)
-        if len(commands) > 1:
-            check_report.write_line(f"loop test: the {len(names)} tests of layer {index} run in {len(commands)} ctest "
-                                    f"runs at the same time.")
-        codes = [_run_inherited(commands[0])] if len(commands) == 1 else run_shards(commands, jobs)
-        for layer_report, layer_status in zip(layer_reports, codes, strict=True):
-            status = status or layer_status
-            if layer_report.is_file():
-                written.append(layer_report)
-            else:
-                check_report.write_line(f"loop test: the ctest run of {layer_report.stem} gave no JUnit report (exit "
-                                        f"code {layer_status}).")
-                status = status or 2
+            run_reports.append(run_report)
+            after.append(waits)
+        if len(parts) > 1 or len(shards) > 1:
+            waited = " and ".join(parts[earlier].name for earlier in sorted(part.after))
+            check_report.write_line(f"loop test: the {len(part.tests)} tests of layer {part.name} run in {len(shards)} "
+                                    f"ctest runs{f', after layer {waited}' if waited else ''}.")
+    codes = [_run_inherited(commands[0])] if len(commands) == 1 else run_shards(commands, jobs, after)
+    for run_report, run_status in zip(run_reports, codes, strict=True):
+        status = status or run_status
+        if run_report.is_file():
+            written.append(run_report)
+        else:
+            check_report.write_line(f"loop test: the ctest run of {run_report.stem} gave no JUnit report (exit "
+                                    f"code {run_status}).")
+            status = status or 2
     if not written:
         return (status or 2), {}
     try:
@@ -1816,8 +1905,8 @@ def run_tests(build_dir: Path, layers: list[list[str]], state_dir: Path, jobs: i
         check_report.write_line(f"loop test: {problem}")
         return (status or 2), {}
     finally:
-        for layer_report in written:
-            layer_report.unlink(missing_ok=True)
+        for run_report in written:
+            run_report.unlink(missing_ok=True)
 
 
 def _build_command(cmake_program: str, build_dir: Path, jobs: int,
@@ -2046,8 +2135,8 @@ def run(build_dir: Path, jobs: int, should_build: bool, run_all: bool, plan_only
         layers = first_layer(tests, serial_last(tests, test_layers(tests, selected, jobs)))
         if len(layers) > 1:
             check_report.write_line(f"loop test: {len(layers)} layers, with "
-                                    f"{', '.join(str(len(layer)) for layer in layers)} tests.  ctest runs each layer "
-                                    f"after the layer before it.")
+                                    f"{', '.join(str(len(layer)) for layer in layers)} tests.  A layer waits for the "
+                                    f"tests that it needs in the layer before it.")
         if plan_only:
             return 0
         status, statuses = 0, {}
@@ -2624,6 +2713,37 @@ def layer_cases(expect: Callable[[str, bool, str], None]) -> None:
     expect("test_layers gives no layer for no selected test", layers == [], str(layers))
 
 
+def part_cases(expect: Callable[[str, bool, str], None]) -> None:
+    """Check layer_parts() (the parts) on planted tests: a census of some fixtures beside long tests, and the layers that
+    stay alone."""
+    census = (planted_entry("long"), planted_entry("fixture_one"), planted_entry("setup"),
+              planted_entry("fixture_two", "setup"), planted_entry("census", "fixture_one", "fixture_two"),
+              planted_entry("short"), planted_entry("judge", "census"))
+    names = [test.name for test in census]
+
+    def shown(planted: tuple[ctest_reader.TestEntry, ...], layers: list[list[str]]) -> list[tuple[str, str, list[int]]]:
+        """Return the name, the tests and the earlier parts of each part."""
+        return [(part.name, " ".join(part.tests), sorted(part.after)) for part in layer_parts(planted, layers)]
+
+    parts = shown(census, test_layers(census, names, 2))
+    expect("a census waits for its fixtures and their dependencies, and each other test of layer 0 goes on beside it",
+           parts == [("0-beside", "long short", []), ("0", "fixture_one setup fixture_two", []),
+                     ("1", "census judge", [1])], str(parts))
+    parts = shown(census, test_layers(census, names, 1))
+    expect("with one job, each layer waits only for the needed tests of the layer before it",
+           [(name, after) for name, _, after in parts] == [("0-beside", []), ("0", []), ("1", [1]), ("2", [2]),
+                                                           ("3", [3])], str(parts))
+    expect("one layer is one part with the number of the layer", shown(census, [names]) == [("0", " ".join(names), [])],
+           "")
+    marked = (*census, ctest_reader.TestEntry("measure", ("/s/b/t",), {LABELS_PROPERTY: (FIRST_LABEL,)}),
+              ctest_reader.TestEntry("serial", ("/s/b/t",), {SERIAL_PROPERTY: ("TRUE",)}))
+    layers = first_layer(marked, serial_last(marked, test_layers(marked, [test.name for test in marked], 2)))
+    parts = shown(marked, layers)
+    expect("each part waits for the first layer, and the layer of the RUN_SERIAL tests waits for each part",
+           parts == [("0", "measure", []), ("1-beside", "long short", [0]), ("1", "fixture_one setup fixture_two", [0]),
+                     ("2", "census judge", [2]), ("3", "serial", [0, 1, 2, 3])], str(parts))
+
+
 def shard_cases(expect: Callable[[str, bool, str], None]) -> None:
     """Check test_shards() and serial_last() (the shards) on planted tests."""
     planted = (planted_entry("alpha"), planted_entry("beta", "alpha"), planted_entry("gamma", "beta"),
@@ -2682,6 +2802,21 @@ def run_shard_cases(expect: Callable[[str, bool, str], None]) -> None:
         worker.join(180)
     expect("a run that waits for a slot starts with the slot of a run that ended, while a long run goes on",
            found == [[0, 0, 0]], str(found))
+    # The first run waits for the mark of the third one.  The third one waits for the second one, which ends with 3 when
+    # the mark is there.  Each run has a free slot, so only `after` gives the sequence.
+    find_mark = "import pathlib, sys, time\ntime.sleep(0.3)\nsys.exit(0 if pathlib.Path(sys.argv[1]).exists() else 3)\n"
+    ends: list[list[int]] = []
+    with (tempfile.TemporaryDirectory(prefix="affected-shards-") as directory, jobserver.serving(4) as server,
+          testing.environment_variable(jobserver.VARIABLE, server.makeflags)):
+        mark = str(Path(directory) / "mark")
+        commands = [[sys.executable, "-c", wait_for_mark, mark], [sys.executable, "-c", find_mark, mark],
+                    [sys.executable, "-c", write_mark, mark]]
+        after = (frozenset[int](), frozenset[int](), frozenset({1}))
+        worker = threading.Thread(target=lambda: ends.append(run_shards(commands, 4, after)), daemon=True)
+        worker.start()
+        worker.join(180)
+    expect("a run starts after the end of each run that it waits for, also of a run that fails, and a long run goes on "
+           "beside it", ends == [[0, 3, 0]], str(ends))
 
 
 def jobserver_cases(expect: Callable[[str, bool, str], None]) -> None:
@@ -2821,6 +2956,7 @@ def unit_cases(expect: DetailedExpect) -> None:
            checks_the_build(launched_check) and checks_the_build(plugin_check)
            and not checks_the_build(launched_test) and not checks_the_build(witness))
     layer_cases(expect)
+    part_cases(expect)
     shard_cases(expect)
     run_shard_cases(expect)
     jobserver_cases(expect)
