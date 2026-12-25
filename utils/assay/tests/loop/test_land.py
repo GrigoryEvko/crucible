@@ -3774,6 +3774,26 @@ def tree_refusal(directory: Path, given: land.Options) -> str:
     return ""
 
 
+def removed_copy_cases(expect: testing.Expect) -> None:
+    """Hold write_copy() for a file that a landing removes: the empty directories above it go, and no other one."""
+    with tempfile.TemporaryDirectory(prefix="land-removed-") as root_text:
+        root = Path(root_text)
+        names = ("plants/old/tree/one.h", "plants/old/tree/two.h", "plants/kept.txt")
+        for name in names:
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).touch()
+        land.write_copy(root, names[0], None)
+        expect("a directory with a different file stays", (root / names[1]).is_file())
+        land.write_copy(root, names[1], None)
+        expect(
+            "each directory with no other entry goes with its last file, and the others stay",
+            [str(path.relative_to(root)) for path in sorted(root.rglob("*"))] == ["plants", names[2]],
+        )
+        land.write_copy(root, names[2], None)
+        land.write_copy(root, "absent/file.h", None)
+        expect("the root of the tree stays", root.is_dir() and not any(root.iterdir()))
+
+
 def tree_cases(expect: testing.Expect) -> None:
     """Hold the tree of a request: the main work tree for a series, and no landing from another tree without one."""
     with tempfile.TemporaryDirectory(prefix="land-tree-") as work_text:
@@ -5357,6 +5377,7 @@ def main(argv: list[str]) -> int:
             line_cases,
             stack_thread_cases,
             plain_cases,
+            removed_copy_cases,
             tree_cases,
             series_cases,
             series_words_cases,

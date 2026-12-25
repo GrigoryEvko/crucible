@@ -2285,6 +2285,9 @@ def working_names(root: Path, paths: Sequence[str]) -> dict[str, str]:
 def write_copy(root: Path, path: str, entry: git.TreeEntry | None) -> None:
     """Give the working tree the copy of an entry, or remove the file for no entry (the index and the working tree).
 
+    With the file, each directory above it goes that has no other entry, as git removes it.  A reader that lists the
+    plants of a rule then finds no plant with no file.
+
     Raises:
         LandError: If the entry is not a file, such as a link or a commit of a different repository
         OSError: If the file cannot be written
@@ -2292,6 +2295,9 @@ def write_copy(root: Path, path: str, entry: git.TreeEntry | None) -> None:
     file = root / path
     if entry is None:
         file.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            for directory in Path(path).parents[:-1]:
+                (root / directory).rmdir()
         return
     if entry.mode not in FILE_MODES:
         raise LandError(f"{path} has the mode {entry.mode}, and the update writes only a file")
