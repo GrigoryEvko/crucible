@@ -50,8 +50,9 @@ Read set
     read set holds each file that the test and its children opened for read,
     ran or listed.  It also holds a file that the test opened by a path that
     it made at run time.  The fingerprint holds these items of the key parts:
-    - The bytes of each key part that is a file
+    - The bytes and the executable bit of each key part that is a file
     - The names in each key part that is a directory
+    - The target of each key part that is a symbolic link
     - The mark "missing" of each key part with no file.
     A read set is usable when it is settled, and its command is the command
     of the test after the launcher.  Its run must also have the status 0,
@@ -216,6 +217,11 @@ Tests that always run
       the source tree that is not a file.
     The read set holds each file of the source tree that such a test opened,
     and the key of the test then holds those files.
+
+    A test also runs when a test of its property DEPENDS runs, also through a
+    different test (run_dependents()).  The script makes its plan before the
+    first test runs.  A test can write a file that its dependent reads, and
+    the plan does not know the new bytes.
 
 Parse builds
     After the build, the script runs `loop syntax` on each configured parse
@@ -658,6 +664,7 @@ REASON_STORE = "the shared store holds a pass with the same inputs"
 # The reason of each skip in the summary after the tests: REASON_SAME or REASON_STORE.
 REASON_SKIPPED = "the state of this build directory or the shared store holds a pass with the same inputs"
 REASON_FAILED = "the test failed in this build directory with the same inputs"
+REASON_DEPENDS = "a test of its DEPENDS runs, and it can write what the test reads"
 REASON_UNNAMED = "--only does not name the test"
 REASON_UNLABELED = "--labels matches no label of the test"
 REASON_UNSETTLED = "the census check of the rule quarantine refuses the record of the fixture"
@@ -1439,9 +1446,9 @@ class Planner:
         for directory in directories:
             files.update(shared_libraries(directory))
         digests = sorted((path, self.digests.digest(path)) for path in files)
+        value_of = {readset.LIST: readset.signature, readset.LINK: readset.link_signature}
         read_parts = None if reads is None else sorted(
-            (entry.kind, entry.path, readset.signature(entry.path) if entry.kind == readset.LIST
-             else self.digests.digest(entry.path))
+            (entry.kind, entry.path, value_of.get(entry.kind, self.digests.digest)(entry.path))
             for entry in reads.key_parts()
         )
         local = json.dumps([canonical(test), digests, sorted(directories), sorted(texts), read_parts])
@@ -1457,7 +1464,9 @@ class Planner:
             sorted((self.moved(path), digest) for path, digest in digests),
             sorted(self.moved(directory) for directory in directories),
             sorted(cost_store.relocated(text, self.marks) for text in texts),
-            None if read_parts is None else sorted((kind, self.moved(path), value) for kind, path, value in read_parts),
+            None if read_parts is None else sorted(
+                (kind, self.moved(path), cost_store.relocated(value, self.marks) if kind == readset.LINK else value)
+                for kind, path, value in read_parts),
         ])
         return text_digest(local), text_digest(shared)
 
@@ -1521,7 +1530,31 @@ class Planner:
                 else:
                     decision.reason = REASON_CHANGED
             decisions.append(decision)
+        run_dependents(decisions)
         return decisions
+
+
+def run_dependents(decisions: list[Decision]) -> None:
+    """Run each test with a test of its DEPENDS that runs, also through a different test (the tests that always run).
+
+    Such a test gets no mark of unchanged inputs, because the plan cannot know what the other test writes.  A test that
+    the options of the call leave out stays out.  Complexity: O(n + e) for n decisions and e names of DEPENDS.
+    """
+    dependents: dict[str, list[Decision]] = {}
+    for decision in decisions:
+        for name in decision.test.words_of(DEPENDS_PROPERTY):
+            dependents.setdefault(name, []).append(decision)
+    pending = [decision.test.name for decision in decisions if not decision.is_skipped]
+    seen = set(pending)
+    while pending:
+        for decision in dependents.get(pending.pop(), ()):
+            decision.is_unchanged = False
+            if decision.is_skipped and decision.reason in (REASON_SAME, REASON_STORE):
+                decision.is_skipped = False
+                decision.reason = REASON_DEPENDS
+            if not decision.is_skipped and decision.test.name not in seen:
+                seen.add(decision.test.name)
+                pending.append(decision.test.name)
 
 
 # ── The tests that read the build ──────────────────────────────────────────
@@ -2787,20 +2820,35 @@ def sight_cases(ctest: str, expect: Callable[[str, bool, str], None]) -> None:
           tempfile.TemporaryDirectory(prefix="affected-sight-", dir="/tmp") as runtime):
         source_dir = Path(directory) / "src"
         build_dir, data = source_dir / "build", source_dir / "data"
-        for made in (build_dir, data / "listed", data / "probed", data / "tools"):
+        targets, links = data / "targets", data / "links"
+        for made in (build_dir, data / "listed", data / "probed", data / "tools", targets / "one", targets / "two", links):
             made.mkdir(parents=True)
+        for word in ("one", "two"):
+            (targets / f"{word}.txt").write_text(f"{word}\n")
+            (targets / word / "name.txt").write_text(f"{word}\n")
+        (data / "source.txt").write_text("one\n")
+        linked = {links / "file": ".txt", links / "folder": "", links / "entered": ""}
+        for link, end in linked.items():
+            link.symlink_to(f"../targets/one{end}")
         cmake.cache_file(build_dir).write_text("")
         cmake.plant(build_dir, cache={"CMAKE_HOME_DIRECTORY": str(source_dir), "CMAKE_CTEST_COMMAND": ctest})
         (build_dir / cost_meter.KIND_FILE).write_text("x86_64-debug-asan\n")
-        tool, volatile = data / "tools" / "tool", Path(runtime) / "volatile.txt"
-        tool.write_text("#!/bin/sh\nexit 0\n")
-        tool.chmod(0o755)
+        tool, plain, volatile = data / "tools" / "tool", data / "tools" / "plain", Path(runtime) / "volatile.txt"
+        for program in (tool, plain):
+            program.write_text("#!/bin/sh\nexit 0\n")
+            program.chmod(0o755)
         volatile.write_text("0\n")
         # Each script is red after the change of its input.  $0 is a name in the directory of the data.
         scripts = {
             "open_of_absent_file": '! cat "${0%/*}/absent.txt" 2>/dev/null',
             "listing": 'test -z "$(ls "${0%/*}/listed")"',
             "tool": '"${0%/*}/tools/tool"',
+            "mode": '"${0%/*}/tools/plain"',
+            "link_of_file": 'read -r line < "${0%/*}/links/file"; test "$line" = one',
+            "link_of_folder": 'read -r line < "${0%/*}/links/folder/name.txt"; test "$line" = one',
+            "link_entered": 'cd "${0%/*}/links/entered" && read -r line < name.txt && test "$line" = one',
+            "writer": 'cat "${0%/*}/source.txt" > "${0%/*}/written.txt"',
+            "reader": 'read -r line < "${0%/*}/written.txt"; test "$line" = one',
             "probe": '! test -e "${0%/*}/probed/file.txt"',
             "runtime_file": f'read -r line < "{volatile}"; test "$line" = 0',
             "clock": "test $(date +%s) -gt 0",
@@ -2810,7 +2858,11 @@ def sight_cases(ctest: str, expect: Callable[[str, bool, str], None]) -> None:
         launched = f'"{sys.executable}" "-S" "{LOOP}" "{LAUNCHER_SUBCOMMAND}" "--build-dir" "{build_dir}"'
         (build_dir / "CTestTestfile.cmake").write_text("".join(
             f'add_test([=[{name}]=] {launched} "--name" "{name}" "{shell}" "-c" [=[{script}]=] "{data}/x")\n'
-            for name, script in scripts.items()))
+            for name, script in scripts.items())
+            + f'set_tests_properties([=[reader]=] PROPERTIES {DEPENDS_PROPERTY} "writer")\n')
+        # Each test that a skip sees and that is red after the change of its input.
+        seen = {"open_of_absent_file", "listing", "tool", "mode", "link_of_file", "link_of_folder", "link_entered",
+                "reader"}
         status, output = call_script(build_dir)
         if not (build_dir / "test-records" / f"probe{readset.SUFFIX}").is_file():
             check_report.write_line("loop test --self-test: note: the host refused the filter of the trace, so the "
@@ -2823,13 +2875,17 @@ def sight_cases(ctest: str, expect: Callable[[str, bool, str], None]) -> None:
         (data / "listed" / "new.txt").write_text("a\n")
         (data / "probed" / "file.txt").write_text("a\n")
         tool.write_text("#!/bin/sh\nexit 1\n")
+        plain.chmod(0o644)
+        for link, end in linked.items():
+            link.unlink()
+            link.symlink_to(f"../targets/two{end}")
+        (data / "source.txt").write_text("two\n")
         volatile.write_text("1\n")
         planted = (("PLANTED_VARIABLE", "set"),)
         status, output = call_script(build_dir, variables=planted)
         skipped = set(skipped_tests(build_dir))
-        expect("a skip sees a file that appears at a path that the test opened, a new name in a directory that it listed "
-               "and a changed tool that it ran", status == 1 and not skipped & {"open_of_absent_file", "listing", "tool"},
-               output)
+        for name in sorted(seen):
+            expect(f"a skip sees the changed input of the planted test {name}", status == 1 and name not in skipped, output)
         expect("a skip does not see a file that the test only probes, a file of a runtime root and the clock, and the "
                "launcher keeps a variable of the shell from the test",
                skipped == {"probe", "runtime_file", "clock", "variable"}, output)
@@ -2839,8 +2895,8 @@ def sight_cases(ctest: str, expect: Callable[[str, bool, str], None]) -> None:
         unchanged = {item.name for item in read_plan(build_dir / STATE_DIRECTORY / PLAN_FILE) if item.is_unchanged}
         expect("a run with --all finds each test that a skip left out and that is red, and the plan marks it as "
                "unchanged", red & unchanged == {"probe", "runtime_file"}, f"{sorted(red)} {sorted(unchanged)}\n{output}")
-        expect("a red test whose input a skip sees is not marked as unchanged",
-               red - unchanged == {"open_of_absent_file", "listing", "tool"}, f"{sorted(red)} {sorted(unchanged)}")
+        expect("a red test whose input a skip sees is not marked as unchanged, also when a test of its DEPENDS wrote the "
+               "input", red - unchanged == seen, f"{sorted(red)} {sorted(unchanged)}")
         for words in ((), ("--all",)):
             _status, output = call_script(build_dir, *words)
             unchanged = {item.name for item in read_plan(build_dir / STATE_DIRECTORY / PLAN_FILE) if item.is_unchanged}

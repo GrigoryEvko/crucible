@@ -74,6 +74,7 @@ def filter_cases(expect: testing.Expect) -> None:
         ("an openat2 stops, because its flags are in memory", 437, (0,) * 6, notify),
         ("an execve stops", 59, (0,) * 6, notify),
         ("a getdents64 stops", 217, (0,) * 6, notify),
+        ("a chdir stops", 80, (0,) * 6, notify),
         ("a write goes through", 1, (0,) * 6, allow),
     )
     for label, number, arguments, result in cases:

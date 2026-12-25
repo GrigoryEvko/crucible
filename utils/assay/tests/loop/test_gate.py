@@ -2720,7 +2720,7 @@ def changed_tests_cases(expect: testing.Expect) -> None:
 
             verdicts[mode], _ = testing.captured(run)
             if mode == "clean":
-                for name in ("build", "build-bench-fuzz"):
+                for name in ("build", "build-tsan", "build-release-v3", "build-bench-fuzz"):
                     words[name] = (tree / name / "words.txt").read_text(encoding="utf-8").splitlines()
         expect(
             "a change of a C++ test runs the suite of its configurations with --all, and the tests of the changed "
@@ -2729,6 +2729,11 @@ def changed_tests_cases(expect: testing.Expect) -> None:
             and verdicts["clean"].configurations == ("default", "release-v3", "tsan", "ubsan-strict", "bench-fuzz")
             and words["build"][0].endswith("--all")
             and not any("--all" in line.split() for line in words["build-bench-fuzz"]),
+        )
+        expect(
+            f"for a change of a C++ file, tsan and release-v3 run each executable test with --all in each first round, so "
+            f"a rare race keeps its chances there: {words['build-tsan']}",
+            all("--all" in words[name][0].split() for name in ("build-tsan", "build-release-v3")),
         )
         expect(
             "default runs each test of the master guard that reads no build, and each other configuration gets "
@@ -2816,7 +2821,7 @@ def round_cases(expect: testing.Expect) -> None:
             "--all" not in words
             and "--own-passes" in words
             and verdict.round_kind == "changed"
-            and "so the next one is" in printed
+            and "a round again of the batch runs only the changed tests" in printed
             and noted() == ""
             and suite.read_state(planted.work) is None,
         )

@@ -29,7 +29,15 @@ The call and the kept hashes
     and a file that cannot be read gives UNREADABLE and the reason.  The
     memo keeps no such answer between calls.
 
-Complexity: one stat for each file of a call, and one read of each file that changed or has no kept hash.
+The mode and the link
+    The bytes do not tell all that a run can see.  A script with no
+    executable bit does not start, and a symbolic link can name a different
+    file with the same bytes.  So the answer for a file with the executable
+    bit of its owner ends with EXECUTABLE.  The answer for a path that is a
+    symbolic link ends with LINKED and the target of the link.  The other
+    bits of the mode are not in the answer, because git holds none of them.
+
+Complexity: two stats for each file of a call, and one read of each file that changed or has no kept hash.
 
 `guard selftest tests.core.test_digests` does a test of the module.
 """
@@ -45,6 +53,9 @@ SETTLE_NS = 50_000_000
 MISSING = "missing"
 DIRECTORY = "directory"
 UNREADABLE = "unreadable"
+# The ends of the answer for a file with the executable bit, and for a symbolic link (the mode and the link).
+EXECUTABLE = "+x"
+LINKED = " -> "
 # The fields of a kept entry: the five stat fields, then the hash.
 ENTRY_FIELDS = 6
 
@@ -61,6 +72,14 @@ def is_entry(value: object) -> bool:
     if not isinstance(value, list) or len(value) != ENTRY_FIELDS:
         return False
     return all(isinstance(item, int) for item in value[:5]) and isinstance(value[5], str)
+
+
+def link_text(path: str) -> str:
+    """Return LINKED and the target of a symbolic link, or "" for each other path (the mode and the link)."""
+    try:
+        return LINKED + os.readlink(path)
+    except OSError:
+        return ""
 
 
 class DigestMemo:
@@ -85,16 +104,17 @@ class DigestMemo:
     def digest(self, path: str) -> str:
         """Return the SHA-256 of the bytes of a file, or MISSING, DIRECTORY or the UNREADABLE reason.
 
-        Complexity: one stat on the first call for a path in a call.  A file with no kept hash of the same stat
-        fields also costs one read.
+        The answer also tells the executable bit and the target of a link (the mode and the link).  Complexity: two
+        stats on the first call for a path in a call.  A file with no kept hash of the same stat fields also costs one
+        read.
         """
         found = self._answers.get(path)
         if found is None:
-            found = self._answers[path] = self._read(path)
+            found = self._answers[path] = self._read(path) + link_text(path)
         return found
 
     def _read(self, path: str) -> str:
-        """Return the answer for a path in a new call, from a kept entry when its stat fields are the same.
+        """Return the answer for the file of a path in a new call, from a kept entry when its stat fields are the same.
 
         The function imports the meter of the clock here.  The fixture driver then imports this module for
         stat_fields() with no meter.
@@ -110,10 +130,11 @@ class DigestMemo:
         if stat.S_ISDIR(status.st_mode):
             return DIRECTORY
         fields = stat_fields(status)
+        mode = EXECUTABLE if status.st_mode & stat.S_IXUSR else ""
         kept = self._used.get(path) or self._kept.get(path)
         if kept is not None and kept[:5] == fields:
             self._used[path] = kept
-            return str(kept[5])
+            return str(kept[5]) + mode
         try:
             with open(path, "rb") as handle:
                 digest = hashlib.file_digest(handle, "sha256").hexdigest()
@@ -122,7 +143,7 @@ class DigestMemo:
             return f"{UNREADABLE}: {error.strerror}"
         if stat_fields(after) == fields and meter.has_settled(after.st_ctime_ns, self._settle_ns):
             self._used[path] = [*fields, digest]
-        return digest
+        return digest + mode
 
     def forget(self) -> None:
         """Drop the answers of this call.  The kept hashes stay, and the next answer for a path compares its stat."""

@@ -21,12 +21,12 @@ Full round
       * The kernel, the processor or the Python of the host is a different
         one (host_facts()).
       * The gate holds no record of a full round that landed.
-    A full round that does not land changes nothing, so the next round is full
-    too.  A round again in one batch, such as the round of its accepted part,
-    runs only the changed tests, because the round before it recorded each
-    pass in the same build.  Such a round is no full round, also when one is
-    due.  Its list of the tests that it left out can hold a test that the
-    round before it ran.
+    A full round with no landing after it in its batch changes nothing, so the
+    next round is full too.  A round again in one batch, such as the round of
+    its accepted part, runs only the changed tests, because the round before
+    it recorded each pass in the same build.  When it lands, a full round
+    before it in the batch counts as the full round.  A test that was red in
+    that full round ran again, so the landing holds a pass of each test.
 
 Sight of a skip
     A skip is right when each input of the test is in its key.  The key of a
@@ -37,9 +37,14 @@ Sight of a skip
     that it can plant.  A skip sees a change of these inputs:
       * A file that the test opened, also when no file was there.  A file that
         appears at that path makes the test run.
+      * The executable bit of a file that the test opened or ran.
+      * The target of a symbolic link on the way to a file that the test
+        opened or ran, or to a directory that it opened or entered.
       * The names in a directory that the test listed.
       * A program that the test ran, such as a tool of the host, and each
         library that the loader opened for it.
+      * A file that a test of its DEPENDS writes, because the test then runs
+        with that test.
       * A variable of the environment that the launcher gives to the test.
         The launcher keeps each other variable of the shell from the test, so
         such a variable changes no result.
@@ -52,7 +57,17 @@ Sight of a skip
       * The clock, the load of the host and the network.
       * An open through io_uring, and a read through a descriptor that the
         test inherits.
-    For these inputs, the full round is the proof.
+    For these inputs, the full round is the proof.  It is no proof for these:
+      * A header that takes the place of a different one on the include path
+        of a unit.  Ninja knows only the old header and compiles nothing, so
+        no kind of round finds it.  Only a clean build does.
+      * A test that gives 0 because the host refused something, such as a test
+        of perf events.  It counts as a pass until its inputs change.
+      * A rare race.  A test that does not run gets no chance to fail.  In
+        default, a test with threads runs when its inputs change and in a full
+        round.  tsan and release-v3 run each executable test with --all for
+        each change of a C++ file or of a build file (select() of
+        assay.loop.gate), and no round of default changes that.
 
 Holes
     A hole is a test that is red, also when it runs alone, and whose inputs
@@ -244,12 +259,14 @@ def read_round(logs: Path) -> Round | None:
         return None
 
 
-def note_landing(work: Path, logs: Path, landed: Sequence[Landing], now: str, host: str) -> str:
+def note_landing(
+    work: Path, logs: Path, landed: Sequence[Landing], now: str, host: str, earlier: Sequence[Path] = ()
+) -> str:
     """Put the round of a landed run into the state, and return the line of a problem, or "" (the state).
 
-    A full round makes a state with no landing.  Each other round adds its landings.  With no state, such a round
-    writes nothing, so the next round is full.  A run with no file of its round removes the state, because nobody
-    knows what it left out, and the next round is then full too.
+    A full round makes a state with no landing, also when it is an earlier round of the batch (the full round).  Each
+    other round adds its landings.  With no state, such a round writes nothing, so the next round is full.  A run with
+    no file of its round removes the state, because nobody knows what it left out, and the next round is then full too.
 
     Args:
         work: The work directory of the gate
@@ -257,8 +274,10 @@ def note_landing(work: Path, logs: Path, landed: Sequence[Landing], now: str, ho
         landed: Each request of the run that landed, from the first.  The last one gives the commit of the branch
         now: The time of the landing, as ISO 8601 text in UTC
         host: The facts of the host (host_facts())
+        earlier: The directory of the logs of each earlier run of the batch
     """
     held = read_round(logs)
+    is_full = any(found is not None and found.is_full for found in (held, *map(read_round, earlier)))
     try:
         with open(work / STATE_LOCK, "a", encoding="ascii") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -266,7 +285,7 @@ def note_landing(work: Path, logs: Path, landed: Sequence[Landing], now: str, ho
                 (work / STATE_FILE).unlink(missing_ok=True)
                 return f"the run {logs.name} does not tell which tests it left out, so the next round is full"
             state = read_state(work)
-            if held.is_full:
+            if is_full:
                 state = State(now, landed[-1].commit, host)
             elif state is not None:
                 added = (replace(item, time=now, left_out=held.left_out) for item in landed)

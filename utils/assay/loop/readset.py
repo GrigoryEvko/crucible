@@ -10,8 +10,8 @@ answers them.  This module holds the read set: the classes of a read, the
 signatures, the record and the decision to trace.
 
 Classes of a read
-    The read set holds each path with its kind (read, exec or list) and its
-    role: a key part of the test, or a fact of the run.
+    The read set holds each path with its kind (read, exec, list or link) and
+    its role: a key part of the test, or a fact of the run.
       * A path in a runtime root is a fact.  The runtime roots are /proc,
         /sys, /dev, /run, /tmp, /var/tmp, the TMPDIR of the test, the root
         of the caches (assay.core.cache_root) and the directory of ccache.
@@ -35,10 +35,17 @@ Classes of a read
         can change the result of a test.  A path with no file at its first stop
         and at the end of the run is a key part too.  A file there can change
         the result of the next run.
+      * Each symbolic link on the way to a path is a key part of the kind
+        link, with its target (links_on()).  The entry of a file holds the
+        real path.  So without its links, a link that gets a different target
+        would change no key part.  This holds also for a directory that the
+        test opens or enters, and for a link with a target that is not there.
+        A link in a runtime root is no key part.
 
 Signature
     signature() gives the state of a path in one word.  A regular file gives
-    its length, its modification time and its inode.  A directory gives a
+    its length, its modification time, its inode and its executable bit.  A
+    link gives its target (link_signature()).  A directory gives a
     digest of the sorted names in it.  Each other file gives its type.  A path
     with no file gives ABSENT.  The tracer takes the signature of each path at
     its first stop, before the kernel does the call.  The launcher takes it
@@ -51,7 +58,7 @@ Record
     The cost record of the test (assay.core.record) is in the same directory.
     The read set is text in UTF-8 with surrogate escapes.  Its lines are, in
     this sequence:
-        crucible-read-set 1
+        crucible-read-set 2
         version HEX
         status INTEGER
         settled yes|no
@@ -101,12 +108,13 @@ if TYPE_CHECKING:
 
 # The suffix and the first line of a read set (the record).
 SUFFIX = ".test.reads"
-FORMAT = "crucible-read-set 1"
+FORMAT = "crucible-read-set 2"
 # The kinds of an entry.
 READ = "read"
 EXEC = "exec"
 LIST = "list"
-KINDS = frozenset({READ, EXEC, LIST})
+LINK = "link"
+KINDS = frozenset({READ, EXEC, LIST, LINK})
 # The roles of an entry (the classes of a read).
 KEY = "key"
 FACT = "fact"
@@ -118,10 +126,15 @@ ABSENT = "-"
 UNKNOWN = "?"
 # The signature of a path in a runtime root.  The launcher does not stat such a path.
 NOT_MEASURED = "."
-# The starts of the signature of a regular file, of a directory and of each other file.
+# The starts of the signature of a regular file, of a directory, of a symbolic link and of each other file, and the end of
+# the signature of a file with the executable bit.
 FILE_SIGNATURE = "f:"
 DIRECTORY_SIGNATURE = "d:"
+LINK_SIGNATURE = "l:"
 OTHER_SIGNATURE = "o:"
+EXECUTABLE_SIGNATURE = ":x"
+# The most links on the way to one path, as in the kernel (links_on()).
+LINK_LIMIT = 40
 # The runtime roots of each host (the classes of a read).
 RUNTIME_ROOTS = ("/proc", "/sys", "/dev", "/run", "/tmp", "/var/tmp")
 TMPDIR = "TMPDIR"
@@ -169,7 +182,9 @@ class ReadSet(Value):
 
         Complexity: one stat of each key part, and one listing of each directory.
         """
-        return all(signature(entry.path) == entry.end for entry in self.key_parts())
+        return all(
+            (link_signature if entry.kind == LINK else signature)(entry.path) == entry.end for entry in self.key_parts()
+        )
 
 
 def read_set_file(build_dir: str | os.PathLike[str], name: str) -> str:
@@ -203,13 +218,58 @@ def signature(path: str) -> str:
     except OSError, ValueError:
         return UNKNOWN
     if stat.S_ISREG(found.st_mode):
-        return f"{FILE_SIGNATURE}{found.st_size}:{found.st_mtime_ns}:{found.st_ino}"
+        mode = EXECUTABLE_SIGNATURE if found.st_mode & stat.S_IXUSR else ""
+        return f"{FILE_SIGNATURE}{found.st_size}:{found.st_mtime_ns}:{found.st_ino}{mode}"
     if stat.S_ISDIR(found.st_mode):
         try:
             return DIRECTORY_SIGNATURE + listing_digest(path)
         except OSError:
             return UNKNOWN
     return f"{OTHER_SIGNATURE}{stat.S_IFMT(found.st_mode):o}"
+
+
+def link_signature(path: str) -> str:
+    """Return the target of a symbolic link in one word, or ABSENT for a path that is no link (the signature)."""
+    try:
+        return LINK_SIGNATURE + escaped(os.readlink(path))
+    except OSError, ValueError:
+        return ABSENT
+
+
+def links_on(path: str, known: dict[str, str]) -> list[str]:
+    """Return each symbolic link that the kernel follows on the way to an absolute path (the classes of a read).
+
+    The path of a link holds no other link.  The function follows the links as the kernel does, also when the last
+    target is not there.
+
+    Args:
+        path: The absolute path
+        known: The link_signature() of each path of an earlier call, which the function reads and fills
+
+    Complexity: one readlink of each part of the path that `known` does not hold.
+    """
+    links: list[str] = []
+    current = "/"
+    pending = list(reversed(path.split("/")))
+    while pending and len(links) < LINK_LIMIT:
+        name = pending.pop()
+        if name in ("", "."):
+            continue
+        if name == "..":
+            current = os.path.dirname(current)
+            continue
+        here = os.path.join(current, name)
+        if here not in known:
+            known[here] = link_signature(here)
+        if known[here] == ABSENT:
+            current = here
+            continue
+        links.append(here)
+        target = unescaped(known[here].removeprefix(LINK_SIGNATURE)) or ""
+        if target.startswith("/"):
+            current = "/"
+        pending += reversed(target.split("/"))
+    return links
 
 
 def is_runtime(path: str, roots: Sequence[str]) -> bool:
@@ -245,15 +305,20 @@ def classify(events: Mapping[tuple[str, str], str], roots: Sequence[str]) -> tup
 
     Returns:
         The entries, sorted by kind and path, and True when no key part changed while the test ran.  An entry with a
-        path in no runtime root holds the path that os.path.realpath() gives.  Complexity: one call of
-        os.path.realpath() and one signature of each path, O(n log n) for n paths because of the sort
+        path in no runtime root holds the path that os.path.realpath() gives, and each link on the way has an entry of
+        its own.  Complexity: one call of os.path.realpath(), one links_on() and one signature of each path,
+        O(n log n) for n paths because of the sort
     """
     found: dict[tuple[str, str], Entry] = {}
+    known: dict[str, str] = {}
     is_settled = True
     for (kind, path), first in sorted(events.items()):
         if is_runtime(path, roots):
             entry = Entry(kind, FACT, first, NOT_MEASURED, path)
         else:
+            for link in links_on(path, known):
+                if not is_runtime(link, roots):
+                    found[LINK, link] = Entry(LINK, KEY, known[link], known[link], link)
             resolved = os.path.realpath(path)
             end = signature(resolved)
             is_directory = end.startswith(DIRECTORY_SIGNATURE)

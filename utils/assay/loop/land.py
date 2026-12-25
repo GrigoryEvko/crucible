@@ -3942,7 +3942,8 @@ class BatchLanding:
             for commit, link in zip(commits, accepted, strict=True)
         ]
         now, host = loop_history.iso_now(), suite.host_facts()
-        problem = suite.note_landing(gate.work_of_run(logs), logs, landed, now, host)
+        earlier = [Path(item.verdict.logs) for item in self.runs if item.verdict.logs]
+        problem = suite.note_landing(gate.work_of_run(logs), logs, landed, now, host, earlier)
         if problem:
             check_report.write_line(f"loop land: {problem}")
 

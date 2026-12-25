@@ -30,7 +30,7 @@ def record_cases(expect: testing.Expect) -> None:
         expect("read_set_file() gives NAME.test.reads in test-records", readset.read_set_file(scratch, "x") == path)
         text = Path(path).read_text()
         damaged = (
-            ("a different first line", text.replace(readset.FORMAT, "crucible-read-set 2")),
+            ("a different first line", text.replace(readset.FORMAT, "crucible-read-set 1")),
             ("a status that is not a number", text.replace("status -6", "status six")),
             ("a settled word that is not yes or no", text.replace("settled no", "settled maybe")),
             ("an entry of an unknown kind", text.replace("\nread\t", "\nwrite\t")),
@@ -57,7 +57,13 @@ def signature_cases(expect: testing.Expect) -> None:
             first.startswith(readset.FILE_SIGNATURE) and first.split(":")[1] == "4",
         )
         os.utime(item, ns=(1, 1))
-        expect("a new time of a file gives a different signature", readset.signature(str(item)) != first)
+        timed = readset.signature(str(item))
+        expect("a new time of a file gives a different signature", timed != first)
+        item.chmod(0o755)
+        expect(
+            "the executable bit of a file changes its signature",
+            readset.signature(str(item)) == timed + readset.EXECUTABLE_SIGNATURE,
+        )
         listing = readset.signature(str(root))
         item.write_text("two\n")
         expect(
@@ -127,6 +133,63 @@ def classify_cases(expect: testing.Expect) -> None:
         expect("a key part that changed while the test ran makes the read set not settled", not is_settled)
 
 
+def link_cases(expect: testing.Expect) -> None:
+    """Follow the links on the way to a path, and give each one an entry of its own (the classes of a read)."""
+    work = cache.work_root()
+    work.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="test-readset-", dir=work) as scratch:
+        root = Path(os.path.realpath(scratch))
+        (root / "real").mkdir()
+        target = root / "real" / "file.txt"
+        target.write_text("one\n")
+        folder, file, gone, turn = (root / name for name in ("folder", "file", "gone", "turn"))
+        folder.symlink_to("real")
+        file.symlink_to(root / "folder" / "file.txt")
+        gone.symlink_to("absent")
+        turn.symlink_to("turn")
+        for label, path, links in (
+            ("a path with no link", target, []),
+            ("a link to a directory on the way", folder / "file.txt", [folder]),
+            ("a link to a path with a link", file, [file, folder]),
+            ("a link with a target that is not there", gone, [gone]),
+            ("a parent of a linked directory", folder / ".." / "folder" / "file.txt", [folder, folder]),
+        ):
+            found = readset.links_on(str(path), {})
+            expect(f"links_on() follows {label}: {found}", found == [str(link) for link in links])
+        expect(
+            "links_on() ends for a link to itself",
+            len(readset.links_on(str(turn), {})) == readset.LINK_LIMIT,
+        )
+        events = {
+            (readset.READ, str(file)): readset.signature(str(file)),
+            (readset.READ, str(folder)): readset.signature(str(folder)),
+            (readset.READ, str(gone)): readset.ABSENT,
+        }
+        entries, is_settled = readset.classify(events, ("/proc",))
+        keys = {(entry.kind, entry.path) for entry in entries if entry.role == readset.KEY}
+        linked = {(readset.LINK, str(link)) for link in (file, folder, gone)}
+        read_set = readset.ReadSet("00", 0, is_settled, ["/b/test"], entries)
+        expect(
+            f"each link on the way to a file, to an opened directory and to a missing file is a key part: {keys}",
+            is_settled
+            and linked | {(readset.READ, str(target)), (readset.READ, str(root / "absent"))} == keys
+            and read_set.is_current(),
+        )
+        record = os.path.join(scratch, "x" + readset.SUFFIX)
+        readset.write(record, read_set)
+        folder.unlink()
+        folder.symlink_to(".")
+        expect(
+            "a read set with links reads back equal, and it is not current after a link gets a different target",
+            readset.read(record) == read_set and not read_set.is_current(),
+        )
+        roots = (str(root),)
+        expect(
+            "a link in a runtime root is no key part",
+            not any(entry.kind == readset.LINK for entry in readset.classify(events, roots)[0]),
+        )
+
+
 def runtime_root_cases(expect: testing.Expect) -> None:
     """Check the runtime roots of a planted environment (the classes of a read)."""
     planted = {
@@ -182,5 +245,5 @@ def plan_cases(expect: testing.Expect) -> None:
 
 def main(argv: list[str]) -> int:
     """Run each case, and write one line for each."""
-    groups = (record_cases, signature_cases, classify_cases, runtime_root_cases, plan_cases)
+    groups = (record_cases, signature_cases, classify_cases, link_cases, runtime_root_cases, plan_cases)
     return testing.run(__name__.removeprefix("assay."), argv, groups)

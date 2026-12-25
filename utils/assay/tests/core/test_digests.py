@@ -77,6 +77,21 @@ def call_cases(expect: testing.Expect, scratch: Path) -> None:
     later = digests.DigestMemo({**kept, **memo.entries()}, settle_ns=KEEP_NOW_NS)
     later.digest(str(other))
     expect("entries() holds only the files that the call used", set(later.entries()) == {str(other)})
+    plain = memo.digest(str(other))
+    other.chmod(0o755)
+    memo.forget()
+    expect("the executable bit changes the answer for a file", memo.digest(str(other)) == plain + digests.EXECUTABLE)
+    link = scratch / "link"
+    link.symlink_to("other.txt")
+    linked = memo.digest(str(link))
+    link.unlink()
+    link.symlink_to(other)
+    memo.forget()
+    expect(
+        "the answer for a link holds its target, and a different target with the same bytes changes it",
+        linked == f"{plain}{digests.EXECUTABLE}{digests.LINKED}other.txt"
+        and memo.digest(str(link)) == f"{plain}{digests.EXECUTABLE}{digests.LINKED}{other}",
+    )
     expect("a missing path gives MISSING", memo.digest(str(scratch / "absent")) == digests.MISSING)
     expect("a directory gives DIRECTORY", memo.digest(str(scratch)) == digests.DIRECTORY)
     expect(

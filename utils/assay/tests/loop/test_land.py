@@ -4990,6 +4990,32 @@ def suite_cases(expect: testing.Expect) -> None:
                 (tip, "Add r2", ("r2.txt",), ("test_a",)),
             ],
         )
+        root = Path(work_text) / "repo-red"
+        planted_repository(root)
+        batch_work = Path(work_text) / "batch"
+        kinds: list[bool] = []
+
+        def judged(candidate: gate.Candidate, is_retry: bool) -> gate.Verdict:
+            """Refuse the commit of the red request, and write a full round only in the first run of the batch."""
+            own_logs = batch_work / gate.LOGS / f"run-{len(kinds):06d}"
+            kinds.append(not is_retry)
+            if not candidate.is_base:
+                suite.write_round(own_logs, suite.Round(not is_retry, ("test_a",) if is_retry else ()))
+            is_red = git.show(root, candidate.commit, "r2.txt") == RED.encode()
+            problems = ("default: red alone too: test_r2",) if is_red else ()
+            return gate.Verdict(("default",), problems, 1.0, logs=str(own_logs))
+
+        landed(root, own_requests(root, ("one\n", RED)), judged)
+        state = suite.read_state(batch_work)
+        expect(
+            f"when a batch lands its good part through a later round, the full first round of the batch counts: {kinds}",
+            kinds[0]
+            and not any(kinds[1:])
+            and len(kinds) > 1
+            and state is not None
+            and (state.commit, state.landings) == (git.head(root), ())
+            and git.show(root, "HEAD", "r1.txt") == b"one\n",
+        )
 
 
 def record_cases(expect: testing.Expect) -> None:

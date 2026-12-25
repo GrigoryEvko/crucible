@@ -39,6 +39,9 @@ Calls
       * execve and execveat: the program file of a process.
       * getdents and getdents64: the listing of a directory.  The launcher
         reads the directory from /proc/PID/fd of the caller.
+      * chdir: the directory that a process enters.  Only the links on its
+        path go into the read set, because a relative path of a later call
+        starts at the real path of the directory.
     The filter does not stop a stat, an access or a readlink.  A test that
     only probes for a file with such a call does not give the file to its
     read set.  An open through io_uring and a read through an inherited
@@ -160,6 +163,7 @@ OPENAT2 = Shape(readset.READ, 0, 1, 2, in_memory=True)
 EXECVE = Shape(readset.EXEC, -1, 0, -1)
 EXECVEAT = Shape(readset.EXEC, 0, 1, 4)
 GETDENTS = Shape(readset.LIST, 0, -1, -1)
+CHDIR = Shape(readset.READ, -1, 0, -1)
 
 
 class Architecture(Value):
@@ -180,9 +184,11 @@ ARCHITECTURES = {
     "x86_64": Architecture(
         0xC000003E,
         317,
-        {2: OPEN, 257: OPENAT, 437: OPENAT2, 59: EXECVE, 322: EXECVEAT, 78: GETDENTS, 217: GETDENTS},
+        {2: OPEN, 257: OPENAT, 437: OPENAT2, 59: EXECVE, 322: EXECVEAT, 78: GETDENTS, 217: GETDENTS, 80: CHDIR},
     ),
-    "aarch64": Architecture(0xC00000B7, 277, {56: OPENAT, 437: OPENAT2, 221: EXECVE, 281: EXECVEAT, 61: GETDENTS}),
+    "aarch64": Architecture(
+        0xC00000B7, 277, {56: OPENAT, 437: OPENAT2, 221: EXECVE, 281: EXECVEAT, 61: GETDENTS, 49: CHDIR}
+    ),
 }
 
 

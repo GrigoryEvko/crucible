@@ -2829,7 +2829,7 @@ class Gate:
         candidate, plan, others = selection.candidate, selection.runs, selection.others
         counted, is_each = selection.counted, selection.is_each
         if selection.full_reason:
-            shown = "this round is full" if not is_retry else "a round again is no full round, so the next one is"
+            shown = "a round again of the batch runs only the changed tests" if is_retry else "this round is full"
             check_report.write_line(
                 f"loop land: a full round of {ALWAYS} is due, because {selection.full_reason}: {shown}"
             )
