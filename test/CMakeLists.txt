@@ -6491,7 +6491,7 @@ foreach(_assay_test core.test_rows core.test_registry core.test_ledger core.test
         readers.test_compdb readers.test_python
         readers.test_tool_reports readers.test_bench
         readers.test_sections readers.test_prose
-        guard.engines.meta.test_package guard.engines.meta.test_witness
+        guard.engines.meta.test_package guard.engines.meta.test_witness guard.engines.meta.test_derived_files
         guard.engines.meta.test_registry
         guard.engines.meta.test_types
         guard.engines.plugin.test_counted guard.engines.plugin.test_definition_home

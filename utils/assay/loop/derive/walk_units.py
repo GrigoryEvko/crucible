@@ -1202,16 +1202,29 @@ def collect(context: TsastContext) -> tuple[Universe, tuple[Failure, ...]]:
 class Analysis:
     """The summaries of all entities, and the questions that build them."""
 
-    __slots__ = ("active", "binding_memo", "flow_memo", "named_memo", "resolve_memo", "universe")
+    __slots__ = ("active", "binding_memo", "flow_memo", "named_memo", "resolve_memo", "summarized", "universe")
 
     def __init__(self, universe: Universe) -> None:
-        """Start an analysis over a collected universe."""
+        """Start an analysis over a collected universe, in which each summary is empty."""
         self.universe = universe
+        # The names of the entities with a summary: those of the headers with the key "", and those of each check file.
+        self.summarized: dict[str, set[str]] = {}
         self.binding_memo: dict[tuple[int, int, int], Binding | None] = {}
         self.resolve_memo: dict[tuple[int, int, int, str], tuple[list[Entity], bool]] = {}
         self.flow_memo: dict[tuple[int, int, int], Flow] = {}
         self.active: set[tuple[int, int, int]] = set()
         self.named_memo: dict[str, set[int]] = {}
+
+    # The entities with a summary.
+
+    def note_summary(self, entity: Entity) -> None:
+        """Keep the name of an entity whose summary increased, in the pool that name_pool() finds it in."""
+        self.summarized.setdefault(entity.path if entity.is_local else "", set()).add(entity.name)
+
+    def summarized_names(self, entity: Entity) -> frozenset[str]:
+        """Return each name of an entity with a candidate in name_pool() that has a summary."""
+        found = entity.names & self.summarized.get("", set())
+        return found | (entity.names & self.summarized.get(entity.path, set())) if entity.is_local else found
 
     # Name lookup.
 
@@ -1815,6 +1828,7 @@ def fixed_point(analysis: Analysis, referrers: dict[str, list[Entity]], is_full:
         evaluate(analysis, entity, is_full)
         if entity.size() == before:
             continue
+        analysis.note_summary(entity)
         followers = list(referrers.get(entity.name, []))
         if entity.owner is not None and entity.is_unnamed_member:
             followers.append(entity.owner)
@@ -1857,14 +1871,7 @@ def evaluate(analysis: Analysis, entity: Entity, is_full: bool) -> None:
             entity.walked.setdefault(tag, Why(f"members_of at {entity.path}:{call.line}: {reason}"))
         for key, reason in flow.params.items():
             entity.walked_params.setdefault(key, Why(f"members_of at {entity.path}:{call.line}: {reason}"))
-    names = {
-        name
-        for name in entity.names
-        if any(
-            candidate.walked or candidate.walked_params or candidate.constructed
-            for candidate in name_pool(analysis.universe, entity, name)
-        )
-    }
+    names = analysis.summarized_names(entity)
     if not names:
         return
     for leaf, name in entity.leaves:

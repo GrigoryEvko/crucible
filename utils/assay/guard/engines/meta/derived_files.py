@@ -36,12 +36,14 @@ Parse trees
 Build
     The targets mint-inventory and row-hashes read the build of --build-dir:
     the records of its objects, and the output of its program
-    dump_row_hashes.  With no build directory, or with a build that does not
-    apply, the run does not compare such a target, and it gives no finding
-    for it.  The run writes one plain line that names each target that it
-    did not compare, with the reason.  It compares the other targets.  A
-    build for a machine other than x86_64 does not apply to the golden
-    (assay.loop.derive.row_hashes, the machine).
+    dump_row_hashes.  Each of the two runs in a process of its own beside
+    the other targets, because no target reads the result of another.  With no
+    build directory, or with a build that does not apply, the run does not
+    compare such a target, and it gives no finding for it.  The run writes one
+    plain line that names each target that it did not compare, with the
+    reason.  It compares the other targets.  A build for a machine other than
+    x86_64 does not apply to the golden (assay.loop.derive.row_hashes, the
+    machine).
 
 Plants
     The control control-agree holds a rule table with a witness row and the
@@ -61,6 +63,10 @@ Complexity: linear in the rows of the rule table, the fixtures, the mint records
 parse trees add the cost of the analysis of the walk units (assay.loop.derive.walk_units).
 """
 
+import multiprocessing
+import threading
+from collections.abc import Callable
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 from assay.core import report as check_report
@@ -161,16 +167,42 @@ def skipped_line(skipped: dict[str, str]) -> str:
     return f"{RULE}: the run did not compare the {noun} {named}.  {reasons}"
 
 
-def findings(context: MetaContext) -> list[check_report.Finding]:
-    """Give the findings of each target of the targets, and one plain line for the targets that it did not compare.
+# Each target that reads a build, and its part (the build).
+BUILD_PARTS: dict[str, Callable[[MetaContext], BuildPart]] = {
+    "mint-inventory": inventory_part,
+    "row-hashes": golden_part,
+}
+
+
+def source_parts(context: MetaContext) -> list[check_report.Finding]:
+    """Return the findings of the targets that read no build.
 
     Raises:
         NotApplicable: If the pinned parse kit is not installed (the parse trees)
     """
-    found = [*tree_part(context), *witness_part(context), *header_part(context)]
+    return [*tree_part(context), *witness_part(context), *header_part(context)]
+
+
+def findings(context: MetaContext) -> list[check_report.Finding]:
+    """Give the findings of each target of the targets, and one plain line for the targets that it did not compare.
+
+    With a build, each part of BUILD_PARTS runs in a process of its own beside the other targets.  A process with more
+    than one thread cannot fork without a risk, so it runs each part itself.
+
+    Raises:
+        NotApplicable: If the pinned parse kit is not installed (the parse trees)
+    """
+    applies()
+    if context.build_dir is None or threading.active_count() > 1:
+        found = source_parts(context)
+        results = [part(context) for part in BUILD_PARTS.values()]
+    else:
+        with ProcessPoolExecutor(len(BUILD_PARTS), mp_context=multiprocessing.get_context("fork")) as pool:
+            running = [pool.submit(part, context) for part in BUILD_PARTS.values()]
+            found = source_parts(context)
+            results = [item.result() for item in running]
     skipped: dict[str, str] = {}
-    for target, part in (("mint-inventory", inventory_part), ("row-hashes", golden_part)):
-        part_found, reason = part(context)
+    for target, (part_found, reason) in zip(BUILD_PARTS, results, strict=True):
         found += part_found
         if reason is not None:
             skipped[target] = reason
