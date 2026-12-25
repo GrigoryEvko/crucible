@@ -273,7 +273,10 @@ endif()
 # the probe fails, such as a gate that loses its cache.  The probes hold their
 # counts, so the check has no ledger.  A host with no exact instruction counter
 # gives a skip (test/compile_cost/check_ceilings.py).  The check runs at most 8
-# compiles at one time (JOBS), and ctest counts each of them.
+# compiles at one time (JOBS), and ctest counts each of them.  PROCESSORS does
+# not reach the jobserver of `loop test`: a test takes one slot with each
+# value, and its program takes a slot for each further process with
+# held_slot() or each_forked() of assay.core.jobserver.
 crucible_script_test(NAME compile_ceilings
   COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/compile_cost/check_ceilings.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
 set_tests_properties(compile_ceilings PROPERTIES SKIP_RETURN_CODE 77 PROCESSORS 8)
