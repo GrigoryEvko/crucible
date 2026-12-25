@@ -4045,6 +4045,23 @@ def lock_cases(expect: testing.Expect) -> None:
             trees[2:] == [work / "base-trees" / "tree-2"]
             and "below the floor of 150 GiB, so the run of the base runs in the warm tree of the lane" in printed,
         )
+
+        def told_by_run(free_gb: float) -> str:
+            """Run a check on a disk with some free space, and give the problems of its verdict and its output."""
+            noted_gate = replace(lane_gate, free_gb=lambda _path: free_gb)
+            verdict, output = testing.captured(
+                lambda: noted_gate.check_in_run(gate.Candidate("a" * 40, "b" * 40, ()), False)
+            )
+            return f"{verdict.problems} {output.strip()}"
+
+        with mock.patch.object(gate.Gate, "check", tree_of_check):
+            told = [told_by_run(free_gb) for free_gb in (gate.FREE_SPACE_NOTE_GB, gate.FREE_SPACE_NOTE_GB - 1.0)]
+        expect(
+            f"a run names the free space of the disk when it is less than 200 GiB, and it refuses nothing for it: {told}",
+            told[0] == "() "
+            and told[1].startswith("() loop land: the disk has 199 GiB free, less than 200 GiB.")
+            and "\n" not in told[1],
+        )
         names: list[str] = []
         for _ in range(gate.RUNS_KEPT + 2):
             with gate.hold_run(work / "land") as name:

@@ -274,7 +274,10 @@ Warm tree
     the five lanes can take about 200 GiB.  Before each run of the base, the
     gate reads the free space of the work directory (Gate.free_gb).  Below
     BASE_TREE_FLOOR_GB, 150 GiB, the run of the base runs in the warm tree
-    of the lane as before, and the gate writes one line that says so.
+    of the lane as before, and the gate writes one line that says so.  The
+    work trees of the other branches are on the same disk.  So each run
+    with less than FREE_SPACE_NOTE_GB, 200 GiB, free names the free space in
+    one line, and it refuses nothing for it.
 
 Run of a configuration
     The HEAD of the warm tree is the commit, with no branch.  The change of the
@@ -979,6 +982,8 @@ TREE = "tree"
 # directory, in GiB, at which a run of the base makes or grows that tree (the warm tree).
 BASE_TREE_SUFFIX = "-base"
 BASE_TREE_FLOOR_GB = 150.0
+# The free space of the work directory, in GiB, below which each run names it in one line (the warm tree).
+FREE_SPACE_NOTE_GB = 200.0
 LOCK = "tree.lock"
 LOGS = "logs"
 RUNS_LOCK = "logs.lock"
@@ -2997,7 +3002,8 @@ class Gate:
         """Check a candidate with its logs in a new run, which stays live until the check ends (the logs).
 
         A candidate with `is_base` runs in the warm tree of the base of the lane, when the work directory has at least
-        BASE_TREE_FLOOR_GB free.  Else it runs in the warm tree of the lane, and a line says so (the warm tree).
+        BASE_TREE_FLOOR_GB free.  Else it runs in the warm tree of the lane, and a line says so (the warm tree).  A run
+        with less than FREE_SPACE_NOTE_GB free names the free space in one line.
 
         Raises:
             GateError: If check() gives the error
@@ -3014,6 +3020,13 @@ class Gate:
                     f"{BASE_TREE_FLOOR_GB:.0f} GiB, so the run of the base runs in the warm tree of the lane"
                 )
         with hold_run(self.work, self.cited()) as run:
+            # The work directory exists from here on, so its free space reads.
+            free_gb = self.free_gb(self.work)
+            if free_gb < FREE_SPACE_NOTE_GB:
+                check_report.write_line(
+                    f"loop land: the disk has {free_gb:.0f} GiB free, less than {FREE_SPACE_NOTE_GB:.0f} GiB.  Remove "
+                    "the builds of the work trees whose branches are on main"
+                )
             gate = replace(self, run=run, is_base=is_base)
             with memory_use.Sampler(gate.logs / memory_use.FILE_NAME) as sampler:
                 verdict = gate.check(candidate, is_retry)
