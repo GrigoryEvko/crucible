@@ -72,6 +72,7 @@ rule alloc-memory
 - | memory.held-0s | 67698688 | fresh/8KiB/64MiB/1t | the measure of the landing gate
 - | memory.held-0s | 25419776 | fresh/96B/24MiB/1t | the measure of the landing gate
 - | memory.held-0s | 67178496 | fresh/96KiB/65472KiB/1t | the measure of the landing gate
+- | memory.held-0s | 98484224 | mix-rest/8MiB/256MiB/1t | the measure of the landing gate
 - | memory.held-0s | 382291968 | mix/8MiB/256MiB/1t | the measure of the landing gate
 - | memory.held-0s | 544768 | pair-aligned-2097152/512KiB/512KiB/1t | the measure of the landing gate
 - | memory.held-0s | 8192 | pair-aligned-4096/1KiB/1KiB/1t | the measure of the landing gate
@@ -88,6 +89,8 @@ rule alloc-memory
 - | memory.held-0s | 2117632 | pair/2MiB/2MiB/1t | the measure of the landing gate
 - | memory.held-0s | 36864 | pair/32KiB/32KiB/1t | the measure of the landing gate
 - | memory.held-0s | 67117056 | pair/64MiB/64MiB/1t | the measure of the landing gate
+- | memory.held-0s | 36179968 | phase-rest/256KiB/256MiB/1t | the measure of the landing gate
+- | memory.held-0s | 16384 | phase-rest/4MiB/256MiB/1t | the measure of the landing gate
 - | memory.held-0s | 268967936 | phase/16KiB/256MiB/1t | the measure of the landing gate
 - | memory.held-0s | 270802944 | phase/1KiB/256MiB/1t | the measure of the landing gate
 - | memory.held-0s | 268967936 | phase/256KiB/256MiB/1t | the measure of the landing gate
@@ -101,7 +104,7 @@ rule alloc-memory
 - | memory.held-0s | 277106688 | small-first/64KiB/256MiB/1t | the measure of the landing gate
 - | memory.held-0s | 539250688 | small-last/4MiB/256MiB/1t | the measure of the landing gate
 - | memory.held-0s | 275005440 | small-last/64KiB/256MiB/1t | the measure of the landing gate
-- | memory.held-0s | 98304 | start-root/16B/16B/1t | the measure of the landing gate
+- | memory.held-0s | 94208 | start-root/16B/16B/1t | the measure of the landing gate
 - | memory.held-0s | 535056384 | survivors/4MiB/256MiB/1t | the measure of the landing gate
 - | memory.held-0s | 535564288 | survivors/64KiB/256MiB/1t | the measure of the landing gate
 - | memory.held-0s | 268967936 | three-sizes/16KiB/256MiB/1t | the measure of the landing gate
@@ -174,6 +177,7 @@ rule alloc-memory
 - | memory.mapped-peak | 0 | fresh/8KiB/64MiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | fresh/96B/24MiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | fresh/96KiB/65472KiB/1t | the measure of the landing gate
+- | memory.mapped-peak | 595603456 | mix-rest/8MiB/256MiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 595591168 | mix/8MiB/256MiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | pair-aligned-2097152/512KiB/512KiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | pair-aligned-4096/1KiB/1KiB/1t | the measure of the landing gate
@@ -190,6 +194,8 @@ rule alloc-memory
 - | memory.mapped-peak | 0 | pair/2MiB/2MiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | pair/32KiB/32KiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 335544320 | pair/64MiB/64MiB/1t | the measure of the landing gate
+- | memory.mapped-peak | 0 | phase-rest/256KiB/256MiB/1t | the measure of the landing gate
+- | memory.mapped-peak | 536883200 | phase-rest/4MiB/256MiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | phase/16KiB/256MiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | phase/1KiB/256MiB/1t | the measure of the landing gate
 - | memory.mapped-peak | 0 | phase/256KiB/256MiB/1t | the measure of the landing gate
@@ -276,6 +282,7 @@ rule alloc-memory
 - | memory.peak | 67698688 | fresh/8KiB/64MiB/1t | the measure of the landing gate
 - | memory.peak | 25419776 | fresh/96B/24MiB/1t | the measure of the landing gate
 - | memory.peak | 67178496 | fresh/96KiB/65472KiB/1t | the measure of the landing gate
+- | memory.peak | 382222336 | mix-rest/8MiB/256MiB/1t | the measure of the landing gate
 - | memory.peak | 382291968 | mix/8MiB/256MiB/1t | the measure of the landing gate
 - | memory.peak | 544768 | pair-aligned-2097152/512KiB/512KiB/1t | the measure of the landing gate
 - | memory.peak | 8192 | pair-aligned-4096/1KiB/1KiB/1t | the measure of the landing gate
@@ -292,6 +299,8 @@ rule alloc-memory
 - | memory.peak | 2117632 | pair/2MiB/2MiB/1t | the measure of the landing gate
 - | memory.peak | 36864 | pair/32KiB/32KiB/1t | the measure of the landing gate
 - | memory.peak | 67117056 | pair/64MiB/64MiB/1t | the measure of the landing gate
+- | memory.peak | 268963840 | phase-rest/256KiB/256MiB/1t | the measure of the landing gate
+- | memory.peak | 268447744 | phase-rest/4MiB/256MiB/1t | the measure of the landing gate
 - | memory.peak | 268967936 | phase/16KiB/256MiB/1t | the measure of the landing gate
 - | memory.peak | 270802944 | phase/1KiB/256MiB/1t | the measure of the landing gate
 - | memory.peak | 268967936 | phase/256KiB/256MiB/1t | the measure of the landing gate
@@ -305,7 +314,7 @@ rule alloc-memory
 - | memory.peak | 277106688 | small-first/64KiB/256MiB/1t | the measure of the landing gate
 - | memory.peak | 539250688 | small-last/4MiB/256MiB/1t | the measure of the landing gate
 - | memory.peak | 275005440 | small-last/64KiB/256MiB/1t | the measure of the landing gate
-- | memory.peak | 98304 | start-root/16B/16B/1t | the measure of the landing gate
+- | memory.peak | 94208 | start-root/16B/16B/1t | the measure of the landing gate
 - | memory.peak | 535056384 | survivors/4MiB/256MiB/1t | the measure of the landing gate
 - | memory.peak | 535564288 | survivors/64KiB/256MiB/1t | the measure of the landing gate
 - | memory.peak | 268967936 | three-sizes/16KiB/256MiB/1t | the measure of the landing gate
@@ -378,6 +387,7 @@ rule alloc-memory
 - | work.mappings | 0 | fresh/8KiB/64MiB/1t | the measure of the landing gate
 - | work.mappings | 0 | fresh/96B/24MiB/1t | the measure of the landing gate
 - | work.mappings | 0 | fresh/96KiB/65472KiB/1t | the measure of the landing gate
+- | work.mappings | 13 | mix-rest/8MiB/256MiB/1t | the measure of the landing gate
 - | work.mappings | 12 | mix/8MiB/256MiB/1t | the measure of the landing gate
 - | work.mappings | 0 | pair-aligned-2097152/512KiB/512KiB/1t | the measure of the landing gate
 - | work.mappings | 0 | pair-aligned-4096/1KiB/1KiB/1t | the measure of the landing gate
@@ -394,6 +404,8 @@ rule alloc-memory
 - | work.mappings | 0 | pair/2MiB/2MiB/1t | the measure of the landing gate
 - | work.mappings | 0 | pair/32KiB/32KiB/1t | the measure of the landing gate
 - | work.mappings | 2 | pair/64MiB/64MiB/1t | the measure of the landing gate
+- | work.mappings | 0 | phase-rest/256KiB/256MiB/1t | the measure of the landing gate
+- | work.mappings | 12 | phase-rest/4MiB/256MiB/1t | the measure of the landing gate
 - | work.mappings | 0 | phase/16KiB/256MiB/1t | the measure of the landing gate
 - | work.mappings | 0 | phase/1KiB/256MiB/1t | the measure of the landing gate
 - | work.mappings | 0 | phase/256KiB/256MiB/1t | the measure of the landing gate

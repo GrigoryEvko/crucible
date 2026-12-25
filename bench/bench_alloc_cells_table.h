@@ -80,6 +80,10 @@ enum class Pattern : std::uint8_t {
     // each next one is two times as large.  So for 256 MiB the last block also
     // holds 256 MiB, and the arrays use only its start.
     arena,
+    // One phase, or the work of mix, and then a rest: the program calls the
+    // allocator no more, and the purge of the host runs two periods.
+    phase_rest,
+    mix_rest,
 };
 
 // The most blocks that a cell holds.
@@ -187,6 +191,10 @@ consteval void add_sizes_that_change(CellTable& table) {
     add_cell(table, Pattern::doubling, 4 * kKibibyte, 192 * kMebibyte);
     add_standing(table, Pattern::mix, 8 * kMebibyte);
     add_standing(table, Pattern::arena, 4 * kKibibyte);
+    // The free memory of a program that rests: slots, spans, and both.
+    for (std::size_t const size : Sizes<2>{256 * kKibibyte, 4 * kMebibyte})
+        add_standing(table, Pattern::phase_rest, size);
+    add_standing(table, Pattern::mix_rest, 8 * kMebibyte);
 }
 
 [[nodiscard]] consteval CellTable make_cells() {

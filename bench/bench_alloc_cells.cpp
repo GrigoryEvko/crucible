@@ -34,7 +34,8 @@
 //     mapped_peak      the largest address space of a reading
 //     live_peak        the largest sum of the bytes of the live blocks, which is
 //                      the total in the name of the cell
-//     held_0s          the resident memory after the last give
+//     held_0s          the resident memory after the last give, and after the rest
+//                      of a cell with one
 //     faults           the page faults that read no disk.  A first run of a page
 //                      of the code can add some
 //     mappings         the largest count of the mappings of a reading
@@ -141,6 +142,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/os/Args.h>
+#include <fixy/os/ChunkPurger.h>
 #include <fixy/os/CpuList.h>
 #include <fixy/os/FileLines.h>
 #include <fixy/os/Fs.h>
@@ -300,10 +302,16 @@ struct Reading final {
 constexpr std::size_t kMostCounted = 65536;
 constexpr std::size_t kMostCalls = 4 * kMostCounted;
 
+// True for a pattern that rests at its end.
+[[nodiscard]] constexpr bool has_rest(Pattern pattern) noexcept {
+    return pattern == Pattern::phase_rest || pattern == Pattern::mix_rest;
+}
+
 // True for a pattern that takes and gives its own blocks many times.  An arena
-// takes the blocks itself, and start_root takes one.
+// takes the blocks itself, and start_root takes one.  The calls of a pattern with a
+// rest are those of the same pattern without one.
 [[nodiscard]] constexpr bool has_instructions(Pattern pattern) noexcept {
-    return pattern != Pattern::start_root && pattern != Pattern::arena;
+    return pattern != Pattern::start_root && pattern != Pattern::arena && !has_rest(pattern);
 }
 
 // The instructions of each call of one kind.  The count of each call stays, so
@@ -705,9 +713,11 @@ private:
             return hold_between(3, 4 * kGibibyte / cell.size.raw(), 4096);
         case Pattern::rolling:
         case Pattern::mix:
+        case Pattern::mix_rest:
             return hold_between(128, 8 * kGibibyte / cell.size.raw(), 8192);
         case Pattern::start_root:
         case Pattern::fresh:
+        case Pattern::phase_rest:
             return 1;
         case Pattern::small_last:
             return 2;
@@ -770,7 +780,8 @@ constexpr std::size_t kReadings = 64;
 // The work of one cell.  The owner is the thread of the cell.
 class Runner final {
 public:
-    Runner(Cell const& cell, Pass pass) noexcept : cell_{cell}, meter_{cell, pass}, held_{cell.pattern} {}
+    Runner(Cell const& cell, Pass pass) noexcept
+        : cell_{cell}, purger_{make_purger_(cell.pattern)}, meter_{cell, pass}, held_{cell.pattern} {}
 
     Runner(Runner const&) = delete("a runner holds the blocks of its cell");
     Runner(Runner&&) = delete("a runner holds the blocks of its cell");
@@ -820,6 +831,12 @@ private:
                 return run_mix_();
             case Pattern::arena:
                 return run_arena_();
+            case Pattern::phase_rest:
+                run_phases_(size);
+                return rest_();
+            case Pattern::mix_rest:
+                run_mix_();
+                return rest_();
             default:
                 break;
         }
@@ -986,7 +1003,25 @@ private:
         }
     }
 
+    // Two periods of the purge of the host, with no wait for their time.  A program that
+    // sleeps for them has the same memory after them.
+    void rest_() noexcept {
+        ::fixy::Box<::fixy::pages::HostChunkPurger> purger =
+            purger_.take().expect("no other purger of the host lives in the program");
+        static_cast<void>(purger->trim(kCtx));
+    }
+
+    using Purger = ::fixy::Option<::fixy::Box<::fixy::pages::HostChunkPurger>>;
+
+    // The purger of a cell with a rest.  Its Box is a block of the allocator, so it stands
+    // from before the base to the end.
+    [[nodiscard]] static Purger make_purger_(Pattern pattern) noexcept {
+        if (!has_rest(pattern)) return Purger{};
+        return ::fixy::pages::mint_host_chunk_purger(kCtx, ::fixy::pages::kHostChunkDecay);
+    }
+
     Cell cell_{};
+    Purger purger_{};
     Meter meter_;
     Held held_;
 };
@@ -1145,7 +1180,8 @@ struct CallsAnswer final {
     std::uint64_t quarters = 5;
     if (cell.pattern == Pattern::three_sizes) quarters = 14;
     if (cell.pattern == Pattern::small_first || cell.pattern == Pattern::small_last
-        || cell.pattern == Pattern::survivors || cell.pattern == Pattern::mix || cell.pattern == Pattern::arena)
+        || cell.pattern == Pattern::survivors || cell.pattern == Pattern::mix || cell.pattern == Pattern::mix_rest
+        || cell.pattern == Pattern::arena)
         quarters = 9;
     return 3 * (cell.total.raw() / 4 * quarters + 128 * kMebibyte);
 }
