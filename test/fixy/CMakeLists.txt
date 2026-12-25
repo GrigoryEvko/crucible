@@ -7044,6 +7044,16 @@ set_tests_properties(test_stored_borrow_twins PROPERTIES PROCESSORS 2)
 fixy_test(test_loop_element_twins)
 set_tests_properties(test_loop_element_twins PROPERTIES PROCESSORS 8)
 
+# The three tests of loop_routes_rig.h run the right programs of the four parallel
+# loops on each route: the parts of a host and waiting parts, a body that owns a
+# Ref, and an input of each kind that the loop admits.
+fixy_test(test_loop_routes_shards_on_a_host)
+set_tests_properties(test_loop_routes_shards_on_a_host PROPERTIES PROCESSORS 8)
+fixy_test(test_loop_routes_ranges_on_a_host)
+set_tests_properties(test_loop_routes_ranges_on_a_host PROPERTIES PROCESSORS 8)
+fixy_test(test_loop_routes_on_waiting_parts)
+set_tests_properties(test_loop_routes_on_waiting_parts PROPERTIES PROCESSORS 8)
+
 # test_range_call runs the ranges of a grain loop: the takes of one range on
 # one thread and on four racing threads, and a mailbox of one ticket.
 fixy_test(test_range_call)

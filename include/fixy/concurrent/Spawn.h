@@ -1837,8 +1837,8 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
     // give each shard to one span, so no two members write one element.  So
     // the state states shareable{}, as the state of a grain loop does.  The
     // state names the brand of the split, so the store walk reads its type
-    // arguments as targets.  The runner gives a const Body, because each shard
-    // only copies it.
+    // arguments as targets.  The runner gives a const Body and const Runs, because
+    // each shard only copies the one and only reads the other.
     template <class T, class SplitName, class Body, class Runs>
     struct[[= ::foundation::transfer::shareable{}]] shard_span_loop_ {
         ::foundation::core::View<T> run{};
@@ -1901,7 +1901,7 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         static_assert(verdict.is_admitted(), verdict);
         auto const runs = open_inputs_(inputs, std::index_sequence_for<Inputs...>{});
         check_inputs_apart_<T, Inputs...>(runs, ::fixy::mint_borrowed(region), std::index_sequence_for<Inputs...>{});
-        using Runs = std::remove_cvref_t<decltype(runs)>;
+        using Runs = std::remove_reference_t<decltype(runs)>;
         if constexpr (detail::is_shard_element_(^^T) && !detail::can_keep_borrow_(^^T) && verdict.is_admitted()) {
             using Loop = shard_span_loop_<T, SplitName, Body const, Runs>;
             Loop const loop{
@@ -1938,7 +1938,9 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
     // The words of the ranges give each grain to one take
     // (fixy/concurrent/RangeCall.h), and a waiting part runs one range, so no
     // two members write one element.  So the state states shareable{}
-    // (foundation/Transfer.h), as the grains of a host read it.
+    // (foundation/Transfer.h), as the grains of a host read it.  The state names
+    // the brand of the slots, so the store walk reads its type arguments as
+    // targets.  The runner gives a const Body, because each span only copies it.
     template <::foundation::core::GrainInputs Inputs, std::size_t Grain, class T, class SlotBrand, class Body,
               class... Outs>
     struct[[= ::foundation::transfer::shareable{}]] span_loop_ {
@@ -2212,7 +2214,7 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         std::size_t const unit_first = first * Grain;
         std::size_t const unit_end = core::min(end * Grain, loop.units);
         core::View<T> const slots = span_window_(loop.slots, first, end);
-        Body body = *loop.body;
+        std::remove_const_t<Body> body = *loop.body;
         if constexpr (Inputs == core::GrainInputs::Run) {
             static_cast<void>(::foundation::linear::call_lent(
                 body,
@@ -2326,7 +2328,7 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         }
         check_run_apart_<Inputs>(run, slots, outputs.outs_, std::index_sequence_for<Outs...>{});
         std::size_t const grains = plan.grain_count();
-        using Loop = span_loop_<Inputs, Grain, T, SlotBrand, Body, Outs...>;
+        using Loop = span_loop_<Inputs, Grain, T, SlotBrand, Body const, Outs...>;
         Loop const loop{
             .run = run,
             .grains = grains,
