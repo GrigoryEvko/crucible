@@ -1,0 +1,4 @@
+# The take of 20 cells is one instruction above its row of 28.  Each one alone is in the noise of the counter, and
+# together they are a loss.
+format 1
+kind x86_64-release-v3

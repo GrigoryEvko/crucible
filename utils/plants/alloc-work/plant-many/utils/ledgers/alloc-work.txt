@@ -1,0 +1,23 @@
+# The ledger of a plant of the rule alloc-work.
+format 1
+rule alloc-work
+- | work.take-instructions | 28 | fresh/16B/4MiB/1t | the measure of the landing gate
+- | work.take-instructions | 28 | fresh/32B/8MiB/1t | the measure of the landing gate
+- | work.take-instructions | 28 | fresh/48B/12MiB/1t | the measure of the landing gate
+- | work.take-instructions | 28 | fresh/64B/16MiB/1t | the measure of the landing gate
+- | work.take-instructions | 28 | fresh/80B/20MiB/1t | the measure of the landing gate
+- | work.take-instructions | 28 | fresh/96B/24MiB/1t | the measure of the landing gate
+- | work.take-instructions | 28 | fresh/112B/28MiB/1t | the measure of the landing gate
+- | work.take-instructions | 28 | fresh/128B/32MiB/1t | the measure of the landing gate
+- | work.take-instructions | 28 | fresh/160B/40MiB/1t | the measure of the landing gate
+- | work.take-instructions | 28 | fresh/192B/48MiB/1t | the measure of the landing gate
+- | work.take-instructions | 28 | fresh/224B/56MiB/1t | the measure of the landing gate
+- | work.take-instructions | 28 | fresh/256B/64MiB/1t | the measure of the landing gate
+- | work.take-instructions | 28 | fresh/512B/64MiB/1t | the measure of the landing gate
+- | work.take-instructions | 28 | fresh/1KiB/64MiB/1t | the measure of the landing gate
+- | work.take-instructions | 28 | fresh/2KiB/64MiB/1t | the measure of the landing gate
+- | work.take-instructions | 28 | phase/64B/16MiB/1t | the measure of the landing gate
+- | work.take-instructions | 28 | phase/1KiB/256MiB/1t | the measure of the landing gate
+- | work.take-instructions | 28 | small-last/4MiB/256MiB/1t | the measure of the landing gate
+- | work.take-instructions | 28 | small-first/4MiB/256MiB/1t | the measure of the landing gate
+- | work.take-instructions | 28 | survivors/4MiB/256MiB/1t | the measure of the landing gate

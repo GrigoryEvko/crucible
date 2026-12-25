@@ -43,12 +43,33 @@ The page faults
     kernel took for a compaction from the start to the end of the run.
 
     The smallest count of a cell stands when at least `runs` runs with no such
-    page give it (unsettled()).  It also stands when it is equal to the row of
-    the cell, because a compaction only adds faults, and the row came from a
-    count that stood.  A count that does not stand has one of two
+    page give it (unsettled()).  It also stands when it is in the noise of the
+    row of the cell, because such a count is no finding and changes no row.  The
+    way in which the kernel holds the file of the program can move each count of
+    a round by one.  A count that does not stand has one of two
     causes.  The host compacted its memory beside too many runs, and then the
     count can be too high.  Or the runs with no compaction differ, and then
     the program or the allocator has a defect.
+
+Many small losses
+    One instruction more in one cell is in the noise of its row.  The same
+    instruction in many cells is a real loss, because the short path of a take
+    serves most cells.  So the values of a kind that are one or more above their
+    rows are together a loss from Cost.many cells on (small_losses()).  In each
+    ordered pair of 60 rounds of one program on 2026-12-24, noise put at most 8
+    cells of the take, 5 of the give and 3 of the round there.  One instruction
+    more in the shortest take puts 43 cells there.
+
+An exact loss
+    Each run of one program gives the same value of an exact kind.  So a
+    larger value is a real loss, also when only some runs give it.  A later
+    record of the same program in a build keeps it (with_earlier_losses()).
+
+The kept record
+    A record with all its runs can serve a later program.  A cell of the later
+    program that agrees with it in one run keeps its values (agreeing_cells()).
+    The values always come from all the runs of some program, so many small
+    steps in the noise never add up with no full measure.
 
 A kind
     A KIND is the group and the field of the line, such as memory.held-0s or
@@ -61,8 +82,8 @@ A kind
 import hashlib
 import json
 import math
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from assay.core import cache
@@ -96,6 +117,113 @@ class Cells:
     failed: Mapping[str, str] = field(default_factory=dict)
 
 
+@dataclass(frozen=True, slots=True)
+class Cost:
+    """What a kind counts, and its noise: a share of the value and a fixed amount.  An exact kind has no noise.
+
+    `many` is the count of the cells that are together a loss when each of them is one or more above its row (many small
+    losses).  0 is for a kind with no such count.
+    """
+
+    unit: str
+    share: float = 0.0
+    amount: float = 0.0
+    many: int = 0
+
+    @property
+    def is_exact(self) -> bool:
+        """Tell if each run of one program gives the same value."""
+        return not (self.share or self.amount)
+
+    def value_of(self, runs: tuple[float, ...]) -> float:
+        """Return the value of the runs: the smallest for a kind with noise, and the largest for an exact kind."""
+        return max(runs) if self.is_exact else min(runs)
+
+    def limit_of(self, row: float) -> float:
+        """Return the largest value that a row lets pass."""
+        return row * (1.0 + self.share) + self.amount
+
+    def agrees(self, one: float, other: float) -> bool:
+        """Tell if each of two values is in the noise of the other one."""
+        return one <= self.limit_of(other) and other <= self.limit_of(one)
+
+    def is_confirmed(self, runs: tuple[float, ...]) -> bool:
+        """Tell if a second run agrees with the value of the runs, so one odd run gives no row."""
+        least = sorted(runs)[:2]
+        return self.is_exact or (len(least) == 2 and self.agrees(least[0], least[1]))
+
+
+# The noise of the counter of the processor: two runs of one program differ by less, also on a crowded host.
+INSTRUCTIONS = Cost("instructions", share=0.002, amount=1, many=20)
+# The cost of each kind that a rule judges.  A kind of the record with no cost is a fact.
+COSTS: Mapping[str, Cost] = {
+    "memory.peak": Cost("bytes"),
+    "memory.mapped-peak": Cost("bytes"),
+    "memory.held-0s": Cost("bytes"),
+    "work.mappings": Cost("mappings"),
+    FAULTS: Cost("page faults", amount=4),
+    "work.system-calls": Cost("system calls"),
+    "work.take-instructions": INSTRUCTIONS,
+    "work.give-instructions": INSTRUCTIONS,
+    "work.round-instructions": INSTRUCTIONS,
+}
+
+
+def values_by_kind(cells: Cells) -> dict[str, dict[str, float]]:
+    """Return the value of each cell by its kind, for the kinds of COSTS.  Complexity: linear in the values."""
+    found: dict[str, dict[str, float]] = {}
+    for name, kinds in cells.values.items():
+        for kind in COSTS.keys() & kinds.keys():
+            found.setdefault(kind, {})[name] = COSTS[kind].value_of(kinds[kind])
+    return found
+
+
+def small_losses(kind: str, values: Mapping[str, float], rows: Mapping[str, float]) -> frozenset[str]:
+    """Return the cells whose value is one or more above their row, when Cost.many of them are (many small losses)."""
+    above = frozenset(name for name, value in values.items() if name in rows and value >= rows[name] + 1)
+    return above if 0 < COSTS[kind].many <= len(above) else frozenset()
+
+
+def agreeing_cells(cells: Cells, kept: Cells) -> frozenset[str]:
+    """Return the cells of a record whose values agree with a kept record (the kept record).
+
+    Such a cell gives the same kinds, and each value is in the noise of the kept one.  It is not one of many small
+    losses.  Complexity: linear in the values.
+    """
+    present, before = values_by_kind(cells), values_by_kind(kept)
+    agreed = {
+        name for name in cells.values if name in kept.values and cells.values[name].keys() == kept.values[name].keys()
+    }
+    for kind, values in present.items():
+        rows = before.get(kind, {})
+        agreed -= {name for name in agreed if name in values and not COSTS[kind].agrees(values[name], rows[name])}
+        agreed -= small_losses(kind, values, rows)
+    return frozenset(agreed)
+
+
+def with_kept(cells: Cells, kept: Cells, names: Collection[str]) -> Cells:
+    """Return a record whose named cells have the values of a kept record, which come from all their runs."""
+    values = {name: kept.values[name] if name in names else kinds for name, kinds in cells.values.items()}
+    return replace(cells, values=values)
+
+
+def with_earlier_losses(cells: Cells, earlier: Cells) -> Cells:
+    """Return a record that also holds each larger value of an exact kind of an earlier record of the same program.
+
+    A larger exact value is real, also when only some runs give it.  So a second call of `loop cells` in one round
+    cannot lose it (an exact loss).  Complexity: linear in the values.
+    """
+    values: dict[str, Kinds] = {}
+    for name, kinds in cells.values.items():
+        joined = dict(kinds)
+        for kind, runs in earlier.values.get(name, {}).items():
+            cost = COSTS.get(kind)
+            if cost is not None and cost.is_exact and kind in joined and max(runs) > max(joined[kind]):
+                joined[kind] = (*joined[kind], max(runs))
+        values[name] = joined
+    return replace(cells, values=values)
+
+
 def unsettled(cells: Cells, rows: Mapping[str, float]) -> dict[str, str]:
     """Return the text of the counts of each cell whose smallest count of page faults does not stand (the page faults).
 
@@ -110,7 +238,8 @@ def unsettled(cells: Cells, rows: Mapping[str, float]) -> dict[str, str]:
     for name, kinds in sorted(cells.values.items()):
         counts = kinds.get(FAULTS, ())
         calm = [count for count, pages in zip(counts, kinds.get(COMPACTED, ()), strict=False) if pages == 0]
-        if counts and min(counts) != rows.get(name) and calm.count(min(counts)) < cells.runs:
+        is_at_row = bool(counts) and name in rows and COSTS[FAULTS].agrees(min(counts), rows[name])
+        if counts and not is_at_row and calm.count(min(counts)) < cells.runs:
             shown = ", ".join(f"{count:,}" for count in sorted(counts))
             found[name] = (
                 f"{calm.count(min(counts))} of its {len(calm)} runs with no compaction beside them give the smallest "

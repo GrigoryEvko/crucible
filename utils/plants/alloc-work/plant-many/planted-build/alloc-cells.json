@@ -1,0 +1,30 @@
+{
+ "format": 1,
+ "program": "9c175172e452dd4d705a61e4fe70001d383d9905442a2dcbc3e874f29fbf0957",
+ "runs": 3,
+ "cells": {
+  "fresh/16B/4MiB/1t": {"work.take-instructions": [29, 29, 29]},
+  "fresh/32B/8MiB/1t": {"work.take-instructions": [29, 29, 29]},
+  "fresh/48B/12MiB/1t": {"work.take-instructions": [29, 29, 29]},
+  "fresh/64B/16MiB/1t": {"work.take-instructions": [29, 29, 29]},
+  "fresh/80B/20MiB/1t": {"work.take-instructions": [29, 29, 29]},
+  "fresh/96B/24MiB/1t": {"work.take-instructions": [29, 29, 29]},
+  "fresh/112B/28MiB/1t": {"work.take-instructions": [29, 29, 29]},
+  "fresh/128B/32MiB/1t": {"work.take-instructions": [29, 29, 29]},
+  "fresh/160B/40MiB/1t": {"work.take-instructions": [29, 29, 29]},
+  "fresh/192B/48MiB/1t": {"work.take-instructions": [29, 29, 29]},
+  "fresh/224B/56MiB/1t": {"work.take-instructions": [29, 29, 29]},
+  "fresh/256B/64MiB/1t": {"work.take-instructions": [29, 29, 29]},
+  "fresh/512B/64MiB/1t": {"work.take-instructions": [29, 29, 29]},
+  "fresh/1KiB/64MiB/1t": {"work.take-instructions": [29, 29, 29]},
+  "fresh/2KiB/64MiB/1t": {"work.take-instructions": [29, 29, 29]},
+  "phase/64B/16MiB/1t": {"work.take-instructions": [29, 29, 29]},
+  "phase/1KiB/256MiB/1t": {"work.take-instructions": [29, 29, 29]},
+  "small-last/4MiB/256MiB/1t": {"work.take-instructions": [29, 29, 29]},
+  "small-first/4MiB/256MiB/1t": {"work.take-instructions": [29, 29, 29]},
+  "survivors/4MiB/256MiB/1t": {"work.take-instructions": [29, 29, 29]}
+ },
+ "notes": {},
+ "skipped": {},
+ "failed": {}
+}

@@ -94,6 +94,53 @@ def record_cases(expect: testing.Expect) -> None:
         expect("a refused write keeps the earlier record", cells.read_record(build) == RECORD)
 
 
+def kept_cases(expect: testing.Expect) -> None:
+    """Check which cells agree with a kept record, and which values a record keeps (the kept record, an exact loss)."""
+    whole: cells.Kinds = {
+        "memory.peak": (4096, 4096, 4096),
+        cells.FAULTS: (100, 100, 100),
+        "work.take-instructions": (1000, 1001, 1002),
+        cells.COMPACTED: (0, 0, 0),
+    }
+    kept = cells.Cells("0" * 64, 3, {"a": whole})
+    changes: dict[str, tuple[cells.Kinds, bool]] = {
+        "the same values": ({}, True),
+        "a take in its noise": ({"work.take-instructions": (1003,)}, True),
+        "a take below its noise": ({"work.take-instructions": (990,)}, False),
+        "a take above its noise": ({"work.take-instructions": (1004,)}, False),
+        "page faults in their noise": ({cells.FAULTS: (104,), cells.COMPACTED: (32,)}, True),
+        "page faults above their noise": ({cells.FAULTS: (105,)}, False),
+        "one byte more": ({"memory.peak": (4097,)}, False),
+        "one byte less": ({"memory.peak": (4095,)}, False),
+        "a new kind": ({"memory.held-0s": (0,)}, False),
+    }
+    for name, (change, is_agreed) in changes.items():
+        one = cells.Cells("1" * 64, 3, {"a": {**{kind: runs[:1] for kind, runs in whole.items()}, **change}})
+        expect(f"a cell with {name} agrees: {is_agreed}", (cells.agreeing_cells(one, kept) == {"a"}) == is_agreed)
+    absent = cells.Cells("1" * 64, 3, {"a": {"memory.peak": (4096,)}, "b": whole})
+    expect("a cell with a kind less, and a new cell, do not agree", not cells.agreeing_cells(absent, kept))
+    many = cells.COSTS["work.take-instructions"].many
+    before = cells.Cells("0" * 64, 3, {str(number): {"work.take-instructions": (28, 28, 28)} for number in range(many)})
+    for count in (many - 1, many):
+        values = {str(number): {"work.take-instructions": (29 if number < count else 28,)} for number in range(many)}
+        agreed = cells.agreeing_cells(cells.Cells("1" * 64, 3, values), before)
+        left = many if count < many else 0
+        expect(f"with one instruction more in {count} cells, {left} of {many} cells agree", len(agreed) == left)
+    now = cells.Cells("1" * 64, 3, {"a": {"memory.peak": (4096,)}, "b": {"memory.peak": (1,)}})
+    joined = cells.with_kept(now, kept, {"a"})
+    expect(
+        "with_kept() gives the named cells the kept runs, and it keeps the program and the other cells",
+        joined.values == {"a": whole, "b": {"memory.peak": (1,)}} and joined.program == now.program,
+    )
+    earlier = cells.Cells("1" * 64, 3, {"a": {"memory.peak": (4096, 8192), cells.FAULTS: (300,)}, "c": whole})
+    found = cells.with_earlier_losses(cells.Cells("1" * 64, 3, {"a": whole}), earlier)
+    expect(
+        "an earlier exact loss stays in the record, and an earlier value with noise does not",
+        found.values == {"a": {**whole, "memory.peak": (4096, 4096, 4096, 8192)}},
+    )
+    expect("a smaller earlier value changes nothing", cells.with_earlier_losses(found, kept) == found)
+
+
 def refusal_cases(expect: testing.Expect) -> None:
     """Check that a record with a wrong part is refused, and that no wrong part reads as an empty one."""
     with tempfile.TemporaryDirectory() as scratch:
@@ -122,4 +169,4 @@ def refusal_cases(expect: testing.Expect) -> None:
 
 def main(argv: list[str]) -> int:
     """Run the cases (assay.core.testing)."""
-    return testing.run("tests.core.test_cells", argv, [line_cases, record_cases, refusal_cases])
+    return testing.run("tests.core.test_cells", argv, [line_cases, record_cases, kept_cases, refusal_cases])

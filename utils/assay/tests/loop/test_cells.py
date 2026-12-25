@@ -261,7 +261,7 @@ def fault_cases(expect: testing.Expect) -> None:
         "a line for each pass gives the count of its runs",
         [text.count(f" {count} runs go again") for count in (7, 4, 3)] == [1, 1, 2],
     )
-    rows = {"beside/1KiB/1KiB/1t": 130.0, "crowded/1KiB/1KiB/1t": 100.0}
+    rows = {"beside/1KiB/1KiB/1t": 127.0, "crowded/1KiB/1KiB/1t": 90.0}
     with (
         planted_build(program_of("beside", "crowded")) as build,
         mock.patch.object(cells, "read_fault_rows", return_value=rows),
@@ -269,7 +269,7 @@ def fault_cases(expect: testing.Expect) -> None:
         _, text = testing.captured(lambda: cells.main([str(build), "-j", "1"]))
         found = cell_record.read_record(build)
     expect(
-        "a cell whose smallest count is equal to its row runs no more, and one above its row does",
+        "a cell whose smallest count is in the noise of its row runs no more, and one above it does",
         found is not None
         and found.values["beside/1KiB/1KiB/1t"][cell_record.FAULTS] == (130, 130, 130)
         and len(found.values["crowded/1KiB/1KiB/1t"][cell_record.FAULTS]) == most

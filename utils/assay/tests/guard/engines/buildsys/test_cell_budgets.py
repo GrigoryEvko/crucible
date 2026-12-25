@@ -184,7 +184,6 @@ def state_cases(expect: testing.Expect) -> None:
             all(word in item.message for item in found for word in (CELL, *words)),
         )
     good = {
-        "a skipped cell with no row": replace(skipped, rows={}),
         "a kind that one of three runs gives": Plant(values=with_kind("memory.peak", 8192), rows=rows),
         "a value with no row": Plant(),
     }
@@ -192,6 +191,59 @@ def state_cases(expect: testing.Expect) -> None:
         expect(f"{name} is no finding", not kinds_of(plant, MEMORY))
     expect("a line counts the values with no row", "4 values have no row" in findings_of(Plant(), MEMORY)[1])
     expect("a failed cell with no row is a finding", kinds_of(Plant(failed={"a": "b"}), WORK) == ["failed"])
+    fresh = replace(skipped, rows={})
+    found, _ = findings_of(fresh, MEMORY)
+    expect(
+        "a skipped cell with no row is one finding, which gives the reason of the skip",
+        [item.kind for item in found] == ["skipped"]
+        and all(word in found[0].message for word in (CELL, "has no row", "the host gives no large page", command)),
+    )
+    expect("a skipped cell with no row stops the write", written(fresh, MEMORY)[0] == 1)
+
+
+def many_cases(expect: testing.Expect) -> None:
+    """Check that one instruction more in many cells is a finding, and that the owner names each row (many losses)."""
+    kind = "work.take-instructions"
+
+    def crowd(count: int, others: int = 5) -> Plant:
+        """Return a plant with `count` cells one instruction above their row, and some at their row."""
+        values = {f"a{number}/1t": {kind: (29.0 if number < count else 28.0,) * 3} for number in range(count + others)}
+        return Plant(values=values, rows={(kind, cell): "28" for cell in values})
+
+    many = cell_record.COSTS[kind].many
+    expect("one instruction more in 19 cells is noise", many == 20 and not kinds_of(crowd(many - 1), WORK))
+    found, _ = findings_of(crowd(many), WORK)
+    expect(
+        "one instruction more in 20 cells is a finding for each of them, and none for the others",
+        [item.kind for item in found] == ["many"] * many
+        and "20 cells have a value of work.take-instructions that is one or more above their rows" in found[0].message
+        and "gives 29 instructions, and its row is 28" in found[0].message,
+    )
+    mixed = crowd(many - 1)
+    worse = {**mixed.values, "a0/1t": {kind: (40.0,) * 3}, "b/1t": {kind: (29.0,) * 3}}
+    plant = replace(mixed, values=worse, rows={**mixed.rows, (kind, "b/1t"): "28"})
+    expect("a cell that is worse counts too", sorted(kinds_of(plant, WORK)) == ["many"] * 19 + ["worse"])
+    names = [word for number in range(many) for word in ("--row", f"{kind} | a{number}/1t")]
+    status, rows, _ = written(crowd(many), WORK, *names, "--reason", OWNER)
+    raised = [cell for (_, cell), (value, reason) in rows.items() if (value, reason) == ("29", OWNER)]
+    expect("the owner raises the 20 rows by their names", status == 0 and len(raised) == many)
+    status, rows, _ = written(crowd(many), WORK, *names[2:], "--reason", OWNER)
+    expect(
+        "a raise that leaves out one of them is refused",
+        status == 1 and {value for value, _ in rows.values()} == {"28"},
+    )
+
+
+def confirmed_cases(expect: testing.Expect) -> None:
+    """Check that an instruction count changes a row only when a second run agrees with it (the write)."""
+    take = ("work.take-instructions", CELL)
+    odd = Plant(values=with_kind(take[0], 700, 1000, 1001))
+    status, rows, _ = written(odd, WORK)
+    expect("one run that is far below the others gives no row", status == 0 and take not in rows and len(rows) == 4)
+    _, rows, _ = written(replace(odd, rows={take: "900"}), WORK)
+    expect("such a run lowers no row", rows[take] == ("900", MEASURED))
+    _, rows, _ = written(replace(odd, values=with_kind(take[0], 700, 1000, 701), rows={take: "900"}), WORK)
+    expect("two runs that agree lower the row", rows[take] == ("700", MEASURED))
 
 
 def record_cases(expect: testing.Expect) -> None:
@@ -288,8 +340,8 @@ def unsettled_cases(expect: testing.Expect) -> None:
     status, rows, _ = written(replace(moved, rows={faults: "15"}), WORK)
     expect("a write does not lower a row to such a count", status == 0 and rows[faults] == ("15", MEASURED))
     removed = f"removed by {OWNER}"
-    status, rows, _ = written(replace(moved, rows={faults: "9"}, reason=removed), WORK)
-    expect("a write keeps a removed row with such a count", status == 0 and rows[faults] == ("9", removed))
+    status, rows, _ = written(replace(moved, rows={faults: "15"}, reason=removed), WORK)
+    expect("a write keeps a removed row with such a count", status == 0 and rows[faults] == ("15", removed))
     comes_back = written(replace(moved, rows={faults: "10"}, reason=OWNER), WORK)
     expect("a count that is equal to its row stands, and it changes no row", comes_back[1][faults] == ("10", OWNER))
     found, _ = findings_of(replace(moved, rows={faults: "5"}), WORK)
@@ -478,6 +530,8 @@ def main(argv: list[str]) -> int:
         row_cases,
         write_cases,
         unsettled_cases,
+        many_cases,
+        confirmed_cases,
         refused_write_cases,
         raise_cases,
         removed_cases,
