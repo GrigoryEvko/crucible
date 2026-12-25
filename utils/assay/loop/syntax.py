@@ -1,6 +1,6 @@
 """loop syntax — parse each unit of the target all of a parse build with the quarantine plugin.
 
-usage: loop syntax BUILD_DIR [-j JOBS]
+usage: loop syntax BUILD_DIR [-j JOBS] [--root ROOT]
        loop syntax --changed [--root ROOT]
 
 Parse build
@@ -864,7 +864,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("build_dir", metavar="BUILD_DIR", nargs="?", help="a build of a preset syntax-*")
     parser.add_argument("-j", "--jobs", type=int, default=JOBS, help=f"the parses at one time; {JOBS} when not given")
     parser.add_argument("--changed", action="store_true", help="print each parse preset that the change needs")
-    parser.add_argument("--root", type=Path, default=REPO_ROOT, help="the tree of --changed")
+    parser.add_argument("--root", type=Path, default=REPO_ROOT, help="the tree of BUILD_DIR or of --changed")
     options = parser.parse_args(argv)
     if options.jobs < 1:
         parser.error(f"JOBS must be a positive integer, not '{options.jobs}'")
@@ -879,4 +879,4 @@ def main(argv: list[str]) -> int:
         for preset in needed:
             check_report.write_line(preset)
         return 0
-    return run(Path(options.build_dir).resolve(), REPO_ROOT, options.jobs)
+    return run(Path(options.build_dir).resolve(), options.root.resolve(), options.jobs)

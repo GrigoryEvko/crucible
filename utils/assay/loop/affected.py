@@ -221,11 +221,14 @@ Parse builds
     After the build, the script runs `loop syntax` on each configured parse
     build of PARSE_PRESETS of assay.loop.syntax, unless `--build-only` gives
     the parse to configuration default (the one run of a test).  The parse
-    keeps the report
-    of each unit that the tree did not change (the kept reports of
-    assay.loop.syntax), so it parses only what changed.  The parse of a
-    parse build is a build, and its time goes into the build time of the
-    loop history.  The test guard_parse_builds then only judges the reports.
+    builds run at the same time, each in a process of its own with one slot
+    of the jobserver (run_shards()).  A change of a CMake file configures
+    each parse build again, and a configure uses one processor for 30 to
+    45 s.  The parse keeps the report of each unit that the tree did not
+    change (the kept reports of assay.loop.syntax), so it parses only what
+    changed.  The parse of a parse build is a build, and its time goes into
+    the build time of the loop history.  The test guard_parse_builds then
+    only judges the reports.
     A unit that does not parse stops the call before the tests, as a build
     with an error does.  The change of the tree selects only one line: for
     a change of an arm, the script prints the command that configures each
@@ -2054,18 +2057,21 @@ def needs_parse_builds(source_root: Path) -> bool:
 
 
 def parse_configured(source_root: Path, jobs: int) -> int:
-    """Run `loop syntax` on each configured parse build of the tree (the parse builds).
+    """Run `loop syntax` on each configured parse build of the tree at the same time (the parse builds).
 
     Complexity: one run of `loop syntax` for each configured parse build, and one read of the change when a parse
     build is not configured.
 
     Returns:
         0 when each parse build that runs parses each unit, else 1
+
+    Raises:
+        RunnerError: If a run cannot start, or the jobserver cannot be used
     """
     from assay.core import configuration as build_config
     from assay.loop import syntax
 
-    status = 0
+    commands: list[list[str]] = []
     advised: bool | None = None
     for preset in syntax.PARSE_PRESETS:
         try:
@@ -2082,9 +2088,9 @@ def parse_configured(source_root: Path, jobs: int) -> int:
                 )
             continue
         check_report.write_line(f"loop test: the script parses the parse build {parse_build}")
-        if syntax.run(parse_build, source_root, jobs) != 0:
-            status = 1
-    return status
+        commands.append([sys.executable, str(LOOP), "syntax", str(parse_build), "-j", str(jobs), "--root",
+                         str(source_root)])
+    return int(any(run_shards(commands, jobs))) if commands else 0
 
 
 def update_state(state: dict[str, object], planner: Planner, decisions: list[Decision],
@@ -2731,6 +2737,19 @@ PLAIN_UNIT = "int lanes() { return 1; }\n"
 ARM_UNIT = "int lanes() {\n#if defined(__AVX2__)\n    return 16;\n#else\n    return 1;\n#endif\n}\n"
 
 
+# The planted cmake of one of two parse builds, which waits for the start of the cmake of the other one.
+MEETING_CMAKE = """import pathlib, sys, time
+own, other = pathlib.Path({own!r}), pathlib.Path({other!r})
+own.write_text("alone")
+until = time.monotonic() + 120
+while not other.exists() and time.monotonic() < until:
+    time.sleep(0.005)
+if other.exists():
+    own.write_text("met")
+sys.exit(1)
+"""
+
+
 def parse_cases(expect: Callable[[str, bool, str], None]) -> None:
     """Check parse_configured (the parse builds) on a fake git work tree, first with no configured parse build.
 
@@ -2780,6 +2799,19 @@ def parse_cases(expect: Callable[[str, bool, str], None]) -> None:
             and "cmake --preset syntax-aarch64" not in output,
             output,
         )
+        # The cmake of each parse build writes its mark, waits for the mark of the other build for at most 120 s, and
+        # fails.  So the two marks tell if each build saw the other one.
+        other_build = source_root / "build-syntax-aarch64"
+        for own, other in ((parse_build, other_build), (other_build, parse_build)):
+            own.mkdir(exist_ok=True)
+            program = testing.planted_program(source_root, f"cmake-{own.name}", MEETING_CMAKE.format(
+                own=str(own / "met"), other=str(other / "met")))
+            cmake_reader.plant(own, cache={build_config.SYNTAX_OPTION: ("BOOL", "ON"), "CMAKE_COMMAND": program})
+        with contextlib.redirect_stdout(io.StringIO()):
+            status = parse_configured(source_root, 4)
+        marks = [(build / "met").read_text() for build in (parse_build, other_build)]
+        expect("parse_configured runs the parse builds at the same time, and each one that fails gives 1",
+               status == 1 and marks == ["met", "met"], str(marks))
 
 
 def planted_entry(name: str, *depends: str) -> ctest_reader.TestEntry:
