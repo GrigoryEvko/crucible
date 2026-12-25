@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import itertools
 import json
 import os
 import re
@@ -1723,6 +1724,13 @@ def check_parsers(failures: list[str]) -> None:
     parsed = store.parse_dependency_file("out.o: a\\ b.h c.h \\\n d$$.h\\#e.h\n")
     if parsed != ["a b.h", "c.h", "d$.h#e.h"]:
         failures.append(f"the dependency file parse gives {parsed}")
+    # The direct division of a text with no escape gives the words of the read of each character, for each text of at most
+    # five characters of a set with each special one.
+    texts = ("".join(parts) for length in range(6) for parts in itertools.product("a:\\$# \t\r\n\u00a0", repeat=length))
+    different = [text for text in texts if store.dependency_words(text) != store.escaped_words(text)]
+    if different:
+        failures.append(f"{len(different)} dependency files give different words with no read of each character, such "
+                        f"as {different[0]!r}")
     if store.parse_dependency_file("out.o: a.h\nb.h: c.h\n") is not None:
         failures.append("a dependency file with two rules is refused")
     # The shape of -MP and of the dependency file of a link: one phony rule for each prerequisite, also two times.

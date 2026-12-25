@@ -476,6 +476,9 @@ if TYPE_CHECKING:
 # utils/assay/core/report.py.  The test of the driver holds the two
 # patterns equal.
 _FIXTURE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+# One word of a dependency file with no escape.  Only these four characters divide the words, so a different white space
+# of Unicode is a part of a file name.
+_DEPENDENCY_WORD = re.compile(r"[^ \t\r\n]+")
 
 # The marks that stand for the build root and the source root in a key and in
 # a stored result (the module text, item 8).  A path and a command hold no NUL
@@ -1552,16 +1555,27 @@ def compile_key(argv: list[str], directory: Path, protected: set[str], memo_dir:
     return hashlib.sha256(material.encode("ascii")).hexdigest(), ""
 
 
-def parse_dependency_file(text: str) -> list[str] | None:
-    """Return the prerequisites of the first rule in a dependency file of GCC or of a linker.
+def dependency_words(text: str) -> list[str]:
+    """Return the words of a dependency file: the targets with their colons, and the prerequisites.
+
+    A line that ends in a backslash goes on in the next line.  A text with no
+    other backslash and with no `$$` has no escape, so a pattern divides it at
+    its white space.  The dependency file of a unit of the base has about 500
+    names and no escape, and the parse builds of the landing gate have 4,000
+    such files.  Each other text goes through escaped_words().  The cost is
+    O(n) in the length of the text.
+    """
+    joined = text.replace("\\\n", " ")
+    if "\\" in joined or "$$" in joined:
+        return escaped_words(text)
+    return _DEPENDENCY_WORD.findall(joined)
+
+
+def escaped_words(text: str) -> list[str]:
+    """Return the words of a dependency file with escapes, from a read of each character.
 
     GCC puts a backslash before a space, a tab and a `#` in a file name, and it
-    writes a `$` two times.  After the first rule, the file can hold a phony
-    rule for each prerequisite.  A phony rule has no prerequisites, and its
-    target is a prerequisite of the first rule.  GCC writes such rules with
-    -MP, and GNU ld and mold write them with --dependency-file.  The function
-    returns None for a file with no rule, and for a different second rule.
-    The cost is O(n) in the length of the text.
+    writes a `$` two times.  The cost is O(n) in the length of the text.
     """
     words: list[str] = []
     current: list[str] = []
@@ -1593,6 +1607,20 @@ def parse_dependency_file(text: str) -> list[str] | None:
         index += 1
     if current:
         words.append("".join(current))
+    return words
+
+
+def parse_dependency_file(text: str) -> list[str] | None:
+    """Return the prerequisites of the first rule in a dependency file of GCC or of a linker.
+
+    After the first rule, the file can hold a phony rule for each
+    prerequisite.  A phony rule has no prerequisites, and its target is a
+    prerequisite of the first rule.  GCC writes such rules with -MP, and GNU
+    ld and mold write them with --dependency-file.  The function returns None
+    for a file with no rule, and for a different second rule.  The cost is
+    O(n) in the length of the text.
+    """
+    words = dependency_words(text)
     targets = [position for position, word in enumerate(words) if word.endswith(":")]
     if not targets:
         return None
