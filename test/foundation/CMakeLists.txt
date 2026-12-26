@@ -4812,14 +4812,19 @@ crucible_property_test(test_core_box)
 # constraints in a cache that its garbage collector empties, and a later read
 # of the members of a class then checks the constraints of its member
 # functions again.  In the default configuration, the unit of the transfer
-# walk compiles with a collection at each opportunity, so each build empties
-# the cache at each question of that unit.  The other units compile with the
-# usual settings of the compiler.
+# walk compiles with a collection at each opportunity from a heap of 70,000 KB,
+# so each build empties the cache at each question of that unit.  The headers
+# of the unit leave about 77 MB of live heap, so the collections start before
+# the unit asks its first question.  A start at an empty heap gives the unit
+# the same 443 collections, and it adds 5,000 more inside the headers, which
+# double the time of the compile.  If the live heap of the headers goes below
+# 70,000 KB, lower the number.  `g++ -Q` prints each collection.  The other
+# units compile with the usual settings of the compiler.
 foundation_test(test_core_box_self_node test_core_box_self_node.cpp box_self_node_send.cpp box_self_node_owned.cpp
   box_self_node_linear.cpp box_self_node_droppable.cpp box_self_node_build.cpp)
 if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND CRUCIBLE_SANITIZE AND NOT CRUCIBLE_BENCH AND NOT CRUCIBLE_SYNTAX_ONLY)
   set_source_files_properties(box_self_node_send.cpp
-    PROPERTIES COMPILE_OPTIONS "--param=ggc-min-expand=0;--param=ggc-min-heapsize=0")
+    PROPERTIES COMPILE_OPTIONS "--param=ggc-min-expand=0;--param=ggc-min-heapsize=70000")
 endif()
 # The test counts the calls of the allocation door.
 foundation_test(test_core_hole)
