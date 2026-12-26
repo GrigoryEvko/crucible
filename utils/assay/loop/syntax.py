@@ -44,7 +44,11 @@ Run
        with the exit 0, the run writes the stamp of the compile command into
        the stamp file of the report directory.  It also writes the key of the
        parse into KEY_FILE (the kept reports).  At most JOBS parses run at
-       one time, and a jobserver can give fewer (the jobserver).  An
+       one time, and a jobserver can give fewer (the jobserver).  The unit
+       with the most CPU time in its earlier parse starts first, and a unit
+       with no earlier parse starts before it (COSTS_FILE).  With the order
+       of the names, units of 20 s to 30 s started last on 2026-12-26, and a
+       round of the gate waited for them with idle CPUs.  An
        interrupt cancels each parse that did not start, and the run ends
        after the parses that run.
     4. The run prints the number of units, the number of kept reports and
@@ -145,6 +149,8 @@ of the module.
 
 import contextlib
 import fcntl
+import json
+import math
 import os
 import posixpath
 import re
@@ -156,8 +162,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from assay.core import cache, jobserver, paths, proc
 from assay.core import configuration as build_config
-from assay.core import jobserver, paths, proc
 from assay.core import report as check_report
 from assay.guard.engines.plugin import runner as plugin_runner
 from assay.readers import compdb, ninja
@@ -193,6 +199,8 @@ SHOWN_ERROR_LINES = 12
 JOBS = proc.DEFAULT_JOBS
 # The lock of the runs and the checks of one parse build, below the build directory (the run).
 LOCK_FILE = Path("quarantine") / "syntax.lock"
+# The CPU time in seconds of the last parse of each object of a parse build, below the build directory (the run).
+COSTS_FILE = Path("quarantine") / "syntax-costs.json"
 # The presets of the parse builds, which a change of an arm or of a part makes necessary (the change of an arm).
 PARSE_PRESETS = ("syntax-x86-64", "syntax-aarch64")
 # The include of a part in a source of test/, and each include of a file (the change of a part).
@@ -560,6 +568,35 @@ def parse_in_slot(item: Planned, report_dir: Path, client: jobserver.Client | No
         return parse_unit(item.unit, list(item.words), item.key, report_dir)
 
 
+def parse_costs(build_dir: Path) -> dict[str, float]:
+    """Return the CPU time of the last parse of each object of a build, or nothing for a file that does not read.
+
+    The times choose only the order of the parses, so a wrong one changes no result.
+    """
+    try:
+        found = json.loads((build_dir / COSTS_FILE).read_text(encoding="utf-8"))
+        return {str(name): float(cpu_s) for name, cpu_s in found.items()}
+    except OSError, ValueError, TypeError, AttributeError:
+        return {}
+
+
+def longest_first(planned: Sequence[Planned], costs: Mapping[str, float]) -> list[Planned]:
+    """Return the parses with the longest one first, and each one with no known time before them (the run, step 3).
+
+    Complexity: one sort of the parses.
+    """
+    return sorted(planned, key=lambda item: -costs.get(str(item.unit.object_path), math.inf))
+
+
+def write_costs(build_dir: Path, units: Sequence[Unit], costs: Mapping[str, float], results: Sequence[Parsed]) -> None:
+    """Write the CPU time of each parse of a run with the exit 0, and the earlier time of each other unit."""
+    parsed = [result for result in results if result.exit == 0 and not result.is_kept]
+    known = {**costs, **{str(result.unit.object_path): result.cpu_s for result in parsed}}
+    names = [str(unit.object_path) for unit in units]
+    kept = {name: known[name] for name in names if name in known}
+    cache.write_atomic(build_dir / COSTS_FILE, json.dumps(kept).encode())
+
+
 def prune_reports(build_dir: Path, kept_dirs: set[Path]) -> None:
     """Remove each report directory of SYNTAX_DIRECTORY that no unit of the build has (the run, step 2).
 
@@ -672,10 +709,12 @@ def run(build_dir: Path, root: Path, jobs: int) -> int:
         prune_reports(build_dir, set(plan.report_dirs.values()))
         start = time.monotonic()
         results = [Parsed(unit, 0, 0.0, "", True) for unit in plan.kept]
+        costs = parse_costs(build_dir)
         try:
             with jobserver.client_of(os.environ) as client, ThreadPoolExecutor(max_workers=jobs) as pool:
                 futures = [
-                    pool.submit(parse_in_slot, item, plan.report_dirs[item.unit], client) for item in plan.planned
+                    pool.submit(parse_in_slot, item, plan.report_dirs[item.unit], client)
+                    for item in longest_first(plan.planned, costs)
                 ]
                 try:
                     results += [future.result() for future in futures]
@@ -686,6 +725,8 @@ def run(build_dir: Path, root: Path, jobs: int) -> int:
         except jobserver.JobserverError as problem:
             check_report.write_line(f"loop syntax: {problem}", is_error=True)
             return 1
+        if plan.planned:
+            write_costs(build_dir, list(plan.report_dirs), costs, results)
         wall_s = time.monotonic() - start
         input_s = plan.input_s
     failed = [result for result in results if result.exit != 0]

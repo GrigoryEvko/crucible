@@ -276,6 +276,41 @@ def stamp_cases(expect: testing.Expect) -> None:
         )
 
 
+def order_cases(expect: testing.Expect) -> None:
+    """Hold the order of the parses, the times that a run keeps, and a file of times that does not read."""
+
+    def planted_unit(name: str) -> syntax.Unit:
+        """Return a unit with the name of its object."""
+        return syntax.Unit(Path("/b") / name, "s1", ("g++",), "/b")
+
+    names = ("short.o", "long.o", "fresh.o", "middle.o")
+    units = {name: planted_unit(name) for name in names}
+    planned = [syntax.Planned(unit, (), "") for unit in units.values()]
+    ordered = syntax.longest_first(planned, {"/b/short.o": 1.0, "/b/long.o": 9.0, "/b/middle.o": 4.0})
+    expect(
+        "a unit with no known time parses first, and then the longest one",
+        [item.unit.object_path.name for item in ordered] == ["fresh.o", "long.o", "middle.o", "short.o"],
+    )
+    with tempfile.TemporaryDirectory(prefix="syntax-order-") as scratch_text:
+        build = Path(scratch_text)
+        expect("a build with no earlier run has no times", syntax.parse_costs(build) == {})
+        results = [
+            syntax.Parsed(units["long.o"], 0, 8.0, ""),
+            syntax.Parsed(units["fresh.o"], 1, 3.0, ""),
+            syntax.Parsed(units["short.o"], 0, 0.0, "", True),
+        ]
+        known = {"/b/short.o": 1.0, "/b/long.o": 9.0, "/b/removed.o": 5.0}
+        syntax.write_costs(build, list(units.values()), known, results)
+        found = syntax.parse_costs(build)
+        expect(
+            f"a run keeps the time of each good parse and the earlier time of each other unit of the build: {found}",
+            found == {"/b/short.o": 1.0, "/b/long.o": 8.0},
+        )
+        for text in ("{", "[]", '{"/b/long.o": []}'):
+            (build / syntax.COSTS_FILE).write_text(text, encoding="utf-8")
+            expect(f"a file of times with {text!r} gives no times", syntax.parse_costs(build) == {})
+
+
 def check_cases(expect: testing.Expect) -> None:
     """Hold the check of a parse build: it parses nothing, and only a current report keeps its unit (the check)."""
     import os
@@ -511,6 +546,7 @@ def main(argv: list[str]) -> int:
             stale_graph_cases,
             unit_cases,
             stamp_cases,
+            order_cases,
             check_cases,
             plugin_cases,
             jobserver_cases,
