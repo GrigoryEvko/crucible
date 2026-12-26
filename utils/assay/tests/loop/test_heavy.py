@@ -1223,6 +1223,31 @@ def budget_cases(expect: testing.Expect) -> None:
             f"of 40 GB less RESERVE_GB: they take {taken} and reserve {reserved:.0f} GB",
             taken == [8, 8, 0, 0] and reserved <= 40.0 - heavy.RESERVE_GB,
         )
+        loose = heavy.Pool(work / "loose", 128, ceiling_gb=40.0, overcommit=1.5)
+        loose.directory.mkdir()
+        leases = planted_leases(loose, 2.0, 2.0, 2.0, 2.0)
+        taken = [lease.take_within_budget(8, reader([40.0])) for lease in leases]
+        held_back = heavy.budget_jobs(loose, 0.0, 14.0, 2.0, 8)
+        for lease in leases:
+            lease.close()
+        expect(
+            f"with the overcommit 1.5, the same leases reserve at most 1.5 times the ceiling less RESERVE_GB, and a "
+            f"growth still fits in the free memory: they take {taken}, and with 14 GB free one takes {held_back}",
+            taken == [8, 8, 8, 0] and held_back == 3,
+        )
+        host = heavy.host_pool()
+        with mock.patch.dict(os.environ, {heavy.POOL_VARIABLE: str(work / "private")}):
+            private = heavy.host_pool()
+        expect(
+            f"the pool of the host takes 30 % more runnable tasks than CPUs and the overcommit of the memory, and a "
+            f"private pool takes neither: {host.runnable_limit} tasks for {proc.DEFAULT_JOBS} CPUs",
+            os.environ.get(heavy.POOL_VARIABLE) is not None
+            or (
+                host.runnable_limit == math.floor(proc.DEFAULT_JOBS * 1.3)
+                and host.overcommit == heavy.MEMORY_OVERCOMMIT
+                and (private.runnable_limit, private.overcommit) == (None, 1.0)
+            ),
+        )
         steady = heavy.Pool(work / "steady", 128, ceiling_gb=100.0)
         steady.directory.mkdir()
         running, growing = planted_leases(steady, 1.0, 1.0)

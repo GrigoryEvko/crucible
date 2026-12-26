@@ -276,9 +276,12 @@ Budget
 
     A take fits two limits (budget_jobs()):
       * The sum of the reservations of the pool after the take stays at
-        most the ceiling of the pool less RESERVE_GB.  The ceiling is the
-        smallest of MemTotal and the limit of each group of the control
-        group chain of the process (memory_ceiling_gb()).  This limit holds
+        most the ceiling of the pool less RESERVE_GB, times the overcommit
+        of the pool.  The ceiling is the smallest of MemTotal and the limit
+        of each group of the control group chain of the process
+        (memory_ceiling_gb()).  The overcommit of the pool of the host is
+        MEMORY_OVERCOMMIT, because the jobs never hold their peaks all at
+        one time.  A private pool has the overcommit 1.  This limit holds
         also when many leases start together, before a job holds its
         memory.
       * The new jobs fit in the free memory less RESERVE_GB.  The free
@@ -380,6 +383,12 @@ CACHE_FILE = "CMakeCache.txt"
 PRESETS_FILE = "CMakePresets.json"
 # The memory that the pool keeps for the processes that hold no lease, in GB (the memory, the budget).
 RESERVE_GB = 8.0
+# The reservations of the pool of the host for each GB of its memory (the budget).  A job reserves the memory that its
+# peak needs, but the jobs reach their peaks at different times.  In 4840 seconds of 19 rounds of the gate with 60 or
+# more jobs, on 2026-12-25 and 2026-12-26, the processes held at most 0.67 of the reservations, and 0.32 in the median.
+# With five full builds at one time, the factor 1.5 was at most 3 % faster than 1.3, and one of its two runs reached the
+# memory limit of the user slice.
+MEMORY_OVERCOMMIT = 1.3
 MEMORY_FILE = Path("/proc/meminfo")
 MEMORY_FIELD = "MemAvailable:"
 TOTAL_FIELD = "MemTotal:"
@@ -433,9 +442,9 @@ LEASES_NAME = "leases"
 SLOT_WIDTH = 4
 MARKER_SUFFIX = ".lease"
 NEW_MARKER_PREFIX = ".new-"
-# The most slots of one lease.  The owner measured a good use of the host with 24 to 32 jobs for each job and many jobs
-# at one time.  One job with all the slots made each other job wait.
-SLICE = 32
+# The most slots of one lease.  Two build hosts share the jobs, so one job can take 64 slots, and many jobs still run at
+# one time.  One job with all the slots made each other job wait.
+SLICE = 64
 # The most slots that a lease takes when it starts.  The pump doubles them while the job uses each one (the pool).
 START_SLOTS = 4
 # The interval of the pump, the ticks of idle tokens before the pump pulls them, and the time with no growth after a
@@ -446,8 +455,9 @@ HOLDOFF_S = 2.0
 WAIT_S = 0.25
 # The file whose fourth field gives the runnable tasks of the host (the load).
 LOADAVG_FILE = Path("/proc/loadavg")
-# The runnable tasks of the host that the growth of the leases aims for, for each CPU of the process (the load).
-RUNNABLE_PER_CPU = 1
+# The runnable tasks of the host that the growth of the leases aims for, for each CPU of the process (the load).  The
+# owner set 30 % more tasks than CPUs on 2026-12-26, so a task that ends or waits leaves no CPU idle.
+RUNNABLE_PER_CPU = 1.3
 # The time of the moving average of the runnable tasks in the pump, in seconds, and the weight of one tick in it (the
 # load).
 RUNNABLE_WINDOW_S = 2.0
@@ -823,13 +833,15 @@ class Pool:
     """The slot pool of a host: its directory, its count of slots, its memory ceiling in GB and its runnable limit.
 
     A ceiling of None puts no limit on the sum of the reservations of the leases (the budget).  A runnable limit of
-    None puts no limit on a growth from the runnable tasks of the host (the load).
+    None puts no limit on a growth from the runnable tasks of the host (the load).  The overcommit is the reservations
+    that the pool admits for each GB below its ceiling (the budget).
     """
 
     directory: Path
     size: int
     ceiling_gb: float | None = None
     runnable_limit: int | None = None
+    overcommit: float = 1.0
 
 
 def host_pool() -> Pool:
@@ -837,13 +849,14 @@ def host_pool() -> Pool:
 
     The directory is the value of POOL_VARIABLE when the variable is set, else POOL_NAME in the work root.  The
     ceiling is memory_ceiling_gb() (the budget).  The pool of POOL_NAME has RUNNABLE_PER_CPU runnable tasks for each
-    CPU as its runnable limit (the load).  A private pool has none, so the leases of a test do not change with the load
-    of the host.
+    CPU as its runnable limit (the load), and the overcommit MEMORY_OVERCOMMIT (the budget).  A private pool has no
+    limit and the overcommit 1, so the leases of a test do not change with the load of the host.
     """
     moved = os.environ.get(POOL_VARIABLE)
     directory = Path(moved) if moved else cache.work_root() / POOL_NAME
-    limit = None if moved else proc.DEFAULT_JOBS * RUNNABLE_PER_CPU
-    return Pool(directory, proc.DEFAULT_JOBS * SLOTS_PER_CPU, memory_ceiling_gb(), limit)
+    limit = None if moved else math.floor(proc.DEFAULT_JOBS * RUNNABLE_PER_CPU)
+    overcommit = 1.0 if moved else MEMORY_OVERCOMMIT
+    return Pool(directory, proc.DEFAULT_JOBS * SLOTS_PER_CPU, memory_ceiling_gb(), limit, overcommit)
 
 
 def room_of(pool: Pool, runnable: float | None) -> int | None:
@@ -881,13 +894,15 @@ def private_pool() -> Iterator[Path]:
 def budget_jobs(pool: Pool, reserved_gb: float, free_gb: float | None, gb_per_job: float, count: int) -> int:
     """Return how many of `count` new jobs of `gb_per_job` GB the memory budget of the pool holds (the budget).
 
-    The sum of the reservations of the pool after the growth stays at most the ceiling of the pool less RESERVE_GB.
-    The growth also fits in the free memory less RESERVE_GB.  `reserved_gb` is the sum of the reservations of each
-    lease, with the lease that grows.  A ceiling or a free memory of None gives no limit of its kind.
+    The sum of the reservations of the pool after the growth stays at most the ceiling of the pool less RESERVE_GB,
+    times the overcommit of the pool.  The growth also fits in the free memory less RESERVE_GB.  `reserved_gb` is the
+    sum of the reservations of each lease, with the lease that grows.  A ceiling or a free memory of None gives no
+    limit of its kind.
     """
     fits = count
     if pool.ceiling_gb is not None:
-        fits = min(fits, math.floor((pool.ceiling_gb - RESERVE_GB - reserved_gb) / gb_per_job))
+        most_gb = (pool.ceiling_gb - RESERVE_GB) * pool.overcommit
+        fits = min(fits, math.floor((most_gb - reserved_gb) / gb_per_job))
     if free_gb is not None:
         fits = min(fits, math.floor((free_gb - RESERVE_GB) / gb_per_job))
     return max(0, fits)

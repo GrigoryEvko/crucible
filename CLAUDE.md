@@ -79,12 +79,12 @@ Tests and benches move onto the base after step 1. They do not stop step 2.
 
 ```bash
 cmake --preset default                                   # configure the Debug build with ASan, in build/
-python3 utils/bin/loop heavy -j 32 -- cmake --build build     # build; give cmake no -j
-python3 utils/bin/loop test build -j 32                  # build, then run each test whose input changed
-python3 utils/bin/loop heavy -j 32 -- ctest --test-dir build -R REGEX -j 32 --output-on-failure
+python3 utils/bin/loop heavy -j 64 -- cmake --build build     # build; give cmake no -j
+python3 utils/bin/loop test build -j 64                  # build, then run each test whose input changed
+python3 utils/bin/loop heavy -j 64 -- ctest --test-dir build -R REGEX -j 64 --output-on-failure
 ```
 
-`loop heavy` and `loop test` take at most 32 slots of the shared slot pool of the host. Then many jobs can run at the same time.
+`loop heavy` and `loop test` take at most 64 slots of the shared slot pool of the host. Then many jobs can run at the same time.
 
 ### Landing a change
 

@@ -12,7 +12,7 @@ Usage
                    [--budget-reason TEXT | ITEM=TEXT]... [--base REF]
     loop preflight --prune [--older-than DAYS]
 
-      -j N                    The most jobs of the lease of one configuration, 32 by default (the slot pool)
+      -j N                    The most jobs of the lease of one configuration, 64 by default (the slot pool)
       --parallel K            The most configurations that hold a lease at the same time, 2 by default
       --keep-going            Run each configuration after the first problem, in place of the stop of the gate
       --all-configurations    Select as `loop land --all-configurations` does
@@ -139,7 +139,7 @@ DRIVER_S = 8 * proc.BUILD_S
 WORK_NAME = "preflight"
 STATE_FILE = "builds.json"
 # The defaults of the options (usage).
-DEFAULT_JOBS = 32
+DEFAULT_JOBS = 64
 DEFAULT_PARALLEL = 2
 DEFAULT_PRUNE_DAYS = 7.0
 DAY_S = 24 * 3600.0
