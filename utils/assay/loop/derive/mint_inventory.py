@@ -79,15 +79,16 @@ kit is not available.
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from assay.core import jobserver, ruletable
 from assay.core import ledger as rule_ledger
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
 from assay.core import rows as rows_grammar
-from assay.core import ruletable
 from assay.core.exit import ExitCode
 from assay.core.paths import REPO_ROOT
 from assay.guard.engines.plugin import declarations, runner
@@ -122,6 +123,8 @@ HS14_CELL = 8
 SUBSTRATE_ROOTS = ("include/foundation/", "include/fixy/")
 SUBSTRATE_TESTS = ("fixy", "foundation")
 FIXTURE_SUFFIXES = (".h", ".hpp", ".cpp", ".cc")
+# The fixtures whose names one child reads (fixture_names()).
+NAMES_BATCH = 250
 CRUCIBLE = "crucible"
 SUBSTRATE = "substrate"
 CARVE_RQ = "mint-unconstrained"
@@ -227,14 +230,24 @@ def fixture_names(root: Path, paths: Sequence[Path]) -> list[frozenset[str]]:
 
     A comment that names a mint is no use of it, and the parse tree holds no identifier in a comment.
 
-    Complexity: one kit run parses each fixture.
+    Complexity: one parse of each fixture, with NAMES_BATCH fixtures in each child.
 
     Raises:
         tsast.KitMissing: If the pinned kit is not installed
+        jobserver.ChildFailed: If a child gives no names
     """
-    files = [root / path for path in paths]
     kinds = ("identifier", "field_identifier", "type_identifier", "namespace_identifier")
-    return [frozenset(tsast.spelled(node) for node in tree.find(*kinds)) for tree in tsast.parse(files, strict=False)]
+
+    def names_of(batch: Sequence[Path]) -> list[frozenset[str]]:
+        """Return the names that each fixture of one batch spells."""
+        trees = tsast.parse([root / path for path in batch], strict=False)
+        return [frozenset(tsast.spelled(node) for node in tree.find(*kinds)) for tree in trees]
+
+    # The children read the kit from the cache of this process, and a missing kit gives its error here.
+    if paths:
+        tsast.kit_dir()
+    batches = list(itertools.batched(paths, NAMES_BATCH, strict=False))
+    return [names for found in jobserver.each_forked(names_of, batches) for names in found]
 
 
 def fixture_count(
