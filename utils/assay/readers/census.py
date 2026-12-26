@@ -49,6 +49,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from assay.core import paths
 from assay.core import record as cost_record
 from assay.readers import compdb, ctest, ninja
 
@@ -387,13 +388,14 @@ def read_census(
     if problems:
         raise CensusError(f"{len(problems)} fixture records cannot count.  The first: {problems[0]}")
     if read_files:
+        real_paths = paths.RealPaths()
         resolved: dict[str, str] = {}
         stated: set[str] = set()
         for unit, unit_names in zip(units, names_of, strict=True):
             # A build gives more than two million names of about twenty thousand files.  So the loop in Python takes
             # only each new name, and the built-in types do the rest.
             for name in sorted(set(unit_names).difference(resolved)):
-                real = resolved[name] = os.path.realpath(os.path.join(build_dir, name))
+                real = resolved[name] = real_paths.of(os.path.join(build_dir, name))
                 if real not in stated:
                     try:
                         os.stat(real)

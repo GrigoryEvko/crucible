@@ -86,6 +86,7 @@ Cost
 import enum
 import os
 import re
+import tempfile
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -508,16 +509,22 @@ def _ninja_program(build_dir: Path) -> str:
 def _run_tool(build_dir: Path, words: Sequence[str]) -> str:
     """Run one tool of the ninja of a build directory, check its exit status, and return its standard output.
 
-    The tool runs with -n, and ninja then writes no log (the dry run).  A byte of the output that is not UTF-8 stays as a surrogate escape, and a
-    path in the output then names its file.
+    The tool runs with -n, and ninja then writes no log (the dry run).  A byte of the output that is not UTF-8 stays as a
+    surrogate escape, and a path in the output then names its file.
+
+    The output goes to a file, because ninja writes it in parts of 4 KiB.  The dependency log of a full build gives
+    hundreds of megabytes, and through a pipe each part costs this process a wait and a read.
 
     Raises:
         NotNinja: If the generator of the build is not Ninja
         NinjaError: If the cache names no ninja, or the tool cannot start, runs too long or fails
     """
-    command = proc.Command([_ninja_program(build_dir), "-n", "-C", str(build_dir), "-t", *words], timeout_s=proc.TOOL_S)
+    argv = [_ninja_program(build_dir), "-n", "-C", str(build_dir), "-t", *words]
     try:
-        return proc.decoded(proc.require(proc.run(command)).stdout, "surrogateescape")
+        with tempfile.TemporaryDirectory(prefix="ninja-tool-") as scratch:
+            output = Path(scratch, "output")
+            proc.require(proc.run(proc.Command(argv, timeout_s=proc.TOOL_S, stdout=output)))
+            return proc.decoded(output.read_bytes(), "surrogateescape")
     except proc.CannotStart as problem:
         raise NinjaError(f"the ninja of {build_dir} cannot start: {problem.error}") from None
     except proc.ToolFailed as problem:

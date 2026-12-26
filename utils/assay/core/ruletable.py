@@ -32,6 +32,7 @@ argument.
 from __future__ import annotations
 
 import dataclasses
+import functools
 from pathlib import Path
 
 from assay.core import kinds as plugin_kinds
@@ -1076,7 +1077,16 @@ def load(path: Path = TABLE) -> RuleTable:
         text = rows_grammar.decode(path.read_bytes(), path.name)
     except rows_grammar.RowsError as problem:
         raise TableError(str(problem)) from None
-    return parse(text, path.name)
+    return parsed(text, path.name)
+
+
+@functools.lru_cache(maxsize=8)
+def parsed(text: str, name: str) -> RuleTable:
+    """Return parse() of a text, and keep the result for the next reader.
+
+    Each rule of a run loads the table for itself.  No code can change a RuleTable, so the readers can share one.
+    """
+    return parse(text, name)
 
 
 def root_of_path(path: str) -> str:

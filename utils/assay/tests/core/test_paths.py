@@ -4,6 +4,7 @@
 line.  Exit 0 when each case holds, else 1.
 """
 
+import os
 import tempfile
 from pathlib import Path
 
@@ -45,6 +46,38 @@ def listing_cases(expect: testing.Expect) -> None:
         expect("a missing directory gives no entry", paths.listing(root / "missing") == ())
 
 
+def real_path_cases(expect: testing.Expect) -> None:
+    """Check that RealPaths gives the paths of os.path.realpath(), also through links and for an absent file."""
+    with tempfile.TemporaryDirectory(prefix="test-paths-") as scratch:
+        root = Path(scratch)
+        (root / "deep" / "sub").mkdir(parents=True)
+        (root / "deep" / "sub" / "a.h").write_text("a\n", encoding="utf-8")
+        (root / "folder-link").symlink_to("deep/sub", target_is_directory=True)
+        (root / "deep" / "file-link.h").symlink_to("sub/a.h")
+        (root / "deep" / "loop").symlink_to("loop")
+        names = [
+            "deep/sub/a.h",
+            "folder-link/a.h",
+            "folder-link/../file-link.h",
+            "folder-link/..",
+            "folder-link/.",
+            "folder-link/",
+            "folder-link",
+            "deep//sub/./a.h",
+            "deep/file-link.h",
+            "deep/absent.h",
+            "absent/b.h",
+            "deep/loop",
+            "deep/loop/c.h",
+        ]
+        paths_of = [f"{scratch}/{name}" for name in names]
+        paths_of += [os.path.relpath(path) for path in paths_of] + ["a.h", "", "/", "/usr"]
+        for title, sequence in (("each path", paths_of), ("the paths in the other sequence", paths_of[::-1])):
+            real = paths.RealPaths()
+            wrong = [path for path in sequence * 2 if real.of(path) != os.path.realpath(path)]
+            expect(f"RealPaths gives {title} as os.path.realpath() does: {wrong}", not wrong)
+
+
 def main(argv: list[str]) -> int:
     """Run each case, and write one line for each."""
-    return testing.run(__name__.removeprefix("assay."), argv, (root_cases, listing_cases))
+    return testing.run(__name__.removeprefix("assay."), argv, (root_cases, listing_cases, real_path_cases))

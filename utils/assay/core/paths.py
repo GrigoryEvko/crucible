@@ -10,8 +10,12 @@ caller do not change the result.
 listing() gives the entries of a directory, sorted.  The file system gives
 the entries of a directory in a sequence that changes from one host to the
 next host.  The rule determinism holds that a rule module sorts each listing.
+
+RealPaths resolves many paths of a few directories with one resolution for
+each directory.
 """
 
+import os
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -29,3 +33,29 @@ def listing(directory: Path, pattern: str = "*") -> tuple[Path, ...]:
     directory gives no entry.  Complexity: O(n log n) for n entries.
     """
     return tuple(sorted(directory.glob(pattern)))
+
+
+class RealPaths:
+    """Give the path of os.path.realpath() for many paths, with one resolution for each directory.
+
+    os.path.realpath() asks for the state of each component of each path.  An object of this class keeps the result of
+    each directory, so a path of a known directory costs one question.  A link of a directory must not change while
+    the object lives.
+    """
+
+    __slots__ = ("_directories",)
+
+    def __init__(self) -> None:
+        """Know no directory."""
+        self._directories: dict[str, str] = {}
+
+    def of(self, path: str) -> str:
+        """Return the real path of a path.  Complexity: one lstat for a path of a known directory that is no link."""
+        directory, name = os.path.split(path)
+        if name in ("", os.curdir, os.pardir):
+            return os.path.realpath(path)
+        real = self._directories.get(directory)
+        if real is None:
+            real = self._directories[directory] = os.path.realpath(directory)
+        joined = os.path.join(real, name)
+        return os.path.realpath(joined) if os.path.islink(joined) else joined
