@@ -63,6 +63,7 @@ import fcntl
 import functools
 import json
 import os
+import signal
 import sys
 import tempfile
 import threading
@@ -117,6 +118,32 @@ SECOND_ENTRY = "2027-01-15T08:01:01Z"
 # The time limit of a planted landing process, and of the wait for a file of a process, in seconds.
 CHILD_S = 60.0
 WAIT_S = 30.0
+# A command of the loop whose work is one long step.  The step runs in a process group of its own, as a build does, and
+# it writes its process number to a file.  The arguments are the package directory, the command and that file.
+STOPPED_COMMAND = """\
+import sys
+from unittest import mock
+
+sys.path.insert(0, sys.argv[1])
+from assay.core import proc
+from assay.loop import fuzz, land
+
+STEP = "import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(600)"
+
+
+def work(*_words):
+    proc.run(proc.Command([sys.executable, "-c", STEP, sys.argv[3]], timeout_s=600.0))
+    return 0
+
+
+if sys.argv[2] == "land":
+    parts = {"parse": lambda *_: (None, mock.Mock(series="")), "request_tree": lambda *_: None}
+    module, parts["landed_or_checked"] = land, work
+else:
+    module, parts = fuzz, {"reserved_cpus": lambda: (), "campaign_of": lambda *_: None, "run_campaign": work}
+with mock.patch.multiple(module, **parts):
+    sys.exit(module.main(["planted"]))
+"""
 # A planted landing process.  It reads its part from the JSON of its first argument, and its request holds the own
 # file and the patch of the part, with --right-of-way when the part gives it.  Its planted gate writes a line to the
 # log, and then it ends the process, waits for a file, or accepts the commit.  Its holder lands only when the part lets
@@ -5273,6 +5300,39 @@ def dead_right_cases(expect: testing.Expect, base: Path, lanes: contextlib.ExitS
     )
 
 
+def has_text(path: Path) -> bool:
+    """Tell if a file is there and is not empty."""
+    return path.exists() and path.stat().st_size > 0
+
+
+def stop_signal_cases(expect: testing.Expect) -> None:
+    """Hold a signal to `loop land` and to `loop fuzz`: the step in a process group of its own ends with the command."""
+    for command in ("land", "fuzz"):
+        for number in (*heavy.STOP_SIGNALS, signal.SIGINT):
+            with tempfile.TemporaryDirectory(prefix="stop-signal-") as work_text:
+                mark, output = Path(work_text, "step.pid"), Path(work_text, "output.txt")
+                words = [sys.executable, "-c", STOPPED_COMMAND, str(paths.REPO_ROOT / "utils"), command, str(mark)]
+                running = proc.start(
+                    proc.Command(words, timeout_s=CHILD_S, stdout=output, stderr=proc.Output.MERGE, cwd=paths.REPO_ROOT)
+                )
+                has_started = testing.wait_until(functools.partial(has_text, mark), WAIT_S)
+                step = int(mark.read_text()) if has_started else 0
+                os.kill(running.pid, number)
+                has_ended = has_started and testing.is_gone(step, WAIT_S)
+                status = running.wait().exit
+                if step and not has_ended:
+                    os.kill(step, signal.SIGKILL)
+                printed = output.read_text(encoding="utf-8", errors="replace")
+            holds = (
+                has_ended
+                and status == heavy.SIGNAL_EXIT_BASE + signal.SIGINT
+                and f"loop {command}: a signal stopped" in printed
+                and "Traceback" not in printed
+            )
+            label = f"{number.name} to `loop {command}` ends its step too: exit {status}"
+            expect(label if holds else f"{label}.  The output:\n{printed}", holds)
+
+
 def interrupt_cases(expect: testing.Expect, base: Path, lanes: contextlib.ExitStack) -> None:
     """Hold an interrupt of a waiting landing in the gate, and a holder of the warm tree of an earlier copy."""
     work, root, log = base / "work-interrupt", base / "repo-interrupt", base / "interrupt.log"
@@ -5407,6 +5467,7 @@ def main(argv: list[str]) -> int:
             series_words_cases,
             series_cost_cases,
             queue_cases,
+            stop_signal_cases,
             cited_log_cases,
             error_cases,
             defect_cases,

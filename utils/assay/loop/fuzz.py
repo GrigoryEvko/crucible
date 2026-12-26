@@ -126,7 +126,7 @@ from pathlib import Path
 from assay.core import cache, proc
 from assay.core import pins as pin_table
 from assay.core.paths import REPO_ROOT
-from assay.loop import bench
+from assay.loop import bench, heavy
 from assay.loop import teststep as test_launcher
 from assay.readers import cmake as cmake_reader
 from assay.readers import compdb
@@ -1244,7 +1244,12 @@ def main(argv: list[str]) -> int:
         print(f"loop fuzz: {problem}", file=sys.stderr)
         return 2
     try:
-        return run_campaign(REPO_ROOT, campaign)
+        # SIGTERM and SIGHUP stop the campaign as SIGINT does, with each process of its steps.
+        with heavy.stop_signals_handled(signal.default_int_handler):
+            return run_campaign(REPO_ROOT, campaign)
+    except KeyboardInterrupt:
+        print("loop fuzz: a signal stopped the campaign, so it gives no verdict", file=sys.stderr)
+        return heavy.SIGNAL_EXIT_BASE + signal.SIGINT
     except (proc.ToolFailed, cmake_pin.PinError, setup_install.InstallError, OSError) as problem:
         print(f"loop fuzz: {problem}", file=sys.stderr)
         return 1

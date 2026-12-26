@@ -889,6 +889,7 @@ import os
 import random
 import re
 import secrets
+import signal
 import sys
 import tempfile
 import threading
@@ -5026,8 +5027,27 @@ def landed_or_checked(root: Path, request: Request, options: Options, argv: Sequ
     return landing(work, root, request, options)
 
 
+def run_words(argv: list[str]) -> int:
+    """Land the request of the words after `loop land`, or run the gate on it, and return the exit status.
+
+    The errors of a request go to the caller.
+    """
+    current, words = Path.cwd(), argv
+    if not argv:
+        current, words = plain_words(current)
+    request, options = parse(words, current)
+    root = request_tree(current, options)
+    # The next run sweeps the directory of a run that a signal ended (assay.core.scratch).
+    with owned_scratch.owned_directory("loop-land-series") as scratch:
+        if options.series:
+            request = series_request(root, options.series, scratch)
+        return landed_or_checked(root, request, options, argv)
+
+
 def main(argv: list[str]) -> int:
     """Land a request, or run the gate on it.
+
+    SIGTERM and SIGHUP stop the command as SIGINT does, with each process of its steps (the stop of assay.loop.gate).
 
     Args:
         argv: The words after `loop land`
@@ -5038,18 +5058,15 @@ def main(argv: list[str]) -> int:
     if argv in HELP_WORDS:
         check_report.write_line(USAGE)
         return ExitCode.OK
-    current = Path.cwd()
     try:
-        words = argv
-        if not argv:
-            current, words = plain_words(current)
-        request, options = parse(words, current)
-        root = request_tree(current, options)
-        # The next run sweeps the directory of a run that a signal ended (assay.core.scratch).
-        with owned_scratch.owned_directory("loop-land-series") as scratch:
-            if options.series:
-                request = series_request(root, options.series, scratch)
-            return landed_or_checked(root, request, options, argv)
+        with heavy.stop_signals_handled(signal.default_int_handler):
+            return run_words(argv)
+    except KeyboardInterrupt:
+        check_report.write_line(
+            "loop land: a signal stopped the command.  The branch holds the request only when `git log` shows it",
+            is_error=True,
+        )
+        return heavy.SIGNAL_EXIT_BASE + signal.SIGINT
     except LandError as problem:
         check_report.write_line(f"loop land: {problem}", is_error=True)
         return ExitCode.USAGE
