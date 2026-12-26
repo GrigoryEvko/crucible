@@ -1198,15 +1198,25 @@ class Planner:
         # The roots of the shared key, the longest first.  A build directory in the source tree then gets its own mark.
         given = ((trees.build_root, cost_store.BUILD_MARK), (trees.source_root, cost_store.ROOT_MARK))
         self.marks = tuple(sorted(given, key=lambda item: -len(item[0])))
+        # The state of each key part, by its kind and its path, and the answer of is_elf() for each file.  Most tests
+        # read the same files, so one decision asks for each answer about four times.  forget() drops both.
+        self.part_states: dict[tuple[str, str], str] = {}
+        self.elf_answers: dict[str, bool] = {}
+        # The parsed lines of the read sets and the result of moved() for each path.  Each depends only on its text.
+        self.read_lines: dict[str, readset.Entry | None] = {}
+        self.moved_paths: dict[str, str] = {}
 
     def forget(self) -> None:
         """Forget each digest of this call and each changed fact of a tree.  The next decision compares each input again.
 
-        The next answer for a file compares its stat fields with the kept hash (the digest memo).  A Deriver with a
-        changed fact goes, with the inputs of the launchers (the facts of a call of assay.loop.inputs).  The parse of
-        a module stays, by its text.  A module with a new text gets a new parse (the warm start).
+        The next answer for a file compares its stat fields with the kept hash (the digest memo).  The next state of a
+        key part comes from the disk.  A Deriver with a changed fact goes, with the inputs of the launchers (the facts
+        of a call of assay.loop.inputs).  The parse of a module stays, by its text.  A module with a new text gets a
+        new parse (the warm start).
         """
         self.digests.forget()
+        self.part_states.clear()
+        self.elf_answers.clear()
         changed = [root for root, deriver in self.derivers.items() if not deriver.is_current()]
         for root in changed:
             del self.derivers[root]
@@ -1309,7 +1319,7 @@ class Planner:
         directories: set[str] = set()
         lifted = self.source_reason(test, start)
         for item in sorted(inputs):
-            if not elf_file.is_elf(item):
+            if not self.is_elf(item):
                 continue
             scan = self.scan(item)
             if scan.always_reason:
@@ -1360,7 +1370,7 @@ class Planner:
         `start` is the index of the command after the test launcher.  Complexity: one read of the read set.
         """
         path = readset.read_set_file(self.trees.build_root, test.name)
-        found = readset.read(path)
+        found = readset.read(path, self.read_lines)
         if found is None:
             return not os.path.exists(path), None
         is_pass = found.status == 0 or not self.is_pass_at_zero(test)
@@ -1503,10 +1513,8 @@ class Planner:
         for directory in directories:
             files.update(shared_libraries(directory))
         digests = sorted((path, self.digests.digest(path)) for path in files)
-        value_of = {readset.LIST: readset.signature, readset.LINK: readset.link_signature}
         read_parts = None if reads is None else sorted(
-            (entry.kind, entry.path, value_of.get(entry.kind, self.digests.digest)(entry.path))
-            for entry in reads.key_parts()
+            (entry.kind, entry.path, self.part_state(entry.kind, entry.path)) for entry in reads.key_parts()
         )
         local = json.dumps([canonical(test), digests, sorted(directories), sorted(texts), read_parts])
         shared_record = {
@@ -1527,12 +1535,36 @@ class Planner:
         ])
         return text_digest(local), text_digest(shared)
 
+    def part_state(self, kind: str, path: str) -> str:
+        """Return the state of a key part: the signature of a list or of a link, else the digest of the file.
+
+        One time for each kind and path between two calls of forget().
+        """
+        key = (kind, path)
+        found = self.part_states.get(key)
+        if found is None:
+            value_of = {readset.LIST: readset.signature, readset.LINK: readset.link_signature}
+            found = self.part_states[key] = value_of.get(kind, self.digests.digest)(path)
+        return found
+
+    def is_elf(self, path: str) -> bool:
+        """Tell if a file starts with the ELF magic, one time for each path between two calls of forget()."""
+        found = self.elf_answers.get(path)
+        if found is None:
+            found = self.elf_answers[path] = elf_file.is_elf(path)
+        return found
+
     def moved(self, path: str) -> str:
         """Return a path with the mark of its root, the build directory or the source root, for the root."""
-        for root, mark in self.marks:
-            if path == root or path.startswith(root + "/"):
-                return mark + path[len(root):]
-        return path
+        found = self.moved_paths.get(path)
+        if found is None:
+            found = path
+            for root, mark in self.marks:
+                if path == root or path.startswith(root + "/"):
+                    found = mark + path[len(root):]
+                    break
+            self.moved_paths[path] = found
+        return found
 
     def decide(self, tests: tuple[ctest_reader.TestEntry, ...], run_all: bool,
                only: frozenset[str] | None = None, is_build_only: bool = False,
@@ -3253,6 +3285,39 @@ def layer_cases(expect: Callable[[str, bool, str], None]) -> None:
     expect("test_layers gives no layer for no selected test", layers == [], str(layers))
 
 
+def forget_cases(expect: Callable[[str, bool, str], None]) -> None:
+    """Check that one decision reads the state of a path one time, and that forget() makes the next decision read it again.
+
+    update_state() calls forget() after the tests ran.  An answer that stays then gives a pass to a test whose input
+    changed while it ran.
+    """
+    with tempfile.TemporaryDirectory(prefix="loop-test-forget-") as scratch:
+        root = Path(scratch).resolve()
+        (root / "build").mkdir()
+        trees = Trees(str(root), str(root / "build"))
+        planner = Planner(trees, empty_state(trees), ResultStore())
+        listed, linked, program = root / "listed", root / "linked", root / "build" / "program"
+        listed.mkdir()
+        linked.symlink_to("first")
+        program.write_bytes(b"text")
+
+        def answers() -> tuple[str, str, bool]:
+            """Return the state of the directory, the state of the link and the answer for the program."""
+            return (planner.part_state(readset.LIST, str(listed)), planner.part_state(readset.LINK, str(linked)),
+                    planner.is_elf(str(program)))
+
+        first = answers()
+        (listed / "new.txt").touch()
+        linked.unlink()
+        linked.symlink_to("second")
+        program.write_bytes(elf_file.MAGIC)
+        expect("one decision keeps the state of a directory, of a link and of a program", answers() == first, str(first))
+        planner.forget()
+        after = answers()
+        expect("after forget(), a new file of a directory, a new target of a link and new bytes of a program each give a "
+               "new answer", all(old != new for old, new in zip(first, after, strict=True)), str((first, after)))
+
+
 def part_cases(expect: Callable[[str, bool, str], None]) -> None:
     """Check layer_parts() (the parts) on planted tests: a census of some fixtures beside long tests, and the layers that
     stay alone."""
@@ -3618,6 +3683,7 @@ def unit_cases(expect: DetailedExpect) -> None:
            "--build-dir of the launcher alone does not make a check",
            checks_the_build(launched_check) and checks_the_build(plugin_check)
            and not checks_the_build(launched_test) and not checks_the_build(witness))
+    forget_cases(expect)
     layer_cases(expect)
     part_cases(expect)
     shard_cases(expect)

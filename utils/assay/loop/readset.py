@@ -404,11 +404,17 @@ def entry_of(line: str) -> Entry | None:
     return Entry(cells[0], cells[1], cells[2], cells[3], path) if path else None
 
 
-def read(path: str) -> ReadSet | None:
+def read(path: str, known: dict[str, Entry | None] | None = None) -> ReadSet | None:
     """Return the read set at a path, or None when the file is not there or does not have the shape of the record.
+
+    Args:
+        path: The path of the read set
+        known: The entry_of() of each line of an earlier call, which the function reads and fills, or None.  A caller
+            that reads the sets of many tests gives one, because most lines stand in more than one set
 
     Complexity: linear in the length of the file.
     """
+    parsed = {} if known is None else known
     try:
         with open(path, encoding="utf-8", errors="surrogateescape") as handle:
             lines = handle.read().splitlines()
@@ -421,7 +427,10 @@ def read(path: str) -> ReadSet | None:
     settled = head_value(lines[3], "settled")
     command_cells = lines[4].split("\t")
     words = [unescaped(cell) for cell in command_cells[1:]]
-    entries = [entry_of(line) for line in lines[5:]]
+    for line in lines[5:]:
+        if line not in parsed:
+            parsed[line] = entry_of(line)
+    entries = [parsed[line] for line in lines[5:]]
     has_heads = version is not None and settled in ("yes", "no") and command_cells[0] == "command"
     if not has_heads or status is None or not status.removeprefix("-").isdigit():
         return None

@@ -177,8 +177,10 @@ Complexity: one git listing of the tree, and one parse of each module of a closu
 different items of the scopes.
 """
 
+import bisect
 import functools
 import hashlib
+import itertools
 import json
 import sys
 from collections.abc import Callable, Collection, Iterable, Sequence
@@ -531,6 +533,7 @@ class Deriver:
 
     __slots__ = (
         "_absolute",
+        "_classes",
         "_closures",
         "_declared",
         "_files",
@@ -558,6 +561,8 @@ class Deriver:
         self._rule_inputs: dict[tuple[str, str], Inputs] = {}
         self._registry: rule_registry.Registry | None = None
         self._table: ruletable.RuleTable | None = None
+        # The class of each file that a scope asked for, from the rule table.
+        self._classes: dict[str, str] = {}
         self._tracked: tuple[str, ...] | None = None
         # The text of the HEAD commit and the text of the list of the files, by the word that starts each one.
         self._git_texts: dict[str, str] = {}
@@ -804,14 +809,17 @@ class Deriver:
         if self._table is None:
             self._seen[RULE_TABLE] = self.table_digest(RULE_TABLE)
             self._table = ruletable.load(self._root / RULE_TABLE)
-        return self._table.class_of(path)[0]
+        if path not in self._classes:
+            self._classes[path] = self._table.class_of(path)[0]
+        return self._classes[path]
 
     def scope_files(self, item: str, predicate: Callable[[str], bool] | None = None) -> tuple[str, ...]:
         """Return the files of the tree that one item of a scope or of the field inputs names (the scope).
 
         A path with no "/" at its end names its one file, also when the tree does not hold it.  For a directory and a
         word, `predicate` gives the files that the runner of the engine of the rule gives it, and None gives each file.
-        Complexity: O(f) for f files of the tree, one time for each different item and predicate.
+        Complexity: O(f) for f files of the tree for a word, and O(log f + n) for a directory with n files, one time for
+        each different item and predicate.
 
         Raises:
             git.GitError: If the root is not a git work tree
@@ -822,21 +830,18 @@ class Deriver:
         if key not in self._scopes:
             from assay.guard.engines.meta import package
 
-            found: list[str] = []
-            for path in self.tracked():
-                if predicate is not None and not predicate(path):
-                    continue
-                if item == TRACKED_SCOPE:
-                    holds = True
-                elif item in (BASE_SCOPE, QUARANTINED_SCOPE):
-                    holds = self.class_of(path) == item
-                elif item == PACKAGE_SCOPE:
-                    holds = package.is_in_scope(path)
-                else:
-                    holds = ruletable.holds(item, path)
-                if holds:
-                    found.append(path)
-            self._scopes[key] = tuple(found)
+            files = self.tracked()
+            if item.endswith("/"):
+                # The files are in sorted sequence, so the files of a directory stand side by side.
+                first = bisect.bisect_left(files, item)
+                files = tuple(itertools.takewhile(lambda path: path.startswith(item), files[first:]))
+            elif item in (BASE_SCOPE, QUARANTINED_SCOPE):
+                files = tuple(path for path in files if self.class_of(path) == item)
+            elif item == PACKAGE_SCOPE:
+                files = tuple(path for path in files if package.is_in_scope(path))
+            elif item != TRACKED_SCOPE:
+                files = tuple(path for path in files if ruletable.holds(item, path))
+            self._scopes[key] = files if predicate is None else tuple(path for path in files if predicate(path))
         return self._scopes[key]
 
     def data_files(self, modules: Iterable[str]) -> list[str]:
