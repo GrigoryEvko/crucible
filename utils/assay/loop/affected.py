@@ -187,6 +187,11 @@ The one run of a test
         records of default
       * each self-test of a tool, `guard selftest`.  Such a test checks a
         Python tool, not the build
+      * each test with the label ONE_RUN_LABEL.  Its command names the
+        compiler, the plugin or a CMake file, which are the same in each
+        configuration, and no flag of a configuration.  On 2026-12-26, three
+        configurations ran ccache_wrapper_self_test again, with 929 s of CPU
+        time
       * the test guard_parse_builds, which judges the parse builds of the
         tree.  Default parses them one time (the parse builds).
     With `--build-only`, the script also parses no parse build, and it
@@ -638,6 +643,8 @@ PLAN_FORMAT = 2
 SERIAL_PROPERTY = "RUN_SERIAL"
 # The label of a test that takes slots for its own processes, and the properties of its fixture (the first layer).
 FIRST_LABEL = "first"
+# The label of a test whose command names nothing that a configuration changes (the one run of a test).
+ONE_RUN_LABEL = "one_run"
 SETUP_PROPERTY = "FIXTURES_SETUP"
 REQUIRED_PROPERTY = "FIXTURES_REQUIRED"
 # The ctest runs of one layer at the same time, and the directory of their test directories in the state directory
@@ -703,8 +710,8 @@ REASON_UNLABELED = "--labels matches no label of the test"
 REASON_UNSETTLED = "the census check of the rule quarantine refuses the record of the fixture"
 REASON_BUILD_FREE = "the test reads no build, and the configuration default of the gate runs it (--build-only)"
 REASON_DEFAULT = (
-    "the configuration default of the gate runs each negative fixture, each self-test of a tool and the test of the "
-    "parse builds (--build-only)"
+    "the configuration default of the gate runs each negative fixture, each self-test of a tool, each test with the "
+    f"label {ONE_RUN_LABEL} and the test of the parse builds (--build-only)"
 )
 REASON_READS = "the read set of the last traced run is not usable, and the launcher traces the test again"
 
@@ -890,9 +897,11 @@ def is_selftest(command: tuple[str, ...]) -> bool:
 def runs_in_default(test: ctest_reader.TestEntry) -> bool:
     """Tell if configuration default of the gate is the one run of a test that reads the build (the one run of a test).
 
-    Such a test is a negative fixture, the self-test of a tool, or the test of the parse builds.
+    Such a test is a negative fixture, the self-test of a tool, a test with the label ONE_RUN_LABEL, or the test of
+    the parse builds.
     """
-    return is_fixture(test.command) or is_selftest(test.command) or test.name == PARSE_BUILDS_TEST
+    is_marked = ONE_RUN_LABEL in test.words_of(LABELS_PROPERTY)
+    return is_marked or is_fixture(test.command) or is_selftest(test.command) or test.name == PARSE_BUILDS_TEST
 
 
 def has_label(test: ctest_reader.TestEntry, labels: re.Pattern[str]) -> bool:
@@ -3736,11 +3745,13 @@ def unit_cases(expect: DetailedExpect) -> None:
                                                               "check", "--rule", "parse-builds"))
     expect("a self-test of a tool runs `guard selftest`, and a check of a rule is no self-test",
            is_selftest(selftest.command) and not is_selftest(parse_builds.command))
-    default_only = (settled, selftest, parse_builds)
+    marked = ctest_reader.TestEntry("cache_test", ("/usr/bin/cmake", "-DCXX=/s/g++", "-P", "/s/cmake/Cache.cmake"),
+                                    {LABELS_PROPERTY: ("ci_guard", ONE_RUN_LABEL)})
+    default_only = (settled, selftest, marked, parse_builds)
     skipped = planner.decide(default_only, True, None, True, frozenset())
     kept = planner.decide(default_only, True, None, False, frozenset())
-    expect("--build-only skips each negative fixture, each self-test of a tool and the test of the parse builds, "
-           "and configuration default runs each of them",
+    expect("--build-only skips each negative fixture, each self-test of a tool, each marked test and the test of the "
+           "parse builds, and configuration default runs each of them",
            all(item.is_skipped and item.reason == REASON_DEFAULT for item in skipped)
            and not any(item.reason == REASON_DEFAULT for item in kept))
     bench = ctest_reader.TestEntry("bench_row", ("/s/b/bench_row",), {LABELS_PROPERTY: ("bench", "latency")})

@@ -642,13 +642,14 @@ endif()
 # build, which must pass, and on stub compilers, which must each get the
 # result that their behaviour calls for.  It resolves a ccache link to the
 # compiler that ccache runs, and it configures the tree with a compiler that
-# lacks a fix, which must stop.
+# lacks a fix, which must stop.  No flag of a configuration changes the test,
+# so it has the label one_run (assay.loop.affected, the one run of a test).
 crucible_script_test(NAME patched_gcc_probe_self_test
   COMMAND ${CMAKE_COMMAND} -DCXX=${CRUCIBLE_REAL_CXX}
           -DWORK=${CMAKE_CURRENT_BINARY_DIR}/patched_gcc_probe_self_test
           -DSOURCE=${CMAKE_SOURCE_DIR}
           -P ${CMAKE_SOURCE_DIR}/cmake/probes/self_test.cmake)
-set_tests_properties(patched_gcc_probe_self_test PROPERTIES LABELS "ci_guard")
+set_tests_properties(patched_gcc_probe_self_test PROPERTIES LABELS "ci_guard;one_run")
 
 # The tree configures, builds and tests only with the CMake and the ctest that
 # the rows of cmake of utils/pins.txt pin.  The rule tool-pins (its test
@@ -683,11 +684,11 @@ set_tests_properties(assay_setup_test_pins PROPERTIES
 # The test of cmake/ConditionalFiles.cmake, which finds the headers with a
 # preprocessor conditional for test/layer/CMakeLists.txt.  It builds a scratch
 # project, and an edit that adds a conditional to a file must configure that
-# project again in the next build.
+# project again in the next build.  No flag of a configuration changes the test.
 crucible_script_test(NAME conditional_files_self_test
   COMMAND ${CMAKE_COMMAND} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/conditional_files_self_test
           -DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM} -P ${CMAKE_SOURCE_DIR}/cmake/ConditionalFilesSelfTest.cmake)
-set_tests_properties(conditional_files_self_test PROPERTIES LABELS "ci_guard")
+set_tests_properties(conditional_files_self_test PROPERTIES LABELS "ci_guard;one_run")
 
 # The tests of cmake/Ccache.cmake.  Each one configures a small project.  The
 # launcher case tries CRUCIBLE_USE_CCACHE=OFF with ccache in the environment
@@ -700,14 +701,15 @@ set_tests_properties(conditional_files_self_test PROPERTIES LABELS "ci_guard")
 # configures with the toolchain file and a compiler wrapper, and its build
 # must load the plugin that the configure builds.  The symlink case builds
 # through a symlink to the source root, and each text of __FILE__ must be a
-# path from the source root.
+# path from the source root.  The compiler and the plugin are the same in each
+# configuration, and no case takes a flag of a configuration.
 foreach(ccache_case launcher relocation plain_relocation symlink wrapper)
   crucible_script_test(NAME ccache_${ccache_case}_self_test
     COMMAND ${CMAKE_COMMAND} -DCXX=${CRUCIBLE_REAL_CXX} -DCASE=${ccache_case}
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/ccache_${ccache_case}_self_test
             -DPLUGIN_DIR=${CMAKE_BINARY_DIR}/quarantine
             -P ${CMAKE_SOURCE_DIR}/cmake/CcacheSelfTest.cmake)
-  set_tests_properties(ccache_${ccache_case}_self_test PROPERTIES LABELS "ci_guard")
+  set_tests_properties(ccache_${ccache_case}_self_test PROPERTIES LABELS "ci_guard;one_run")
 endforeach()
 
 # The test of the stamps of the plugin through the cache.  It builds a small
