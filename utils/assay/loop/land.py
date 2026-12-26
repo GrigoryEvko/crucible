@@ -531,10 +531,13 @@ Compare-and-swap
 Store
     A stop of the host can damage the git store of the repository: a file
     config with no bytes, or an object with no bytes.  Before each batch,
-    the holder reads the store (store_problem()).  The file config must have
-    bytes, and `git fsck --connectivity-only --no-reflogs` must exit 0.  A
-    damaged store refuses each request of the batch with the reason, and the
-    branch does not move.  The check reads no reflog: a rebase in a
+    the holder reads the file config, which must have bytes
+    (config_problem()).  Then `git fsck --connectivity-only --no-reflogs`
+    must exit 0 (store_problem()).  It takes about 8 s, so it runs beside
+    the composition and the gate.  Each verdict and each swap waits for its
+    end.  A damaged store refuses each request of the batch with the reason,
+    also a request that the gate judged, and the branch does not move.  The
+    check reads no reflog: a rebase in a
     different work tree writes the reflog of its branch, and a check that
     reads it at that moment can exit 2 for a store with no damage.  The
     check also runs STORE_TRIES times, STORE_RETRY_S seconds apart, before a
@@ -875,6 +878,7 @@ Usage
 `guard selftest tests.loop.test_land` does a test of the module on a planted repository.
 """
 
+import concurrent.futures
 import contextlib
 import enum
 import fcntl
@@ -2534,12 +2538,8 @@ def refused(status: int, *texts: str) -> Decision:
     return Decision(status, "", tuple(Line(text, True) for text in texts))
 
 
-def store_problem(repository: Path, pause: Callable[[float], None] = time.sleep) -> str | None:
-    """Return why the git store of a repository is damaged, or None for a whole store (the store).
-
-    A stop of the host can leave the file config with no bytes, or an object with no bytes.  The file config must
-    have bytes, and `git fsck --connectivity-only --no-reflogs` must exit 0 in one of STORE_TRIES runs, with a pause
-    of STORE_RETRY_S between two runs.  The check of the store of the tree takes about 3 s.
+def config_problem(repository: Path) -> str | None:
+    """Return why the file config of the git store of a repository is damaged, or None for a file with bytes (the store).
 
     Raises:
         git.GitError: If git cannot start, or it runs past its limit
@@ -2550,6 +2550,19 @@ def store_problem(repository: Path, pause: Callable[[float], None] = time.sleep)
             f"the file {config} of the git store has no bytes, the damage of a stop of the host, so no landing moves "
             f"the branch.  Write the configuration of the repository again, then queue the request again"
         )
+    return None
+
+
+def store_problem(repository: Path, pause: Callable[[float], None] = time.sleep) -> str | None:
+    """Return why an object of the git store of a repository is damaged, or None for a whole store (the store).
+
+    A stop of the host can leave an object with no bytes.  `git fsck --connectivity-only --no-reflogs` must exit 0 in
+    one of STORE_TRIES runs, with a pause of STORE_RETRY_S between two runs.  The check of the store of this repository
+    takes about 8 s.
+
+    Raises:
+        git.GitError: If git cannot start, or it runs past its limit
+    """
     words = ("fsck", "--connectivity-only", "--no-reflogs", "--no-progress")
     completed = git.run_any_exit(repository, *words, timeout_s=proc.TOOL_S)
     for _retry in range(STORE_TRIES - 1):
@@ -2992,9 +3005,9 @@ class BatchLanding:
         "base_run",
         "branch",
         "check",
-        "decide",
         "deferred",
         "dropped",
+        "give",
         "is_alive",
         "is_check",
         "is_cut",
@@ -3018,6 +3031,7 @@ class BatchLanding:
         "stack_lock",
         "stack_rule",
         "start",
+        "store",
     )
 
     def __init__(
@@ -3046,8 +3060,10 @@ class BatchLanding:
         self.repository = repository_of(batch[0])
         self.branch = batch[0].branch or branch_of(batch[0].root)
         self.check = check
-        self.decide = decide
+        self.give = decide
         self.pause = pause
+        self.store: concurrent.futures.Future[str | None] = concurrent.futures.Future()
+        self.store.set_result(None)
         self.is_alive: IsAlive = is_alive if is_alive is not None else (lambda _queued: True)
         self.journal = journal
         self.right = right
@@ -3599,17 +3615,39 @@ class BatchLanding:
             OSError: If a journal or a verdict cannot be written
         """
         try:
-            problem = store_problem(self.repository, self.pause)
+            problem = config_problem(self.repository)
             if problem is not None:
                 for queued in items:
                     self.decide(queued, refused(ExitCode.TOOL_FAILED, f"loop land: REFUSED, {problem}"))
                 return
-            self.landed_pending(list(items))
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as helper:
+                self.store = helper.submit(store_problem, self.repository, self.pause)
+                try:
+                    self.landed_pending(list(items))
+                except gate.GateError, git.GitError, LandError:
+                    refusal = self.store_refusal()
+                    if refusal is None:
+                        raise
+                    for queued in [*items, *self.joined]:
+                        self.decide(queued, refusal)
         finally:
             if self.right is not None:
                 self.right.free()
             if self.stack is not None:
                 self.stack.free()
+
+    def store_refusal(self) -> Decision | None:
+        """Wait for the check of the store, and return the refusal of a damaged one, or None for a whole one (the store).
+
+        Raises:
+            git.GitError: If git cannot start, or it runs past its limit
+        """
+        problem = self.store.result()
+        return None if problem is None else refused(ExitCode.TOOL_FAILED, f"loop land: REFUSED, {problem}")
+
+    def decide(self, queued: Queued, decision: Decision) -> None:
+        """Give the verdict of one request, or the refusal of a damaged store in its place (the store)."""
+        self.give(queued, self.store_refusal() or decision)
 
     def landed_pending(self, pending: list[Queued]) -> None:
         """Run the rounds of land() until the swap, a refusal of each request, or ATTEMPTS refused swaps.
@@ -3688,6 +3726,11 @@ class BatchLanding:
             if self.is_check:
                 self.landed_run = run
                 self.accept_check(accepted, verdict)
+                return
+            refusal = self.store_refusal()
+            if refusal is not None:
+                for link in accepted:
+                    self.decide(link.queued, refusal)
                 return
             final = verdict.final or accepted[-1].commit
             decisions = self.landed_decisions(accepted, verdict, final)

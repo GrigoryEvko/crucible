@@ -2219,17 +2219,42 @@ def store_cases(expect: testing.Expect) -> None:
             and not seen
             and git.head(root) == head,
         )
-        tree_hash = git.run(root, "rev-parse", "HEAD^{tree}").decode().strip()
-        loose = root / ".git" / "objects" / tree_hash[:2] / tree_hash[2:]
-        tree_bytes = git.run(root, "cat-file", "tree", tree_hash)
-        loose.chmod(0o644)
-        loose.write_bytes(b"")
+
+        def emptied(tree_hash: str) -> tuple[Path, bytes]:
+            """Take the bytes of the loose object of a tree, and give the file and the content of the tree."""
+            loose = root / ".git" / "objects" / tree_hash[:2] / tree_hash[2:]
+            content = git.run(root, "cat-file", "tree", tree_hash)
+            loose.chmod(0o644)
+            loose.write_bytes(b"")
+            return loose, content
+
+        def restored(loose: Path, content: bytes) -> None:
+            """Write the object of a tree again."""
+            loose.unlink()
+            git.run(root, "hash-object", "-w", "-t", "tree", "--stdin", stdin=content)
+
+        kept_tree = emptied(git.run(root, "rev-parse", "HEAD^{tree}").decode().strip())
+        decisions, _ = batch_landing(root, requests, passing(seen))
+        restored(*kept_tree)
+        said = " ".join(line.content for line in decisions[1].lines)
+        expect(
+            f"a store whose commit of the branch has a tree with no bytes refuses the batch with the error of "
+            f"`git fsck`, and runs no gate: {said[:160]}",
+            decisions[1].status == ExitCode.TOOL_FAILED and "git fsck --connectivity-only" in said and not seen,
+        )
+        blob = git.run(root, "hash-object", "-w", "--stdin", stdin=b"aside\n").decode().strip()
+        aside_tree = git.run(root, "mktree", stdin=f"100644 blob {blob}\taside.txt\n".encode()).decode().strip()
+        git.run(root, "branch", "aside", git.run(root, "commit-tree", "-m", "Aside", aside_tree).decode().strip())
+        loose, tree_bytes = emptied(aside_tree)
         decisions, _ = batch_landing(root, requests, passing(seen))
         said = " ".join(line.content for line in decisions[1].lines)
         expect(
-            f"a store with an object of no bytes fails `git fsck --connectivity-only`, and the batch is refused with "
-            f"the error of git and runs no gate: {said[:160]}",
-            decisions[1].status == ExitCode.TOOL_FAILED and "git fsck --connectivity-only" in said and not seen,
+            f"an object of a different branch with no bytes refuses a request that the gate accepts, and the branch "
+            f"does not move: {said[:160]}",
+            decisions[1].status == ExitCode.TOOL_FAILED
+            and "git fsck --connectivity-only" in said
+            and len(seen) == 1
+            and git.head(root) == head,
         )
         pauses: list[float] = []
 
@@ -2237,8 +2262,7 @@ def store_cases(expect: testing.Expect) -> None:
             """Give the object its bytes back on the first pause, as a ref write of a different tree ends."""
             pauses.append(seconds)
             if len(pauses) == 1:
-                loose.unlink()
-                git.run(root, "hash-object", "-w", "-t", "tree", "--stdin", stdin=tree_bytes)
+                restored(loose, tree_bytes)
 
         batch = [land.Queued(1, root, requests[0], options())]
         made: dict[int, land.Decision] = {}
