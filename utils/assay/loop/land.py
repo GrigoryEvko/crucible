@@ -906,7 +906,7 @@ from assay.core import rows as rows_grammar
 from assay.core import scratch as owned_scratch
 from assay.core.exit import ExitCode
 from assay.guard.engines.buildsys import cell_budgets
-from assay.loop import database, gate, heavy, suite
+from assay.loop import database, gate, heavy, metrics, suite
 from assay.loop import history as loop_history
 from assay.loop import inputs as guard_inputs
 from assay.loop import merge as file_merge
@@ -4061,6 +4061,19 @@ def note_records(work: Path, mode: str, records: Sequence[RunRecord], lane: int 
         )
 
 
+def note_metrics(root: Path, work: Path) -> None:
+    """Add the times of each new landed round to the branch of assay.loop.metrics.
+
+    An error gives a line, because the requests landed already.  The next landing then adds the times.
+    """
+    try:
+        metrics.publish(root, work)
+    except Exception as problem:  # noqa: BLE001
+        check_report.write_line(
+            f"loop land: the branch of the metrics did not get the times: {error_text(problem)}", is_error=True
+        )
+
+
 # ── The queue ──────────────────────────────────────────────────────────────
 
 
@@ -4827,6 +4840,8 @@ def held_batch(
         settle([*batch, *(landing.joined if landing is not None else [])], decide, landing, failure)
     finally:
         note_records(work, "land", landing.records() if landing is not None else [], lane)
+        if landing is not None and landing.landed:
+            note_metrics(landing.repository, work)
     return True
 
 

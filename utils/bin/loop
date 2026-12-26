@@ -113,6 +113,7 @@ SUBCOMMANDS = {
         "assay.loop.preflight",
         "run the plan of the gate here, with no commit (a fresh run of each build needs about 40 GB): loop preflight",
     ),
+    "metrics": ("assay.loop.metrics", "join the times of each landed commit into one database: loop metrics OUTPUT"),
     "merge-file": ("assay.loop.merge", None),
     "heavy": ("assay.loop.heavy", "run one command under the lock of the heavy steps: loop heavy -- COMMAND..."),
     "plan": ("assay.loop.plan", "print each item of the plan with its tier and its entry: loop plan [--build-dir DIR]"),

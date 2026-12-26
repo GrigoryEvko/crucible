@@ -73,6 +73,7 @@ The borrowed index
     of the repository, and it runs no garbage collection.
     replaced_commit() writes a commit with the parents and the message of a
     commit, and its tree with some files replaced, through such an index.
+    added_commit() writes the next commit of a branch that no work tree holds.
 """
 
 import contextlib
@@ -108,8 +109,8 @@ NULL_OBJECT = "0" * 40
 GITLINK_MODE = "160000"
 # The kind of each function of this module (the kinds of the functions).
 READS_HISTORY = frozenset({
-    "archive", "blobs", "change_base", "changed_files", "commit_subject", "has_no_change", "head", "index_changes",
-    "index_patch", "is_ancestor", "is_clean", "is_index_clean", "message_of", "parent", "patch", "quiet_diff",
+    "added_commit", "archive", "blobs", "change_base", "changed_files", "commit_subject", "composed_tree",
+    "has_no_change", "head", "index_changes", "index_patch", "is_ancestor", "is_clean", "is_index_clean", "message_of", "parent", "patch", "quiet_diff",
     "replaced_commit", "resolve", "short_name", "show", "status", "symbolic_head", "tree_changes", "tree_entry",
     "work_changes",
 })
@@ -696,6 +697,37 @@ def borrowing_repository(root: Path) -> Iterator[Path]:
         yield scratch
 
 
+def composed_tree(root: Path, commit: str | None, entries: Sequence[tuple[TreeEntry | None, str]]) -> str:
+    """Write the tree of a commit with some entries set or removed, and return its name (the borrowed index).
+
+    With no commit, the tree holds only the entries.
+
+    Raises:
+        GitError: If git fails, for example for a commit that the repository does not hold
+    """
+    with borrowing_repository(root) as scratch:
+        if commit is not None:
+            run(scratch, "read-tree", commit)
+        if not set_index_entries(scratch, entries):
+            raise GitError(f"git cannot give the index of a scratch repository the files of the commit {commit}")
+        return write_tree(scratch)
+
+
+def added_commit(root: Path, parent: str | None, files: Mapping[str, bytes], message: str) -> str:
+    """Write a commit with the tree of its parent and the files, and return its name.  Move no branch.
+
+    With no parent, the commit is a root commit that holds only the files.  Each file gets the mode of a plain file.
+    Complexity: one git command for each file, and a constant number of other git commands.
+
+    Raises:
+        GitError: If git fails, for example for a parent that the repository does not hold
+    """
+    entries = [
+        (TreeEntry(PLAIN_FILE_MODE, "blob", hash_object(root, data)), path) for path, data in sorted(files.items())
+    ]
+    return commit_tree(root, composed_tree(root, parent, entries), [parent] if parent is not None else [], message)
+
+
 def replaced_commit(root: Path, commit: str, files: Mapping[str, bytes | None]) -> str:
     """Write a commit with the parents and the message of a commit, and its tree with some files replaced.
 
@@ -715,12 +747,7 @@ def replaced_commit(root: Path, commit: str, files: Mapping[str, bytes | None]) 
         kept = tree_entry(root, commit, path)
         mode = kept.mode if kept is not None else PLAIN_FILE_MODE
         entries.append((TreeEntry(mode, "blob", hash_object(root, data)), path))
-    with borrowing_repository(root) as scratch:
-        run(scratch, "read-tree", commit)
-        if not set_index_entries(scratch, entries):
-            raise GitError(f"git cannot give the index of a scratch repository the files of the commit {commit}")
-        tree = write_tree(scratch)
-    return commit_tree(root, tree, parents, message_of(root, commit))
+    return commit_tree(root, composed_tree(root, commit, entries), parents, message_of(root, commit))
 
 
 def message_of(root: Path, commit: str) -> str:

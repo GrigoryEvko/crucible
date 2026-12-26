@@ -80,7 +80,7 @@ from assay.core import report as check_report
 from assay.core import rows as rows_grammar
 from assay.core.exit import ExitCode
 from assay.guard.engines.buildsys import cell_budgets
-from assay.loop import database, gate, heavy, land, suite
+from assay.loop import database, gate, heavy, land, metrics, suite
 
 # The files of the planted repository.
 PLANTED = {
@@ -5105,8 +5105,9 @@ def after_swap_cases(expect: testing.Expect, scratch: Path) -> None:
     logs = work / gate.LOGS / "run-000001"
 
     def check(candidate: gate.Candidate, _is_retry: bool) -> gate.Verdict:
-        """Accept each commit, and write a round of the changed tests."""
+        """Accept each commit, and write a round of the changed tests with one job."""
         suite.write_round(logs, suite.Round(False, ("test_a",)))
+        database.add_jobs(logs, "default", [database.Job(database.TEST, "test_b", "near", 1.0, "run")])
         return gate.Verdict(("default",), (), 1.0, logs=str(logs), final=candidate.commit)
 
     def land_file(name: str) -> tuple[int, str, bool]:
@@ -5134,11 +5135,28 @@ def after_swap_cases(expect: testing.Expect, scratch: Path) -> None:
         f"a landed file whose name is not UTF-8 gives the verdict of a landing, and the state holds its name: {noted}",
         (status, is_moved) == (0, True) and noted == [("r\\udcff.txt",)],
     )
+    files = metrics.file_names(root, metrics.BRANCH)
+    expect(
+        f"a landing gives the branch of the metrics the file of its commit: {files}",
+        [name.endswith(f"-{git.head(root)[:12]}.sqlite") for name in files] == [True],
+    )
+    with mock.patch.object(metrics, "publish", side_effect=ValueError("a planted error of the branch")):
+        status, printed, is_moved = land_file("middle.txt")
+    expect(
+        "an error of the branch of the metrics gives a line, and the landed request keeps its verdict",
+        (status, is_moved) == (0, True)
+        and "a planted error of the branch" in printed
+        and metrics.file_names(root, metrics.BRANCH) == files,
+    )
     with mock.patch.object(suite, "note_landing", side_effect=ValueError("a planted error")):
         status, printed, is_moved = land_file("later.txt")
     expect(
         "an error after the move of the branch gives a line, and the landed request keeps its verdict",
         (status, is_moved) == (0, True) and "a planted error" in printed,
+    )
+    expect(
+        "the next landing adds the file that the branch lacks beside its own one",
+        len(metrics.file_names(root, metrics.BRANCH)) == len(files) + 2,
     )
     accepted = gate.Verdict(("default",), (), 1.0, (1.0,), final=git.head(root), logs=str(logs))
     session = mock.Mock(check_in_run=lambda _candidate, _is_retry: accepted)

@@ -34,8 +34,8 @@ Tables
                     the state of the full rounds (assay.loop.suite)
 
 Limits
-    The rows of a landed round stay.  The jobs of a different run go after KEPT_JOB_RUNS later runs, and the memory
-    samples of each run after KEPT_SAMPLE_RUNS (prune()).
+    The jobs of a run go after KEPT_JOB_RUNS later runs, and the memory samples after KEPT_SAMPLE_RUNS (prune()).  The
+    jobs of a landed round stay until the branch of assay.loop.metrics holds them.  The other rows of a round stay.
 
 Damage
     SQLite tells when a file is no database or has damaged pages.  A file with the version 0 has no table of SCHEMA, for
@@ -208,6 +208,15 @@ def place_of(logs: Path) -> tuple[Path, int]:
     return logs.parent, 0
 
 
+def write_schema(connection: sqlite3.Connection) -> None:
+    """Give an empty database each table of the gate and VERSION, in one transaction.
+
+    Raises:
+        sqlite3.Error: If a statement fails
+    """
+    connection.executescript(f"BEGIN;{SCHEMA}{ADDED_SCHEMA}PRAGMA user_version = {VERSION};COMMIT;")
+
+
 def _make(path: Path) -> None:
     """Make the file with its empty tables, when it is not there.
 
@@ -221,7 +230,7 @@ def _make(path: Path) -> None:
     try:
         with contextlib.closing(sqlite3.connect(own, autocommit=True)) as connection:
             connection.execute("PRAGMA journal_mode = WAL")
-            connection.executescript(f"BEGIN;{SCHEMA}PRAGMA user_version = {VERSION};COMMIT;")
+            write_schema(connection)
         with contextlib.suppress(FileExistsError):
             os.link(own, path)
     except OSError as problem:

@@ -240,6 +240,18 @@ def replaced_cases(expect: Callable[[str, bool], None]) -> None:
             modes == ["100755", git.PLAIN_FILE_MODE],
         )
         expect("replaced_commit does not move HEAD", git.head(root) == second)
+        alone = git.added_commit(root, None, {"data/one.bin": b"\0one"}, "Add one\n")
+        both = git.added_commit(root, alone, {"data/two.bin": b"two"}, "Add two\n")
+        listed = git.null_separated(git.run(root, "ls-tree", "-r", "-z", "--name-only", both))
+        parents = [git.run(root, "rev-list", "--parents", "-n", "1", name).decode().split() for name in (alone, both)]
+        expect(
+            "added_commit writes a root commit with no parent, keeps the files of a parent, and does not move HEAD",
+            parents == [[alone], [both, alone]]
+            and listed == ("data/one.bin", "data/two.bin")
+            and git.show(root, both, "data/one.bin") == b"\0one"
+            and git.message_of(root, both) == "Add two\n"
+            and git.head(root) == second,
+        )
         (root / "a.txt").write_text("four\n")
         (root / "untracked.txt").write_text("new\n")
         expect(
