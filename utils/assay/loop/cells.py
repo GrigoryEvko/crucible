@@ -134,6 +134,9 @@ PROGRAM = Path("bench") / "bench_alloc_cells"
 # The start of each command: the program then gets the same addresses in each run (a run).
 FIXED_ADDRESSES = ("setarch", "-R")
 RUNS = 3
+# The most cells at one time (the room).  The count does not follow the slice of a build job (heavy.SLICE), so a change
+# of that slice does not change the memory that the cells take side by side.
+CELLS_AT_ONE_TIME = 32
 # The counter of the pages that the kernel takes for a compaction, and the most passes that run the cells beside a
 # compaction again.  Before each pass, the counter must stand still for CALM_S (the page faults).
 VMSTAT = Path("/proc/vmstat")
@@ -712,7 +715,12 @@ def main(argv: list[str]) -> int:
     )
     parser.add_argument("build_dir", metavar="BUILD_DIR", type=Path, help="the build that holds the program")
     parser.add_argument(
-        "-j", "--jobs", type=int, default=heavy.SLICE, metavar="N", help=f"the cells at one time; preset {heavy.SLICE}"
+        "-j",
+        "--jobs",
+        type=int,
+        default=CELLS_AT_ONE_TIME,
+        metavar="N",
+        help=f"the cells at one time; preset {CELLS_AT_ONE_TIME}",
     )
     parser.add_argument("--runs", type=int, default=RUNS, metavar="N", help=f"the runs of each cell; preset {RUNS}")
     parser.add_argument("--program", type=Path, metavar="PATH", help=f"the program; preset BUILD_DIR/{PROGRAM}")
