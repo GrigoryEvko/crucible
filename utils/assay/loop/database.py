@@ -24,6 +24,8 @@ Tables
     host_use        the idle time of the hosts of a round (assay.loop.balance)
     jobs            one row for each job of a run: its configuration, kind, name, host, times, memory and result.  The
                     times are in milliseconds, and the names are numbers of the table names, so a row stays small
+    costs           the times and the memory of the last good run of each job, from which the next round takes the cost
+                    of the job (job_costs()).  It stays small, and the jobs of old runs can go
     names           the text of each name of a job, of a configuration and of a host
     machines        one row for each host and each set of its facts (assay.loop.machine)
     run_machines    the row of machines of each host of a run.  A host can have more than one row, because a new kernel
@@ -35,7 +37,8 @@ Tables
 
 Limits
     The jobs of a run go after KEPT_JOB_RUNS later runs, and the memory samples after KEPT_SAMPLE_RUNS (prune()).  The
-    jobs of a landed round stay until the branch of assay.loop.metrics holds them.  The other rows of a round stay.
+    jobs of a landed round stay until the branch of assay.loop.metrics holds them.  The other rows of a round stay.  The
+    cost of a job that did not run in KEPT_COST_RUNS runs goes, because the job can be gone.
 
 Damage
     SQLite tells when a file is no database or has damaged pages.  A file with the version 0 has no table of SCHEMA, for
@@ -65,7 +68,7 @@ import time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import astuple, dataclass, fields
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from assay.loop.machine import Machine
 
@@ -84,6 +87,7 @@ VERSION = 1
 # The runs that keep the jobs of a round that did not land, and the runs that keep their memory samples (the limits).
 KEPT_JOB_RUNS = 200
 KEPT_SAMPLE_RUNS = 500
+KEPT_COST_RUNS = 2000
 # The runs below a limit that one prune looks at.  Each round prunes, so a run leaves the file in one of those looks.
 PRUNED_RUNS = 20
 # The tables whose key or index starts with the number of the run.
@@ -92,6 +96,8 @@ RUN_TABLES = ("rounds", "jobs", "memory_samples", "suite_rounds")
 TEST = "test"
 COMPILE = "compile"
 FIXTURE = "fixture"
+# The result of a job of each kind that did its whole work.  The compiler gives the exit 1 when it refuses a fixture.
+WHOLE_RESULTS = {TEST: "run", COMPILE: "exit 0", FIXTURE: "exit 1"}
 # The lists of lines of a round, and the kind of each line in the table notes.
 NOTE_KINDS = (
     "problems", "flaky", "built", "ledgers", "rows", "items", "raised", "lowered", "fixed", "holes", "admitted",
@@ -168,6 +174,10 @@ CREATE TABLE IF NOT EXISTS machines (
 CREATE TABLE IF NOT EXISTS run_machines (
     run INTEGER NOT NULL, host INTEGER NOT NULL, machine INTEGER NOT NULL,
     PRIMARY KEY (run, host)) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS costs (
+    configuration INTEGER NOT NULL, kind TEXT NOT NULL, name INTEGER NOT NULL, run INTEGER NOT NULL,
+    wall_ms INTEGER NOT NULL, cpu_ms INTEGER NOT NULL, peak_kb INTEGER NOT NULL,
+    PRIMARY KEY (configuration, kind, name)) STRICT, WITHOUT ROWID;
 """
 
 
@@ -195,6 +205,20 @@ class Job:
     cpu_seconds: float | None = None
     peak_kb: int | None = None
     attempt: int = 0
+
+    @property
+    def is_measure(self) -> bool:
+        """Tell if the cost of the job holds for its next run.  A job with an error or a signal can end early."""
+        has_cost = self.cpu_seconds is not None and self.peak_kb is not None
+        return has_cost and self.result == WHOLE_RESULTS[self.kind]
+
+
+class Cost(NamedTuple):
+    """The cost of the last good run of a job: its wall seconds, its CPU seconds and its peak memory in KiB."""
+
+    seconds: float
+    cpu_seconds: float
+    peak_kb: int
 
 
 def place_of(logs: Path) -> tuple[Path, int]:
@@ -474,6 +498,7 @@ def prune(connection: sqlite3.Connection, newest: int) -> None:
     last = newest - KEPT_SAMPLE_RUNS
     for table in ("memory_samples", "suite_rounds", "suite_left_out"):
         connection.execute(f"DELETE FROM {table} WHERE run BETWEEN ? AND ?", (last - PRUNED_RUNS, last))
+    connection.execute("DELETE FROM costs WHERE run <= ?", (newest - KEPT_COST_RUNS,))
 
 
 # ── The jobs ───────────────────────────────────────────────────────────────
@@ -482,6 +507,7 @@ def prune(connection: sqlite3.Connection, newest: int) -> None:
 JOB_COLUMNS = (
     "run", "configuration", "kind", "name", "attempt", "host", "wall_ms", "cpu_ms", "peak_kb", "result",
 )  # fmt: skip
+COST_COLUMNS = ("configuration", "kind", "name", "run", "wall_ms", "cpu_ms", "peak_kb")
 
 
 def _milliseconds(seconds: float | None) -> int | None:
@@ -526,6 +552,32 @@ def add_jobs(logs: Path, configuration: str, jobs: Sequence[Job]) -> None:
             for job in jobs
         )  # fmt: skip
         insert(connection, "jobs", JOB_COLUMNS, rows)
+        costs = (
+            (number[configuration], job.kind, number[job.name], run, _milliseconds(job.seconds),
+             _milliseconds(job.cpu_seconds), job.peak_kb)
+            for job in jobs if job.is_measure
+        )  # fmt: skip
+        insert(connection, "costs", COST_COLUMNS, costs)
+
+
+def job_costs(work: Path, *kinds: str) -> dict[tuple[str, str], Cost]:
+    """Return the cost of the last good run of each job of some kinds, by its configuration and its name.
+
+    Complexity: linear in the rows of the table costs.
+
+    Raises:
+        DatabaseError: As opened(), also for a database that no writer gave the table costs
+    """
+    query = (
+        "SELECT configuration.name, name.name, wall_ms, cpu_ms, peak_kb FROM costs "
+        "JOIN names AS configuration ON configuration.id = costs.configuration JOIN names AS name ON name.id = costs.name "
+        f"WHERE kind IN ({', '.join('?' * len(kinds))})"
+    )
+    with opened(work) as connection:
+        return {
+            (configuration, name): Cost(wall_ms / 1000, cpu_ms / 1000, peak_kb)
+            for configuration, name, wall_ms, cpu_ms, peak_kb in connection.execute(query, kinds)
+        }
 
 
 # ── The kills for lack of memory ───────────────────────────────────────────

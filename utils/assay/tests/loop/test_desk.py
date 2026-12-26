@@ -5,55 +5,45 @@
 
 import asyncio
 import contextlib
-import tempfile
-from pathlib import Path
 
 from assay.core import testing
 from assay.loop import desk
 
 
 def cost_cases(expect: testing.Expect) -> None:
-    """Hold the cost of a compile that the desk does not know, the costs of the last session, and a damaged file."""
-    with tempfile.TemporaryDirectory(prefix="desk-") as work_text:
-        path = str(Path(work_text) / "costs")
-        costs = desk.Costs(path)
-        expect("a new compile has the preset cost", costs.of("a.o") == (desk.UNKNOWN_PEAK_MB, desk.UNKNOWN_CPU_S))
-        costs.note("a.o", 300 << 10, desk.LONG_S + 1)
-        costs.note("b.o", 300 << 10, desk.LONG_S - 1)
-        found = [costs.nice_of(name) for name in ("a.o", "b.o", "new.o")]
-        expect("only a compile that is known as long keeps the usual priority", found == [0, *[desk.COMPILE_NICE] * 2])
-        costs.note("a.o", 300 << 10, 7.5)
-        costs.note("b.o", 200 << 10, 2.0)
-        costs.save()
-        kept = desk.Costs(path)
-        expect("the next session knows the costs", (kept.of("a.o"), kept.of("b.o")) == ((300, 7.5), (200, 2.0)))
-        kept.note("a.o", 400 << 10, 8.0)
-        expect("the last compile stands last in the order", list(kept.known) == ["b.o", "a.o"])
-        Path(path).write_bytes(b"no marshal file")
-        expect("a damaged file gives no cost", desk.Costs(path).known == {})
+    """Hold the cost of a compile that the desk does not know, the costs of the last session, and those of this one."""
+    costs = desk.Costs()
+    expect("a new compile has the preset cost", costs.of("a.o") == (desk.UNKNOWN_PEAK_MB, desk.UNKNOWN_CPU_S))
+    costs.note("a.o", 300 << 10, desk.LONG_S + 1)
+    costs.note("b.o", 300 << 10, desk.LONG_S - 1)
+    found = [costs.nice_of(name) for name in ("a.o", "b.o", "new.o")]
+    expect("only a compile that is known as long keeps the usual priority", found == [0, *[desk.COMPILE_NICE] * 2])
+    last = {"a.o": (300, 7.5), "b.o": (200, 2.0)}
+    kept = desk.Costs(last)
+    expect("the desk knows the costs of the last session", (kept.of("a.o"), kept.of("b.o")) == ((300, 7.5), (200, 2.0)))
+    kept.note("a.o", 400 << 10, 8.0)
+    expect("the cost of this session replaces the last one", kept.of("a.o") == (400, 8.0))
+    expect("the costs of the last session do not change", last["a.o"] == (300, 7.5))
 
 
 def neighbor_cases(expect: testing.Expect) -> None:
     """Hold the cost of a new compile in a folder of long compiles, in a folder of short ones, and in a new folder."""
     preset = (desk.UNKNOWN_PEAK_MB, desk.UNKNOWN_CPU_S)
-    with tempfile.TemporaryDirectory(prefix="desk-") as work_text:
-        path = str(Path(work_text) / "costs")
-        costs = desk.Costs(path)
-        for number in range(10):
-            costs.note(f"build/bench/CMakeFiles/b{number}.dir/b.cpp.o", (1000 + 100 * number) << 10, 50.0 + 10 * number)
-            costs.note(f"build/test/CMakeFiles/t{number}.dir/t.cpp.o", 200 << 10, 3.0)
-        new = "build/bench/CMakeFiles/new.dir/new.cpp.o"
-        expect("the costs of one session do not change the cost of its new compiles", costs.of(new) == preset)
-        costs.save()
-        kept = desk.Costs(path)
-        found = kept.of(new)
-        expect(f"a new compile counts with the cost of its long neighbors: {found}", found == (1900, 140.0))
-        expect("a new compile beside long ones keeps the usual priority", kept.nice_of(new) == 0)
-        found = kept.of("build/test/CMakeFiles/new.dir/new.cpp.o")
-        expect(f"short neighbors do not lower the preset cost: {found}", found == preset)
-        expect("a new folder has the preset cost", kept.of("build/tools/CMakeFiles/a.dir/a.cpp.o") == preset)
-        kept.note(new, 700 << 10, 20.0)
-        expect("a known compile counts with its own cost", kept.of(new) == (700, 20.0))
+    costs = desk.Costs()
+    for number in range(10):
+        costs.note(f"build/bench/CMakeFiles/b{number}.dir/b.cpp.o", (1000 + 100 * number) << 10, 50.0 + 10 * number)
+        costs.note(f"build/test/CMakeFiles/t{number}.dir/t.cpp.o", 200 << 10, 3.0)
+    new = "build/bench/CMakeFiles/new.dir/new.cpp.o"
+    expect("the costs of one session do not change the cost of its new compiles", costs.of(new) == preset)
+    kept = desk.Costs(costs.known)
+    found = kept.of(new)
+    expect(f"a new compile counts with the cost of its long neighbors: {found}", found == (1900, 140.0))
+    expect("a new compile beside long ones keeps the usual priority", kept.nice_of(new) == 0)
+    found = kept.of("build/test/CMakeFiles/new.dir/new.cpp.o")
+    expect(f"short neighbors do not lower the preset cost: {found}", found == preset)
+    expect("a new folder has the preset cost", kept.of("build/tools/CMakeFiles/a.dir/a.cpp.o") == preset)
+    kept.note(new, 700 << 10, 20.0)
+    expect("a known compile counts with its own cost", kept.of(new) == (700, 20.0))
 
 
 def seat_cases(expect: testing.Expect) -> None:
@@ -127,7 +117,7 @@ def quiet_cases(expect: testing.Expect) -> None:
 
     async def run() -> None:
         """Ask for large compiles past their half, then let the time pass with a small compile that ends."""
-        costs = desk.Costs("/no-folder/costs")
+        costs = desk.Costs()
         for name, peak_mb in (("large 1", 1000), ("large 2", 1000), ("large 3", 1000), ("small", 500)):
             costs.note(name, peak_mb << 10, 1.0)
         counter = desk.Desk(desk.Seats(10, 3000), costs, lambda: clock[0])
@@ -170,7 +160,7 @@ def order_cases(expect: testing.Expect) -> None:
 
     async def run() -> None:
         """Ask for places with room for one compile on each host, then end the compiles one at a time."""
-        costs = desk.Costs("/no-folder/costs")
+        costs = desk.Costs()
         seconds = {"one": 5.0, "two": 5.0, "short": 1.0, "long": 90.0, "later": 0.5}
         for name, cpu_s in seconds.items():
             costs.note(name, 100 << 10, cpu_s)
@@ -213,7 +203,7 @@ def build_cases(expect: testing.Expect) -> None:
 
     async def run() -> None:
         """Fill the one place of a host, let many compiles of two builds wait, and give the place back."""
-        counter = desk.Desk(desk.Seats(1, 2000), desk.Costs("/no-folder/costs"))
+        counter = desk.Desk(desk.Seats(1, 2000), desk.Costs())
         others = [f"other {at}" for at in range(desk.MOST_LENT + 5)]
         for name, cpu_s in (("long", 30.0), ("first", 1.0), *((name, 0.1) for name in others)):
             counter.costs.note(name, 100 << 10, cpu_s)
@@ -256,7 +246,7 @@ def pass_cases(expect: testing.Expect) -> None:
     async def run(can_wide_go: bool) -> None:
         """Fill the half of the large compiles, let a wide and a narrow one wait, and end the others one at a time."""
         taken.clear()
-        costs = desk.Costs("/no-folder/costs")
+        costs = desk.Costs()
         sizes = {"first": 1000, "second": 1000, "wide": 1900, "narrow": 900}
         for name, peak_mb in sizes.items():
             costs.note(name, peak_mb << 10, 90.0 if name == "wide" else 1.0)
@@ -291,7 +281,7 @@ def fault_cases(expect: testing.Expect) -> None:
 
     async def run() -> None:
         """Ask for a place while the read fails, and then again."""
-        counter = desk.Desk(desk.Seats(1, 9000), desk.Costs("/no-folder/costs"))
+        counter = desk.Desk(desk.Seats(1, 9000), desk.Costs())
         counter.near.other_tasks = fail
         with contextlib.suppress(OSError):
             async with counter.seated("a.o", "build", True, lambda: None):
@@ -322,7 +312,7 @@ class CountedSeats(desk.Seats):
 
 def queue_cases(expect: testing.Expect) -> None:
     """Hold the queues: the cost of an end with many compiles that wait, and a caller that ends while it waits."""
-    unused = desk.Desk(desk.Seats(4, 9000), desk.Costs("/no-folder/costs"))
+    unused = desk.Desk(desk.Seats(4, 9000), desk.Costs())
     unused.settle()
     expect("a desk that no compile asked gives out no place", unused.near.running == 0)
     taken: list[str] = []
@@ -336,7 +326,7 @@ def queue_cases(expect: testing.Expect) -> None:
     async def run() -> None:
         """Let thousands of compiles wait for one place, end some callers, and then end the compile of the place."""
         near = CountedSeats(1, 9000)
-        costs = desk.Costs("/no-folder/costs")
+        costs = desk.Costs()
         names = [f"unit {at}" for at in range(3000)]
         for at, name in enumerate(names):
             costs.note(name, 100 << 10, float(at))

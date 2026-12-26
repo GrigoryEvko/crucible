@@ -140,6 +140,39 @@ def job_cases(expect: testing.Expect, work: Path) -> None:
     )
 
 
+def cost_cases(expect: testing.Expect, work: Path) -> None:
+    """Hold the cost of the last whole run of each job, and the end of the cost of a job that does not run any more."""
+    unit = database.Job(database.COMPILE, "a.o", "far", 3.0, "exit 0", 2.5, 1000)
+    refused = database.Job(database.FIXTURE, "neg.o", "near", 1.0, "exit 1", 0.5, 300)
+    broken = [
+        replace(job, result=result, cpu_seconds=0.1, peak_kb=1)
+        for job, result in ((JOB, "fail"), (unit, "exit 1"), (refused, "exit -15"))
+    ]
+    unmeasured = database.Job(database.TEST, "test_b", "near", 1.0, "run")
+    database.add_jobs(work / "logs" / "run-000001", "default", [JOB, unit, refused, unmeasured])
+    database.add_jobs(work / "logs" / "run-000002", "default", broken)
+    compiles = {("default", "a.o"): database.Cost(3.0, 2.5, 1000), ("default", "neg.o"): database.Cost(1.0, 0.5, 300)}
+    found = database.job_costs(work, database.COMPILE, database.FIXTURE)
+    expect(f"a run with an error or a signal does not change the cost of a job: {found}", found == compiles)
+    found = database.job_costs(work, database.TEST)
+    expect(
+        f"a test gives its cost, and a job with no measure gives none: {found}",
+        found == {("default", "test_a"): database.Cost(1.234, 2.5, 2048)},
+    )
+    later = [replace(unit, seconds=4.0), replace(unit, peak_kb=7, attempt=1)]
+    database.add_jobs(work / "logs" / "run-000003", "default", later)
+    found = database.job_costs(work, database.COMPILE)
+    expect(
+        f"a later run replaces the cost, and so does a second attempt: {found}",
+        found == {("default", "a.o"): database.Cost(3.0, 2.5, 7)},
+    )
+    database.add_rounds(work, [record_of(2 + database.KEPT_COST_RUNS)])
+    expect(
+        "the cost of a job that did not run for a long time goes",
+        rows_of(work, "SELECT run, count(*) FROM costs GROUP BY run") == [(3, 1)],
+    )
+
+
 def machine_cases(expect: testing.Expect, work: Path) -> None:
     """Hold the facts of the hosts of a run, a host with a new kernel, and a file that lacks the tables of the facts."""
     near = replace(machine.read_machine(), host="near", kernel="1.0")
@@ -346,8 +379,8 @@ def main(argv: list[str]) -> int:
 
     def in_scratch(expect: testing.Expect) -> None:
         """Run the groups."""
-        groups = (round_cases, job_cases, machine_cases, limit_cases, writer_cases, error_cases, aside_cases)
-        for group in (*groups, damage_cases):
+        groups = (round_cases, job_cases, cost_cases, machine_cases, limit_cases, writer_cases, error_cases)
+        for group in (*groups, aside_cases, damage_cases):
             with tempfile.TemporaryDirectory(prefix="test-database-") as scratch:
                 group(expect, Path(scratch))
 

@@ -1,6 +1,6 @@
 """loop farm — the near process of the farm, which gives each compile of a build its place (assay.loop.farm).
 
-usage: loop farm --tree TREE --socket SOCKET --lock LOCK [--host HOST]
+usage: loop farm --tree TREE --socket SOCKET --lock LOCK [--host HOST] [--builds BUILDS]
 
 The text of assay.loop.farm gives the rules of the farm.  This module holds the process that serves the compiles of a
 build, and the session of the gate that starts it.  It is apart from that module, because each compile imports that one
@@ -22,13 +22,13 @@ import shlex
 import subprocess
 import sys
 import time
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import asdict
 from pathlib import Path
 from typing import NamedTuple
 
 from assay.core import meter
-from assay.loop import balance, desk, farm, heavy, machine
+from assay.loop import balance, database, desk, farm, heavy, machine
 from assay.loop.farm import FarmError, Head
 
 # The folder of the two files that the event loop writes, on a file system in memory (status_file()).
@@ -65,9 +65,8 @@ SSH_OPTIONS = ("BatchMode=yes", "ConnectTimeout=10", "ServerAliveInterval=15", "
 OWN_HOST = "-"
 OWN_SUFFIX = "-far"
 # The suffix of the file of the near host that holds the token of the last session and the state of each sent file (the
-# inputs between two sessions), and that of the file with the cost of each compile (assay.loop.desk).
+# inputs between two sessions).
 STATE_SUFFIX = ".state"
-COSTS_SUFFIX = ".costs"
 # The most different reasons of a second run that the farm keeps for its last line.
 REASONS = 40
 # The most seconds that the far process can need for one answer other than a compile.  It answers in sequence, so the
@@ -163,10 +162,19 @@ class Rounds[Item, Answer]:
 class Near:
     """The near process of the farm: the connection to the far host, the inputs and the places."""
 
-    def __init__(self, host: str, tree: str, socket_path: str, read_mb: Callable[[], float], lock: str) -> None:
+    def __init__(
+        self,
+        host: str,
+        tree: str,
+        socket_path: str,
+        read_mb: Callable[[], float],
+        lock: str,
+        known: Mapping[str, tuple[int, float]] | None = None,
+    ) -> None:
         """Hold the far host or "" for none, the tree, the files between two sessions and a reader of the free memory.
 
-        `lock` is the path of the lock file of the tree on the far host (the equal inputs of assay.loop.farm).
+        `lock` is the path of the lock file of the tree on the far host (the equal inputs of assay.loop.farm).  `known`
+        has the cost of each compile of the last sessions (known_costs()).
         """
         from assay.core import proc
 
@@ -176,7 +184,7 @@ class Near:
         near_spare_mb = near_mb * desk.SPARE_PART
         near = desk.Seats(proc.DEFAULT_JOBS, int(near_mb * desk.PEAK_PART), near_spare_mb, desk.paced(read_mb))
         self.far_free_mb = 0
-        self.desk = desk.Desk(near, desk.Costs(socket_path + COSTS_SUFFIX))
+        self.desk = desk.Desk(near, desk.Costs(known))
         self.starved = heavy.Starved()
         near.other_tasks = desk.paced(self.other_work)
         # A test gives OWN_HOST in place of a host.  The far process then runs on this host, with a tree of its own.
@@ -273,12 +281,11 @@ class Near:
         await asyncio.gather(*(self.scans.ask(build) for build in sorted({"", *self.inputs.listed})))
 
     async def close(self) -> None:
-        """Keep the costs, and keep the state of the inputs on the two hosts for the next session.
+        """Keep the state of the inputs on the two hosts for the next session.
 
         An error of the connection keeps no state, and the next session then sends each input again.  A scan holds the
         states of files that did not go out yet, so the function waits for its end (the equal inputs).
         """
-        self.desk.costs.save()
         token = os.urandom(16).hex()
         with contextlib.suppress(FarmError, OSError, TimeoutError):
             async with asyncio.timeout(ANSWER_S), self.scans.turn:
@@ -700,7 +707,28 @@ def held_gb(socket_path: str) -> Callable[[], float]:
     return lambda: desk_load(socket_path)[1] * HELD_PART * (1 << 20) / 1e9
 
 
-async def run_near(host: str, tree: str, socket_path: str, lock: str) -> int:
+def known_costs(work: Path, tree: str, builds: Mapping[str, str]) -> dict[str, tuple[int, float]]:
+    """Return the peak in MB and the CPU time of the last run of each compile, by its name (farm.job_name()).
+
+    `builds` has the build directory of each configuration, because the database names a compile by its configuration.
+    With no database, the result is empty.  An error of the database also gives no cost, and it writes one line.  Each
+    compile of the round then counts with the preset cost.
+    """
+    if not (work / database.FILE_NAME).exists():
+        return {}
+    try:
+        costs = database.job_costs(work, database.COMPILE, database.FIXTURE)
+    except database.DatabaseError as problem:
+        print(f"loop farm: the cost of no compile is known, because {problem}", file=sys.stderr, flush=True)
+        return {}
+    return {
+        os.path.join(tree, builds[configuration], name): (cost.peak_kb >> 10, cost.cpu_seconds)
+        for (configuration, name), cost in costs.items()
+        if configuration in builds
+    }
+
+
+async def run_near(host: str, tree: str, socket_path: str, lock: str, builds: Mapping[str, str]) -> int:
     """Serve the compiles of a tree until the standard input ends, and write the count of each place.
 
     The line "ready" goes to the standard output when a compile can ask the socket.  The connection to the far host
@@ -717,7 +745,9 @@ async def run_near(host: str, tree: str, socket_path: str, lock: str) -> int:
     _, most = resource.getrlimit(resource.RLIMIT_NOFILE)
     resource.setrlimit(resource.RLIMIT_NOFILE, (most, most))
     asyncio.get_running_loop().set_default_executor(concurrent.futures.ThreadPoolExecutor(FILE_THREADS))
-    near = Near(host, os.path.realpath(tree), socket_path, read_mb, lock)
+    real = os.path.realpath(tree)
+    known = known_costs(Path(socket_path).parent, real, builds)
+    near = Near(host, real, socket_path, read_mb, lock, known)
     with contextlib.suppress(FileNotFoundError):
         os.unlink(socket_path)
     server = await asyncio.start_unix_server(near.serve, socket_path, limit=1 << 26, backlog=1024)
@@ -738,7 +768,8 @@ async def run_near(host: str, tree: str, socket_path: str, lock: str) -> int:
     await near.close()
     with contextlib.suppress(OSError):
         desk.write_marshalled(str(status_file(socket_path, COMPILES_SUFFIX)), await near.record())
-    ended = {**near.counts, "problem": near.problem, "reasons": near.reasons, "use": asdict(table.close())}
+    ended = {**near.counts, "known_costs": len(known), "problem": near.problem, "reasons": near.reasons}
+    ended["use"] = asdict(table.close())
     print(json.dumps(ended), flush=True)
     with contextlib.suppress(FileNotFoundError):
         os.unlink(socket_path)
@@ -766,6 +797,7 @@ def session(
     say: Callable[[str], None],
     end: Callable[[Head], object] = lambda _: None,
     lock: Path | None = None,
+    builds: Mapping[str, str] | None = None,
 ) -> Iterator[dict[str, str]]:
     """Run the near process for the block, and give the variables that send the compiles of the block to the farm.
 
@@ -774,12 +806,13 @@ def session(
     counts of the near process at the end, and no call when that process gave none.  The table of the balance is there
     until `end` returns.  The name of the tree is a part of the name of the socket, so two checks in different trees of
     one work directory have a socket and a state each.  `lock` is the lock file that a gate of the far host holds while
-    it uses the tree, and the preset one is TREE.lock.
+    it uses the tree, and the preset one is TREE.lock.  `builds` has the build directory of each configuration, from
+    which the near process finds the cost of each compile in the database of the work directory (known_costs()).
     """
     path = work / f"{tree.name}-{SOCKET_NAME}"
     loop = str(Path(__file__).resolve().parents[2] / "bin" / "loop")
     words = [*scope_words(), sys.executable, loop, "farm", f"--host={host}", "--tree", str(tree), "--socket", str(path)]
-    words += ["--lock", str(lock or f"{tree}.lock")]
+    words += ["--lock", str(lock or f"{tree}.lock"), "--builds", json.dumps(dict(builds or {}))]
     title = f"the farm on {host}" if host else "the farm with no far host"
     environment = {name: value for name, value in os.environ.items() if name != farm.SOCKET_ENV}
     try:
@@ -825,8 +858,10 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--tree", metavar="TREE", required=True, help="the tree, which has the same path on each host")
     parser.add_argument("--socket", metavar="SOCKET", required=True, help="the socket that each compile asks")
     parser.add_argument("--lock", metavar="LOCK", required=True, help="the lock file of the tree on the far host")
+    text = "the build directory of each configuration, as an object of JSON"
+    parser.add_argument("--builds", metavar="BUILDS", type=json.loads, default={}, help=text)
     options = parser.parse_args(argv)
-    status = asyncio.run(run_near(options.host, options.tree, options.socket, options.lock))
+    status = asyncio.run(run_near(options.host, options.tree, options.socket, options.lock, options.builds))
     # A thread that reads the standard input can stay, so the process ends with no wait for it.
     sys.stdout.flush()
     os._exit(status)

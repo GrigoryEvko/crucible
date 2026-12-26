@@ -3,12 +3,12 @@
 The near process of the farm (assay.loop.farm) asks the desk for a place for each compile of each build.
 
 Costs
-    The desk keeps the peak memory and the CPU time of each compile, also between two sessions (Costs).  A compile
-    that it does not know counts with the cost of its neighbors: USUAL_PART of the known compiles of its folder cost at
-    most that much (usual_costs()).  It counts with UNKNOWN_PEAK_MB and UNKNOWN_CPU_S at least, also in a folder with
-    no known compile.  A compile that starts too early holds a place, and one that starts too late holds the end of the
-    round.  The first round after a split of two benches on 2026-12-26 had 15 such units.  Each one counted with 60 s
-    and needed up to 137 s.
+    The desk keeps the peak memory and the CPU time of each compile (Costs).  Between two sessions, the database of the
+    gate keeps them (job_costs() of assay.loop.database).  A compile that the desk does not know counts with the cost
+    of its neighbors: USUAL_PART of the known compiles of its folder cost at most that much (usual_costs()).  It counts
+    with UNKNOWN_PEAK_MB and UNKNOWN_CPU_S at least, also in a folder with no known compile.  A compile that starts too
+    early holds a place, and one that starts too late holds the end of the round.  The first round after a split of two
+    benches on 2026-12-26 had 15 such units.  Each one counted with 60 s and needed up to 137 s.
 
 Memory
     A host takes a compile while the sum of the peaks there stays below its budget (Seats).  A compile with a peak
@@ -122,8 +122,6 @@ LONG_S = 60.0
 LEAST_PART = 1 / 16
 # The most small compiles of one build that wait and lend their slots (the wait).
 MOST_LENT = 60
-# The most compiles whose cost the desk keeps.  A full round has about 14,000 of them.
-KEPT_COSTS = 50_000
 # The seconds of the steps after each build, and those of a build that the table does not name (the order).  The numbers
 # come from a full round of the gate on two hosts on 2026-12-26.  FIXTURES stands for the fixtures of each build.
 FIXTURES = "fixtures"
@@ -178,12 +176,9 @@ class Costs:
     `usual` holds the cost of a new compile of each folder, from the compiles of the last sessions.
     """
 
-    def __init__(self, path: str) -> None:
-        """Read the costs of the last sessions from their file, or start with none."""
-        self.path = path
-        self.known: dict[str, tuple[int, float]] = {}
-        with contextlib.suppress(OSError, ValueError, EOFError, TypeError), open(path, "rb") as handle:
-            self.known = dict(marshal.load(handle))
+    def __init__(self, known: Mapping[str, tuple[int, float]] | None = None) -> None:
+        """Hold the costs of the last sessions, or none."""
+        self.known = dict(known or {})
         self.usual = usual_costs(self.known)
 
     def of(self, name: str) -> tuple[int, float]:
@@ -195,14 +190,8 @@ class Costs:
         return 0 if self.of(name)[1] > LONG_S else COMPILE_NICE
 
     def note(self, name: str, peak_kb: int, cpu_s: float) -> None:
-        """Hold the cost of a compile that ended.  The compiles of the last sessions stand last in the order."""
-        self.known.pop(name, None)
+        """Hold the cost of a compile that ended."""
         self.known[name] = (peak_kb >> 10, cpu_s)
-
-    def save(self) -> None:
-        """Write the last KEPT_COSTS costs to the file."""
-        with contextlib.suppress(OSError):
-            write_marshalled(self.path, list(self.known.items())[-KEPT_COSTS:])
 
 
 def paced(read: Callable[[], float], now: Callable[[], float] = time.monotonic) -> Callable[[], float]:

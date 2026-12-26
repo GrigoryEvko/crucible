@@ -2768,9 +2768,9 @@ def compile_job_cases(expect: testing.Expect) -> None:
     """Hold the jobs of the database that the compiles of a round give."""
     unit = "test/CMakeFiles/test_a.dir/a.cpp.o"
     compiles = [
-        farm_near.Compile(f"/work/tree/build/{unit}.d", False, True, 1, 2.0, 1.5, 300),
-        farm_near.Compile(f"/work/tree/build/{unit}.d", False, False, 0, 4.0, 3.5, 400),
-        farm_near.Compile(f"/work/tree/build-tsan/{unit}.d", False, True, 0, 6.0, 5.5, 500),
+        farm_near.Compile(f"/work/tree/build/{unit}", False, True, 1, 2.0, 1.5, 300),
+        farm_near.Compile(f"/work/tree/build/{unit}", False, False, 0, 4.0, 3.5, 400),
+        farm_near.Compile(f"/work/tree/build-tsan/{unit}", False, True, 0, 6.0, 5.5, 500),
         farm_near.Compile("/work/tree/build/neg-compile/neg_a/neg_a.o", True, False, 1, 1.0, 0.5, 200),
     ]
     jobs = gate.compile_jobs(Path("/work/tree"), compiles, "near", "far")

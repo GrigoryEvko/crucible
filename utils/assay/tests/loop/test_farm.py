@@ -10,6 +10,7 @@ result from an old input must not come back, and a compile that the far host can
 
 import asyncio
 import contextlib
+import io
 import math
 import os
 import socket
@@ -22,7 +23,7 @@ from unittest import mock
 
 from assay.core import jobserver, meter, paths, testing
 from assay.guard.engines.plugin import runner as plugin_runner
-from assay.loop import desk, farm, farm_near, gate, heavy, machine
+from assay.loop import database, desk, farm, farm_near, gate, heavy, machine
 from assay.readers import sections
 
 # The peak memory in KiB that each compile of a case here gives, and its cost as the desk keeps it: MB and seconds.
@@ -338,6 +339,39 @@ def order_cases(expect: testing.Expect) -> None:
         expect("a command names its include folders", folders == ["/build/one", "/build/two", "/three"])
 
 
+def known_cost_cases(expect: testing.Expect) -> None:
+    """Hold the costs that the farm finds in the database of the gate: their names, a compile with an error, no table."""
+    builds = {"default": "build"}
+    with planted_tree() as (tree, work):
+        near = farm_near.Near("", str(tree), str(work / "no-socket"), lambda: 1000.0, f"{tree}.lock")
+        for output, exit_code in (("a.o", 0), ("bad.o", 1)):
+            job = {"directory": str(tree / "build"), "outputs": [f"{output}.d", output], "expects_error": False}
+            near.note(job, False, exit_code, 2.0, HERE_COST[1], HERE_PEAK_KB)
+        jobs = gate.compile_jobs(tree, near.ended, "near", "far")
+        for configuration, items in jobs.items():
+            database.add_jobs(work / "logs" / "run-000001", configuration, items)
+        database.add_jobs(work / "logs" / "run-000001", "other", jobs["default"])
+        name = farm.job_name({"directory": str(tree / "build"), "outputs": ["a.o.d", "a.o"]})
+        found = farm_near.known_costs(work, str(tree), builds)
+        expect(
+            f"the next session knows the cost of a good compile of a configuration that it builds: {found}",
+            found == {name: HERE_COST} and near.desk.costs.known == found,
+        )
+        lines: list[str] = []
+        with farm_near.session("", tree, work, lines.append, builds=builds):
+            pass
+        expect(f"the near process reads the costs at its start: {lines[-1]}", '"known_costs": 1' in lines[-1])
+        with database.writing(work) as connection:
+            connection.execute("DROP TABLE costs")
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            found = farm_near.known_costs(work, str(tree), builds)
+        expect(
+            f"a database with no table of the costs gives no cost and one line: {said.getvalue()}",
+            found == {} and said.getvalue().count("\n") == 1 and "no such table" in said.getvalue(),
+        )
+
+
 def place_cases(expect: testing.Expect) -> None:
     """Hold the slot of a far compile, the compiles with no farm, and the file that names the far host."""
     with planted_tree() as (tree, work):
@@ -350,13 +384,7 @@ def place_cases(expect: testing.Expect) -> None:
             expect("with no far host, a compile gets its place here", compiled(tree, handed, words) is None)
             compiled(tree, handed, compile_words(tree, "bad.cpp", "bad.o"), here_exit=1)
         expect(f"the last line counts the compiles: {lines[-1]}", '"here": 2' in lines[-1])
-        costs = desk.Costs(str(work / f"tree-{farm_near.SOCKET_NAME}{farm_near.COSTS_SUFFIX}"))
-        good, bad = (
-            costs.known.get(farm.job_name({"directory": str(tree / "build"), "outputs": [name]}))
-            for name in ("a.o", "bad.o")
-        )
-        expect(f"the farm keeps the cost of a compile here for the next session: {good}", good == HERE_COST)
-        expect("the farm keeps no cost of a compile with an error, which can end early", bad is None)
+        expect("a work directory with no database gives no cost", '"known_costs": 0' in lines[-1])
         expect("a work directory with no file names no far host", farm_near.configured_host(work) == "")
         (work / farm_near.HOST_FILE).write_text("far-host  a comment\n", encoding="utf-8")
         expect("the first word of the file names the far host", farm_near.configured_host(work) == "far-host")
@@ -528,5 +556,5 @@ def main(argv: list[str]) -> int:
     replies = (reply_cases, record_cases)
     inputs = (*replies, input_cases, start_cases, error_cases, report_cases, plugin_cases, round_cases, order_cases)
     # The other cases change the priority of this process, so its case comes first.
-    groups = (priority_cases, load_cases, *inputs, preload_cases, place_cases, wait_cases, gate_cases)
+    groups = (priority_cases, load_cases, *inputs, preload_cases, known_cost_cases, place_cases, wait_cases, gate_cases)
     return testing.run(__name__.removeprefix("assay."), argv, groups)

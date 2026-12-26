@@ -1,6 +1,6 @@
 """farm — run single compiles of a build on this host or on a second host: the rules, one compile, and the far host.
 
-usage: loop farm --tree TREE --socket SOCKET --lock LOCK [--host HOST]  (the near process, assay.loop.farm_near)
+usage: loop farm --tree TREE --socket SOCKET --lock LOCK [--host HOST] [--builds BUILDS]  (assay.loop.farm_near)
        python3 farm.py far TREE LOCK    (on the far host, the far process)
        python3 -S farm.py one TREE      (on the far host, one compile)
        python3 -S farm.py state TREE SCOPE      (on the far host, the state of the inputs of one build)
@@ -603,7 +603,8 @@ def plugin_files(command: Sequence[str]) -> list[str]:
 def job_name(job: Head) -> str:
     """Return the name of a compile for its peak memory: its directory with its first output, or with its source."""
     named = job["outputs"] or [word for word in job["command"] if str(word).endswith(INPUT_SUFFIXES)] or [""]
-    return os.path.join(str(job["directory"]), str(named[0]))
+    # The first output of a compile of a build is its dependency file, such as a.cpp.o.d.
+    return os.path.join(str(job["directory"]), str(named[0])).removesuffix(".d")
 
 
 def lent_slot() -> contextlib.AbstractContextManager[None]:

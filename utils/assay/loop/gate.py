@@ -2398,6 +2398,12 @@ def build_directory(tree: Path, configuration: Configuration) -> Path:
     return tree / configuration.build
 
 
+def build_directories() -> dict[str, str]:
+    """Return the build directory of each configuration of the gate, by the name of the configuration."""
+    vessel = [VESSEL_CONFIGURATION] if VESSEL_CONFIGURATION is not None else []
+    return {item.name: item.build for item in (*CONFIGURATIONS, *vessel)}
+
+
 def compile_jobs(
     tree: Path, compiles: Sequence[farm_near.Compile], near: str, far: str
 ) -> dict[str, list[database.Job]]:
@@ -2406,15 +2412,14 @@ def compile_jobs(
     `near` and `far` are the names of the hosts.  The name of a job is the path of its output in the build directory.
     Its result is its exit, because a fixture must fail.  Complexity: linear in the compiles.
     """
-    vessel = [VESSEL_CONFIGURATION] if VESSEL_CONFIGURATION is not None else []
-    names = {item.build: item.name for item in (*CONFIGURATIONS, *vessel)}
+    names = {build: name for name, build in build_directories().items()}
     attempts: Counter[str] = Counter()
     found: defaultdict[str, list[database.Job]] = defaultdict(list)
     for item in compiles:
         build, _, name = os.path.relpath(item.name, tree).partition(os.sep)
         kind = database.FIXTURE if item.is_fixture else database.COMPILE
         host, result, attempt = far if item.is_far else near, f"exit {item.exit_code}", attempts[item.name]
-        job = database.Job(kind, name.removesuffix(".d"), host, item.wall_s, result, item.cpu_s, item.peak_kb, attempt)
+        job = database.Job(kind, name, host, item.wall_s, result, item.cpu_s, item.peak_kb, attempt)
         found[names.get(build, build)].append(job)
         attempts[item.name] += 1
     return found
@@ -2928,7 +2933,8 @@ class Gate:
                 shutil.copyfile(table, self.logs / balance.FILE_NAME)
             self.note_compiles(socket_path, host)
 
-        with farm_near.session(host, self.tree, self.work, say, keep, self.work / lane_lock(self.tree.name)) as handed:
+        lock = self.work / lane_lock(self.tree.name)
+        with farm_near.session(host, self.tree, self.work, say, keep, lock, build_directories()) as handed:
             verdict = self.check_with(candidate, is_retry, handed)
         if "use" not in ended:
             return verdict
