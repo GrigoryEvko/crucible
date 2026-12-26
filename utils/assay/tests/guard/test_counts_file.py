@@ -26,16 +26,19 @@ def file_cases(expect: testing.Expect) -> None:
     with tempfile.TemporaryDirectory(prefix="counts-file-") as work_text:
         folder = Path(work_text)
         path = counts_file.path_of(folder, "quarantine")
-        stored = counts_file.StoredCounts("quarantine", "default", {KEY_A: 2, KEY_B: 1, GONE: 0}, 7)
+        stored = counts_file.StoredCounts("quarantine", "default", {KEY_A: 2, KEY_B: 1, GONE: 0}, 7, ("one", "two"))
         counts_file.written(path, stored)
         read = counts_file.read(path, "quarantine")
         value = json.loads(path.read_text(encoding="utf-8"))
         rows = value["counts"]
         plain = folder / "plain.json"
-        plain.write_text(json.dumps({key: part for key, part in value.items() if key != "units"}), encoding="utf-8")
+        kept = {key: part for key, part in value.items() if key not in ("units", "targets")}
+        plain.write_text(json.dumps(kept), encoding="utf-8")
+        bare = counts_file.read(plain, "quarantine")
         expect(
-            "a counts file keeps the number of its units, and a file with no number gives 0",
-            read.units == 7 and counts_file.read(plain, "quarantine").units == 0,
+            "a counts file keeps the number of its units and its targets, and a file with none gives 0 and all targets",
+            (read.units, read.targets) == (7, ("one", "two"))
+            and (bare.units, bare.targets) == (0, counts_file.ALL_TARGETS),
         )
         expect(
             f"a counts file reads back with its configuration and each count above 0, in sorted rows: {rows}",

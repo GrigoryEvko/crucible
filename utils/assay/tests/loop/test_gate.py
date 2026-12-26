@@ -343,6 +343,7 @@ sys.exit(1 if "fail" in statuses.values() or mode == "late" else 0)
 # and whether FILE is there to written.txt of each build, and with a build of the mode ghost it exits 1, as a refusal
 # of a row that the change writes and no build gives.  `write` of alloc-memory or alloc-work copies the file
 # alloc-memory.txt or alloc-work.txt of its build to the ledger, and exits 1 for a file with the word fails.
+# A check with --counts-out DIR writes DIR/RULE.json.
 # The planted `loop test` writes the checked counts of its build, as guard_plugin does.  It and each `write` of door-unit
 # write into checked.txt of the build if the folder of these counts is there, and `write` also if its words name them.
 UTILS_MARK = "@UTILS@"
@@ -361,6 +362,10 @@ if words[0] == "check":
     with open(build / "checks.txt", "a", encoding="utf-8") as handle:
         handle.write(f"{words[2]} {os.environ.get('CRUCIBLE_CHANGE_BASE', '-')}\\n")
     mode = (build / "mode.txt").read_text().strip() if (build / "mode.txt").is_file() else ""
+    if "--counts-out" in words:
+        folder = pathlib.Path(words[words.index("--counts-out") + 1])
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{words[2]}.json").write_text("{}")
     if "--target" in words:
         targets = [words[index + 1] for index, word in enumerate(words) if word == "--target"]
         with open(build / "targets.txt", "a", encoding="utf-8") as handle:
@@ -3909,7 +3914,16 @@ def vessel_check_cases(expect: testing.Expect) -> None:
             candidate = gate.Candidate(head, moded, (script,))
             return testing.captured(lambda: replace(planted, vessel=vessel).check(candidate, False))
 
+        counts = build / counts_file.CHECKED_FOLDER
+        counts.mkdir(parents=True, exist_ok=True)
+        (counts / "of-an-earlier-round.json").write_text("{}", encoding="utf-8")
         clean, printed = checked("clean")
+        kept = sorted(path.stem for path in counts.iterdir())
+        expect(
+            f"each check of the vessel writes the counts of its rule for the reduce, and none of an earlier round stays: "
+            f"{kept}",
+            "quarantine" in kept and "of-an-earlier-round" not in kept,
+        )
         read = (build / "targets.txt").read_text(encoding="utf-8") if (build / "targets.txt").is_file() else ""
         targets = " ".join(gate.VESSEL_TARGETS)
         checked_lines = sorted(read.splitlines())

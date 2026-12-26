@@ -603,6 +603,13 @@ Checked counts
     record.  A build with no such file, such as one whose round did not
     select guard_plugin, gets the read of its objects.
 
+    A parse build and the vessel build run no guard_plugin.  Their checks
+    read the same objects as the reduce, so each check writes the counts
+    file of its rule into that folder (Step.checked()).  A counts file names
+    its targets, and the reduce takes it only for the same targets.  Without
+    these files, the reduce of each rule read the vessel objects again at
+    the end of the round, when no other work was left.
+
 Written rows
     A reduce lowers each row to the largest count of its key, and a row of
     a key that no build gives falls to 0, so the reduce removes it.  A stale
@@ -3552,16 +3559,21 @@ class Step:
 
         With targets, each rule reads the objects or the libraries of the targets in place of all (`guard check
         --target`), and the exit 77 is a problem too: the build made the targets, so a rule that does not apply reads
-        no object of them.
+        no object of them.  The checks of a parse build and those with targets write the counts of the build, because
+        no test guard_plugin does it there (the checked counts).
         """
         build = build_directory(self.gate.tree, configuration)
-        target_words = [word for target in targets for word in ("--target", target)]
+        words = [word for target in targets for word in ("--target", target)]
+        if configuration.is_parse or targets:
+            counts = build / counts_file.CHECKED_FOLDER
+            shutil.rmtree(counts, ignore_errors=True)
+            words += ["--counts-out", str(counts)]
         passed = (ExitCode.OK,) if targets else (ExitCode.OK, ExitCode.SKIPPED)
 
         def check_one(rule: str) -> str | None:
             """Run the check of one rule, and give its problem or None."""
             log = log_name(configuration, f"check-{rule}.log", is_again)
-            command = [*self.gate.master("guard"), "check", "--rule", rule, "--build-dir", str(build), *target_words]
+            command = [*self.gate.master("guard"), "check", "--rule", rule, "--build-dir", str(build), *words]
             status = self.run_logged(command, log, share, proc.TOOL_S)
             if status in passed:
                 return None

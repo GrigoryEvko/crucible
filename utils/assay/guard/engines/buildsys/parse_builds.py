@@ -18,6 +18,8 @@ Rule
       4. The rules of COUNTED_RULES judge the reports of the parse build
          (assay.guard.engines.plugin.runner).  Each rule that refuses the
          parse build, or that does not apply to it, gives the error counted.
+    Steps 3 and 4 of the parse builds run at the same time, because the test
+    of the rule is the last one of a round of the landing gate.
     When no preset has a configured parse build, the rule does not apply.
     The rule reads no change and no history of the tree, and it does not
     read the build of --build-dir.  `loop test` runs `loop syntax` on each
@@ -42,9 +44,9 @@ import io
 from pathlib import Path
 
 from assay.core import configuration as build_config
+from assay.core import jobserver, testing
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
-from assay.core import testing
 from assay.guard.engines.buildsys import planted
 from assay.guard.engines.buildsys.runner import BuildContext
 from assay.guard.engines.meta import runner as meta_runner
@@ -103,13 +105,14 @@ def judged_build(context: BuildContext, preset: str, build: Path) -> list[check_
 
 
 def findings(context: BuildContext) -> list[check_report.Finding]:
-    """Give the findings of the rule on each parse build of the presets of the tree.
+    """Give the findings of the rule on each parse build of the presets of the tree, each build in a child of its own.
 
     Raises:
         NotApplicable: If no preset of PARSE_PRESETS has a configured parse build, and no preset has an error
+        ChildFailed: If the child of a build gives no findings
     """
     found: list[check_report.Finding] = []
-    judged = 0
+    configured: list[tuple[str, Path]] = []
     for preset in syntax.PARSE_PRESETS:
         try:
             build = syntax.build_directory(context.root, preset)
@@ -123,9 +126,10 @@ def findings(context: BuildContext) -> list[check_report.Finding]:
                 f"it with `cmake --preset {preset}` in {context.root}"
             )
             continue
-        judged += 1
-        found += judged_build(context, preset, build)
-    if not judged and not found:
+        configured.append((preset, build))
+    for findings_of_build in jobserver.each_forked(lambda item: judged_build(context, *item), configured):
+        found += findings_of_build
+    if not configured and not found:
         raise meta_runner.NotApplicable(f"no preset of {', '.join(syntax.PARSE_PRESETS)} has a configured parse build")
     return found
 

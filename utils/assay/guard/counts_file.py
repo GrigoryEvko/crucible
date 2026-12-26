@@ -5,22 +5,24 @@ The file
     of the engine plugin in one build, as the write of the ledger counts them
     (rule_counts() of assay.guard.engines.plugin.runner).  It is JSON:
 
-        {"format": 1, "rule": RULE, "configuration": NAME, "units": N,
-         "counts": [[PATH, KIND, ENTITY, COUNT], ...]}
+        {"format": 1, "rule": RULE, "configuration": NAME, "targets": [TARGET, ...],
+         "units": N, "counts": [[PATH, KIND, ENTITY, COUNT], ...]}
 
-    NAME is the configuration of the build (assay.core.configuration), and N
-    is the number of the units whose findings the counts hold.  A file with no
-    number gives 0.  The file holds no commit, because a guard reads no git
-    history (the rule determinism).  The landing gate keeps the files of a
-    round with the commit of that round.  The rows are sorted, so two files of
-    the same counts have the same bytes.
+    NAME is the configuration of the build (assay.core.configuration).  The
+    counts hold the findings of the objects of each TARGET, and N is the
+    number of these units.  A file with no number gives 0, and one with no
+    target names ALL_TARGETS.  The file holds no commit, because a guard reads
+    no git history (the rule determinism).  The landing gate keeps the files
+    of a round with the commit of that round.  The rows are sorted, so two
+    files of the same counts have the same bytes.
     `guard check --counts-out DIR` writes DIR/RULE.json for each counted rule
     that it runs, from the read of its check.  `guard write --counts FILE`
     reads such files as the counts of more builds of a reduce (the stored
     counts of assay.guard.engines.plugin.runner).
 
     The test guard_plugin writes the files of its build into the folder
-    CHECKED_FOLDER of the build.  `guard write --checked-counts` reads them
+    CHECKED_FOLDER of the build, and the landing gate does it for a build
+    with no such test.  `guard write --checked-counts` reads them
     in place of the objects of the build (the checked counts of the runner).
 
 `guard selftest tests.guard.test_counts_file` does a test of the module.
@@ -39,6 +41,8 @@ SUFFIX = ".json"
 # The folder of a build with the counts that its last check wrote.  test/CMakeLists.txt gives it to the test
 # guard_plugin.
 CHECKED_FOLDER = "guard-counts"
+# The targets of a check that reads each object of its build.
+ALL_TARGETS = ("all",)
 
 
 class CountsError(ValueError):
@@ -47,12 +51,14 @@ class CountsError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class StoredCounts:
-    """The counts of one rule in one build: the configuration, the count of each key and the number of the units."""
+    """The counts of one rule in one build: the configuration, the count of each key, the number of the units and the
+    targets of these units."""
 
     rule: str
     configuration: str
     counts: Mapping[rule_ledger.Key, int]
     units: int = 0
+    targets: tuple[str, ...] = ALL_TARGETS
 
 
 def path_of(directory: Path, rule_id: str) -> Path:
@@ -71,6 +77,7 @@ def written(path: Path, stored: StoredCounts) -> None:
         "format": FORMAT,
         "rule": stored.rule,
         "configuration": stored.configuration,
+        "targets": list(stored.targets),
         "units": stored.units,
         "counts": rows,
     }
@@ -94,7 +101,8 @@ def read(path: Path, rule_id: str) -> StoredCounts:
             rule_ledger.Key(str(path_text), str(kind), str(entity)): int(count)
             for path_text, kind, entity, count in value["counts"]
         }
-        return StoredCounts(rule_id, str(value["configuration"]), counts, int(value.get("units", 0)))
+        targets = tuple(str(target) for target in value.get("targets", ALL_TARGETS))
+        return StoredCounts(rule_id, str(value["configuration"]), counts, int(value.get("units", 0)), targets)
     except CountsError:
         raise
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as problem:

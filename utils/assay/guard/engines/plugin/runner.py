@@ -89,7 +89,9 @@ Builds at the same time
 Checked counts
     The test guard_plugin reads each object of its build for each rule, and it
     writes the counts files into the folder CHECKED_FOLDER of the build
-    (assay.guard.counts_file).  A write with WriteRequest.has_checked_counts
+    (assay.guard.counts_file).  The landing gate does the same for a parse
+    build and for the vessel targets, which have no such test, and each file
+    names its targets.  A write with WriteRequest.has_checked_counts
     takes these files as the counts of the build, and it reads no object
     (checked_counts()).  The file does not tell that the build is the same
     since the check, so the caller must know that.  The landing gate removes
@@ -763,7 +765,8 @@ def stored_counts(rule: rule_registry.Rule, context: PluginContext, folder: Path
         configuration = build_config.read_configuration(context.build_dir).name if context.build_dir else ""
         # A module whose counts hold more than the objects of the context gives the number of its units.
         units = getattr(meta_runner.rule_module(rule), "units", PluginContext.read_units)(context)
-        counts_file.written(path, counts_file.StoredCounts(rule.id, configuration, counts, units))
+        stored = counts_file.StoredCounts(rule.id, configuration, counts, units, tuple(context.targets))
+        counts_file.written(path, stored)
     except (NotApplicable, BuildError, build_config.ConfigurationError, OSError) as problem:
         path.unlink(missing_ok=True)
         check_report.write_line(f"{rule.id}: no counts file: {problem}")
@@ -794,7 +797,7 @@ def counts_of_build(
         context = context_of(request.root, build)
         context.targets = request.targets_of(build)
         found = counts(context)
-        return counts_file.StoredCounts(rule_id, "", found, context.read_units())
+        return counts_file.StoredCounts(rule_id, "", found, context.read_units(), request.targets_of(build))
     except NotApplicable as reason:
         check_report.write_line(
             f"guard write: the rule {rule_id} does not apply to {build}: {reason}.  The write writes nothing",
@@ -855,10 +858,10 @@ def checked_counts(rule_id: str, request: WriteRequest, build: Path) -> counts_f
     """Return the counts that the check of a build wrote into the build, or None when the write must read the build (the
     checked counts).
 
-    The check reads the target all, so a build with named targets gets its read.  So does a build with no such file,
-    and one with a file of another configuration or a file that does not read.
+    A build with no such file gets its read.  So does one with a file of other targets or of another configuration, or
+    with a file that does not read.
     """
-    if not request.has_checked_counts or request.targets_of(build) != ALL_TARGETS:
+    if not request.has_checked_counts:
         return None
     path = counts_file.path_of(build / counts_file.CHECKED_FOLDER, rule_id)
     if not path.is_file():
@@ -869,7 +872,8 @@ def checked_counts(rule_id: str, request: WriteRequest, build: Path) -> counts_f
     except (counts_file.CountsError, build_config.ConfigurationError) as problem:
         check_report.write_line(f"guard write: the write reads {build}, because {problem}", is_error=True)
         return None
-    return found if found.configuration == name else None
+    is_same = found.configuration == name and found.targets == request.targets_of(build)
+    return found if is_same else None
 
 
 def read_builds(
