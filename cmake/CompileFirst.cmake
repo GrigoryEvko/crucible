@@ -1,35 +1,36 @@
-# cmake/CompileFirst.cmake — Ninja starts the long compiles of the tree first.
+# cmake/CompileFirst.cmake — Ninja starts the long compiles of the tree first, and the longest of them before the others.
 #
 # Of the ready edges of a build, Ninja 1.12 and later start first the edge
 # with the longest chain of edges to a target of the build, and on a tie the
 # edge that comes first in build.ninja.  Ninja does not read the time of a
 # job.  The object of a test has a chain of two edges, the compile and the
-# link, so Ninja starts the objects of the tests in the order of build.ninja.
-# A long compile that comes late in build.ninja then starts late, and with 192
-# jobs it makes the tail of an edit build.
+# link.  The object of a library has a chain of up to eleven, because a
+# library stands behind the libraries that it links, and a tool behind them.
+# So Ninja starts the libraries first and the tests in the order of
+# build.ninja.  A long compile then starts late, and it makes the tail of the
+# build.
 #
-# cmake/compile-first.txt lists the targets with a long compile, one name on
-# each line.  This file gives each listed target one more edge: one
-# stamp command with each listed target as an order-only input.  The objects
-# of a listed test or a listed static library then have a chain of three
-# edges, so Ninja starts them before the objects of the other tests and after
-# the objects of the libraries that a test links, which have longer chains.
-# An object library has no link of its own, so the stamp alone gives its
-# objects a chain of two edges.  A listed object library is an order-only
-# input of a second stamp command, and the first stamp command has that
-# second command as an order-only input.  Its objects then also have a chain
-# of three edges.
+# cmake/compile-first.txt lists the targets with a long compile, each one with
+# a level from 1 to CRUCIBLE_COMPILE_FIRST_LEVELS.  This file makes a chain of
+# stamp commands: one for each level from the highest to the level 1, and then
+# CRUCIBLE_COMPILE_FIRST_END more.  The stamp of a level has as its inputs the
+# objects of the targets of that level and the stamp of the next higher level.
+# It reads the objects and not the programs, because a program waits for each
+# library, and the objects of the libraries would then get the longer chain.
+# An object of the level N has a chain of N + 1 + CRUCIBLE_COMPILE_FIRST_END
+# edges.  So Ninja starts the objects of a higher level before the objects of
+# a lower level, and each listed object before the objects of the libraries.
 #
-# The stamp command runs one time, in a clean build.  An order-only input
-# does not make the stamp out of date, so an edit of a listed target does not
-# run the command again.  In an edit build, Ninja completes the stamp edge
-# with no job when the listed targets complete.
+# A stamp command runs again after a compile of an object of its level or of a
+# higher level.  The chain then costs a few milliseconds for each stamp.
 #
 # A listed name that is not a target of this build, a target outside `all`
 # and a target with no compile are ignored, because a preset can leave out a
-# target, and the stamp must not add a target to `all`.
+# target, and a stamp must not add a target to `all`.
 
 set(CRUCIBLE_COMPILE_FIRST_LIST "${CMAKE_CURRENT_LIST_DIR}/compile-first.txt")
+set(CRUCIBLE_COMPILE_FIRST_LEVELS 4)
+set(CRUCIBLE_COMPILE_FIRST_END 10)
 set_property(DIRECTORY "${CMAKE_SOURCE_DIR}" APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CRUCIBLE_COMPILE_FIRST_LIST}")
 
 # Complexity: linear in the directories, the targets and the rows of the list.
@@ -58,45 +59,45 @@ function(crucible_compile_first)
     endforeach()
   endwhile()
 
+  # The place of a stamp in the chain counts down to 1.  The stamps after the
+  # level 1 have no objects.
+  math(EXPR first_place "${CRUCIBLE_COMPILE_FIRST_LEVELS} + ${CRUCIBLE_COMPILE_FIRST_END}")
+  foreach(place RANGE 1 ${first_place})
+    set(objects_${place} "")
+  endforeach()
   file(STRINGS "${CRUCIBLE_COMPILE_FIRST_LIST}" rows ENCODING UTF-8)
-  set(listed "")
-  set(listed_objects "")
   foreach(row IN LISTS rows)
-    string(STRIP "${row}" row)
     if(row STREQUAL "" OR row MATCHES "^#")
       continue()
     endif()
-    if(NOT row IN_LIST candidates)
-      continue()
+    if(NOT row MATCHES "^([1-${CRUCIBLE_COMPILE_FIRST_LEVELS}]) ([A-Za-z0-9_.+-]+)$")
+      message(FATAL_ERROR
+        "${CRUCIBLE_COMPILE_FIRST_LIST} has the row \"${row}\". Write a level from 1 to "
+        "${CRUCIBLE_COMPILE_FIRST_LEVELS}, one space and the name of a target.")
     endif()
-    get_target_property(type ${row} TYPE)
-    if(type STREQUAL "OBJECT_LIBRARY")
-      list(APPEND listed_objects "${row}")
-    else()
-      list(APPEND listed "${row}")
+    set(target "${CMAKE_MATCH_2}")
+    math(EXPR place "${CMAKE_MATCH_1} + ${CRUCIBLE_COMPILE_FIRST_END}")
+    if(target IN_LIST candidates)
+      list(APPEND objects_${place} "$<TARGET_OBJECTS:${target}>")
     endif()
   endforeach()
-  if(NOT listed AND NOT listed_objects)
-    return()
-  endif()
-  set(stamp "${CMAKE_BINARY_DIR}/compile-first.stamp")
-  add_custom_command(OUTPUT "${stamp}"
-    COMMAND "${CMAKE_COMMAND}" -E touch "${stamp}"
-    COMMENT "Stamp the targets that Ninja compiles first"
-    VERBATIM)
-  add_custom_target(compile_first ALL DEPENDS "${stamp}")
-  if(listed)
-    add_dependencies(compile_first ${listed})
-  endif()
-  if(listed_objects)
-    set(object_stamp "${CMAKE_BINARY_DIR}/compile-first-objects.stamp")
-    add_custom_command(OUTPUT "${object_stamp}"
-      COMMAND "${CMAKE_COMMAND}" -E touch "${object_stamp}"
-      COMMENT "Stamp the object libraries that Ninja compiles first"
+
+  # The chain starts at the highest level that has a target of this build.
+  set(before "")
+  foreach(place RANGE ${first_place} 1 -1)
+    if(NOT objects_${place} AND NOT before)
+      continue()
+    endif()
+    set(stamp "${CMAKE_BINARY_DIR}/compile-first-${place}.stamp")
+    add_custom_command(OUTPUT "${stamp}"
+      COMMAND "${CMAKE_COMMAND}" -E touch "${stamp}"
+      DEPENDS ${objects_${place}} ${before}
+      COMMENT "Stamp the place ${place} of the chain of the objects that Ninja compiles first"
       VERBATIM)
-    add_custom_target(compile_first_objects DEPENDS "${object_stamp}")
-    add_dependencies(compile_first_objects ${listed_objects})
-    add_dependencies(compile_first compile_first_objects)
+    set(before "${stamp}")
+  endforeach()
+  if(before)
+    add_custom_target(compile_first ALL DEPENDS "${before}")
   endif()
 endfunction()
 

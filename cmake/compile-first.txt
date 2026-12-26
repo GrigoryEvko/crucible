@@ -1,133 +1,187 @@
-# cmake/compile-first.txt — the targets with a long compile, one name on each line.
+# cmake/compile-first.txt — the targets with a long compile, one row for each target: LEVEL TARGET.
 #
-# cmake/CompileFirst.cmake gives each target of this list one more edge in the Ninja graph, so
-# Ninja starts its compiles before the compiles of the other tests.  The list changes only the
-# sequence of the compiles of a build, and no rule judges it.  The record OBJECT.cost of the build
-# launcher gives the user instructions of each compile.  Add a target with a long compile, and
-# remove a target when its compiles become short.
-bench_cipher
-bench_ckernel
-bench_concurrent_queues
-bench_concurrent_saturation
-bench_content_hash
-bench_core_strided
-bench_decide_compile_time
-bench_diag_emission
-bench_dispatch
-bench_iteration_detector
-bench_kernel_cache
-bench_merge_consumer
-bench_merkle_dag
-bench_meta_log
-bench_meta_zero
-bench_metalog_session
-bench_mpsc_contention
-bench_no_regression
-bench_observe_metrics_swmr
-bench_perf_loader
-bench_permissioned_session_handle
-bench_permissioned_zero_cost
-bench_phases
-bench_philox
-bench_pipeline_dispatch
-bench_pool_allocator
-bench_record_leaf
-bench_reflect
-bench_region_cache
-bench_replay_engine
-bench_safety
-bench_saturate
-bench_schema_table
-bench_serialize
-bench_simd
-bench_smoke
-bench_spsc_session
-bench_swiss_table
-bench_swmr_session
-bench_thread_scaling
-bench_trace_ring
-crucible_cipher
-crucible_vessel
-crucible_vigil
-fixy
-fuzz_harness_cipher_store
-fuzz_harness_fec
-fuzz_harness_fountain
-fuzz_harness_region
-fuzz_harness_trace_file
-layer_walks_across_headers_0
-layer_walks_across_headers_1
-layer_walks_across_headers_2
-layer_walks_across_headers_3
-prop_checked_arith
-rejections_generated
-test_armed_roster
-test_atom
-test_bench_harness
-test_checked
-test_cipher
-test_cipher_commit_lifetime
-test_cipher_publish_tier
-test_cipher_record_event
-test_cipher_wait
-test_cntp_connection_pool
-test_cntp_fec
-test_cntp_fountain
-test_cntp_path_swap
-test_collision
-test_compute
-test_concurrent_spawn
-test_concurrent_swmr_session
-test_crucible_context
-test_diag
-test_endpoint
-test_federation_protocol
-test_fn
-test_forgeable_proofs
-test_fs
-test_iteration_detector
-test_lattices_bands
-test_merkle_dag
-test_meta_log
-test_meta_log_provision
-test_metalog_session
-test_os_spawn
-test_owned_region
-test_permission_row_roster
-test_pin_event_door
-test_region_cache
-test_registration_seal_race
-test_resnet
-test_row_hash_wrappers
-test_serialize
-test_serialize_release_gate
-test_session_async_channel
-test_session_crash_attack
-test_session_crash_race
-test_session_crash_stop
-test_session_delegation
-test_session_global_attack
-test_session_global_crash
-test_session_handle
-test_session_handle_attacks
-test_session_oracle_fixy_duality
-test_session_oracle_fixy_enroute
-test_session_oracle_fixy_keyed_subtype
-test_session_oracle_fixy_subtype
-test_session_oracle_fixy_wire
-test_session_ownership_attacks
-test_session_projected_value
-test_session_recording
-test_session_rollback
-test_session_subtype
-test_session_subtype_attack
-test_storage_nbytes_simd
-test_topology
-test_trace_loader
-test_trace_ring
-test_trace_ring_pop_batch
-test_versioned_budgeted_attacks
-test_vigil
-test_vigil_dispatch
-test_vit
-test_warden_policy
+# cmake/CompileFirst.cmake gives the objects of a higher level a longer chain of edges in the Ninja
+# graph, so Ninja starts them first, and the compiles of the other tests last.  The list changes
+# only the sequence of the compiles of a build, and no rule judges it.  The record OBJECT.cost of
+# the build launcher gives the instructions of each compile.  The level comes from the longest
+# compile of the target in any configuration of the gate:
+#
+#   4  600 G instructions or more
+#   3  300 G to 600 G
+#   2  150 G to 300 G
+#   1  90 G to 150 G
+#
+# Add a target with a long compile, and remove a target when its compiles become short.
+4 bench_alloc_scaling
+4 bench_core_strided
+4 bench_merge_consumer
+4 bench_thread_scaling
+4 test_core_box_self_node
+4 test_mimic_cpu_kernels
+3 bench_concurrent_queues
+3 bench_core_containers
+3 bench_core_reduce
+3 bench_core_sort
+3 bench_dispatch
+3 bench_fp_elementary
+3 bench_memory
+3 bench_merkle_dag
+3 bench_net_checks
+3 bench_no_regression
+3 bench_parallel_pointwise
+3 bench_perf_loader
+3 bench_permissioned_channel
+3 bench_phases
+3 bench_pool_scaling
+3 bench_record_leaf
+3 bench_reflect
+3 bench_schema_table
+3 bench_session_replay
+3 bench_strided_budget
+3 bench_worker_pool
+3 test_core_sort
+2 bench_alloc_fast_paths
+2 bench_alloc_objects
+2 bench_alloc_owner_lookup
+2 bench_channel_forms
+2 bench_chase_lev_deque
+2 bench_cipher
+2 bench_ckernel
+2 bench_concurrent_saturation
+2 bench_content_hash
+2 bench_core_atomic
+2 bench_core_fma
+2 bench_core_region
+2 bench_core_walk
+2 bench_decide_compile_time
+2 bench_diag_emission
+2 bench_dialog
+2 bench_file_doors
+2 bench_fp_control
+2 bench_host_calibrate
+2 bench_iteration_detector
+2 bench_kernel_cache
+2 bench_keyed_hash
+2 bench_meta_log
+2 bench_meta_zero
+2 bench_metalog_session
+2 bench_mpsc_contention
+2 bench_observe_metrics_swmr
+2 bench_permissioned_session_handle
+2 bench_permissioned_zero_cost
+2 bench_philox
+2 bench_pipeline_dispatch
+2 bench_pool_allocator
+2 bench_region_cache
+2 bench_replay_engine
+2 bench_ring_trips
+2 bench_safety
+2 bench_saturate
+2 bench_serialize
+2 bench_session_log_merge
+2 bench_simd
+2 bench_siphash
+2 bench_smoke
+2 bench_socket_doors
+2 bench_spin_isolation
+2 bench_spin_wake
+2 bench_spsc_session
+2 bench_swiss_table
+2 bench_swmr_session
+2 bench_thread_local_ref
+2 bench_thread_slot
+2 bench_trace_ring
+2 bench_wide_atomic
+2 crucible_cipher
+2 crucible_vessel
+2 crucible_vigil
+2 test_background_thread_run_in_row
+2 test_bench_harness
+2 test_core_elementwise
+2 test_core_product
+2 test_net_reductions_match_parallel
+2 test_parked_lanes_channel
+2 test_pointwise
+2 test_pool_host
+2 test_product_borrow_roster
+2 test_ring_items
+2 test_serialize
+2 test_vigil
+2 test_vigil_dispatch
+1 bench_alloc_cells
+1 bench_alloc_remote_free
+1 bench_barrier
+1 bench_line_interference
+1 bench_sleep_roster
+1 crucible_layout_digest
+1 fuzz_harness_cipher_store
+1 fuzz_harness_region
+1 fuzz_harness_trace_file
+1 fuzz_harness_vessel_entries
+1 hot_frame_probes
+1 layer_sentinel_foundation
+1 layer_walks_across_headers_0
+1 layer_walks_across_headers_1
+1 layer_walks_across_headers_2
+1 layer_walks_across_headers_3
+1 layer_walks_across_headers_4
+1 layer_walks_across_headers_5
+1 layer_walks_across_headers_6
+1 layer_walks_across_headers_7
+1 layer_walks_across_headers_8
+1 layer_walks_across_headers_9
+1 order_kernels_v2
+1 order_kernels_v3
+1 order_kernels_v4
+1 test_alloc_remote
+1 test_build_address_reuse
+1 test_channel_batches
+1 test_channel_close
+1 test_cipher
+1 test_cipher_session_log
+1 test_cntp_fec
+1 test_compute
+1 test_compute_vit
+1 test_concurrent_loop_bits
+1 test_concurrent_parallel_pointwise
+1 test_concurrent_parallel_tree_scan
+1 test_concurrent_rings
+1 test_concurrent_spawn
+1 test_core_protocol
+1 test_core_scan
+1 test_crucible_context
+1 test_end_to_end
+1 test_federation_protocol
+1 test_loop_routes_shards_on_a_host
+1 test_merge_ring
+1 test_merkle_links
+1 test_mlp_trace
+1 test_net_reductions_match
+1 test_os_memory_symbols
+1 test_os_memory_v1
+1 test_os_memory_v2
+1 test_os_memory_v3
+1 test_os_memory_v4
+1 test_parallel_fp_mode
+1 test_pool_spread
+1 test_region_cache
+1 test_region_switch
+1 test_replay_engine
+1 test_resnet
+1 test_ring_items_merge
+1 test_session_handle
+1 test_session_protocol_channel
+1 test_session_rollback
+1 test_shard_bodies_of_a_fixed_loop
+1 test_strided_view
+1 test_trace_loader
+1 test_trace_ring
+1 test_trace_ring_pop_batch
+1 test_transaction_owner
+1 test_vessel_api_typed
+1 test_vessel_c_entries
+1 test_vigil_handles
+1 test_vigil_idle_wait
+1 test_vigil_unrepeated_prefix
+1 test_vit
+1 test_worker_pool
