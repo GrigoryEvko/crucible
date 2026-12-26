@@ -390,23 +390,20 @@ def read_census(
         resolved: dict[str, str] = {}
         stated: set[str] = set()
         for unit, unit_names in zip(units, names_of, strict=True):
-            files: dict[str, None] = {}
-            for name in unit_names:
-                real = resolved.get(name)
-                if real is None:
-                    real = os.path.realpath(name if os.path.isabs(name) else os.path.join(build_dir, name))
-                    resolved[name] = real
-                    if real not in stated:
-                        try:
-                            os.stat(real)
-                            stated.add(real)
-                        except OSError as problem:
-                            raise CensusError(
-                                f"the file {real}, which the compile of {unit.item} read, cannot be "
-                                f"read ({problem}).  Build the tree and run the fixtures again"
-                            ) from None
-                files[real] = None
-            unit.files = list(files)
+            # A build gives more than two million names of about twenty thousand files.  So the loop in Python takes
+            # only each new name, and the built-in types do the rest.
+            for name in sorted(set(unit_names).difference(resolved)):
+                real = resolved[name] = os.path.realpath(os.path.join(build_dir, name))
+                if real not in stated:
+                    try:
+                        os.stat(real)
+                        stated.add(real)
+                    except OSError as problem:
+                        raise CensusError(
+                            f"the file {real}, which the compile of {unit.item} read, cannot be "
+                            f"read ({problem}).  Build the tree and run the fixtures again"
+                        ) from None
+            unit.files = list(dict.fromkeys(map(resolved.__getitem__, unit_names)))
     return Census(build_dir, units)
 
 

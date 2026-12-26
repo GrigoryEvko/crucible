@@ -1285,11 +1285,12 @@ def fixture_problem_cases(expect: testing.Expect, scratch: Scratch) -> None:
     root = Path("/planted")
     unjudged = fixtures.unjudged_findings(
         [
-            ("neg_a", "/planted/test/neg/neg_a.cpp"),
-            ("neg_a", "/planted/test/neg/helper.h"),
-            ("neg_a", "/planted/include/fixy/Core.h"),
-            ("neg_b", "/planted/build/quarantine/modes/test/neg/neg_b.cpp"),
-            ("neg_b", "/usr/include/c++/16/vector"),
+            (
+                "neg_a",
+                ["/planted/test/neg/neg_a.cpp", "/planted/test/neg/helper.h", "/planted/include/fixy/Core.h"],
+            ),
+            ("neg_b", ["/planted/build/quarantine/modes/test/neg/neg_b.cpp", "/usr/include/c++/16/vector"]),
+            ("neg_c", ["/planted/test/neg/helper.h"]),
         ],
         frozenset({"/planted/include/fixy/Core.h"}),
         frozenset({"/planted/test/neg/neg_a.cpp"}),
@@ -1300,9 +1301,31 @@ def fixture_problem_cases(expect: testing.Expect, scratch: Scratch) -> None:
     expect(
         "a file of the tree that only the compiles of fixtures read fails, and the source of a fixture, a file of "
         "all, a mode stamp and a file outside the tree do not",
-        [(item.path, "only the compiles of the fixtures neg_a" in item.message) for item in unjudged]
+        [(item.path, "only the compiles of the fixtures neg_a, neg_c read" in item.message) for item in unjudged]
         == [("test/neg/helper.h", True)],
     )
+
+
+def stale_record_cases(expect: testing.Expect) -> None:
+    """Hold the age of a fixture record: an older file, a file that changed after it, a missing file and no file."""
+    with tempfile.TemporaryDirectory(prefix="plugin-stale-") as scratch_text:
+        build = Path(scratch_text)
+        record, old, new = build / "neg_a.inputs", build / "old.h", build / "new.h"
+        for path, time_ns in ((record, 2000), (old, 1000), (new, 3000)):
+            path.write_text("", encoding="utf-8")
+            os.utime(path, ns=(time_ns, time_ns))
+        changed: dict[str, int] = {}
+        cases = {
+            "an older file": ([str(old), "old.h"], False),
+            "a file that changed after it, by a relative name": (["old.h", "new.h"], True),
+            "a file that is not there": ([str(old), "absent.h"], True),
+            "the same older file after the others": (["old.h"], False),
+            "no file": ([], False),
+        }
+        for name, (inputs, is_stale) in cases.items():
+            found = fixtures.is_stale_record(record, inputs, build, changed)
+            expect(f"a record with {name} is {'stale' if is_stale else 'fresh'}", found is is_stale)
+        expect("a missing record is stale", fixtures.is_stale_record(build / "none.inputs", [], build, changed))
 
 
 def fixture_cases(expect: testing.Expect) -> None:
@@ -1649,6 +1672,7 @@ def main(argv: list[str]) -> int:
             path_cases,
             layer_move_cases,
             fixture_cases,
+            stale_record_cases,
             contract_cases,
             stored_cases,
             same_time_cases,

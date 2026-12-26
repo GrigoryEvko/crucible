@@ -123,6 +123,7 @@ Complexity: linear in the fixtures of the build, the findings of their records a
 
 import dataclasses
 import os
+import sys
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
@@ -149,6 +150,8 @@ PROBE_KINDS = {
 }
 # The census stamp of a planted fixture with no record (the plants).
 MISSING = "missing"
+# The time of change of a file that is not there, after the time of each record (is_stale_record()).
+MISSING_NS = sys.maxsize
 # The name of a read row of a plant for a file that an object of the target all reads (the plants).
 ALL_UNITS = "all"
 # The name of a read row of a plant for the directory of the mode stamps (the plants).
@@ -310,7 +313,7 @@ class FixtureContext(runner.PluginContext):
         sources = frozenset(os.path.realpath(root / item.source) for item in self._facts)
         if self._planted is not None:
             real = {(name, os.path.realpath(root / path)) for name, path in self._reads}
-            fixture_reads = sorted((name, path) for name, path in real if name not in (ALL_UNITS, STAMPS_UNIT))
+            fixture_reads = sorted((name, (path,)) for name, path in real if name not in (ALL_UNITS, STAMPS_UNIT))
             objects = frozenset(path for name, path in real if name == ALL_UNITS)
             stamps = tuple(sorted(path for name, path in real if name == STAMPS_UNIT))
             return unjudged_findings(fixture_reads, objects, sources, stamps, root, None)
@@ -329,10 +332,10 @@ class FixtureContext(runner.PluginContext):
                     "error", self.build_shown(), 0, RULE, f"the files of the fixtures cannot be read: {problem}"
                 ),
             )
-        fixture_reads = [(unit.item, path) for unit in units if unit.kind == "fixture" for path in unit.files]
+        reads = [(unit.item, unit.files) for unit in units if unit.kind == "fixture"]
         unread = (os.path.realpath(root / header) for header in self.objects().unread_headers)
-        objects = frozenset(path for unit in units if unit.kind == "object" for path in unit.files).union(unread)
-        return unjudged_findings(fixture_reads, objects, sources, stamp_directories, root, self.build_dir)
+        objects = frozenset(unread).union(*(unit.files for unit in units if unit.kind == "object"))
+        return unjudged_findings(reads, objects, sources, stamp_directories, root, self.build_dir)
 
 
 def context_of(context: runner.PluginContext) -> FixtureContext:
@@ -402,7 +405,7 @@ def read_fixtures(build_dir: Path, root: Path) -> tuple[tuple[FixtureFacts, ...]
     roots = sorted({found for _, _, entry in entries if entry is not None and (found := root_of(entry.argv()))})
     source_root = Path(os.path.realpath(roots[0] if roots else root))
     facts: list[FixtureFacts] = []
-    changed: dict[str, int | None] = {}
+    changed: dict[str, int] = {}
     for name, source, entry in entries:
         stamp = runner.stamp_of(entry.command) if entry is not None else None
         shown = build_census.shown(os.path.realpath(source), source_root)
@@ -420,27 +423,23 @@ def read_fixtures(build_dir: Path, root: Path) -> tuple[tuple[FixtureFacts, ...]
     return tuple(facts), source_root
 
 
-def is_stale_record(path: Path, inputs: Sequence[str], build_dir: Path, changed: dict[str, int | None]) -> bool:
+def is_stale_record(path: Path, inputs: Sequence[str], build_dir: Path, changed: dict[str, int]) -> bool:
     """Tell if a file that a fixture record names is missing, or changed after the record (the problems).
 
-    `changed` caches the time of change of each file in ns, or None for a missing file, over the records of one read.
-    Complexity: one stat of each file that no earlier record of the read names.
+    `changed` caches the time of change of each name in ns, or MISSING_NS for a missing file, over the records of one
+    read.  The records of a build give more than two million names of a few thousand files, so the loop in Python
+    takes only each new name.  Complexity: one stat of each name that no earlier record of the read gives.
     """
     try:
         written = path.stat().st_mtime_ns
     except OSError:
         return True
-    for name in inputs:
-        real = name if os.path.isabs(name) else os.path.join(build_dir, name)
-        if real not in changed:
-            try:
-                changed[real] = os.stat(real).st_mtime_ns
-            except OSError:
-                changed[real] = None
-        when = changed[real]
-        if when is None or when > written:
-            return True
-    return False
+    for name in set(inputs).difference(changed):
+        try:
+            changed[name] = os.stat(os.path.join(build_dir, name)).st_mtime_ns
+        except OSError:
+            changed[name] = MISSING_NS
+    return max(map(changed.__getitem__, inputs), default=0) > written
 
 
 def problem_of(item: FixtureFacts, build_shown: str) -> str:
@@ -589,7 +588,7 @@ def file_shown(real: str, root: Path, build_dir: Path | None) -> str:
 
 
 def unjudged_findings(
-    fixture_reads: Iterable[tuple[str, str]],
+    fixture_reads: Sequence[tuple[str, Sequence[str]]],
     objects: frozenset[str],
     sources: frozenset[str],
     stamp_directories: Sequence[str],
@@ -598,18 +597,21 @@ def unjudged_findings(
 ) -> tuple[check_report.Finding, ...]:
     """Return an error for each file of the tree that the compile of a fixture reads and no object of all reads.
 
-    Each path is a path of `realpath()`, and `root` is one too.  Only a file of the root or of the build directory
-    can be such a file.  The source of a fixture and a file of a directory of the mode stamps are no such file (the
-    files of the fixtures).  Complexity: linear in the pairs, with one prefix test for each directory of the stamps.
+    `fixture_reads` gives the name and the files of each compile.  Each path is a path of `realpath()`, and `root` is
+    one too.  Only a file of the root or of the build directory can be such a file.  The source of a fixture and a
+    file of a directory of the mode stamps are no such file (the files of the fixtures).  Complexity: linear in the
+    files of the compiles, in the built-in sets, with one prefix test for each different file that no object reads.
     """
     directories = [str(root)] if build_dir is None else [str(root), os.path.realpath(build_dir)]
     places = tuple(f"{directory}{os.sep}" for directory in directories)
     exempt = tuple(f"{directory}{os.sep}" for directory in stamp_directories)
-    readers: dict[str, set[str]] = {}
-    for name, path in fixture_reads:
-        if path in objects or path in sources or not path.startswith(places) or path.startswith(exempt):
-            continue
-        readers.setdefault(path, set()).add(name)
+    unread = frozenset[str]().union(*(files for _, files in fixture_reads)) - objects - sources
+    readers: dict[str, set[str]] = {
+        path: set() for path in unread if path.startswith(places) and not path.startswith(exempt)
+    }
+    for name, files in fixture_reads if readers else ():
+        for path in readers.keys() & files:
+            readers[path].add(name)
     return tuple(
         check_report.Finding(
             "error",
