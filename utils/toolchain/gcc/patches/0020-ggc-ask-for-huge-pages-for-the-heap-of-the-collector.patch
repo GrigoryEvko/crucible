@@ -1,0 +1,50 @@
+From: Grigory Evko <grigory@evko.io>
+Date: Sat, 26 Dec 2026 07:00:00 +0000
+Subject: [PATCH] ggc: ask for huge pages for the heap of the collector
+
+The page allocator of the collector maps its small pages in groups of 2 MB.
+On a host where transparent_hugepage/enabled is madvise, the kernel gives
+such a group 512 small pages, because nothing asks for a huge page.  60 units
+of C++26 then took 5.4 million page faults, and each walk of the heap missed
+the TLB.  In a virtual machine a miss costs two walks of page tables.
+
+Ask for huge pages for each mapping that can hold one.  The 60 units then take
+1.1 million page faults and 6 % less CPU time, with 80 compiles at a time on a
+host with 224 CPUs.  The peak memory of a compile does not change, and each
+object file keeps its bytes.
+
+gcc/ChangeLog:
+
+	* ggc-page.cc (GGC_HUGE_PAGE_SIZE): New macro.
+	(alloc_anon): Ask for huge pages for a mapping of that size or more.
+---
+diff --git a/gcc/ggc-page.cc b/gcc/ggc-page.cc
+--- a/gcc/ggc-page.cc
++++ b/gcc/ggc-page.cc
+@@ -714,6 +714,12 @@ debug_print_page_list (int order)
+ }
+
+ #ifdef USING_MMAP
++/* The size of a mapping from which alloc_anon asks for huge pages.  It is the
++   size of a huge page of x86_64 and of aarch64 with small pages of 4 KB, and
++   the size of a group of GGC_QUIRE_SIZE such small pages.  */
++
++#define GGC_HUGE_PAGE_SIZE ((size_t) 2 << 20)
++
+ /* Allocate SIZE bytes of anonymous memory, preferably near PREF,
+    (if non-null).  The ifdef structure here is intended to cause a
+    compile error unless exactly one of the HAVE_* is defined.  */
+@@ -738,6 +744,13 @@ alloc_anon (char *pref ATTRIBUTE_UNUSED, size_t size, bool check)
+       exit (FATAL_EXIT_CODE);
+     }
+
++#ifdef MADV_HUGEPAGE
++  /* The kernel can ignore the request, and the mapping then has small pages.
++     So the result needs no check.  */
++  if (size >= GGC_HUGE_PAGE_SIZE)
++    madvise (page, size, MADV_HUGEPAGE);
++#endif
++
+   /* Remember that we allocated this memory.  */
+   G.bytes_mapped += size;
+

@@ -26,8 +26,19 @@ of one of them then builds the compiler again.
 
 With no --work, the source tree and the object tree go in a temporary directory
 below TMPDIR, or below /tmp when TMPDIR is not set.  The command deletes that
-directory when it stops.  The two trees use approximately 6 GB.  With 8 jobs
-the build takes approximately 8 minutes.
+directory when it stops.  The two trees use approximately 12 GB.
+
+Fast compiler
+    The compiler of the host compiles each unit of each build of the gate, so
+    its own speed counts.  The command thus builds it with the target
+    PROFILED_GOAL of the Makefile of GCC.  That target builds GCC with
+    counters, compiles the libraries of GCC with it, and builds GCC again with
+    the counts and with link time optimization (the build configuration
+    bootstrap-lto-lean).  The code that the compiler gives does not change.
+    The build takes approximately four times the work of a plain one.  The
+    warnings of a stage are no errors (--disable-werror), because the patches
+    and the host compiler are not at the same version.  A cross build uses the
+    plain target, because its compilers compile only a small part of the gate.
 
 The build uses git, tar, make, flex, a C and C++ compiler, and the development
 files of GMP, MPFR, MPC, ISL, zlib and zstd.  On Fedora:
@@ -102,8 +113,11 @@ TOOLS = ("git", "tar", "make", "flex", "gcc", "g++")
 PACKAGE_TOOLS = ("rpm2cpio", "cpio")
 HEADERS = ("gmp.h", "mpfr.h", "mpc.h", "isl/version.h", "zlib.h", "zstd.h")
 # The configuration of the build, after --prefix=PREFIX/usr.
-CONFIGURE = ("--program-suffix=-16p", "--enable-languages=c,c++,lto", "--disable-multilib", "--disable-bootstrap",
-             "--enable-checking=release", "--with-system-zlib")
+CONFIGURE = ("--program-suffix=-16p", "--enable-languages=c,c++,lto", "--disable-multilib",
+             "--with-build-config=bootstrap-lto-lean", "--disable-werror", "--enable-checking=release",
+             "--with-system-zlib")
+# The target of the Makefile of GCC that builds the compiler of the host (the fast compiler).
+PROFILED_GOAL = "profiledbootstrap"
 # The configuration of a cross build, after --prefix, --target, --program-prefix and --with-sysroot (the cross
 # compiler).  An explicit suffix stops the prefix TRIPLET- that configure gives the programs of a cross build by
 # default.  configure_words() then gives the prefix and the suffix.
@@ -250,6 +264,11 @@ def configure_words(prefix: Path, target: CrossTarget | None) -> list[str]:
         return [f"--prefix={prefix / 'usr'}", *CONFIGURE]
     return [f"--prefix={prefix / 'usr'}", f"--target={target.triplet}", f"--program-prefix={target.triplet}-",
             f"--with-sysroot={prefix / target.sysroot}", *target.configure]
+
+
+def make_words(jobs: int, target: CrossTarget | None) -> list[str]:
+    """Return the words of the make step, for a native build with a profile or a plain cross build (the fast compiler)."""
+    return ["make", f"-j{jobs}", *((PROFILED_GOAL,) if target is None else ())]
 
 
 def default_jobs() -> int:
@@ -496,7 +515,7 @@ def print_plan(pin: pin_table.Pin, applied: list[Path], prefix: Path, jobs: int,
               "  git -C SOURCE archive --format=tar --output=SOURCE.tar FETCH_HEAD, then tar -x -f SOURCE.tar -C SOURCE",
               *(f"  git -C SOURCE apply {patch}" for patch in applied),
               f"  cd OBJECT && {' '.join([str(Path('SOURCE') / 'configure'), *configure_words(prefix, target)])}",
-              f"  make -j{jobs}", "  make install-strip", f"  {compiler_of(prefix, target)} -v"]
+              f"  {' '.join(make_words(jobs, target))}", "  make install-strip", f"  {compiler_of(prefix, target)} -v"]
     for line in lines:
         check_report.write_line(line)
 
@@ -529,7 +548,7 @@ def build(prefix: Path, jobs: int, dry_run: bool, target: CrossTarget | None = N
             unpack_cross_packages(target, prefix, table)
         prepare_source(root / "src", pin, applied, environment)
         configure_objects(root / "src", root / "obj", configure_words(prefix, target), environment, deadline)
-        run(["make", f"-j{jobs}"], environment, root / "obj", deadline.step_limit("make"))
+        run(make_words(jobs, target), environment, root / "obj", deadline.step_limit("make"))
         # install-strip removes the debug information from the compiler binaries.  cc1plus then goes from
         # approximately 410 MB to 46 MB, and the install from 1.9 GB to 254 MB, so the CI cache stays small.
         run(["make", "install-strip"], environment, root / "obj", deadline.step_limit("make install-strip"))
