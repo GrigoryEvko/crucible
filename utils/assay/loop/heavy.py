@@ -361,27 +361,33 @@ LOCK_FILE = HOST_DIR / "heavy.lock"
 GATE_FILE = HOST_DIR / "gate.lock"
 # The turnstile in front of LOCK_FILE, relative to the main work tree of the repository (the turnstile).
 TURN_FILE = HOST_DIR / "turn.lock"
-# The memory of one job, in GB (the memory): the compile row of default in KIND_GB_PER_JOB, its heaviest kind.
-GB_PER_JOB = 1.18
+# The memory of one job, in GB (the memory): that of the parses of the two parse configurations, which have no row in
+# KIND_GB_PER_JOB, by the measure of its compile rows.
+GB_PER_JOB = 0.90
 # The memory of one job of a lease whose marker gives no memory, in GB (the budget): the largest memory of one job of
 # the gate, a compile of a shard of the vessel.
 UNKNOWN_GB_PER_JOB = 2.41
-# The memory of one job of each kind of each configuration, in GB of 10^9 bytes (the budget, the memory of a command):
-# the 99th percentile by nearest rank of the peaks of the compiles and of the tests, and the largest peak of the links,
-# rounded up to 0.01.  The peaks are peak_rss_kb of the cost records of the build launcher (last_cost for a hit of the
-# compile cache) and of the test records in the build directories of the gate tree, read on 2026-12-10: 1659 to 2166
-# compiles, 618 to 789 links and 4688 to 6719 tests for each configuration.  A link is about as heavy as each other
-# link, so its peak counts.  The vessel compiles 96 shards of about the same size, so its compile counts at its peak too:
-# 2.402 GB of the shard crucible_dispatch_register_41, with the smallest shard at 1.970 GB.  The rows of 2026-11-15 gave
-# about half of each compile row.  The pool then admitted about twice the compiles that the memory holds, and each
-# compile past the high limit of the user slice reclaimed in direct mode, at up to 750 s of system time each.
+# The memory of one job of each kind of each configuration, in GB of 10^9 bytes (the budget, the memory of a command).
+#   * A compile counts with the memory that the compiles of its configuration held at their worst moment, divided by
+#     their count.  The compiles of a build reach their peaks at different times, and the largest ones start first.  The
+#     samples are the resident memory of each compiler process, each 3 s in two full rounds with a compile of each unit
+#     on 2026-12-26, at the moments with 16 or more compiles of the configuration.  In the median moment, a compile of a
+#     configuration other than bench-fuzz and vessel held 0.34 to 0.38 GB.
+#   * The vessel compiles 96 shards of about the same size, which start together, so its compile counts at its peak:
+#     2.402 GB of the shard crucible_dispatch_register_41, with the smallest shard at 1.970 GB.
+#   * A test counts with the 99th percentile by nearest rank of the peaks, and a link with the largest peak, because each
+#     link is about as heavy as each other link.  The peaks are peak_rss_kb of the cost records and of the test records
+#     in the build directories of the gate tree, read on 2026-12-10, rounded up to 0.01: 618 to 789 links and 4688 to
+#     6719 tests for each configuration.
+# When the reservations are too small, the pool admits more compiles than the memory holds.  Each compile past the high
+# limit of the user slice then reclaims in direct mode, at up to 750 s of system time each.
 KIND_GB_PER_JOB = {
-    "default": {"compile": 1.18, "link": 0.51, "test": 0.55},
-    "release": {"compile": 1.13, "link": 0.38, "test": 0.51},
-    "release-v3": {"compile": 1.12, "link": 0.38, "test": 0.52},
-    "tsan": {"compile": 1.12, "link": 0.36, "test": 0.61},
-    "ubsan-strict": {"compile": 1.16, "link": 0.40, "test": 0.52},
-    "bench-fuzz": {"compile": 1.43, "link": 0.49, "test": 0.36},
+    "default": {"compile": 0.73, "link": 0.51, "test": 0.55},
+    "release": {"compile": 0.60, "link": 0.38, "test": 0.51},
+    "release-v3": {"compile": 0.78, "link": 0.38, "test": 0.52},
+    "tsan": {"compile": 0.78, "link": 0.36, "test": 0.61},
+    "ubsan-strict": {"compile": 0.80, "link": 0.40, "test": 0.52},
+    "bench-fuzz": {"compile": 1.49, "link": 0.49, "test": 0.36},
     "vessel": {"compile": 2.41, "link": 1.41, "test": 1.21},
 }
 # The kinds of jobs of each step of a lease.  A token of the jobserver names no kind, so a lease reserves the largest
@@ -727,7 +733,7 @@ def command_gb_per_job(directory: Path, command: Sequence[str]) -> float:
     """
     from assay.readers import cmake
 
-    found: list[float] = [GB_PER_JOB]
+    found: list[float] = []
     known: dict[Path, dict[Path, str]] = {}
     for word in command:
         candidate = Path(word.rsplit("=", 1)[-1])
@@ -751,7 +757,7 @@ def command_gb_per_job(directory: Path, command: Sequence[str]) -> float:
         name = known[root].get(build_dir)
         if name is not None:
             found.append(gb_per_job_of(name))
-    return max(found)
+    return max(found, default=GB_PER_JOB)
 
 
 def jobs_for_memory(requested: int, read: Reader = available_gb, gb_per_job: float = GB_PER_JOB) -> int:

@@ -3293,13 +3293,13 @@ def kind_cases(expect: testing.Expect) -> None:
     }
     tested_rows = ("default", "release", "release-v3", "tsan", "ubsan-strict", "bench-fuzz")
     expect(
-        f"after its build of all, a configuration of objects reserves its test kind, below its largest kind, and a "
+        f"after its build of all, a configuration of objects reserves its test kind, at most its largest kind, and a "
         f"configuration with no row keeps its memory: {after_build}",
         after_build["syntax-x86-64"] is None
         and all(
             (value := after_build[name]) is not None
             and rounds_up(value, heavy.KIND_GB_PER_JOB[name]["test"])
-            and value < values[name]
+            and value <= values[name]
             for name in tested_rows
         ),
     )
