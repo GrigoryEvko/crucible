@@ -47,14 +47,9 @@ Exit 0 when each check passes, 1 otherwise.
 
 from __future__ import annotations
 
-import os
-import subprocess
 import sys
-from pathlib import Path
 
-# A caller starts this file by its path, so the vessel directory is not always
-# on the import path.
-VESSEL_DIRECTORY = Path(__file__).resolve().parent
+from child_runner import judge_children
 
 PRELUDE = """
 import ctypes
@@ -253,28 +248,9 @@ CHECKS = (
 )
 
 
-def run_child(code: str) -> subprocess.CompletedProcess[str]:
-    """Run CODE in a child interpreter with the vessel directory, and give its result."""
-    return subprocess.run([sys.executable, "-E", "-B", "-c", code, str(VESSEL_DIRECTORY)], env=dict(os.environ),
-                          capture_output=True, text=True, timeout=600, check=False)
-
-
 def main() -> int:
     """Run each check in its own child and report."""
-    problems: list[str] = []
-    for name, code, markers in CHECKS:
-        child = run_child(code)
-        if child.returncode != 0:
-            problems.append(f"{name}: the child ends with {child.returncode}: {child.stderr[-2000:]!r}")
-        for marker in markers:
-            if marker not in child.stdout:
-                problems.append(f"{name}: the child does not print {marker!r}: {child.stdout!r}")
-    for line in problems:
-        print(f"  FAIL: {line}")
-    if problems:
-        return 1
-    print("test_abi_version: each check passed")
-    return 0
+    return judge_children("test_abi_version", CHECKS)
 
 
 if __name__ == "__main__":

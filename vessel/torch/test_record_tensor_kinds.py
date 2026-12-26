@@ -50,18 +50,11 @@ Exit 0 when each check passes, 1 otherwise.
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 from dataclasses import dataclass
-from pathlib import Path
 
-# A caller starts this file by its path, so the vessel directory is not always
-# on the import path.
-VESSEL_DIRECTORY = Path(__file__).resolve().parent
-
-# The most seconds of a child.
-CHILD_SECONDS = 600
+from child_runner import problems_of_child, run_children
 
 # The child: the setup and the body of run() of one kind, then one session that
 # runs the body until the Vigil replays or the iterations end.  run() gives a
@@ -300,16 +293,6 @@ CASES: dict[str, Case] = {
 }
 
 
-def run_child(code: str) -> subprocess.CompletedProcess[str] | None:
-    """Run CODE in a child interpreter with the vessel directory, and give its result, or None after a timeout."""
-    try:
-        return subprocess.run([sys.executable, "-E", "-B", "-c", code, str(VESSEL_DIRECTORY)],
-                              env=dict(os.environ), capture_output=True, text=True, timeout=CHILD_SECONDS,
-                              check=False)
-    except subprocess.TimeoutExpired:
-        return None
-
-
 def fact_of(stdout: str, prefix: str) -> str | None:
     """The text after PREFIX on the first line of STDOUT that starts with it, or None."""
     for line in stdout.splitlines():
@@ -318,14 +301,11 @@ def fact_of(stdout: str, prefix: str) -> str | None:
     return None
 
 
-def problems_of(name: str, case: Case) -> list[str]:
-    """Run the child of one kind, and give the problems of its facts."""
-    child = run_child(CHILD.format(setup=case.setup, body=case.body, iterations=case.iterations))
-    if child is None:
-        return [f"{name}: the child did not end in {CHILD_SECONDS} s"]
-    if child.returncode != 0 or "the child ended" not in child.stdout:
-        return [f"{name}: the child ends with {child.returncode}: {child.stderr[-2000:]!r}"]
-    problems: list[str] = []
+def problems_of(name: str, case: Case, child: subprocess.CompletedProcess[str] | None) -> list[str]:
+    """Give the problems of the facts that the child of one kind printed."""
+    problems = problems_of_child(name, child, ("the child ended",))
+    if child is None or problems:
+        return problems
     if fact_of(child.stdout, "each result is eager: ") != "True":
         problems.append(f"{name}: a result differs from the eager result")
     if case.must_replay and fact_of(child.stdout, "compiled: ") != "True":
@@ -345,11 +325,12 @@ def main() -> int:
     """Run each kind of the zoo and report."""
     import torch
 
-    problems: list[str] = []
-    for name, case in CASES.items():
-        if name == "mkldnn" and not torch.backends.mkldnn.is_available():
-            continue
-        problems.extend(problems_of(name, case))
+    cases = {name: case for name, case in CASES.items()
+             if name != "mkldnn" or torch.backends.mkldnn.is_available()}
+    children = run_children(CHILD.format(setup=case.setup, body=case.body, iterations=case.iterations)
+                            for case in cases.values())
+    problems = [line for (name, case), child in zip(cases.items(), children, strict=True)
+                for line in problems_of(name, case, child)]
     for line in problems:
         print(f"  FAIL: {line}")
     if problems:

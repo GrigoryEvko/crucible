@@ -6225,8 +6225,10 @@ if(NOT "${TORCH_DIR}" STREQUAL "")
       set_tests_properties(vessel_${_vessel_stem} PROPERTIES DISABLED TRUE)
     endif()
   endforeach()
-  # The count is CHILDREN_AT_ONCE of the test, which runs each case in a child.
-  set_tests_properties(vessel_test_region_follow PROPERTIES PROCESSORS 8)
+  # The count is CHILDREN_AT_ONCE of vessel/torch/child_runner.py, which runs
+  # each case of these tests in a child.
+  set_tests_properties(vessel_test_abi_version vessel_test_record_tensor_kinds vessel_test_region_follow
+    vessel_test_region_replay PROPERTIES PROCESSORS 16)
   if(_vessel_blocker)
     message(STATUS "vessel tests: ${_vessel_blocker}, so each vessel test is registered as disabled")
   endif()

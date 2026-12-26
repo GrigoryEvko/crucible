@@ -97,17 +97,9 @@ Exit 0 when each check passes, 1 otherwise.
 
 from __future__ import annotations
 
-import os
-import subprocess
 import sys
-from pathlib import Path
 
-# A caller starts this file by its path, so the vessel directory is not always
-# on the import path.
-VESSEL_DIRECTORY = Path(__file__).resolve().parent
-
-# The most seconds of a child.
-CHILD_SECONDS = 600
+from child_runner import judge_children
 
 PRELUDE = """
 import sys
@@ -736,35 +728,10 @@ CASES = {
 }
 
 
-def run_child(code: str) -> subprocess.CompletedProcess[str] | None:
-    """Run CODE in a child interpreter with the vessel directory, and give its result, or None after a timeout."""
-    try:
-        return subprocess.run([sys.executable, "-E", "-B", "-c", code, str(VESSEL_DIRECTORY)],
-                              env=dict(os.environ), capture_output=True, text=True, timeout=CHILD_SECONDS,
-                              check=False)
-    except subprocess.TimeoutExpired:
-        return None
-
-
 def main() -> int:
-    """Run each case and report."""
-    problems: list[str] = []
-    for name, (code, markers) in CASES.items():
-        child = run_child(code)
-        if child is None:
-            problems.append(f"{name}: the child did not end in {CHILD_SECONDS} s")
-            continue
-        if child.returncode != 0:
-            problems.append(f"{name}: the child ends with {child.returncode}: {child.stderr[-2000:]!r}")
-        for marker in (*markers, "the child ended"):
-            if marker not in child.stdout:
-                problems.append(f"{name}: the child does not print {marker!r}: {child.stdout!r}")
-    for line in problems:
-        print(f"  FAIL: {line}")
-    if problems:
-        return 1
-    print("test_region_replay: each check passed")
-    return 0
+    """Run each case in a child of its own and report, in the order of the cases."""
+    return judge_children("test_region_replay", ((name, code, (*markers, "the child ended"))
+                                                 for name, (code, markers) in CASES.items()))
 
 
 if __name__ == "__main__":
