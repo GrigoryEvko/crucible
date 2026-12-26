@@ -153,12 +153,15 @@ class DigestMemo:
         except OSError:
             return False
 
-    def adopt(self, entries: Mapping[str, Entry]) -> None:
+    def adopt(self, entries: Mapping[str, Entry], is_used: bool = False) -> None:
         """Keep the entries of a different memo, such as the memo of a forked child (entries()).
 
-        The next answer for a path compares the stat fields of its entry, as for each kept hash.
+        The next answer for a path compares the stat fields of its entry, as for each kept hash.  With `is_used`, the
+        entries also count as entries of this call, because the child gave the answers that the call needs.
         """
         self._kept.update(entries)
+        if is_used:
+            self._used.update(entries)
 
     def forget(self) -> None:
         """Drop the answers of this call.  The kept hashes stay, and the next answer for a path compares its stat."""

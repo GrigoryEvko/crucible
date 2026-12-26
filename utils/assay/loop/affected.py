@@ -419,6 +419,13 @@ Reads ahead
     holds a lease of its own has a second thread, the pump of the lease.  It
     cannot fork, and it reads the files itself.
 
+    The fingerprint of a test also holds the state of each file of its read
+    set, about 700 files.  The decision before the tests and the record after
+    them each need the fingerprint of about 1,500 tests.  On 2026-12-26, one
+    thread needed 10 s for them on an idle host and 40 s in a round of the
+    gate, and nothing else of its build ran in that time.  So the children
+    also classify the tests that are no fixture (classify_ahead()).
+
 Loop history
     After each call that builds or runs tests, the script appends one line to
     BUILD_DIR/loop-history/history.jsonl: the commit, the job count, the host
@@ -644,8 +651,9 @@ SHARD_LOOK_S = 0.001
 # The most time that the needed runs which are ready wait to start together (the parts).  A lease of the slot pool
 # doubles its slots each 0.25 s, so 2 s are enough for SHARDS slots when the pool has free slots.
 GATHER_S = 2.0
-# The files that one child hashes and scans (the reads ahead).
+# The files that one child hashes and scans, and the tests that one child classifies (the reads ahead).
 READ_BATCH = 16
+CLASSIFY_BATCH = 48
 # The time that a ctest run gets to read its tests before an idle token counts, and the looks that must find a token
 # (the parts).
 HEAD_S = 3.0
@@ -736,7 +744,8 @@ class Decision:
     master guard have it.  A test that always runs for a reason that a read set can lift has it too.  `reads` is the
     usable read set of an executable test or a script test, or None.  `is_build_free` tells that a traced script test
     reads no file of a build (the script test).  `is_unchanged` tells that this build directory holds a pass or a hole
-    with the same fingerprint (the plan).
+    with the same fingerprint (the plan).  A decision of a forked child has no read set, and `is_current` then tells
+    if the read set was current in the child (the reads ahead).
     """
 
     test: ctest_reader.TestEntry
@@ -749,6 +758,7 @@ class Decision:
     reads: readset.ReadSet | None = None
     is_build_free: bool = False
     is_unchanged: bool = False
+    is_current: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -1205,6 +1215,8 @@ class Planner:
         # The parsed lines of the read sets and the result of moved() for each path.  Each depends only on its text.
         self.read_lines: dict[str, readset.Entry | None] = {}
         self.moved_paths: dict[str, str] = {}
+        # The decision of each test that a child classified, by its name (classify_ahead()).  forget() drops them.
+        self.ahead: dict[str, Decision] = {}
 
     def forget(self) -> None:
         """Forget each digest of this call and each changed fact of a tree.  The next decision compares each input again.
@@ -1215,6 +1227,7 @@ class Planner:
         new parse (the warm start).
         """
         self.digests.forget()
+        self.ahead.clear()
         self.part_states.clear()
         self.elf_answers.clear()
         changed = [root for root, deriver in self.derivers.items() if not deriver.is_current()]
@@ -1274,6 +1287,44 @@ class Planner:
         for hashes, found in results:
             self.digests.adopt(hashes)
             scans.update(found)
+
+    def classify_ahead(self, tests: Sequence[ctest_reader.TestEntry]) -> None:
+        """Classify each test that is no fixture in forked children, and keep each decision (the reads ahead).
+
+        After a failure of a child, decision_of() classifies each test itself.  Complexity: classify() for each test,
+        with CLASSIFY_BATCH tests in each child.
+        """
+        chosen = [test for test in tests if not is_fixture(test.command)]
+        if len(chosen) <= CLASSIFY_BATCH:
+            return
+        unnamed = ctest_reader.TestEntry("", ())
+
+        def classify(batch: Sequence[ctest_reader.TestEntry]) -> tuple[list[Decision], dict[str, digest_memo.Entry],
+                                                                       dict[str, object]]:
+            """Return the decisions of some tests, and the hashes and the scans that only this child used."""
+            before = self.digests.entries()
+            found = [self.classify(test) for test in batch]
+            decisions = [replace(decision, test=unnamed, reads=None,
+                                 is_current=decision.reads is None or decision.reads.is_current()) for decision in found]
+            hashes = {path: entry for path, entry in self.digests.entries().items() if before.get(path) != entry}
+            return decisions, hashes, self.used_scans
+
+        batches = list(itertools.batched(chosen, CLASSIFY_BATCH, strict=False))
+        try:
+            results = jobserver.each_forked(classify, batches)
+        except jobserver.ChildFailed as problem:
+            check_report.write_line(f"loop test: the decisions ahead stop: {problem}")
+            return
+        for batch, (decisions, hashes, scans) in zip(batches, results, strict=True):
+            self.digests.adopt(hashes, is_used=True)
+            self.used_scans.update(scans)
+            self.ahead.update({test.name: replace(decision, test=test)
+                               for test, decision in zip(batch, decisions, strict=True)})
+
+    def decision_of(self, test: ctest_reader.TestEntry) -> Decision:
+        """Return the decision of a child for a test, one time, else the decision of classify() (the reads ahead)."""
+        found = self.ahead.pop(test.name, None)
+        return self.classify(test) if found is None else found
 
     def build_program(self, test: ctest_reader.TestEntry) -> str | None:
         """Return the program of a test when it is an ELF file of the build tree, else None (the executable test).
@@ -1584,15 +1635,23 @@ class Planner:
         assert isinstance(passed, dict) and isinstance(failed, dict)
         holes = kept_holes(self.state)
         decisions: list[Decision] = []
-        for test in tests:
+
+        def left_out(test: ctest_reader.TestEntry) -> Decision | None:
+            """Return the decision of a test that `only` or `labels` leaves out, or None for each other test."""
             is_unsettled = test.name in unsettled and is_fixture(test.command)
             if only is not None and test.name not in only and not is_unsettled:
-                decisions.append(Decision(test, KIND_UNNAMED, REASON_UNNAMED, is_skipped=True))
-                continue
+                return Decision(test, KIND_UNNAMED, REASON_UNNAMED, is_skipped=True)
             if labels is not None and not has_label(test, labels) and not checks_the_build(test):
-                decisions.append(Decision(test, KIND_UNLABELED, REASON_UNLABELED, is_skipped=True))
+                return Decision(test, KIND_UNLABELED, REASON_UNLABELED, is_skipped=True)
+            return None
+
+        outside = [left_out(test) for test in tests]
+        self.classify_ahead([test for test, decision in zip(tests, outside, strict=True) if decision is None])
+        for test, held in zip(tests, outside, strict=True):
+            if held is not None:
+                decisions.append(held)
                 continue
-            decision = self.classify(test)
+            decision = self.decision_of(test)
             if only is not None and test.name not in only:
                 decision.reason = REASON_UNSETTLED
             if is_build_only and (decision.kind == KIND_GUARD or decision.is_build_free):
@@ -2325,6 +2384,9 @@ def update_state(state: dict[str, object], planner: Planner, decisions: list[Dec
             del part[name]
     planner.forget()
     is_partial = any(decision.kind in LEFT_OUT_KINDS for decision in decisions)
+    planner.classify_ahead([decision.test for decision in decisions
+                            if decision.kind not in LEFT_OUT_KINDS and not decision.is_skipped
+                            and (decision.kind in FINGERPRINTED or decision.static)])
     for decision in decisions:
         name = decision.test.name
         if decision.kind in LEFT_OUT_KINDS:
@@ -2335,12 +2397,13 @@ def update_state(state: dict[str, object], planner: Planner, decisions: list[Dec
             continue
         if decision.is_skipped:
             continue
-        after = planner.classify(decision.test)
+        after = planner.decision_of(decision.test)
         # The run can give a new read set.  The script then compares the inputs with no read set.  It compares the
         # read set with the signatures at the end of the run (the read set).
         is_same = (
             after.kind in FINGERPRINTED
             and after.static == decision.static
+            and after.is_current
             and (after.reads is None or after.reads.is_current())
         )
         status = statuses.get(name)
@@ -3580,6 +3643,32 @@ def read_ahead_cases(expect: DetailedExpect) -> None:
         expect("after a child that fails, the decision reads each file itself",
                "the reads ahead stop" in captured.getvalue() and not planner.digests.holds(files[0])
                and planner.scan(files[0]).files == [str(named)], captured.getvalue())
+        # The children classify more tests than one batch, and one test more than the batches.
+        many = tuple(ctest_reader.TestEntry(f"test_{index}", (str(paths[index % len(paths)]), str(index)))
+                     for index in range(CLASSIFY_BATCH + 1))
+        fixture = ctest_reader.TestEntry("neg", (LOOP_MASTER, FIXTURE_SUBCOMMAND))
+        planner, plain_planner = planner_of(), planner_of()
+        planner.classify_ahead((*many, fixture))
+        wanted = [plain_planner.classify(test) for test in many]
+        with mock.patch.object(planner, "classify", side_effect=AssertionError):
+            found = [planner.decision_of(test) for test in many]
+        expect("the decisions of the children are the decisions of the process, and their hashes and scans stay",
+               found == wanted and wanted[0].kind == KIND_EXECUTABLE and fixture.name not in planner.ahead
+               and planner.digests.entries() == plain_planner.digests.entries()
+               and planner.used_scans == plain_planner.used_scans, f"{found[:1]} {wanted[:1]}")
+        expect("a decision of a child counts one time", planner.ahead == {}, str(list(planner.ahead)[:3]))
+        planner.classify_ahead(many)
+        planner.forget()
+        expect("a later change forgets each decision of a child", planner.ahead == {}, "")
+        planner.classify_ahead(many[:CLASSIFY_BATCH])
+        expect("one batch stays in the process", planner.ahead == {}, "")
+        captured = io.StringIO()
+        with (contextlib.redirect_stdout(captured),
+              mock.patch.object(planner, "classify", side_effect=AssertionError("a planted defect"))):
+            planner.classify_ahead(many)
+        expect("after a child that fails, the process classifies each test itself",
+               "the decisions ahead stop" in captured.getvalue() and planner.decision_of(many[0]) == wanted[0],
+               captured.getvalue())
 
 
 def unit_cases(expect: DetailedExpect) -> None:
