@@ -57,7 +57,7 @@ add_compile_options(-fno-var-tracking -fno-var-tracking-assignments)
 # bench/CMakeLists.txt).  The test
 # vessel_inline_copies refuses an inline copy at that boundary that can unwind
 # in two ways.
-add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions> $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
+add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions;-fno-rtti>")
 
 # The compiler must have each fix in utils/toolchain/gcc/patches.  A configure
 # without cmake/Toolchain-gcc16.cmake takes the compiler that CMake finds,

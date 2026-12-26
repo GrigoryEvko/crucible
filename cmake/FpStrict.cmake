@@ -121,17 +121,21 @@ add_library(crucible::fp_strict ALIAS crucible_fp_strict)
 # Compiler-flag pack — applied via the INTERFACE_COMPILE_OPTIONS
 # property.  Generator expression `$<COMPILE_LANGUAGE:CXX>` scopes
 # each flag to C++ TUs only; the BPF kernel-side compile (clang -O2
-# under different rules) is untouched.
+# under different rules) is untouched.  One expression holds the whole
+# list, because CMake evaluates each expression again for each target.
 
+set(_crucible_fp_strict_flags
+    -fno-fast-math
+    -ffp-contract=off
+    -fno-associative-math
+    -fno-reciprocal-math
+    -fno-finite-math-only
+    -fsignaling-nans
+    -frounding-math
+    -ftrapping-math
+)
 target_compile_options(crucible_fp_strict INTERFACE
-    $<$<COMPILE_LANGUAGE:CXX>:-fno-fast-math>
-    $<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off>
-    $<$<COMPILE_LANGUAGE:CXX>:-fno-associative-math>
-    $<$<COMPILE_LANGUAGE:CXX>:-fno-reciprocal-math>
-    $<$<COMPILE_LANGUAGE:CXX>:-fno-finite-math-only>
-    $<$<COMPILE_LANGUAGE:CXX>:-fsignaling-nans>
-    $<$<COMPILE_LANGUAGE:CXX>:-frounding-math>
-    $<$<COMPILE_LANGUAGE:CXX>:-ftrapping-math>
+    "$<$<COMPILE_LANGUAGE:CXX>:${_crucible_fp_strict_flags}>"
 )
 
 # Compile definition that downstream sentinel TUs can probe to

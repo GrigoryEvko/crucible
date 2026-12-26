@@ -407,9 +407,9 @@ if(_crucible_quarantine_launcher_is_ccache)
   list(APPEND CMAKE_CXX_COMPILER_LAUNCHER
     "ignore_options=-fplugin=* ${_crucible_quarantine_argument}-root=* ${_crucible_quarantine_argument}-build=* ${_crucible_quarantine_argument}-rules=* ${_crucible_quarantine_argument}-stamps=* ${_crucible_quarantine_argument}-not-standalone=*")
 endif()
-foreach(_crucible_quarantine_flag IN LISTS _crucible_quarantine_flags)
-  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:${_crucible_quarantine_flag}>")
-endforeach()
+# One expression holds the whole list, because CMake evaluates each expression
+# again for each target.
+add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:${_crucible_quarantine_flags}>")
 
 # The refresh of the fact files.
 set(CRUCIBLE_QUARANTINE_REFRESH "${_crucible_quarantine_out}/refresh.stamp")

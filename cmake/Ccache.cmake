@@ -214,15 +214,16 @@ function(crucible_macro_prefix_maps source build out_var)
   set(${out_var} ${source_maps} ${build_maps} PARENT_SCOPE)
 endfunction()
 
-# Call this macro before the first target of the directory.
+# Call this macro before the first target of the directory.  One expression
+# holds all the options, because CMake evaluates each expression again for each
+# target.
 macro(crucible_relocatable_objects)
   crucible_path_from("${CMAKE_BINARY_DIR}" "${CMAKE_SOURCE_DIR}" _crucible_source_from_build)
-  add_compile_options(
-    "$<$<COMPILE_LANGUAGE:CXX>:-fdebug-prefix-map=${CMAKE_SOURCE_DIR}=${_crucible_source_from_build}>"
-    "$<$<COMPILE_LANGUAGE:CXX>:-fdebug-prefix-map=${CMAKE_BINARY_DIR}=.>"
-    "$<$<COMPILE_LANGUAGE:CXX>:-gno-record-gcc-switches>")
   crucible_macro_prefix_maps("${CMAKE_SOURCE_DIR}" "${CMAKE_BINARY_DIR}" _crucible_macro_maps)
-  foreach(_crucible_macro_map IN LISTS _crucible_macro_maps)
-    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:${_crucible_macro_map}>")
-  endforeach()
+  set(_crucible_relocatable_options
+    "-fdebug-prefix-map=${CMAKE_SOURCE_DIR}=${_crucible_source_from_build}"
+    "-fdebug-prefix-map=${CMAKE_BINARY_DIR}=."
+    "-gno-record-gcc-switches"
+    ${_crucible_macro_maps})
+  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:${_crucible_relocatable_options}>")
 endmacro()
