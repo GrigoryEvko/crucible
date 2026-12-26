@@ -415,8 +415,9 @@ Use of the host
     The busy share counts each process of the host, so a run with idle CPUs
     shows a slot or a step that waits.  The record also holds the memory that
     the control group of the run really held, beside the reservations of the
-    slot pool, and the time of its stalls (assay.loop.memory_use).  The file
-    memory.tsv of the logs holds a sample for each second.  A thread gives
+    slot pool, and the time of its stalls (assay.loop.memory_use).  The
+    database of the gate holds a sample for each second, and the time of
+    each test that the run ran (assay.loop.database).  A thread gives
     page cache back before that group reaches its limit
     (assay.loop.page_cache).
 
@@ -520,9 +521,9 @@ Kill for memory
     gate.  Thus a program that ends in a memory limit of its own group gives
     no second run.  A kill of a different process in the group of the gate
     gives one, and a correct red run then stays red.  Each such kill adds
-    one JSON line to KILL_LOG of the work directory, with the configuration,
+    one row to the table kills of the database, with the configuration,
     the memory of a job of its lease and the first problem.  A count of the
-    lines of one kind tells if the reservation of that kind is too small
+    rows of one kind tells if the reservation of that kind is too small
     (KIND_GB_PER_JOB of assay.loop.heavy).
 
 Reduce
@@ -988,6 +989,7 @@ from assay.core import configuration as build_config
 from assay.core import digests, git, jobserver, paths, proc
 from assay.core import ledger as rule_ledger
 from assay.core import meter as cost_meter
+from assay.core import record as cost_record
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
 from assay.core.exit import ExitCode
@@ -995,7 +997,7 @@ from assay.guard import counts_file
 from assay.guard.engines.buildsys import cell_budgets, reconfigure_noop
 from assay.guard.engines.buildsys.parse_builds import COUNTED_RULES
 from assay.guard.engines.buildsys.parse_builds import RULE as PARSE_RULE
-from assay.loop import affected, balance, farm, farm_near, heavy, memory_use, page_cache, suite, tiers
+from assay.loop import affected, balance, database, farm, farm_near, heavy, memory_use, page_cache, suite, tiers
 from assay.loop import cells as cell_command
 from assay.loop import history as loop_history
 from assay.loop import inputs as guard_inputs
@@ -1150,8 +1152,6 @@ TORCH_VENVS = (".venv-torch", ".venv-torch-gen", ".venv-torch-216")
 # The cache variable of the preset VESSEL that names the patched PyTorch, and the prefix of a path in the source tree.
 TORCH_DIR = "TORCH_DIR"
 SOURCE_DIR_PREFIX = "${sourceDir}/"
-# The file of the work directory with one JSON line for each kill for lack of memory (the kill for memory).
-KILL_LOG = "oom-kills.jsonl"
 # The file whose first line gives the CPU times of all CPUs of the host, in jiffies, the count of its fields that hold
 # the total (user through steal, because the times of a guest are in user and nice too), and the fields of the idle
 # time in that line: idle and iowait (the use of the host).
@@ -3104,7 +3104,7 @@ class Gate:
                     "the builds of the work trees whose branches are on main"
                 )
             gate = replace(self, run=run, is_base=is_base)
-            with memory_use.Sampler(gate.logs / memory_use.FILE_NAME) as sampler, page_cache.Keeper() as keeper:
+            with memory_use.Sampler(gate.logs) as sampler, page_cache.Keeper() as keeper:
                 verdict = gate.check(candidate, is_retry)
             if keeper.returned.asked_bytes:
                 check_report.write_line(f"loop land: {keeper.returned.line()}")
@@ -4307,6 +4307,7 @@ class Step:
             configuration, report, statuses, status, log, "`loop test`", share, is_again
         )
         if problems:
+            self.note_tests(configuration, report, statuses, is_again)
             return problems, still, flaky
         if flaky:
             # A test that ran again alone can have a different record than the one that guard_plugin read.
@@ -4315,10 +4316,13 @@ class Step:
             problem = self.build_alone(configuration, share, is_again)
             if problem is not None:
                 return [problem], (), flaky
-        last = [functools.partial(self.print_warnings, configuration, share, is_again)]
+        last = [
+            functools.partial(self.print_warnings, configuration, share, is_again),
+            functools.partial(self.note_tests, configuration, report, statuses, is_again),
+        ]
         if not is_again or configuration.name in self.unchecked:
             last.append(functools.partial(self.check_reconfigure, configuration, share))
-        # The two steps run at the same time.  `guard warnings` only reads the records of the build.  The rule configures
+        # The steps run at the same time.  `guard warnings` only reads the records of the build.  The rule configures
         # the build again, so the total of the configure time can be missing from the warnings, and no rule judges it.
         found = self.concurrently(last, lambda step: step())
         return [problem for problems in found for problem in problems], (), flaky
@@ -4530,6 +4534,7 @@ class Step:
             return [f"{configuration.name}: the build disables the tests {shown}, see {logs / log}"], (), ()
         if not any(test_status is RAN or test_status in RED for test_status in statuses.values()):
             return [f"{configuration.name}: no test with the label {VESSEL_LABEL} runs, see {logs / log}"], (), ()
+        self.note_tests(configuration, report, statuses, is_again)
         return self.judge(configuration, report, statuses, status, log, "ctest", share, is_again)
 
     def run_of(
@@ -4551,21 +4556,48 @@ class Step:
         return problems, red, flaky
 
     def log_kill(self, name: str, problem: str, gb_per_job: float) -> None:
-        """Append one line of a kill for lack of memory to KILL_LOG of the work directory (the kill for memory).
+        """Write a kill for lack of memory into the database (the kill for memory).
 
-        The line holds the time, the logs of the run, the configuration, the memory of a job of its lease, and the first
-        problem, which names the red test or the log of the build.  One write of a short line with the mode a keeps the
-        lines of the threads apart.
+        The first problem names the red test or the log of the build.  A database that gives an error gives a line, and
+        the second run goes on.
         """
-        line = {
-            "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "logs": str(self.gate.logs),
-            "configuration": name,
-            "gb_per_job": gb_per_job,
-            "problem": problem,
-        }
-        with open(self.gate.work / KILL_LOG, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(line) + "\n")
+        try:
+            database.add_kill(self.gate.logs, loop_history.iso_now(), name, gb_per_job, problem)
+        except OSError as error:
+            self.say(f"loop land: {name}: the kill is not in the database: {error}")
+
+    def note_tests(
+        self,
+        configuration: Configuration,
+        report: Path,
+        statuses: Mapping[str, ctest_reader.TestStatus],
+        is_again: bool,
+    ) -> list[str]:
+        """Write the time, the CPU time, the peak memory and the status of each test that ran into the database.
+
+        The time comes from the JUnit report, and the rest from the record that the launcher of the test wrote
+        (assay.core.record).  A red test gets no CPU time and no memory, because its run alone can have replaced that
+        record.  A report or a database that gives an error gives a line and no problem, because the times decide no
+        verdict.  Complexity: one read of the record of each test.
+        """
+        build = build_directory(self.gate.tree, configuration)
+        host = os.uname().nodename
+        try:
+            jobs = []
+            for name, seconds in ctest_reader.durations(report).items():
+                status = statuses.get(name)
+                if status not in (RAN, ctest_reader.TestStatus.FAIL):
+                    continue
+                job = database.Job(database.TEST, name, host, seconds, status.value)
+                if status is RAN:
+                    with contextlib.suppress(cost_record.RecordError):
+                        cost = cost_record.read_test(Path(cost_record.test_record_file(build, name))).cost
+                        job = replace(job, cpu_seconds=cost.cpu_s, peak_kb=cost.peak_rss_kb)
+                jobs.append(job)
+            database.add_jobs(self.gate.logs, configuration.name, jobs, int(is_again))
+        except (OSError, ctest_reader.CtestError) as error:
+            self.say(f"loop land: {configuration.name}: the times of the tests are not in the database: {error}")
+        return []
 
     def outcome_of(self, run: Run, is_again: bool, is_retry: bool) -> Outcome:
         """Run one configuration in the thread of the caller, with a lease of its own, and give its outcome.
@@ -4677,11 +4709,14 @@ class Step:
 
 
 def make_run(logs: Path, runs: Sequence[Path]) -> str:
-    """Make the directory of a new run in `logs`, one above the highest number of `runs`, and return its name (the logs).
+    """Make the directory of a new run in `logs`, one above the highest number of a run, and return its name (the logs).
 
-    A directory that a landing of an earlier copy of the module made first moves the number up by one.
+    The highest number is that of `runs` and of the database.  So after a removal of the logs, a run does not get the
+    number of an earlier run, and it does not replace the rows of that run.  A directory that a landing of an earlier
+    copy of the module made first moves the number up by one.
     """
-    number = max((int(path.name.removeprefix(RUN_MARK)) for path in runs), default=0) + 1
+    highest = max((int(path.name.removeprefix(RUN_MARK)) for path in runs), default=0)
+    number = max(highest, database.newest_run(logs.parent)) + 1
     while True:
         name = f"{RUN_MARK}{number:0{RUN_WIDTH}d}"
         try:

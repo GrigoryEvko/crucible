@@ -158,7 +158,7 @@ def tool_cases(expect: testing.Expect) -> None:
 # status notrun, and the message of the element skipped tells them apart.
 JUNIT = """<?xml version="1.0" encoding="UTF-8"?>
 <testsuite tests="9">
-  <testcase name="passed" status="run"/>
+  <testcase name="passed" time="0.125" status="run"/>
   <testcase name="failed" status="fail"><failure message="Failed"/></testcase>
   <testcase name="failed_with_no_status"><failure message="Failed"/></testcase>
   <testcase name="skip_code" status="notrun"><skipped message="SKIP_RETURN_CODE=77"/></testcase>
@@ -196,6 +196,16 @@ def results_cases(expect: testing.Expect) -> None:
             "results gives NOTRUN to a test that ctest did not start: a failed fixture, no program, no message",
             [statuses.get(name) for name in ("after_failed_fixture", "no_program", "no_message")]
             == [ctest.TestStatus.NOTRUN] * 3,
+        )
+        seconds = ctest.durations(report)
+        expect(
+            "durations gives the seconds of each test case, and zero for a case with no time",
+            seconds.keys() == statuses.keys() and (seconds["passed"], seconds["failed"]) == (0.125, 0.0),
+        )
+        report.write_text('<testsuite><testcase name="a" time="long"/></testsuite>', encoding="utf-8")
+        expect(
+            "durations refuses a time that is not a number, and names the test",
+            "the test a the time 'long'" in refused(lambda: ctest.durations(report)),
         )
         report.write_text('<testsuite><testcase name="a" status="skipped"/></testsuite>', encoding="utf-8")
         expect(

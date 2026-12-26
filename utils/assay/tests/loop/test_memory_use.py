@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from assay.core import testing
-from assay.loop import heavy, memory_use
+from assay.loop import database, heavy, memory_use
 
 GIB = heavy.BYTES_PER_GB
 
@@ -96,10 +96,10 @@ def outside_cases(expect: testing.Expect, scratch: Path) -> None:
 
 
 def sampler_cases(expect: testing.Expect, scratch: Path) -> None:
-    """Hold the samples of a run with a lease of the pool, their file and their summary."""
+    """Hold the samples of a run with a lease of the pool, their rows and their summary."""
     group = plant_group(scratch / "group", 100, anon_gb=2, stall_us=1_000_000, highs=7)
     pool = heavy.Pool(scratch / "pool", 8)
-    path = scratch / "logs" / memory_use.FILE_NAME
+    logs = scratch / "logs" / "run-000004"
     # The wait after a sample changes the group for the next one, and the wait after the third one ends the samples.
     later = [
         lambda: plant_group(group, 100, anon_gb=30, stall_us=1_500_000, highs=9),
@@ -123,7 +123,7 @@ def sampler_cases(expect: testing.Expect, scratch: Path) -> None:
             mock.patch.object(threading.Event, "wait", wait),
             mock.patch.object(memory_use, "outside_of", side_effect=[1.5, 1.0, 4.0]),
         ):
-            sampler = memory_use.Sampler(path, group, pool, clock=lambda: float(next(seconds)))
+            sampler = memory_use.Sampler(logs, group, pool, clock=lambda: float(next(seconds)))
             sampler._run()
     finally:
         lease.close()
@@ -137,12 +137,11 @@ def sampler_cases(expect: testing.Expect, scratch: Path) -> None:
         and (use.most_reserved_gb, use.most_budget_gb, use.some_s, use.full_s) == (6.0, 34.0, 2.0, 1.0)
         and (use.start_outside_gb, use.most_outside_gb, use.most_whole_gb, use.high_events) == (1.5, 4.0, 40.0, 5),
     )
-    lines = path.read_text(encoding="ascii").splitlines()
+    with database.opened(scratch) as connection:
+        rows = list(connection.execute(f"SELECT run, {', '.join(memory_use.COLUMNS)} FROM memory_samples"))
     expect(
-        "the file holds the names of the columns and one line for each sample",
-        lines[0].split("\t") == list(memory_use.COLUMNS)
-        and len(lines) == 4
-        and lines[2].split("\t")[:2] == ["2.0", "30.5"],
+        "the database holds one row for each sample, with the number of the run",
+        len(rows) == 3 and rows[1] == (4, *dataclasses.astuple(peak)),
     )
     expect(
         "the record of a round can hold the summary as JSON",
@@ -151,19 +150,36 @@ def sampler_cases(expect: testing.Expect, scratch: Path) -> None:
 
 
 def block_cases(expect: testing.Expect, scratch: Path) -> None:
-    """Hold the block: at least one sample, no thread after it, and no file on a host with no limit."""
+    """Hold the block: at least one sample, no thread after it, no database, and no sample on a host with no limit."""
     group = plant_group(scratch / "block", 100)
-    path = scratch / "block.tsv"
-    with memory_use.Sampler(path, group, heavy.Pool(scratch / "empty", 8)) as sampler:
+    logs = scratch / "logs" / "run-000005"
+    with memory_use.Sampler(logs, group, heavy.Pool(scratch / "empty", 8)) as sampler:
         pass
     use = sampler.use()
     is_ended = all(thread.name != "memory-use" for thread in threading.enumerate())
     expect("a block with no time still gives one sample, and its thread ends with it", use is not None and is_ended)
-    absent = scratch / "absent.tsv"
-    with mock.patch.object(heavy, "cgroup_chain", return_value=[]), memory_use.Sampler(absent) as sampler:
+    unwritten = scratch / "absent" / "logs" / "run-000006"
+
+    def block() -> memory_use.MemoryUse | None:
+        """Take the samples of a run whose work directory is not there."""
+        with memory_use.Sampler(unwritten, group, heavy.Pool(scratch / "empty", 8)) as inner:
+            pass
+        return inner.use()
+
+    use, printed = testing.captured(block)
+    expect(
+        f"a database that cannot be opened gives one line, and the samples stay in memory: {printed}",
+        use is not None and use.samples == 1 and printed.count("not in the database") == 1,
+    )
+    alone = scratch / "alone"
+    alone.mkdir()
+    with (
+        mock.patch.object(heavy, "cgroup_chain", return_value=[]),
+        memory_use.Sampler(alone / "logs" / "run-000007") as sampler,
+    ):
         pass
-    expect("a host with no control group with a limit gives no summary and no file", sampler.use() is None)
-    expect("such a host gets no file", not absent.exists())
+    expect("a host with no control group with a limit gives no summary", sampler.use() is None)
+    expect("such a host gets no database", not list(alone.iterdir()))
 
 
 def cases(expect: testing.Expect) -> None:

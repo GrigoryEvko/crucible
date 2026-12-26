@@ -41,6 +41,7 @@ import fcntl
 import functools
 import json
 import os
+import shutil
 import signal
 import sys
 import tempfile
@@ -55,10 +56,11 @@ from assay.core import cells as cell_record
 from assay.core import configuration as build_config
 from assay.core import git, paths, proc, testing
 from assay.core import ledger as rule_ledger
+from assay.core import record as cost_record
 from assay.core import registry as rule_registry
 from assay.guard import counts_file
 from assay.guard.engines.buildsys.parse_builds import RULE as PARSE_RULE
-from assay.loop import affected, gate, heavy, memory_use, suite, syntax
+from assay.loop import affected, database, gate, heavy, memory_use, suite, syntax
 from assay.loop import cells as cell_command
 from assay.loop import history as loop_history
 from assay.loop import inputs as guard_inputs
@@ -321,7 +323,7 @@ with open(build / "checked.txt", "a") as handle:
     handle.write(f"test {(build / 'guard-counts').exists()}\\n")
 (build / "guard-counts").mkdir(exist_ok=True)
 (build / "guard-counts" / "door-unit.json").write_text("{}")
-cases = "".join(f'<testcase name="{name}" status="{status}"/>' for name, status in statuses.items())
+cases = "".join(f'<testcase name="{name}" time="1.5" status="{status}"/>' for name, status in statuses.items())
 cases += '<testcase name="test_skips" status="notrun"><skipped message="SKIP_RETURN_CODE=77"/></testcase>'
 report = build / "affected-tests" / "junit.xml"
 report.parent.mkdir(parents=True, exist_ok=True)
@@ -1407,6 +1409,8 @@ def run_cases(expect: testing.Expect) -> None:
         for mode in (*modes, *fixed_modes):
             planted = planted_gate(work, root, tree, mode)
             (tree / "build" / "cmake.txt").unlink(missing_ok=True)
+            for name in ("test_passes", "test_flaky", "test_broken"):
+                plant_test_record(tree / "build", name)
 
             def run(planted: gate.Gate = planted) -> gate.Verdict:
                 return planted.check(candidate, False)
@@ -1414,6 +1418,13 @@ def run_cases(expect: testing.Expect) -> None:
             verdicts[mode], outputs[mode] = testing.captured(run)
             suite_reports[mode] = (planted.logs / f"{gate.ALWAYS}.{gate.SUITE_REPORT}").is_file()
             targets[mode] = built_targets(tree / "build")
+        with database.opened(work / "land") as connection:
+            timed = connection.execute("SELECT name, cpu_seconds, result FROM job_times ORDER BY name").fetchall()
+        expect(
+            f"each red test is a row of the database too, also in a run that the gate rejects, and it has no CPU time, "
+            f"because its run alone can have replaced its record: {timed}",
+            timed == [("test_broken", None, "fail"), ("test_flaky", None, "fail"), ("test_passes", 2.5, "run")],
+        )
         expect(
             "a run with a red test keeps a copy of the report of the suite in its logs, and a run with no red test "
             "keeps none",
@@ -1915,6 +1926,15 @@ def reduce_parse_cases(expect: testing.Expect) -> None:
             f"{verdict.problems[:1]}"
         )
         expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
+
+
+def plant_test_record(build: Path, name: str) -> None:
+    """Write the record of a test with 2.5 s of CPU time and 3 MB, as the launcher of the test does."""
+    cost = {"cpu_s": 2.5, "user_s": 2, "system_s": 0.5, "wall_s": 1.4, "peak_rss_kb": 3072, "load": 1, "end": 1}
+    record = Path(cost_record.test_record_file(build, name))
+    record.parent.mkdir(parents=True, exist_ok=True)
+    ended = {"format": 1, "step": "test", "result": "passed", "test": name, "command": "a", "exit": 0}
+    record.write_text(json.dumps({**ended, "cost": cost}), encoding="utf-8")
 
 
 def calls_of(build: Path) -> list[str]:
@@ -2956,7 +2976,7 @@ def round_cases(expect: testing.Expect) -> None:
         held = suite.Landing("d" * 40, "Change a tool", ("utils/tool.py",), loop_history.iso_now(), ("test_broken",))
         many = (*(state.landings if state is not None else ()), *(held,) * suite.FULL_LANDINGS)
         if state is not None:
-            suite.write_state(planted.work, replace(state, landings=many))
+            put_state(planted.work, replace(state, landings=many))
         plant_build(work, tree, "build", "both")
         for is_unchanged in (False, True):
             plant_plan(build, (ran, replace(broken, is_unchanged=is_unchanged)))
@@ -2974,7 +2994,7 @@ def round_cases(expect: testing.Expect) -> None:
                 and is_named == is_unchanged
                 and verdict.focus == (gate.Focus("default", ("test_broken",)),),
             )
-        suite.write_state(planted.work, suite.State(loop_history.iso_now(), head, suite.host_facts()))
+        put_state(planted.work, suite.State(loop_history.iso_now(), head, suite.host_facts()))
         selected = gate.select(["notes.txt"], [], False)
         decider = "utils/assay/loop/affected.py"
         expect(
@@ -2984,6 +3004,12 @@ def round_cases(expect: testing.Expect) -> None:
             and decider in planted.full_reason(selected, ("notes.txt", decider))
             and replace(planted, own_tree=tree).full_reason(selected, ("notes.txt",)) != "",
         )
+
+
+def put_state(work: Path, state: suite.State) -> None:
+    """Replace the state of the full rounds of a work directory."""
+    with database.writing(work) as connection:
+        suite.write_state(connection, state)
 
 
 def kept_rule_cases(expect: testing.Expect) -> None:
@@ -3006,7 +3032,7 @@ def kept_rule_cases(expect: testing.Expect) -> None:
         def runs_rule(is_full: bool = False, focus: tuple[gate.Focus, ...] = (), key: str = "a key") -> bool:
             """Check a round, and tell if the rule ran in the build of default."""
             facts = "a different host" if is_full else suite.host_facts()
-            suite.write_state(planted.work, suite.State(loop_history.iso_now(), head, facts))
+            put_state(planted.work, suite.State(loop_history.iso_now(), head, facts))
             (build / "checks.txt").unlink(missing_ok=True)
             candidate = gate.Candidate(head, commit, ("notes.txt",), focus)
             with mock.patch.object(gate, "reconfigure_key", return_value=key):
@@ -3213,21 +3239,30 @@ def oom_cases(expect: testing.Expect) -> None:
 
         candidate = gate.Candidate(head, commit, ("notes.txt",))
         killed = replace(planted_gate(work, root, tree, "killed-once"), oom_kills=kills)
+        plant_test_record(build, "test_passes")
         verdict, printed = testing.captured(lambda: killed.check(candidate, False))
         calls = calls_of(build)
-        logged = [json.loads(line) for line in (work / "land" / gate.KILL_LOG).read_text(encoding="utf-8").splitlines()]
+        with database.opened(work / "land") as connection:
+            logged = connection.execute("SELECT configuration, gb_per_job, problem FROM kills").fetchall()
+            timed = connection.execute(
+                "SELECT configuration, name, kind, host, seconds, cpu_seconds, peak_mb, result FROM job_times"
+            ).fetchall()
+        expect(
+            f"each test that ran is a row of the database with its host, the time of the report and the cost of its "
+            f"record, and a skipped test is none: {timed}",
+            timed == [(gate.ALWAYS, "test_passes", database.TEST, os.uname().nodename, 1.5, 2.5, 3.0, "run")],
+        )
         holds = (
             verdict.is_accepted
             and calls.count("test") == 2
             and "for lack of memory during the run" in printed
-            and [(kill["configuration"], kill["gb_per_job"]) for kill in logged]
-            == [(gate.ALWAYS, heavy.gb_per_job_of(gate.ALWAYS))]
-            and logged[0]["problem"].startswith(f"{gate.ALWAYS}: ")
+            and [kill[:2] for kill in logged] == [(gate.ALWAYS, heavy.gb_per_job_of(gate.ALWAYS))]
+            and logged[0][2].startswith(f"{gate.ALWAYS}: ")
         )
         label = (
             f"a run that the kernel ends for lack of memory, with exit 137 and a rise of the kill count, runs one time "
-            f"again and gives the verdict of the second run, with a line of the kill and one line of KILL_LOG with its "
-            f"configuration and the memory of a job of its lease: the calls {calls}"
+            f"again and gives the verdict of the second run, with a line of the kill and one row of the table kills "
+            f"with its configuration and the memory of a job of its lease: the calls {calls}"
         )
         expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
         (build / "killed.txt").unlink()
@@ -4287,6 +4322,18 @@ def live_run_cases(expect: testing.Expect) -> None:
             and kept == [path.name for path in earlier[-gate.RUNS_KEPT :]] + [name],
         )
 
+    with tempfile.TemporaryDirectory(prefix="gate-numbers-") as work_text:
+        land = Path(work_text) / "land"
+        with gate.hold_run(land) as name:
+            suite.write_round(land / gate.LOGS / name, suite.Round(True, ()))
+        shutil.rmtree(land / gate.LOGS)
+        with gate.hold_run(land) as name:
+            found = suite.read_round(land / gate.LOGS / name)
+        expect(
+            f"after a removal of the logs, a new run gets a new number and not the round of an earlier run: {name}",
+            name == f"{gate.RUN_MARK}{2:0{gate.RUN_WIDTH}d}" and found is None,
+        )
+
     with tempfile.TemporaryDirectory(prefix="gate-check-") as work_text:
         planted = gate.Gate(Path(work_text), Path(work_text) / "land", 1, False)
         seen: list[tuple[str, bool]] = []
@@ -4322,11 +4369,16 @@ def live_run_cases(expect: testing.Expect) -> None:
             and is_raised
             and not any(heavy.is_held(planted.work / gate.LOGS / run / gate.LIVE) for run in runs),
         )
+        _, number = database.place_of(Path(verdict.logs))
+        with database.opened(planted.work) as connection:
+            query = f"SELECT count(*) FROM {memory_use.TABLE} WHERE run = ?"
+            samples = connection.execute(query, (number,)).fetchone()[0]
         expect(
-            f"the verdict of a check holds the memory of its run, and the logs hold the samples: {verdict.memory}",
+            f"the verdict of a check holds the memory of its run, and the database its samples: {verdict.memory}",
             verdict.memory is not None
             and verdict.memory.limit_gb == 1.0
-            and (Path(verdict.logs) / memory_use.FILE_NAME).is_file(),
+            and verdict.memory.samples == samples
+            and samples > 0,
         )
 
 

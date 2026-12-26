@@ -14,8 +14,9 @@ from dataclasses import replace
 from pathlib import Path
 
 from assay.core import paths, testing
-from assay.loop import suite
+from assay.loop import database, suite
 
+STATE_TABLES = ("full_round", "landings", "landing_files")
 HOST = "a planted host"
 NOON = "2026-12-24T12:00:00Z"
 EVENING = "2026-12-24T18:00:00Z"
@@ -58,6 +59,22 @@ def state_cases(expect: testing.Expect) -> None:
         changed = suite.Round(False, ("test_a", "test_b"))
         suite.write_round(logs, changed)
         expect("a round reads as it was written", suite.read_round(logs) == changed and changed.kind == "changed")
+        fewer = suite.Round(False, ("test_a",))
+        suite.write_round(logs, fewer)
+        expect(
+            "a second round of a run replaces each test that the first one left out", suite.read_round(logs) == fewer
+        )
+        suite.write_round(logs, changed)
+        later = work / "logs" / f"run-{1 + database.KEPT_SAMPLE_RUNS:06d}"
+        suite.write_round(later, changed)
+        expect(
+            "the round of a run goes when it is behind the limit of a later run",
+            suite.read_round(logs) is None and suite.read_round(later) == changed,
+        )
+        with database.opened(work) as connection:
+            left = connection.execute("SELECT count(*) FROM suite_left_out").fetchone()[0]
+        expect("its tests go too", left == len(changed.left_out))
+        suite.write_round(logs, changed)
         said = suite.note_landing(work, logs, (FIRST,), NOON, HOST)
         expect(
             "a round of the changed tests with no full round before it makes no state, so the next round is full",
@@ -76,24 +93,24 @@ def state_cases(expect: testing.Expect) -> None:
             "a round of the changed tests adds each request of its batch, and it keeps the full round and its host",
             suite.read_state(work) == suite.State(NOON, SECOND.commit, HOST, noted),
         )
-        text = (work / suite.STATE_FILE).read_text(encoding="utf-8")
-        for label, damaged in (
-            ("half of its bytes", text[: len(text) // 2]),
-            ("a different format", text.replace('"format": 1', '"format": 9')),
-            ("a time with no zone", text.replace(NOON, NOON.removesuffix("Z"))),
-            ("a list of tests that is a text", text.replace('["test_a", "test_b"]', '"test_a"')),
-        ):
-            (work / suite.STATE_FILE).write_text(damaged, encoding="utf-8")
-            expect(f"a state with {label} reads as no state", damaged != text and suite.read_state(work) is None)
-        (work / suite.STATE_FILE).write_text(text, encoding="utf-8")
-        (logs / suite.ROUND_FILE).unlink()
-        said = suite.note_landing(work, logs, (FIRST,), EVENING, HOST)
+        with database.writing(work) as connection:
+            connection.execute("UPDATE full_round SET time = ?", (NOON.removesuffix("Z"),))
+        expect("a state with a time with no zone reads as no state", suite.read_state(work) is None)
+        with database.writing(work) as connection:
+            connection.execute("UPDATE full_round SET time = ?", (NOON,))
+        silent = work / "logs" / "run-000002"
+        said = suite.note_landing(work, silent, (FIRST,), EVENING, HOST)
         expect(
             f"a landed run that does not tell its round removes the state and says so: {said}",
-            "the next round is full" in said and not (work / suite.STATE_FILE).exists(),
+            "the next round is full" in said and suite.read_state(work) is None,
         )
+        with database.opened(work) as connection:
+            left = [connection.execute(f"SELECT count(*) FROM {name}").fetchone()[0] for name in STATE_TABLES]
+        expect("a state that goes leaves no row of its landings", left == [0, 0, 0])
         said = suite.note_landing(work / "absent", logs, (FIRST,), EVENING, HOST)
         expect(f"a state that cannot be written gives a line and no error: {said}", "cannot be written" in said)
+        (work / database.FILE_NAME).write_bytes(b"no database\n" * 100)
+        expect("a state in a damaged database reads as no state", suite.read_state(work) is None)
 
 
 def hole_cases(expect: testing.Expect) -> None:

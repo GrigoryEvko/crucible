@@ -1,0 +1,491 @@
+"""database — the one database of the landing gate: its rounds, the time of each job, and the samples of each run.
+
+File
+    FILE_NAME of the work directory of the gate is a database of SQLite.  Each process of the gate opens it for one
+    short transaction (opened(), writing()).  The file is in the WAL mode, so a reader and one writer never wait for
+    each other, and a second writer waits at most BUSY_S.  sqlite3(1) and each other tool of SQLite can read it.
+
+Runs and rounds
+    A run is one run of the gate, and its number is the number of the folder of its logs, such as 5508 for run-005508
+    (place_of()).  A round is the record of a run, which the landing writes at the end of a batch.  The rows of a run
+    can thus exist before its round, and a run that a signal ended has no round.  The view job_times gives each job with
+    the commit of its round:
+
+        SELECT configuration, name, seconds FROM job_times WHERE commit_id LIKE 'f2d951%' ORDER BY seconds DESC LIMIT 20
+
+Tables
+    rounds          one row for each round: its commits, its result, its wall time and its CPU time
+    requests        the requests of a round, with the entry time and the result of each one
+    configurations  the time of each configuration of a round, the sum of its slots and its wait for the first slot
+    steps           the wall time of each step of a round, in the sequence of their ends
+    notes           the lines of a round, by NOTE_KINDS: problems, flaky tests, ledgers and the others
+    focus           the tests of a configuration that decided a red round
+    memory_use      the summary of the memory of a round (assay.loop.memory_use)
+    host_use        the idle time of the hosts of a round (assay.loop.balance)
+    jobs            one row for each job of a run: its configuration, kind, name, host, times, memory and result.  The
+                    times are in milliseconds, and the names are numbers of the table names, so a row stays small
+    names           the text of each name of a job, of a configuration and of a host
+    memory_samples  the memory of a run in each second (assay.loop.memory_use)
+    kills           the kills for lack of memory (assay.loop.gate)
+    suite_rounds, suite_left_out, full_round, landings, landing_files
+                    the state of the full rounds (assay.loop.suite)
+
+Limits
+    The rows of a landed round stay.  The jobs of a different run go after KEPT_JOB_RUNS later runs, and the memory
+    samples of each run after KEPT_SAMPLE_RUNS (prune()).
+
+Damage
+    SQLite tells when a file is no database or has damaged pages.  A file with the version 0 has no table of SCHEMA, for
+    example the empty file that sqlite3(1) makes for an absent name.  The process that finds such a file gives it a name
+    with the suffix DAMAGED_SUFFIX, and the next writer starts an empty database.  The gate loses its history and no
+    verdict: with no state of the full rounds, the next round is full.
+
+    Each connection holds a shared lock on the file with LOCK_SUFFIX, and the change of the names needs that lock alone
+    (_set_aside()).  So no process has the file open while its names change, and no old log of SQLite gets beside a new
+    database.  While a different process has the damaged file open, the file keeps its name for a later finder.
+
+Version
+    A change of SCHEMA raises VERSION, and it must move the rows of a file with the earlier version.  A copy of the
+    module refuses a file with a different version and does not change it.
+
+`guard selftest tests.loop.test_database` does the test of the module.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import os
+import time
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    import sqlite3
+
+FILE_NAME = "gate.sqlite"
+DAMAGED_SUFFIX = ".damaged"
+LOCK_SUFFIX = ".lock"
+# The files that SQLite puts beside a database in the WAL mode.
+SIDE_SUFFIXES = ("-wal", "-shm")
+# The longest wait of a writer for a different writer, in seconds.
+BUSY_S = 60.0
+# The version of SCHEMA, which the file holds as its user_version.
+VERSION = 1
+# The runs that keep the jobs of a round that did not land, and the runs that keep their memory samples (the limits).
+KEPT_JOB_RUNS = 200
+KEPT_SAMPLE_RUNS = 500
+# The runs below a limit that one prune looks at.  Each round prunes, so a run leaves the file in one of those looks.
+PRUNED_RUNS = 20
+# The tables whose key or index starts with the number of the run.
+RUN_TABLES = ("rounds", "jobs", "memory_samples", "suite_rounds")
+# The kind of a job that is a test.
+TEST = "test"
+# The lists of lines of a round, and the kind of each line in the table notes.
+NOTE_KINDS = (
+    "problems", "flaky", "built", "ledgers", "rows", "items", "raised", "lowered", "fixed", "holes", "admitted",
+)  # fmt: skip
+SCHEMA = """
+CREATE TABLE rounds (
+    id INTEGER PRIMARY KEY, run INTEGER NOT NULL, time TEXT NOT NULL, mode TEXT NOT NULL, lane INTEGER NOT NULL,
+    base INTEGER NOT NULL, head TEXT NOT NULL, commit_id TEXT NOT NULL, final TEXT NOT NULL, landed INTEGER NOT NULL,
+    round_kind TEXT NOT NULL, seconds REAL NOT NULL, cpu_seconds REAL NOT NULL, host_busy_pct REAL NOT NULL,
+    host_cpus INTEGER NOT NULL, left_out INTEGER NOT NULL, logs TEXT NOT NULL) STRICT;
+CREATE INDEX rounds_of_run ON rounds (run);
+CREATE INDEX rounds_of_commit ON rounds (final);
+CREATE TABLE requests (
+    round INTEGER NOT NULL, position INTEGER NOT NULL, number INTEGER NOT NULL, queued TEXT NOT NULL,
+    subject TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY (round, position)) STRICT, WITHOUT ROWID;
+CREATE TABLE configurations (
+    round INTEGER NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL, seconds REAL, slot_seconds REAL,
+    wait_seconds REAL, PRIMARY KEY (round, position)) STRICT, WITHOUT ROWID;
+CREATE TABLE steps (
+    round INTEGER NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL, seconds REAL NOT NULL,
+    PRIMARY KEY (round, position)) STRICT, WITHOUT ROWID;
+CREATE TABLE notes (
+    round INTEGER NOT NULL, kind TEXT NOT NULL, position INTEGER NOT NULL, text TEXT NOT NULL,
+    PRIMARY KEY (round, kind, position)) STRICT, WITHOUT ROWID;
+CREATE TABLE focus (
+    round INTEGER NOT NULL, position INTEGER NOT NULL, configuration TEXT NOT NULL, name TEXT NOT NULL,
+    PRIMARY KEY (round, position)) STRICT, WITHOUT ROWID;
+CREATE TABLE memory_use (
+    round INTEGER PRIMARY KEY, limit_gb REAL NOT NULL, samples INTEGER NOT NULL, peak_second REAL NOT NULL,
+    peak_process_gb REAL NOT NULL, mean_process_gb REAL NOT NULL, mean_reserved_gb REAL NOT NULL,
+    most_reserved_gb REAL NOT NULL, start_outside_gb REAL NOT NULL, most_outside_gb REAL NOT NULL,
+    most_budget_gb REAL NOT NULL, most_whole_gb REAL NOT NULL, some_s REAL NOT NULL, full_s REAL NOT NULL,
+    high_events INTEGER NOT NULL) STRICT;
+CREATE TABLE host_use (
+    round INTEGER PRIMARY KEY, seconds REAL NOT NULL, idle_here_s REAL NOT NULL, idle_there_s REAL NOT NULL,
+    misplaced_s REAL NOT NULL, cpus_here INTEGER NOT NULL, cpus_there INTEGER NOT NULL) STRICT;
+CREATE TABLE names (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE) STRICT;
+CREATE TABLE jobs (
+    run INTEGER NOT NULL, configuration INTEGER NOT NULL, kind TEXT NOT NULL, name INTEGER NOT NULL,
+    attempt INTEGER NOT NULL, host INTEGER NOT NULL, wall_ms INTEGER NOT NULL, cpu_ms INTEGER, peak_kb INTEGER,
+    result TEXT NOT NULL, PRIMARY KEY (run, configuration, kind, name, attempt)) STRICT, WITHOUT ROWID;
+CREATE VIEW job_times AS
+    SELECT rounds.final AS commit_id, rounds.landed, jobs.run, configuration.name AS configuration, jobs.kind,
+        name.name, jobs.attempt, host.name AS host, jobs.wall_ms / 1000.0 AS seconds,
+        jobs.cpu_ms / 1000.0 AS cpu_seconds, jobs.peak_kb / 1024.0 AS peak_mb, jobs.result
+    FROM jobs JOIN names AS configuration ON configuration.id = jobs.configuration
+    JOIN names AS name ON name.id = jobs.name JOIN names AS host ON host.id = jobs.host
+    LEFT JOIN rounds ON rounds.run = jobs.run;
+CREATE TABLE memory_samples (
+    run INTEGER NOT NULL, second REAL NOT NULL, process_gb REAL NOT NULL, outside_gb REAL NOT NULL,
+    budget_gb REAL NOT NULL, whole_gb REAL NOT NULL, reserved_gb REAL NOT NULL, slots INTEGER NOT NULL,
+    some_s REAL NOT NULL, full_s REAL NOT NULL, high_events INTEGER NOT NULL,
+    PRIMARY KEY (run, second)) STRICT, WITHOUT ROWID;
+CREATE TABLE kills (
+    id INTEGER PRIMARY KEY, run INTEGER NOT NULL, time TEXT NOT NULL, configuration TEXT NOT NULL,
+    gb_per_job REAL NOT NULL, problem TEXT NOT NULL) STRICT;
+CREATE TABLE suite_rounds (run INTEGER PRIMARY KEY, is_full INTEGER NOT NULL) STRICT;
+CREATE TABLE suite_left_out (
+    run INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (run, name)) STRICT, WITHOUT ROWID;
+CREATE TABLE full_round (
+    id INTEGER PRIMARY KEY CHECK (id = 1), time TEXT NOT NULL, commit_id TEXT NOT NULL, host TEXT NOT NULL) STRICT;
+CREATE TABLE landings (
+    position INTEGER PRIMARY KEY, commit_id TEXT NOT NULL, subject TEXT NOT NULL, time TEXT NOT NULL) STRICT;
+CREATE TABLE landing_files (
+    landing INTEGER NOT NULL, kind TEXT NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL,
+    PRIMARY KEY (landing, kind, position)) STRICT, WITHOUT ROWID;
+"""
+
+
+class DatabaseError(OSError):
+    """The database of the gate cannot be opened, read or written."""
+
+
+class DamageError(DatabaseError):
+    """The file has no table of SCHEMA (the damage)."""
+
+
+@dataclass(frozen=True, slots=True)
+class Job:
+    """One job of a run: its kind, its name, the host that ran it, its wall seconds and its result.
+
+    `cpu_seconds` and `peak_kb` are None for a job with no record of its cost.
+    """
+
+    kind: str
+    name: str
+    host: str
+    seconds: float
+    result: str
+    cpu_seconds: float | None = None
+    peak_kb: int | None = None
+
+
+def place_of(logs: Path) -> tuple[Path, int]:
+    """Return the work directory and the number of a run from the folder of its logs, WORK/logs/run-NUMBER.
+
+    A gate with no run of its own writes into WORK/logs, and the number is then 0.
+    """
+    number = logs.name.rpartition("-")[2]
+    if number.isascii() and number.isdigit():
+        return logs.parent.parent, int(number)
+    return logs.parent, 0
+
+
+def _make(path: Path) -> None:
+    """Make the file with its empty tables, when it is not there.
+
+    SQLite does not wait for a different process that also switches a new file to the WAL mode.  So the function makes
+    the whole file under a name of its own, and link(2) then gives it the name of the database, or fails when a
+    different process was first.  No process thus sees a file with no tables.
+    """
+    import sqlite3
+
+    own = path.with_name(f".{path.name}.{os.getpid()}.{time.time_ns()}")
+    try:
+        with contextlib.closing(sqlite3.connect(own, autocommit=True)) as connection:
+            connection.execute("PRAGMA journal_mode = WAL")
+            connection.executescript(f"BEGIN;{SCHEMA}PRAGMA user_version = {VERSION};COMMIT;")
+        with contextlib.suppress(FileExistsError):
+            os.link(own, path)
+    except OSError as problem:
+        raise DatabaseError(f"the database {path} cannot be made: {problem}") from problem
+    finally:
+        for suffix in ("", *SIDE_SUFFIXES):
+            Path(f"{own}{suffix}").unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def _locked(path: Path, operation: int) -> Iterator[None]:
+    """Hold the lock of a database for the block, with an operation of flock(2) (the damage).
+
+    Raises:
+        DatabaseError: If the lock file cannot be opened, or a different process holds the lock and `operation` does
+            not wait
+    """
+    try:
+        descriptor = os.open(f"{path}{LOCK_SUFFIX}", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o644)
+    except OSError as problem:
+        raise DatabaseError(f"the lock of the database {path} cannot be opened: {problem}") from problem
+    try:
+        try:
+            fcntl.flock(descriptor, operation)
+        except OSError as problem:
+            raise DatabaseError(f"a different process has the database {path} open: {problem}") from problem
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def _connection(path: Path, is_writer: bool) -> sqlite3.Connection:
+    """Open the file, which must be there."""
+    import sqlite3
+
+    mode = "rw" if is_writer else "ro"
+    connection = sqlite3.connect(f"{path.absolute().as_uri()}?mode={mode}", timeout=BUSY_S, uri=True, autocommit=True)
+    try:
+        if is_writer:
+            connection.execute("PRAGMA synchronous = NORMAL")
+        found = connection.execute("PRAGMA user_version").fetchone()[0]
+        if found == 0:
+            raise DamageError("it has no table of the gate")
+        if found != VERSION:
+            raise DatabaseError(f"the database {path} has the version {found}, and this copy reads {VERSION}")
+    except BaseException:
+        connection.close()
+        raise
+    return connection
+
+
+def _is_damage(problem: sqlite3.Error | DamageError) -> bool:
+    """Tell if an error says that the file is no database, has damaged pages or has no table."""
+    import sqlite3
+
+    if isinstance(problem, DamageError):
+        return True
+    return getattr(problem, "sqlite_errorcode", 0) & 0xFF in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+
+
+def _set_aside(path: Path, inode: int) -> None:
+    """Give the damaged file with a number of its inode a name with DAMAGED_SUFFIX and the time (the damage).
+
+    The files beside it get their names first.  So a process that a signal ends between two names leaves the damaged
+    file with no log, and never a log with no file.  A file that a different process already replaced stays, and so does
+    a file that a different process has open.
+    """
+    mark = f"{DAMAGED_SUFFIX}-{time.time_ns()}"
+    with contextlib.suppress(OSError), _locked(path, fcntl.LOCK_EX | fcntl.LOCK_NB):
+        if path.stat().st_ino != inode:
+            return
+        for suffix in (*SIDE_SUFFIXES, ""):
+            with contextlib.suppress(FileNotFoundError):
+                os.rename(f"{path}{suffix}", f"{path}{mark}{suffix}")
+
+
+@contextlib.contextmanager
+def opened(work: Path, is_writer: bool = False) -> Iterator[sqlite3.Connection]:
+    """Open the database of a work directory for the block, and close it at the end.
+
+    A writer makes the file when it is absent.  A damaged file gets a different name, so the next writer starts an empty
+    one (the damage).
+
+    Raises:
+        DatabaseError: If the file cannot be opened, or a statement of the block gives an error of SQLite
+    """
+    import sqlite3
+
+    path = work / FILE_NAME
+    if not is_writer and not path.exists():
+        raise DatabaseError(f"the database {path} is not there")
+    inode = 0
+    try:
+        with _locked(path, fcntl.LOCK_SH):
+            if is_writer and not path.exists():
+                _make(path)
+            with contextlib.suppress(FileNotFoundError):
+                inode = path.stat().st_ino
+            with contextlib.closing(_connection(path, is_writer)) as connection:
+                yield connection
+    except (sqlite3.Error, DamageError) as problem:
+        if _is_damage(problem):
+            _set_aside(path, inode)
+            raise DatabaseError(
+                f"the database {path} is damaged ({problem}).  It gets a name with {DAMAGED_SUFFIX} when no process has "
+                "it open, and the next write then starts an empty one"
+            ) from problem
+        raise DatabaseError(f"the database {path} gives an error: {problem}") from problem
+
+
+@contextlib.contextmanager
+def writing(work: Path) -> Iterator[sqlite3.Connection]:
+    """Open the database for one transaction: each write of the block, or none of them when the block raises.
+
+    Raises:
+        DatabaseError: As opened()
+    """
+    with opened(work, is_writer=True) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            yield connection
+        except BaseException:
+            # SQLite ends the transaction itself after some errors, such as a full disk.
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        connection.execute("COMMIT")
+
+
+def _stored(value: Any) -> Any:
+    """Return a value that SQLite can hold.
+
+    The name of a file can have bytes that are not UTF-8, and Python holds each one as a lone surrogate.  SQLite refuses
+    such a text, so the function writes the surrogate as an escape.
+    """
+    return value.encode("utf-8", "backslashreplace").decode() if isinstance(value, str) else value
+
+
+def insert(connection: sqlite3.Connection, table: str, columns: Sequence[str], rows: Iterable[Sequence[Any]]) -> None:
+    """Put rows into a table.  A row with the key of an earlier row replaces it."""
+    marks = ", ".join("?" * len(columns))
+    stored = (tuple(map(_stored, row)) for row in rows)
+    connection.executemany(f"INSERT OR REPLACE INTO {table} ({', '.join(columns)}) VALUES ({marks})", stored)
+
+
+# ── The rounds ─────────────────────────────────────────────────────────────
+
+
+ROUND_COLUMNS = (
+    "time", "mode", "lane", "base", "head", "final", "landed", "round_kind", "seconds", "cpu_seconds", "host_busy_pct",
+    "host_cpus", "left_out", "logs",
+)  # fmt: skip
+ROUND_DEFAULTS = {
+    "lane": 1, "round_kind": "", "cpu_seconds": 0.0, "host_busy_pct": 0.0, "host_cpus": 0, "left_out": 0,
+}  # fmt: skip
+REQUEST_COLUMNS = ("number", "queued", "subject", "result")
+MEMORY_COLUMNS = (
+    "limit_gb", "samples", "mean_process_gb", "mean_reserved_gb", "most_reserved_gb", "start_outside_gb",
+    "most_outside_gb", "most_budget_gb", "most_whole_gb", "some_s", "full_s", "high_events",
+)  # fmt: skip
+HOST_COLUMNS = ("seconds", "idle_here_s", "idle_there_s", "misplaced_s", "cpus_here", "cpus_there")
+CONFIGURATION_TIMES = ("step_seconds", "slot_seconds", "wait_seconds")
+
+
+def add_rounds(work: Path, records: Sequence[Mapping[str, Any]]) -> None:
+    """Write the record of each round, and prune the runs behind the limits.
+
+    A record holds the names of ROUND_COLUMNS, `commit`, `requests`, `configurations`, CONFIGURATION_TIMES,
+    `step_times`, `focus`, `memory`, `host_use` and NOTE_KINDS.  A record can leave out a name of ROUND_DEFAULTS and
+    each list.
+
+    Raises:
+        DatabaseError: As opened()
+    """
+    with writing(work) as connection:
+        for record in records:
+            _add_round(connection, record)
+        prune(connection, max((place_of(Path(record["logs"]))[1] for record in records), default=0))
+
+
+def _add_round(connection: sqlite3.Connection, record: Mapping[str, Any]) -> None:
+    """Write the rows of one round."""
+    values = {**ROUND_DEFAULTS, **record}
+    columns = ("run", "commit_id", *ROUND_COLUMNS)
+    marks = ", ".join("?" * len(columns))
+    row = (place_of(Path(values["logs"]))[1], values["commit"], *(values[name] for name in ROUND_COLUMNS))
+    number = connection.execute(
+        f"INSERT INTO rounds ({', '.join(columns)}) VALUES ({marks})", tuple(map(_stored, row))
+    ).lastrowid
+    requests = ((number, position, *(item.get(name, "") for name in REQUEST_COLUMNS))
+                for position, item in enumerate(record.get("requests", ())))  # fmt: skip
+    insert(connection, "requests", ("round", "position", *REQUEST_COLUMNS), requests)
+    names = record.get("configurations", ())
+    times = [[*record.get(name, ()), *[None] * len(names)][: len(names)] for name in CONFIGURATION_TIMES]
+    insert(
+        connection,
+        "configurations",
+        ("round", "position", "name", "seconds", "slot_seconds", "wait_seconds"),
+        ((number, position, *row) for position, row in enumerate(zip(names, *times, strict=True))),
+    )
+    steps = ((number, position, name, seconds) for position, (name, seconds) in enumerate(record.get("step_times", ())))
+    insert(connection, "steps", ("round", "position", "name", "seconds"), steps)
+    notes = (
+        (number, kind, position, text) for kind in NOTE_KINDS for position, text in enumerate(record.get(kind, ()))
+    )
+    insert(connection, "notes", ("round", "kind", "position", "text"), notes)
+    pairs = [(item["configuration"], name) for item in record.get("focus", ()) for name in item["names"]]
+    focus = ((number, position, *pair) for position, pair in enumerate(pairs))
+    insert(connection, "focus", ("round", "position", "configuration", "name"), focus)
+    if memory := record.get("memory"):
+        peak = memory["peak"]
+        row = (number, peak["second"], peak["process_gb"], *(memory.get(name, 0) for name in MEMORY_COLUMNS))
+        insert(connection, "memory_use", ("round", "peak_second", "peak_process_gb", *MEMORY_COLUMNS), [row])
+    if use := record.get("host_use"):
+        insert(connection, "host_use", ("round", *HOST_COLUMNS), [(number, *(use[name] for name in HOST_COLUMNS))])
+
+
+def newest_run(work: Path) -> int:
+    """Return the highest number of a run in the database, or 0 with no run and for a database that does not read."""
+    numbers = ", ".join(f"(SELECT coalesce(max(run), 0) FROM {table})" for table in RUN_TABLES)
+    try:
+        with opened(work) as connection:
+            return int(connection.execute(f"SELECT max({numbers})").fetchone()[0])
+    except DatabaseError:
+        return 0
+
+
+def prune(connection: sqlite3.Connection, newest: int) -> None:
+    """Remove the jobs and the samples of the runs behind the limits of the newest run (the limits).
+
+    A landing prunes when it writes its rounds, and each run when it tells its round (assay.loop.suite), because a
+    preflight writes no round of a landing.  Complexity: linear in the rows of PRUNED_RUNS runs.
+    """
+    last = newest - KEPT_JOB_RUNS
+    connection.execute(
+        "DELETE FROM jobs WHERE run BETWEEN ? AND ? AND run NOT IN (SELECT run FROM rounds WHERE landed)",
+        (last - PRUNED_RUNS, last),
+    )
+    last = newest - KEPT_SAMPLE_RUNS
+    for table in ("memory_samples", "suite_rounds", "suite_left_out"):
+        connection.execute(f"DELETE FROM {table} WHERE run BETWEEN ? AND ?", (last - PRUNED_RUNS, last))
+
+
+# ── The jobs ───────────────────────────────────────────────────────────────
+
+
+JOB_COLUMNS = (
+    "run", "configuration", "kind", "name", "attempt", "host", "wall_ms", "cpu_ms", "peak_kb", "result",
+)  # fmt: skip
+
+
+def _milliseconds(seconds: float | None) -> int | None:
+    """Return a time in whole milliseconds, which take less room in the file, or None for None."""
+    return None if seconds is None else round(seconds * 1000)
+
+
+def add_jobs(logs: Path, configuration: str, jobs: Sequence[Job], attempt: int = 0) -> None:
+    """Write the jobs of one configuration of a run.  `attempt` counts the runs of the same jobs in one run of the gate.
+
+    Raises:
+        DatabaseError: As opened()
+    """
+    work, run = place_of(logs)
+    with writing(work) as connection:
+        texts = {configuration, *(job.name for job in jobs), *(job.host for job in jobs)}
+        connection.executemany("INSERT OR IGNORE INTO names (name) VALUES (?)", ((text,) for text in sorted(texts)))
+        number = {name: key for key, name in connection.execute("SELECT id, name FROM names") if name in texts}
+        rows = (
+            (run, number[configuration], job.kind, number[job.name], attempt, number[job.host],
+             _milliseconds(job.seconds), _milliseconds(job.cpu_seconds), job.peak_kb, job.result)
+            for job in jobs
+        )  # fmt: skip
+        insert(connection, "jobs", JOB_COLUMNS, rows)
+
+
+# ── The kills for lack of memory ───────────────────────────────────────────
+
+
+def add_kill(logs: Path, moment: str, configuration: str, gb_per_job: float, problem: str) -> None:
+    """Write one kill for lack of memory: its time, its configuration, the memory of a job, and the first problem.
+
+    Raises:
+        DatabaseError: As opened()
+    """
+    work, run = place_of(logs)
+    with writing(work) as connection:
+        columns = ("run", "time", "configuration", "gb_per_job", "problem")
+        insert(connection, "kills", columns, [(run, moment, configuration, gb_per_job, problem)])

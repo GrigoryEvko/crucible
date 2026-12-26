@@ -80,7 +80,7 @@ from assay.core import report as check_report
 from assay.core import rows as rows_grammar
 from assay.core.exit import ExitCode
 from assay.guard.engines.buildsys import cell_budgets
-from assay.loop import gate, heavy, land, suite
+from assay.loop import database, gate, heavy, land, suite
 
 # The files of the planted repository.
 PLANTED = {
@@ -4285,7 +4285,13 @@ def landing_queue_cases(expect: testing.Expect, work: Path, root: Path) -> None:
             )
         )
         decisions = [land.read_decision(queue, item.number, item.token) for item in (first, second)]
-    records = [json.loads(line) for line in (work / land.RECORDS).read_text(encoding="utf-8").splitlines()]
+    with database.opened(work) as connection:
+        number, landed, is_base, lane = connection.execute(
+            "SELECT id, landed, base, lane FROM rounds ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        requests = connection.execute(
+            "SELECT subject, result, queued FROM requests WHERE round = ? ORDER BY position", (number,)
+        ).fetchall()
     expect(
         "the holder takes the two waiting requests and its own in the sequence of their numbers, lands the three in "
         "one run of the gate, and writes the verdict of each",
@@ -4304,13 +4310,11 @@ def landing_queue_cases(expect: testing.Expect, work: Path, root: Path) -> None:
     )
     expect(
         "the record of the run gives each subject with its result",
-        [item["subject"] for item in records[-1]["requests"]] == ["Add r1", "Add r2", "Add r3"]
-        and all(item["result"] == land.LANDED for item in records[-1]["requests"])
-        and records[-1]["landed"] is True
-        and records[-1]["base"] is False
-        and records[-1]["lane"] == 1,
+        [subject for subject, _, _ in requests] == ["Add r1", "Add r2", "Add r3"]
+        and all(result == land.LANDED for _, result, _ in requests)
+        and (landed, is_base, lane) == (1, 0, 1),
     )
-    entry_times = [item.get("queued") for item in records[-1]["requests"]]
+    entry_times = [queued for _, _, queued in requests]
     expect(
         "the record of the run gives the entry time of each request into the queue: the two times of the clocks of "
         "the two waiting requests, and an ISO 8601 time in UTC for the own request of the holder",
@@ -5025,6 +5029,7 @@ def suite_cases(expect: testing.Expect) -> None:
     """Hold the note of a landing for the next full round: each request of the batch with its own files, and no check."""
     with tempfile.TemporaryDirectory(prefix="land-suite-") as work_text:
         work = Path(work_text) / "land"
+        work.mkdir()
         logs = work / gate.LOGS / "run-000001"
 
         def rounds(held: suite.Round) -> land.Check:
@@ -5064,6 +5069,7 @@ def suite_cases(expect: testing.Expect) -> None:
         root = Path(work_text) / "repo-red"
         planted_repository(root)
         batch_work = Path(work_text) / "batch"
+        batch_work.mkdir()
         kinds: list[bool] = []
 
         def judged(candidate: gate.Candidate, is_retry: bool) -> gate.Verdict:
@@ -5087,6 +5093,66 @@ def suite_cases(expect: testing.Expect) -> None:
             and (state.commit, state.landings) == (git.head(root), ())
             and git.show(root, "HEAD", "r1.txt") == b"one\n",
         )
+    with tempfile.TemporaryDirectory(prefix="land-after-swap-") as work_text:
+        after_swap_cases(expect, Path(work_text))
+
+
+def after_swap_cases(expect: testing.Expect, scratch: Path) -> None:
+    """Hold the verdict of a landing whose steps after the move of the branch meet an odd name or an error."""
+    work, root = scratch / "land", scratch / "repo"
+    work.mkdir()
+    planted_repository(root)
+    logs = work / gate.LOGS / "run-000001"
+
+    def check(candidate: gate.Candidate, _is_retry: bool) -> gate.Verdict:
+        """Accept each commit, and write a round of the changed tests."""
+        suite.write_round(logs, suite.Round(False, ("test_a",)))
+        return gate.Verdict(("default",), (), 1.0, logs=str(logs), final=candidate.commit)
+
+    def land_file(name: str) -> tuple[int, str, bool]:
+        """Land one new file, and give the exit, the output, and whether the branch moved."""
+        (root / name).write_text("one\n", encoding="utf-8")
+        before = git.head(root)
+        status, printed = testing.captured(
+            lambda: land.landing(
+                work,
+                root,
+                request_of(("Add a file",), own=(name,)),
+                options(),
+                lambda held_work, held_queue, lane: land.hold(held_work, held_queue, check, no_pause, lane),
+                no_pause,
+            )
+        )
+        return status, printed, git.head(root) != before
+
+    suite.write_round(logs, suite.Round(True, ()))
+    suite.note_landing(work, logs, [suite.Landing("c" * 40, "Add c", ("c.txt",))], FIRST_ENTRY, suite.host_facts())
+    status, _, is_moved = land_file(os.fsdecode(b"r\xff.txt"))
+    state = suite.read_state(work)
+    noted = [item.changed for item in state.landings] if state is not None else []
+    expect(
+        f"a landed file whose name is not UTF-8 gives the verdict of a landing, and the state holds its name: {noted}",
+        (status, is_moved) == (0, True) and noted == [("r\\udcff.txt",)],
+    )
+    with mock.patch.object(suite, "note_landing", side_effect=ValueError("a planted error")):
+        status, printed, is_moved = land_file("later.txt")
+    expect(
+        "an error after the move of the branch gives a line, and the landed request keeps its verdict",
+        (status, is_moved) == (0, True) and "a planted error" in printed,
+    )
+    accepted = gate.Verdict(("default",), (), 1.0, (1.0,), final=git.head(root), logs=str(logs))
+    session = mock.Mock(check_in_run=lambda _candidate, _is_retry: accepted)
+    request, chosen = land.parse(["--check", "--"], root)
+    with (
+        mock.patch.object(gate, "session", lambda *_words: contextlib.nullcontext(session)),
+        mock.patch.object(heavy, "gate_session", lambda _root: contextlib.nullcontext()),
+        mock.patch.object(database, "add_rounds", side_effect=database.DatabaseError("a planted full disk")),
+    ):
+        status, printed = testing.captured(lambda: land.checked(root, request, chosen, work))
+    expect(
+        f"a check whose record cannot be written gives a line and keeps its verdict: exit {status}",
+        status == 0 and "a planted full disk" in printed and "the gate accepts HEAD" in printed,
+    )
 
 
 def record_cases(expect: testing.Expect) -> None:
@@ -5105,28 +5171,30 @@ def record_cases(expect: testing.Expect) -> None:
         base = land.Run(gate.Candidate("a" * 40, "a" * 40, ("x.txt",)), (), (), (), verdict)
         land.write_records(work, "land", [land.RunRecord(run, (land.LANDED, land.REFUSED)), land.RunRecord(base, ())])
         land.write_records(work, "land", [])
-        lines = (work / land.RECORDS).read_text(encoding="utf-8").splitlines()
-        record = json.loads(lines[0])
+        with database.opened(work) as connection:
+            rounds, requests, configurations, steps, notes = (
+                connection.execute(query).fetchall()
+                for query in (
+                    "SELECT id, mode, commit_id, base, landed, run, logs FROM rounds",
+                    "SELECT round, number, queued, subject, result FROM requests",
+                    "SELECT name FROM configurations WHERE round = 1",
+                    "SELECT name, seconds FROM steps WHERE round = 1",
+                    "SELECT text FROM notes",
+                )
+            )
         expect(
-            "a run of the gate gives one record with its commits, each request with its entry time and its result, "
-            "its configurations, its logs and the time of each step, a run of the base gives a record with no request, "
-            "and no run gives no record",
-            len(lines) == 2
-            and record["mode"] == "land"
-            and record["commit"] == "b" * 40
-            and record["base"] is False
-            and record["requests"]
+            "a run of the gate gives one round with its commits, each request with its entry time and its result, "
+            "its configurations, its logs and the time of each step, a run of the base gives a round with no request, "
+            "and no run gives no round",
+            rounds
             == [
-                {"number": 1, "queued": FIRST_ENTRY, "subject": "A subject", "result": "landed"},
-                {"number": 2, "queued": "", "subject": "B subject", "result": "refused"},
+                (1, "land", "b" * 40, 0, 1, 1, "/logs/run-000001"),
+                (2, "land", "a" * 40, 1, 0, 1, "/logs/run-000001"),
             ]
-            and record["configurations"] == ["debug", "release"]
-            and record["landed"] is True
-            and record["logs"] == "/logs/run-000001"
-            and record["step_times"] == [["prepare", 0.5], ["debug.test", 2.5], ["release.wait-built", 0.0]]
-            and record["problems"] == []
-            and json.loads(lines[1])["base"] is True
-            and json.loads(lines[1])["requests"] == [],
+            and requests == [(1, 1, FIRST_ENTRY, "A subject", "landed"), (1, 2, "", "B subject", "refused")]
+            and configurations == [("debug",), ("release",)]
+            and steps == [("prepare", 0.5), ("debug.test", 2.5), ("release.wait-built", 0.0)]
+            and notes == [],
         )
         root = work / "repo"
         planted_repository(root)

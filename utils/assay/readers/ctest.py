@@ -320,6 +320,24 @@ def outputs(report: Path) -> dict[str, str]:
     return found
 
 
+def durations(report: Path) -> dict[str, float]:
+    """Return the wall seconds of each test of a JUnit report that `ctest --output-junit` wrote.
+
+    Raises:
+        CtestError: If the report cannot be read, is not XML, or gives a time that is not a number
+    """
+    found: dict[str, float] = {}
+    for case in report_root(report).iter("testcase"):
+        name, written = case.get("name"), case.get("time", "0")
+        if name is None:
+            continue
+        try:
+            found[name] = float(written)
+        except ValueError:
+            raise CtestError(f"the JUnit report {report} gives the test {name} the time {written!r}") from None
+    return found
+
+
 def results(report: Path) -> dict[str, TestStatus]:
     """Return the status of each test of a JUnit report that `ctest --output-junit` wrote (the status of a test).
 

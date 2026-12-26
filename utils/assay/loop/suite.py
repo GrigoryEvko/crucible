@@ -85,34 +85,35 @@ Holes
     clears a request that is not the cause.
 
 State
-    STATE_FILE of the work directory of the gate holds the time, the commit
+    The database of the gate (assay.loop.database) holds the time, the commit
     and the host of the last full round that landed.  It also holds each
     request that landed since then: its commit, its subject, the files that it
     changed, its time and the tests that its round left out.  The round of
-    default writes ROUND_FILE into the logs of its run.  The landing puts it
-    into the state after the branch moved, with the lock STATE_LOCK
+    default writes what it left out under the number of its run.  The landing
+    puts it into the state after the branch moved, in one transaction
     (note_landing()).  A state that does not read makes the next round full.
 
 `guard selftest tests.loop.test_suite` does a test of the module.
 """
 
-import fcntl
-import json
+from __future__ import annotations
+
 import os
 import platform
 from collections.abc import Collection, Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
 
-from assay.core import cache
+from assay.loop import database
 
-FORMAT = 1
-# The state and its lock in the work directory of the gate, and the file of a round in the logs of its run (the state).
-STATE_FILE = "full-suite.json"
-STATE_LOCK = "full-suite.lock"
-ROUND_FILE = "suite.json"
+if TYPE_CHECKING:
+    import sqlite3
+
+# The two kinds of the names of a landing: the files that it changed, and the tests that its round left out (the state).
+CHANGED = "changed"
+LEFT_OUT = "left_out"
 # The most landings and the longest time between two full rounds (the full round).
 FULL_LANDINGS = 20
 FULL_AGE_S = 24 * 3600.0
@@ -180,45 +181,51 @@ def host_facts() -> str:
     return ", ".join((os.uname().release, *models, f"{os.cpu_count()} CPUs", f"Python {platform.python_version()}"))
 
 
-def texts(value: Any) -> tuple[str, ...]:
-    """Return a list of texts of a JSON file as a tuple.
-
-    Raises:
-        TypeError: If the value is no list of texts
-    """
-    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-        raise TypeError(f"{value!r} is no list of texts")
-    return tuple(value)
+def _names(connection: sqlite3.Connection, landing: int, kind: str) -> tuple[str, ...]:
+    """Return the names of one kind of a landing, in their sequence."""
+    query = "SELECT name FROM landing_files WHERE landing = ? AND kind = ? ORDER BY position"
+    return tuple(name for (name,) in connection.execute(query, (landing, kind)))
 
 
 def read_state(work: Path) -> State | None:
-    """Return the state of the work directory, or None for no state and for one that does not read."""
+    """Return the state of the work directory, or None for no state and for a database that does not read."""
     try:
-        value = json.loads((work / STATE_FILE).read_text(encoding="utf-8"))
-        if value["format"] != FORMAT or datetime.fromisoformat(value["time"]).tzinfo is None:
-            return None
-        landings = tuple(
-            Landing(
-                str(item["commit"]),
-                str(item["subject"]),
-                texts(item["changed"]),
-                str(item["time"]),
-                texts(item["left_out"]),
+        with database.opened(work) as connection:
+            row = connection.execute("SELECT time, commit_id, host FROM full_round").fetchone()
+            if row is None:
+                return None
+            moment, tip, host = row
+            if datetime.fromisoformat(moment).tzinfo is None:
+                return None
+            query = "SELECT position, commit_id, subject, time FROM landings ORDER BY position"
+            landings = tuple(
+                Landing(commit, subject, _names(connection, number, CHANGED), at, _names(connection, number, LEFT_OUT))
+                for number, commit, subject, at in connection.execute(query).fetchall()
             )
-            for item in value["landings"]
-        )
-        return State(str(value["time"]), str(value["commit"]), str(value["host"]), landings)
-    except OSError, ValueError, KeyError, TypeError:
+            return State(moment, tip, host, landings)
+    except OSError, ValueError:
         return None
 
 
-def write_state(work: Path, state: State) -> None:
-    """Write the state of the work directory, so that a reader sees all of it or none.
+def write_landings(connection: sqlite3.Connection, landings: Sequence[Landing]) -> None:
+    """Add landings to the state, after those that it holds."""
+    first = connection.execute("SELECT coalesce(max(position) + 1, 0) FROM landings").fetchone()[0]
+    for number, item in enumerate(landings, first):
+        row = (number, item.commit, item.subject, item.time)
+        database.insert(connection, "landings", ("position", "commit_id", "subject", "time"), [row])
+        for kind, names in ((CHANGED, item.changed), (LEFT_OUT, item.left_out)):
+            rows = ((number, kind, position, name) for position, name in enumerate(names))
+            database.insert(connection, "landing_files", ("landing", "kind", "position", "name"), rows)
 
-    Raises:
-        OSError: If the file cannot be written
-    """
-    cache.write_atomic(work / STATE_FILE, json.dumps({"format": FORMAT, **asdict(state)}).encode("utf-8"))
+
+def write_state(connection: sqlite3.Connection, state: State | None) -> None:
+    """Replace the state in the transaction of the caller.  None removes it."""
+    for table in ("full_round", "landings", "landing_files"):
+        connection.execute(f"DELETE FROM {table}")
+    if state is not None:
+        row = (1, state.time, state.commit, state.host)
+        database.insert(connection, "full_round", ("id", "time", "commit_id", "host"), [row])
+        write_landings(connection, state.landings)
 
 
 def due_reason(state: State | None, now: str, host: str) -> str:
@@ -242,23 +249,28 @@ def due_reason(state: State | None, now: str, host: str) -> str:
 
 
 def write_round(logs: Path, held: Round) -> None:
-    """Write the file of a round into the logs of its run.
+    """Write the round of a run, which the folder of its logs names, and prune the runs behind the limits.
 
     Raises:
-        OSError: If the file cannot be written
+        OSError: If the database cannot be written
     """
-    logs.mkdir(parents=True, exist_ok=True)
-    (logs / ROUND_FILE).write_text(json.dumps({"format": FORMAT, **asdict(held)}) + "\n", encoding="utf-8")
+    work, run = database.place_of(logs)
+    with database.writing(work) as connection:
+        connection.execute("DELETE FROM suite_left_out WHERE run = ?", (run,))
+        database.insert(connection, "suite_rounds", ("run", "is_full"), [(run, held.is_full)])
+        database.insert(connection, "suite_left_out", ("run", "name"), ((run, name) for name in held.left_out))
+        database.prune(connection, run)
 
 
 def read_round(logs: Path) -> Round | None:
-    """Return the round of a run from its logs, or None when the run wrote none or the file does not read."""
+    """Return the round of a run, or None when the run wrote none or the database does not read."""
+    work, run = database.place_of(logs)
     try:
-        value = json.loads((logs / ROUND_FILE).read_text(encoding="utf-8"))
-        if value["format"] != FORMAT or not isinstance(value["is_full"], bool):
-            return None
-        return Round(value["is_full"], texts(value["left_out"]))
-    except OSError, ValueError, KeyError, TypeError:
+        with database.opened(work) as connection:
+            row = connection.execute("SELECT is_full FROM suite_rounds WHERE run = ?", (run,)).fetchone()
+            names = connection.execute("SELECT name FROM suite_left_out WHERE run = ? ORDER BY name", (run,))
+            return None if row is None else Round(bool(row[0]), tuple(name for (name,) in names))
+    except OSError:
         return None
 
 
@@ -269,7 +281,7 @@ def note_landing(
 
     A full round makes a state with no landing, also when it is an earlier round of the batch (the full round).  Each
     other round adds its landings.  With no state, such a round writes nothing, so the next round is full.  A run with
-    no file of its round removes the state, because nobody knows what it left out, and the next round is then full too.
+    no row of its round removes the state, because nobody knows what it left out, and the next round is then full too.
 
     Args:
         work: The work directory of the gate
@@ -282,19 +294,14 @@ def note_landing(
     held = read_round(logs)
     is_full = any(found is not None and found.is_full for found in (held, *map(read_round, earlier)))
     try:
-        with open(work / STATE_LOCK, "a", encoding="ascii") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        with database.writing(work) as connection:
             if held is None:
-                (work / STATE_FILE).unlink(missing_ok=True)
+                write_state(connection, None)
                 return f"the run {logs.name} does not tell which tests it left out, so the next round is full"
-            state = read_state(work)
             if is_full:
-                state = State(now, landed[-1].commit, host)
-            elif state is not None:
-                added = (replace(item, time=now, left_out=held.left_out) for item in landed)
-                state = replace(state, landings=(*state.landings, *added))
-            if state is not None:
-                write_state(work, state)
+                write_state(connection, State(now, landed[-1].commit, host))
+            elif connection.execute("SELECT 1 FROM full_round").fetchone() is not None:
+                write_landings(connection, [replace(item, time=now, left_out=held.left_out) for item in landed])
     except OSError as problem:
         return f"the state of the full rounds cannot be written: {problem}"
     return ""

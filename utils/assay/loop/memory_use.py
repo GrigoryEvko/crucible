@@ -32,8 +32,10 @@ Samples
                     stall alone does not tell that the processes need more.
       * high_events the count since the start of the times that the group was
                     above memory.high (memory.events).
-    The block writes the samples to a file with one line for each sample and
-    with the names of COLUMNS as its first line.
+    The block writes each sample to the table TABLE of the database of the
+    gate (assay.loop.database) at once, so the samples of a run that a kill
+    ended stay.  When the database gives an error, the block writes one line
+    and keeps the later samples in memory only.
 
 Memory outside the pool
     The group also holds the sessions of the user, their agents and the
@@ -47,7 +49,7 @@ Summary
     use() gives the MemoryUse of the samples: the sample with the most
     process_gb, the largest reservation, the means, the memory outside the pool
     at the start and at its maximum, and the stall time.  A host with no control
-    group with a limit gives None and no file.
+    group with a limit gives None and no sample.
 
 Complexity: one read of seven small files, of the marker of each lease and of one file of each process of the group for
 each sample.  On 2026-12-25, the read of 254 processes took 12 ms.
@@ -58,17 +60,18 @@ each sample.  On 2026-12-25, the read of 254 processes took 12 ms.
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import astuple, dataclass, fields
 from pathlib import Path
 from types import TracebackType
 from typing import Self
 
-from assay.loop import heavy
+from assay.core import report as check_report
+from assay.loop import database, heavy
 
-# The seconds between two samples, and the name of the file of the samples in the logs of a round.
+# The seconds between two samples, and the table of the samples.
 SAMPLE_S = 1.0
-FILE_NAME = "memory.tsv"
+TABLE = "memory_samples"
 STAT_FILE = "memory.stat"
 PRESSURE_FILE = "memory.pressure"
 EVENTS_FILE = "memory.events"
@@ -196,19 +199,19 @@ def outside_of(group: Path, holders: frozenset[int], processes: Path = PROCESSES
 
 
 class Sampler:
-    """The thread that takes the samples of one run into a file, for the block of a with statement (the samples)."""
+    """The thread that takes the samples of one run into the database, for the block of a with statement (the samples)."""
 
-    __slots__ = ("_clock", "_group", "_path", "_pool", "_samples", "_stop", "_thread")
+    __slots__ = ("_clock", "_group", "_logs", "_pool", "_samples", "_stop", "_thread")
 
     def __init__(
         self,
-        path: Path,
+        logs: Path,
         group: Path | None = None,
         pool: heavy.Pool | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        """Keep the file of the samples, the control group and the pool.  None gives those of this process."""
-        self._path = path
+        """Keep the folder of the logs of the run, the control group and the pool.  None gives those of this process."""
+        self._logs = logs
         self._group = group if group is not None else limited_group(heavy.cgroup_chain())
         self._pool = pool if pool is not None else heavy.host_pool()
         self._clock = clock
@@ -231,35 +234,45 @@ class Sampler:
             self._thread.join()
 
     def _run(self) -> None:
-        """Take samples until the stop, and write each one to the file at once."""
+        """Take samples until the stop, and write each one to the database at once."""
+        work, run = database.place_of(self._logs)
+        taken = self._taken()
+        try:
+            with database.opened(work, is_writer=True) as connection:
+                for sample in taken:
+                    database.insert(connection, TABLE, ("run", *COLUMNS), [(run, *astuple(sample))])
+        except database.DatabaseError as problem:
+            check_report.write_line(f"loop land: the later memory samples are not in the database: {problem}")
+        for _ in taken:
+            pass
+
+    def _taken(self) -> Iterator[Sample]:
+        """Take a sample each SAMPLE_S until the stop, keep each one, and give it."""
         assert self._group is not None
         started = self._clock()
         some_at_start, full_at_start = pressure_seconds(self._group / PRESSURE_FILE)
         high_at_start = heavy.counter_of(self._group / EVENTS_FILE, HIGH_FIELD)
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self._path, "w", encoding="ascii", buffering=1) as handle:
-            handle.write("\t".join(COLUMNS) + "\n")
-            while True:
-                process_gb, budget_gb, whole_gb = memory_of(self._group)
-                outside_gb = outside_of(self._group, lease_holders(self._pool))
-                markers = heavy.Lease(self._pool, 1, False).markers()
-                some_s, full_s = pressure_seconds(self._group / PRESSURE_FILE)
-                sample = Sample(
-                    round(self._clock() - started, 1),
-                    round(process_gb, 2),
-                    round(outside_gb, 2),
-                    round(budget_gb, 2),
-                    round(whole_gb, 2),
-                    round(sum(marker.reserved_gb for marker in markers), 2),
-                    sum(marker.used for marker in markers),
-                    round(some_s - some_at_start, 3),
-                    round(full_s - full_at_start, 3),
-                    heavy.counter_of(self._group / EVENTS_FILE, HIGH_FIELD) - high_at_start,
-                )
-                self._samples.append(sample)
-                handle.write("\t".join(map(str, astuple(sample))) + "\n")
-                if self._stop.wait(SAMPLE_S):
-                    return
+        while True:
+            process_gb, budget_gb, whole_gb = memory_of(self._group)
+            outside_gb = outside_of(self._group, lease_holders(self._pool))
+            markers = heavy.Lease(self._pool, 1, False).markers()
+            some_s, full_s = pressure_seconds(self._group / PRESSURE_FILE)
+            sample = Sample(
+                round(self._clock() - started, 1),
+                round(process_gb, 2),
+                round(outside_gb, 2),
+                round(budget_gb, 2),
+                round(whole_gb, 2),
+                round(sum(marker.reserved_gb for marker in markers), 2),
+                sum(marker.used for marker in markers),
+                round(some_s - some_at_start, 3),
+                round(full_s - full_at_start, 3),
+                heavy.counter_of(self._group / EVENTS_FILE, HIGH_FIELD) - high_at_start,
+            )
+            self._samples.append(sample)
+            yield sample
+            if self._stop.wait(SAMPLE_S):
+                return
 
     def use(self) -> MemoryUse | None:
         """Return the summary of the samples after the block, or None with no sample (the summary)."""

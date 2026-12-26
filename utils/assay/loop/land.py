@@ -780,32 +780,31 @@ Lock of a heavy step
     open descriptor of the lock file, as flock(1) gives its command.
 
 Record
-    Each run of the gate adds one line of JSON to the file RECORDS of the
-    work directory.  The line holds the time, the commits, the configurations
-    and the problems.  It holds the subject and the result of each request of
+    Each run of the gate adds one round to the database of the work directory
+    (assay.loop.database).  The round holds the time, the commits, the
+    configurations and the problems.  It holds the subject and the result of each request of
     the run: landed, refused, accepted, rejected or dropped.  A run of the
     base holds no request.  It holds the commit that the gate judged last and
     the ledgers that it wrote.  It holds the use of the host of the run:
     host_busy_pct and cpu_seconds of the verdict (the use of the host of
     assay.loop.gate).
 
-    Each request of the line also holds the field queued: the time of the
+    Each request of the round also holds the column queued: the time of the
     entry of the request into the queue, as ISO 8601 text in UTC.  The
     request file holds that time from its write (entered()).  The time from
-    the queue to main is then the time of the line that lands the request
+    the queue to main is then the time of the round that lands the request
     less that entry time, with no sampler outside the gate.  A request file
     of an earlier copy holds no such time, and its request gets "".  The
-    request of --check gets the start of its call.  A reader of the records
-    reads a request with no field queued as a request with no entry time.
+    request of --check gets the start of its call.
 
     It also holds the wall time, the time of each configuration in its heavy
-    step and the logs.  The field step_times holds the wall time of each
+    step and the logs.  The table steps holds the wall time of each
     step of the run, such as default.test or tsan.wait-built (the verdict
-    of assay.loop.gate).  The holder writes each line of a batch at the end
-    of the batch, so the field time is the end of the batch, and not the end
+    of assay.loop.gate).  The holder writes each round of a batch at the end
+    of the batch, so its time is the end of the batch, and not the end
     of its run.  It holds the focus of each configuration with a problem too.  The work directory is the directory land of the work root
-    of assay.core.cache.  The field admitted holds each admitted row of the
-    run (the admitted rows).
+    of assay.core.cache.  The notes of the kind admitted hold each admitted
+    row of the run (the admitted rows).
 
 Admitted rows
     A row of the ledger of the rule quarantine of the kind region or
@@ -907,7 +906,7 @@ from assay.core import rows as rows_grammar
 from assay.core import scratch as owned_scratch
 from assay.core.exit import ExitCode
 from assay.guard.engines.buildsys import cell_budgets
-from assay.loop import gate, heavy, suite
+from assay.loop import database, gate, heavy, suite
 from assay.loop import history as loop_history
 from assay.loop import inputs as guard_inputs
 from assay.loop import merge as file_merge
@@ -976,9 +975,8 @@ USAGE = (
 CHECK_SUBJECT = "Check a change in the gate"
 # The length of a commit in a line of the landing.
 SHORT_HASH = 9
-# The work directory of the gate, in the work root, and the file of the records in it (the record).
+# The work directory of the gate, in the work root.
 WORK_NAME = "land"
-RECORDS = "records.jsonl"
 # The directory of the queues in the work directory, and the length of the key of the queue of a repository (the
 # queue).
 QUEUE = "queue"
@@ -3968,12 +3966,13 @@ class BatchLanding:
         shown = accepted[0].queued.request.subject
         subject = shown if len(accepted) == 1 else f"a batch of {len(accepted)} requests from {shown}"
         if swap(self.repository, self.branch, final, self.base, subject):
+            # The branch holds the requests from here on, so an error of a later step must not refuse them (settle()).
             self.landed_run = run
+            self.landed = {queued.number: decision for queued, decision in decisions}
             if self.runs[run].verdict.logs:
                 logs = Path(self.runs[run].verdict.logs)
                 gate.keep_counts(self.repository, gate.work_of_run(logs), logs, final)
                 self.note_suite(accepted, final, logs)
-            self.landed = {queued.number: decision for queued, decision in decisions}
             for queued, decision in decisions:
                 given_update(queued, decision)
             for queued, decision in decisions:
@@ -4020,17 +4019,18 @@ class BatchLanding:
 
 
 def write_records(work: Path, mode: str, records: Sequence[RunRecord], lane: int = 0) -> None:
-    """Append one line of JSON for each run of the gate to the file RECORDS of the work directory (the record).
+    """Write a round for each run of the gate into the database of the work directory (the record).
 
-    The line gives the lane of the run, from 1 (the lanes).
+    The round gives the lane of the run, from 1 (the lanes).
     """
     if not records:
         return
     work.mkdir(parents=True, exist_ok=True)
-    with open(work / RECORDS, "a", encoding="utf-8") as handle:
-        for record in records:
-            run = record.run
-            line = {
+    rounds = []
+    for record in records:
+        run = record.run
+        rounds.append(
+            {
                 "time": loop_history.iso_now(),
                 "mode": mode,
                 "lane": lane + 1,
@@ -4038,7 +4038,7 @@ def write_records(work: Path, mode: str, records: Sequence[RunRecord], lane: int
                 "head": run.candidate.head,
                 "commit": run.candidate.commit,
                 "landed": LANDED in record.results,
-                "admitted": list(record.admitted),
+                "admitted": record.admitted,
                 "requests": [
                     {"number": number, "queued": entry_time, "subject": subject, "result": result}
                     for number, entry_time, subject, result in zip(
@@ -4047,7 +4047,18 @@ def write_records(work: Path, mode: str, records: Sequence[RunRecord], lane: int
                 ],
                 **asdict(run.verdict),
             }
-            handle.write(json.dumps(line, sort_keys=True) + "\n")
+        )
+    database.add_rounds(work, rounds)
+
+
+def note_records(work: Path, mode: str, records: Sequence[RunRecord], lane: int = 0) -> None:
+    """Write the records of write_records(), and give an error a line, because a record decides no verdict."""
+    try:
+        write_records(work, mode, records, lane)
+    except Exception as problem:  # noqa: BLE001
+        check_report.write_line(
+            f"loop land: the record of the runs cannot be written: {error_text(problem)}", is_error=True
+        )
 
 
 # ── The queue ──────────────────────────────────────────────────────────────
@@ -4815,12 +4826,7 @@ def held_batch(
         check_report.write_line(failure.lines[0].content, is_error=True)
         settle([*batch, *(landing.joined if landing is not None else [])], decide, landing, failure)
     finally:
-        try:
-            write_records(work, "land", landing.records() if landing is not None else [], lane)
-        except Exception as problem:  # noqa: BLE001
-            check_report.write_line(
-                f"loop land: the record of the runs cannot be written: {error_text(problem)}", is_error=True
-            )
+        note_records(work, "land", landing.records() if landing is not None else [], lane)
     return True
 
 
@@ -4937,7 +4943,7 @@ def checked(root: Path, request: Request, options: Options, work: Path) -> int:
             candidate = gate.Candidate(head, head, ())
             verdict = run_check(candidate, False)
             run = Run(candidate, (0,), (request.subject,), (entry_time,), verdict)
-            write_records(work, "check", [RunRecord(run, (ACCEPTED if verdict.is_accepted else REJECTED,))])
+            note_records(work, "check", [RunRecord(run, (ACCEPTED if verdict.is_accepted else REJECTED,))])
             if verdict.is_accepted:
                 accepted_line = Line(f"loop land: the gate accepts HEAD {head[:SHORT_HASH]}")
                 return written(Decision(ExitCode.OK, head, (accepted_line, *flaky_of(verdict))))
@@ -4947,7 +4953,7 @@ def checked(root: Path, request: Request, options: Options, work: Path) -> int:
         try:
             landing.land([queued])
         finally:
-            write_records(work, "check", landing.records())
+            note_records(work, "check", landing.records())
     return written(decisions[0]) if decisions else ExitCode.TOOL_FAILED
 
 
