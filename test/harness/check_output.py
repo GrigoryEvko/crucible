@@ -70,9 +70,29 @@ DEFAULT_SINK_LINE = "crucible-violation: category=DetSafeLeak fn=default_fn deta
 
 
 def no_core_dump() -> None:
-    """Set a soft core limit of one byte in the child, as the test launcher does."""
+    """Set a soft core limit of one byte in the child, as the test launcher does.
+
+    The shell that starts the test can have a hard limit of 0.  No process can then set one byte, so the limit stays.
+    """
     _, hard = resource.getrlimit(resource.RLIMIT_CORE)
-    resource.setrlimit(resource.RLIMIT_CORE, (1, hard))
+    if hard == resource.RLIM_INFINITY or hard >= 1:
+        resource.setrlimit(resource.RLIMIT_CORE, (1, hard))
+
+
+def no_core_dump_at_zero() -> None:
+    """Set a hard core limit of 0 in the child, and then do the step of each probe."""
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    no_core_dump()
+
+
+def starts_at_zero_limit() -> bool:
+    """Tell if a child starts when the hard core limit is 0, and print a failure when it does not."""
+    try:
+        subprocess.run([sys.executable, "-S", "-c", ""], timeout=10, preexec_fn=no_core_dump_at_zero, check=True)
+    except subprocess.SubprocessError as problem:
+        print(f"check_output: FAIL: no probe starts at a hard core limit of 0: {problem}", file=sys.stderr)
+        return False
+    return True
 
 
 def run(probe: str, emulator: list[str]) -> subprocess.CompletedProcess[str]:
@@ -179,7 +199,8 @@ def main(arguments: list[str]) -> int:
         print(__doc__, file=sys.stderr)
         return 2
     emulator = arguments[3:]
-    passed = check_report_probe(arguments[1], emulator)
+    passed = starts_at_zero_limit()
+    passed = check_report_probe(arguments[1], emulator) and passed
     passed = check_diag_probe(arguments[2], emulator) and passed
     print("check_output: " + ("all checks passed" if passed else "FAILED"))
     return 0 if passed else 1
