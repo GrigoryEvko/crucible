@@ -185,8 +185,18 @@ crucible_bench(bench_parallel_pointwise CORES 9)
 crucible_bench(bench_ring_trips CORES 9)
 # Rows of 1 to 8 threads, one on each core of one L3 group, and one core of a second group for the consumer of the
 # spsc rows in another L3 group.  --cores 16 adds the row of 16 threads.  The pinned queues of Erik Rigtorp are the
-# references of the two rings.
+# references of the two rings.  The rows of each group of ops are a unit of their own, and the units compile in parallel.
 crucible_bench(bench_thread_scaling CORES 9)
+target_sources(
+  bench_thread_scaling
+  PRIVATE bench_thread_scaling_adds.cpp
+          bench_thread_scaling_calls.cpp
+          bench_thread_scaling_lanes_channel.cpp
+          bench_thread_scaling_merge.cpp
+          bench_thread_scaling_merge_channel.cpp
+          bench_thread_scaling_mpmc.cpp
+          bench_thread_scaling_mpsc.cpp
+          bench_thread_scaling_spsc.cpp)
 crucible_bench_reference(bench_thread_scaling rigtorp-spscqueue CRUCIBLE_BENCH_RIGTORP_SPSC)
 crucible_bench_reference(bench_thread_scaling rigtorp-mpmcqueue CRUCIBLE_BENCH_RIGTORP_MPMC RAISES)
 crucible_bench_reference(bench_thread_scaling moodycamel-concurrentqueue CRUCIBLE_BENCH_MOODYCAMEL)
@@ -195,7 +205,17 @@ crucible_bench_reference(bench_thread_scaling moodycamel-concurrentqueue CRUCIBL
 crucible_bench(bench_dialog CORES 9)
 # The floor and the costs of the consumer of a merge: one reader and up to 13 writers, the writers in the L3 group of
 # the reader and in the other group of the claim, and the batch pops of one core alone.
+# The rows of each argument are a unit of their own, and the units compile in parallel.
 crucible_bench(bench_merge_consumer CORES 14)
+target_sources(
+  bench_merge_consumer
+  PRIVATE bench_merge_consumer_floor.cpp
+          bench_merge_consumer_groups.cpp
+          bench_merge_consumer_hold.cpp
+          bench_merge_consumer_lines.cpp
+          bench_merge_consumer_push.cpp
+          bench_merge_consumer_scale.cpp
+          bench_merge_consumer_tails.cpp)
 
 # ── The reference allocators of bench_alloc_scaling ──────────────────
 #
