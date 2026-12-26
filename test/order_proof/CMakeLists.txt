@@ -27,6 +27,10 @@ if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug" OR NOT CRUCIBLE_SANITIZE OR CRUCIBLE_BE
   return()
 endif()
 
+# The compile rule of the directory holds no flag of crucible_dialect, because
+# a library of kernels takes no sanitizer flag (cmake/SharedFlags.cmake).
+crucible_leave_out_flags(crucible_dialect)
+
 include(${CMAKE_SOURCE_DIR}/cmake/SailX86.cmake)
 crucible_sail_x86(sail_x86_model)
 

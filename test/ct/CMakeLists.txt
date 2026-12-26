@@ -24,14 +24,19 @@
 # floor.  The library takes the same lists.  So a test runs the code that a
 # Release build runs, at the ISA level that valgrind decodes.  The test
 # ct_taint_flags (cmake/CodeFlagsCheck.cmake) reads the flags of each
-# compile from the CMake file API.  It fails when a target of this directory
+# compile from the compile database.  It fails when a target of this directory
 # and the foundation library do not have the same code flags, apart from the
 # flags that change with the kind of build.
+#
+# The compile rule of the directory holds no flag of crucible_dialect, because
+# a test takes no sanitizer flag (cmake/SharedFlags.cmake).
 #
 # The observe semantic keeps the checks of CRUCIBLE_PRE, as in a Release
 # library, and a check references the violation handler.  Because of this,
 # each binary compiles the handler sources of foundation with its own flags
 # (CRUCIBLE_HANDLER_SOURCES of CMakeLists.txt).
+
+crucible_leave_out_flags(crucible_dialect)
 
 find_program(CRUCIBLE_VALGRIND valgrind)
 find_path(CRUCIBLE_VALGRIND_INCLUDE valgrind/memcheck.h HINTS $ENV{HOME}/.local/include)
@@ -68,8 +73,8 @@ target_link_libraries(ct_dudect PRIVATE crucible_warnings)
 target_link_options(ct_dudect PRIVATE -fno-sanitize=all)
 
 # Registers the check of the code flags of TARGETS and its self-test.  The
-# check reads only the reply of the file API that the configure step
-# writes, so it needs no build of the targets.
+# check reads only the compile database that the configure step writes, so it
+# needs no build of the targets.
 function(ct_code_flags_tests)
   list(JOIN ARGN "," targets)
   crucible_script_test(NAME ct_taint_flags

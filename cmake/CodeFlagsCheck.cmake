@@ -3,15 +3,14 @@
 #   cmake -DBUILD_DIR=<build> -DTARGETS=<a,b,...> -P cmake/CodeFlagsCheck.cmake
 #   cmake -DWORK_DIR=<scratch directory> -DSELF_TEST=ON -P cmake/CodeFlagsCheck.cmake
 #
-# The check reads the reply of the CMake file API in the build directory,
-# because the root CMakeLists.txt asks for the code model.  The reply of a
-# target gives the compile groups of the target: the fragments of each
-# command and the definitions.  The check compares the code words of each
-# compile group of each target of TARGETS with those of the foundation
+# The check reads compile_commands.json of the build directory, which holds the
+# whole command of each unit.  The reply of the CMake file API does not hold
+# the shared flags of cmake/SharedFlags.cmake.  The check compares the code
+# words of each unit of each target of TARGETS with those of the foundation
 # library, through crucible_code_flag_problems() of cmake/CodeFlags.cmake.
 # Each problem stops the script with an error, so the test fails.
 #
-# The self-test plants the words of compile groups and the replies of four
+# The self-test plants the words of units and a compile database of four
 # targets.  It records a failure when the comparison or the reader gives a
 # wrong verdict.
 cmake_minimum_required(VERSION 3.27)
@@ -19,102 +18,95 @@ include("${CMAKE_CURRENT_LIST_DIR}/CodeFlags.cmake")
 
 set(_crucible_base_target foundation)
 
-# Sets ${PREFIX}_COUNT to the number of C++ compile groups of TARGET in the
-# reply directory REPLY_DIR, and ${PREFIX}_<I> to the words of group I: the
-# words of each fragment and each definition.  Sets ${PREFIX}_ERROR to a
-# reason when no reply of the target can be read.  CMake gives the reply of a
-# target the name target-<name>-<config>-<hash>.json.  The reader reads each
-# file whose name starts with target-<name>-, and it takes the file whose
-# field name is TARGET, so a target with a longer name does not count.
-# Complexity: each string(JSON) call parses the reply again, so the cost is
-# the size of the reply times the number of its fragments and definitions.
-function(crucible_reply_groups prefix reply_dir target)
+# The options of a compile whose next word is an operand and no flag.
+set(_crucible_operand_options -isystem -idirafter -iquote -include -imacros -o -MF -MT -MQ)
+
+# Sets OUT to the command line of each unit of the targets TARGETS in the
+# compile database DATABASE, or to an empty list when the file does not exist.
+# CMake writes each command on a line of its own, and the output of the command
+# stands in the folder <target>.dir, so a target with a longer name does not
+# count.
+# Complexity: one read of the database.
+function(crucible_command_lines out database targets)
+  set(lines "")
+  if(EXISTS "${database}")
+    list(JOIN targets "|" names)
+    file(STRINGS "${database}" lines REGEX "CMakeFiles/(${names})\\.dir/")
+    list(FILTER lines INCLUDE REGEX "^ *\"command\":")
+  endif()
+  set(${out} "${lines}" PARENT_SCOPE)
+endfunction()
+
+# Sets ${PREFIX}_COUNT to the number of different flag lists of the units of
+# TARGET in the command lines LINES, and ${PREFIX}_<I> to the words of list I,
+# with no compiler, no source, no output and no include directory.  Sets
+# ${PREFIX}_ERROR to a reason when the target has no unit.
+# Complexity: linear in the lines, and in the words of the target.
+function(crucible_unit_flags prefix lines target)
   set(${prefix}_COUNT 0 PARENT_SCOPE)
   set(${prefix}_ERROR "" PARENT_SCOPE)
-  file(GLOB candidates "${reply_dir}/target-${target}-*.json")
-  set(json "")
-  foreach(candidate IN LISTS candidates)
-    file(READ "${candidate}" text)
-    string(JSON name ERROR_VARIABLE problem GET "${text}" name)
-    if(NOT problem AND name STREQUAL target)
-      set(json "${text}")
-      break()
-    endif()
-  endforeach()
-  if(json STREQUAL "")
-    set(${prefix}_ERROR "the reply directory ${reply_dir} holds no reply of the target ${target}" PARENT_SCOPE)
+  list(FILTER lines INCLUDE REGEX "CMakeFiles/${target}\\.dir/")
+  if(NOT lines)
+    set(${prefix}_ERROR "the compile database holds no unit of the target ${target}" PARENT_SCOPE)
     return()
   endif()
-  string(JSON group_count ERROR_VARIABLE problem LENGTH "${json}" compileGroups)
-  if(problem)
-    set(${prefix}_ERROR "the reply of the target ${target} has no compile group" PARENT_SCOPE)
-    return()
-  endif()
+  # The units of a target differ in the source and the output.  Without them,
+  # most commands are equal, and the check reads each different one one time.
+  list(TRANSFORM lines REPLACE " -o [^ ]+ -c [^ ]+\",?$" "\"")
+  list(REMOVE_DUPLICATES lines)
   set(count 0)
-  if(group_count GREATER 0)
-    math(EXPR last_group "${group_count} - 1")
-    foreach(group RANGE ${last_group})
-      string(JSON language GET "${json}" compileGroups ${group} language)
-      if(NOT language STREQUAL "CXX")
-        continue()
+  foreach(line IN LISTS lines)
+    string(JSON command GET "{ ${line} }" command)
+    separate_arguments(command_words UNIX_COMMAND "${command}")
+    list(POP_FRONT command_words)
+    set(words "")
+    set(is_operand FALSE)
+    foreach(word IN LISTS command_words)
+      if(is_operand)
+        set(is_operand FALSE)
+      elseif(word IN_LIST _crucible_operand_options)
+        set(is_operand TRUE)
+      else()
+        list(APPEND words "${word}")
       endif()
-      set(words "")
-      string(JSON fragment_count ERROR_VARIABLE problem LENGTH "${json}" compileGroups ${group} compileCommandFragments)
-      if(NOT problem AND fragment_count GREATER 0)
-        math(EXPR last_fragment "${fragment_count} - 1")
-        foreach(fragment RANGE ${last_fragment})
-          string(JSON text GET "${json}" compileGroups ${group} compileCommandFragments ${fragment} fragment)
-          separate_arguments(fragment_words UNIX_COMMAND "${text}")
-          list(APPEND words ${fragment_words})
-        endforeach()
-      endif()
-      string(JSON define_count ERROR_VARIABLE problem LENGTH "${json}" compileGroups ${group} defines)
-      if(NOT problem AND define_count GREATER 0)
-        math(EXPR last_define "${define_count} - 1")
-        foreach(define RANGE ${last_define})
-          string(JSON text GET "${json}" compileGroups ${group} defines ${define} define)
-          list(APPEND words "${text}")
-        endforeach()
-      endif()
-      set(${prefix}_${count} "${words}" PARENT_SCOPE)
-      math(EXPR count "${count} + 1")
     endforeach()
-  endif()
+    set(${prefix}_${count} "${words}" PARENT_SCOPE)
+    math(EXPR count "${count} + 1")
+  endforeach()
   set(${prefix}_COUNT ${count} PARENT_SCOPE)
-  if(count EQUAL 0)
-    set(${prefix}_ERROR "the reply of the target ${target} has no C++ compile group" PARENT_SCOPE)
-  endif()
 endfunction()
 
 # Sets OUT to the problems of each target of TARGETS against the foundation
-# library, with the replies of REPLY_DIR.  Each C++ compile group of the
+# library, with the commands of the compile database DATABASE.  Each unit of the
 # foundation library must have the same code words, so that one base exists.
-# Complexity: linear in the size of the replies, times the number of groups.
-function(crucible_release_code_problems out reply_dir targets)
+# Complexity: one read of the database, and linear in the units of the targets,
+# times the number of targets.
+function(crucible_release_code_problems out database targets)
   set(problems "")
-  crucible_reply_groups(base "${reply_dir}" ${_crucible_base_target})
+  crucible_command_lines(commands "${database}" "${_crucible_base_target};${targets}")
+  crucible_unit_flags(base "${commands}" ${_crucible_base_target})
   if(NOT base_ERROR STREQUAL "")
     set(${out} "${base_ERROR}" PARENT_SCOPE)
     return()
   endif()
   crucible_code_words(base_codes "${base_0}")
   math(EXPR last_base "${base_COUNT} - 1")
-  foreach(group RANGE ${last_base})
-    crucible_code_words(codes "${base_${group}}")
+  foreach(unit RANGE ${last_base})
+    crucible_code_words(codes "${base_${unit}}")
     if(NOT codes STREQUAL base_codes)
-      list(APPEND problems "the compile groups of the foundation library do not have the same code flags")
+      list(APPEND problems "the units of the foundation library do not have the same code flags")
       break()
     endif()
   endforeach()
   foreach(target IN LISTS targets)
-    crucible_reply_groups(release "${reply_dir}" ${target})
+    crucible_unit_flags(release "${commands}" ${target})
     if(NOT release_ERROR STREQUAL "")
       list(APPEND problems "${release_ERROR}")
       continue()
     endif()
     math(EXPR last_release "${release_COUNT} - 1")
-    foreach(group RANGE ${last_release})
-      crucible_code_flag_problems(found "the target ${target}" "${base_0}" "${release_${group}}")
+    foreach(unit RANGE ${last_release})
+      crucible_code_flag_problems(found "the target ${target}" "${base_0}" "${release_${unit}}")
       list(APPEND problems ${found})
     endforeach()
   endforeach()
@@ -133,16 +125,21 @@ function(_crucible_expect name expect_problem problems)
   endif()
 endfunction()
 
-# Writes the reply of one planted target with one C++ compile group.
-function(_crucible_plant_reply reply_dir target fragment defines)
-  set(define_items "")
-  foreach(define IN LISTS defines)
-    list(APPEND define_items "{ \"define\" : \"${define}\" }")
+# Adds two units of a planted target to the compile database, in the form of
+# CMake.  The second unit takes one more flag, EXTRA, or none.  The include
+# directory has the name of a flag, so a reader that takes it as a word fails.
+function(_crucible_plant_units database target flags extra)
+  list(JOIN flags " " text)
+  foreach(unit IN ITEMS first second)
+    set(own "")
+    if(unit STREQUAL "second" AND NOT extra STREQUAL "")
+      set(own " ${extra}")
+    endif()
+    file(APPEND "${database}"
+      "{\n  \"directory\": \"/build\",\n  \"command\": \"/usr/bin/g++ -isystem -ffast-math -DNAME=\\\\\\\"text\\\\\\\" ${text}${own}"
+      " -o lib/CMakeFiles/${target}.dir/${unit}.cpp.o -c /tree/${unit}.cpp\",\n"
+      "  \"file\": \"/tree/${unit}.cpp\",\n  \"output\": \"/build/${unit}.cpp.o\"\n},\n")
   endforeach()
-  list(JOIN define_items ", " define_text)
-  file(WRITE "${reply_dir}/target-${target}-Release-0123456789abcdef0123.json"
-    "{ \"name\" : \"${target}\", \"compileGroups\" : [ { \"language\" : \"CXX\", "
-    "\"compileCommandFragments\" : [ { \"fragment\" : \"${fragment}\" } ], \"defines\" : [ ${define_text} ] } ] }\n")
 endfunction()
 
 if(SELF_TEST)
@@ -203,28 +200,31 @@ if(SELF_TEST)
   crucible_code_flag_problems(found "a taint unit" "${strict_base}" "${taint};-ftrivial-auto-var-init=pattern")
   _crucible_expect("a taint unit with the pattern fill as its last fill word" TRUE "${found}")
 
-  # The reader: a planted reply directory with the foundation library, two
-  # targets, one with each flag and one with no stack protector, and a target
-  # whose reply name starts with the name of the foundation library and sorts
-  # first.  The reader must take the reply whose name field is the target.
-  set(reply_dir "${WORK_DIR}/reply")
+  # The reader: a planted compile database with the foundation library and
+  # targets with each flag, with no stack protector, and with a flag of one
+  # unit that no Release unit has.  The name of one more target starts with the
+  # name of the foundation library, and its units stand first.
+  set(database "${WORK_DIR}/compile_commands.json")
   file(REMOVE_RECURSE "${WORK_DIR}")
-  file(MAKE_DIRECTORY "${reply_dir}")
-  list(JOIN release_base " " base_fragment)
-  _crucible_plant_reply("${reply_dir}" foundation "${base_fragment}" "_FORTIFY_SOURCE=3")
-  list(JOIN taint " " taint_fragment)
-  _crucible_plant_reply("${reply_dir}" planted_taint "${taint_fragment}" "")
+  file(MAKE_DIRECTORY "${WORK_DIR}")
+  list(TRANSFORM release_base REPLACE "^_FORTIFY" "-D_FORTIFY" OUTPUT_VARIABLE base_flags)
+  _crucible_plant_units("${database}" foundation-Aux "-ffast-math" "")
+  _crucible_plant_units("${database}" foundation "${base_flags}" "")
+  _crucible_plant_units("${database}" planted_taint "${taint}" "")
+  _crucible_plant_units("${database}" planted_taint_wide "${taint}" "-funsafe-math-optimizations")
   set(planted "${taint}")
   list(REMOVE_ITEM planted -fstack-protector-strong)
-  list(JOIN planted " " planted_fragment)
-  _crucible_plant_reply("${reply_dir}" planted_taint_short "${planted_fragment}" "")
-  _crucible_plant_reply("${reply_dir}" foundation-Aux "-ffast-math" "")
-  crucible_release_code_problems(found "${reply_dir}" planted_taint)
-  _crucible_expect("the reply of a target with each flag" FALSE "${found}")
-  crucible_release_code_problems(found "${reply_dir}" planted_taint_short)
-  _crucible_expect("the reply of a target with no stack protector" TRUE "${found}")
-  crucible_release_code_problems(found "${reply_dir}" planted_absent)
-  _crucible_expect("a target with no reply" TRUE "${found}")
+  _crucible_plant_units("${database}" planted_taint_short "${planted}" "")
+  crucible_release_code_problems(found "${database}" planted_taint)
+  _crucible_expect("the units of a target with each flag" FALSE "${found}")
+  crucible_release_code_problems(found "${database}" planted_taint_short)
+  _crucible_expect("the units of a target with no stack protector" TRUE "${found}")
+  crucible_release_code_problems(found "${database}" planted_taint_wide)
+  _crucible_expect("a target with a wrong flag on its second unit" TRUE "${found}")
+  crucible_release_code_problems(found "${database}" planted_absent)
+  _crucible_expect("a target with no unit" TRUE "${found}")
+  crucible_release_code_problems(found "${WORK_DIR}/absent.json" planted_taint)
+  _crucible_expect("a build with no compile database" TRUE "${found}")
   file(REMOVE_RECURSE "${WORK_DIR}")
 
   if(failures)
@@ -239,7 +239,7 @@ if(NOT BUILD_DIR OR NOT TARGETS)
   message(FATAL_ERROR "CodeFlagsCheck: give -DBUILD_DIR=<build directory> and -DTARGETS=<target,target,...>")
 endif()
 string(REPLACE "," ";" targets "${TARGETS}")
-crucible_release_code_problems(problems "${BUILD_DIR}/.cmake/api/v1/reply" "${targets}")
+crucible_release_code_problems(problems "${BUILD_DIR}/compile_commands.json" "${targets}")
 if(problems)
   list(JOIN problems "\n  " text)
   message(FATAL_ERROR "CodeFlagsCheck: a target does not compile the code of a Release build of the tree:\n  ${text}")

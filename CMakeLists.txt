@@ -1944,6 +1944,11 @@ target_link_options(crucible_dialect INTERFACE
 target_link_options(crucible_dialect INTERFACE
   "$<$<NOT:$<STREQUAL:$<TARGET_PROPERTY:TYPE>,MODULE_LIBRARY>>:LINKER:-z,defs>")
 
+# Each compile option that every unit gets goes into the compile rule, so CMake
+# does not repeat it for each target.  Each such option stands before this call.
+include(cmake/SharedFlags.cmake)
+crucible_share_flags()
+
 # Vessel adapter (shared library for Python/ctypes)
 add_subdirectory(vessel/torch)
 

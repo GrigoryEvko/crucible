@@ -25,6 +25,11 @@
 # correctly for every bench target without re-declaring the macro
 # below.
 
+# The directory builds the pinned reference libraries, which take no flag of
+# the tree.  So its compile rule holds no flag of a library, and each bench
+# gets the flags through the link (cmake/SharedFlags.cmake).
+crucible_leave_out_flags(${CRUCIBLE_FLAG_LIBRARIES})
+
 # crucible_bench(NAME [CORES COUNT]) makes the bench NAME from NAME.cpp.  A
 # bench whose threads run at the same time states their count with CORES.
 # The definition CRUCIBLE_BENCH_CORES=COUNT then tells `loop bench` to claim

@@ -21,7 +21,7 @@
 #
 # A code flag that a unit of the tree gets from another place does not reach
 # a taint test.  The test ct_taint_flags (cmake/CodeFlagsCheck.cmake) reads
-# the flags of each compile from the CMake file API, and it fails when a
+# the flags of each compile from the compile database, and it fails when a
 # taint unit and a unit of the foundation library do not have the same code
 # flags.
 #

@@ -97,7 +97,7 @@ function(crucible_check_contract_ignore_pairs)
   set(unmarked_targets "")
   string(TOUPPER "${CMAKE_BUILD_TYPE}" build_type)
   crucible_contract_ignore_note(split_scopes "the global flags"
-    "${CMAKE_CXX_FLAGS};${CMAKE_CXX_FLAGS_${build_type}}")
+    "${CMAKE_CXX_FLAGS};${CMAKE_CXX_FLAGS_${build_type}};${CRUCIBLE_SHARED_FLAGS}")
   set(directories "${CMAKE_SOURCE_DIR}")
   while(directories)
     list(POP_FRONT directories directory)
