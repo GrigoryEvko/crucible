@@ -50,7 +50,10 @@
 #   the configure.
 #
 # The cost: one run of the preprocessor of about 25 ms for each level, and one
-# for each different set of -m words, with no source file.
+# for each different set of -m words, with no source file.  The build directory
+# keeps each answer until the compiler changes.
+
+include("${CMAKE_CURRENT_LIST_DIR}/CompilerIdentity.cmake")
 
 # The skip code of the test launcher, SKIP_CODE of utils/assay/core/x86level.py.
 set(CRUCIBLE_TEST_SKIP_CODE 77)
@@ -60,8 +63,17 @@ set(CRUCIBLE_X86_LEVEL_NEED_PROPERTY CRUCIBLE_X86_LEVEL_NEED)
 set(CRUCIBLE_X86_LEVEL_NEEDS_FILE "${CMAKE_BINARY_DIR}/x86-level-needs.txt")
 set(CRUCIBLE_TEST_LEVELS ON)
 
-# The names of the macros that the compiler predefines for the -m words WORDS.
+# The names of the macros that the compiler predefines for the -m words WORDS.  A file of the build directory keeps the
+# names under the identity of the compiler and the words, so a second configure runs no preprocessor.
 function(_crucible_isa_macros out)
+  crucible_compiler_identity(_identity "${CMAKE_CXX_COMPILER}")
+  string(SHA256 _key "${_identity}\n${ARGN}")
+  set(_kept "${CMAKE_BINARY_DIR}/CMakeFiles/crucible-isa-macros/${_key}")
+  if(EXISTS "${_kept}")
+    file(READ "${_kept}" _defines)
+    set(${out} "${_defines}" PARENT_SCOPE)
+    return()
+  endif()
   execute_process(
     COMMAND ${CMAKE_CXX_COMPILER} ${ARGN} -dM -E -x c++ /dev/null
     OUTPUT_VARIABLE _text
@@ -73,6 +85,7 @@ function(_crucible_isa_macros out)
   endif()
   string(REGEX MATCHALL "#define [A-Za-z0-9_]+" _defines "${_text}")
   list(TRANSFORM _defines REPLACE "^#define " "")
+  file(WRITE "${_kept}" "${_defines}")
   set(${out} "${_defines}" PARENT_SCOPE)
 endfunction()
 
@@ -137,12 +150,9 @@ endfunction()
 
 # The -m words of a list of flags, with no generator expression.
 function(_crucible_m_words out)
-  set(_words "")
-  foreach(_word IN LISTS ARGN)
-    if(_word MATCHES "^-m" AND NOT _word MATCHES "\\$<")
-      list(APPEND _words "${_word}")
-    endif()
-  endforeach()
+  set(_words ${ARGN})
+  list(FILTER _words INCLUDE REGEX "^-m")
+  list(FILTER _words EXCLUDE REGEX "\\$<")
   set(${out} "${_words}" PARENT_SCOPE)
 endfunction()
 
@@ -248,12 +258,16 @@ function(_crucible_test_levels)
       endif()
     endforeach()
     get_property(_tests DIRECTORY "${_directory}" PROPERTY TESTS)
+    set(_bare "")
     foreach(_test IN LISTS _tests)
       get_property(_has_code TEST "${_test}" DIRECTORY "${_directory}" PROPERTY SKIP_RETURN_CODE SET)
       if(NOT _has_code)
-        set_property(TEST "${_test}" DIRECTORY "${_directory}" PROPERTY SKIP_RETURN_CODE ${CRUCIBLE_TEST_SKIP_CODE})
+        list(APPEND _bare "${_test}")
       endif()
     endforeach()
+    if(_bare)
+      set_property(TEST ${_bare} DIRECTORY "${_directory}" PROPERTY SKIP_RETURN_CODE ${CRUCIBLE_TEST_SKIP_CODE})
+    endif()
   endforeach()
   get_property(_scripts GLOBAL PROPERTY _CRUCIBLE_LEVEL_SCRIPT_TESTS)
   foreach(_script IN LISTS _scripts)

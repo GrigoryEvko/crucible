@@ -18,6 +18,8 @@
 #
 # utils/tools/quarantine/PluginKeySelfTest.cmake is the test of this file.
 
+include("${CMAKE_CURRENT_LIST_DIR}/../../../cmake/CompilerIdentity.cmake")
+
 # Sets OUT to TRUE when the file PLUGIN is the plugin of KEY, as its key file
 # records it, else to FALSE.  Complexity: one read of the key file, and one
 # hash of the plugin when the key agrees.
@@ -38,7 +40,7 @@ function(crucible_quarantine_plugin_is_current out plugin key)
   if(NOT "${recorded_key}" STREQUAL "${key}")
     return()
   endif()
-  file(SHA256 "${plugin}" bytes_hash)
+  crucible_file_sha256(bytes_hash "${plugin}")
   if("${bytes_hash}" STREQUAL "${recorded_hash}")
     set(${out} TRUE PARENT_SCOPE)
   endif()

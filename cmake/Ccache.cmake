@@ -67,6 +67,8 @@
 # compile_commands.json and the build log still hold each option.
 
 # Set OUT_VAR to TRUE when the first item of LAUNCHER is a program named ccache.
+include("${CMAKE_CURRENT_LIST_DIR}/CompilerIdentity.cmake")
+
 function(crucible_launcher_is_ccache launcher out_var)
   set(is_ccache FALSE)
   if(launcher)
@@ -157,8 +159,8 @@ macro(crucible_ccache_after_project)
           "Fix the compiler installation, or configure with "
           "-DCRUCIBLE_USE_CCACHE=OFF.")
     endif()
-    file(SHA256 "${CRUCIBLE_REAL_CXX}" CRUCIBLE_DRIVER_SHA256)
-    file(SHA256 "${CRUCIBLE_CC1PLUS}" CRUCIBLE_CC1PLUS_SHA256)
+    crucible_file_sha256(CRUCIBLE_DRIVER_SHA256 "${CRUCIBLE_REAL_CXX}")
+    crucible_file_sha256(CRUCIBLE_CC1PLUS_SHA256 "${CRUCIBLE_CC1PLUS}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
         "${CRUCIBLE_REAL_CXX}" "${CRUCIBLE_CC1PLUS}")
     list(GET CMAKE_CXX_COMPILER_LAUNCHER 0 CRUCIBLE_CCACHE)

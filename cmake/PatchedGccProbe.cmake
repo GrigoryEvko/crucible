@@ -9,6 +9,8 @@
 # same call before project(), so a bad compiler fails before CMake tests it.
 # cmake/probes/self_test.cmake is the test of the probes.
 
+include("${CMAKE_CURRENT_LIST_DIR}/CompilerIdentity.cmake")
+
 # Set OUT_VAR to the compiler that CXX runs.  A ccache masquerade link, such as
 # /usr/lib64/ccache/c++, resolves to the ccache binary, and ccache then runs the
 # first program of the same name on PATH outside the directory of the link.
@@ -43,8 +45,8 @@ endfunction()
 
 # Compile PROBE (a file in cmake/probes/) with CXX and each argument after
 # OUTPUT_VAR.  Set EXIT_VAR to the exit status and OUTPUT_VAR to the
-# diagnostics.  The probe file is the last argument of the compiler.  Only
-# this process reads the file, so the configure names it as its input.
+# diagnostics.  The probe file is the last argument of the compiler.  Only this
+# process reads the probe file, so the configure names it as its input.
 function(crucible_compile_gcc_probe cxx probe exit_var output_var)
   set(source "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/probes/${probe}")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
@@ -134,7 +136,35 @@ endfunction()
 
 # Set OUT_VAR to an empty string if CXX passes every probe.  Otherwise set it to
 # a message that names each missing fix and tells how to build the compiler.
+#
+# The probes run again only when their answer can change.  A pass goes into the
+# directory crucible-compiler-pass of the build tree, in a file with the name of
+# its key: the identity of the compiler, each probe file and this file.  A
+# compiler with a problem leaves no file, so its next configure probes it again.
 function(crucible_patched_gcc_problem cxx out_var)
+  crucible_compiler_identity(key_text "${cxx}")
+  file(GLOB probe_files LIST_DIRECTORIES false "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/probes/*.cpp")
+  # A configure with a kept pass compiles no probe, and an edit of a probe must still start the next configure.
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${probe_files})
+  foreach(probe_file IN LISTS probe_files ITEMS "${CMAKE_CURRENT_FUNCTION_LIST_FILE}")
+    file(SHA256 "${probe_file}" probe_hash)
+    string(APPEND key_text "\n${probe_file} ${probe_hash}")
+  endforeach()
+  string(SHA256 key "${key_text}")
+  set(pass_file "${CMAKE_BINARY_DIR}/CMakeFiles/crucible-compiler-pass/${key}")
+  if(EXISTS "${pass_file}")
+    set(${out_var} "" PARENT_SCOPE)
+    return()
+  endif()
+  _crucible_probe_patched_gcc("${cxx}" problem)
+  if(problem STREQUAL "")
+    file(WRITE "${pass_file}" "${key_text}\n")
+  endif()
+  set(${out_var} "${problem}" PARENT_SCOPE)
+endfunction()
+
+# Run each probe on CXX, and set OUT_VAR as crucible_patched_gcc_problem() does.
+function(_crucible_probe_patched_gcc cxx out_var)
   set(problems "")
   # A probe that reads a diagnostic reads the SARIF log of its compile, and
   # not the text output.  The logs go in a directory of the build tree that

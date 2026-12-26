@@ -60,7 +60,7 @@ def write_plant(plant: Path) -> None:
         message = "test/CMakeLists.txt does not hold the glob and the check of the negative fixtures one time each"
         raise ValueError(f"{message}.  Correct the patterns of this test.")
     shutil.copytree(ROOT / "cmake" / "probes", plant / "cmake" / "probes")
-    for module in ("PatchedGccProbe.cmake", "CrucibleBpf.cmake"):
+    for module in ("CompilerIdentity.cmake", "PatchedGccProbe.cmake", "CrucibleBpf.cmake"):
         shutil.copyfile(ROOT / "cmake" / module, plant / "cmake" / module)
     (plant / "cmake" / "JobPools.cmake").touch()
     (plant / FIXTURES).mkdir()

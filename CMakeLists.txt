@@ -62,9 +62,9 @@ add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions> $<$<COMPILE_LANGU
 # The compiler must have each fix in utils/toolchain/gcc/patches.  A configure
 # without cmake/Toolchain-gcc16.cmake takes the compiler that CMake finds,
 # for example the stock Fedora GCC 16.2.1 behind /usr/lib64/ccache/c++,
-# which lacks the fixes.  So every configure probes the compiler here, and a
-# ccache link is probed through the compiler that ccache runs.  The two
-# probes take about 35 ms.
+# which lacks the fixes.  So every configure asks for the answer of the probes
+# here, and a ccache link is probed through the compiler that ccache runs.  The
+# build directory keeps a pass until the compiler or a probe changes.
 include(cmake/PatchedGccProbe.cmake)
 crucible_real_compiler("${CMAKE_CXX_COMPILER}" CRUCIBLE_REAL_CXX)
 crucible_patched_gcc_problem("${CRUCIBLE_REAL_CXX}" CRUCIBLE_GCC_PROBLEM)

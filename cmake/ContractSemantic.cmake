@@ -71,12 +71,17 @@ endfunction()
 # Adds one line for SCOPE to the list named by LIST_NAME when ITEMS have one
 # item of the pair without the other.  The caller must not name its list
 # after a parameter of this function.
-function(crucible_contract_ignore_note list_name scope items)
-  crucible_contract_ignore_pair_error(error "${items}")
-  if(error)
-    set(${list_name} ${${list_name}} "${scope} ${error}" PARENT_SCOPE)
+#
+# A macro reads the text for either item first, because almost no scope of the
+# tree has one, and a call of a function costs more than the whole read.
+macro(crucible_contract_ignore_note list_name scope items)
+  if("${items}" MATCHES "${CRUCIBLE_CONTRACT_IGNORE_FLAG}|${CRUCIBLE_CONTRACT_IGNORE_DEFINE}")
+    crucible_contract_ignore_pair_error(_crucible_pair_error "${items}")
+    if(_crucible_pair_error)
+      list(APPEND ${list_name} "${scope} ${_crucible_pair_error}")
+    endif()
   endif()
-endfunction()
+endmacro()
 
 # Examines every directory, target and source file of the build.  It stops
 # the configure step when one of them has one item of the pair without the
