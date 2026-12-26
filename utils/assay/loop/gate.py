@@ -220,10 +220,11 @@ Vessel
 
     The vessel builds with the memory of a shard compile, and its lease then
     reserves the memory of a vessel test for the ctest step.  The lease has
-    the weight VESSEL_WEIGHT among the leases of the gate.  The weight stays
-    1, because the shards of four runs at the same time hold much of the
-    memory of the host.  The lease is capped: it never grows past the slice
-    of the gate times VESSEL_WEIGHT (the pool of assay.loop.heavy).
+    the weight VESSEL_WEIGHT among the leases of the gate.  A shard reserves
+    two times the memory of a different compile, so the weight gives the
+    vessel about the slots of each other configuration.  The lease is capped:
+    it never grows past the slice of the gate times VESSEL_WEIGHT (the pool
+    of assay.loop.heavy).
 
 Careful selection
     The selection reads files of the commit with the code of the gate, which
@@ -321,7 +322,9 @@ Run of a configuration
          which compiles each header with a check file alone.  The target all
          does not hold these units (test/layer/CMakeLists.txt).  A header that
          does not compile alone rejects the commit, in each mode of the
-         selection and in the run of the base.  Then
+         selection and in the run of the base.  A round that writes a built
+         file compiles these units in the build before the tests too
+         (build_all()), so this step then compiles nothing.  Then
          `guard warnings BUILD`.  The suite holds the ledger checks of the build
          kind, such as the tests guard_plugin and guard_artifact_symbols.
          A second run of these checks gives no new verdict.  A test that gives
@@ -1144,11 +1147,11 @@ NINJA_ENTRY = "CMAKE_MAKE_PROGRAM"
 EMPTY_SHOWN = 5
 # The word of a configure that drops the cache of the build directory first (the compiler heal).
 FRESH_WORD = "--fresh"
-# The weight of the lease of the vessel in the slot pool (the weight of assay.loop.heavy).  With the weight 2, four runs
-# of the gate built the vessel at the same time with 64 jobs each, and the host ran out of memory two times on
-# 2026-11-15.  Each lease reads the available memory one time at its start, so leases that start together each count
-# all of it.  The weight is 1 until the pool holds one memory budget for all leases.
-VESSEL_WEIGHT = 1
+# The weight of the lease of the vessel in the slot pool (the weight of assay.loop.heavy).  A shard of the vessel
+# reserves two times the memory of a different compile, so with the weight 1 the vessel got half of the slots of each
+# other configuration.  In a full round of 1,050 s on 2026-12-26, it held 7 to 10 slots, and its build ended last, at
+# 972 s.  The memory budget of the pool holds the sum of all leases, so the weight takes no memory above that budget.
+VESSEL_WEIGHT = 2
 # The weight of the lease of ALWAYS in the slot pool (the weight of assay.loop.heavy).  In a full round of nine
 # configurations on 2026-12-26, its run took 8,203 slot seconds, and each other configuration of objects and the vessel
 # took 496 to 2,115.  With the weight 1, the round then waited 60 s for ALWAYS alone.
@@ -3450,16 +3453,24 @@ class Step:
         to the log of `loop test`, and a build error gives the problem of a build error of `loop test`.  A run of the
         base writes no built file, so its build error then gives the same problem (the run of the base).
 
+        The build of ALWAYS also compiles ALONE_TARGET, so these compiles run beside the others, and the step after the
+        suite finds nothing to compile (build_alone()).  When that build gives an error, a build of the target all
+        alone tells which of the two targets gives it.
+
         Raises:
             GateError: If the CMake cache of the build names no cmake
         """
         build = build_directory(self.gate.tree, configuration)
         log = log_name(configuration, "test.log")
         command = [configured_program(build, "cmake"), "--build", str(build)]
+        is_always = configuration.name == ALWAYS
+        joined = [*command, "--target", "all", ALONE_TARGET]
+        if is_always and self.run_logged(joined, log, share, proc.BUILD_S) == 0:
+            return None
         status = self.run_logged(command, log, share, proc.BUILD_S)
         if status != 0:
             return self.fixed_problem(f"{configuration.name}: {BUILD_PROBLEM}, see {self.gate.logs / log}", log, status)
-        return None
+        return self.build_alone(configuration, share, False) if is_always else None
 
     def written_built(self, configuration: Configuration, share: heavy.Share) -> list[str]:
         """Build the target all of ALWAYS, write each built file of the candidate, and fold each one that changed.
@@ -4085,13 +4096,21 @@ class Step:
             problem = self.build_alone(configuration, share, is_again)
             if problem is not None:
                 return [problem], (), flaky
-        warnings_log = log_name(configuration, "warnings.log", is_again)
-        warnings = [*self.gate.master("guard"), "warnings", str(build)]
-        if self.run_logged(warnings, warnings_log, share, proc.TOOL_S):
-            return [f"{configuration.name}: `guard warnings` gives an error, see {logs / warnings_log}"], (), flaky
-        if is_again and configuration.name not in self.unchecked:
-            return [], (), flaky
-        return self.check_reconfigure(configuration, share), (), flaky
+        last = [functools.partial(self.print_warnings, configuration, share, is_again)]
+        if not is_again or configuration.name in self.unchecked:
+            last.append(functools.partial(self.check_reconfigure, configuration, share))
+        # The two steps run at the same time.  `guard warnings` only reads the records of the build.  The rule configures
+        # the build again, so the total of the configure time can be missing from the warnings, and no rule judges it.
+        found = self.concurrently(last, lambda step: step())
+        return [problem for problems in found for problem in problems], (), flaky
+
+    def print_warnings(self, configuration: Configuration, share: heavy.Share, is_again: bool) -> list[str]:
+        """Run `guard warnings` on a build, and give the problem of an error (the run of a configuration)."""
+        log = log_name(configuration, "warnings.log", is_again)
+        command = [*self.gate.master("guard"), "warnings", str(build_directory(self.gate.tree, configuration))]
+        if self.run_logged(command, log, share, proc.TOOL_S):
+            return [f"{configuration.name}: `guard warnings` gives an error, see {self.gate.logs / log}"]
+        return []
 
     def check_reconfigure(self, configuration: Configuration, share: heavy.Share) -> list[str]:
         """Run RECONFIGURE_RULE on a build, or leave it out when its kept pass still stands (the kept pass).

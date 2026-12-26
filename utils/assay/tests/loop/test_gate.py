@@ -1984,7 +1984,7 @@ def built_cases(expect: testing.Expect) -> None:
             verdict.is_accepted
             and verdict.built == (INVENTORY,)
             and calls == ["derive mint-inventory --write", "test"]
-            and builds == ["--target build.ninja", "", f"--target {gate.ALONE_TARGET}"]
+            and builds == ["--target build.ninja", f"--target all {gate.ALONE_TARGET}", f"--target {gate.ALONE_TARGET}"]
         )
         label = (
             f"the run of default builds build.ninja for the touched tests, then the target all with no -j, writes the "
@@ -2034,6 +2034,21 @@ def built_cases(expect: testing.Expect) -> None:
         label = (
             f"a write that gives an error rejects the commit with the focus of default, and the suite does not run: "
             f"the gate gives {verdict.problems} after the calls {calls}"
+        )
+        expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
+        lonely = planted_gate(work, root, tree, "headers")
+        verdict, printed = testing.captured(lambda: lonely.check(candidate, False))
+        calls, builds = calls_of(build), built_targets(build)
+        holds = (
+            not verdict.is_accepted
+            and len(verdict.problems) == 1
+            and verdict.problems[0].startswith("default: a header does not compile alone")
+            and calls == []
+            and builds[-3:] == [f"--target all {gate.ALONE_TARGET}", "", f"--target {gate.ALONE_TARGET}"]
+        )
+        label = (
+            f"a header that does not compile alone rejects the commit before the write and the suite, and its problem "
+            f"names the header target and not the build: the gate gives {verdict.problems} after the builds {builds}"
         )
         expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
         stale = commit_change(root, INVENTORY, "| mint_a | HS14: 3 |\n", "Change the inventory by hand")
@@ -2125,7 +2140,7 @@ def built_fixture_cases(expect: testing.Expect) -> None:
             and git.parent(root, verdict.final) == head
             and calls["build"] == ["derive mint-inventory --write", "test"]
             and all(calls[name] == ["test"] for name in SELECTED_BUILDS)
-            and builds["build"] == ["", f"--target {gate.ALONE_TARGET}"]
+            and builds["build"] == [f"--target all {gate.ALONE_TARGET}", f"--target {gate.ALONE_TARGET}"]
             and all(builds[name] == [""] for name in SELECTED_BUILDS)
         )
         label = (
