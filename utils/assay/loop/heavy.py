@@ -65,7 +65,8 @@ Pool
         below its size still get equal parts.
       * Idle tokens for IDLE_TICKS ticks: the pump pulls them, with one
         slot as the minimum, and it frees their slots.  It does not grow
-        for HOLDOFF_S seconds after that.
+        for HOLDOFF_S seconds after that.  A build whose compiles the farm
+        places has a larger minimum (the first look of Ninja).
     The pump pulls only idle tokens, so it never stops a job that runs.  A
     lease that must give slots back waits on the FIFO between two ticks.  It
     pulls a token that a child gives back before the child takes it again.
@@ -75,6 +76,48 @@ Pool
     marker of a process that ended, and a reader removes it.  A marker that
     does not read as four to six numbers counts as a lease of the weight 1
     of the class of the reader that does not wait (parsed_marker()).
+
+Lent slots
+    A compile of a lease can wait for a place, and it can run on a second
+    host (assay.loop.farm).  Its process keeps its slot, because the build
+    tool gave it a token, and it tells the jobserver of the lease (the lent
+    slots of assay.core.jobserver).  Such a job uses no CPU and no memory of
+    this host.  So the pump counts the used slots of a lease: the slots that it
+    holds, less the lent ones.  The fair share, the cap, the room and the
+    memory budget compare the used slots.  The lease then gets one more
+    slot for each one that it lent, and the build starts one more job here.
+    The marker holds the count of the used slots, so a reader needs no
+    other number, and a tree with older code reads it too.  The slots of the
+    pool stay the bound of all jobs, here and there.
+
+First look of Ninja
+    Ninja 1.13.0 looks for a free token when it starts and when one of its
+    jobs ends, and at no other time.  A configure step before the build
+    leaves the tokens idle, so the pump pulled them down to one.  Ninja then
+    started one compile, and it started no other one until that compile
+    ended.  In a round of 2026-12-26, one compile of 230 s held the build of
+    the benches in this way.  So a lease of a build whose compiles the farm
+    places (assay.loop.farm) takes PLACED_PART of the pool at once, and it
+    keeps these slots until the build ends, also while they are idle and also
+    above its cap and its fair share (Lease.least).
+
+    The desk of the farm knows a compile only when Ninja starts it.  With the
+    slots of the cap alone, 64 long compiles held a build, and no small one
+    started.  PLACED_PART gives one slot for each CPU, and Ninja starts at
+    most as many compiles of one build (cmake/JobPools.cmake).  So more slots
+    start no more compiles.
+
+    The desk bounds the compiles that run, so these slots start no more of
+    them.  Such a lease also never uses more slots than these (most_used()).
+    A compile that waits is no runnable task, so the room of the host does
+    not stop the growth.  On 2026-12-26, two parse builds held more than 600
+    slots each with compiles that only waited.
+
+    The marker of such a lease shows almost none of the memory that its
+    compiles hold.  So the lease counts as hungry until its build ends, and
+    each lease that is not of the gate then keeps one job (the priority of
+    the gate).  The leases of the gate read the memory of the farm, and they
+    do not count that hunger.
 
 Weight
     A job whose length sets the length of a larger job can take a weight
@@ -280,7 +323,7 @@ Memory
 
 Budget
     The leases of the host share one memory budget.  A lease reserves its
-    slots times the memory of one of its jobs, and its marker holds that
+    used slots times the memory of one of its jobs, and its marker holds that
     memory as its sixth number, in MB.  A dead lease loses its marker with
     its lock, so it loses its reservation with its slots.  Each take of
     slots holds the lock BUDGET_LOCK_NAME of the pool while it reads the
@@ -390,6 +433,11 @@ KIND_GB_PER_JOB = {
     "bench-fuzz": {"compile": 1.49, "link": 0.49, "test": 0.36},
     "vessel": {"compile": 2.41, "link": 1.41, "test": 1.21},
 }
+# The memory of one job of a lease during a build whose compiles the farm places, in GB.  The desk of the farm counts the
+# memory of each compile by its known peak (assay.loop.desk).  So the lease reserves only that of the launchers and of
+# the few links that run at one time.  On 2026-12-26, 1,712 compiles that waited held 10 GB.  The eight builds of a full
+# round on 224 CPUs reserve 40 GB (PLACED_PART).
+PLACED_GB_PER_JOB = 0.02
 # The kinds of jobs of each step of a lease.  A token of the jobserver names no kind, so a lease reserves the largest
 # kind of the step that holds it.  `loop test` builds and tests in one command, and the vessel builds and tests in two.
 BUILD_KINDS = ("compile", "link")
@@ -449,9 +497,17 @@ BUILD_PARALLEL_VARIABLE = "CMAKE_BUILD_PARALLEL_LEVEL"
 POOL_NAME = "slots"
 # The slots of the pool for each CPU of the process (the pool).  A job of the gate waits for much of its time: a test
 # waits for its children, and a check in Python uses one core.  On 2026-11-13, 35 leases of the gate held each of the
-# 224 slots of one slot for each CPU, and the load of the host was 49.  With two slots for each CPU, 40 jobs at the same
-# time get approximately 11 slots each.
-SLOTS_PER_CPU = 2
+# 224 slots of one slot for each CPU, and the load of the host was 49.  A round of the gate also lends one slot for each
+# compile on a second host and for up to 1,230 compiles that wait (assay.loop.desk), and each of its builds keeps some
+# idle slots (PLACED_PART).  On 2026-12-26, a round on two hosts held each of 1,792 slots for 100 s, and up to 55 % of
+# the CPUs of the second host were idle.  The runnable limit and the memory bound the jobs that run here, so more slots
+# start no more of them.
+SLOTS_PER_CPU = 16
+# The part of the pool that a build whose compiles the farm places takes at its start and keeps (the first look of
+# Ninja): one slot for each CPU.  Eight such builds leave a half of the pool to the lent slots and to the tests.
+PLACED_PART = 1 / 16
+# The largest count for the option -j of a command (Share.width).
+MOST_WIDTH = 384
 # The variable that names a different directory of the pool, and the label of the directory of a private pool (the
 # pool).  A private pool is an owned directory of assay.core.scratch, so the next private pool removes the pool of a
 # process that a signal ended.
@@ -621,6 +677,11 @@ def runnable_tasks(path: Path = LOADAVG_FILE) -> float | None:
     except OSError, IndexError:
         return None
     return float(running) if running.isdigit() else None
+
+
+def no_memory() -> float:
+    """Return 0.0: no work outside the leases holds memory on this host (Lease.outside_gb)."""
+    return 0.0
 
 
 def main_work_tree(root: Path) -> Path:
@@ -978,13 +1039,13 @@ class Demand:
 
 @dataclass(frozen=True, slots=True)
 class Marker:
-    """The marker of a different live lease: its slots, cap, hunger, class, weight and memory of a job (the pool).
+    """The marker of a different live lease: its used slots, cap, hunger, class, weight and memory of a job (the pool).
 
     `is_read` is False for a marker that does not read as numbers.  Such a marker counts as a lease of the weight 1 that
     does not wait and holds no reservation.
     """
 
-    held: int = 0
+    used: int = 0
     cap: int = 0
     is_hungry: bool = False
     is_gate: bool = False
@@ -994,8 +1055,13 @@ class Marker:
 
     @property
     def reserved_gb(self) -> float:
-        """The reservation of the lease: its slots times the memory of one of its jobs (the budget)."""
-        return self.held * self.gb_per_job
+        """The reservation of the lease: its used slots times the memory of one of its jobs (the budget)."""
+        return self.used * self.gb_per_job
+
+    @property
+    def is_placed(self) -> bool:
+        """Tell if the farm places the compiles of the lease: the memory of a job is then PLACED_GB_PER_JOB."""
+        return self.is_read and self.gb_per_job <= 2 * PLACED_GB_PER_JOB
 
 
 def parsed_marker(words: Sequence[bytes]) -> Marker:
@@ -1012,6 +1078,17 @@ def parsed_marker(words: Sequence[bytes]) -> Marker:
     return Marker(numbers[0], numbers[1], numbers[2] == 1, numbers[3] == 1, weight, gb_per_job, True)
 
 
+def has_waiting_tests(pool: Pool) -> bool:
+    """Tell if a lease of the gate waits for slots and its jobs are no compiles that the farm places, such as tests.
+
+    Complexity: linear in the markers of the pool.
+    """
+    return any(
+        marker.is_gate and marker.is_hungry and marker.is_read and not marker.is_placed
+        for marker in Lease(pool, 1, False).markers()
+    )
+
+
 class Lease:
     """The slots of the pool that one job holds, and the marker of the job (the pool).
 
@@ -1019,7 +1096,9 @@ class Lease:
     gate).  `weight` multiplies the fair share of the lease in its class (the weight).  `gb_per_job` is the memory of
     one job, for the reservation of the lease (the budget).  One thread at a time changes the slots: the pump while it
     runs, else the owner of the lease.  The owner can change `gb_per_job` while the pump runs, under the lock of the
-    budget (set_gb_per_job()).
+    budget (set_gb_per_job()).  `least` is the count of the slots that the lease keeps while its tokens are idle (the
+    first look of Ninja).  `outside_gb` reads the memory that work with no slot of its own memory holds on this host,
+    such as the compiles of the farm.
     """
 
     __slots__ = (
@@ -1030,6 +1109,9 @@ class Lease:
         "gb_per_job",
         "hungry",
         "is_gate",
+        "least",
+        "lent",
+        "outside_gb",
         "pool",
         "slot_seconds",
         "weight",
@@ -1046,12 +1128,25 @@ class Lease:
         self._marker = -1
         self._marker_path = Path()
         self.hungry = True
+        self.least = 1
+        self.lent = 0
+        self.outside_gb: Callable[[], float] = no_memory
         self.slot_seconds = 0.0
 
     @property
     def held(self) -> int:
         """The count of the slots that the lease holds."""
         return len(self._held)
+
+    @property
+    def kept_cap(self) -> int:
+        """The used slots above which the lease makes room: its cap, or the slots that it keeps (Lease.least)."""
+        return max(self.cap, self.least)
+
+    @property
+    def used(self) -> int:
+        """The slots whose jobs use this host: each held slot that is not lent (the lent slots)."""
+        return max(0, self.held - self.lent)
 
     def register(self) -> None:
         """Write the marker of the lease with its lock, then give it its name, so no reader sees it with no lock."""
@@ -1066,17 +1161,16 @@ class Lease:
         self.mark()
 
     def mark(self) -> None:
-        """Write the slots, the cap, the hunger, the class, the weight and the memory of a job in MB into the marker.
+        """Write the numbers of the lease into its marker, in the sequence of parsed_marker().
 
         Each field has a fixed width, so one write of 32 bytes replaces the line, and a reader sees the old line or the
-        new one.
+        new one.  A placed build of the gate counts as hungry until its end (the first look of Ninja).
         """
         if self._marker >= 0:
             megabytes = math.ceil(self.gb_per_job * MB_PER_GB)
-            line = (
-                f"{self.held:6d} {self.cap:6d} {int(self.hungry)} {int(self.is_gate)} {self.weight:6d} {megabytes:6d}\n"
-            )
-            os.pwrite(self._marker, line.encode("ascii"), 0)
+            is_hungry = self.hungry or (self.is_gate and self.least > 1)
+            slots = f"{self.used:6d} {self.cap:6d} {int(is_hungry)} {int(self.is_gate)}"
+            os.pwrite(self._marker, f"{slots} {self.weight:6d} {megabytes:6d}\n".encode("ascii"), 0)
 
     def take(self, count: int) -> int:
         """Take at most `count` free slots with no wait, and return the count taken.
@@ -1134,19 +1228,19 @@ class Lease:
     def shared_slots(self, markers: Sequence[Marker], room: int | None) -> int:
         """Return the slots that the leases of the class of this lease share, at most the size of the pool (the pool).
 
-        The leases of the gate share Pool.gate_slots.  The other leases share the slots that they hold, and the free
+        The leases of the gate share Pool.gate_slots.  The other leases share the slots that they use, and the other
         slots that the ceiling of the memory and `room`, the room of the host, still give.  A room of None gives no
         limit.  Complexity: linear in the markers.
         """
         if self.is_gate:
             return self.pool.gate_slots
-        held_class = self.held + sum(marker.held for marker in markers if not marker.is_gate)
-        free = self.pool.size - self.held - sum(marker.held for marker in markers)
-        reserved_gb = self.held * self.gb_per_job + sum(marker.reserved_gb for marker in markers)
+        used_class = self.used + sum(marker.used for marker in markers if not marker.is_gate)
+        free = self.pool.size - self.used - sum(marker.used for marker in markers)
+        reserved_gb = self.used * self.gb_per_job + sum(marker.reserved_gb for marker in markers)
         more = budget_jobs(self.pool, reserved_gb, None, self.gb_per_job, max(0, free))
         if room is not None:
             more = min(more, max(0, room))
-        return held_class + more
+        return used_class + more
 
     def fair_slots(self, demand: Demand) -> int:
         """Return the fair share of this lease in its class (the pool).
@@ -1162,8 +1256,9 @@ class Lease:
 
         A marker that does not read as numbers counts as a lease of the weight 1 of the class of the reader that does
         not wait.  A lease of the gate waits only below the smaller of its cap and its fair share of the gate leases, so
-        a busy gate lease at its share does not stop the other leases.  `room` is the room of the host for the share
-        of a lease that is not of the gate (shared_slots()).  Complexity: linear in the markers.
+        a busy gate lease at its share does not stop the other leases.  A lease of the gate does not count the hunger of
+        a placed build, which is only for the other leases (the first look of Ninja).  `room` is the room of the host for
+        the share of a lease that is not of the gate (shared_slots()).  Complexity: linear in the markers.
         """
         markers = self.markers()
         share_size = self.shared_slots(markers, room)
@@ -1177,31 +1272,34 @@ class Lease:
             if not marker.is_read:
                 weight += 1
                 continue
-            hungry += int(marker.is_hungry)
+            is_hungry = marker.is_hungry and not (self.is_gate and marker.is_placed)
+            hungry += int(is_hungry)
             gate_weight += marker.weight if marker.is_gate else 0
-            if marker.is_gate and marker.is_hungry:
+            if marker.is_gate and is_hungry:
                 gate_rows.append(marker)
-            waiting_other += int(not marker.is_gate and marker.is_hungry and marker.held < marker.cap)
+            waiting_other += int(not marker.is_gate and is_hungry and marker.used < marker.cap)
             if marker.is_gate == self.is_gate:
                 weight += marker.weight
-                if marker.is_hungry:
+                if is_hungry:
                     peers.append(marker)
         most_gb = self.pool.most_gb
         waiting_gate = 0
         for row in gate_rows:
             fair = fair_share(self.pool.gate_slots, row.weight, gate_weight, most_gb, row.gb_per_job)
-            waiting_gate += int(row.held < min(row.cap, fair))
+            waiting_gate += int(row.used < min(row.cap, fair))
         class_gb = most_gb if self.is_gate else None
         below = sum(
-            1 for peer in peers if peer.held < fair_share(share_size, peer.weight, weight, class_gb, peer.gb_per_job)
+            1 for peer in peers if peer.used < fair_share(share_size, peer.weight, weight, class_gb, peer.gb_per_job)
         )
         return Demand(weight, waiting_gate, waiting_other, below, share_size, hungry, len(gate_rows))
 
     def set_gb_per_job(self, gb_per_job: float) -> None:
         """Give the lease a new memory of one job, such as a step of tests after a build, and write its marker.
 
-        The lease holds the lock BUDGET_LOCK_NAME while it changes its reservation, as a take does (the budget).
+        The lease holds the lock BUDGET_LOCK_NAME while it changes its reservation, as a take does (the budget).  From
+        then on it keeps one slot while its tokens are idle, because the build has ended (the first look of Ninja).
         """
+        self.least = 1
         with open(self.pool.directory / BUDGET_LOCK_NAME, "a", encoding="ascii") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX)
             try:
@@ -1221,7 +1319,7 @@ class Lease:
             fcntl.flock(handle, fcntl.LOCK_EX)
             try:
                 others_gb = sum(marker.reserved_gb for marker in self.markers())
-                reserved_gb = others_gb + self.held * self.gb_per_job
+                reserved_gb = others_gb + self.used * self.gb_per_job + self.outside_gb()
                 fits = budget_jobs(self.pool, reserved_gb, read(), self.gb_per_job, count)
                 if fits == 0 and self.held == 0 and others_gb == 0 and count > 0:
                     fits = 1
@@ -1256,16 +1354,24 @@ def pulled_count(lease: Lease, demand: Demand, idle: int, idle_ticks: int) -> in
     A lease that is not of the gate gives each idle token above one while a lease of the gate is hungry.  A lease above
     its cap gives the idle tokens above its cap while a different lease waits that it makes room for
     (Demand.is_waiting_for()).  A lease above its fair share gives the idle tokens above that share while a hungry lease
-    of its class holds less.  Else a lease gives its idle tokens after IDLE_TICKS ticks, with one slot as the minimum.
+    of its class holds less.  Else a lease gives its idle tokens after IDLE_TICKS ticks, with Lease.least slots as the
+    minimum.  Each comparison takes the used slots of the lease (the lent slots).
     """
     fair = lease.fair_slots(demand)
     if not lease.is_gate and demand.hungry_gate:
-        return min(idle, lease.held - 1)
-    if lease.held > lease.cap and demand.is_waiting_for(lease.is_gate):
-        return min(idle, lease.held - lease.cap)
-    if lease.held > fair and demand.peers_below_fair:
-        return min(idle, lease.held - fair)
-    return min(idle, lease.held - 1) if idle_ticks >= IDLE_TICKS else 0
+        return max(0, min(idle, lease.used - 1))
+    if lease.used > lease.kept_cap and demand.is_waiting_for(lease.is_gate):
+        return min(idle, lease.used - lease.kept_cap)
+    kept = max(fair, lease.least)
+    if lease.used > kept and demand.peers_below_fair:
+        return min(idle, lease.used - kept)
+    return max(0, min(idle, lease.used - lease.least)) if idle_ticks >= IDLE_TICKS else 0
+
+
+def most_used(lease: Lease, burst: int) -> int:
+    """Return the most slots that a lease uses: `burst`, or the slots that a placed build keeps (the first look of
+    Ninja)."""
+    return min(burst, lease.least) if lease.least > 1 else burst
 
 
 def grown_count(lease: Lease, demand: Demand, burst: int, room: int | None = None) -> int:
@@ -1277,19 +1383,19 @@ def grown_count(lease: Lease, demand: Demand, burst: int, room: int | None = Non
     the host (room_of()): a lease grows only into its part of the room, rounded up (the load).  A lease of the gate
     divides the room among the hungry leases of the gate with itself, because no other lease grows while it is hungry.
     It also grows to its fair share with no room.  A different lease divides the room among each hungry lease with
-    itself.
+    itself.  The limits count the used slots, so a lease gets one more slot for each one that it lent (the lent slots).
     """
     if not lease.is_gate and demand.hungry_gate:
         return 0
     fair = lease.fair_slots(demand)
-    limit = lease.cap if demand.is_waiting_for(lease.is_gate) else burst
+    limit = lease.kept_cap if demand.is_waiting_for(lease.is_gate) else most_used(lease, burst)
     if demand.peers_below_fair:
-        limit = min(limit, fair)
+        limit = min(limit, max(lease.least, fair))
     if room is not None:
         sharers = demand.hungry_gate if lease.is_gate else demand.hungry
-        in_room = lease.held + max(0, math.ceil(room / (sharers + 1)))
+        in_room = lease.used + max(0, math.ceil(room / (sharers + 1)))
         limit = min(limit, max(in_room, fair) if lease.is_gate else in_room)
-    return max(0, min(lease.held, limit - lease.held))
+    return max(0, min(lease.held, limit - lease.used))
 
 
 def must_give_back(lease: Lease, demand: Demand) -> bool:
@@ -1297,13 +1403,14 @@ def must_give_back(lease: Lease, demand: Demand) -> bool:
 
     A lease gives back each slot above its fair share while a hungry lease of its class holds less than its own.  A lease
     that is not of the gate gives back each slot above one while a lease of the gate is hungry.  A lease above its cap
-    gives back the slots above it while a different lease waits that it makes room for.
+    gives back the slots above it while a different lease waits that it makes room for.  Each comparison takes the used
+    slots of the lease (the lent slots).
     """
-    if lease.held > lease.cap and demand.is_waiting_for(lease.is_gate):
+    if lease.used > lease.kept_cap and demand.is_waiting_for(lease.is_gate):
         return True
-    if not lease.is_gate and demand.hungry_gate > 0 and lease.held > 1:
+    if not lease.is_gate and demand.hungry_gate > 0 and lease.used > 1:
         return True
-    return demand.peers_below_fair > 0 and lease.held > lease.fair_slots(demand)
+    return demand.peers_below_fair > 0 and lease.used > max(lease.least, lease.fair_slots(demand))
 
 
 def pumped(
@@ -1338,6 +1445,7 @@ def pumped(
         now = time.monotonic()
         lease.slot_seconds += lease.held * (now - last)
         last = now
+        lease.lent = opened.lent()
         current = runnable()
         if current is not None:
             average = current if average is None else average + RUNNABLE_WEIGHT * (current - average)
@@ -1352,13 +1460,15 @@ def pumped(
             idle_ticks += 1
             pulled = opened.pull(pulled_count(lease, demand, idle, idle_ticks))
             lease.give(pulled)
+            if lease.used < lease.least:
+                opened.put(lease.take_within_budget(lease.least - lease.used, read))
             if pulled:
                 idle_ticks = 0
                 hold_until = now + HOLDOFF_S
             lease.hungry = False
         else:
             idle_ticks = 0
-            lease.hungry = lease.held < burst
+            lease.hungry = lease.used < most_used(lease, burst)
             count = grown_count(lease, demand, burst, room) if lease.hungry and now >= hold_until else 0
             opened.put(lease.take_within_budget(count, read) if count > 0 else 0)
         lease.mark()
@@ -1378,6 +1488,15 @@ class Share:
     jobs: int
     wait_s: float
     lease: Lease
+
+    @property
+    def width(self) -> int:
+        """The count for the option -j of a command of the lease: its jobs, at most MOST_WIDTH.
+
+        A command takes its jobs from the jobserver.  It makes a thread for each one of -j, or it divides its work by
+        that count.  A lease of a placed build has a job for each slot of the pool, which is far above both uses.
+        """
+        return min(self.jobs, MOST_WIDTH)
 
     @property
     def environment(self) -> dict[str, str]:
@@ -1434,6 +1553,8 @@ def leased(
     weight: int = 1,
     runnable: Reader = runnable_tasks,
     later_gb: float | None = None,
+    is_placed: bool = False,
+    outside_gb: Callable[[], float] = no_memory,
 ) -> Iterator[Share | None]:
     """Hold a lease with the cap `want` of the pool for the block, and give its share (the pool).
 
@@ -1451,7 +1572,11 @@ def leased(
     which limit the start and each growth of the lease (the load).  `later_gb` is the memory of one job that the caller
     gives the lease later (Lease.set_gb_per_job()), such as the memory of a test after a build.  The most slots stay
     fixed for the life of the lease, because its jobserver has one token for each, so they come from the smaller of
-    the two memories.  Each growth reads the budget with the memory of that time.
+    the two memories.  Each growth reads the budget with the memory of that time.  With `is_placed`, the farm places the
+    compiles of the lease, and the lease keeps PLACED_PART of the pool (the first look of Ninja).  The farm counts the
+    memory of each compile (assay.loop.farm), so the most slots of such a lease that bursts are those of the pool.
+    `outside_gb` reads the memory that these compiles hold, and the budget counts it beside the reservations of the
+    leases.
 
     Raises:
         jobserver.JobserverError: If the jobserver of the lease cannot be made
@@ -1465,13 +1590,16 @@ def leased(
     value = read()
     cap = jobs_for_memory(max(1, min(want, chosen.size)), lambda: value, gb_per_job)
     least_gb = gb_per_job if later_gb is None else min(gb_per_job, later_gb)
-    burst = cap if is_capped else max(cap, jobs_for_memory(chosen.size, lambda: value, least_gb))
+    most = chosen.size if is_placed else jobs_for_memory(chosen.size, lambda: value, least_gb)
+    burst = min(jobserver.MAX_JOBS, cap if is_capped else max(cap, most))
     each = f", {gb_per_job:.2f} GB for each job" if gb_per_job != GB_PER_JOB else ""
     if value is None:
         check_report.write_line(f"memory: {MEMORY_FILE} gives no {MEMORY_FIELD}, so the lease keeps {cap} jobs")
     else:
         check_report.write_line(f"memory: available {value:.1f} GB, {cap} of {want} jobs, {burst} at most{each}")
     lease = Lease(chosen, cap, is_gate, weight, gb_per_job)
+    lease.outside_gb = outside_gb
+    lease.least = max(1, min(burst, int(chosen.size * PLACED_PART))) if is_placed else 1
     with open(lock, "a+", encoding="ascii") as handle, open(turn_path(root), "a", encoding="ascii") as turn:
         try:
             if not held_shared(handle, turn, stop, pause):
@@ -1543,7 +1671,7 @@ def is_ready_before(end: float, is_ready: Callable[[], bool], pause: Pause, cloc
 def running_text(pool: Pool) -> str:
     """Return the count of the live leases of the pool and of their slots as a text (the quiet window)."""
     found = Lease(pool, 1, False).markers()
-    return f"{len(found)} leases with {sum(marker.held for marker in found)} slots"
+    return f"{len(found)} leases with {sum(marker.used for marker in found)} slots"
 
 
 @contextlib.contextmanager

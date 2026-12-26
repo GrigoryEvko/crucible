@@ -251,7 +251,7 @@ class Sampler:
                     round(budget_gb, 2),
                     round(whole_gb, 2),
                     round(sum(marker.reserved_gb for marker in markers), 2),
-                    sum(marker.held for marker in markers),
+                    sum(marker.used for marker in markers),
                     round(some_s - some_at_start, 3),
                     round(full_s - full_at_start, 3),
                     heavy.counter_of(self._group / EVENTS_FILE, HIGH_FIELD) - high_at_start,

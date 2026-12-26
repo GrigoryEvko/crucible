@@ -49,7 +49,7 @@ from pathlib import Path
 from typing import IO
 from unittest import mock
 
-from assay.core import cache, git, jobserver, paths, proc, testing
+from assay.core import cache, git, jobserver, lending, paths, proc, testing
 from assay.loop import bench, heavy
 
 # The threads and the open descriptors of this process (has_waiter()).  The file `syscall` of a thread gives the number
@@ -861,6 +861,37 @@ def lease_cases(expect: testing.Expect) -> None:
             capped_result == (3, 3, 1) and loose_result == (6, 6, 1),
         )
 
+        def placed() -> tuple[int, int, int]:
+            """Take no token of a lease of a placed build, and give its slots early, after a pause and in its tests."""
+            wide = heavy.Pool(root / "wide", int(12 / heavy.PLACED_PART))
+            with heavy.leased(root, 8, wide, reader([MUCH_MEMORY_GB]), is_placed=True) as share:
+                if share is None:
+                    return 0, 0, 0
+                testing.wait_until(lambda: share.lease.held == 12, limit_s=10.0)
+                early = share.lease.held
+                time.sleep((heavy.IDLE_TICKS + 4) * heavy.TICK_S)
+                late = share.lease.held
+                share.lease.set_gb_per_job(heavy.GB_PER_JOB)
+                testing.wait_until(lambda: share.lease.held == 1, limit_s=10.0)
+                return early, late, share.lease.held
+
+        placed_result, _ = testing.captured(placed)
+        expect(
+            f"a build whose compiles the farm places takes its part of the pool, also above its cap, and it keeps the "
+            f"idle slots until its tests start: {placed_result}",
+            placed_result == (12, 12, 1),
+        )
+        (root / "kept").mkdir()
+        kept = heavy.Lease(heavy.Pool(root / "kept", 40), 8, True)
+        kept.least = 30
+        kept.take(30)
+        rival = heavy.Demand(weight=2, waiting_gate=1, waiting_other=0, peers_below_fair=1, share_size=40, hungry=1)
+        expect(
+            f"such a lease keeps its {kept.held} slots above its cap and its fair share while another lease waits",
+            kept.held == 30 and heavy.pulled_count(kept, rival, 30, 0) == 0 and not heavy.must_give_back(kept, rival),
+        )
+        kept.give(30)
+
 
 def kill_cases(expect: testing.Expect) -> None:
     """Hold the end of a holder on SIGKILL: the kernel frees each slot of its lease (the pool)."""
@@ -1274,6 +1305,34 @@ def budget_cases(expect: testing.Expect) -> None:
             f"when other processes use the memory and 20 GB stay free, a growth fits in the free memory less "
             f"RESERVE_GB: it takes {short} of 32",
             short == 12,
+        )
+        mixed = heavy.Pool(work / "mixed", 128)
+        mixed.directory.mkdir()
+        waits = [heavy.has_waiting_tests(mixed)]
+        build, tests = planted_leases(mixed, heavy.PLACED_GB_PER_JOB, 0.61)
+        for is_hungry in (True, False):
+            tests.hungry = is_hungry
+            tests.mark()
+            waits.append(heavy.has_waiting_tests(mixed))
+        build.close()
+        tests.close()
+        expect(
+            f"a step of tests that waits for slots shows, and a build that waits does not: {waits}",
+            waits == [False, True, False],
+        )
+        beside = heavy.Pool(work / "beside", 128, ceiling_gb=100.0)
+        beside.directory.mkdir()
+        (counted,) = planted_leases(beside, 1.0)
+        counted.outside_gb = lambda: 70.0
+        with_outside = counted.take_within_budget(32, reader([100.0]))
+        counted.give(counted.held)
+        counted.outside_gb = lambda: 200.0
+        least = counted.take_within_budget(32, reader([100.0]))
+        counted.close()
+        expect(
+            f"the memory that the compiles of the farm hold counts beside the reservations, and a lease with no slot "
+            f"still gets one: {with_outside} of 32 beside 70 GB, and {least} beside 200 GB",
+            with_outside == math.floor(30.0 - heavy.RESERVE_GB) and least == 1,
         )
         markers = pool.directory / heavy.LEASES_NAME
         dead = markers / f"dead{heavy.MARKER_SUFFIX}"
@@ -1690,6 +1749,90 @@ def most_held(opened: Callable[[], contextlib.AbstractContextManager[heavy.Share
     return most[0]
 
 
+def lent_cases(expect: testing.Expect) -> None:
+    """Hold the lent slots: the limits and the budget count only the slots whose jobs use this host.
+
+    The budget holds 60 GB for two gate leases with jobs of 1 GB, so the fair share is 30 slots each.  The first lease
+    holds 40 slots, and 20 of them are lent.  The last case lends the two slots of a capped lease, and the pump then
+    gives it two more.
+    """
+    with tempfile.TemporaryDirectory(prefix="heavy-lent-") as work_text:
+        work = Path(work_text)
+        pool = heavy.Pool(work / "slots", 128, ceiling_gb=heavy.RESERVE_GB + 60.0)
+        pool.directory.mkdir()
+        lender, other = planted_leases(pool, 1.0, 1.0)
+        try:
+            lender.take(40)
+            other.take(1)
+            for lease in (lender, other):
+                lease.hungry = True
+                lease.mark()
+            full = heavy.must_give_back(lender, lender.demand()), heavy.grown_count(lender, lender.demand(), pool.size)
+            lender.lent = 20
+            lender.mark()
+            seen = [(marker.used, marker.reserved_gb) for marker in other.markers()]
+            lent = heavy.must_give_back(lender, lender.demand()), heavy.grown_count(lender, lender.demand(), pool.size)
+            taken = other.take_within_budget(60, reader([None]))
+        finally:
+            lender.close()
+            other.close()
+        held = 0
+        with heavy.step_leased(work, 2, heavy.Pool(work / "small", 16), reader([MUCH_MEMORY_GB])) as share:
+            assert share is not None
+            path = str(share.server.path)
+            with share.client.held(), share.client.held(), lending.lent_slot(path), lending.lent_slot(path):
+                testing.wait_until(lambda: share.lease.held >= 4)
+                held = share.lease.held
+    expect(f"the marker gives the used slots, and the budget counts them: {seen}", seen == [(20, 20.0)])
+    expect(
+        f"a lease above its fair share gives slots back, and one that lent 20 of its 40 slots grows to its share: "
+        f"{full} and then {lent}",
+        (full, lent) == ((True, 0), (False, 10)),
+    )
+    expect(f"the other lease takes the 39 GB that the lent slots leave: {taken}", taken == 39)
+    expect(f"a capped lease of 2 slots that lends both gets 2 more: {held}", held == 4)
+
+
+def yield_cases(expect: testing.Expect) -> None:
+    """Hold the other leases beside a build whose compiles the farm places.
+
+    The marker of the build shows almost no memory.  So a lease that is not of the gate must keep one job until the
+    build ends, and a lease of the gate must not count the build as one that waits.
+    """
+    with tempfile.TemporaryDirectory(prefix="heavy-yield-") as work_text:
+        pool = heavy.Pool(Path(work_text) / "slots", 128, ceiling_gb=heavy.RESERVE_GB + 60.0)
+        pool.directory.mkdir()
+        build, tests = planted_leases(pool, heavy.PLACED_GB_PER_JOB, 1.0)
+        agent = heavy.Lease(pool, 64, False, gb_per_job=1.0)
+        agent.register()
+        try:
+            build.least = 30
+            build.take(30)
+            tests.take(4)
+            agent.take(4)
+            for lease in (build, tests):
+                lease.hungry = False
+                lease.mark()
+            [marker] = (pool.directory / heavy.LEASES_NAME).glob(f"{build._marker_path.name}")
+            words = len(marker.read_text(encoding="ascii").split())
+            demand = agent.demand()
+            during = heavy.grown_count(agent, demand, 64), heavy.must_give_back(agent, demand)
+            seen = tests.demand()
+            others = seen.hungry_gate, seen.waiting_gate, seen.peers_below_fair
+            build.set_gb_per_job(1.0)
+            demand = agent.demand()
+            after = heavy.grown_count(agent, demand, 64), heavy.must_give_back(agent, demand)
+        finally:
+            for lease in (build, tests, agent):
+                lease.close()
+    expect(f"the marker has the six numbers that a tree with older code reads: {words}", words == 6)
+    expect(
+        f"a lease of other work gives its slots back during a placed build, and it grows after it: {during}, {after}",
+        (during, after) == ((0, True), (4, False)),
+    )
+    expect(f"a lease of the gate makes no room for a placed build: {others}", others == (0, 0, 0))
+
+
 def cap_cases(expect: testing.Expect) -> None:
     """Hold the cap of the lease of a command, and the burst of a lease of the gate."""
     with tempfile.TemporaryDirectory(prefix="heavy-cap-") as work_text:
@@ -1815,6 +1958,8 @@ def main(argv: list[str]) -> int:
             later_memory_cases,
             load_cases,
             cap_cases,
+            lent_cases,
+            yield_cases,
         ),
         is_lock_test=True,
     )

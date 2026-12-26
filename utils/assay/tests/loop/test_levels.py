@@ -17,7 +17,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from unittest import mock
 
-from assay.core import jobserver, testing, x86level
+from assay.core import jobserver, lending, testing, x86level
 from assay.loop import gate, heavy
 from assay.loop import levels as loop_levels
 
@@ -210,7 +210,7 @@ def failure_cases(expect: testing.Expect) -> None:
 
 def share_cases(expect: testing.Expect) -> None:
     """Hold the share that each environment of a call gives, and the environment of a real command of a call."""
-    fifo = f"{jobserver.AUTH_PREFIX}{jobserver.FIFO_PREFIX}/tmp/planted-jobserver.fifo"
+    fifo = f"{lending.AUTH_PREFIX}{lending.FIFO_PREFIX}/tmp/planted-jobserver.fifo"
     step = {heavy.STEP_VARIABLE: heavy.STEP_VALUE}
     expect("a call with no variable is a call by hand", loop_levels.share_of({}) is loop_levels.Share.LEASE)
     expect("a step of an entry with no jobserver is a step", loop_levels.share_of(step) is loop_levels.Share.STEP)
@@ -220,7 +220,7 @@ def share_cases(expect: testing.Expect) -> None:
     )
     expect(
         "a jobserver of two descriptors is no FIFO, and a step with it is a step",
-        loop_levels.share_of({**step, jobserver.VARIABLE: f"{jobserver.AUTH_PREFIX}3,4"}) is loop_levels.Share.STEP,
+        loop_levels.share_of({**step, jobserver.VARIABLE: f"{lending.AUTH_PREFIX}3,4"}) is loop_levels.Share.STEP,
     )
     with tempfile.TemporaryDirectory(prefix="loop-levels-") as work:
         log = Path(work) / "command.log"

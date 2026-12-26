@@ -37,6 +37,19 @@ The valve
     Valve.wait_idle(timeout) waits until the FIFO holds a byte, for example
     a token that a child gives back.
 
+Lent slots
+    A job can run on a second host while its process here waits
+    (assay.loop.farm).  The process then keeps its token, because its parent
+    holds it, but it uses no CPU and no memory of this host.  The directory
+    of a server holds a second FIFO, LENT_NAME, with one byte for each such
+    process.  lent_slot() of assay.core.lending writes that byte for a
+    block, and it takes a byte back at the end of the block.  Valve.lent()
+    gives the count.  The owner of the server can then add a token for each
+    lent one.  With no second FIFO, as with a jobserver of a different
+    program, the block runs with no change.  A process that a signal ends in
+    the block, such as SIGKILL or SIGTERM, leaves its byte.  The owner then
+    counts one job too few until the server ends.
+
 The client
     client_of(environment) gives the client of the jobserver that MAKEFLAGS
     names, or None when MAKEFLAGS names no FIFO.  connected(path) gives the
@@ -87,13 +100,10 @@ from pathlib import Path
 
 from assay.core import meter as cost_meter
 from assay.core import scratch
+from assay.core.lending import AUTH_PREFIX, FIFO_PREFIX, LENT_NAME, TOKEN, fifo_of
 
-# The byte of one token, as GNU make writes it.
-TOKEN = b"+"
-# The variable of the jobserver, and the word that names its FIFO (the protocol).
+# The variable of the jobserver (the protocol).
 VARIABLE = cost_meter.MAKEFLAGS_ENV
-AUTH_PREFIX = "--jobserver-auth="
-FIFO_PREFIX = "fifo:"
 # The label of the directory of a server and the FIFO in it (the server).  The directory is LABEL-PID-RANDOM, and a new
 # server sweeps the directories of the ended processes of the label (assay.core.scratch).  A write of at most PIPE_BUF
 # bytes to a pipe is atomic.  A server then holds at most that many tokens.
@@ -220,20 +230,30 @@ class Client:
             self._descriptor = -1
 
 
+def held_bytes(descriptor: int) -> int:
+    """Return the bytes that a FIFO holds at this time."""
+    answer = fcntl.ioctl(descriptor, termios.FIONREAD, struct.pack("i", 0))
+    return int(struct.unpack("i", answer)[0])
+
+
 class Valve:
-    """The valve of the FIFO of a server: its own descriptor of the FIFO (the valve)."""
+    """The valve of the two FIFOs of a server: its own descriptors of the tokens and of the lent slots (the valve)."""
 
-    __slots__ = ("_descriptor", "path")
+    __slots__ = ("_descriptor", "_lent", "path")
 
-    def __init__(self, path: Path, descriptor: int) -> None:
-        """Keep the path of the FIFO and an open descriptor of it.  The valve owns the descriptor."""
+    def __init__(self, path: Path, descriptor: int, lent: int) -> None:
+        """Keep the path of the FIFO, and an open descriptor of each FIFO.  The valve owns the two descriptors."""
         self.path = path
         self._descriptor = descriptor
+        self._lent = lent
 
     def idle(self) -> int:
         """Return the bytes that the FIFO holds at this time: the idle tokens."""
-        answer = fcntl.ioctl(self._descriptor, termios.FIONREAD, struct.pack("i", 0))
-        return int(struct.unpack("i", answer)[0])
+        return held_bytes(self._descriptor)
+
+    def lent(self) -> int:
+        """Return the count of the jobs that run on a second host at this time (the lent slots)."""
+        return held_bytes(self._lent)
 
     def wait_idle(self, timeout_s: float) -> bool:
         """Wait at most `timeout_s` seconds until the FIFO holds an idle token, and tell if it holds one."""
@@ -255,28 +275,33 @@ class Valve:
             return 0
 
     def close(self) -> None:
-        """Close the descriptor of the FIFO."""
-        if self._descriptor >= 0:
-            os.close(self._descriptor)
-            self._descriptor = -1
+        """Close the descriptor of each FIFO."""
+        for descriptor in (self._descriptor, self._lent):
+            if descriptor >= 0:
+                os.close(descriptor)
+        self._descriptor = self._lent = -1
 
 
 @contextlib.contextmanager
 def valve(path: Path) -> Iterator[Valve]:
-    """Give the valve of a FIFO for the block, and close its descriptor at the end (the valve).
+    """Give the valve of the FIFOs of a server for the block, and close its descriptors at the end (the valve).
 
     Raises:
-        JobserverError: If the FIFO cannot be opened
+        JobserverError: If a FIFO cannot be opened
     """
+    opened: list[int] = []
     try:
-        descriptor = os.open(path, os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
+        for each in (path, path.with_name(LENT_NAME)):
+            opened.append(os.open(each, os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC))
     except OSError as problem:
+        for descriptor in opened:
+            os.close(descriptor)
         raise JobserverError(f"the jobserver FIFO {path} cannot be opened: {problem}") from None
-    opened = Valve(path, descriptor)
+    held = Valve(path, *opened)
     try:
-        yield opened
+        yield held
     finally:
-        opened.close()
+        held.close()
 
 
 @contextlib.contextmanager
@@ -298,34 +323,29 @@ def serving(jobs: int, tokens: int | None = None) -> Iterator[Server]:
     scratch.sweep(DIRECTORY_LABEL)
     directory = Path(tempfile.mkdtemp(prefix=scratch.owned_prefix(DIRECTORY_LABEL)))
     path = directory / FIFO_NAME
-    descriptor = -1
+    opened: list[int] = []
     try:
         try:
-            os.mkfifo(path, 0o600)
-            descriptor = os.open(path, os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
-            os.write(descriptor, TOKEN * written)
+            for each in (path, directory / LENT_NAME):
+                os.mkfifo(each, 0o600)
+                opened.append(os.open(each, os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC))
+            os.write(opened[0], TOKEN * written)
         except OSError as problem:
             raise JobserverError(f"the jobserver FIFO {path} cannot be made: {problem}") from None
         yield Server(path, jobs)
     finally:
-        if descriptor >= 0:
+        for descriptor in opened:
             os.close(descriptor)
-        path.unlink(missing_ok=True)
+        for each in (path, directory / LENT_NAME):
+            each.unlink(missing_ok=True)
         with contextlib.suppress(OSError):
             directory.rmdir()
 
 
 def client_path(environment: Mapping[str, str]) -> Path | None:
-    """Return the FIFO that MAKEFLAGS of an environment names, or None when it names no FIFO (the client).
-
-    The last word --jobserver-auth= decides, as GNU make reads it.  A jobserver of two descriptors gives None.
-    Complexity: linear in the words of MAKEFLAGS.
-    """
-    words = [word for word in environment.get(VARIABLE, "").split() if word.startswith(AUTH_PREFIX)]
-    if not words:
-        return None
-    value = words[-1].removeprefix(AUTH_PREFIX)
-    return Path(value.removeprefix(FIFO_PREFIX)) if value.startswith(FIFO_PREFIX) else None
+    """Return the FIFO that MAKEFLAGS of an environment names, or None when it names no FIFO (the client)."""
+    fifo = fifo_of(environment.get(VARIABLE, ""))
+    return Path(fifo) if fifo else None
 
 
 @contextlib.contextmanager

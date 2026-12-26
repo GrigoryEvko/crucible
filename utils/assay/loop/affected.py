@@ -588,7 +588,7 @@ from pathlib import Path
 from typing import Protocol
 from unittest import mock
 
-from assay.core import cache, cost_store, git, jobserver, proc, scratch, testing
+from assay.core import cache, cost_store, git, jobserver, lending, proc, scratch, testing
 from assay.core import cache_root as cache_rule
 from assay.core import digests as digest_memo
 from assay.core import meter as cost_meter
@@ -3617,7 +3617,7 @@ def needed_run_cases(expect: Callable[[str, bool, str], None]) -> None:
 
 def jobserver_cases(expect: Callable[[str, bool, str], None]) -> None:
     """Check _build_command() (the jobserver): the words and the environment of the build, with and with no jobserver."""
-    fifo = f"{jobserver.AUTH_PREFIX}{jobserver.FIFO_PREFIX}/s/jobserver"
+    fifo = f"{lending.AUTH_PREFIX}{lending.FIFO_PREFIX}/s/jobserver"
     plain = {BUILD_PARALLEL_VARIABLE: "3", jobserver.VARIABLE: f"-j{proc.DEFAULT_JOBS}"}
     served = plain | {jobserver.VARIABLE: f"-j{proc.DEFAULT_JOBS} {fifo}"}
     words, environment = _build_command("/x/cmake", Path("/s/b"), proc.DEFAULT_JOBS, plain)
@@ -3627,7 +3627,7 @@ def jobserver_cases(expect: Callable[[str, bool, str], None]) -> None:
     expect("with a FIFO jobserver, the build gets no -j and no CMAKE_BUILD_PARALLEL_LEVEL, and keeps MAKEFLAGS",
            words == ["/x/cmake", "--build", "/s/b"] and environment == {jobserver.VARIABLE: served[jobserver.VARIABLE]},
            str(words))
-    descriptors = plain | {jobserver.VARIABLE: f"-j{proc.DEFAULT_JOBS} {jobserver.AUTH_PREFIX}3,4"}
+    descriptors = plain | {jobserver.VARIABLE: f"-j{proc.DEFAULT_JOBS} {lending.AUTH_PREFIX}3,4"}
     words, environment = _build_command("/x/cmake", Path("/s/b"), proc.DEFAULT_JOBS, descriptors)
     expect("a jobserver of two descriptors keeps the -j of the build",
            words[-1] == f"-j{proc.DEFAULT_JOBS}" and environment == descriptors, str(words))
@@ -3973,7 +3973,7 @@ def call_cases(ctest: str, expect: DetailedExpect) -> None:
         selects_none.write_text("")
         level = (BUILD_PARALLEL_VARIABLE, "3")
         served = (jobserver.VARIABLE,
-                  f"-j{proc.DEFAULT_JOBS} {jobserver.AUTH_PREFIX}{jobserver.FIFO_PREFIX}{directory}/jobserver")
+                  f"-j{proc.DEFAULT_JOBS} {lending.AUTH_PREFIX}{lending.FIFO_PREFIX}{directory}/jobserver")
         status, output = fake.call("--only", str(selects_none), variables=(level, served), should_build=True)
         expect("with a jobserver in MAKEFLAGS, the build gets no -j and no CMAKE_BUILD_PARALLEL_LEVEL",
                status == 0 and fake.build_words() == (["--build", str(fake.build_dir)], "unset"), output)

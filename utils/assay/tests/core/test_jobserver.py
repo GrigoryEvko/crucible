@@ -23,7 +23,7 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 
-from assay.core import jobserver, paths, proc, testing
+from assay.core import jobserver, lending, paths, proc, testing
 from assay.core import meter as cost_meter
 
 # The jobs of the server of the cases, the workers that share them, and the time of one job, in seconds.
@@ -246,6 +246,13 @@ def valve_cases(expect: testing.Expect) -> None:
                 if slot is not None:
                     client.give(slot)
             expect("each token that a child gives back is idle again", opened.idle() == 2)
+        with lending.lent_slot(str(server.path)):
+            during = opened.lent(), opened.idle()
+        expect(f"a lent slot counts for its block, and it takes no token: {during}", during == (1, 2))
+        expect("the end of the block takes the count back", opened.lent() == 0)
+        server.path.with_name(lending.LENT_NAME).unlink()
+        with lending.lent_slot(str(server.path)), lending.lent_slot(""):
+            expect("a jobserver with no count of the lent slots runs the block", opened.lent() == 0)
     for jobs, tokens in ((4, 4), (4, -1)):
         try:
             with jobserver.serving(jobs, tokens):
