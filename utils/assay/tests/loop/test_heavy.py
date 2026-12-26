@@ -1060,7 +1060,8 @@ def limited_share_cases(expect: testing.Expect) -> None:
     Three hungry leases hold 10, 1 and 1 of 64 slots.  In the first part, the ceiling of the memory gives 12 jobs.  In
     the second part, the pool has no ceiling, and the host has no room.  So the leases share 12 slots, and the fair
     share is 4.  The large lease then gives back the slots above 4, and a small one grows only to 4.  The leases of the
-    gate share each slot of the pool in the two parts.  The case calls the pump counts on the markers, with no time.
+    gate share each slot of the pool in the two parts, and in the first part they also share the memory, so their fair
+    share there is 4 too.  The case calls the pump counts on the markers, with no time.
     """
     ceiling_gb = heavy.RESERVE_GB + 12 * heavy.GB_PER_JOB + 0.5
     for part, ceiling, room in (("the memory", ceiling_gb, None), ("the load", None, 0)):
@@ -1084,7 +1085,7 @@ def limited_share_cases(expect: testing.Expect) -> None:
                     for lease in (large, small, other):
                         lease.close()
             who = "of the gate" if is_gate else "of commands"
-            wanted = (share_size, 0, False, 3) if is_gate else (share_size, 6, True, 1)
+            wanted = (share_size, 0, False, 3) if is_gate and ceiling is None else (share_size, 6, True, 1)
             expect(
                 f"when {part} stops the pool of 64 at 12 slots, three leases {who} share {share_size} slots: the lease "
                 f"of 10 slots gives {pulled} idle tokens, it waits for more: {is_giving}, and a lease of 3 slots grows "
@@ -1505,6 +1506,47 @@ def starved_lease_cases(expect: testing.Expect) -> None:
     )
 
 
+def memory_share_cases(expect: testing.Expect) -> None:
+    """Hold the fair share of the gate leases when the memory budget ends before the slots.
+
+    The budget holds 60 GB.  Two leases with jobs of 1 GB reserved all of it with 30 slots each.  The late lease has
+    jobs of 2 GB and one slot.  Each lease shares 20 GB: 20 slots of the first two, and 10 slots of the late one.  The
+    case calls the pump counts on the markers, with no time.
+    """
+    with tempfile.TemporaryDirectory(prefix="heavy-memory-share-") as work_text:
+        pool = heavy.Pool(Path(work_text) / "slots", 256, ceiling_gb=heavy.RESERVE_GB + 60.0)
+        pool.directory.mkdir()
+        early, other, late = planted_leases(pool, 1.0, 1.0, 2.0)
+        try:
+            for lease, count in ((early, 30), (other, 30), (late, 1)):
+                lease.take(count)
+                lease.hungry = True
+                lease.mark()
+            demand = early.demand()
+            shares = [early.fair_slots(demand), late.fair_slots(late.demand())]
+            is_giving = heavy.must_give_back(early, demand)
+            given = heavy.pulled_count(early, demand, early.held, 0)
+            late_grown = heavy.grown_count(late, late.demand(), pool.size)
+            refused = late.take_within_budget(late_grown, reader([None]))
+            for lease in (early, other):
+                lease.give(given)
+                lease.mark()
+            taken = late.take_within_budget(late_grown, reader([None]))
+        finally:
+            for lease in (early, other, late):
+                lease.close()
+    expect(
+        f"three gate leases share 60 GB, so the fair shares are 20 jobs of 1 GB and 10 jobs of 2 GB, and a lease of 30 "
+        f"slots gives 10 back: the shares {shares}, {given} idle tokens, waits for more: {is_giving}",
+        (shares, given, is_giving) == ([20, 10], 10, True),
+    )
+    expect(
+        f"the late lease takes no slot while the others reserve the budget, and it grows after they gave slots back: "
+        f"{refused} and then {taken}",
+        refused == 0 and taken == 1,
+    )
+
+
 def load_cases(expect: testing.Expect) -> None:
     """Hold the load: a lease starts and grows only into the room below the runnable limit of the pool.
 
@@ -1769,6 +1811,7 @@ def main(argv: list[str]) -> int:
             priority_cases,
             start_cases,
             starved_lease_cases,
+            memory_share_cases,
             later_memory_cases,
             load_cases,
             cap_cases,
