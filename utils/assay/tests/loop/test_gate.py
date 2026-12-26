@@ -52,10 +52,12 @@ from pathlib import Path
 from unittest import mock
 
 from assay.core import cells as cell_record
+from assay.core import configuration as build_config
 from assay.core import git, paths, proc, testing
 from assay.core import ledger as rule_ledger
 from assay.core import registry as rule_registry
 from assay.guard import counts_file
+from assay.guard.engines.buildsys.parse_builds import RULE as PARSE_RULE
 from assay.loop import affected, gate, heavy, memory_use, suite, syntax
 from assay.loop import cells as cell_command
 from assay.loop import history as loop_history
@@ -1492,9 +1494,11 @@ def run_cases(expect: testing.Expect) -> None:
         build = tree / "build"
         checks = (build / "checks.txt").read_text(encoding="utf-8").splitlines()
         expect(
-            f"the suite of one commit gets no base of the change, and only the rule reconfigure-noop runs after it, "
-            f"one time in each run with no other problem: {checks}",
-            (build / "base.txt").read_text(encoding="utf-8") == "-" and checks == ["reconfigure-noop -"] * 5,
+            f"the suite of one commit gets no base of the change.  Only the rule reconfigure-noop runs after it, one "
+            f"time in each run with no other problem, and only the rule of the parse builds beside it: {checks}",
+            (build / "base.txt").read_text(encoding="utf-8") == "-"
+            and checks.count("reconfigure-noop -") == 5
+            and set(checks) == {"reconfigure-noop -", f"{PARSE_RULE} -"},
         )
         (build / "checks.txt").unlink()
         commit_change(root, "notes.txt", "the first of two commits\n")
@@ -1506,10 +1510,11 @@ def run_cases(expect: testing.Expect) -> None:
 
         verdict, _ = testing.captured(run_stacked)
         expect(
-            "the suite of two commits gets no base of the change either, and only the rule reconfigure-noop runs",
+            "the suite of two commits gets no base of the change either, and only the same two rules run",
             verdict.is_accepted
             and (build / "base.txt").read_text(encoding="utf-8") == "-"
-            and (build / "checks.txt").read_text(encoding="utf-8") == "reconfigure-noop -\n",
+            and sorted((build / "checks.txt").read_text(encoding="utf-8").splitlines())
+            == [f"{PARSE_RULE} -", "reconfigure-noop -"],
         )
         alone_runs = build / "alone-runs.txt"
         alone_runs.unlink(missing_ok=True)
@@ -1576,8 +1581,9 @@ def reduce_cases(expect: testing.Expect) -> None:
         )
         checks = (tree / "build" / "checks.txt").read_text(encoding="utf-8").splitlines()
         expect(
-            f"the rule reconfigure-noop runs after the first build of the run, and not again after the fold: {checks}",
-            checks == ["reconfigure-noop -"],
+            f"the rule reconfigure-noop and the rule of the parse builds run with the first build of the run, and not "
+            f"again after the fold: {checks}",
+            sorted(checks) == [f"{PARSE_RULE} -", "reconfigure-noop -"],
         )
 
 
@@ -2719,6 +2725,62 @@ def host_use_cases(expect: testing.Expect) -> None:
     )
 
 
+def parse_builds_cases(expect: testing.Expect) -> None:
+    """Hold the step of the parse builds: who parses them, the rule that judges them, and a unit that does not parse."""
+    parse_name = "build-syntax-x86-64"
+
+    def lines_of(file: Path) -> list[str]:
+        """Return the lines of a file, or no line for a file that is not there."""
+        return file.read_text(encoding="utf-8").splitlines() if file.is_file() else []
+
+    with tempfile.TemporaryDirectory(prefix="gate-parse-") as work_text:
+        for name, mode in (("apart", "clean"), ("refused", "build"), ("round", "clean"), ("bounded", "clean")):
+            work = Path(work_text) / name
+            root = work / "repo"
+            head = planted_repository(root)
+            commit = commit_change(root, "test/a.cpp", "int a;\n", "Change a test")
+            tree = work / "land" / gate.TREE
+            gate.move_tree(root, tree, head)
+            if name in ("round", "bounded"):
+                planted = every_gate(work, root, tree)
+            else:
+                planted = planted_gate(work, root, tree, "clean", OTHER_BUILDS)
+            if name == "bounded":
+                planted = replace(planted, parallel=threading.BoundedSemaphore(1), is_gate_lease=False)
+            plant_build(work, tree, parse_name, mode, {build_config.SYNTAX_OPTION: "ON"})
+            candidate = gate.Candidate(head, commit, ("test/a.cpp",))
+
+            def run(planted: gate.Gate = planted, candidate: gate.Candidate = candidate) -> gate.Verdict:
+                return planted.check(candidate, False)
+
+            verdict, _ = testing.captured(run)
+            parses = lines_of(tree / parse_name / "calls.txt").count("syntax")
+            judged = [line.split()[0] for line in lines_of(tree / "build" / "checks.txt")]
+            words = lines_of(tree / "build" / "words.txt")
+            if name == "refused":
+                expect(
+                    f"a unit that does not parse rejects the commit, and the rule then judges nothing: {verdict.problems}",
+                    any("syntax-x86-64: a unit does not parse" in problem for problem in verdict.problems)
+                    and PARSE_RULE not in judged,
+                )
+                continue
+            if name == "bounded":
+                expect(
+                    f"with one place for all configurations, the suite of default keeps the parse builds, and no run "
+                    f"waits for a run with no place: {words} {verdict.problems}",
+                    verdict.is_accepted and PARSE_RULE not in judged and "--parse-apart" not in words[0].split(),
+                )
+                continue
+            expect(
+                f"in the case {name}, one run parses the parse build, the gate runs the rule of the parse builds one "
+                f"time, and the suite of default leaves them out: {parses} {judged} {words} {verdict.problems}",
+                verdict.is_accepted
+                and parses == 1
+                and judged.count(PARSE_RULE) == 1
+                and "--parse-apart" in words[0].split(),
+            )
+
+
 def changed_tests_cases(expect: testing.Expect) -> None:
     """Hold a configuration of the tests of the changed inputs: no --all, and a red test rejects."""
     with tempfile.TemporaryDirectory(prefix="gate-changed-") as work_text:
@@ -3268,7 +3330,7 @@ def memory_cases(expect: testing.Expect) -> None:
             verdict.is_accepted
             and most_jobs > SMALL_MEMORY_JOBS
             and flags.startswith(f"-j{most_jobs} --jobserver-auth=fifo:")
-            and words[-1:] == [f"-j {most_jobs} --all"]
+            and words[-1:] == [f"-j {most_jobs} --parse-apart --all"]
             and f"GB, {SMALL_MEMORY_JOBS} of {asked_jobs} jobs, {most_jobs} at most" in printed
         )
         label = (
@@ -4282,6 +4344,7 @@ def main(argv: list[str]) -> int:
             cell_write_cases,
             fresh_ledger_cases,
             host_use_cases,
+            parse_builds_cases,
             changed_tests_cases,
             round_cases,
             kept_rule_cases,

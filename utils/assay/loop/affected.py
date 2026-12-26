@@ -534,7 +534,7 @@ Programs
 
 Usage:
     loop test BUILD_DIR [-j N] [--no-build] [--all] [--own-passes] [--only FILE] [--build-only] [--labels REGEX]
-              [--plan] [-- CTEST_ARGUMENT...]
+              [--parse-apart] [--plan] [-- CTEST_ARGUMENT...]
     guard selftest loop.affected [--ctest CTEST]
 
 --no-build  Do not build first.  Then a stale executable can look unchanged.
@@ -544,6 +544,7 @@ Usage:
 --build-only  Skip each test of the master guard that reads no build (the tests that read the build), and each
               test that configuration default of the gate runs: a negative fixture, a self-test of a tool and the
               test of the parse builds.  Parse no parse build, and remove the records of the fixtures of the build.
+--parse-apart  Parse no parse build, and skip the test of the parse builds.  The gate judges them beside the call.
 --labels    Select only the tests with a label that REGEX matches in full.
 --plan     Print what the script would run, and run nothing.
 --ctest     The ctest of the fake build tree of the self-test.  The default
@@ -713,6 +714,7 @@ REASON_DEFAULT = (
     "the configuration default of the gate runs each negative fixture, each self-test of a tool, each test with the "
     f"label {ONE_RUN_LABEL} and the test of the parse builds (--build-only)"
 )
+REASON_PARSE_APART = "the caller judges the parse builds itself (--parse-apart)"
 REASON_READS = "the read set of the last traced run is not usable, and the launcher traces the test again"
 
 
@@ -2374,6 +2376,14 @@ def parse_runs(source_root: Path, jobs: int) -> ParseRuns | None:
     return ParseRuns(commands, is_elsewhere) if commands else None
 
 
+def leave_parse_builds(decisions: list[Decision]) -> None:
+    """Skip the test that judges the parse builds, because the caller judges them (the parse builds)."""
+    for decision in decisions:
+        if decision.test.name == PARSE_BUILDS_TEST:
+            decision.reason = REASON_PARSE_APART
+            decision.is_skipped = True
+
+
 def update_state(state: dict[str, object], planner: Planner, decisions: list[Decision],
                  statuses: dict[str, ctest_reader.TestStatus], tests: tuple[ctest_reader.TestEntry, ...]) -> None:
     """Record the result of each run of a test of FINGERPRINTED, in the state and in the shared store.
@@ -2471,9 +2481,10 @@ def unsettled_fixtures(build_dir: Path, source_root: Path,
 
 def run(build_dir: Path, jobs: int, should_build: bool, run_all: bool, plan_only: bool,
         ctest_arguments: list[str], only: frozenset[str] | None = None, is_build_only: bool = False,
-        labels: re.Pattern[str] | None = None, is_own_only: bool = False) -> int:
+        labels: re.Pattern[str] | None = None, is_own_only: bool = False, is_parse_apart: bool = False) -> int:
     """Build, decide, run and record.  Return the exit code of the script.
 
+    With `is_parse_apart`, the caller judges the parse builds, and the call leaves them out (the parse builds).
     With `is_own_only`, only a pass of this build directory skips a test (the shared store).
     With `only`, the script selects only the tests that it names.  With `labels`, it selects only the tests with a
     label that the pattern matches in full.  With `is_build_only`, it skips each test of the
@@ -2503,7 +2514,7 @@ def run(build_dir: Path, jobs: int, should_build: bool, run_all: bool, plan_only
                 print(f"loop test: the build failed with exit code {status}.  No test ran.")
                 save_history(recorder, build_dir)
                 return 1
-            parse = None if is_build_only else parse_runs(Path(trees.source_root), jobs)
+            parse = None if is_build_only or is_parse_apart else parse_runs(Path(trees.source_root), jobs)
         elif not should_build:
             print("loop test: --no-build: the script does not make sure that each executable is current.")
         if note:
@@ -2515,6 +2526,8 @@ def run(build_dir: Path, jobs: int, should_build: bool, run_all: bool, plan_only
         unsettled = unsettled_fixtures(build_dir, Path(trees.source_root), tests) if only is not None else frozenset()
         planner.read_ahead(tuple(test for test in tests if only is None or test.name in only))
         decisions = planner.decide(tests, run_all, only, is_build_only, unsettled, labels, is_own_only)
+        if is_parse_apart:
+            leave_parse_builds(decisions)
         unnamed = sum(decision.kind == KIND_UNNAMED for decision in decisions)
         unlabeled = sum(decision.kind == KIND_UNLABELED for decision in decisions)
         build_free = sum(decision.reason == REASON_BUILD_FREE for decision in decisions)
@@ -3754,6 +3767,10 @@ def unit_cases(expect: DetailedExpect) -> None:
            "parse builds, and configuration default runs each of them",
            all(item.is_skipped and item.reason == REASON_DEFAULT for item in skipped)
            and not any(item.reason == REASON_DEFAULT for item in kept))
+    apart = planner.decide(default_only, True, None, False, frozenset())
+    leave_parse_builds(apart)
+    expect("--parse-apart skips the test of the parse builds and no other test",
+           [item.test.name for item in apart if item.is_skipped] == [PARSE_BUILDS_TEST])
     bench = ctest_reader.TestEntry("bench_row", ("/s/b/bench_row",), {LABELS_PROPERTY: ("bench", "latency")})
     smoke = ctest_reader.TestEntry("fuzz_row", ("/s/b/fuzz_row",), {LABELS_PROPERTY: ("fuzz_boundary", "fuzz_smoke")})
     plain = ctest_reader.TestEntry("test_row", ("/s/b/test_row",), {LABELS_PROPERTY: ("benchmark",)})
@@ -4037,6 +4054,8 @@ def main(argv: list[str]) -> int:
                                                                 "selects only those tests")
     parser.add_argument("--build-only", action="store_true", help="skip each test of the master guard that reads no "
                                                                   "build (THE TESTS THAT READ THE BUILD)")
+    parser.add_argument("--parse-apart", action="store_true", help="parse no parse build, and skip the test that "
+                                                                   "judges them: the caller judges them itself")
     parser.add_argument("--labels", default=None, help="select only the tests with a label that REGEX matches in full")
     parser.add_argument("--ctest", help="the ctest of the fake build tree of --self-test; the default is the ctest "
                                         "of PATH, when it gives the pinned version")
@@ -4085,7 +4104,7 @@ def main(argv: list[str]) -> int:
                 stack.callback(os.environ.pop, jobserver.VARIABLE, None)
         try:
             return run(build_dir, options.jobs, not options.no_build, options.all, options.plan, ctest_arguments,
-                       only, options.build_only, labels, options.own_passes)
+                       only, options.build_only, labels, options.own_passes, options.parse_apart)
         except RunnerError as error:
             print(f"loop test: {error}")
             return 2

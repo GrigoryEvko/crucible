@@ -349,6 +349,15 @@ Run of a configuration
          change of one.  When a test changes a file that the configure wrote,
          the next build runs an edge.  The rule then runs one round late, under
          a different request.
+      5. The parse builds: beside steps 3 and 4 of the first run of ALWAYS,
+         `guard check --rule parse-builds` (PARSE_RULE) judges each
+         configured parse build.  It waits for the parse configurations of
+         the round, and `loop syntax` first parses each other parse build
+         (judge_parse_builds()).  `loop test --parse-apart` leaves the test
+         of that rule out.  As the last test of the suite on 2026-12-26, it
+         kept step 4 of a round waiting for 25 s with idle CPUs, although
+         the rule reads nothing of the build of ALWAYS.  A check with a bound
+         on its leases (`loop preflight`) keeps that test in the suite.
     Each step runs the masters of the warm tree.  Then the tests of the
     commit judge the commit.  The step writes its two outputs to a log in
     the directory of the logs of the gate (the logs).  The first
@@ -970,6 +979,7 @@ import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING
 
 from assay.core import cells as cell_record
 from assay.core import configuration as build_config
@@ -982,6 +992,7 @@ from assay.core.exit import ExitCode
 from assay.guard import counts_file
 from assay.guard.engines.buildsys import cell_budgets, reconfigure_noop
 from assay.guard.engines.buildsys.parse_builds import COUNTED_RULES
+from assay.guard.engines.buildsys.parse_builds import RULE as PARSE_RULE
 from assay.loop import affected, heavy, memory_use, page_cache, suite, tiers
 from assay.loop import cells as cell_command
 from assay.loop import history as loop_history
@@ -991,6 +1002,9 @@ from assay.readers import ctest as ctest_reader
 from assay.readers import elf as elf_reader
 from assay.readers import ninja as ninja_reader
 from assay.setup import pins as cmake_pin
+
+if TYPE_CHECKING:
+    from concurrent.futures import Future
 
 # The directory of the warm tree, the lock of the tree, the directory of the logs and the lock of its runs, in the work
 # directory (the logs).
@@ -3077,7 +3091,8 @@ class Step:
     hole as CONFIGURATION: TEST (holes_of()).  Each thread adds to them, and the check reads them after each thread
     ended.  `round` holds the round of ALWAYS, and the thread of ALWAYS is its one writer (keep_round()).  `rule_key` is
     reconfigure_key() of the tree, or "" for a step that keeps no pass of the rule, and `is_rule_kept` lets a kept pass
-    leave the rule out (check_reconfigure()).  The thread of the check writes the two before the first run.
+    leave the rule out (check_reconfigure()).  The thread of the check writes the two before the first run.  `parsing`
+    holds an event for each parse configuration of the round, which its thread sets at its end (the parse builds).
     """
 
     __slots__ = (
@@ -3091,6 +3106,7 @@ class Step:
         "gate",
         "holes",
         "is_rule_kept",
+        "parsing",
         "raise_problems",
         "round",
         "rule_key",
@@ -3108,6 +3124,7 @@ class Step:
         self.stop = threading.Event()
         self.always_ready = threading.Event()
         self.built_ready = threading.Event()
+        self.parsing: dict[str, threading.Event] = {}
         self.built: tuple[str, ...] = ()
         self.unchecked: frozenset[str] = frozenset()
         self.raise_problems: tuple[str, ...] = ()
@@ -4075,6 +4092,77 @@ class Step:
             self.always_ready.set()
             if problem is not None:
                 return [problem], (), ()
+        is_first = configuration.name == ALWAYS and not is_again and not self.candidate.focus
+        # With a bound on the leases, a parse configuration can wait for the place that this run holds.
+        if not is_first or "--only" in words or self.gate.parallel is not None:
+            return self.run_configured(configuration, words, share, is_again)
+        with self.judging_parse_builds(configuration, share) as judged:
+            problems, red, flaky = self.run_configured(configuration, ["--parse-apart", *words], share, is_again)
+            return (problems or judged.result()), red, flaky
+
+    @contextlib.contextmanager
+    def judging_parse_builds(self, configuration: Configuration, share: heavy.Share) -> Iterator[Future[list[str]]]:
+        """Judge the parse builds beside the block (the parse builds).
+
+        The block takes the problems from the future.  After a block with a problem of its own, the function no longer
+        waits for a parse configuration.  It does not stop a command that runs, because each stop of a command stops
+        the whole check, and a crossed row of a budget must not do that (outcome_of()).
+        """
+        from concurrent.futures import ThreadPoolExecutor
+
+        ended = threading.Event()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            try:
+                yield pool.submit(self.judge_parse_builds, configuration, share, ended.is_set)
+            finally:
+                ended.set()
+
+    def judge_parse_builds(
+        self, configuration: Configuration, share: heavy.Share, is_unwanted: Callable[[], bool]
+    ) -> list[str]:
+        """Bring each configured parse build up to date, run PARSE_RULE on them, and give each problem (the parse
+        builds).
+
+        A parse configuration of the round parses its own build, so the function waits for its end.  It parses each
+        other parse build, and each one after a change of a built file.
+
+        Raises:
+            Stopped: If the stop event is set, or `is_unwanted` gives True before the parse configurations end
+        """
+        self.wait_built(configuration)
+        began = time.monotonic()
+        for ended in self.parsing.values():
+            while not ended.wait(STOP_POLL_S):
+                if self.stop.is_set() or is_unwanted():
+                    raise Stopped
+        self.time_step(f"{configuration.name}.wait-parse", began)
+        parsed = frozenset(self.parsing) if not self.built else frozenset()
+        others = [
+            item
+            for item in CONFIGURATIONS
+            if item.is_parse
+            and item.name not in parsed
+            and build_config.is_parse_build(build_directory(self.gate.tree, item))
+        ]
+
+        def parse(item: Configuration) -> str | None:
+            """Parse one parse build, and give its problem or None."""
+            log = log_name(item, "again.syntax.log")
+            build = str(build_directory(self.gate.tree, item))
+            command = [*self.gate.master("loop"), "syntax", build, "-j", str(share.jobs)]
+            status = self.run_logged(command, log, share, TEST_RUN_S)
+            if status == 0:
+                return None
+            problem = f"{item.name}: a unit does not parse, see {self.gate.logs / log}"
+            return self.fixed_problem(problem, log, status)
+
+        problems = [problem for problem in self.concurrently(others, parse) if problem is not None]
+        return problems or self.checked(configuration, (PARSE_RULE,), share)
+
+    def run_configured(
+        self, configuration: Configuration, words: Sequence[str], share: heavy.Share, is_again: bool
+    ) -> tuple[list[str], tuple[str, ...], tuple[str, ...]]:
+        """Do the steps of run_objects() after the configure, and give the same three results."""
         if not self.built_ready.is_set():
             problems = self.settle_built(configuration, share)
             if problems:
@@ -4404,6 +4492,8 @@ class Step:
             if name == ALWAYS:
                 self.always_ready.set()
                 self.built_ready.set()
+            if name in self.parsing:
+                self.parsing[name].set()
         seconds = round(time.monotonic() - began, 1)
         slot_seconds = lease.slot_seconds if lease is not None else 0.0
         self.say(f"loop land: {name}: {seconds:.0f} s after a wait of {wait_s:.0f} s for its first slot")
@@ -4450,6 +4540,7 @@ class Step:
         `others`.
         """
         later: list[Outcome] = []
+        self.parsing = {run.configuration.name: threading.Event() for run in runs if run.mode is Mode.PARSE}
 
         def run_others() -> None:
             """Wait for the build of ALWAYS, then run the other configurations at the same time."""
