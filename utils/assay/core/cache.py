@@ -571,7 +571,7 @@ def shared_use(directory: Path) -> Iterator[None]:
     set of entries during one long run then keeps each entry of the set.  The
     block waits while an eviction holds the lock.
     """
-    with open(directory / EVICT_LOCK, "a") as lock:
+    with open(directory / EVICT_LOCK, "a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_SH)
         yield
 

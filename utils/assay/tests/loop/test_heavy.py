@@ -10,7 +10,9 @@ the main work tree.  They also make sure that the lock is exclusive while a
 step holds it.  A session of the gate must let a step of the gate go first.
 A different step must wait for the session, also when it gets the lock after
 the session starts.  The check of a thread that waits for a lock must see
-the thread in each read while other processes take and free many locks.
+the thread in each read while other processes take and free many locks.  Each
+lock file must stand in the directory of its host, and an NFS client must
+accept each lock.
 
 The cases of the pool use a planted pool.  A lease must keep its cap, take
 only free slots, grow while its job uses each slot, and give idle slots
@@ -31,7 +33,9 @@ only for its drain, and each of its two bounds must refuse it.
 """
 
 import contextlib
+import errno
 import fcntl
+import functools
 import math
 import os
 import platform
@@ -43,9 +47,10 @@ import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import IO
+from unittest import mock
 
-from assay.core import git, jobserver, paths, proc, testing
-from assay.loop import heavy
+from assay.core import cache, git, jobserver, paths, proc, testing
+from assay.loop import bench, heavy
 
 # The threads and the open descriptors of this process (has_waiter()).  The file `syscall` of a thread gives the number
 # and the arguments of the system call in which the thread waits.
@@ -304,6 +309,92 @@ def lock_cases(expect: testing.Expect) -> None:
             heavy.gate_path(linked) == main_tree.resolve() / heavy.GATE_FILE
             and heavy.gate_path(main_tree / "sub") == main_tree.resolve() / heavy.GATE_FILE,
         )
+
+
+@contextlib.contextmanager
+def nfs_locks() -> Iterator[None]:
+    """Give flock(2) the rule of an NFS client for the block.
+
+    An NFS client refuses a shared lock on a file that is not open for reads, and an exclusive lock on a file that is
+    not open for writes, with EBADF.
+    """
+    real = fcntl.flock
+    needed = {fcntl.LOCK_SH: (os.O_RDONLY, os.O_RDWR), fcntl.LOCK_EX: (os.O_WRONLY, os.O_RDWR)}
+
+    def flock(handle: IO[str] | int, operation: int) -> None:
+        """Take or free a lock, and refuse the open mode that NFS refuses."""
+        access = fcntl.fcntl(handle, fcntl.F_GETFL) & os.O_ACCMODE
+        if access not in needed.get(operation & ~fcntl.LOCK_NB, (access,)):
+            raise OSError(errno.EBADF, os.strerror(errno.EBADF))
+        real(handle, operation)
+
+    with mock.patch.object(fcntl, "flock", flock):
+        yield
+
+
+def nfs_cases(expect: testing.Expect) -> None:
+    """Hold the lock files of a host in a repository on NFS, which two hosts share."""
+    expect(
+        "the lock files of the heavy steps and of the cores stand in the directory of the host",
+        all(
+            os.uname().nodename in path.parts
+            for path in (heavy.LOCK_FILE, heavy.GATE_FILE, heavy.TURN_FILE, bench.CORE_LOCK_DIR)
+        ),
+    )
+    with tempfile.TemporaryDirectory(prefix="heavy-nfs-") as work_text, nfs_locks():
+        work = Path(work_text)
+        pool = heavy.Pool(work / "pool", 4)
+        root = work / "root"
+        root.mkdir()
+        refused: list[str] = []
+
+        def attempt(name: str, step: Callable[[], bool]) -> None:
+            """Run one use of a lock, and keep its name when the use fails or NFS refuses its lock."""
+            try:
+                if not step():
+                    refused.append(name)
+            except OSError as error:
+                refused.append(f"{name} ({error.strerror})")
+
+        def lease() -> bool:
+            """Hold a lease, and see the lock of the heavy steps held."""
+            with heavy.leased(root, 1, pool, lambda: MUCH_MEMORY_GB) as share:
+                return share is not None and heavy.is_held(heavy.lock_path(root))
+
+        def session() -> bool:
+            """Hold a session of the gate, and see its lock held."""
+            with heavy.gate_session(root):
+                return heavy.is_held(heavy.gate_path(root))
+
+        def exclusive() -> bool:
+            """Hold an exclusive heavy step, and see the lock free after it."""
+            with heavy.heavy_step(root, 1, reader([32.0])):
+                pass
+            return is_free(heavy.lock_path(root))
+
+        def core() -> bool:
+            """Take the lock of a core in each mode."""
+            for kind in (fcntl.LOCK_SH, fcntl.LOCK_EX):
+                descriptor = bench.try_lock(work, 0, kind)
+                if descriptor is None:
+                    return False
+                os.close(descriptor)
+            return True
+
+        def cached() -> bool:
+            """Hold a cache in the shared mode."""
+            with cache.shared_use(work):
+                return True
+
+        for name, step in (
+            ("a lease", lease),
+            ("a session of the gate", session),
+            ("an exclusive step", exclusive),
+            ("a core of a bench", core),
+            ("a cache", cached),
+        ):
+            testing.captured(functools.partial(attempt, name, step))
+        expect(f"an NFS client accepts each lock of the tool: {refused or 'none refused'}", not refused)
 
 
 def is_free(path: Path) -> bool:
@@ -1529,6 +1620,7 @@ def main(argv: list[str]) -> int:
             command_cases,
             step_cases,
             lock_cases,
+            nfs_cases,
             gate_cases,
             window_cases,
             churn_cases,

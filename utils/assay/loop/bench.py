@@ -385,8 +385,8 @@ ENV_PROGRAM = "/usr/bin/env"
 ORDER_VARIABLE = "CRUCIBLE_BENCH_CORE_ORDER"
 # The variable that names the core on which a bench loads and frees its BPF programs (the cores of a run).
 SETUP_VARIABLE = "CRUCIBLE_BENCH_SETUP_CORE"
-# The directory of the lock file of each core, relative to the main work tree (the cores of a run).
-CORE_LOCK_DIR = Path(".worktrees/.grun/bench-cores")
+# The directory of the lock file of each core of this host, relative to the main work tree (the cores of a run).
+CORE_LOCK_DIR = heavy.HOST_DIR / "bench-cores"
 # The reserved argument of include/fixy/os/Args.h that gives a bench the directory of the host profiles of the user,
 # which each load of the host facts of the bench reads (host_profiles_of_run of bench/bench_harness.h), and the
 # variables of that directory, as host_profiles_of of vessel/torch/crucible_native.py reads them.
@@ -1394,7 +1394,7 @@ def try_lock(directory: Path, core: int, kind: int = fcntl.LOCK_EX) -> int | Non
     kind is LOCK_EX for a core of a claim, or LOCK_SH for a setup core.  The caller closes the descriptor with
     os.close, and the close frees the lock (the cores of a run).
     """
-    descriptor = os.open(directory / f"cpu{core}.lock", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o644)
+    descriptor = os.open(directory / f"cpu{core}.lock", os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o644)
     try:
         fcntl.flock(descriptor, kind | fcntl.LOCK_NB)
     except BlockingIOError:

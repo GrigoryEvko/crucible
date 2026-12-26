@@ -141,6 +141,14 @@ Lock
     other apart.  The kernel removes the lock when the process ends, also on
     a signal.
 
+    Two hosts can share the repository on NFS, and each host has its own CPUs
+    and its own memory.  So the lock files stand in HOST_DIR, which has the
+    name of the host, and a job of one host never waits for a job of the
+    other one.  An NFS client gives a shared lock only to a file that is open
+    for reads, and an exclusive lock only to a file that is open for writes.
+    A local file system has no such rule.  So each file here is open for the
+    mode of its lock.
+
     A child of a holder does not share the lock of its parent.  The child
     opens the file again, and flock(2) sees a different open file.  A child
     that asks for the lock then waits for its parent, and the parent waits
@@ -329,12 +337,14 @@ from assay.core import report as check_report
 from assay.core.exit import ExitCode
 from assay.core.paths import REPO_ROOT
 
+# The directory of the lock files of this host, relative to the main work tree of the repository (the lock).
+HOST_DIR = Path(".worktrees/.grun") / os.uname().nodename
 # The lock file of the heavy steps, relative to the main work tree of the repository (the lock).
-LOCK_FILE = Path(".worktrees/.grun/heavy.lock")
+LOCK_FILE = HOST_DIR / "heavy.lock"
 # The lock file of a session of the gate, relative to the main work tree of the repository (the priority of the gate).
-GATE_FILE = Path(".worktrees/.grun/gate.lock")
+GATE_FILE = HOST_DIR / "gate.lock"
 # The turnstile in front of LOCK_FILE, relative to the main work tree of the repository (the turnstile).
-TURN_FILE = Path(".worktrees/.grun/turn.lock")
+TURN_FILE = HOST_DIR / "turn.lock"
 # The memory of one job, in GB (the memory): the compile row of default in KIND_GB_PER_JOB, its heaviest kind.
 GB_PER_JOB = 1.18
 # The memory of one job of a lease whose marker gives no memory, in GB (the budget): the largest memory of one job of
@@ -619,7 +629,7 @@ def gate_session(root: Path = REPO_ROOT) -> Iterator[None]:
     """
     path = gate_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a", encoding="ascii") as handle:
+    with open(path, "a+", encoding="ascii") as handle:
         fcntl.flock(handle, fcntl.LOCK_SH)
         try:
             yield
@@ -640,7 +650,7 @@ def is_locked(handle: IO[str], mode: int) -> bool:
 def is_held(path: Path) -> bool:
     """Tell if a different open file holds a lock of flock(2) on a file.  A missing file gives False."""
     try:
-        with open(path, encoding="ascii") as handle:
+        with open(path, "r+", encoding="ascii") as handle:
             return is_locked(handle, fcntl.LOCK_EX)
     except FileNotFoundError:
         return False
@@ -1396,7 +1406,7 @@ def leased(
     else:
         check_report.write_line(f"memory: available {value:.1f} GB, {cap} of {want} jobs, {burst} at most{each}")
     lease = Lease(chosen, cap, is_gate, weight, gb_per_job)
-    with open(lock, "a", encoding="ascii") as handle, open(turn_path(root), "a", encoding="ascii") as turn:
+    with open(lock, "a+", encoding="ascii") as handle, open(turn_path(root), "a", encoding="ascii") as turn:
         try:
             if not held_shared(handle, turn, stop, pause):
                 yield None
