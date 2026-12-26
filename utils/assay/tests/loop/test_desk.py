@@ -33,6 +33,29 @@ def cost_cases(expect: testing.Expect) -> None:
         expect("a damaged file gives no cost", desk.Costs(path).known == {})
 
 
+def neighbor_cases(expect: testing.Expect) -> None:
+    """Hold the cost of a new compile in a folder of long compiles, in a folder of short ones, and in a new folder."""
+    preset = (desk.UNKNOWN_PEAK_MB, desk.UNKNOWN_CPU_S)
+    with tempfile.TemporaryDirectory(prefix="desk-") as work_text:
+        path = str(Path(work_text) / "costs")
+        costs = desk.Costs(path)
+        for number in range(10):
+            costs.note(f"build/bench/CMakeFiles/b{number}.dir/b.cpp.o", (1000 + 100 * number) << 10, 50.0 + 10 * number)
+            costs.note(f"build/test/CMakeFiles/t{number}.dir/t.cpp.o", 200 << 10, 3.0)
+        new = "build/bench/CMakeFiles/new.dir/new.cpp.o"
+        expect("the costs of one session do not change the cost of its new compiles", costs.of(new) == preset)
+        costs.save()
+        kept = desk.Costs(path)
+        found = kept.of(new)
+        expect(f"a new compile counts with the cost of its long neighbors: {found}", found == (1900, 140.0))
+        expect("a new compile beside long ones keeps the usual priority", kept.nice_of(new) == 0)
+        found = kept.of("build/test/CMakeFiles/new.dir/new.cpp.o")
+        expect(f"short neighbors do not lower the preset cost: {found}", found == preset)
+        expect("a new folder has the preset cost", kept.of("build/tools/CMakeFiles/a.dir/a.cpp.o") == preset)
+        kept.note(new, 700 << 10, 20.0)
+        expect("a known compile counts with its own cost", kept.of(new) == (700, 20.0))
+
+
 def seat_cases(expect: testing.Expect) -> None:
     """Hold the places of a host: the count of the compiles, and one half of the memory for each size."""
     seats = desk.Seats(10, 4000)
@@ -352,5 +375,15 @@ def queue_cases(expect: testing.Expect) -> None:
 
 def main(argv: list[str]) -> int:
     """Run each case, and return 0 when each case holds."""
-    cases = (cost_cases, seat_cases, quiet_cases, order_cases, build_cases, pass_cases, fault_cases, queue_cases)
+    cases = (
+        cost_cases,
+        neighbor_cases,
+        seat_cases,
+        quiet_cases,
+        order_cases,
+        build_cases,
+        pass_cases,
+        fault_cases,
+        queue_cases,
+    )
     return testing.run(__name__.removeprefix("assay."), argv, cases)

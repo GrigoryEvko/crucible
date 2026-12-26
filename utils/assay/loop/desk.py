@@ -4,7 +4,11 @@ The near process of the farm (assay.loop.farm) asks the desk for a place for eac
 
 Costs
     The desk keeps the peak memory and the CPU time of each compile, also between two sessions (Costs).  A compile
-    that it does not know counts with UNKNOWN_PEAK_MB and UNKNOWN_CPU_S.
+    that it does not know counts with the cost of its neighbors: USUAL_PART of the known compiles of its folder cost at
+    most that much (usual_costs()).  It counts with UNKNOWN_PEAK_MB and UNKNOWN_CPU_S at least, also in a folder with
+    no known compile.  A compile that starts too early holds a place, and one that starts too late holds the end of the
+    round.  The first round after a split of two benches on 2026-12-26 had 15 such units.  Each one counted with 60 s
+    and needed up to 137 s.
 
 Memory
     A host takes a compile while the sum of the peaks there stays below its budget (Seats).  A compile with a peak
@@ -84,12 +88,16 @@ import marshal
 import os
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 from typing import Any
 
-# The peak in MB and the CPU time in seconds of a compile that the desk does not know.
+# The least peak in MB and the least CPU time in seconds of a compile that the desk does not know, and the part of the
+# known compiles of its folder that cost at most what it counts with (the costs).
 UNKNOWN_PEAK_MB = 1300
 UNKNOWN_CPU_S = 60.0
+USUAL_PART = 0.9
+# The folder of CMake between the folder of a target and its outputs.
+TARGETS_FOLDER = "/CMakeFiles/"
 # The peak in MB above which a compile is a large one (the memory).
 LARGE_MB = 800
 # The sum of the peaks for each MB of the free memory of a host (the memory).
@@ -103,7 +111,8 @@ QUIET_S = 10.0
 # The most compiles on a host for each of its CPUs.  Some of them wait for their files.
 PLACES_PER_CPU = 1.2
 # The nice value of a compile, and the CPU time in seconds above which a compile gets the value 0 (the priority).  A
-# compile that the desk does not know gets the low priority, because UNKNOWN_CPU_S is not above LONG_S.
+# compile that the desk does not know gets the low priority, unless its neighbors are long, because UNKNOWN_CPU_S is
+# not above LONG_S.
 COMPILE_NICE = 10
 LONG_S = 60.0
 # The part of the places of a host that its other work never takes (the other work).
@@ -139,8 +148,32 @@ def write_marshalled(path: str, value: Any) -> None:
     os.replace(staging, path)
 
 
+def folder_of(name: str) -> str:
+    """Return the folder of the target of a compile, such as BUILD/bench for BUILD/bench/CMakeFiles/a.dir/a.cpp.o."""
+    return name.partition(TARGETS_FOLDER)[0]
+
+
+def usual_costs(known: Mapping[str, tuple[int, float]]) -> dict[str, tuple[int, float]]:
+    """Return the cost that a new compile of each folder counts with (the costs).
+
+    Complexity: O(n log n) for n known compiles.
+    """
+    folders: dict[str, list[tuple[int, float]]] = {}
+    for name, cost in known.items():
+        folders.setdefault(folder_of(name), []).append(cost)
+    usual = {}
+    for folder, costs in folders.items():
+        place = min(len(costs) - 1, int(USUAL_PART * len(costs)))
+        peak_mb, cpu_s = (sorted(column)[place] for column in zip(*costs, strict=True))
+        usual[folder] = (max(UNKNOWN_PEAK_MB, int(peak_mb)), max(UNKNOWN_CPU_S, cpu_s))
+    return usual
+
+
 class Costs:
-    """The peak memory in MB and the CPU time in seconds of each compile, by the name of the compile (the costs)."""
+    """The peak memory in MB and the CPU time in seconds of each compile, by the name of the compile (the costs).
+
+    `usual` holds the cost of a new compile of each folder, from the compiles of the last sessions.
+    """
 
     def __init__(self, path: str) -> None:
         """Read the costs of the last sessions from their file, or start with none."""
@@ -148,10 +181,11 @@ class Costs:
         self.known: dict[str, tuple[int, float]] = {}
         with contextlib.suppress(OSError, ValueError, EOFError, TypeError), open(path, "rb") as handle:
             self.known = dict(marshal.load(handle))
+        self.usual = usual_costs(self.known)
 
     def of(self, name: str) -> tuple[int, float]:
         """Return the peak and the CPU time that a compile counts with."""
-        return self.known.get(name, (UNKNOWN_PEAK_MB, UNKNOWN_CPU_S))
+        return self.known.get(name) or self.usual.get(folder_of(name), (UNKNOWN_PEAK_MB, UNKNOWN_CPU_S))
 
     def nice_of(self, name: str) -> int:
         """Return the nice value of a compile: 0 for one with more than LONG_S of CPU time, else COMPILE_NICE."""
