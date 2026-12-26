@@ -42,6 +42,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
+from unittest import mock
 
 from assay.core import ledger as rule_ledger
 from assay.core import proc
@@ -1795,6 +1796,35 @@ def check_parsers(failures: list[str]) -> None:
     check_census_words(failures)
     check_code_digest(failures)
     check_internal_errors(failures)
+    check_refusal(failures)
+
+
+def check_refusal(failures: list[str]) -> None:
+    """Check that a result tells why the store did not keep it, and that a kept result has no such reason."""
+    with tempfile.TemporaryDirectory(prefix="neg-refusal-") as scratch:
+        base = Path(scratch).resolve()
+        (base / "store" / "memo").mkdir(parents=True)
+        result_store = store.ResultStore(base / "store", 1 << 20)
+        depfile = base / "neg_one.d"
+
+        def compiled(*_: object) -> store.CompileResult:
+            """Write the dependency file of a compile that fails, and give its result."""
+            depfile.write_text("neg_one.o: a.h\n", encoding="utf-8")
+            return store.CompileResult(1, "", 0.1, 0.0, None)
+
+        for kept in ((True, ""), (False, "a search directory changed")):
+            with (
+                mock.patch.object(store, "compile_key", lambda *_: ("0" * 64, "")),
+                mock.patch.object(store, "run_compile", compiled),
+                mock.patch.object(store, "read_log", lambda _path: (sarif.Log("cc1plus", ()), "")),
+                mock.patch.object(store, "_record_compile", lambda *_, kept=kept: kept),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                result, is_stored = store.obtain_result(
+                    "neg_one", ["g++", "-MF", str(depfile)], base, base / "a.cpp", base / "a.o",
+                    store.CostBudget({}, {}), result_store, "", store.Roots(str(base), str(base)), base / "a.sarif")
+            if is_stored or result.refusal != kept[1]:
+                failures.append(f"the refusal of a result that the store keeps ({kept[0]}) is {result.refusal!r}")
 
 
 def check_code_digest(failures: list[str]) -> None:

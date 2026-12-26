@@ -214,7 +214,9 @@ Vessel
     the compile of a fixture is a part of its test, so the test kind counts
     it.  On 2026-12-26, the most slots of ALWAYS came from the memory of a
     compile.  Its suite then ran at most 128 tests at the same time for 45 s,
-    with 34 GB of 157 GB in use and half of the CPUs idle.  The run of
+    with 34 GB of 157 GB in use and half of the CPUs idle.  The farm counts
+    the memory of each compile by its known peak (assay.loop.farm), so with a
+    farm each lease reserves only that of its other jobs (gb_per_job()).  The run of
     ALWAYS has the weight ALWAYS_WEIGHT among the leases of the gate (the
     weight of assay.loop.heavy).
 
@@ -383,8 +385,8 @@ Compiler heal
     record of its compiler heals one time and builds nothing again.  A build
     directory with no graph of Ninja takes step 1 of the run of a
     configuration as it is.
-    `loop test` of each configuration of objects also parses each
-    configured parse build of the warm tree (the parse builds of
+    A call of `loop test` that selects the test of the parse builds parses
+    each configured parse build of the warm tree (the parse builds of
     assay.loop.affected), also when the plan runs no parse configuration.
     Thus, before the runs start, the gate heals each configured parse build
     that no run of the plan configures, in the same way
@@ -993,7 +995,7 @@ from assay.guard import counts_file
 from assay.guard.engines.buildsys import cell_budgets, reconfigure_noop
 from assay.guard.engines.buildsys.parse_builds import COUNTED_RULES
 from assay.guard.engines.buildsys.parse_builds import RULE as PARSE_RULE
-from assay.loop import affected, heavy, memory_use, page_cache, suite, tiers
+from assay.loop import affected, balance, farm, farm_near, heavy, memory_use, page_cache, suite, tiers
 from assay.loop import cells as cell_command
 from assay.loop import history as loop_history
 from assay.loop import inputs as guard_inputs
@@ -1399,7 +1401,8 @@ class Verdict:
     (the fixed problems).  `round_kind` gives the kind of the round of ALWAYS, full or changed, or "" for a run with no
     such round.  `left_out` is the count of the tests that this round left out, and `holes` gives each hole as
     CONFIGURATION: TEST (assay.loop.suite).  `memory` holds the memory of the run, which check_in_run() adds
-    (assay.loop.memory_use), or None on a host with no control group with a limit.
+    (assay.loop.memory_use), or None on a host with no control group with a limit.  `host_use` holds the idle time
+    of each host of the farm and the time that one was idle while work of the other one waited (assay.loop.balance).
     """
 
     configurations: tuple[str, ...]
@@ -1427,6 +1430,7 @@ class Verdict:
     left_out: int = 0
     holes: tuple[str, ...] = ()
     memory: memory_use.MemoryUse | None = None
+    host_use: balance.Use | None = None
 
     def __post_init__(self) -> None:
         """Give each problem as its own item when the verdict has no items, so a problem always has an item."""
@@ -2863,7 +2867,41 @@ class Gate:
         return suite.due_reason(suite.read_state(self.work), loop_history.iso_now(), suite.host_facts())
 
     def check(self, candidate: Candidate, is_retry: bool) -> Verdict:
+        """Check a candidate with the farm open: check_with() gives the rules and the errors.
+
+        The farm gives each compile its place, on this host or on the far host that the work directory names, and each
+        other step runs here (assay.loop.farm).  A check in a tree of its caller (`own_tree`) has no farm.
+        """
+        if self.own_tree is not None:
+            return self.check_with(candidate, is_retry, {})
+
+        def say(text: str) -> None:
+            """Write one line of the farm."""
+            check_report.write_line(f"loop land: {text}")
+
+        ended: farm.Head = {}
+
+        def keep(counts: farm.Head) -> None:
+            """Keep the counts of the farm, and the table of its samples in the logs of the run."""
+            ended.update(counts)
+            socket_path = str(self.work / f"{self.tree.name}-{farm_near.SOCKET_NAME}")
+            table = farm_near.status_file(socket_path, farm_near.BALANCE_SUFFIX)
+            with contextlib.suppress(OSError):
+                shutil.copyfile(table, self.logs / balance.FILE_NAME)
+
+        host = farm_near.configured_host(self.work)
+        with farm_near.session(host, self.tree, self.work, say, keep, self.work / lane_lock(self.tree.name)) as handed:
+            verdict = self.check_with(candidate, is_retry, handed)
+        if "use" not in ended:
+            return verdict
+        use = balance.Use(**ended["use"])
+        say(f"the balance of the hosts: {use.line()}")
+        return replace(verdict, host_use=use)
+
+    def check_with(self, candidate: Candidate, is_retry: bool, handed: Mapping[str, str]) -> Verdict:
         """Give the warm tree the commit, select the configurations, and run them at the same time (the threads).
+
+        `handed` holds the variables that each step gets beside its environment.
 
         A candidate with a focus runs only its focus (the run of the base).  The gate writes each built file that the
         change can change, or that the candidate names, before the tests of each configuration (the built files).
@@ -2892,6 +2930,7 @@ class Gate:
         cell_record.record_path(build_directory(self.tree, CELLS)).unlink(missing_ok=True)
         based = proc.environment({git.CHANGE_BASE_VARIABLE: candidate.head})
         environment = {name: value for name, value in based.items() if name != git.CHANGE_BASE_VARIABLE}
+        environment.update(handed)
         selection = self.plan_of(candidate, based)
         candidate, plan, others = selection.candidate, selection.runs, selection.others
         counted, is_each = selection.counted, selection.is_each
@@ -3158,6 +3197,18 @@ class Step:
         with self._said:
             check_report.write_line(text)
 
+    @property
+    def is_placed(self) -> bool:
+        """Tell if the farm gives each compile its place and counts its memory (assay.loop.farm)."""
+        return farm.SOCKET_ENV in self.environment
+
+    def gb_per_job(self, name: str, kinds: Sequence[str] = heavy.EACH_KIND) -> float:
+        """Return the memory that the lease of a configuration reserves for a job of `kinds`, in GB (the memory).
+
+        With a farm, it is that of the jobs that are no compile.
+        """
+        return heavy.PLACED_GB_PER_JOB if self.is_placed else heavy.gb_per_job_of(name, kinds)
+
     @contextlib.contextmanager
     def leased(
         self,
@@ -3168,6 +3219,8 @@ class Step:
         later_gb: float | None = None,
     ) -> Iterator[heavy.Share]:
         """Hold a lease of the slot pool with the slice of the gate times `weight` for the block (the jobserver).
+
+        With a farm, the lease keeps a part of the pool (the first look of Ninja of assay.loop.heavy).
 
         `gb_per_job` is the memory of one job of the lease, and a lease with `is_capped` never grows past its slice.
         `later_gb` is the memory of one job that the run gives the lease after its build (tests_gb_per_job()).
@@ -3183,6 +3236,9 @@ class Step:
         Raises:
             Stopped: If the stop event is set before the lease holds a slot
         """
+        socket_path = self.environment.get(farm.SOCKET_ENV)
+        runnable = heavy.runnable_tasks if socket_path is None else farm_near.other_tasks(socket_path)
+        outside_gb = heavy.no_memory if socket_path is None else farm_near.held_gb(socket_path)
         bound = self.gate.parallel if is_bounded else None
         if bound is not None:
             while not bound.acquire(timeout=STOP_POLL_S):
@@ -3199,7 +3255,10 @@ class Step:
                 gb_per_job=gb_per_job,
                 is_capped=is_capped or not self.gate.is_gate_lease,
                 weight=weight,
+                runnable=runnable,
                 later_gb=later_gb,
+                is_placed=self.is_placed,
+                outside_gb=outside_gb,
             ) as share:
                 if share is None:
                     raise Stopped
@@ -3253,8 +3312,17 @@ class Step:
             raise errors[0]
         return [future.result() for future in futures]
 
-    def run_logged(self, command: list[str], log: str, share: heavy.Share, timeout_s: float) -> int:
+    def run_logged(
+        self,
+        command: list[str],
+        log: str,
+        share: heavy.Share,
+        timeout_s: float,
+        is_unwanted: Callable[[], bool] = lambda: False,
+    ) -> int:
         """Run one command in the warm tree with its two outputs in a log, in one slot of a lease, and give its exit.
+
+        The command stops as at the stop event when `is_unwanted` gives True.
 
         The command gets MAKEFLAGS of the jobserver of the lease (the jobserver).  A command that runs longer than its
         limit gives the exit of its end.  The command looks at the stop event each STOP_POLL_S seconds (the stop).  The
@@ -3265,20 +3333,22 @@ class Step:
         does a process that stays alive (the sweep of assay.core.proc).
 
         Raises:
-            Stopped: If the stop event is set before the command starts, or while it runs
+            Stopped: If the stop event is set before the command starts, or the command stops
             GateError: If the program cannot start
         """
         began = time.monotonic()
         try:
-            return self.logged_exit(command, log, share, timeout_s)
+            return self.logged_exit(command, log, share, timeout_s, is_unwanted)
         finally:
             self.time_step(log.removesuffix(".log"), began)
 
-    def logged_exit(self, command: list[str], log: str, share: heavy.Share, timeout_s: float) -> int:
+    def logged_exit(
+        self, command: list[str], log: str, share: heavy.Share, timeout_s: float, is_unwanted: Callable[[], bool]
+    ) -> int:
         """Run one command of run_logged() and give its exit.
 
         Raises:
-            Stopped: If the stop event is set before the command starts, or while it runs
+            Stopped: If the stop event is set before the command starts, or the command stops
             GateError: If the program cannot start
         """
         logs = self.gate.logs
@@ -3304,7 +3374,7 @@ class Step:
             try:
                 completed = running.poll(STOP_POLL_S)
                 while completed is None:
-                    if self.stop.is_set():
+                    if self.stop.is_set() or is_unwanted():
                         running.stop()
                         raise Stopped
                     completed = running.poll(STOP_POLL_S)
@@ -3423,7 +3493,7 @@ class Step:
         self.say(f"loop land: {ALWAYS}: build and write {' '.join(self.candidate.built)}")
         began = time.monotonic()
         try:
-            with self.leased(heavy.gb_per_job_of(ALWAYS), is_bounded=False) as share:
+            with self.leased(self.gb_per_job(ALWAYS), is_bounded=False) as share:
                 problems = self.written_built(BY_NAME[ALWAYS], share)
         finally:
             self.built_ready.set()
@@ -3474,12 +3544,12 @@ class Step:
         if waited >= STOP_POLL_S:
             self.say(f"loop land: {configuration.name}: the run waited {waited:.0f} s for the write of the built files")
 
-    def build_all(self, configuration: Configuration, share: heavy.Share) -> str | None:
+    def build_all(self, configuration: Configuration, share: heavy.Share, is_again: bool = False) -> str | None:
         """Build the target all of a configuration of objects, and give a problem (the built files).
 
         The build gets no -j, because ninja obeys the jobserver only with no -j (the jobserver).  It writes its output
-        to the log of `loop test`, and a build error gives the problem of a build error of `loop test`.  A run of the
-        base writes no built file, so its build error then gives the same problem (the run of the base).
+        to the log of `loop test` of its round, and a build error gives the problem of a build error of `loop test`.  A
+        run of the base writes no built file, so its build error then gives the same problem (the run of the base).
 
         The build of ALWAYS also compiles ALONE_TARGET, so these compiles run beside the others, and the step after the
         suite finds nothing to compile (build_alone()).  When that build gives an error, a build of the target all
@@ -3489,7 +3559,7 @@ class Step:
             GateError: If the CMake cache of the build names no cmake
         """
         build = build_directory(self.gate.tree, configuration)
-        log = log_name(configuration, "test.log")
+        log = log_name(configuration, "test.log", is_again)
         command = [configured_program(build, "cmake"), "--build", str(build)]
         is_always = configuration.name == ALWAYS
         joined = [*command, "--target", "all", ALONE_TARGET]
@@ -3498,7 +3568,7 @@ class Step:
         status = self.run_logged(command, log, share, proc.BUILD_S)
         if status != 0:
             return self.fixed_problem(f"{configuration.name}: {BUILD_PROBLEM}, see {self.gate.logs / log}", log, status)
-        return self.build_alone(configuration, share, False) if is_always else None
+        return self.build_alone(configuration, share, is_again) if is_always else None
 
     def written_built(self, configuration: Configuration, share: heavy.Share) -> list[str]:
         """Build the target all of ALWAYS, write each built file of the candidate, and fold each one that changed.
@@ -4048,7 +4118,7 @@ class Step:
         logs.mkdir(parents=True, exist_ok=True)
         selection.write_text("".join(f"{name}\n" for name in names), encoding="utf-8")
         report.unlink(missing_ok=True)
-        command = [ctest, "--test-dir", str(build), "--tests-from-file", str(selection), "-j", str(share.jobs)]
+        command = [ctest, "--test-dir", str(build), "--tests-from-file", str(selection), "-j", str(share.width)]
         command += [*self.gate.guard_words, "--output-on-failure", "--output-junit", str(report)]
         command += ["--test-output-size-failed", str(ALONE_OUTPUT_BYTES)]
         limit_s = self.gate.test_timeout_s * len(names) + ALONE_ROOM_S
@@ -4066,7 +4136,7 @@ class Step:
             return [problem]
         build = build_directory(self.gate.tree, configuration)
         log = log_name(configuration, "syntax.log")
-        command = [*self.gate.master("loop"), "syntax", str(build), "-j", str(share.jobs)]
+        command = [*self.gate.master("loop"), "syntax", str(build), "-j", str(share.width)]
         status = self.run_logged(command, log, share, TEST_RUN_S)
         if status != 0:
             problem = f"{configuration.name}: a unit does not parse, see {self.gate.logs / log}"
@@ -4096,7 +4166,7 @@ class Step:
         # With a bound on the leases, a parse configuration can wait for the place that this run holds.
         if not is_first or "--only" in words or self.gate.parallel is not None:
             return self.run_configured(configuration, words, share, is_again)
-        with self.judging_parse_builds(configuration, share) as judged:
+        with self.compiling_ahead(configuration, share), self.judging_parse_builds(configuration, share) as judged:
             problems, red, flaky = self.run_configured(configuration, ["--parse-apart", *words], share, is_again)
             return (problems or judged.result()), red, flaky
 
@@ -4149,7 +4219,7 @@ class Step:
             """Parse one parse build, and give its problem or None."""
             log = log_name(item, "again.syntax.log")
             build = str(build_directory(self.gate.tree, item))
-            command = [*self.gate.master("loop"), "syntax", build, "-j", str(share.jobs)]
+            command = [*self.gate.master("loop"), "syntax", build, "-j", str(share.width)]
             status = self.run_logged(command, log, share, TEST_RUN_S)
             if status == 0:
                 return None
@@ -4159,12 +4229,47 @@ class Step:
         problems = [problem for problem in self.concurrently(others, parse) if problem is not None]
         return problems or self.checked(configuration, (PARSE_RULE,), share)
 
+    @contextlib.contextmanager
+    def compiling_ahead(self, configuration: Configuration, share: heavy.Share) -> Iterator[None]:
+        """Compile the fixtures of ALWAYS beside the block, when a farm gives each compile its place.
+
+        The tests of the block take the results of `loop ahead`, and they wait for its end (assay.loop.fixture.ahead).
+        So only a block with a problem ends before the command, which then stops.  An error of the command changes no
+        verdict, because the test of a fixture with no stored result compiles it.
+        """
+        if configuration.name != ALWAYS or not self.is_placed:
+            yield
+            return
+        ended = threading.Event()
+        command = [*self.gate.master("loop"), "ahead", str(build_directory(self.gate.tree, configuration))]
+
+        def run() -> None:
+            """Run the command until its end, the end of the block or the stop."""
+            with contextlib.suppress(Stopped, GateError):
+                self.run_logged(command, log_name(configuration, "ahead.log"), share, TEST_RUN_S, ended.is_set)
+
+        compiling = threading.Thread(target=run, name="gate-ahead")
+        compiling.start()
+        try:
+            yield
+        finally:
+            ended.set()
+            compiling.join()
+
     def run_configured(
         self, configuration: Configuration, words: Sequence[str], share: heavy.Share, is_again: bool
     ) -> tuple[list[str], tuple[str, ...], tuple[str, ...]]:
-        """Do the steps of run_objects() after the configure, and give the same three results."""
-        if not self.built_ready.is_set():
-            problems = self.settle_built(configuration, share)
+        """Do the steps of run_objects() after the configure, and give the same three results.
+
+        The lease of a build whose compiles the farm places reserves almost no memory for a job.  So with a farm, the
+        build of all always ends before the tests, and the lease then reserves the memory of a test.
+        """
+        if self.is_placed or not self.built_ready.is_set():
+            if self.built_ready.is_set():
+                problem = self.build_all(configuration, share, is_again)
+                problems = [] if problem is None else [problem]
+            else:
+                problems = self.settle_built(configuration, share)
             if problems:
                 return problems, (), ()
             tests_gb = tests_gb_per_job(configuration.name)
@@ -4177,7 +4282,7 @@ class Step:
         shutil.rmtree(checked, ignore_errors=True)
         logs = self.gate.logs
         log = log_name(configuration, "test.log", is_again)
-        command = [*self.gate.master("loop"), "test", str(build), "-j", str(share.jobs), *words]
+        command = [*self.gate.master("loop"), "test", str(build), "-j", str(share.width), *words]
         command += ["--", *self.gate.guard_words]
         status = self.run_logged(command, log, share, TEST_RUN_S)
         statuses: dict[str, ctest_reader.TestStatus] = {}
@@ -4338,11 +4443,12 @@ class Step:
     def keep_round(self, is_full: bool) -> None:
         """Write the round of ALWAYS into the logs, and say its kind and how many tests it left out (assay.loop.suite).
 
-        With no such file, the landing makes the next round full.
+        With no such file, the landing makes the next round full.  The test of the parse builds is no such test, because
+        the gate judges those builds beside the suite (judge_parse_builds()).
         """
         plan = build_directory(self.gate.tree, BY_NAME[ALWAYS]) / affected.STATE_DIRECTORY / affected.PLAN_FILE
         try:
-            planned = affected.read_plan(plan)
+            planned = [item for item in affected.read_plan(plan) if item.reason != affected.REASON_PARSE_APART]
             held = suite.Round(is_full, tuple(sorted(item.name for item in planned if item.is_skipped)))
             suite.write_round(self.gate.logs, held)
         except (affected.RunnerError, OSError) as problem:
@@ -4399,7 +4505,7 @@ class Step:
             selection.write_text("".join(f"{name}\n" for name in run.names), encoding="utf-8")
             words = ["--tests-from-file", str(selection)]
         log = log_name(configuration, "test.log", is_again)
-        command = [configured_program(build, "ctest"), "--test-dir", str(build), *words, "-j", str(share.jobs)]
+        command = [configured_program(build, "ctest"), "--test-dir", str(build), *words, "-j", str(share.width)]
         command += [*self.gate.guard_words, "--output-on-failure", "--output-junit", str(report)]
         status = self.run_logged(command, log, share, TEST_RUN_S)
         if not report.is_file():
@@ -4465,11 +4571,11 @@ class Step:
         wait_s = 0.0
         lease: heavy.Lease | None = None
         is_vessel = run.mode is Mode.VESSEL
-        gb_per_job = heavy.gb_per_job_of(VESSEL, heavy.BUILD_KINDS) if is_vessel else heavy.gb_per_job_of(name)
+        gb_per_job = self.gb_per_job(name, heavy.BUILD_KINDS if is_vessel else heavy.EACH_KIND)
         try:
             weight = VESSEL_WEIGHT if is_vessel else ALWAYS_WEIGHT if name == ALWAYS else 1
             later_gb = None if is_vessel else tests_gb_per_job(name)
-            with self.leased(gb_per_job, is_vessel, weight, is_bounded=name != ALWAYS, later_gb=later_gb) as share:
+            with self.leased(gb_per_job, is_vessel, weight, name != ALWAYS, later_gb) as share:
                 wait_s, lease = round(share.wait_s, 1), share.lease
                 began += share.wait_s
                 kills = self.gate.oom_kills()
@@ -4671,6 +4777,11 @@ def base_tree_name(lane: int) -> str:
 def lock_name(lane: int) -> str:
     """Return the name of the lock file of the warm tree of a lane in the work directory (the lanes)."""
     return LOCK if lane == 0 else f"{tree_name(lane)}.lock"
+
+
+def lane_lock(tree: str) -> str:
+    """Return the name of the lock file of the lane that has a warm tree of this name, or a tree of its base."""
+    return f"{tree.removesuffix(BASE_TREE_SUFFIX)}.lock"
 
 
 @contextlib.contextmanager

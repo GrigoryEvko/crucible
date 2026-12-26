@@ -15,13 +15,13 @@ import os
 import socket
 import tempfile
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from unittest import mock
 
 from assay.core import jobserver, meter, paths, testing
 from assay.guard.engines.plugin import runner as plugin_runner
-from assay.loop import desk, farm, farm_near, heavy
+from assay.loop import desk, farm, farm_near, gate, heavy
 from assay.readers import sections
 
 # The peak memory in KiB that each compile of a case here gives, and its cost as the desk keeps it: MB and seconds.
@@ -441,9 +441,46 @@ def load_cases(expect: testing.Expect) -> None:
                 expect("the host then takes no other compile", not near.desk.near.has_place())
 
 
+class ProbeGate(gate.Gate):
+    """A gate that runs no step.  Its verdict names the variables of the farm that each step gets."""
+
+    def check_with(self, candidate: gate.Candidate, is_retry: bool, handed: Mapping[str, str]) -> gate.Verdict:
+        """Return a verdict with the names of the handed variables as its configurations."""
+        return gate.Verdict(tuple(handed), (), 0.0)
+
+
+def gate_cases(expect: testing.Expect) -> None:
+    """Hold the farm of a check, with and without a far host, and the memory that the leases of its steps reserve."""
+    candidate = gate.Candidate("", "", ())
+    with planted_tree() as (tree, work):
+        probe = ProbeGate(work, work, 1, False)
+        named = probe.check(candidate, False).configurations
+        expect("a check with no host file gives its steps the farm", named == (farm.SOCKET_ENV,))
+        (work / farm_near.HOST_FILE).write_text(f"{farm_near.OWN_HOST}\n", encoding="utf-8")
+        with mock.patch.object(farm_near, "session", wraps=farm_near.session) as opened:
+            named = probe.check(candidate, False).configurations
+        expect("a check with a host file gives its steps the farm", named == (farm.SOCKET_ENV,))
+        host = opened.call_args.args[0]
+        expect(f"the session of that check goes to the host of the file: {host}", host == farm_near.OWN_HOST)
+        for environment, wanted in (
+            ({}, heavy.gb_per_job_of(gate.ALWAYS)),
+            ({farm.SOCKET_ENV: "a socket"}, heavy.PLACED_GB_PER_JOB),
+        ):
+            value = gate.Step(probe, candidate, environment).gb_per_job(gate.ALWAYS)
+            expect(f"a lease of a step with the variables {list(environment)} reserves {wanted} GB", value == wanted)
+        own = ProbeGate(work, work, 1, False, own_tree=tree).check(candidate, False).configurations
+        expect("a check in a tree of its caller gives its steps no farm", own == ())
+    named_locks = [
+        gate.lane_lock(name(lane)) == gate.lock_name(lane)
+        for lane in range(3)
+        for name in (gate.tree_name, gate.base_tree_name)
+    ]
+    expect("the far process shares the lock that a gate of that host holds for the tree", all(named_locks))
+
+
 def main(argv: list[str]) -> int:
     """Run each case, and return 0 when each case holds."""
     inputs = (reply_cases, input_cases, start_cases, error_cases, report_cases, plugin_cases, round_cases, order_cases)
     # The other cases change the priority of this process, so its case comes first.
-    groups = (priority_cases, load_cases, *inputs, place_cases, wait_cases)
+    groups = (priority_cases, load_cases, *inputs, place_cases, wait_cases, gate_cases)
     return testing.run(__name__.removeprefix("assay."), argv, groups)

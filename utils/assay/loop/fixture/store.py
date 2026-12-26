@@ -643,11 +643,12 @@ class CompileResult:
     them.  `peak_rss_kb` is the peak resident memory of the largest process
     of the compile in KB, or None when the driver did not measure it.  A
     result from the store gives the log, the cost and the inputs of the
-    compile that made it.
+    compile that made it.  `refusal` is the reason why the store kept no
+    result of the compile, or empty (obtain_result()).
     """
 
     __slots__ = ("returncode", "output", "user_s", "system_s", "instructions", "inputs", "log", "log_problem",
-                 "peak_rss_kb")
+                 "peak_rss_kb", "refusal")
 
     def __init__(self, returncode: int, output: str, user_s: float, system_s: float, instructions: int | None,
                  inputs: tuple[str, ...] | None = None, log: sarif.Log | None = None,
@@ -662,6 +663,7 @@ class CompileResult:
         self.log = log
         self.log_problem = "" if log is not None else log_problem
         self.peak_rss_kb = peak_rss_kb
+        self.refusal = ""
 
     @property
     def cpu_s(self) -> float:
@@ -1092,19 +1094,28 @@ def run_compile(argv: list[str], directory: Path, env: Mapping[str, str]) -> Com
     import resource
 
     from assay.core import proc
+    from assay.loop import farm
     from assay.loop import step as compile_step
 
     meter = _cost_meter_module()
     meter.limit_cpu(compile_step.COMPILE_CPU_LIMIT_S)
-    counter = meter.open_instruction_counter()
-    before = resource.getrusage(resource.RUSAGE_CHILDREN)
-    try:
-        done = proc.run(proc.Command(argv, timeout_s=proc.BUILD_S, cwd=directory, env=dict(env)))
-    except BaseException:
-        if counter is not None:
-            os.close(counter)
-        raise
-    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    # With no farm, the block gives no reply at once, and the compile runs here.
+    with farm.placed(argv, str(directory), dict(env), compile_step.COMPILE_CPU_LIMIT_S, expects_error=True) as place:
+        reply = place.reply
+        if reply is not None:
+            cost = reply.cost
+            return CompileResult(reply.exit_code, proc.decoded(reply.out) + proc.decoded(reply.err), cost["user_s"],
+                                 cost["system_s"], cost["instructions"], peak_rss_kb=cost["peak_rss_kb"])
+        counter = meter.open_instruction_counter()
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
+        try:
+            done = proc.run(proc.Command(argv, timeout_s=proc.BUILD_S, cwd=directory, env=dict(env)))
+        except BaseException:
+            if counter is not None:
+                os.close(counter)
+            raise
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        place.note(done.exit, after.ru_maxrss, done.cpu_s)
     instructions = meter.read_instruction_counter(counter) if counter is not None else None
     return CompileResult(done.exit, done.out + done.err, after.ru_utime - before.ru_utime,
                          after.ru_stime - before.ru_stime, instructions, peak_rss_kb=after.ru_maxrss)
@@ -3212,6 +3223,7 @@ def obtain_result(fixture_name: str, argv: list[str], directory: Path, source: P
             is_stored, why = _record_compile(store, key, result, missing, argv, directory, source, env, started_ns,
                                              roots)
         _note(fixture_name, f"stored (entry {key})" if is_stored else f"not stored ({why})")
+        result.refusal = "" if is_stored else why
     return result, False
 
 
@@ -3458,12 +3470,32 @@ def run_fixture(build_dir: Path, source: Path, fixture_name: str, expected_regex
     from the store, and None for a result of a compile of this run, whose
     peak the measure of the driver holds.
     """
+    compiled = compiled_fixture(build_dir, source, fixture_name)
+    if compiled is None:
+        _report_module().write_line(f"no compile command for {source}", is_error=True)
+        return 2, None, None
+    result, is_stored, budget = compiled
+    verdict, unmatched = evaluate(fixture_name, source, expected_regexes, result)
+    sys.stdout.flush()
+    own_reason = 0
+    if unmatched is not None:
+        own_reason = report_own_reason(fixture_name, source, unmatched, is_stored, warnings_dir)
+    over_budget = report_cost(fixture_name, source, result, is_stored, budget)
+    return verdict or own_reason or over_budget, budget, result.peak_rss_kb if is_stored else None
+
+
+def compiled_fixture(build_dir: Path, source: Path, fixture_name: str) -> tuple[CompileResult, bool, CostBudget] | None:
+    """Compile the fixture or take its stored result, and write the record of the run.
+
+    Return the result, True when it comes from the store, and the budget.  Return None when the build has no compile
+    command for the source.  The compile of the fixtures ahead of their tests calls only this function
+    (assay.loop.fixture.ahead).
+    """
     scratch = build_dir / cost_record.FIXTURE_DIRECTORY / fixture_name
     scratch.mkdir(parents=True, exist_ok=True)
     found = find_compile_command(build_dir, source)
     if found is None:
-        _report_module().write_line(f"no compile command for {source}", is_error=True)
-        return 2, None, None
+        return None
     command, directory, roots = found
     output = scratch / f"{fixture_name}.o"
     depfile = scratch / f"{fixture_name}.{os.getpid()}.d"
@@ -3475,13 +3507,7 @@ def run_fixture(build_dir: Path, source: Path, fixture_name: str, expected_regex
                                       roots, sarif_log)
     write_run_record(build_dir, fixture_name, result, is_stored, directory,
                      fixture_census(result, argv, directory, source, output))
-    verdict, unmatched = evaluate(fixture_name, source, expected_regexes, result)
-    sys.stdout.flush()
-    own_reason = 0
-    if unmatched is not None:
-        own_reason = report_own_reason(fixture_name, source, unmatched, is_stored, warnings_dir)
-    over_budget = report_cost(fixture_name, source, result, is_stored, budget)
-    return verdict or own_reason or over_budget, budget, result.peak_rss_kb if is_stored else None
+    return result, is_stored, budget
 
 
 def judge_test(fixture_name: str, build_dir: Path, source: Path, status: int, start: OwnStart,

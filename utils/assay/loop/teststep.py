@@ -420,7 +420,15 @@ HEAP_PAD_ENV = "CRUCIBLE_TEST_HEAP_PAD"
 PROFILE_NAMES = (cost_meter.CALL_PROFILE_ENV, cost_meter.LINES_ENV)
 HANDED_NAMES = PROFILE_NAMES
 PASSED_THROUGH = frozenset(
-    {LAUNCHED_ENV, TRACED_ENV, cost_meter.TEST_JOBSERVER_ENV, HOST_PROFILES_ENV, HEAP_PAD_ENV, *HANDED_NAMES}
+    {
+        LAUNCHED_ENV,
+        TRACED_ENV,
+        cost_meter.TEST_JOBSERVER_ENV,
+        cost_meter.FARM_ENV,
+        HOST_PROFILES_ENV,
+        HEAP_PAD_ENV,
+        *HANDED_NAMES,
+    }
 )
 # The reserved arguments of include/fixy/os/Args.h that the launcher gives a test of the build (the reserved
 # arguments), and the first bytes of an ELF file.

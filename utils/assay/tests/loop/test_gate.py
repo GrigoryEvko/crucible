@@ -1283,6 +1283,14 @@ def plant_build(work: Path, tree: Path, name: str, mode: str, variables: Mapping
     cmake_reader.plant(build, cache=cache)
 
 
+class PlantedGate(gate.Gate):
+    """A gate with no farm, so its leases reserve the memory of a compile.  tests.loop.test_farm holds the farm."""
+
+    def check(self, candidate: gate.Candidate, is_retry: bool) -> gate.Verdict:
+        """Check a candidate with no variable of the farm."""
+        return self.check_with(candidate, is_retry, {})
+
+
 def planted_gate(work: Path, root: Path, tree: Path, mode: str, others: Mapping[str, str] | None = None) -> gate.Gate:
     """Plant the default build of the warm tree with a mode, and each other build with its mode, and return a gate.
 
@@ -1291,7 +1299,7 @@ def planted_gate(work: Path, root: Path, tree: Path, mode: str, others: Mapping[
     """
     for name, build_mode in {"build": mode, **(others or {})}.items():
         plant_build(work, tree, name, build_mode)
-    return gate.Gate(
+    return PlantedGate(
         root, work / "land", PLANTED_JOBS, False, read=lambda: MUCH_MEMORY_GB, pool=planted_pool(work), vessel=None
     )
 
@@ -2873,6 +2881,7 @@ def round_cases(expect: testing.Expect) -> None:
         build = tree / "build"
         ran = affected.PlannedTest("test_passes", affected.KIND_EXECUTABLE, affected.REASON_CHANGED, "", False)
         left = affected.PlannedTest("test_left", affected.KIND_EXECUTABLE, affected.REASON_SAME, "", True, True)
+        apart = affected.PlannedTest("test_apart", affected.KIND_SCRIPT, affected.REASON_PARSE_APART, "", True)
         landing = suite.Landing("c" * 40, "Change a probe", ("include/probed.h",))
 
         def checked(is_retry: bool = False, checker: gate.Gate = planted) -> tuple[gate.Verdict, str, list[str]]:
@@ -2887,10 +2896,11 @@ def round_cases(expect: testing.Expect) -> None:
                 planted.work, planted.logs, (landing,), loop_history.iso_now(), suite.host_facts()
             )
 
-        plant_plan(build, (ran, replace(left, is_skipped=False)))
+        plant_plan(build, (ran, replace(left, is_skipped=False), apart))
         verdict, printed, words = checked()
         expect(
-            f"with no record of a full round, the round of default runs each test and says why: {words}",
+            f"with no record of a full round, the round of default runs each test and says why, and the test of the "
+            f"parse builds counts as no test that it left out: {words}",
             "--all" in words
             and (verdict.round_kind, verdict.left_out) == ("full", 0)
             and "a full round of default is due, because the gate holds no record" in printed

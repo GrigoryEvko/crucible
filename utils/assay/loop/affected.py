@@ -343,11 +343,22 @@ Parts
         up to 98 s, so an early start of this part takes each token that a
         short fixture gives back.  On 2026-12-25, it held 23 of 32 slots in
         the first minute, and the fixtures had the other 9.
+      * In a round of the gate with a farm (assay.loop.farm), that part
+        starts HEAD_S after the needed runs, also with no idle token.  A
+        fixture there lends its slot while it waits for its place or runs on
+        the second host, so the lease grows and the long tests take no slot
+        away.  On 2026-12-26, no token stayed idle in a round on two hosts,
+        so the long tests started after the last fixture.  Both hosts were
+        then almost idle for the 62 s of these tests.
       * That part is one ctest run and not SHARDS runs, so its longest tests
         start first.  ctest counts the property PROCESSORS against the -j of
         its own run.  So this run gets the -j of SHARDS runs, else its 36
         tests of 32 processors run one after the other.  The tokens bound the
         tests that run.
+      * In a round of the gate with a farm, a process compiles the fixtures
+        beside the build (assay.loop.fixture.ahead).  When it still goes on,
+        only the parts with a fixture wait for it, and each other part
+        starts.
     A ctest run with no token runs one test at a time with the slot of the
     run.  So a needed run goes on also when the long tests hold each token.
 
@@ -2144,7 +2155,7 @@ def run_shards(commands: list[list[str]], jobs: int, after: Sequence[frozenset[i
     slot waits on the FIFO as each ctest run does.  When a run ends that a later needed run waits for, the function
     keeps the slot for the later run.  A run of `beside` starts when no needed run goes on, or when a token stays idle
     (has_idle_token()) and HEAD_S passed since the last start of a needed run.  So a needed run never waits for a run
-    of `beside`.
+    of `beside`.  With a farm, it takes the first free token after HEAD_S, because the lease then grows.
     Complexity: each turn of the loop polls each run that goes on, and a part has at most SHARDS runs.
 
     Raises:
@@ -2152,6 +2163,7 @@ def run_shards(commands: list[list[str]], jobs: int, after: Sequence[frozenset[i
         ParseFailed: If a parse run fails
     """
     waits = tuple(after) or (frozenset[int](),) * len(commands)
+    has_farm = bool(os.environ.get(cost_meter.FARM_ENV))
     running: dict[int, proc.Running] = {}
     codes: dict[int, int] = {}
     try:
@@ -2193,8 +2205,9 @@ def run_shards(commands: list[list[str]], jobs: int, after: Sequence[frozenset[i
                 if needed:
                     needed_until = time.monotonic() + HEAD_S
                 elif ready and (running.keys() <= beside
-                                or (time.monotonic() > needed_until and has_idle_token(client))):
-                    start(dict(zip(ready, take_slots(client, min(len(ready), jobs), 0.0), strict=False)))
+                                or (time.monotonic() > needed_until and (has_farm or has_idle_token(client)))):
+                    within_s = SHARD_POLL_S if has_farm else 0.0
+                    start(dict(zip(ready, take_slots(client, min(len(ready), jobs), within_s), strict=False)))
                 for index, item in list(running.items()):
                     code = shard_exit(item, SHARD_LOOK_S if rest else SHARD_POLL_S) if index in running else None
                     if code is None:
@@ -2226,10 +2239,13 @@ def run_shards(commands: list[list[str]], jobs: int, after: Sequence[frozenset[i
 
 def run_tests(build_dir: Path, layers: list[list[str]], state_dir: Path, jobs: int, ctest_arguments: list[str],
               tests: tuple[ctest_reader.TestEntry, ...] = (), shard_count: int = SHARDS,
-              parse: ParseRuns | None = None) -> tuple[int, dict[str, ctest_reader.TestStatus]]:
+              parse: ParseRuns | None = None,
+              ahead: list[str] | None = None) -> tuple[int, dict[str, ctest_reader.TestStatus]]:
     """Run the parts of the layers of the selected tests (the parts), each in shards (the shards).
 
-    The runs of `parse` go on beside the parts, and parse_parts() tells the parts that wait for them.
+    The runs of `parse` go on beside the parts, and parse_parts() tells the parts that wait for them.  `ahead` is a
+    command that ends when no other process compiles the fixtures, and each part with a fixture waits for it (the
+    parts).
 
     A part of two tests or more for each shard runs as `shard_count` ctest runs at the same time, or fewer.  A smaller
     part and a part beside the later layers run in one ctest run.  The one run of the last part has the build directory
@@ -2279,6 +2295,14 @@ def run_tests(build_dir: Path, layers: list[list[str]], state_dir: Path, jobs: i
              for part, runs in zip(parts, runs_of, strict=True) for _ in runs]
     after += [frozenset(runs_of[0]) if parts and parts[0].is_alone else frozenset()] * len(parses)
     beside = frozenset(run for part, runs in zip(parts, runs_of, strict=True) if part.is_beside for run in runs)
+    if ahead is not None:
+        fixtures = {test.name for test in tests if is_fixture(test.command)}
+        waiting = {run for part, runs in zip(parts, runs_of, strict=True) if not fixtures.isdisjoint(part.tests)
+                   for run in runs}
+        after = [runs | {len(commands)} if run in waiting else runs for run, runs in enumerate(after)] + [frozenset()]
+        commands.append(ahead)
+        check_report.write_line("loop test: the tests of the fixtures wait for the process that compiles the fixtures "
+                                "ahead, and the other tests do not")
     if len(commands) == 1 and not parses:
         codes = [_run_inherited(commands[0])]
     else:
@@ -2564,9 +2588,12 @@ def run(build_dir: Path, jobs: int, should_build: bool, run_all: bool, plan_only
         status, statuses = 0, {}
         try:
             if selected:
+                from assay.loop.fixture import ahead
+
+                waits = ahead.wait_command(build_dir) if ahead.is_running(build_dir) else None
                 with recorder.test_timer:
                     status, statuses = run_tests(build_dir, layers, state_dir, jobs, ctest_arguments, tests,
-                                                 parse=parse)
+                                                 parse=parse, ahead=waits)
             elif parse is not None:
                 run_shards(parse.commands, jobs, parses=frozenset(range(len(parse.commands))))
         except ParseFailed:
@@ -3569,14 +3596,16 @@ def needed_run_cases(expect: Callable[[str, bool, str], None]) -> None:
     their work.  So a needed run that waits for it makes the case false.
     """
     def codes_of(runs: list[tuple[str, tuple[str, ...]]], jobs: int, after: Sequence[frozenset[int]],
-                 beside: frozenset[int], late_tokens: int = 0) -> list[int]:
+                 beside: frozenset[int], late_tokens: int = 0, farm: str | None = None) -> list[int]:
         """Run the planted runs, each a program with the names of its files, and return the exit code of each.
 
-        The jobserver starts with `jobs` slots less `late_tokens`, and a thread adds these tokens one by one.
+        The jobserver starts with `jobs` slots less `late_tokens`, and a thread adds these tokens one by one.  `farm`
+        is the socket of a farm, or None for no farm.
         """
         with (tempfile.TemporaryDirectory(prefix="affected-needed-") as directory,
               jobserver.serving(jobs, jobs - 1 - late_tokens) as server, jobserver.valve(server.path) as opened,
-              testing.environment_variable(jobserver.VARIABLE, server.makeflags)):
+              testing.environment_variable(jobserver.VARIABLE, server.makeflags),
+              testing.environment_variable(cost_meter.FARM_ENV, farm)):
             def grow() -> None:
                 """Add the late tokens, as the pump of a lease does.  A run that starts at once takes them all."""
                 for _ in range(late_tokens):
@@ -3601,6 +3630,11 @@ def needed_run_cases(expect: Callable[[str, bool, str], None]) -> None:
                          (none, none, none, frozenset({1})), frozenset({2}))
     expect("a run starts with the slot of the run that it waited for, while a run that nobody needs takes each free token",
            codes == [0, 0, 0, 0], str(codes))
+    with mock.patch(f"{__name__}.HEAD_S", 0.0), mock.patch(f"{__name__}.has_idle_token", lambda _client: False):
+        codes = codes_of([(STEP_RUN, ("long", "last")), (STEP_RUN, (".", "long"))], 2, (none, none), frozenset({1}),
+                         farm="/planted/farm.socket")
+    expect("with a farm, a run that nobody needs starts beside a needed run also when no token stays idle",
+           codes == [0, 0], str(codes))
     names = ("one", "two", "three")
     with mock.patch(f"{__name__}.GATHER_S", 60.0):
         codes = codes_of([(GREEDY_RUN, (name, *names)) for name in names], 3, (none,) * 3, none, late_tokens=2)

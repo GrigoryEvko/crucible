@@ -158,7 +158,7 @@ import shutil
 import tempfile
 import time
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -166,6 +166,7 @@ from assay.core import cache, jobserver, paths, proc
 from assay.core import configuration as build_config
 from assay.core import report as check_report
 from assay.guard.engines.plugin import runner as plugin_runner
+from assay.loop import farm
 from assay.readers import compdb, ninja
 from assay.readers import sections as quarantine_sections
 
@@ -533,15 +534,35 @@ def _build_targets(cmake: str, build_dir: Path, jobs: int, targets: list[str], w
 def parse_unit(unit: Unit, words: list[str], key: str, report_dir: Path) -> Parsed:
     """Parse one unit into its report directory, and write its stamp and its key after a parse with the exit 0.
 
-    The run removes the key and the stamp before the parse, and it reads the start time from STARTED_FILE (the kept
-    reports).
+    The run removes the key, the stamp and each old report before the parse, and it reads the start time from
+    STARTED_FILE (the kept reports).  With a farm (assay.loop.farm), the parse can run on the second host, and its
+    report comes back.  A parse that exits 0 and gives no report counts as an error, so no old report gets the stamp.
     """
     report_dir.mkdir(parents=True, exist_ok=True)
-    (report_dir / KEY_FILE).unlink(missing_ok=True)
-    (report_dir / quarantine_sections.STAMP_FILE).unlink(missing_ok=True)
+    reports = f"*{quarantine_sections.REPORT_SUFFIX}"
+    for old in (KEY_FILE, quarantine_sections.STAMP_FILE, *(path.name for path in paths.listing(report_dir, reports))):
+        (report_dir / old).unlink(missing_ok=True)
     started_mark = report_dir / STARTED_FILE
     started_mark.write_bytes(b"")
     started_ns = started_mark.stat().st_mtime_ns
+    with farm.placed(words, unit.directory, dict(os.environ), int(PARSE_TIMEOUT_S)) as place:
+        if place.reply is not None:
+            cost = place.reply.cost
+            cpu_s = float(cost["user_s"]) + float(cost["system_s"])
+            parsed = Parsed(unit, place.reply.exit_code, cpu_s, place.reply.err.decode("utf-8", "replace"))
+        else:
+            parsed, peak_kb = parse_here(unit, words)
+            place.note(parsed.exit, peak_kb, parsed.cpu_s)
+    if parsed.exit == 0 and not paths.listing(report_dir, reports):
+        return replace(parsed, exit=1, errors=f"the parse exits 0, and the plugin wrote no report into {report_dir}")
+    if parsed.exit == 0:
+        (report_dir / quarantine_sections.STAMP_FILE).write_text(f"{unit.stamp}\n", encoding="utf-8")
+        (report_dir / KEY_FILE).write_text(f"{key}\n{started_ns}\n", encoding="utf-8")
+    return parsed
+
+
+def parse_here(unit: Unit, words: list[str]) -> tuple[Parsed, int]:
+    """Run the parse of one unit on this host, and give its result and its peak memory in KiB."""
     try:
         done = proc.run(
             proc.Command(
@@ -553,11 +574,8 @@ def parse_unit(unit: Unit, words: list[str], key: str, report_dir: Path) -> Pars
             )
         )
     except proc.ToolFailed as problem:
-        return Parsed(unit, 127, 0.0, str(problem))
-    if done.exit == 0:
-        (report_dir / quarantine_sections.STAMP_FILE).write_text(f"{unit.stamp}\n", encoding="utf-8")
-        (report_dir / KEY_FILE).write_text(f"{key}\n{started_ns}\n", encoding="utf-8")
-    return Parsed(unit, done.exit, done.cpu_s, done.err)
+        return Parsed(unit, 127, 0.0, str(problem)), 0
+    return Parsed(unit, done.exit, done.cpu_s, done.err), done.peak_kb
 
 
 def parse_in_slot(item: Planned, report_dir: Path, client: jobserver.Client | None) -> Parsed:

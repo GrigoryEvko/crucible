@@ -12,19 +12,23 @@ check of a planted parse build, which parses nothing.
 import contextlib
 import io
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
+from unittest import mock
 
 from assay.core import configuration as build_config
 from assay.core import jobserver, testing
 from assay.guard.engines.plugin import runner as plugin_runner
-from assay.loop import syntax
+from assay.loop import farm, syntax
 from assay.readers import cmake, compdb, ninja, sections
 
 # A compiler that writes one report file into the directory of its plugin argument out=, and a dependency file with
-# the source when the words give -MF.  It exits 3 for a unit named bad.cpp.
+# the source when the words give -MF.  It exits 3 for a unit named bad.cpp, and it exits 0 with no file for quiet.cpp.
 FAKE_COMPILER = """
 import pathlib, sys
-out = next(word.split("=", 1)[1] for word in sys.argv if word.startswith("-fplugin-arg-crucible_quarantine-out="))
+if "quiet.cpp" in sys.argv:
+    sys.exit(0)
+out= next(word.split("=", 1)[1] for word in sys.argv if word.startswith("-fplugin-arg-crucible_quarantine-out="))
 pathlib.Path(out).mkdir(parents=True, exist_ok=True)
 (pathlib.Path(out) / "a.cpp.0000000000000000.quarantine").write_text("# unit a.cpp\\n", encoding="utf-8")
 if "-MF" in sys.argv:
@@ -211,11 +215,54 @@ def unit_cases(expect: testing.Expect) -> None:
             and not (bad_dir / syntax.KEY_FILE).exists()
             and not syntax.is_kept(bad, bad_dir, bad_key, {}),
         )
+        quiet = syntax.Unit(build / "t.dir" / "quiet.cpp.o", "s1", (compiler, "-c", "quiet.cpp"), str(scratch))
+        quiet_dir = sections.report_directory(build, quiet.object_path)
+        quiet_dir.mkdir(parents=True)
+        old = quiet_dir / f"quiet{sections.REPORT_SUFFIX}"
+        old.write_text("# unit quiet.cpp\n", encoding="utf-8")
+        silent, _, quiet_key, _ = parsed_unit(quiet, build, "e1")
+        expect(
+            "a parse that exits 0 with no report is an error, and the old report goes and gets no stamp",
+            silent.exit != 0
+            and "no report" in silent.errors
+            and not old.exists()
+            and not (quiet_dir / sections.STAMP_FILE).exists()
+            and not syntax.is_kept(quiet, quiet_dir, quiet_key, {}),
+        )
         syntax.prune_reports(build, {report_dir})
         expect(
             "the prune removes the report directory of a unit that the build does not have, and keeps the others",
             report_dir.is_dir() and not bad_dir.exists(),
         )
+
+
+def far_cases(expect: testing.Expect) -> None:
+    """Hold a parse that the farm runs on the second host: its exit, its text and its CPU time are those of the reply."""
+    place = farm.Place()
+    cost = {"user_s": 1.5, "system_s": 0.5}
+
+    @contextlib.contextmanager
+    def placed(*_words: object) -> Iterator[farm.Place]:
+        """Give the planted place."""
+        yield place
+
+    with (
+        tempfile.TemporaryDirectory(prefix="syntax-far-") as scratch_text,
+        mock.patch.object(farm, "placed", placed),
+    ):
+        build = Path(scratch_text) / "build"
+        unit = syntax.Unit(build / "t.dir" / "a.cpp.o", "s1", ("no-compiler", "-c", "a.cpp"), scratch_text)
+        report_dir = sections.report_directory(build, unit.object_path)
+        place.reply = farm.Reply(3, b"", b"an error of the far host\n", cost)
+        failed = parsed_unit(unit, build, "e1")[0]
+        place.reply = farm.Reply(0, b"", b"", cost)
+        without = parsed_unit(unit, build, "e1")[0]
+        is_stamped = (report_dir / sections.STAMP_FILE).exists()
+    expect(
+        f"a far parse gives its exit, its error text and its CPU time: {failed.exit}, {failed.errors!r}, {failed.cpu_s}",
+        (failed.exit, failed.errors, failed.cpu_s) == (3, "an error of the far host\n", 2.0),
+    )
+    expect("a far parse that exits 0 with no report gets no stamp", without.exit != 0 and not is_stamped)
 
 
 # A cmake that builds the input target as a configure after a change of the plugin does.  After --build, it writes the
@@ -545,6 +592,7 @@ def main(argv: list[str]) -> int:
             build_cases,
             stale_graph_cases,
             unit_cases,
+            far_cases,
             stamp_cases,
             order_cases,
             check_cases,
