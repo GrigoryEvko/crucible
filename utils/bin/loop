@@ -122,6 +122,7 @@ SUBCOMMANDS = {
     "levels": ("assay.loop.levels", "build and test the vessel pair of each x86-64 level in one root: loop levels"),
     "step": ("assay.loop.step", None),
     "meter-compiler": ("assay.loop.meter_compiler", None),
+    "farm": ("assay.loop.farm_near", None),
     "test-step": ("assay.loop.teststep", None),
     "fixture": ("assay.loop.fixture.store", None),
     "stamps": ("assay.loop.stamps", None),

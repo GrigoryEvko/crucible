@@ -335,6 +335,9 @@ INEXACT_COUNT = "-"
 # The words of one line of the file of the counts: the count of a compiler run and its exit (a compile through ccache).
 COUNT_LINE_WORDS = 2
 CCACHE_PREFIX_ENV = "CCACHE_PREFIX"
+# The variable that names the socket of the farm (SOCKET_ENV of assay.loop.farm).  This module reads it before it
+# imports that module, because most compiles have no farm.
+FARM_ENV = "CRUCIBLE_FARM"
 # The variable of the GNU make jobserver, and the variable that gives its value to a test (the jobserver of a test).
 MAKEFLAGS_ENV = "MAKEFLAGS"
 TEST_JOBSERVER_ENV = "CRUCIBLE_TEST_MAKEFLAGS"
@@ -775,6 +778,41 @@ def read_compiler_count(count_path: str) -> tuple[bool, int | None]:
     return True, int(complete[-1])
 
 
+def measure_placed(command: list[str]) -> Measurement:
+    """Run a compiler command at the place that the farm gives it, and return its measurement (assay.loop.farm).
+
+    With no farm, the command runs here and the function imports nothing.  A far run has its output files and its texts
+    here when the function returns, and its measurement holds the cost on the far host.
+
+    Args:
+        command: The compiler command
+
+    Returns:
+        The measurement of the run
+
+    Raises:
+        OSError: If the command cannot start here
+    """
+    if not os.environ.get(FARM_ENV):
+        return measure(command, None, None, count_instructions=True)
+    import resource
+
+    from assay.loop import farm
+
+    soft, _ = resource.getrlimit(resource.RLIMIT_CPU)
+    limit = None if soft == resource.RLIM_INFINITY else soft
+    with farm.placed(command, os.getcwd(), dict(os.environ), limit) as place:
+        reply = place.reply
+        if reply is None:
+            here = measure(command, None, None, count_instructions=True)
+            place.note(here.exit_code, here.peak_rss_kb, here.cpu_s)
+            return here
+    for descriptor, text in ((1, reply.out), (2, reply.err)):
+        while text:
+            text = text[os.write(descriptor, text):]
+    return Measurement(reply.exit_code, **reply.cost)
+
+
 def meter_compiler(command: list[str]) -> None:
     """Run the compiler run of a ccache call, add its count to the file of COMPILER_COUNT_ENV, and end as it ended.
 
@@ -790,7 +828,7 @@ def meter_compiler(command: list[str]) -> None:
         print("loop meter-compiler: give the compiler command after the subcommand", file=sys.stderr)
         os._exit(2)
     try:
-        run = measure(command, None, None, count_instructions=True)
+        run = measure_placed(command)
     except OSError as error:
         print(f"loop meter-compiler: the command {command[0]} cannot start: {error}", file=sys.stderr)
         os._exit(127)

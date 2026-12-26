@@ -1,25 +1,60 @@
 """The test of the farm, which runs single compiles of a build on a second host (assay.loop.farm).
 
 `guard selftest tests.loop.test_farm` runs the test.  Each case writes one line.  Exit 0 when each case holds, else 1.
+
+The far process of each case runs on this host, with a tree of its own beside the planted tree (OWN_HOST).  The planted
+compiler is a script.  It copies its source to its object, it writes a dependency file when the command names one, and
+it fails for a source with the word fail.  A compile must come back with its files, its two texts and its exit.  A
+result from an old input must not come back, and a compile that the far host cannot give must run here.
 """
 
+import asyncio
 import contextlib
+import math
 import os
 import socket
 import tempfile
 import threading
 from collections.abc import Iterator
 from pathlib import Path
+from unittest import mock
 
-from assay.core import jobserver, testing
-from assay.loop import farm
+from assay.core import jobserver, meter, paths, testing
+from assay.guard.engines.plugin import runner as plugin_runner
+from assay.loop import desk, farm, farm_near, heavy
+from assay.readers import sections
 
-# The peak memory in KiB that each compile of a case here gives.
+# The peak memory in KiB that each compile of a case here gives, and its cost as the desk keeps it: MB and seconds.
 HERE_PEAK_KB = 250 << 10
+HERE_COST = (250, 1.5)
 
 # The most seconds that a case waits for a different process.  The gate runs many tests at one time, and a case then took
 # 17 times longer than alone, so such a wait ends only when the event never comes.
 WAIT_S = 300.0
+# The planted compiler.  `-print-prog-name=NAME` gives the script itself, as the driver of a compiler gives a program.
+COMPILER = """#!/bin/sh
+case "$1" in -print-prog-name=*) echo "$0"; exit 0;; esac
+output= ; deps= ; source=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) output=$2; shift;;
+    -MF) deps=$2; shift;;
+    -c) source=$2; shift;;
+    -fplugin-arg-crucible_quarantine-out=*) echo "a report" > "${1#*=}/a.0.quarantine";;
+  esac
+  shift
+done
+echo "the output text"
+echo "the error text" >&2
+grep -q lost "$source" && exit 1
+[ -n "$deps" ] && printf '%s: %s \\\\\\n  %s\\n' "$output" "$source" "$PWD/include/part.h" > "$deps"
+grep -q killed "$source" && echo "Killed signal terminated program cc1plus" >&2 && exit 1
+grep -q crowded "$source" && echo "fatal error: a.o: No space left on device" >&2 && exit 1
+grep -q silent "$source" && exit 0
+grep -q fail "$source" && exit 3
+cat "$source" include/part.h > "$output"
+exit 0
+"""
 
 
 @contextlib.contextmanager
@@ -33,13 +68,210 @@ def planted_tree() -> Iterator[tuple[Path, Path]]:
         (tree / "build").mkdir()
         (tree / "include" / "part.h").write_text("part 1\n", encoding="utf-8")
         (tree / "src" / "a.cpp").write_text("source a\n", encoding="utf-8")
+        (tree / "src" / "bad.cpp").write_text("fail\n", encoding="utf-8")
+        (tree / "src" / "lost.cpp").write_text("lost\n", encoding="utf-8")
         (tree / "build" / "include").symlink_to(tree / "include")
+        # The far process takes the meter of a compile from the tree.  A link inside the tree goes over as a link, so no
+        # session of a case copies the package.
+        package = tree / "utils" / "assay"
+        package.mkdir(parents=True)
+        for name in ("__init__.py", "core"):
+            (package / name).symlink_to(paths.REPO_ROOT / "utils" / "assay" / name)
+        compiler = work / "cc"
+        compiler.write_text(COMPILER, encoding="utf-8")
+        compiler.chmod(0o755)
         yield tree, work
 
 
-def compile_words(tree: Path, name: str, output: str) -> list[str]:
+def compile_words(tree: Path, name: str, output: str, has_deps: bool = True) -> list[str]:
     """Return the words of one planted compile of a source of the tree."""
-    return [str(tree.parent / "cc"), "-o", output, "-c", str(tree / "src" / name), "-MF", f"{output}.d"]
+    words = [str(tree.parent / "cc"), "-o", output, "-c", str(tree / "src" / name)]
+    return [*words, "-MF", f"{output}.d"] if has_deps else words
+
+
+def compiled(
+    tree: Path, handed: dict[str, str], words: list[str], expects_error: bool = False, here_exit: int = 0
+) -> farm.Reply | None:
+    """Ask the farm for one compile in the build directory, and return its reply, or None for a compile here.
+
+    A compile here gives the exit `here_exit` and the cost HERE_COST.
+    """
+    with farm.placed(words, str(tree / "build"), {**os.environ, **handed}, None, expects_error) as place:
+        place.note(here_exit, HERE_PEAK_KB, HERE_COST[1])
+        return place.reply
+
+
+def reply_cases(expect: testing.Expect) -> None:
+    """Hold the files, the texts, the exit and the cost of a far compile, with and without a dependency file."""
+    with planted_tree() as (tree, work):
+        lines: list[str] = []
+        with farm_near.session(farm_near.OWN_HOST, tree, work, lines.append) as handed:
+            expect(f"the farm starts: {lines}", list(handed) == [farm.SOCKET_ENV] == [meter.FARM_ENV])
+            reply = compiled(tree, handed, compile_words(tree, "a.cpp", "a.o"))
+            object_file = tree / "build" / "a.o"
+            expect(
+                "a far compile gives its object, its dependency file, its two texts, its exit and its cost",
+                reply is not None
+                and (reply.exit_code, reply.out, reply.err) == (0, b"the output text\n", b"the error text\n")
+                and object_file.read_bytes() == b"source a\npart 1\n"
+                and "part.h" in (tree / "build" / "a.o.d").read_text(encoding="utf-8")
+                and set(reply.cost) >= {"user_s", "system_s", "instructions", "peak_rss_kb"},
+            )
+            far = Path(f"{tree}{farm_near.OWN_SUFFIX}")
+            expect("the far tree holds the sources", (far / "src" / "a.cpp").read_bytes() == b"source a\n")
+            expect("the far tree holds no object", not (far / "build" / "a.o").exists())
+            bad = compiled(tree, handed, compile_words(tree, "bad.cpp", "bad.o"))
+            expect("a far compile with a dependency file and an error runs again here", bad is None)
+            fixture = compiled(tree, handed, compile_words(tree, "bad.cpp", "bad.o", has_deps=False), True)
+            expect(
+                "a far compile with no dependency file gives its error, as a fixture that must not compile",
+                fixture is not None and fixture.exit_code == 3 and fixture.err == b"the error text\n",
+            )
+        expect(f"the last line gives the counts: {lines[-1]}", '"there": 2' in lines[-1] and '"again": 1' in lines[-1])
+
+
+def input_cases(expect: testing.Expect) -> None:
+    """Hold that no result comes from an old input, and that a later session sends only a changed file."""
+    with planted_tree() as (tree, work):
+        part = tree / "include" / "part.h"
+        far_part = Path(f"{tree}{farm_near.OWN_SUFFIX}") / "include" / "part.h"
+        words = compile_words(tree, "a.cpp", "a.o")
+        with farm_near.session(farm_near.OWN_HOST, tree, work, lambda _: None) as handed:
+            first = compiled(tree, handed, words)
+            part.write_text("part 2\n", encoding="utf-8")
+            second = compiled(tree, handed, words)
+            expect(
+                "a changed header that the far host does not have gives a compile here",
+                first is not None and second is None,
+            )
+            fixture = compiled(tree, handed, compile_words(tree, "bad.cpp", "b.o", has_deps=False), True)
+            third = compiled(tree, handed, words)
+            expect(
+                "a compile with no dependency file sends the changed header first, and the next compile runs there",
+                fixture is not None and third is not None and far_part.read_bytes() == b"part 2\n",
+            )
+        kept = far_part.stat().st_ino
+        (tree / "src" / "a.cpp").write_text("source b\n", encoding="utf-8")
+        with farm_near.session(farm_near.OWN_HOST, tree, work, lambda _: None) as handed:
+            fourth = compiled(tree, handed, words)
+            object_file = tree / "build" / "a.o"
+            expect(
+                "the next session sends the changed source, and it does not send the unchanged header again",
+                fourth is not None
+                and object_file.read_bytes() == b"source b\npart 2\n"
+                and far_part.stat().st_ino == kept,
+            )
+        (work / f"tree-{farm_near.SOCKET_NAME}{farm_near.STATE_SUFFIX}").unlink()
+        with farm_near.session(farm_near.OWN_HOST, tree, work, lambda _: None) as handed:
+            fifth = compiled(tree, handed, words)
+            expect(
+                "a session with no state of the last one sends each input again",
+                fifth is not None and far_part.stat().st_ino != kept,
+            )
+
+
+def start_cases(expect: testing.Expect) -> None:
+    """Hold the first sync of a far tree with rests of an earlier use, and a far host that does not answer."""
+    with planted_tree() as (tree, work):
+        far = Path(f"{tree}{farm_near.OWN_SUFFIX}")
+        rests = [far / "include" / "old.h", far / "build" / "layer-roots" / "old.h", far / "build" / "old.o"]
+        for rest in rests:
+            rest.parent.mkdir(parents=True, exist_ok=True)
+            rest.write_text("old\n", encoding="utf-8")
+        with farm_near.session(farm_near.OWN_HOST, tree, work, lambda _: None) as handed:
+            compiled(tree, handed, compile_words(tree, "a.cpp", "a.o"))
+        kept = [rest.exists() for rest in rests]
+        expect("the first sync removes each other input there, and no object", kept == [False, False, True])
+        lines: list[str] = []
+        (work / "ssh").write_text("#!/bin/sh\nexit 255\n", encoding="utf-8")
+        (work / "ssh").chmod(0o755)
+        with (
+            testing.environment_variable("PATH", f"{work}{os.pathsep}{os.environ['PATH']}"),
+            farm_near.session("no-host", tree, work, lines.append) as handed,
+        ):
+            lost = compiled(tree, handed, compile_words(tree, "a.cpp", "a.o"))
+        expect(f"a far host that does not answer leaves each compile here: {lines[-1]}", lost is None)
+
+
+def error_cases(expect: testing.Expect) -> None:
+    """Hold a compile that must fail: its error comes back with its inputs, and a fatal error runs again here."""
+    with planted_tree() as (tree, work), farm_near.session(farm_near.OWN_HOST, tree, work, lambda _: None) as handed:
+        words = compile_words(tree, "bad.cpp", "b.o")
+        error = compiled(tree, handed, words, expects_error=True)
+        expect("a compile that must fail gives its error", error is not None and error.exit_code == 3)
+        (tree / "include" / "part.h").write_text("part 2\n", encoding="utf-8")
+        old = compiled(tree, handed, words, expects_error=True)
+        expect("a compile that must fail with an old header there runs again here", old is None)
+        lost = compiled(tree, handed, compile_words(tree, "lost.cpp", "l.o"), expects_error=True)
+        expect("a compile that must fail and gives no list of its inputs runs again here", lost is None)
+        good = compiled(tree, handed, compile_words(tree, "a.cpp", "a.o"), expects_error=True)
+        expect("a compile that must fail and does not fail gives its exit", good is not None and good.exit_code == 0)
+
+
+def report_cases(expect: testing.Expect) -> None:
+    """Hold a parse: the report that the plugin wrote comes back, and no old report of the far host does.
+
+    The far process of a test runs each command in the build directory of the near tree, so the two hosts share it.
+    """
+    with planted_tree() as (tree, work), farm_near.session(farm_near.OWN_HOST, tree, work, lambda _: None) as handed:
+        folder = tree / "build" / farm.REPORT_FOLDER / "a.o"
+        folder.mkdir(parents=True)
+        (folder / f"old{farm.REPORT_SUFFIX}").write_text("old\n", encoding="utf-8")
+        words = [*compile_words(tree, "a.cpp", "a.o"), f"{farm.REPORT_WORD}{folder}"]
+        reply = compiled(tree, handed, words)
+        found = sorted(path.name for path in folder.iterdir())
+        expect(f"a far parse gives its report: {found}", reply is not None and found == [f"a.0{farm.REPORT_SUFFIX}"])
+        seen = {path for path, _ in farm.Inputs(str(tree)).walk(["build"])}
+        expect("no scan reads a report", bool(seen) and not any(farm.REPORT_FOLDER in path for path in seen))
+    names = (farm.REPORT_WORD, farm.REPORT_SUFFIX, farm.REPORT_FOLDER)
+    owned = (f"{plugin_runner.PLUGIN_ARGUMENT}out=", sections.REPORT_SUFFIX, str(sections.SYNTAX_DIRECTORY))
+    expect(f"the farm has the names of the reports of the plugin: {names}", names == owned)
+
+
+def plugin_cases(expect: testing.Expect) -> None:
+    """Hold the rows of the plugin, which no dependency file names: a compile after a refresh sends the new rows."""
+    with planted_tree() as (tree, work):
+        folder = tree / "build" / farm.PLUGIN_FOLDER
+        (folder / "rows").mkdir(parents=True)
+        far_row = Path(f"{tree}{farm_near.OWN_SUFFIX}") / "build" / farm.PLUGIN_FOLDER / "rows" / "row.txt"
+        words = compile_words(tree, "a.cpp", "a.o")
+        with farm_near.session(farm_near.OWN_HOST, tree, work, lambda _: None) as handed:
+            for text in ("row 1", "row 2"):
+                (folder / "rows" / "row.txt").write_text(f"{text}\n", encoding="utf-8")
+                (folder / "refresh.stamp").write_text(f"{text}\n", encoding="utf-8")
+                reply = compiled(tree, handed, words)
+                expect(
+                    f"a compile after a refresh has {text} there",
+                    reply is not None and far_row.read_text(encoding="utf-8") == f"{text}\n",
+                )
+
+
+def round_cases(expect: testing.Expect) -> None:
+    """Hold the questions that one run answers together: each run starts after the questions that it answers."""
+    runs: list[list[int]] = []
+
+    async def ask_in_turns() -> list[int]:
+        """Ask two questions at one time, then two more while the first run is active."""
+        is_started, may_end = asyncio.Event(), asyncio.Event()
+
+        async def run(items: list[int]) -> int:
+            """Hold the questions of the run until the case lets it end, and give the number of the run."""
+            runs.append(items)
+            is_started.set()
+            await may_end.wait()
+            return len(runs)
+
+        rounds = farm_near.Rounds(run)
+        first = [asyncio.create_task(rounds.ask(item)) for item in (1, 2)]
+        await is_started.wait()
+        later = [asyncio.create_task(rounds.ask(item)) for item in (3, 4)]
+        await asyncio.sleep(0)
+        may_end.set()
+        return await asyncio.gather(*first, *later)
+
+    answers = asyncio.run(ask_in_turns())
+    expect("one run answers the questions before it, and the next run the later ones", runs == [[1, 2], [3, 4]])
+    expect("each question gets the answer of its own run", answers == [1, 1, 2, 2])
 
 
 def order_cases(expect: testing.Expect) -> None:
@@ -66,14 +298,27 @@ def order_cases(expect: testing.Expect) -> None:
 
 
 def place_cases(expect: testing.Expect) -> None:
-    """Hold the compiles that no farm answers, and the slot that a far compile lends."""
+    """Hold the slot of a far compile, the compiles with no farm, and the file that names the far host."""
     with planted_tree() as (tree, work):
         words = compile_words(tree, "a.cpp", "a.o")
-        with farm.placed(words, str(tree / "build"), {}, None) as place:
-            expect("a compile with no farm runs here", place.reply is None)
+        expect("a compile with no farm runs here", compiled(tree, {}, words) is None)
         lost = {farm.SOCKET_ENV: str(work / "no.socket")}
-        with farm.placed(words, str(tree / "build"), lost, None) as place:
-            expect("a compile with a socket that does not answer runs here", place.reply is None)
+        expect("a compile with a socket that does not answer runs here", compiled(tree, lost, words) is None)
+        lines: list[str] = []
+        with farm_near.session("", tree, work, lines.append) as handed:
+            expect("with no far host, a compile gets its place here", compiled(tree, handed, words) is None)
+            compiled(tree, handed, compile_words(tree, "bad.cpp", "bad.o"), here_exit=1)
+        expect(f"the last line counts the compiles: {lines[-1]}", '"here": 2' in lines[-1])
+        costs = desk.Costs(str(work / f"tree-{farm_near.SOCKET_NAME}{farm_near.COSTS_SUFFIX}"))
+        good, bad = (
+            costs.known.get(farm.job_name({"directory": str(tree / "build"), "outputs": [name]}))
+            for name in ("a.o", "bad.o")
+        )
+        expect(f"the farm keeps the cost of a compile here for the next session: {good}", good == HERE_COST)
+        expect("the farm keeps no cost of a compile with an error, which can end early", bad is None)
+        expect("a work directory with no file names no far host", farm_near.configured_host(work) == "")
+        (work / farm_near.HOST_FILE).write_text("far-host  a comment\n", encoding="utf-8")
+        expect("the first word of the file names the far host", farm_near.configured_host(work) == "far-host")
         with farm.lent_slot():
             expect("a compile with no jobserver runs its block", True)
         with (
@@ -125,6 +370,80 @@ def wait_cases(expect: testing.Expect) -> None:
     expect("a compile here gives its cost", asked[1] == {"exit": 0, "peak_rss_kb": HERE_PEAK_KB, "cpu_s": 2.5})
 
 
+def priority_cases(expect: testing.Expect) -> None:
+    """Hold the priority of a compile here: a low one with a farm, and no change with no farm.
+
+    The value belongs to one thread, so each compile runs in a thread of its own.
+    """
+    with planted_tree() as (tree, work):
+        words = compile_words(tree, "a.cpp", "a.o")
+
+        def nice_beside(handed: dict[str, str]) -> int:
+            """Return the nice value of a thread in the block of a compile here."""
+            found: list[int] = []
+
+            def ask() -> None:
+                """Take a place, and read the value."""
+                with farm.placed(words, str(tree / "build"), {**os.environ, **handed}, None):
+                    found.append(os.getpriority(os.PRIO_PROCESS, 0))
+
+            asking = threading.Thread(target=ask)
+            asking.start()
+            asking.join()
+            return found[0]
+
+        own = os.getpriority(os.PRIO_PROCESS, 0)
+        expect("a compile with no farm keeps its priority", nice_beside({}) == own)
+        with farm_near.session("", tree, work, lambda _line: None) as handed:
+            expect("a compile of the farm here gets a low priority", nice_beside(handed) == max(own, desk.COMPILE_NICE))
+        expect("the caller keeps its priority", os.getpriority(os.PRIO_PROCESS, 0) == own)
+
+
+def load_cases(expect: testing.Expect) -> None:
+    """Hold the load: the count of the compiles here goes to a file, and the reader takes it off the tasks of the host."""
+    with planted_tree() as (tree, work):
+        words = compile_words(tree, "a.cpp", "a.o")
+        with farm_near.session("", tree, work, lambda _line: None) as handed:
+            count = farm_near.status_file(handed[farm.SOCKET_ENV], farm_near.LOAD_SUFFIX)
+            read = farm_near.other_tasks(handed[farm.SOCKET_ENV])
+
+            def is_count(wanted: int) -> bool:
+                """Wait until the file holds a count."""
+                return testing.wait_until(
+                    lambda: count.is_file() and count.read_text().split()[:1] == [str(wanted)], WAIT_S
+                )
+
+            def compile_here() -> None:
+                """Hold a place here until the test saw its count."""
+                with farm.placed(words, str(tree / "build"), {**os.environ, **handed}, None):
+                    seen.append(is_count(1))
+                    with mock.patch.object(heavy, "runnable_tasks", lambda: 7.0):
+                        seen.append(read() == 6.0)
+
+            seen: list[bool] = []
+            compiling = threading.Thread(target=compile_here)
+            compiling.start()
+            compiling.join()
+            expect("the file holds the count of the compiles here, and the reader takes it off", seen == [True, True])
+            expect("the count falls at the end of the compile", is_count(0))
+        expect("the file goes at the end of the session", not count.exists())
+        with mock.patch.object(heavy, "runnable_tasks", lambda: 7.0):
+            expect("with no file, the reader gives each task of the host", read() == 7.0)
+            near = farm_near.Near("", str(tree), str(work / "no-socket"), lambda: 1000.0, f"{tree}.lock")
+            near.desk.near.running = 9
+            expect("compiles that wait for the disk do not give the host more places", near.other_work() == 0.0)
+            near.desk.near.running = 0
+            with mock.patch.object(heavy, "has_waiting_tests", lambda _pool: True):
+                expect("tests that wait take no place from the only host", near.other_work() == 7.0)
+                near.desk.open_far(4, 4000, lambda: 4000.0)
+                expect("with a far host, they take each place but the least part", near.other_work() == math.inf)
+                near.desk.near.running = max(1, near.desk.near.count // 16)
+                expect("the host then takes no other compile", not near.desk.near.has_place())
+
+
 def main(argv: list[str]) -> int:
     """Run each case, and return 0 when each case holds."""
-    return testing.run(__name__.removeprefix("assay."), argv, (order_cases, place_cases, wait_cases))
+    inputs = (reply_cases, input_cases, start_cases, error_cases, report_cases, plugin_cases, round_cases, order_cases)
+    # The other cases change the priority of this process, so its case comes first.
+    groups = (priority_cases, load_cases, *inputs, place_cases, wait_cases)
+    return testing.run(__name__.removeprefix("assay."), argv, groups)
