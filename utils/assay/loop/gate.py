@@ -405,7 +405,9 @@ Use of the host
     shows a slot or a step that waits.  The record also holds the memory that
     the control group of the run really held, beside the reservations of the
     slot pool, and the time of its stalls (assay.loop.memory_use).  The file
-    memory.tsv of the logs holds a sample for each second.
+    memory.tsv of the logs holds a sample for each second.  A thread gives
+    page cache back before that group reaches its limit
+    (assay.loop.page_cache).
 
 Jobserver
     Each configuration of a check holds a lease of the slot pool of the host
@@ -980,7 +982,7 @@ from assay.core.exit import ExitCode
 from assay.guard import counts_file
 from assay.guard.engines.buildsys import cell_budgets, reconfigure_noop
 from assay.guard.engines.buildsys.parse_builds import COUNTED_RULES
-from assay.loop import affected, heavy, memory_use, suite, tiers
+from assay.loop import affected, heavy, memory_use, page_cache, suite, tiers
 from assay.loop import cells as cell_command
 from assay.loop import history as loop_history
 from assay.loop import inputs as guard_inputs
@@ -3047,8 +3049,10 @@ class Gate:
                     "the builds of the work trees whose branches are on main"
                 )
             gate = replace(self, run=run, is_base=is_base)
-            with memory_use.Sampler(gate.logs / memory_use.FILE_NAME) as sampler:
+            with memory_use.Sampler(gate.logs / memory_use.FILE_NAME) as sampler, page_cache.Keeper() as keeper:
                 verdict = gate.check(candidate, is_retry)
+            if keeper.returned.asked_bytes:
+                check_report.write_line(f"loop land: {keeper.returned.line()}")
             return replace(verdict, memory=sampler.use())
 
 
