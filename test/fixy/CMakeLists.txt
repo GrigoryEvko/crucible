@@ -5497,13 +5497,31 @@ if(_witness_error OR _witness_roster_count EQUAL 0)
   message(FATAL_ERROR "${_witness_manifest}: the manifest gives no roster (${_witness_error}).  "
     "Run python3 utils/bin/loop derive witness-fixtures --write.")
 endif()
+# Set OUT to the text of each record of the array MEMBER of the manifest, in
+# the sequence of the array.  string(JSON) parses its whole text on each
+# call, so a loop reads the values from the text of one record and not from
+# the manifest.  The pattern is a brace, texts in quotes, and a brace, so a
+# brace in a text, as in GateLevel{1}, ends no record.  An unbalanced bracket
+# in a text joins two elements of a CMake list.  The count of the records is
+# then different, and the configure stops.
+function(_crucible_witness_records out member)
+  string(JSON _count LENGTH "${_witness_json}" ${member})
+  string(JSON _array GET "${_witness_json}" ${member})
+  string(REGEX MATCHALL [=[{[^{}"]*("[^"\\]*(\\.[^"\\]*)*"[^{}"]*)*}]=] _records "${_array}")
+  list(LENGTH _records _found)
+  if(NOT _found EQUAL _count)
+    message(FATAL_ERROR "${_witness_manifest}: ${member} has ${_count} records, and the search finds ${_found}.  "
+      "Balance the brackets in each text of a witness row.")
+  endif()
+  set(${out} "${_records}" PARENT_SCOPE)
+endfunction()
 set(_witness_roster_types "")
 set(_witness_roster_separator "")
 set(_witness_roster_headers "")
-math(EXPR _witness_roster_last "${_witness_roster_count} - 1")
-foreach(_witness_roster_index RANGE ${_witness_roster_last})
-  string(JSON _witness_roster_type GET "${_witness_json}" roster ${_witness_roster_index} type)
-  string(JSON _witness_roster_header GET "${_witness_json}" roster ${_witness_roster_index} header)
+_crucible_witness_records(_witness_roster_records roster)
+foreach(_witness_roster_record IN LISTS _witness_roster_records)
+  string(JSON _witness_roster_type GET "${_witness_roster_record}" type)
+  string(JSON _witness_roster_header GET "${_witness_roster_record}" header)
   string(APPEND _witness_roster_types "${_witness_roster_separator}    ^^${_witness_roster_type}")
   set(_witness_roster_separator ",\n")
   list(APPEND _witness_roster_headers "${_witness_roster_header}")
@@ -10208,15 +10226,13 @@ if(_witness_error)
   message(FATAL_ERROR "${_witness_manifest}: ${_witness_error}.  "
     "Run python3 utils/bin/loop derive witness-fixtures --write.")
 endif()
-if(_witness_count GREATER 0)
-  math(EXPR _witness_last "${_witness_count} - 1")
-  foreach(_witness_index RANGE ${_witness_last})
-    string(JSON _witness_name GET "${_witness_json}" fixtures ${_witness_index} name)
-    string(JSON _witness_why GET "${_witness_json}" fixtures ${_witness_index} reason)
-    string(JSON _witness_constructor GET "${_witness_json}" fixtures ${_witness_index} constructor)
-    fixy_neg_compile_test(${_witness_name} "${_witness_why}" "${_witness_constructor}")
-  endforeach()
-endif()
+_crucible_witness_records(_witness_records fixtures)
+foreach(_witness_record IN LISTS _witness_records)
+  string(JSON _witness_name GET "${_witness_record}" name)
+  string(JSON _witness_why GET "${_witness_record}" reason)
+  string(JSON _witness_constructor GET "${_witness_record}" constructor)
+  fixy_neg_compile_test(${_witness_name} "${_witness_why}" "${_witness_constructor}")
+endforeach()
 
 # ── The cross-wrapper harness and the cheat probe ─────────────────────
 #
