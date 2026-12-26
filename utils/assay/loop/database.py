@@ -25,7 +25,10 @@ Tables
     jobs            one row for each job of a run: its configuration, kind, name, host, times, memory and result.  The
                     times are in milliseconds, and the names are numbers of the table names, so a row stays small
     names           the text of each name of a job, of a configuration and of a host
-    memory_samples  the memory of a run in each second (assay.loop.memory_use)
+    machines        one row for each host and each set of its facts (assay.loop.machine)
+    run_machines    the row of machines of each host of a run.  A host can have more than one row, because a new kernel
+                    or a different count of its CPUs gives a new one
+    memory_samples the memory of a run in each second (assay.loop.memory_use)
     kills           the kills for lack of memory (assay.loop.gate)
     suite_rounds, suite_left_out, full_round, landings, landing_files
                     the state of the full rounds (assay.loop.suite)
@@ -46,7 +49,9 @@ Damage
 
 Version
     A change of SCHEMA raises VERSION, and it must move the rows of a file with the earlier version.  A copy of the
-    module refuses a file with a different version and does not change it.
+    module refuses a file with a different version and does not change it.  A new table goes into ADDED_SCHEMA and keeps
+    VERSION, because a copy that does not know the table reads and writes the others as before.  Each writer makes the
+    tables of ADDED_SCHEMA that the file lacks.
 
 `guard selftest tests.loop.test_database` does the test of the module.
 """
@@ -58,9 +63,11 @@ import fcntl
 import os
 import time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass, fields
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from assay.loop.machine import Machine
 
 if TYPE_CHECKING:
     import sqlite3
@@ -81,8 +88,10 @@ KEPT_SAMPLE_RUNS = 500
 PRUNED_RUNS = 20
 # The tables whose key or index starts with the number of the run.
 RUN_TABLES = ("rounds", "jobs", "memory_samples", "suite_rounds")
-# The kind of a job that is a test.
+# The kinds of a job: a test, a compile of a unit, and a compile of a fixture that must not compile.
 TEST = "test"
+COMPILE = "compile"
+FIXTURE = "fixture"
 # The lists of lines of a round, and the kind of each line in the table notes.
 NOTE_KINDS = (
     "problems", "flaky", "built", "ledgers", "rows", "items", "raised", "lowered", "fixed", "holes", "admitted",
@@ -150,6 +159,16 @@ CREATE TABLE landing_files (
     landing INTEGER NOT NULL, kind TEXT NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL,
     PRIMARY KEY (landing, kind, position)) STRICT, WITHOUT ROWID;
 """
+# The facts of a host with the type of their columns.  A new fact changes a table, so it raises VERSION.
+FACT_TYPES = {fact.name: "INTEGER" if fact.type is int else "TEXT" for fact in fields(Machine)}
+ADDED_SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS machines (
+    id INTEGER PRIMARY KEY, {", ".join(f"{name} {kind} NOT NULL" for name, kind in FACT_TYPES.items())},
+    UNIQUE ({", ".join(FACT_TYPES)})) STRICT;
+CREATE TABLE IF NOT EXISTS run_machines (
+    run INTEGER NOT NULL, host INTEGER NOT NULL, machine INTEGER NOT NULL,
+    PRIMARY KEY (run, host)) STRICT, WITHOUT ROWID;
+"""
 
 
 class DatabaseError(OSError):
@@ -164,7 +183,8 @@ class DamageError(DatabaseError):
 class Job:
     """One job of a run: its kind, its name, the host that ran it, its wall seconds and its result.
 
-    `cpu_seconds` and `peak_kb` are None for a job with no record of its cost.
+    `cpu_seconds` and `peak_kb` are None for a job with no record of its cost.  `attempt` counts the earlier runs of the
+    same job in one run of the gate.
     """
 
     kind: str
@@ -174,6 +194,7 @@ class Job:
     result: str
     cpu_seconds: float | None = None
     peak_kb: int | None = None
+    attempt: int = 0
 
 
 def place_of(logs: Path) -> tuple[Path, int]:
@@ -246,6 +267,8 @@ def _connection(path: Path, is_writer: bool) -> sqlite3.Connection:
             raise DamageError("it has no table of the gate")
         if found != VERSION:
             raise DatabaseError(f"the database {path} has the version {found}, and this copy reads {VERSION}")
+        if is_writer:
+            connection.executescript(ADDED_SCHEMA)
     except BaseException:
         connection.close()
         raise
@@ -457,8 +480,28 @@ def _milliseconds(seconds: float | None) -> int | None:
     return None if seconds is None else round(seconds * 1000)
 
 
-def add_jobs(logs: Path, configuration: str, jobs: Sequence[Job], attempt: int = 0) -> None:
-    """Write the jobs of one configuration of a run.  `attempt` counts the runs of the same jobs in one run of the gate.
+def add_machines(logs: Path, machines: Sequence[Machine]) -> None:
+    """Write the facts of each host of a run.  A host with the facts of an earlier run keeps its row.
+
+    Raises:
+        DatabaseError: As opened()
+    """
+    work, run = place_of(logs)
+    columns, marks = ", ".join(FACT_TYPES), ", ".join("?" * len(FACT_TYPES))
+    with writing(work) as connection:
+        for machine in machines:
+            facts = tuple(map(_stored, astuple(machine)))
+            connection.execute(f"INSERT OR IGNORE INTO machines ({columns}) VALUES ({marks})", facts)
+            connection.execute("INSERT OR IGNORE INTO names (name) VALUES (?)", (_stored(machine.host),))
+            connection.execute(
+                "INSERT OR REPLACE INTO run_machines (run, host, machine) SELECT ?, names.id, machines.id "
+                f"FROM names JOIN machines ON machines.host = names.name WHERE ({columns}) = ({marks})",
+                (run, *facts),
+            )
+
+
+def add_jobs(logs: Path, configuration: str, jobs: Sequence[Job]) -> None:
+    """Write the jobs of one configuration of a run.
 
     Raises:
         DatabaseError: As opened()
@@ -469,7 +512,7 @@ def add_jobs(logs: Path, configuration: str, jobs: Sequence[Job], attempt: int =
         connection.executemany("INSERT OR IGNORE INTO names (name) VALUES (?)", ((text,) for text in sorted(texts)))
         number = {name: key for key, name in connection.execute("SELECT id, name FROM names") if name in texts}
         rows = (
-            (run, number[configuration], job.kind, number[job.name], attempt, number[job.host],
+            (run, number[configuration], job.kind, number[job.name], job.attempt, number[job.host],
              _milliseconds(job.seconds), _milliseconds(job.cpu_seconds), job.peak_kb, job.result)
             for job in jobs
         )  # fmt: skip

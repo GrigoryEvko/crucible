@@ -6,12 +6,13 @@
 import sqlite3
 import tempfile
 import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest import mock
 
 from assay.core import testing
-from assay.loop import database, memory_use
+from assay.loop import database, machine, memory_use
 
 COMMIT = "c" * 40
 JOB = database.Job(database.TEST, "test_a", "near", 1.2344, "run", 2.5, 2048)
@@ -117,7 +118,7 @@ def job_cases(expect: testing.Expect, work: Path) -> None:
             (None, "default", "test_b", "far", 0.5, None, None, "fail"),
         ],
     )
-    database.add_jobs(logs, "default", [JOB], attempt=1)
+    database.add_jobs(logs, "default", [replace(JOB, attempt=1)])
     database.add_jobs(logs, "tsan", [JOB])
     database.add_rounds(work, [record_of(3)])
     expect(
@@ -137,6 +138,42 @@ def job_cases(expect: testing.Expect, work: Path) -> None:
         rows_of(work, "SELECT run, configuration, gb_per_job, problem FROM kills")
         == [(3, "tsan", 1.2, "tsan: test_b")],
     )
+
+
+def machine_cases(expect: testing.Expect, work: Path) -> None:
+    """Hold the facts of the hosts of a run, a host with a new kernel, and a file that lacks the tables of the facts."""
+    near = replace(machine.read_machine(), host="near", kernel="1.0")
+    newer = replace(near, kernel="2.0")
+    far = replace(near, host="far")
+    database.add_jobs(work / "logs" / "run-000001", "default", [JOB])
+    with database.writing(work) as connection:
+        connection.execute("DROP TABLE machines")
+        connection.execute("DROP TABLE run_machines")
+    for run, hosts in ((1, [near, far]), (2, [near, far]), (3, [newer])):
+        database.add_machines(work / "logs" / f"run-{run:06d}", hosts)
+    expect(
+        "a file with no table of the facts gets it, and each set of facts has one row",
+        rows_of(work, "SELECT host, kernel FROM machines ORDER BY id")
+        == [("near", "1.0"), ("far", "1.0"), ("near", "2.0")],
+    )
+    query = (
+        "SELECT run, names.name, kernel, threads FROM run_machines JOIN names ON names.id = run_machines.host "
+        "JOIN machines ON machines.id = machine ORDER BY run, names.name"
+    )
+    count = near.threads
+    expect(
+        "each run gives the facts of its hosts, and an earlier run keeps the earlier kernel",
+        rows_of(work, query)
+        == [
+            (1, "far", "1.0", count),
+            (1, "near", "1.0", count),
+            (2, "far", "1.0", count),
+            (2, "near", "1.0", count),
+            (3, "near", "2.0", count),
+        ],
+    )
+    joined = "SELECT kernel FROM jobs JOIN run_machines USING (run, host) JOIN machines ON machines.id = machine"
+    expect("a job finds the facts of its host", rows_of(work, joined) == [("1.0",)])
 
 
 def limit_cases(expect: testing.Expect, work: Path) -> None:
@@ -309,7 +346,8 @@ def main(argv: list[str]) -> int:
 
     def in_scratch(expect: testing.Expect) -> None:
         """Run the groups."""
-        for group in (round_cases, job_cases, limit_cases, writer_cases, error_cases, aside_cases, damage_cases):
+        groups = (round_cases, job_cases, machine_cases, limit_cases, writer_cases, error_cases, aside_cases)
+        for group in (*groups, damage_cases):
             with tempfile.TemporaryDirectory(prefix="test-database-") as scratch:
                 group(expect, Path(scratch))
 

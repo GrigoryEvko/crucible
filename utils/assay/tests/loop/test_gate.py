@@ -60,7 +60,7 @@ from assay.core import record as cost_record
 from assay.core import registry as rule_registry
 from assay.guard import counts_file
 from assay.guard.engines.buildsys.parse_builds import RULE as PARSE_RULE
-from assay.loop import affected, database, gate, heavy, memory_use, suite, syntax
+from assay.loop import affected, database, farm_near, gate, heavy, memory_use, suite, syntax
 from assay.loop import cells as cell_command
 from assay.loop import history as loop_history
 from assay.loop import inputs as guard_inputs
@@ -2764,6 +2764,31 @@ def host_use_cases(expect: testing.Expect) -> None:
     )
 
 
+def compile_job_cases(expect: testing.Expect) -> None:
+    """Hold the jobs of the database that the compiles of a round give."""
+    unit = "test/CMakeFiles/test_a.dir/a.cpp.o"
+    compiles = [
+        farm_near.Compile(f"/work/tree/build/{unit}.d", False, True, 1, 2.0, 1.5, 300),
+        farm_near.Compile(f"/work/tree/build/{unit}.d", False, False, 0, 4.0, 3.5, 400),
+        farm_near.Compile(f"/work/tree/build-tsan/{unit}.d", False, True, 0, 6.0, 5.5, 500),
+        farm_near.Compile("/work/tree/build/neg-compile/neg_a/neg_a.o", True, False, 1, 1.0, 0.5, 200),
+    ]
+    jobs = gate.compile_jobs(Path("/work/tree"), compiles, "near", "far")
+    expect(
+        f"each compile gives a job of its configuration with its host and its costs, and a second run its attempt: "
+        f"{jobs}",
+        jobs
+        == {
+            "default": [
+                database.Job(database.COMPILE, unit, "far", 2.0, "exit 1", 1.5, 300, 0),
+                database.Job(database.COMPILE, unit, "near", 4.0, "exit 0", 3.5, 400, 1),
+                database.Job(database.FIXTURE, "neg-compile/neg_a/neg_a.o", "near", 1.0, "exit 1", 0.5, 200, 0),
+            ],
+            "tsan": [database.Job(database.COMPILE, unit, "far", 6.0, "exit 0", 5.5, 500, 0)],
+        },
+    )
+
+
 def parse_builds_cases(expect: testing.Expect) -> None:
     """Hold the step of the parse builds: who parses them, the rule that judges them, and a unit that does not parse."""
     parse_name = "build-syntax-x86-64"
@@ -4417,6 +4442,7 @@ def main(argv: list[str]) -> int:
             cell_write_cases,
             fresh_ledger_cases,
             host_use_cases,
+            compile_job_cases,
             parse_builds_cases,
             changed_tests_cases,
             round_cases,

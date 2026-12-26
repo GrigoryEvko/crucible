@@ -979,6 +979,7 @@ import shutil
 import sys
 import threading
 import time
+from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
@@ -997,7 +998,19 @@ from assay.guard import counts_file
 from assay.guard.engines.buildsys import cell_budgets, reconfigure_noop
 from assay.guard.engines.buildsys.parse_builds import COUNTED_RULES
 from assay.guard.engines.buildsys.parse_builds import RULE as PARSE_RULE
-from assay.loop import affected, balance, database, farm, farm_near, heavy, memory_use, page_cache, suite, tiers
+from assay.loop import (
+    affected,
+    balance,
+    database,
+    farm,
+    farm_near,
+    heavy,
+    machine,
+    memory_use,
+    page_cache,
+    suite,
+    tiers,
+)
 from assay.loop import cells as cell_command
 from assay.loop import history as loop_history
 from assay.loop import inputs as guard_inputs
@@ -2385,6 +2398,28 @@ def build_directory(tree: Path, configuration: Configuration) -> Path:
     return tree / configuration.build
 
 
+def compile_jobs(
+    tree: Path, compiles: Sequence[farm_near.Compile], near: str, far: str
+) -> dict[str, list[database.Job]]:
+    """Return a job of the database for each compile of a round, by the configuration of its build directory.
+
+    `near` and `far` are the names of the hosts.  The name of a job is the path of its output in the build directory.
+    Its result is its exit, because a fixture must fail.  Complexity: linear in the compiles.
+    """
+    vessel = [VESSEL_CONFIGURATION] if VESSEL_CONFIGURATION is not None else []
+    names = {item.build: item.name for item in (*CONFIGURATIONS, *vessel)}
+    attempts: Counter[str] = Counter()
+    found: defaultdict[str, list[database.Job]] = defaultdict(list)
+    for item in compiles:
+        build, _, name = os.path.relpath(item.name, tree).partition(os.sep)
+        kind = database.FIXTURE if item.is_fixture else database.COMPILE
+        host, result, attempt = far if item.is_far else near, f"exit {item.exit_code}", attempts[item.name]
+        job = database.Job(kind, name.removesuffix(".d"), host, item.wall_s, result, item.cpu_s, item.peak_kb, attempt)
+        found[names.get(build, build)].append(job)
+        attempts[item.name] += 1
+    return found
+
+
 def unsettled_lines(tree: Path) -> list[str]:
     """Return the lines of the cells of the allocator whose page faults do not stand in the record of a tree.
 
@@ -2882,16 +2917,17 @@ class Gate:
             check_report.write_line(f"loop land: {text}")
 
         ended: farm.Head = {}
+        host = farm_near.configured_host(self.work)
 
         def keep(counts: farm.Head) -> None:
-            """Keep the counts of the farm, and the table of its samples in the logs of the run."""
+            """Keep the counts of the farm, its compiles, and the table of its samples in the logs of the run."""
             ended.update(counts)
             socket_path = str(self.work / f"{self.tree.name}-{farm_near.SOCKET_NAME}")
             table = farm_near.status_file(socket_path, farm_near.BALANCE_SUFFIX)
             with contextlib.suppress(OSError):
                 shutil.copyfile(table, self.logs / balance.FILE_NAME)
+            self.note_compiles(socket_path, host)
 
-        host = farm_near.configured_host(self.work)
         with farm_near.session(host, self.tree, self.work, say, keep, self.work / lane_lock(self.tree.name)) as handed:
             verdict = self.check_with(candidate, is_retry, handed)
         if "use" not in ended:
@@ -2899,6 +2935,23 @@ class Gate:
         use = balance.Use(**ended["use"])
         say(f"the balance of the hosts: {use.line()}")
         return replace(verdict, host_use=use)
+
+    def note_compiles(self, socket_path: str, far_host: str) -> None:
+        """Write the facts of the hosts of a round and each of its compiles into the database.
+
+        The far host has the name `far_host` when it gave no facts.  An error gives a line and no problem, because
+        these rows decide no verdict.
+        """
+        facts, compiles = farm_near.ended_compiles(socket_path)
+        try:
+            here = machine.read_machine()
+            there = [machine.Machine(**facts)] if facts else []
+            database.add_machines(self.logs, [here, *there])
+            jobs = compile_jobs(self.tree, compiles, here.host, str(facts.get("host", far_host)))
+            for name, rows in jobs.items():
+                database.add_jobs(self.logs, name, rows)
+        except (OSError, TypeError) as error:
+            check_report.write_line(f"loop land: the compiles of the round are not in the database: {error}")
 
     def check_with(self, candidate: Candidate, is_retry: bool, handed: Mapping[str, str]) -> Verdict:
         """Give the warm tree the commit, select the configurations, and run them at the same time (the threads).
@@ -4588,13 +4641,13 @@ class Step:
                 status = statuses.get(name)
                 if status not in (RAN, ctest_reader.TestStatus.FAIL):
                     continue
-                job = database.Job(database.TEST, name, host, seconds, status.value)
+                job = database.Job(database.TEST, name, host, seconds, status.value, attempt=int(is_again))
                 if status is RAN:
                     with contextlib.suppress(cost_record.RecordError):
                         cost = cost_record.read_test(Path(cost_record.test_record_file(build, name))).cost
                         job = replace(job, cpu_seconds=cost.cpu_s, peak_kb=cost.peak_rss_kb)
                 jobs.append(job)
-            database.add_jobs(self.gate.logs, configuration.name, jobs, int(is_again))
+            database.add_jobs(self.gate.logs, configuration.name, jobs)
         except (OSError, ctest_reader.CtestError) as error:
             self.say(f"loop land: {configuration.name}: the times of the tests are not in the database: {error}")
         return []

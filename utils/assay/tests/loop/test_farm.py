@@ -16,12 +16,13 @@ import socket
 import tempfile
 import threading
 from collections.abc import Iterator, Mapping
+from dataclasses import asdict
 from pathlib import Path
 from unittest import mock
 
 from assay.core import jobserver, meter, paths, testing
 from assay.guard.engines.plugin import runner as plugin_runner
-from assay.loop import desk, farm, farm_near, gate, heavy
+from assay.loop import desk, farm, farm_near, gate, heavy, machine
 from assay.readers import sections
 
 # The peak memory in KiB that each compile of a case here gives, and its cost as the desk keeps it: MB and seconds.
@@ -140,6 +141,34 @@ def reply_cases(expect: testing.Expect) -> None:
                 fixture is not None and fixture.exit_code == 3 and fixture.err == b"the error text\n",
             )
         expect(f"the last line gives the counts: {lines[-1]}", '"there": 2' in lines[-1] and '"again": 1' in lines[-1])
+
+
+def record_cases(expect: testing.Expect) -> None:
+    """Hold the record of each compile of a session, and the facts of the far host."""
+    found: list[tuple[farm.Head, list[farm_near.Compile]]] = []
+    with planted_tree() as (tree, work):
+        path = str(work / f"{tree.name}-{farm_near.SOCKET_NAME}")
+
+        def keep(_counts: farm.Head) -> None:
+            """Read the records at the end of the session."""
+            found.append(farm_near.ended_compiles(path))
+
+        with farm_near.session(farm_near.OWN_HOST, tree, work, lambda _: None, keep) as handed:
+            compiled(tree, handed, compile_words(tree, "a.cpp", "a.o"))
+            compiled(tree, handed, compile_words(tree, "bad.cpp", "bad.o"), here_exit=1)
+            compiled(tree, handed, compile_words(tree, "bad.cpp", "bad.o", has_deps=False), True)
+        expect("the end of a session removes the file of its records", farm_near.ended_compiles(path) == ({}, []))
+    facts, compiles = found[0]
+    expect(f"the far host gives its facts: {facts}", facts == asdict(machine.read_machine()))
+    rows = [(os.path.basename(item.name), item.is_fixture, item.is_far, item.exit_code) for item in compiles]
+    expect(
+        f"each compile gives its host and its exit, and one that ran again here gives two records: {rows}",
+        rows
+        == [("a.o", False, True, 0), ("bad.o", False, True, 3), ("bad.o", False, False, 1), ("bad.o", True, True, 3)],
+    )
+    here = next(item for item in compiles if not item.is_far)
+    expect("a compile here gives its cost", (here.cpu_s, here.peak_kb) == (HERE_COST[1], HERE_PEAK_KB))
+    expect("each compile has a wall time", all(item.wall_s > 0 for item in compiles))
 
 
 def input_cases(expect: testing.Expect) -> None:
@@ -496,7 +525,8 @@ def gate_cases(expect: testing.Expect) -> None:
 
 def main(argv: list[str]) -> int:
     """Run each case, and return 0 when each case holds."""
-    inputs = (reply_cases, input_cases, start_cases, error_cases, report_cases, plugin_cases, round_cases, order_cases)
+    replies = (reply_cases, record_cases)
+    inputs = (*replies, input_cases, start_cases, error_cases, report_cases, plugin_cases, round_cases, order_cases)
     # The other cases change the priority of this process, so its case comes first.
     groups = (priority_cases, load_cases, *inputs, preload_cases, place_cases, wait_cases, gate_cases)
     return testing.run(__name__.removeprefix("assay."), argv, groups)

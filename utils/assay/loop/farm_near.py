@@ -14,18 +14,21 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import marshal
 import math
 import os
 import resource
 import shlex
 import subprocess
 import sys
+import time
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import asdict
 from pathlib import Path
+from typing import NamedTuple
 
 from assay.core import meter
-from assay.loop import balance, desk, farm, heavy
+from assay.loop import balance, desk, farm, heavy, machine
 from assay.loop.farm import FarmError, Head
 
 # The folder of the two files that the event loop writes, on a file system in memory (status_file()).
@@ -45,6 +48,10 @@ LOAD_S = 0.25
 HELD_PART = 0.6
 # The end of the name of the file with the samples of the two hosts (the balance).
 BALANCE_SUFFIX = ".balance"
+# The end of the name of the file with each compile of a session and the facts of the far host (ended_compiles()).
+COMPILES_SUFFIX = ".compiles"
+# The last lines of the program that gives the facts of the far host.  The text of assay.loop.machine stands before them.
+FACTS_CALL = "\nimport dataclasses, json\nprint(json.dumps(dataclasses.asdict(read_machine())))\n"
 # The seconds that a check of the inputs of ended compiles waits for more of them (the inputs of many compiles).
 CHECK_S = 0.05
 # The file of the work directory of the gate that names the far host, the name of the socket there, and the first line
@@ -98,6 +105,21 @@ os.environ["MALLOC_ARENA_MAX"] = "2"
 os.environ[{mark!r}] = {tree!r}
 os.execv(sys.executable, [sys.executable, path, "far", {tree!r}, {lock!r}])
 """
+
+
+class Compile(NamedTuple):
+    """One compile of a session.  `name` is that of the desk (farm.job_name()), and `is_far` tells the host that ran it.
+
+    A compile that the far host ran and that ran again here has two of these records.
+    """
+
+    name: str
+    is_fixture: bool
+    is_far: bool
+    exit_code: int
+    wall_s: float
+    cpu_s: float
+    peak_kb: int
 
 
 async def receive(reader: asyncio.StreamReader) -> tuple[Head, bytes]:
@@ -178,6 +200,9 @@ class Near:
         self.compared: dict[str, asyncio.Task[bool]] = {}
         self.counts = {"there": 0, "here": 0, "again": 0}
         self.reasons: dict[str, int] = {}
+        # Each compile that ended, in the sequence of the ends, and the read of the facts of the far host.
+        self.ended: list[Compile] = []
+        self.facts: asyncio.Task[Head] | None = None
         self.writer: asyncio.StreamWriter | None = None
         self.reader: asyncio.StreamReader | None = None
         self.child: asyncio.subprocess.Process | None = None
@@ -242,6 +267,7 @@ class Near:
             raise FarmError(f"{self.host} has a different processor, so its objects can be different")
         self.far_free_mb = int(held["free_mb"])
         self.desk.open_far(int(held["cpus"]), self.far_free_mb, lambda: self.far_free_mb)
+        self.facts = asyncio.create_task(self.far_facts())
         await asyncio.to_thread(self.inputs.load, self.state, str(held.get("token", "")))
         # The tree can still change after these scans, so the first compile of each build waits for one of its own.
         await asyncio.gather(*(self.scans.ask(build) for build in sorted({"", *self.inputs.listed})))
@@ -415,17 +441,48 @@ class Near:
             return None
         cost = head["cost"]
         self.far_free_mb = int(head["free_mb"])
-        self.note(job, int(head["exit"]), cost["peak_rss_kb"], cost["user_s"] + cost["system_s"])
+        self.note(job, True, int(head["exit"]), cost["wall_s"], cost["user_s"] + cost["system_s"], cost["peak_rss_kb"])
         return head, body
 
-    def note(self, job: Head, exit_code: int, peak_kb: int, cpu_s: float) -> None:
-        """Hold the cost of a compile that ended.
+    def note(self, job: Head, is_far: bool, exit_code: int, wall_s: float, cpu_s: float, peak_kb: int) -> None:
+        """Hold the record of a compile that ended, and its cost for the next compile of its unit.
 
         A compile with an error can end early, as each compile of a round that a signal stops does.  So its cost counts
         only when the compile must fail.
         """
-        if exit_code == 0 or job["expects_error"]:
-            self.desk.costs.note(farm.job_name(job), peak_kb, cpu_s)
+        name, is_fixture = farm.job_name(job), bool(job["expects_error"])
+        self.ended.append(Compile(name, is_fixture, is_far, exit_code, wall_s, cpu_s, peak_kb))
+        if exit_code == 0 or is_fixture:
+            self.desk.costs.note(name, peak_kb, cpu_s)
+
+    async def far_facts(self) -> Head:
+        """Return the facts of the far host (assay.loop.machine), or no fact when it gives none in ANSWER_S.
+
+        The program goes to an interpreter through a connection of its own, because the far process answers its
+        questions in sequence.  No verdict reads the facts, so an error gives no line.
+        """
+        pipe = subprocess.PIPE
+        try:
+            code = await asyncio.to_thread(Path(machine.__file__).read_text, encoding="utf-8")
+            child = await asyncio.create_subprocess_exec(*self.shell, "python3 -", stdin=pipe, stdout=pipe)
+        except OSError:
+            return {}
+        try:
+            async with asyncio.timeout(ANSWER_S):
+                given, _ = await child.communicate((code + FACTS_CALL).encode())
+            return dict(json.loads(given))
+        except OSError, TimeoutError, ValueError:
+            return {}
+        finally:
+            if child.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    child.kill()
+                await child.wait()
+
+    async def record(self) -> Head:
+        """Return each compile of the session and the facts of the far host, for the file of ended_compiles()."""
+        facts = await self.facts if self.facts is not None else {}
+        return {"far": facts, "compiles": [tuple(item) for item in self.ended]}
 
     def rescan(self, job: Head) -> None:
         """Let the next compile of the build of a compile wait for a scan, which sends a file that the far host lacks."""
@@ -483,9 +540,11 @@ class Near:
         self.counts["here"] += 1
         writer.write(farm.encoded({"place": "here", "nice": job["nice"]}))
         await writer.drain()
+        start = time.monotonic()
         with contextlib.suppress(asyncio.IncompleteReadError):
             ended, _ = await receive(reader)
-            self.note(job, int(ended["exit"]), int(ended["peak_rss_kb"]), float(ended["cpu_s"]))
+            wall_s = time.monotonic() - start
+            self.note(job, False, int(ended["exit"]), wall_s, float(ended["cpu_s"]), int(ended["peak_rss_kb"]))
 
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """Give one compile its place: run it on the far host, or hold a place here until the compile ends.
@@ -542,6 +601,16 @@ def status_file(socket_path: str, suffix: str) -> Path:
     """
     name = hashlib.sha256(socket_path.encode()).hexdigest()[:16]
     return STATUS_FOLDER / f"crucible-farm-{name}{suffix}"
+
+
+def ended_compiles(socket_path: str) -> tuple[Head, list[Compile]]:
+    """Return the facts of the far host and each compile of the session that ended, or nothing with no file of them."""
+    try:
+        with open(status_file(socket_path, COMPILES_SUFFIX), "rb") as handle:
+            held = marshal.load(handle)
+        return dict(held["far"]), [Compile(*row) for row in held["compiles"]]
+    except OSError, EOFError, ValueError, TypeError, KeyError:
+        return {}, []
 
 
 def scope_words() -> list[str]:
@@ -667,6 +736,8 @@ async def run_near(host: str, tree: str, socket_path: str, lock: str) -> int:
         near.shut("the session ended before the far host took a compile")
     await opening
     await near.close()
+    with contextlib.suppress(OSError):
+        desk.write_marshalled(str(status_file(socket_path, COMPILES_SUFFIX)), await near.record())
     ended = {**near.counts, "problem": near.problem, "reasons": near.reasons, "use": asdict(table.close())}
     print(json.dumps(ended), flush=True)
     with contextlib.suppress(FileNotFoundError):
@@ -732,7 +803,7 @@ def session(
         say(f"{title} ends: {last}")
         with contextlib.suppress(ValueError):
             end(json.loads(last))
-        for suffix in (BALANCE_SUFFIX, LOAD_SUFFIX):
+        for suffix in (BALANCE_SUFFIX, LOAD_SUFFIX, COMPILES_SUFFIX):
             status_file(str(path), suffix).unlink(missing_ok=True)
         for rest in work.glob(f"{path.name}{farm.ALONE_SUFFIX}*"):
             rest.unlink(missing_ok=True)
