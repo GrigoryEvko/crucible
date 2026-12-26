@@ -208,11 +208,14 @@ Vessel
     the three kinds.  A configuration of objects builds the target all
     first (settle_built()), and after that build its lease reserves the
     memory of one test (tests_gb_per_job()), so the slots of its tests are
-    not held at the memory of a compile.  The suite of ALWAYS compiles each
-    fixture, and the compile of a fixture is a part of its test, so the test
-    kind counts it.  On 2026-12-26, a suite of ALWAYS with 128 slots used at
-    most 34 GB and reserved 157 GB, which stopped it at 128 slots.  The run
-    of ALWAYS has the weight ALWAYS_WEIGHT among the leases of the gate (the
+    not held at the memory of a compile.  The most slots of the lease stay
+    fixed from its start, so they come from the memory of a test too
+    (later_gb of leased()).  The suite of ALWAYS compiles each fixture, and
+    the compile of a fixture is a part of its test, so the test kind counts
+    it.  On 2026-12-26, the most slots of ALWAYS came from the memory of a
+    compile.  Its suite then ran at most 128 tests at the same time for 45 s,
+    with 34 GB of 157 GB in use and half of the CPUs idle.  The run of
+    ALWAYS has the weight ALWAYS_WEIGHT among the leases of the gate (the
     weight of assay.loop.heavy).
 
     The vessel builds with the memory of a shard compile, and its lease then
@@ -3126,11 +3129,17 @@ class Step:
 
     @contextlib.contextmanager
     def leased(
-        self, gb_per_job: float = heavy.GB_PER_JOB, is_capped: bool = False, weight: int = 1, is_bounded: bool = True
+        self,
+        gb_per_job: float = heavy.GB_PER_JOB,
+        is_capped: bool = False,
+        weight: int = 1,
+        is_bounded: bool = True,
+        later_gb: float | None = None,
     ) -> Iterator[heavy.Share]:
         """Hold a lease of the slot pool with the slice of the gate times `weight` for the block (the jobserver).
 
         `gb_per_job` is the memory of one job of the lease, and a lease with `is_capped` never grows past its slice.
+        `later_gb` is the memory of one job that the run gives the lease after its build (tests_gb_per_job()).
         `weight` multiplies the fair share of the lease among the leases of the gate (the pool, the memory and the
         weight of assay.loop.heavy).
 
@@ -3159,6 +3168,7 @@ class Step:
                 gb_per_job=gb_per_job,
                 is_capped=is_capped or not self.gate.is_gate_lease,
                 weight=weight,
+                later_gb=later_gb,
             ) as share:
                 if share is None:
                     raise Stopped
@@ -4335,7 +4345,8 @@ class Step:
         gb_per_job = heavy.gb_per_job_of(VESSEL, heavy.BUILD_KINDS) if is_vessel else heavy.gb_per_job_of(name)
         try:
             weight = VESSEL_WEIGHT if is_vessel else ALWAYS_WEIGHT if name == ALWAYS else 1
-            with self.leased(gb_per_job, is_capped=is_vessel, weight=weight, is_bounded=name != ALWAYS) as share:
+            later_gb = None if is_vessel else tests_gb_per_job(name)
+            with self.leased(gb_per_job, is_vessel, weight, is_bounded=name != ALWAYS, later_gb=later_gb) as share:
                 wait_s, lease = round(share.wait_s, 1), share.lease
                 began += share.wait_s
                 kills = self.gate.oom_kills()

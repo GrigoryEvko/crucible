@@ -26,9 +26,10 @@ Pool
     capped too, because its large compiles must not take the memory of a
     quiet host (the vessel of assay.loop.gate).  Each other lease of the
     gate bursts: its most slots are the size of the pool, or the jobs of
-    the memory.  One run of the gate holds main, and each other heavy job
-    waits for it, so it may take the slots that no different lease wants.
-    The lease waits until
+    the memory at the smallest memory of a job that the lease gets
+    (later_gb of leased()).  One run of the gate holds main, and each other
+    heavy job waits for it, so it may take the slots that no different lease
+    wants.  The lease waits until
     one slot is free, and it takes at most START_SLOTS free slots.  It makes
     a jobserver of its burst with one token for each slot less one
     (assay.core.jobserver, the server).  Its job gives MAKEFLAGS of that
@@ -1401,6 +1402,7 @@ def leased(
     is_capped: bool = False,
     weight: int = 1,
     runnable: Reader = runnable_tasks,
+    later_gb: float | None = None,
 ) -> Iterator[Share | None]:
     """Hold a lease with the cap `want` of the pool for the block, and give its share (the pool).
 
@@ -1415,7 +1417,10 @@ def leased(
     is capped too (the vessel of assay.loop.gate).
     `gb_per_job` is the memory of one job of the lease, for its cap and for each growth (the memory).  `weight`
     multiplies the fair share of the lease in its class (the weight).  `runnable` reads the runnable tasks of the host,
-    which limit the start and each growth of the lease (the load).
+    which limit the start and each growth of the lease (the load).  `later_gb` is the memory of one job that the caller
+    gives the lease later (Lease.set_gb_per_job()), such as the memory of a test after a build.  The most slots stay
+    fixed for the life of the lease, because its jobserver has one token for each, so they come from the smaller of
+    the two memories.  Each growth reads the budget with the memory of that time.
 
     Raises:
         jobserver.JobserverError: If the jobserver of the lease cannot be made
@@ -1428,7 +1433,8 @@ def leased(
     started = time.monotonic()
     value = read()
     cap = jobs_for_memory(max(1, min(want, chosen.size)), lambda: value, gb_per_job)
-    burst = cap if is_capped else max(cap, jobs_for_memory(chosen.size, lambda: value, gb_per_job))
+    least_gb = gb_per_job if later_gb is None else min(gb_per_job, later_gb)
+    burst = cap if is_capped else max(cap, jobs_for_memory(chosen.size, lambda: value, least_gb))
     each = f", {gb_per_job:.2f} GB for each job" if gb_per_job != GB_PER_JOB else ""
     if value is None:
         check_report.write_line(f"memory: {MEMORY_FILE} gives no {MEMORY_FIELD}, so the lease keeps {cap} jobs")

@@ -1676,6 +1676,62 @@ def cap_cases(expect: testing.Expect) -> None:
     )
 
 
+def later_memory_cases(expect: testing.Expect) -> None:
+    """Hold the most slots of a lease whose jobs need less memory later (later_gb of leased()).
+
+    The free memory holds 6 jobs of 2 GB, or 24 jobs of 0.5 GB.  The second part takes slots of a planted lease with
+    no thread and no time: before the change of its memory, the budget gives it 6 slots, and after it 24.
+    """
+    build_gb, test_gb = 2.0, 0.5
+    free_gb = heavy.RESERVE_GB + 12.0
+    with tempfile.TemporaryDirectory(prefix="heavy-later-") as work_text:
+        work = Path(work_text)
+
+        def most_jobs(name: str, later_gb: float | None, is_capped: bool) -> int:
+            """Return the most slots of a lease of the gate with a cap of the pool size."""
+
+            def run() -> int:
+                """Hold the lease, and read the jobs of its share."""
+                pool = heavy.Pool(work / name, 64)
+                with heavy.leased(
+                    work,
+                    64,
+                    pool,
+                    reader([free_gb]),
+                    is_gate=True,
+                    gb_per_job=build_gb,
+                    is_capped=is_capped,
+                    later_gb=later_gb,
+                ) as share:
+                    return -1 if share is None else share.jobs
+
+            result, _ = testing.captured(run)
+            return result
+
+        jobs = [most_jobs("none", None, False), most_jobs("later", test_gb, False), most_jobs("capped", test_gb, True)]
+        pool = heavy.Pool(work / "budget", 64, ceiling_gb=free_gb)
+        pool.directory.mkdir()
+        (lease,) = planted_leases(pool, build_gb)
+        try:
+            lease.take_within_budget(64, reader([None]))
+            held = [lease.held]
+            lease.set_gb_per_job(test_gb)
+            lease.take_within_budget(64, reader([None]))
+            held.append(lease.held)
+        finally:
+            lease.close()
+    expect(
+        f"with memory for 6 jobs of {build_gb} GB or 24 jobs of {test_gb} GB, the most slots of a lease come from the "
+        f"smaller memory that it gets later, and a capped lease keeps its cap: {jobs}",
+        jobs == [6, 24, 6],
+    )
+    expect(
+        f"the budget gives such a lease 6 slots while its jobs need {build_gb} GB, and 24 slots after the change: "
+        f"{held}",
+        held == [6, 24],
+    )
+
+
 def held_until(client: jobserver.Client, stop: threading.Event) -> None:
     """Take one slot of a jobserver, and hold it until the stop event."""
     with client.held(stop) as is_held:
@@ -1713,6 +1769,7 @@ def main(argv: list[str]) -> int:
             priority_cases,
             start_cases,
             starved_lease_cases,
+            later_memory_cases,
             load_cases,
             cap_cases,
         ),

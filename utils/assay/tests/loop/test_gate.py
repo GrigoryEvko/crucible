@@ -3224,11 +3224,14 @@ def kind_cases(expect: testing.Expect) -> None:
 
 
 def memory_cases(expect: testing.Expect) -> None:
-    """Hold the jobserver with a small memory: the jobserver and each -j get the jobs that the memory holds.
+    """Hold the jobserver with a small memory: the lease gets the jobs that the memory holds.
 
-    The lease of ALWAYS asks for the 8 jobs of the gate times ALWAYS_WEIGHT.
+    The lease of ALWAYS asks for the 8 jobs of the gate times ALWAYS_WEIGHT.  Its cap comes from the memory of a
+    compile.  Its most slots, which the jobserver and each -j get, come from the memory of a test.
     """
     asked_jobs = 8 * gate.ALWAYS_WEIGHT
+    test_gb = heavy.gb_per_job_of(gate.ALWAYS, heavy.TEST_KINDS)
+    most_jobs = heavy.jobs_for_memory(asked_jobs, lambda: SMALL_MEMORY_GB, test_gb)
     with tempfile.TemporaryDirectory(prefix="gate-memory-") as work_text:
         work = Path(work_text)
         root = work / "repo"
@@ -3243,14 +3246,15 @@ def memory_cases(expect: testing.Expect) -> None:
         words = (build / "words.txt").read_text(encoding="utf-8").splitlines()
         holds = (
             verdict.is_accepted
-            and flags.startswith(f"-j{SMALL_MEMORY_JOBS} --jobserver-auth=fifo:")
-            and words[-1:] == [f"-j {SMALL_MEMORY_JOBS} --all"]
-            and f"memory: available {SMALL_MEMORY_GB:.1f} GB, {SMALL_MEMORY_JOBS} of {asked_jobs} jobs" in printed
+            and most_jobs > SMALL_MEMORY_JOBS
+            and flags.startswith(f"-j{most_jobs} --jobserver-auth=fifo:")
+            and words[-1:] == [f"-j {most_jobs} --all"]
+            and f"GB, {SMALL_MEMORY_JOBS} of {asked_jobs} jobs, {most_jobs} at most" in printed
         )
         label = (
             f"with {SMALL_MEMORY_GB} GB of available memory and 8 jobs of the gate, the lease of ALWAYS asks for "
-            f"{asked_jobs} jobs, and the jobserver and `loop test` get {SMALL_MEMORY_JOBS} jobs: MAKEFLAGS {flags!r} "
-            f"and the words {words[-1:]}"
+            f"{asked_jobs} jobs and gets {SMALL_MEMORY_JOBS} compiles, and the jobserver and `loop test` get the "
+            f"{most_jobs} tests that the memory holds: MAKEFLAGS {flags!r} and the words {words[-1:]}"
         )
         expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
 
