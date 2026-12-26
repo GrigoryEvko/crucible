@@ -239,6 +239,12 @@ Parse builds
     change (the kept reports of assay.loop.syntax), so it parses only what
     changed.
 
+    Only the test guard_parse_builds reads the result of the parse.  So a
+    call parses nothing when `--only` or `--labels` leaves that test out
+    (leaves_parse_builds()).  On 2026-12-26, the run of the base for one red
+    test took 181 s, and the test took 0.5 s of them.  The rest was the
+    configure and the parse of the 1923 units of a parse build.
+
     The tests run beside the parse, and its time goes into the test time of
     the loop history.  On 2026-12-25, a round of the gate with a header of
     the base waited 579 s for the parse before its first test.  parse_parts()
@@ -2381,6 +2387,11 @@ def parse_runs(source_root: Path, jobs: int) -> ParseRuns | None:
     return ParseRuns(commands, is_elsewhere) if commands else None
 
 
+def leaves_parse_builds(decisions: list[Decision]) -> bool:
+    """Tell if --only or --labels leaves out the test that judges the parse builds (the parse builds)."""
+    return any(decision.test.name == PARSE_BUILDS_TEST and decision.kind in LEFT_OUT_KINDS for decision in decisions)
+
+
 def leave_parse_builds(decisions: list[Decision]) -> None:
     """Skip the test that judges the parse builds, because the caller judges them (the parse builds)."""
     for decision in decisions:
@@ -2519,7 +2530,6 @@ def run(build_dir: Path, jobs: int, should_build: bool, run_all: bool, plan_only
                 print(f"loop test: the build failed with exit code {status}.  No test ran.")
                 save_history(recorder, build_dir)
                 return 1
-            parse = None if is_build_only or is_parse_apart else parse_runs(Path(trees.source_root), jobs)
         elif not should_build:
             print("loop test: --no-build: the script does not make sure that each executable is current.")
         if note:
@@ -2534,6 +2544,8 @@ def run(build_dir: Path, jobs: int, should_build: bool, run_all: bool, plan_only
         decisions = planner.decide(tests, run_all, only, is_build_only, unsettled, labels, is_own_only)
         if is_parse_apart:
             leave_parse_builds(decisions)
+        elif should_build and not plan_only and not is_build_only and not leaves_parse_builds(decisions):
+            parse = parse_runs(Path(trees.source_root), jobs)
         unnamed = sum(decision.kind == KIND_UNNAMED for decision in decisions)
         unlabeled = sum(decision.kind == KIND_UNLABELED for decision in decisions)
         build_free = sum(decision.reason == REASON_BUILD_FREE for decision in decisions)
@@ -3988,6 +4000,18 @@ def call_cases(ctest: str, expect: DetailedExpect) -> None:
                    status == 1 and "a unit of a parse build does not parse" in output
                    and "tests selected:" not in output
                    and (fake.build_dir / STATE_DIRECTORY / "state.json").read_bytes() == kept, output)
+        # The same trees with the test that judges the parse builds.  A call then parses only when it selects that test.
+        tests_file = fake.build_dir / "CTestTestfile.cmake"
+        tests_file.write_text(f'{tests_file.read_text()}add_test([=[{PARSE_BUILDS_TEST}]=] "{shutil.which("true")}")\n')
+        names_other, names_judge = Path(directory) / "names-other.txt", Path(directory) / "names-judge.txt"
+        names_other.write_text("exe_named\n")
+        names_judge.write_text(f"exe_named\n{PARSE_BUILDS_TEST}\n")
+        for words, should_parse in ((("--only", str(names_other)), False), (("--labels", "no_such_label"), False),
+                                    (("--only", str(names_judge)), True)):
+            status, output = fake.call(*words, "--all", should_build=True)
+            expect(f"a call parses only when it selects the test of the parse builds: {words[0]}, {should_parse}",
+                   status == int(should_parse)
+                   and ("the script parses the parse build" in output) == should_parse, output)
         shutil.rmtree(parse_build)
 
         cmake.plant(fake.build_dir, cache={"CMAKE_HOME_DIRECTORY": str(fake.source_dir)})
