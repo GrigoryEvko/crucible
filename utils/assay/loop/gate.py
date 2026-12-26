@@ -205,20 +205,22 @@ Vessel
     slot: the largest kind of KIND_GB_PER_JOB of the step that holds it
     (gb_per_job_of(), the memory and the budget of assay.loop.heavy).  A
     lease of `loop test` builds and tests, so it reserves the largest of
-    the three kinds.  A configuration of objects other than ALWAYS builds
-    the target all first (settle_built()), and after that build its lease
-    reserves the memory of one test (tests_gb_per_job()), so the slots of
-    its tests are not held at the memory of a compile.  ALWAYS keeps the
-    largest kind, because its suite compiles each fixture.  The few
-    fixtures of other configurations, such as those of the label
-    vessel_neg, compile within the reserve of the pool, which reads the
-    available memory at each take.  The vessel builds with the memory of a shard compile,
-    and its lease then reserves the memory of a vessel test for the ctest
-    step.  The lease has the weight VESSEL_WEIGHT among the leases of the
-    gate (the weight of assay.loop.heavy).  The weight stays 1, because
-    the shards of four runs at the same time hold much of the memory of the
-    host.  The lease is capped: it never grows past the slice of the gate
-    times VESSEL_WEIGHT (the pool of assay.loop.heavy).
+    the three kinds.  A configuration of objects builds the target all
+    first (settle_built()), and after that build its lease reserves the
+    memory of one test (tests_gb_per_job()), so the slots of its tests are
+    not held at the memory of a compile.  The suite of ALWAYS compiles each
+    fixture, and the compile of a fixture is a part of its test, so the test
+    kind counts it.  On 2026-12-26, a suite of ALWAYS with 128 slots used at
+    most 34 GB and reserved 157 GB, which stopped it at 128 slots.  The run
+    of ALWAYS has the weight ALWAYS_WEIGHT among the leases of the gate (the
+    weight of assay.loop.heavy).
+
+    The vessel builds with the memory of a shard compile, and its lease then
+    reserves the memory of a vessel test for the ctest step.  The lease has
+    the weight VESSEL_WEIGHT among the leases of the gate.  The weight stays
+    1, because the shards of four runs at the same time hold much of the
+    memory of the host.  The lease is capped: it never grows past the slice
+    of the gate times VESSEL_WEIGHT (the pool of assay.loop.heavy).
 
 Careful selection
     The selection reads files of the commit with the code of the gate, which
@@ -1144,6 +1146,10 @@ FRESH_WORD = "--fresh"
 # 2026-11-15.  Each lease reads the available memory one time at its start, so leases that start together each count
 # all of it.  The weight is 1 until the pool holds one memory budget for all leases.
 VESSEL_WEIGHT = 1
+# The weight of the lease of ALWAYS in the slot pool (the weight of assay.loop.heavy).  In a full round of nine
+# configurations on 2026-12-26, its run took 8,203 slot seconds, and each other configuration of objects and the vessel
+# took 496 to 2,115.  With the weight 1, the round then waited 60 s for ALWAYS alone.
+ALWAYS_WEIGHT = 4
 # The rule that configures the build of a configuration of objects again after its first build (the run of a
 # configuration).
 RECONFIGURE_RULE = "reconfigure-noop"
@@ -2327,14 +2333,14 @@ def repair_index(tree: Path) -> None:
 def tests_gb_per_job(name: str) -> float | None:
     """Return the memory of one test job of a configuration after its build of all, in GB, or None (the memory).
 
-    A configuration of objects other than ALWAYS runs its tests after its build of all, so its lease reserves the
-    test kind of KIND_GB_PER_JOB of assay.loop.heavy from then on.  ALWAYS compiles each fixture in its suite, so it
-    keeps the largest kind, and a configuration with no row in KIND_GB_PER_JOB keeps GB_PER_JOB: each gives None.
+    A configuration of objects runs its tests after its build of all, so its lease reserves the test kind of
+    KIND_GB_PER_JOB of assay.loop.heavy from then on.  The tests of ALWAYS hold the compiles of the fixtures.  A
+    configuration with no row in KIND_GB_PER_JOB keeps GB_PER_JOB, and gives None.
 
     Args:
         name: The name of the configuration
     """
-    if name == ALWAYS or name not in heavy.KIND_GB_PER_JOB:
+    if name not in heavy.KIND_GB_PER_JOB:
         return None
     return heavy.gb_per_job_of(name, heavy.TEST_KINDS)
 
@@ -4328,7 +4334,7 @@ class Step:
         is_vessel = run.mode is Mode.VESSEL
         gb_per_job = heavy.gb_per_job_of(VESSEL, heavy.BUILD_KINDS) if is_vessel else heavy.gb_per_job_of(name)
         try:
-            weight = VESSEL_WEIGHT if is_vessel else 1
+            weight = VESSEL_WEIGHT if is_vessel else ALWAYS_WEIGHT if name == ALWAYS else 1
             with self.leased(gb_per_job, is_capped=is_vessel, weight=weight, is_bounded=name != ALWAYS) as share:
                 wait_s, lease = round(share.wait_s, 1), share.lease
                 began += share.wait_s

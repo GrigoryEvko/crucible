@@ -1457,6 +1457,51 @@ def start_cases(expect: testing.Expect) -> None:
         )
 
 
+def starved_lease_cases(expect: testing.Expect) -> None:
+    """Hold the fair share of a gate lease on a host with no room: it grows to its share, and its peers give slots back.
+
+    The pool has 64 slots and a runnable limit of 32, so the leases of the gate share 32 slots.  The late lease has the
+    weight 4 and holds 1 slot.  Two leases of the weight 1 took 20 slots each before it.  The fair shares are 21, 5 and
+    5 slots.  The case calls the pump counts on the markers, with no time.
+    """
+    no_room = -50
+    with tempfile.TemporaryDirectory(prefix="heavy-starved-") as work_text:
+        pool = heavy.Pool(Path(work_text) / "slots", 64, runnable_limit=32)
+        pool.directory.mkdir()
+        late = heavy.Lease(pool, 64, True, weight=4)
+        early, other = (heavy.Lease(pool, 64, True) for _ in range(2))
+        try:
+            for lease, count in ((late, 1), (early, 20), (other, 20)):
+                lease.register()
+                lease.take(count)
+                lease.hungry = True
+                lease.mark()
+            early_demand = early.demand()
+            early_grown = heavy.grown_count(early, early_demand, pool.size, no_room)
+            is_giving = heavy.must_give_back(early, early_demand)
+            given = heavy.pulled_count(early, early_demand, early.held, 0)
+            late_grown = [heavy.grown_count(late, late.demand(), pool.size, no_room)]
+            for count in (15, 5):
+                late.take(count)
+                late.mark()
+                late_grown.append(heavy.grown_count(late, late.demand(), pool.size, no_room))
+            is_giving_after = heavy.must_give_back(early, early.demand())
+        finally:
+            for lease in (late, early, other):
+                lease.close()
+    expect(
+        f"on a host with no room, a gate lease of the weight 4 with 1 slot doubles its slots up to its share of 21 of "
+        f"32 slots, and not past it: it grows by {late_grown} at 1, 16 and 21 slots",
+        late_grown == [1, 5, 0],
+    )
+    expect(
+        f"a gate lease above its share does not grow and gives slots back while the late lease is below its share, and "
+        f"it keeps them after that: it grows by {early_grown}, gives {given} idle tokens, waits for more: {is_giving}, "
+        f"and then: {is_giving_after}",
+        (early_grown, given, is_giving, is_giving_after) == (0, 15, True, False),
+    )
+
+
 def load_cases(expect: testing.Expect) -> None:
     """Hold the load: a lease starts and grows only into the room below the runnable limit of the pool.
 
@@ -1491,7 +1536,7 @@ def load_cases(expect: testing.Expect) -> None:
         try:
             for lease in (growing, peer, other):
                 lease.register()
-                lease.take(4)
+                lease.take(12)
                 lease.hungry = True
                 lease.mark()
             demand = growing.demand()
@@ -1500,9 +1545,10 @@ def load_cases(expect: testing.Expect) -> None:
             for lease in (growing, peer, other):
                 lease.close()
         expect(
-            f"a hungry lease with two hungry peers doubles its 4 slots with no room limit or a large room, takes a "
-            f"third of the room rounded up, and does not grow with no room: {grown} with {demand.hungry} hungry peers",
-            demand.hungry == 2 and grown == [4, 4, 2, 1, 0, 0],
+            f"a hungry lease of the gate above its fair share, with two hungry peers, doubles its 12 slots with no room "
+            f"limit or a large room, takes a third of the room rounded up, and does not grow with no room: {grown} "
+            f"with {demand.hungry} hungry peers",
+            demand.hungry == 2 and grown == [12, 12, 2, 1, 0, 0],
         )
         live = heavy.Pool(work / "live", 8, runnable_limit=8)
         runnable = [20.0]
@@ -1663,6 +1709,7 @@ def main(argv: list[str]) -> int:
             budget_cases,
             priority_cases,
             start_cases,
+            starved_lease_cases,
             load_cases,
             cap_cases,
         ),

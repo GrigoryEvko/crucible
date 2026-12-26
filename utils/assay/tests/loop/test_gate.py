@@ -3209,13 +3209,11 @@ def kind_cases(expect: testing.Expect) -> None:
         name: gate.tests_gb_per_job(name)
         for name in ("default", "release", "release-v3", "tsan", "ubsan-strict", "bench-fuzz", "syntax-x86-64")
     }
-    tested_rows = ("release", "release-v3", "tsan", "ubsan-strict", "bench-fuzz")
+    tested_rows = ("default", "release", "release-v3", "tsan", "ubsan-strict", "bench-fuzz")
     expect(
-        f"after its build of all, a configuration other than ALWAYS reserves its test kind, below its largest kind, "
-        f"while ALWAYS, whose suite compiles each fixture, and a configuration with no row keep their memory: "
-        f"{after_build}",
-        after_build["default"] is None
-        and after_build["syntax-x86-64"] is None
+        f"after its build of all, a configuration of objects reserves its test kind, below its largest kind, and a "
+        f"configuration with no row keeps its memory: {after_build}",
+        after_build["syntax-x86-64"] is None
         and all(
             (value := after_build[name]) is not None
             and rounds_up(value, heavy.KIND_GB_PER_JOB[name]["test"])
@@ -3226,7 +3224,11 @@ def kind_cases(expect: testing.Expect) -> None:
 
 
 def memory_cases(expect: testing.Expect) -> None:
-    """Hold the jobserver with a small memory: the jobserver and each -j get the jobs that the memory holds."""
+    """Hold the jobserver with a small memory: the jobserver and each -j get the jobs that the memory holds.
+
+    The lease of ALWAYS asks for the 8 jobs of the gate times ALWAYS_WEIGHT.
+    """
+    asked_jobs = 8 * gate.ALWAYS_WEIGHT
     with tempfile.TemporaryDirectory(prefix="gate-memory-") as work_text:
         work = Path(work_text)
         root = work / "repo"
@@ -3243,11 +3245,12 @@ def memory_cases(expect: testing.Expect) -> None:
             verdict.is_accepted
             and flags.startswith(f"-j{SMALL_MEMORY_JOBS} --jobserver-auth=fifo:")
             and words[-1:] == [f"-j {SMALL_MEMORY_JOBS} --all"]
-            and f"memory: available {SMALL_MEMORY_GB:.1f} GB, {SMALL_MEMORY_JOBS} of 8 jobs" in printed
+            and f"memory: available {SMALL_MEMORY_GB:.1f} GB, {SMALL_MEMORY_JOBS} of {asked_jobs} jobs" in printed
         )
         label = (
-            f"with {SMALL_MEMORY_GB} GB of available memory and 8 jobs of the gate, the jobserver and `loop test` get "
-            f"{SMALL_MEMORY_JOBS} jobs: MAKEFLAGS {flags!r} and the words {words[-1:]}"
+            f"with {SMALL_MEMORY_GB} GB of available memory and 8 jobs of the gate, the lease of ALWAYS asks for "
+            f"{asked_jobs} jobs, and the jobserver and `loop test` get {SMALL_MEMORY_JOBS} jobs: MAKEFLAGS {flags!r} "
+            f"and the words {words[-1:]}"
         )
         expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
 
