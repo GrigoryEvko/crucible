@@ -155,6 +155,7 @@ class Near:
         near = desk.Seats(proc.DEFAULT_JOBS, int(near_mb * desk.PEAK_PART), near_spare_mb, desk.paced(read_mb))
         self.far_free_mb = 0
         self.desk = desk.Desk(near, desk.Costs(socket_path + COSTS_SUFFIX))
+        self.starved = heavy.Starved()
         near.other_tasks = desk.paced(self.other_work)
         # A test gives OWN_HOST in place of a host.  The far process then runs on this host, with a tree of its own.
         is_own = host == OWN_HOST
@@ -262,9 +263,10 @@ class Near:
     def other_work(self) -> float:
         """Return the tasks of the near host that can run and are no compiles of the desk (the other work of the desk).
 
-        While a step of tests waits for slots, and the far host takes compiles, the count has no bound.
+        While a step of tests waits for slots, and the far host takes compiles, the count has no bound.  An ask that
+        just began is no wait (heavy.Starved).
         """
-        if self.desk.far.count and heavy.has_waiting_tests(heavy.host_pool()):
+        if self.desk.far.count and self.starved.is_any(heavy.asking_tests(heavy.host_pool())):
             return math.inf
         # A compile that waits for the disk or for memory is no runnable task, so the difference can be below zero.
         return max(0.0, (heavy.runnable_tasks() or 0.0) - self.desk.near.running)

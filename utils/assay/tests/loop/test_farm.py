@@ -445,9 +445,13 @@ def load_cases(expect: testing.Expect) -> None:
             near.desk.near.running = 9
             expect("compiles that wait for the disk do not give the host more places", near.other_work() == 0.0)
             near.desk.near.running = 0
-            with mock.patch.object(heavy, "has_waiting_tests", lambda _pool: True):
+            clock = [0.0]
+            near.starved = heavy.Starved(lambda: clock[0])
+            with mock.patch.object(heavy, "asking_tests", lambda _pool: {"a.lease": 2}):
                 expect("tests that wait take no place from the only host", near.other_work() == 7.0)
                 near.desk.open_far(4, 4000, lambda: 4000.0)
+                expect("an ask that just began takes no place either", near.other_work() == 7.0)
+                clock[0] = heavy.STARVED_S
                 expect("with a far host, they take each place but the least part", near.other_work() == math.inf)
                 near.desk.near.running = max(1, near.desk.near.count // 16)
                 expect("the host then takes no other compile", not near.desk.near.has_place())

@@ -60,6 +60,9 @@ Other work
     assay.loop.farm_near).  In a different round of that day, four such steps had 1 to 48 slots for 80 s beside 200
     compiles.  The far host then had no work for the last 80 s of the round, and the near host still ran the tests.
 
+    A step that asks for one more slot and gets it does not wait.  At the end of a round, some small steps ask by turns.
+    With each ask as a wait, 200 CPUs of the near host had no work for 14 s beside 430 compiles (heavy.Starved).
+
 Queues
     The compiles wait in four queues: the small and the large ones, and for each size the ones that must stay on the
     near host.  A free place looks only at the first compile of each queue.  So a start or an end costs the same with

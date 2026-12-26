@@ -44,7 +44,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import IO
 from unittest import mock
@@ -1238,6 +1238,33 @@ def planted_leases(pool: heavy.Pool, *gb_per_job: float) -> list[heavy.Lease]:
     return leases
 
 
+def starved_cases(expect: testing.Expect) -> None:
+    """Hold the asks of steps of tests over some moments, with a planted clock: only a long ask with no slot is a wait."""
+    clock = [0.0]
+
+    def answers(moments: Sequence[Mapping[str, int]]) -> list[bool]:
+        """Return the answer for each moment, one second apart."""
+        starved = heavy.Starved(lambda: clock[0])
+        found = []
+        for asks in moments:
+            found.append(starved.is_any(asks))
+            clock[0] += 1.0
+        return found
+
+    long = int(heavy.STARVED_S)
+    expect(
+        "an ask with no slot is a wait from STARVED_S on", answers([{"a": 4}] * (long + 1)) == [False] * long + [True]
+    )
+    turns = [{"a": 2}, {"b": 2}] * long
+    expect("steps that ask by turns do not wait", not any(answers(turns)))
+    grows = [{"a": used} for used in range(2 * long)]
+    expect("a step that gets a slot after each ask does not wait", not any(answers(grows)))
+    falls = [{"a": used} for used in range(long, -1, -1)]
+    expect("a step that asks while its slots go back to others waits", answers(falls)[-1])
+    paused = [*[{"a": 4}] * long, {}, *[{"a": 4}] * long]
+    expect("an ask that ended starts a new time", not any(answers(paused)))
+
+
 def budget_cases(expect: testing.Expect) -> None:
     """Hold the budget: the reservations of the pool stay at most its ceiling less RESERVE_GB, and a growth fits in the
     free memory.
@@ -1308,17 +1335,17 @@ def budget_cases(expect: testing.Expect) -> None:
         )
         mixed = heavy.Pool(work / "mixed", 128)
         mixed.directory.mkdir()
-        waits = [heavy.has_waiting_tests(mixed)]
+        asks = [list(heavy.asking_tests(mixed).values())]
         build, tests = planted_leases(mixed, heavy.PLACED_GB_PER_JOB, 0.61)
         for is_hungry in (True, False):
             tests.hungry = is_hungry
             tests.mark()
-            waits.append(heavy.has_waiting_tests(mixed))
+            asks.append(list(heavy.asking_tests(mixed).values()))
         build.close()
         tests.close()
         expect(
-            f"a step of tests that waits for slots shows, and a build that waits does not: {waits}",
-            waits == [False, True, False],
+            f"a step of tests that asks for slots shows with its used slots, and a build that asks does not: {asks}",
+            asks == [[], [tests.used], []],
         )
         beside = heavy.Pool(work / "beside", 128, ceiling_gb=100.0)
         beside.directory.mkdir()
@@ -1951,6 +1978,7 @@ def main(argv: list[str]) -> int:
             busy_share_cases,
             gate_first_cases,
             budget_cases,
+            starved_cases,
             priority_cases,
             start_cases,
             starved_lease_cases,
