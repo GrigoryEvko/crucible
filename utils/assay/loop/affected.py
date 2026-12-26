@@ -911,6 +911,11 @@ def has_label(test: ctest_reader.TestEntry, labels: re.Pattern[str]) -> bool:
     return any(labels.fullmatch(label) for label in test.words_of(LABELS_PROPERTY))
 
 
+def is_labeled(test: ctest_reader.TestEntry, labels: re.Pattern[str] | None) -> bool:
+    """Tell if --labels keeps a test: one of its labels matches, it checks the build, or the call has no --labels."""
+    return labels is None or has_label(test, labels) or checks_the_build(test)
+
+
 def checks_the_build(test: ctest_reader.TestEntry) -> bool:
     """Tell if the command of a test gives BUILD_DIR_OPTION after the launcher prefix (the option --labels).
 
@@ -1652,7 +1657,7 @@ class Planner:
             is_unsettled = test.name in unsettled and is_fixture(test.command)
             if only is not None and test.name not in only and not is_unsettled:
                 return Decision(test, KIND_UNNAMED, REASON_UNNAMED, is_skipped=True)
-            if labels is not None and not has_label(test, labels) and not checks_the_build(test):
+            if not is_labeled(test, labels):
                 return Decision(test, KIND_UNLABELED, REASON_UNLABELED, is_skipped=True)
             return None
 
@@ -2524,7 +2529,8 @@ def run(build_dir: Path, jobs: int, should_build: bool, run_all: bool, plan_only
         if is_build_only:
             shutil.rmtree(build_dir / cost_record.FIXTURE_DIRECTORY, ignore_errors=True)
         unsettled = unsettled_fixtures(build_dir, Path(trees.source_root), tests) if only is not None else frozenset()
-        planner.read_ahead(tuple(test for test in tests if only is None or test.name in only))
+        planner.read_ahead(tuple(test for test in tests
+                                 if (only is None or test.name in only) and is_labeled(test, labels)))
         decisions = planner.decide(tests, run_all, only, is_build_only, unsettled, labels, is_own_only)
         if is_parse_apart:
             leave_parse_builds(decisions)
@@ -2897,10 +2903,16 @@ def labels_cases(fake: GuardFake, expect: Callable[[str, bool, str], None]) -> N
     """Check --labels on the fake tree: the plan, the checks that read the build, and the record of a skipped test."""
     fake.ran()
     ran, output = fake.ran("--labels", "no_such_label", "--all")
+    checks = {"guard_alpha", "guard_beta", "guard_gamma", "guard_delta"}
     expect("--labels with no matching label prints the plan, runs each check that reads the build also with --all, "
            "and skips the witness and the self-test as unlabeled",
-           ran == {"guard_alpha", "guard_beta", "guard_gamma", "guard_delta"} and f"{KIND_UNLABELED}:" in output,
-           output)
+           ran == checks and f"{KIND_UNLABELED}:" in output, output)
+    words = [str(fake.build_dir), "--no-build", "--plan", "--labels", "no_such_label"]
+    with mock.patch.object(Planner, "read_ahead") as read_ahead:
+        status, output = testing.captured(lambda: main(words))
+    first_read = [{test.name for test in call.args[0]} for call in read_ahead.call_args_list]
+    expect("a call reads the files of no test that --labels leaves out", status == 0 and first_read == [checks],
+           f"{status} {first_read} {output}")
     ran, output = fake.ran()
     expect("a test that --labels skipped keeps its record, so a call with no option and no change does not run it",
            not ran & {"guard_alpha_witness", "selftest_fakegroup"}, output)
