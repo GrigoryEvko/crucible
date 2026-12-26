@@ -54,7 +54,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 
-from child_runner import problems_of_child, run_children
+from child_runner import problems_of_child, run_children, words_of_code
 
 # The child: the setup and the body of run() of one kind, then one session that
 # runs the body until the Vigil replays or the iterations end.  run() gives a
@@ -327,8 +327,9 @@ def main() -> int:
 
     cases = {name: case for name, case in CASES.items()
              if name != "mkldnn" or torch.backends.mkldnn.is_available()}
-    children = run_children(CHILD.format(setup=case.setup, body=case.body, iterations=case.iterations)
-                            for case in cases.values())
+    children = run_children(
+        words_of_code(CHILD.format(setup=case.setup, body=case.body, iterations=case.iterations))
+        for case in cases.values())
     problems = [line for (name, case), child in zip(cases.items(), children, strict=True)
                 for line in problems_of(name, case, child)]
     for line in problems:

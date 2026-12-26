@@ -27,20 +27,24 @@ CHILD_SECONDS = 600
 CHILDREN_AT_ONCE = 16
 
 
-def run_child(code: str) -> subprocess.CompletedProcess[str] | None:
-    """Run CODE in a child interpreter with the vessel directory, and give its result, or None after a timeout."""
+def words_of_code(code: str) -> list[str]:
+    """Give the arguments of an interpreter that runs CODE with the vessel directory as its first argument."""
+    return ["-c", code, str(VESSEL_DIRECTORY)]
+
+
+def run_child(words: Sequence[str]) -> subprocess.CompletedProcess[str] | None:
+    """Run a child interpreter with the arguments WORDS, and give its result, or None after a timeout."""
     try:
-        return subprocess.run([sys.executable, "-E", "-B", "-c", code, str(VESSEL_DIRECTORY)],
-                              env=dict(os.environ), capture_output=True, text=True, timeout=CHILD_SECONDS,
-                              check=False)
+        return subprocess.run([sys.executable, "-E", "-B", *words], env=dict(os.environ), capture_output=True,
+                              text=True, timeout=CHILD_SECONDS, check=False)
     except subprocess.TimeoutExpired:
         return None
 
 
-def run_children(codes: Iterable[str]) -> list[subprocess.CompletedProcess[str] | None]:
-    """Run each code in a child of its own, and give the results in the order of the codes (run_child)."""
+def run_children(commands: Iterable[Sequence[str]]) -> list[subprocess.CompletedProcess[str] | None]:
+    """Run a child for the arguments of each command, and give the results in the order of the commands (run_child)."""
     with ThreadPoolExecutor(CHILDREN_AT_ONCE) as runners:
-        return list(runners.map(run_child, codes))
+        return list(runners.map(run_child, commands))
 
 
 def problems_of_child(name: str, child: subprocess.CompletedProcess[str] | None, markers: Sequence[str]) -> list[str]:
@@ -66,7 +70,7 @@ def judge_children(test: str, cases: Iterable[tuple[str, str, Sequence[str]]]) -
         0 when no child has a problem, else 1
     """
     listed = list(cases)
-    children = run_children(code for _, code, _ in listed)
+    children = run_children(words_of_code(code) for _, code, _ in listed)
     problems = [line for (name, _, markers), child in zip(listed, children, strict=True)
                 for line in problems_of_child(name, child, markers)]
     for line in problems:
