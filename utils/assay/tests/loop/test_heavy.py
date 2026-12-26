@@ -92,13 +92,14 @@ pathlib.Path(sys.argv[1]).write_text(f"{os.getpid()}\\n")
 if signal.sigtimedwait({signal.SIGINT}, 100) is not None:
     pathlib.Path(sys.argv[2]).touch()
 """
-# A process that holds a lease of 4 jobs of a planted pool, writes the count of its slots to a file, and waits.
+# A process that holds a lease of 4 jobs of a planted pool, writes the count of its slots to a file, and waits.  The
+# newline ends the count, so a reader knows a file that holds no full count yet.
 HOLDER = """import pathlib, sys, time
 sys.path.insert(0, sys.argv[1])
 from assay.loop import heavy
 pool = heavy.Pool(pathlib.Path(sys.argv[2]), int(sys.argv[3]))
 with heavy.leased(pathlib.Path(sys.argv[4]), 4, pool, lambda: 1e6) as share:
-    pathlib.Path(sys.argv[5]).write_text(str(share.lease.held))
+    pathlib.Path(sys.argv[5]).write_text(f"{share.lease.held}\\n")
     time.sleep(60)
 """
 
@@ -870,7 +871,9 @@ def kill_cases(expect: testing.Expect) -> None:
         words = [str(paths.REPO_ROOT / "utils"), str(pool.directory), str(pool.size), str(root), str(marker)]
         command = proc.Command([sys.executable, "-S", "-B", "-c", HOLDER, *words], timeout_s=proc.QUICK_S)
         running = proc.start(command)
-        is_ready = testing.wait_until(marker.is_file, limit_s=20.0)
+        is_ready = testing.wait_until(
+            lambda: marker.is_file() and marker.read_text(encoding="ascii").endswith("\n"), limit_s=20.0
+        )
         held = int(marker.read_text(encoding="ascii")) if is_ready else -1
         locked = locked_slots(pool)
         os.kill(running.pid, signal.SIGKILL)
