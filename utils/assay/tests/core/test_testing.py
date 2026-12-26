@@ -5,6 +5,7 @@ line.  Exit 0 when each case holds, else 1.
 """
 
 import contextlib
+import functools
 import io
 import os
 import sys
@@ -38,6 +39,11 @@ def fails(expect: testing.Expect) -> None:
     expect("a planted case that does not hold", False)
 
 
+def named_group(name: str, expect: testing.Expect) -> None:
+    """A planted group whose one case holds and has the name of the group."""
+    expect(name, True)
+
+
 def run_cases(expect: testing.Expect) -> None:
     """Check the lines and the status of a run."""
     status, out, err = captured([], [holds, holds])
@@ -59,8 +65,17 @@ def run_cases(expect: testing.Expect) -> None:
     status, out, err = captured(["--extra"], [holds])
     expect(
         "an argument gives USAGE, writes the usage to the standard error and runs no group",
-        status == ExitCode.USAGE and not out and err == "usage: guard selftest tests.planted\n",
+        status == ExitCode.USAGE
+        and not out
+        and err == "usage: guard selftest tests.planted [--part K/N], with 0 <= K < N <= 1\n",
     )
+    planted = [functools.partial(named_group, name) for name in "abcde"]
+    outs = [captured(["--part", f"{part}/2"], planted)[1].split() for part in range(2)]
+    names = [[word for word in out if word in "abcde"] for out in outs]
+    expect(f"each group is in one part: {names}", names == [["a", "c", "e"], ["b", "d"]])
+    refused = (["--part"], ["--part", "2/2"], ["--part", "0/6"], ["--part", "0/0"], ["--part", "x/2"], ["--part", "1"])
+    statuses = [captured(words, planted)[0] for words in refused]
+    expect("a part that is not valid gives USAGE, and so does one with no group", set(statuses) == {ExitCode.USAGE})
     status, out, err = captured([], [])
     expect("a run with no group returns OK", status == ExitCode.OK and out == "tests.planted: each case holds.\n")
 

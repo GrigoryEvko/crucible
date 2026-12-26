@@ -33,9 +33,14 @@ The groups at the same time
 
 The status
     run() returns ExitCode.OK when each case holds, and ExitCode.FINDINGS when
-    a case does not hold.  A test module takes no argument.  A call with an
-    argument writes the usage to the standard error and returns
-    ExitCode.USAGE.
+    a case does not hold.  A call with an argument other than --part writes
+    the usage to the standard error and returns ExitCode.USAGE.
+
+The parts
+    With `--part K/N`, run() runs only the groups whose position modulo N is
+    K.  Then ctest can run the parts of a long test at the same time.  N is
+    at most the count of the groups, so each part has a group, and each
+    group is in one part.  test/CMakeLists.txt registers each part.
 
 The temporary directory of a lock case
     A case of the heavy lock or of the gate plants a lock root in a
@@ -259,6 +264,16 @@ def forked_failures(groups: Sequence[Group], makeflags: str) -> int:
     return failures
 
 
+def groups_of(argv: Sequence[str], groups: Sequence[Group]) -> Sequence[Group] | None:
+    """Return the groups that the words of a command line select (the parts), or None for words that are not valid."""
+    if not argv:
+        return groups
+    index, _, count = argv[-1].partition("/")
+    if len(argv) != 2 or argv[0] != "--part" or not (index.isdecimal() and count.isdecimal()):
+        return None
+    return groups[int(index) :: int(count)] if int(index) < int(count) <= len(groups) else None
+
+
 def run(module: str, argv: Sequence[str], groups: Sequence[Group], *, is_lock_test: bool = False) -> ExitCode:
     """Run each group of cases of one test module (the cases), and return its status (the status).
 
@@ -272,9 +287,13 @@ def run(module: str, argv: Sequence[str], groups: Sequence[Group], *, is_lock_te
         is_lock_test: True for a module whose cases plant lock roots in temporary directories (the temporary
             directory of a lock case)
     """
-    if argv:
-        check_report.write_line(f"usage: guard selftest {module}", is_error=True)
+    selected = groups_of(argv, groups)
+    if selected is None:
+        check_report.write_line(
+            f"usage: guard selftest {module} [--part K/N], with 0 <= K < N <= {len(groups)}", is_error=True
+        )
         return ExitCode.USAGE
+    groups = selected
     temporary = Path(tempfile.gettempdir())
     if is_lock_test and not is_outside_repository(temporary):
         check_report.write_line(
