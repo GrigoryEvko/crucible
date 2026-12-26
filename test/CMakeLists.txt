@@ -6483,7 +6483,7 @@ foreach(_assay_test core.test_rows core.test_registry core.test_ledger core.test
         loop.derive.test_mint_inventory loop.derive.test_row_hashes loop.test_inputs loop.test_syntax
         loop.test_heavy loop.test_heal loop.test_tiers loop.test_plan loop.test_readset
         loop.test_preflight loop.test_merge loop.test_memory_use loop.test_page_cache
-        loop.test_audit loop.test_desk
+        loop.test_audit loop.test_farm loop.test_farm_far loop.test_desk loop.test_balance
         loop.test_suite
         loop.test_levels
         loop.test_cells
