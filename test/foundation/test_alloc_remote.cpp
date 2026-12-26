@@ -283,9 +283,13 @@ void envelope_fills_the_bin_with_no_bitmap_work(TestRunnerCtx const& test) {
     pass(test, "  envelope_fills_the_bin_with_no_bitmap_work: PASSED\n");
 }
 
-// The words of a full envelope, and two full envelopes and one of 10 words.
+// The words of a full envelope and of a part of one, and the words of two full
+// envelopes and one part.  A heap that took its kFreeClaims envelopes posts no
+// envelope with fewer than kFewWords words.  The freeing thread can adopt such a heap
+// from an earlier test: on one CPU, the 63 freeing threads run one after the other in
+// one heap.  So the part has kFewWords words, and each heap posts it.
 constexpr std::size_t kFullWords = alloc::kEnvelopeBlocks.raw();
-constexpr std::size_t kPartWords = 10;
+constexpr std::size_t kPartWords = alloc::kFewWords.raw();
 constexpr std::size_t kThreeEnvelopes = 2 * kFullWords + kPartWords;
 
 // The refills that the census counts for one refill of a class with a waiting
