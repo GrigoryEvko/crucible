@@ -412,6 +412,7 @@ def tmpdir_project_cases(expect: testing.Expect) -> None:
             f'crucible_script_test(NAME planted_kept COMMAND "{sys.executable}" -c "" KEEP_TMPDIR)\n'
             'set_tests_properties(planted_kept PROPERTIES ENVIRONMENT_MODIFICATION "TMPDIR=set:/planted")\n'
             f'crucible_script_test(NAME planted_plain COMMAND "{sys.executable}" -c "")\n'
+            f'crucible_script_test(NAME planted_heap COMMAND "{sys.executable}" -c "" KEPT_HEAP)\n'
         ),
         "unflagged": (
             f'crucible_script_test(NAME planted_unflagged COMMAND "{sys.executable}" -c "")\n'
@@ -435,9 +436,13 @@ def tmpdir_project_cases(expect: testing.Expect) -> None:
         expect(
             "a script test with KEEP_TMPDIR and a TMPDIR of its property gets --tmpdir keep, and a test with neither "
             "gets no --tmpdir",
-            set(tests) == {"planted_kept", "planted_plain"}
+            set(tests) == {"planted_kept", "planted_plain", "planted_heap"}
             and "--tmpdir" in tests["planted_kept"].command
             and "--tmpdir" not in tests["planted_plain"].command,
+        )
+        expect(
+            "only a script test with KEPT_HEAP gets --heap kept",
+            {name for name, test in tests.items() if "--heap" in test.command} == {"planted_heap"},
         )
         expect(
             "the configure stops at a script test whose property sets TMPDIR with no KEEP_TMPDIR, and names the test",

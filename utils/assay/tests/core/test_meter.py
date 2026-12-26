@@ -9,6 +9,7 @@ case holds, else 1.
 import os
 import sys
 from collections.abc import Callable, Sequence
+from unittest import mock
 
 from assay.core import meter, testing
 
@@ -147,6 +148,27 @@ def crowded_cases(expect: testing.Expect) -> None:
     )
 
 
+def heap_cases(expect: testing.Expect) -> None:
+    """Check the heap of a compiler process on a host with the allocator and on a host without it."""
+    with mock.patch.object(meter, "ALLOCATOR", os.devnull):
+        preloaded = meter.compiler_environment({"HOME": "/planted"})
+        own = meter.compiler_environment({meter.PRELOAD_ENV: "own.so"})
+    expect(
+        "a host with the allocator preloads it with its settings, and the other variables stay",
+        preloaded
+        == {
+            "HOME": "/planted",
+            meter.TUNABLES_ENV: meter.HUGE_HEAP,
+            meter.PRELOAD_ENV: os.devnull,
+            meter.ALLOCATOR_ENV: meter.ALLOCATOR_SETTINGS,
+        },
+    )
+    expect("a library that the caller preloads stays", own[meter.PRELOAD_ENV] == "own.so")
+    with mock.patch.object(meter, "ALLOCATOR", "/planted/no-such-library.so"):
+        plain = meter.compiler_environment({})
+    expect("a host with no allocator uses glibc with huge pages", plain == {meter.TUNABLES_ENV: meter.HUGE_HEAP})
+
+
 def main(argv: list[str]) -> int:
     """Run each case, and write one line for each."""
-    return testing.run(__name__.removeprefix("assay."), argv, (record_cases, stable_cases, crowded_cases))
+    return testing.run(__name__.removeprefix("assay."), argv, (record_cases, stable_cases, crowded_cases, heap_cases))

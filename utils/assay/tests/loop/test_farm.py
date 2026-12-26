@@ -101,6 +101,18 @@ def compiled(
         return place.reply
 
 
+def preload_cases(expect: testing.Expect) -> None:
+    """Hold the library that a compile preloads: the hosts must have the same one, as for the compiler."""
+    maps = Path("/proc/self/maps").read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+    libc = next(line.split()[-1] for line in maps if "/libc.so" in line)
+    with planted_tree() as (tree, work), farm_near.session(farm_near.OWN_HOST, tree, work, lambda _: None) as handed:
+        words = compile_words(tree, "a.cpp", "a.o")
+        known = compiled(tree, {**handed, meter.PRELOAD_ENV: libc}, words)
+        unknown = compiled(tree, {**handed, meter.PRELOAD_ENV: str(work / "none.so")}, words)
+    expect("a compile that preloads a library of the two hosts goes to the far host", known is not None)
+    expect("a compile that preloads a library that the hosts cannot compare runs here", unknown is None)
+
+
 def reply_cases(expect: testing.Expect) -> None:
     """Hold the files, the texts, the exit and the cost of a far compile, with and without a dependency file."""
     with planted_tree() as (tree, work):
@@ -482,5 +494,5 @@ def main(argv: list[str]) -> int:
     """Run each case, and return 0 when each case holds."""
     inputs = (reply_cases, input_cases, start_cases, error_cases, report_cases, plugin_cases, round_cases, order_cases)
     # The other cases change the priority of this process, so its case comes first.
-    groups = (priority_cases, load_cases, *inputs, place_cases, wait_cases, gate_cases)
+    groups = (priority_cases, load_cases, *inputs, preload_cases, place_cases, wait_cases, gate_cases)
     return testing.run(__name__.removeprefix("assay."), argv, groups)

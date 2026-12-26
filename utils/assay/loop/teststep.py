@@ -156,6 +156,19 @@ The scratch of a test
     TMPDIR of its run as the reserved argument --crucible-temporary-directory
     too (the reserved arguments).
 
+The heap of a test
+    With the option --heap kept, the test gets KEPT_HEAP as the settings of
+    glibc.  Its heap then has huge pages, and glibc keeps the large blocks
+    that the test frees.  PyTorch takes each tensor from glibc.  With the
+    preset settings, a block of more than 128 KiB can be a mapping of its
+    own, and each tensor then costs a mapping, a page fault for each 4 KiB
+    and an unmap.  The configure gives the option to the tests of the PyTorch
+    vessel (KEPT_HEAP of cmake/TestLauncher.cmake).  The settings change no
+    result.  A program with the allocator of Crucible or of a sanitizer takes
+    nothing from the heap of glibc, so the option does not help it.  Each
+    other test runs with no settings of glibc, because the clean environment
+    holds none.
+
 The reserved arguments
     The launcher puts the reserved arguments of include/fixy/os/Args.h at the
     end of the command of a test whose program is an ELF file that the build
@@ -436,11 +449,18 @@ TEMPORARY_DIRECTORY_ARGUMENT = "--crucible-temporary-directory="
 HEAP_PAD_ARGUMENT = "--crucible-heap-pad="
 ELF_MAGIC = b"\x7fELF"
 SEARCH_PATH = "PATH"
-# The options before the command, each with one value, the one value of --trace (the read set), and the one value of
-# --tmpdir (the scratch of a test).
-OPTIONS = ("--build-dir", "--name", "--emulator-words", "--tmpdir", "--trace", "--x86-level")
+# The options before the command, each with one value, the one value of --trace (the read set), the one value of
+# --tmpdir (the scratch of a test), and the one value of --heap (the heap of a test).
+OPTIONS = ("--build-dir", "--name", "--emulator-words", "--heap", "--tmpdir", "--trace", "--x86-level")
 TRACE_NEVER = "never"
 TMPDIR_KEEP = "keep"
+HEAP_KEPT = "kept"
+# The settings of glibc for a test with --heap kept: huge pages, no mapping of its own for a block of less than 1 GiB,
+# and a top of the heap that grows by 64 MiB and goes back to the kernel only from 4 GiB (the heap of a test).
+KEPT_HEAP = (
+    f"{cost_meter.HUGE_HEAP}:glibc.malloc.mmap_threshold=1073741824:glibc.malloc.trim_threshold=4294967296:"
+    "glibc.malloc.top_pad=67108864"
+)
 # The directory of the test groups of the subcommand selftest of the master guard, relative to the root (the read set).
 TEST_GROUPS = "utils/assay/tests"
 # The end of the path of the master, and the subcommand that this module is.  A test command can name the master of
@@ -452,8 +472,8 @@ GUARD_MASTER = "utils/bin/guard"
 MASTERS = (GUARD_MASTER, MASTER, "utils/bin/setup")
 PACKAGE = "assay"
 USAGE = (
-    "usage: loop test-step [--build-dir BUILD] [--name NAME] [--emulator-words N] [--tmpdir keep] [--trace never] "
-    "[--x86-level LEVEL[,LEVEL]...] [EMULATOR [EMULATOR_ARG]...] PROGRAM [ARG]... | guard selftest "
+    "usage: loop test-step [--build-dir BUILD] [--name NAME] [--emulator-words N] [--heap kept] [--tmpdir keep] "
+    "[--trace never] [--x86-level LEVEL[,LEVEL]...] [EMULATOR [EMULATOR_ARG]...] PROGRAM [ARG]... | guard selftest "
     "tests.loop.test_teststep"
 )
 # The characters of a test name: the characters of a writer key of utils/assay/core/report.py, which the test of this
@@ -770,13 +790,14 @@ def is_test_name(name: str) -> bool:
 class Options:
     """The options of the command line: each one is None when the command line does not give it."""
 
-    __slots__ = ("build_dir", "emulator_words", "name", "tmpdir", "trace", "x86_level")
+    __slots__ = ("build_dir", "emulator_words", "heap", "name", "tmpdir", "trace", "x86_level")
 
     def __init__(self) -> None:
         """Start with no option."""
         self.build_dir: str | None = None
         self.name: str | None = None
         self.emulator_words: str | None = None
+        self.heap: str | None = None
         self.tmpdir: str | None = None
         self.trace: str | None = None
         self.x86_level: str | None = None
@@ -1152,7 +1173,7 @@ def main(argv: list[str]) -> int:
     """Run the test of the command line, and end as it ended.
 
     Args:
-        argv: [--build-dir BUILD] [--name NAME] [--emulator-words N] [--tmpdir keep] [--trace never]
+        argv: [--build-dir BUILD] [--name NAME] [--emulator-words N] [--heap kept] [--tmpdir keep] [--trace never]
             [--x86-level LEVELS] [EMULATOR...] PROGRAM [ARG]...
 
     Returns:
@@ -1164,6 +1185,7 @@ def main(argv: list[str]) -> int:
     name = "" if parsed is None else parsed[0].name or os.path.basename(program_word)
     trace = None if parsed is None else parsed[0].trace
     tmpdir = None if parsed is None else parsed[0].tmpdir
+    heap = None if parsed is None else parsed[0].heap
     # The condition stays in the if, so the checker of the types reads parsed and program_at as set after it.
     if (
         parsed is None
@@ -1171,6 +1193,7 @@ def main(argv: list[str]) -> int:
         or not is_test_name(name)
         or trace not in (None, TRACE_NEVER)
         or tmpdir not in (None, TMPDIR_KEEP)
+        or heap not in (None, HEAP_KEPT)
     ):
         if parsed is None:
             problem = ""
@@ -1183,6 +1206,8 @@ def main(argv: list[str]) -> int:
             problem = f"--trace takes the value {TRACE_NEVER}, and it got {trace!r}.  "
         elif tmpdir not in (None, TMPDIR_KEEP):
             problem = f"--tmpdir takes the value {TMPDIR_KEEP}, and it got {tmpdir!r}.  "
+        elif heap not in (None, HEAP_KEPT):
+            problem = f"--heap takes the value {HEAP_KEPT}, and it got {heap!r}.  "
         else:
             problem = (
                 f"the test name {name!r} is not a word of letters, digits, '_', '.' and '-' that starts with a "
@@ -1220,6 +1245,8 @@ def main(argv: list[str]) -> int:
     os.environ.clear()
     os.environ.update(clean)
     os.environ[LAUNCHED_ENV] = name
+    if options.heap == HEAP_KEPT:
+        os.environ[cost_meter.TUNABLES_ENV] = KEPT_HEAP
     if makeflags:
         os.environ[cost_meter.TEST_JOBSERVER_ENV] = makeflags
     os.environ.update(handed)

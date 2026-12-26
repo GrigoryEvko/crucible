@@ -1301,7 +1301,7 @@ set(CRUCIBLE_FIXTURE_TEMPLATE fixture_template_crucible)
 # count of checks, so each part runs one check.  Exit 3 reports a skip when
 # the compiler cannot run, or when the host cannot give the condition of each
 # check of the part, for example an instruction counter.
-set(FIXTURE_STORE_SELF_TEST_PARTS 38)
+set(FIXTURE_STORE_SELF_TEST_PARTS 39)
 math(EXPR fixture_store_last_part "${FIXTURE_STORE_SELF_TEST_PARTS} - 1")
 foreach(part RANGE ${fixture_store_last_part})
   crucible_script_test(NAME fixture_store_self_test_${part}
@@ -6218,9 +6218,14 @@ if(NOT "${TORCH_DIR}" STREQUAL "")
   file(GLOB _vessel_tests CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/vessel/torch/test_*.py")
   foreach(_vessel_test IN LISTS _vessel_tests)
     get_filename_component(_vessel_stem "${_vessel_test}" NAME_WE)
+    # test_default_tunables measures the preset settings of glibc, so it takes no other heap.
+    set(_vessel_heap KEPT_HEAP)
+    if(_vessel_stem STREQUAL "test_default_tunables")
+      set(_vessel_heap "")
+    endif()
     crucible_script_test(NAME vessel_${_vessel_stem}
       COMMAND ${CRUCIBLE_VESSEL_PYTHON} -E -B ${_vessel_test}
-      WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/vessel/torch)
+      WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/vessel/torch ${_vessel_heap})
     set_tests_properties(vessel_${_vessel_stem} PROPERTIES LABELS vessel TIMEOUT 1800
       ENVIRONMENT "CRUCIBLE_BUILD_DIR=${CMAKE_BINARY_DIR}")
     if(_vessel_blocker)

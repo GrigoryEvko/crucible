@@ -1099,8 +1099,9 @@ def run_compile(argv: list[str], directory: Path, env: Mapping[str, str]) -> Com
 
     meter = _cost_meter_module()
     meter.limit_cpu(compile_step.COMPILE_CPU_LIMIT_S)
+    environment = meter.compiler_environment(env)
     # With no farm, the block gives no reply at once, and the compile runs here.
-    with farm.placed(argv, str(directory), dict(env), compile_step.COMPILE_CPU_LIMIT_S, expects_error=True) as place:
+    with farm.placed(argv, str(directory), environment, compile_step.COMPILE_CPU_LIMIT_S, expects_error=True) as place:
         reply = place.reply
         if reply is not None:
             cost = reply.cost
@@ -1109,7 +1110,7 @@ def run_compile(argv: list[str], directory: Path, env: Mapping[str, str]) -> Com
         counter = meter.open_instruction_counter()
         before = resource.getrusage(resource.RUSAGE_CHILDREN)
         try:
-            done = proc.run(proc.Command(argv, timeout_s=proc.BUILD_S, cwd=directory, env=dict(env)))
+            done = proc.run(proc.Command(argv, timeout_s=proc.BUILD_S, cwd=directory, env=environment))
         except BaseException:
             if counter is not None:
                 os.close(counter)

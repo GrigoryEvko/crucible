@@ -533,6 +533,21 @@ class Planted:
         pad = test_launcher.HEAP_PAD_ENV
         status, _ = self.launch_script("planted_heap_pad", "sh", "-c", f'test -z "${{{pad}+set}}"', **{pad: "4080"})
         expect("the test gets no heap pad variable, because the launcher gives the pad as an argument", status == 0)
+        tunables = cost_meter.TUNABLES_ENV
+        status, _ = self.launch_script(
+            "planted_plain_heap", "sh", "-c", f'test -z "${{{tunables}+set}}"', **{tunables: "glibc.malloc.perturb=1"}
+        )
+        expect("a test gets no settings of glibc, also when the launcher has some", status == 0)
+        kept = ("--heap", test_launcher.HEAP_KEPT)
+        status, _ = self.launch_script(
+            "planted_kept_heap", *kept, "sh", "-c", f'test "${tunables}" = "{test_launcher.KEPT_HEAP}"'
+        )
+        expect("with --heap kept, the test gets the settings of the kept heap", status == 0)
+        status, err = self.launch_script("planted_other_heap", "--heap", "other", "true")
+        expect(
+            "--heap with a value other than kept is a usage error that names the value",
+            status == 2 and "--heap takes the value kept, and it got 'other'" in err,
+        )
 
     def reserved_cases(self, expect: testing.Expect) -> None:
         """Check the reserved arguments at the end of the command of a test that the build made, and of no other."""

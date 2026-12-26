@@ -14,8 +14,9 @@ Equal hosts
     The far host has the tree of the near host at the same path, the same compilers at the same paths and the same
     system headers.  So the command gives the same bytes on each host.  The far process compares a digest of the
     system headers (HEADERS) with that of the near process.  The near process also sends the digest of each program
-    of the compiler before the first compile that uses it (compiler_paths()).  When a digest is different, the far
-    host gets no compile.
+    of the compiler before the first compile that uses it (compiler_paths()), and the digest of the library that the
+    environment of a compile preloads, such as its allocator.  When a digest is different, the far host gets no
+    compile.
 
 Equal inputs
     The near process holds the size and the change times of each file that it sent (Inputs.sent), and the number of

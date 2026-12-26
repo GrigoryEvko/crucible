@@ -162,7 +162,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from assay.core import cache, jobserver, paths, proc
+from assay.core import cache, jobserver, meter, paths, proc
 from assay.core import configuration as build_config
 from assay.core import report as check_report
 from assay.guard.engines.plugin import runner as plugin_runner
@@ -545,13 +545,14 @@ def parse_unit(unit: Unit, words: list[str], key: str, report_dir: Path) -> Pars
     started_mark = report_dir / STARTED_FILE
     started_mark.write_bytes(b"")
     started_ns = started_mark.stat().st_mtime_ns
-    with farm.placed(words, unit.directory, dict(os.environ), int(PARSE_TIMEOUT_S)) as place:
+    environment = meter.compiler_environment(os.environ)
+    with farm.placed(words, unit.directory, environment, int(PARSE_TIMEOUT_S)) as place:
         if place.reply is not None:
             cost = place.reply.cost
             cpu_s = float(cost["user_s"]) + float(cost["system_s"])
             parsed = Parsed(unit, place.reply.exit_code, cpu_s, place.reply.err.decode("utf-8", "replace"))
         else:
-            parsed, peak_kb = parse_here(unit, words)
+            parsed, peak_kb = parse_here(unit, words, environment)
             place.note(parsed.exit, peak_kb, parsed.cpu_s)
     if parsed.exit == 0 and not paths.listing(report_dir, reports):
         return replace(parsed, exit=1, errors=f"the parse exits 0, and the plugin wrote no report into {report_dir}")
@@ -561,7 +562,7 @@ def parse_unit(unit: Unit, words: list[str], key: str, report_dir: Path) -> Pars
     return parsed
 
 
-def parse_here(unit: Unit, words: list[str]) -> tuple[Parsed, int]:
+def parse_here(unit: Unit, words: list[str], environment: dict[str, str]) -> tuple[Parsed, int]:
     """Run the parse of one unit on this host, and give its result and its peak memory in KiB."""
     try:
         done = proc.run(
@@ -569,6 +570,7 @@ def parse_here(unit: Unit, words: list[str]) -> tuple[Parsed, int]:
                 words,
                 timeout_s=PARSE_TIMEOUT_S,
                 cwd=unit.directory,
+                env=environment,
                 stdout=proc.Output.DISCARD,
                 stderr=proc.Output.CAPTURE,
             )

@@ -17,15 +17,16 @@ from pathlib import Path
 from unittest import mock
 
 from assay.core import configuration as build_config
-from assay.core import jobserver, testing
+from assay.core import jobserver, meter, testing
 from assay.guard.engines.plugin import runner as plugin_runner
 from assay.loop import farm, syntax
 from assay.readers import cmake, compdb, ninja, sections
 
 # A compiler that writes one report file into the directory of its plugin argument out=, and a dependency file with
-# the source when the words give -MF.  It exits 3 for a unit named bad.cpp, and it exits 0 with no file for quiet.cpp.
+# the source when the words give -MF.  It exits 3 for a unit named bad.cpp, with its settings of glibc on standard error,
+# and it exits 0 with no file for quiet.cpp.
 FAKE_COMPILER = """
-import pathlib, sys
+import os, pathlib, sys
 if "quiet.cpp" in sys.argv:
     sys.exit(0)
 out= next(word.split("=", 1)[1] for word in sys.argv if word.startswith("-fplugin-arg-crucible_quarantine-out="))
@@ -34,7 +35,9 @@ pathlib.Path(out).mkdir(parents=True, exist_ok=True)
 if "-MF" in sys.argv:
     source = next(word for word in sys.argv if word.endswith(".cpp"))
     pathlib.Path(sys.argv[sys.argv.index("-MF") + 1]).write_text(f"a.o: {source}\\n", encoding="utf-8")
-sys.exit(3 if "bad.cpp" in sys.argv else 0)
+if "bad.cpp" in sys.argv:
+    sys.stderr.write(f"heap {os.environ.get('GLIBC_TUNABLES')}\\n")
+    sys.exit(3)
 """
 
 
@@ -215,6 +218,7 @@ def unit_cases(expect: testing.Expect) -> None:
             and not (bad_dir / syntax.KEY_FILE).exists()
             and not syntax.is_kept(bad, bad_dir, bad_key, {}),
         )
+        expect(f"a parse gets a heap with huge pages: {failed.errors!r}", failed.errors == f"heap {meter.HUGE_HEAP}\n")
         quiet = syntax.Unit(build / "t.dir" / "quiet.cpp.o", "s1", (compiler, "-c", "quiet.cpp"), str(scratch))
         quiet_dir = sections.report_directory(build, quiet.object_path)
         quiet_dir.mkdir(parents=True)
@@ -240,10 +244,12 @@ def far_cases(expect: testing.Expect) -> None:
     """Hold a parse that the farm runs on the second host: its exit, its text and its CPU time are those of the reply."""
     place = farm.Place()
     cost = {"user_s": 1.5, "system_s": 0.5}
+    heaps: set[str | None] = set()
 
     @contextlib.contextmanager
-    def placed(*_words: object) -> Iterator[farm.Place]:
-        """Give the planted place."""
+    def placed(_words: list[str], _folder: str, environment: dict[str, str], _limit_s: int) -> Iterator[farm.Place]:
+        """Give the planted place, and keep the settings of glibc of the parse."""
+        heaps.add(environment.get(meter.TUNABLES_ENV))
         yield place
 
     with (
@@ -263,6 +269,7 @@ def far_cases(expect: testing.Expect) -> None:
         (failed.exit, failed.errors, failed.cpu_s) == (3, "an error of the far host\n", 2.0),
     )
     expect("a far parse that exits 0 with no report gets no stamp", without.exit != 0 and not is_stamped)
+    expect(f"a far parse gets a heap with huge pages: {heaps}", heaps == {meter.HUGE_HEAP})
 
 
 # A cmake that builds the input target as a configure after a change of the plugin does.  After --build, it writes the

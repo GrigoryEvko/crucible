@@ -24,6 +24,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import asdict
 from pathlib import Path
 
+from assay.core import meter
 from assay.loop import balance, desk, farm, heavy
 from assay.loop.farm import FarmError, Head
 
@@ -366,13 +367,17 @@ class Near:
             self.compared[path] = asyncio.create_task(compare())
         return await asyncio.shield(self.compared[path])
 
-    async def is_known(self, command: list[str], directory: str) -> bool:
-        """Tell if the compiler of a command and each include folder outside the tree are the same on the two hosts."""
+    async def is_known(self, command: list[str], directory: str, preloaded: str) -> bool:
+        """Tell if the files outside the tree that a compile reads are the same on the two hosts.
+
+        They are the compiler, each include folder outside the tree, and the library that the environment preloads.
+        """
         driver = command[0]
         if driver not in self.compilers:
             self.compilers[driver] = asyncio.create_task(asyncio.to_thread(farm.compiler_paths, driver))
         folders = [path for path in farm.include_folders(command, directory) if self.is_outside(path)]
-        paths = [*await asyncio.shield(self.compilers[driver]), *folders]
+        libraries = [preloaded] if preloaded else []
+        paths = [*await asyncio.shield(self.compilers[driver]), *folders, *libraries]
         return all(await asyncio.gather(*(self.is_equal(path) for path in dict.fromkeys(paths))))
 
     def is_outside(self, path: str) -> bool:
@@ -396,7 +401,7 @@ class Near:
         if not build:
             self.refuse("the directory of the compile is not in a build")
             return None
-        if not await self.is_known(command, directory):
+        if not await self.is_known(command, directory, dict(job["environment"]).get(meter.PRELOAD_ENV, "")):
             self.refuse(f"the hosts have different files of {os.path.basename(command[0])} or of an include folder")
             return None
         if build not in self.builds or not farm.word_after(command, "-MF") or self.inputs.is_behind(build):

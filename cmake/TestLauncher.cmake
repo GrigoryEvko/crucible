@@ -34,7 +34,7 @@ set(CRUCIBLE_CHECK_WARNINGS_DIR "${CMAKE_BINARY_DIR}/check-warnings")
 file(REMOVE "${CMAKE_BINARY_DIR}/CTestCustom.cmake")
 
 # crucible_script_test(NAME <name> COMMAND <program> [<arg>...] [CONFIGURATIONS <config>...]
-#                      [WORKING_DIRECTORY <dir>] [COMMAND_EXPAND_LISTS] [TRACE never] [KEEP_TMPDIR])
+#                      [WORKING_DIRECTORY <dir>] [COMMAND_EXPAND_LISTS] [TRACE never] [KEEP_TMPDIR] [KEPT_HEAP])
 #
 # Register a script test, with the arguments of add_test(), and put the test
 # launcher with the name of the test in front of its command.  With no python3,
@@ -44,14 +44,17 @@ file(REMOVE "${CMAKE_BINARY_DIR}/CTestCustom.cmake")
 # Only a test that needs a listener of seccomp of its own takes it.
 # KEEP_TMPDIR gives the launcher the option --tmpdir keep, for a test whose
 # property sets TMPDIR (the TMPDIR of a property below).
+# KEPT_HEAP gives the launcher the option --heap kept, for a program that
+# takes many large blocks from the heap of glibc, such as PyTorch
+# (utils/assay/loop/teststep.py, the heap of a test).
 #
 # On x86_64, a command that names the file of a target ($<TARGET_FILE:NAME>)
 # gives the launcher --x86-level with the need of each such target, so the
 # launcher skips the test on a host below the need (the need of a test of
 # cmake/TestLevel.cmake).  The value starts with v1, so it is never empty.
 function(crucible_script_test)
-  cmake_parse_arguments(PARSE_ARGV 0 _script "COMMAND_EXPAND_LISTS;KEEP_TMPDIR" "NAME;WORKING_DIRECTORY;TRACE"
-                        "COMMAND;CONFIGURATIONS")
+  cmake_parse_arguments(PARSE_ARGV 0 _script "COMMAND_EXPAND_LISTS;KEEP_TMPDIR;KEPT_HEAP"
+                        "NAME;WORKING_DIRECTORY;TRACE" "COMMAND;CONFIGURATIONS")
   if(NOT _script_NAME OR NOT _script_COMMAND OR _script_UNPARSED_ARGUMENTS OR _script_KEYWORDS_MISSING_VALUES)
     message(FATAL_ERROR "crucible_script_test() takes NAME <name> COMMAND <program> [<arg>...] and the other "
                         "keywords of add_test(), and it got: ${ARGV}")
@@ -79,6 +82,9 @@ function(crucible_script_test)
     if(_script_KEEP_TMPDIR)
       list(APPEND _script_launcher --tmpdir keep)
       set_property(GLOBAL APPEND PROPERTY _CRUCIBLE_KEEP_TMPDIR_SCRIPT_TESTS "${_script_NAME}")
+    endif()
+    if(_script_KEPT_HEAP)
+      list(APPEND _script_launcher --heap kept)
     endif()
     string(REGEX MATCHALL "\\$<TARGET_FILE:[A-Za-z0-9_.+-]+>" _script_files "${_script_COMMAND}")
     if(_script_files AND CRUCIBLE_TEST_LEVELS)

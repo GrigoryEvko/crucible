@@ -335,6 +335,16 @@ INEXACT_COUNT = "-"
 # The words of one line of the file of the counts: the count of a compiler run and its exit (a compile through ccache).
 COUNT_LINE_WORDS = 2
 CCACHE_PREFIX_ENV = "CCACHE_PREFIX"
+# The variable of the settings of glibc, and the setting that asks the kernel for huge pages for the heap of a process
+# (compiler_environment()).
+TUNABLES_ENV = "GLIBC_TUNABLES"
+HUGE_HEAP = "glibc.malloc.hugetlb=1"
+# The allocator of a compiler process on a host that has it, its variable, and its settings: huge pages, and no return
+# of a freed page to the kernel (compiler_environment()).
+PRELOAD_ENV = "LD_PRELOAD"
+ALLOCATOR = "/usr/lib64/libjemalloc.so.2"
+ALLOCATOR_ENV = "MALLOC_CONF"
+ALLOCATOR_SETTINGS = "thp:always,metadata_thp:always,dirty_decay_ms:-1,muzzy_decay_ms:-1"
 # The variable that names the socket of the farm (SOCKET_ENV of assay.loop.farm).  This module reads it before it
 # imports that module, because most compiles have no farm.
 FARM_ENV = "CRUCIBLE_FARM"
@@ -725,6 +735,26 @@ def measure_self(exit_code: int, start: OwnStart) -> Measurement:
                        time.time(), None, instructions)
 
 
+def compiler_environment(environment: Mapping[str, str]) -> dict[str, str]:
+    """Return the environment of a compiler process: the given one, with the fastest heap of this host.
+
+    A compile of the tree takes hundreds of megabytes from its heap and frees them only at its end.  With huge pages,
+    it has fewer page faults and TLB misses.  On 2026-12-26, eight compiles of the gate took 0.967 of their time on
+    ALLOCATOR and 0.974 on glibc with HUGE_HEAP, and each object had the same bytes.  A host with no ALLOCATOR uses
+    glibc.  A variable that the environment already holds stays.
+
+    Args:
+        environment: The environment of the caller
+
+    Returns:
+        A copy of the environment with the settings of the heap
+    """
+    heap = {TUNABLES_ENV: HUGE_HEAP}
+    if os.path.exists(ALLOCATOR):
+        heap |= {PRELOAD_ENV: ALLOCATOR, ALLOCATOR_ENV: ALLOCATOR_SETTINGS}
+    return {**heap, **environment}
+
+
 def compiler_meter_environment(environment: dict[str, str], count_path: str) -> dict[str, str] | None:
     """Return the environment of a ccache call that counts its compiler run, or None when the call cannot count it.
 
@@ -793,18 +823,19 @@ def measure_placed(command: list[str]) -> Measurement:
     Raises:
         OSError: If the command cannot start here
     """
+    environment = compiler_environment(os.environ)
     if not os.environ.get(FARM_ENV):
-        return measure(command, None, None, count_instructions=True)
+        return measure(command, environment, None, count_instructions=True)
     import resource
 
     from assay.loop import farm
 
     soft, _ = resource.getrlimit(resource.RLIMIT_CPU)
     limit = None if soft == resource.RLIM_INFINITY else soft
-    with farm.placed(command, os.getcwd(), dict(os.environ), limit) as place:
+    with farm.placed(command, os.getcwd(), environment, limit) as place:
         reply = place.reply
         if reply is None:
-            here = measure(command, None, None, count_instructions=True)
+            here = measure(command, environment, None, count_instructions=True)
             place.note(here.exit_code, here.peak_rss_kb, here.cpu_s)
             return here
     for descriptor, text in ((1, reply.out), (2, reply.err)):

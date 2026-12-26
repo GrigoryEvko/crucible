@@ -601,6 +601,22 @@ class StoreTest:
                     f"the next run compiles again, and it does not give the internal compiler error from the store: "
                     f"{second[0]} {second[3]}")
 
+    def check_compiler_heap(self) -> None:
+        """The compile of a fixture gets a heap with huge pages, as each compile of the build does.
+
+        The driver also asks the compiler for its search paths, so the wrapper writes only the setting of a compile.
+        """
+        from assay.core import meter
+
+        written = self.root / "heap.txt"
+        self.plant_compiler("heap.sh", f'#!/bin/sh\ncase " $* " in *" -c "*) echo "$GLIBC_TUNABLES" > "{written}";; '
+                                       f'esac\nexec "{self.cxx}" "$@"\n')
+        compiled = self.run("neg_convert", *CONVERT)
+        held = written.read_text().strip() if written.is_file() else ""
+        self.expect(compiled[0] == 0 and held == meter.HUGE_HEAP,
+                    f"the compile of a fixture has the settings {meter.HUGE_HEAP} of glibc: it has {held!r}, and the "
+                    f"fixture gives {compiled[0]}")
+
     def check_cpu_limit(self) -> None:
         """The compile of a fixture runs with the CPU limit of a compile of the build (COMPILE_CPU_LIMIT_S).
 
@@ -1601,6 +1617,7 @@ CHECKS: tuple[Callable[[StoreTest], None], ...] = (
     StoreTest.check_identity_change,
     StoreTest.check_missing_log,
     StoreTest.check_internal_compiler_error,
+    StoreTest.check_compiler_heap,
     StoreTest.check_cpu_limit,
     StoreTest.check_killed_compiler,
     StoreTest.check_store_off,

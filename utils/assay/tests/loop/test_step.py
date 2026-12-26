@@ -128,6 +128,8 @@ if mode == "workkill":
 if mode == "limit":
     soft, hard = resource.getrlimit(resource.RLIMIT_CPU)
     sys.stdout.write(f"tool cpu limit {soft} {hard}\\n")
+if mode == "heap":
+    sys.stdout.write(f"tool heap {os.environ.get('GLIBC_TUNABLES')}\\n")
 if mode == "spin":
     spin = "import time\\nstop = time.process_time() + 20\\nwhile time.process_time() < stop:\\n    pass\\n"
     def limit_spinner():
@@ -1007,6 +1009,27 @@ def run_cpu_limit(bench: Bench, verdicts: Verdicts) -> None:
     )
 
 
+def run_compiler_heap(bench: Bench, verdicts: Verdicts) -> None:
+    """The settings of glibc of a compiler run: huge pages, on the direct path and behind ccache, and none for a link."""
+    bench.table(QUIET)
+    bench.env.pop(cost_meter.TUNABLES_ENV, None)
+    huge = f"tool heap {cost_meter.HUGE_HEAP}\n".encode()
+    direct = bench.launch(bench.tool, PLANTED_MODE="heap")
+    verdicts.expect("a direct compile gets a heap with huge pages", direct.exit == 0 and huge in direct.stdout)
+    missed = bench.launch([*bench.ccache, *bench.tool], PLANTED_MODE="heap")
+    verdicts.expect(
+        "the compiler run of a ccache miss gets a heap with huge pages", missed.exit == 0 and huge in missed.stdout
+    )
+    linked = bench.launch(bench.tool, link=True, PLANTED_MODE="heap")
+    verdicts.expect("a link gets no settings of glibc", linked.exit == 0 and b"tool heap None\n" in linked.stdout)
+    own = "glibc.malloc.hugetlb=0"
+    chosen = bench.launch(bench.tool, variables={cost_meter.TUNABLES_ENV: own}, PLANTED_MODE="heap")
+    verdicts.expect(
+        "a compile keeps the settings of glibc of the caller",
+        chosen.exit == 0 and f"tool heap {own}\n".encode() in chosen.stdout,
+    )
+
+
 def run_step_limit(verdicts: Verdicts) -> None:
     """judge() of the launcher at the hard stop of each step, with planted measurements of a step that ran long.
 
@@ -1429,6 +1452,7 @@ def main(argv: list[str]) -> int:
         run_store_order,
         run_memory_ledger,
         run_cpu_limit,
+        run_compiler_heap,
         run_ci_memory,
         run_link,
         run_interrupt,
