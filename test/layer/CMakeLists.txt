@@ -585,19 +585,13 @@ target_include_directories(layer_admitted_flag_matrix PRIVATE "${CMAKE_CURRENT_S
 # A fixture compiles against the root of the foundation layer, as a
 # foundation header would, and the test passes when the compiler refuses it
 # for the named reason.
+crucible_fixture_template(fixture_template_layer crucible_dialect)
+target_include_directories(fixture_template_layer PRIVATE "${_layer_roots}/foundation")
+set(CRUCIBLE_FIXTURE_TEMPLATE fixture_template_layer)
 function(layer_neg_compile_test name)
-  add_executable(${name} EXCLUDE_FROM_ALL ${name}.cpp)
-  target_link_libraries(${name} PRIVATE crucible_dialect)
-  target_include_directories(${name} PRIVATE "${_layer_roots}/foundation")
-  add_test(NAME ${name}
-    COMMAND python3 -S ${CMAKE_SOURCE_DIR}/utils/bin/loop fixture
-            --warnings-dir ${CRUCIBLE_CHECK_WARNINGS_DIR}
-            ${CMAKE_BINARY_DIR}
-            ${CMAKE_CURRENT_SOURCE_DIR}/${name}.cpp
-            ${name}
-            ${ARGN})
+  math(EXPR _written "${ARGC} - 1")
+  crucible_add_fixture(${name} "${CMAKE_CURRENT_SOURCE_DIR}/${name}.cpp" ${_written} ${ARGN})
   set_tests_properties(${name} PROPERTIES LABELS "layer_neg")
-  set_property(GLOBAL APPEND PROPERTY CRUCIBLE_NEG_FIXTURE_TESTS ${name})
 endfunction()
 
 layer_neg_compile_test(neg_layer_foundation_includes_fixy

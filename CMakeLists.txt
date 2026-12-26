@@ -1459,6 +1459,7 @@ endif()
 # source property comes last on the compile line, so its limit wins.  No unit
 # takes such a property.
 include(cmake/Guards.cmake)
+include(cmake/NegativeFixtures.cmake)
 set(CRUCIBLE_CONSTEXPR_OPS_LIMIT 33554432)
 
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")

@@ -44,45 +44,15 @@ function(fixy_parted_test name parts)
   endforeach()
 endfunction()
 
-# Negative-compile fixtures for the fixy layer.  Same contract as
-# foundation_neg_compile_test in test/foundation/CMakeLists.txt: at least
-# two regexes (reason + project token), every regex required, strict
-# single-error mode on.  The label is fixy_neg.
+# Negative-compile fixtures for the fixy layer (cmake/NegativeFixtures.cmake).
+# The driver requires every regex, and the strict mode permits one error only.
+# The label is fixy_neg.
+crucible_fixture_template(fixture_template_fixy fixy)
+set(CRUCIBLE_FIXTURE_TEMPLATE fixture_template_fixy)
+cmake_language(DEFER CALL crucible_label_strict_fixtures fixy_neg)
 function(fixy_neg_compile_test name)
-  set(_diags ${ARGN})
-  list(LENGTH _diags _count)
-  if(_count LESS 2)
-    message(FATAL_ERROR
-      "fixy_neg_compile_test(${name}): two required-diagnostic "
-      "regexes are the minimum (the reason and the project token); got ${_count}")
-  endif()
-  # CMake counts brackets when it splits a list, so a regex carrying an
-  # unbalanced `[` swallows the separator and the regex written after it.
-  # The merged regex then matches nothing and the fixture fails for a
-  # reason that names no defect.  ARGC counts what the caller wrote, and
-  # the list length counts what survived, so the two disagree exactly
-  # when a merge happened.
   math(EXPR _written "${ARGC} - 1")
-  if(NOT _count EQUAL _written)
-    message(FATAL_ERROR
-      "fixy_neg_compile_test(${name}): ${_written} regexes were written and "
-      "${_count} survived. An unbalanced `[` in one of them swallowed the list "
-      "separator and merged it with the next. Balance the bracket, or match it "
-      "with `.`")
-  endif()
-  add_executable(${name} EXCLUDE_FROM_ALL neg/${name}.cpp)
-  target_link_libraries(${name} PRIVATE fixy)
-  add_test(NAME ${name}
-    COMMAND python3 -S ${CMAKE_SOURCE_DIR}/utils/bin/loop fixture
-            --warnings-dir ${CRUCIBLE_CHECK_WARNINGS_DIR}
-            ${CMAKE_BINARY_DIR}
-            ${CMAKE_CURRENT_SOURCE_DIR}/neg/${name}.cpp
-            ${name}
-            ${_diags})
-  set_tests_properties(${name} PROPERTIES
-    LABELS "fixy_neg"
-    ENVIRONMENT "CRUCIBLE_NEG_STRICT_SINGLE_ERROR=1")
-  set_property(GLOBAL APPEND PROPERTY CRUCIBLE_NEG_FIXTURE_TESTS ${name})
+  crucible_add_fixture(${name} "${CMAKE_CURRENT_SOURCE_DIR}/neg/${name}.cpp" ${_written} ${ARGN})
 endfunction()
 
 # The fixture that proves the harness fires through the fixy target.
@@ -11649,10 +11619,13 @@ target_include_directories(test_row_hash_wrappers PRIVATE "${CMAKE_CURRENT_BINAR
 # A class in a censused namespace with no row fails the census.  The
 # fixture declares one and then includes the census header,
 # row_hash_census.h, which test_row_hash_wrappers also includes.
+crucible_fixture_template(fixture_template_fixy_census fixy)
+target_include_directories(fixture_template_fixy_census PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/census")
+set(CRUCIBLE_FIXTURE_TEMPLATE fixture_template_fixy_census)
 fixy_neg_compile_test(neg_row_hash_census_undisposed_carrier
   "static assertion failed: a carrier in a censused namespace is unproven"
   "the comparison reduces to .\\(([0-9]+) == ([0-9]+)\\).")
-target_include_directories(neg_row_hash_census_undisposed_carrier PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/census")
+set(CRUCIBLE_FIXTURE_TEMPLATE fixture_template_fixy)
 
 # A row hash is a function of the type alone, so two translation units
 # of one build compute one hash for one type.  The second unit declares

@@ -152,41 +152,12 @@ endif()
 # that rejects at two distinct lines is red: a fixture documents one
 # rejection, and a second one means the regexes may be witnessing the
 # wrong thing.
+crucible_fixture_template(fixture_template_foundation foundation)
+set(CRUCIBLE_FIXTURE_TEMPLATE fixture_template_foundation)
+cmake_language(DEFER CALL crucible_label_strict_fixtures foundation_neg)
 function(foundation_neg_compile_test name)
-  set(_diags ${ARGN})
-  list(LENGTH _diags _count)
-  if(_count LESS 2)
-    message(FATAL_ERROR
-      "foundation_neg_compile_test(${name}): two required-diagnostic "
-      "regexes are the minimum (the reason and the project token); got ${_count}")
-  endif()
-  # CMake counts brackets when it splits a list, so a regex carrying an
-  # unbalanced `[` swallows the separator and the regex written after it.
-  # The merged regex then matches nothing and the fixture fails for a
-  # reason that names no defect.  ARGC counts what the caller wrote, and
-  # the list length counts what survived, so the two disagree exactly
-  # when a merge happened.
   math(EXPR _written "${ARGC} - 1")
-  if(NOT _count EQUAL _written)
-    message(FATAL_ERROR
-      "foundation_neg_compile_test(${name}): ${_written} regexes were written "
-      "and ${_count} survived. An unbalanced `[` in one of them swallowed the "
-      "list separator and merged it with the next. Balance the bracket, or "
-      "match it with `.`")
-  endif()
-  add_executable(${name} EXCLUDE_FROM_ALL neg/${name}.cpp)
-  target_link_libraries(${name} PRIVATE foundation)
-  add_test(NAME ${name}
-    COMMAND python3 -S ${CMAKE_SOURCE_DIR}/utils/bin/loop fixture
-            --warnings-dir ${CRUCIBLE_CHECK_WARNINGS_DIR}
-            ${CMAKE_BINARY_DIR}
-            ${CMAKE_CURRENT_SOURCE_DIR}/neg/${name}.cpp
-            ${name}
-            ${_diags})
-  set_tests_properties(${name} PROPERTIES
-    LABELS "foundation_neg"
-    ENVIRONMENT "CRUCIBLE_NEG_STRICT_SINGLE_ERROR=1")
-  set_property(GLOBAL APPEND PROPERTY CRUCIBLE_NEG_FIXTURE_TESTS ${name})
+  crucible_add_fixture(${name} "${CMAKE_CURRENT_SOURCE_DIR}/neg/${name}.cpp" ${_written} ${ARGN})
 endfunction()
 
 # The fixture that proves the harness fires: a concept the argument does

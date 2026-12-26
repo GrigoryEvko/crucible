@@ -1042,6 +1042,7 @@ class Deriver:
             directories.update(self.absolute([INCLUDE.rstrip("/")]))
         if call.subcommand == "witness" and call.build_dir:
             files.add(str(compdb.database_file(Path(call.build_dir))))
+            files.add(str(compdb.fixture_list(Path(call.build_dir))))
         return Inputs(
             tuple(sorted(files)),
             tuple(sorted(texts)),

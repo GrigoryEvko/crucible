@@ -60,6 +60,48 @@ def archive_cases(expect: Callable[[str, bool], None], build: Path) -> None:
            compdb.root_archives(build, compdb.entries(build)) == [build / "libalso.a", build / "libbase.a"])
 
 
+def fixture_cases(expect: Callable[[str, bool], None], build: Path) -> None:
+    """Check the compile of each fixture: the command of its template, and the refusal of a list with no template."""
+    template = "/b/fixture-templates/family.cpp"
+    output = "test/CMakeFiles/family.dir/__/fixture-templates/family.cpp.o"
+    compdb.plant(build, [
+        {"directory": "/b", "file": "/r/a.cpp", "output": "a.o", "command": "g++ -o a.o -c /r/a.cpp"},
+        {"directory": "/b", "file": template, "output": output,
+         "command": f"g++ '-DNAME=a b' -O1 -o {output} -c {template}"}])
+    plain = compdb.entries(build)
+    expect("a build with no fixture list gives the compiles of the file only", len(plain) == 2)
+    listed = compdb.fixture_list(build)
+    listed.write_text(f"{template}\t/r/neg/neg_one.cpp\n{template}\t/r/neg/neg_two.cpp\n", encoding="utf-8")
+    found = compdb.entries(build)
+    first = found[2] if len(found) == 4 else None
+    expect("the list gives one compile for each fixture, after the compiles of the file", found[:2] == plain
+           and [entry.file for entry in found[2:]] == ["/r/neg/neg_one.cpp", "/r/neg/neg_two.cpp"])
+    expect("a fixture has the command and the directory of its template, with its own source and object",
+           first is not None and first.directory == "/b" and first.output is not None
+           and first.output.endswith("/neg_one.o") and first.output != found[3].output
+           and first.argv() == ("g++", "-DNAME=a b", "-O1", "-o", first.output, "-c", "/r/neg/neg_one.cpp")
+           and tuple(shlex.split(first.command)) == first.argv())
+    expect("the reader splits the command of no fixture before a caller asks for its words",
+           all(entry.arguments is None for entry in found[2:]))
+    listed.write_text(f"{template}\t/r/neg/neg one's.cpp\n", encoding="utf-8")
+    quoted = compdb.entries(build)[2]
+    expect("a fixture whose name needs quotes stays one word of its command, and so does its object",
+           quoted.argv()[-1] == "/r/neg/neg one's.cpp" and quoted.output in quoted.argv()
+           and len(quoted.argv()) == 7)
+    for text, label in (("/b/other.cpp\t/r/neg/neg_one.cpp\n", "a template with no compile"),
+                        (f"{template} /r/neg/neg_one.cpp\n", "a line with no tab"),
+                        (f"{template}\t\n", "a line with no fixture")):
+        listed.write_text(text, encoding="utf-8")
+        message = refused(build, compdb.CompdbError)
+        expect(f"the reader refuses {label}, and names the line", f"{listed}:1:" in message)
+    compdb.plant(build, [{"directory": "/b", "file": template, "output": output,
+                          "command": f"g++ -include{template} -o {output} -c {template}"}])
+    listed.write_text(f"{template}\t/r/neg/neg_one.cpp\n", encoding="utf-8")
+    expect("the reader refuses a template with its source inside a different word",
+           "inside the word" in refused(build, compdb.CompdbError))
+    listed.unlink()
+
+
 def error_cases(expect: Callable[[str, bool], None], build: Path) -> None:
     """Check each refusal: a missing file, a file that is not JSON, the wrong top level and a malformed compile."""
     compdb.database_file(build).unlink(missing_ok=True)
@@ -113,6 +155,7 @@ def main(argv: list[str]) -> int:
     with tempfile.TemporaryDirectory(prefix="assay-compdb-") as scratch:
         read_cases(expect, Path(scratch))
         archive_cases(expect, Path(scratch))
+        fixture_cases(expect, Path(scratch))
         error_cases(expect, Path(scratch))
     if failures:
         print(f"tests.readers.test_compdb: FAILED, {len(failures)} case(s) did not hold")

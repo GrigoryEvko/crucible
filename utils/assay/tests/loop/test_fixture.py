@@ -43,8 +43,8 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from assay.core import digests, proc
 from assay.core import ledger as rule_ledger
+from assay.core import proc
 from assay.core import record as cost_record
 from assay.core import registry as rule_registry
 from assay.core import scratch as tool_scratch
@@ -1057,7 +1057,7 @@ class StoreTest:
         source = str(self.root / "neg" / "neg_size.cpp")
         clock = self.started_at(database)["CRUCIBLE_NEG_NOW_NS"]
         fresh = self.run("neg_size", *SIZE, CRUCIBLE_NEG_NOW_NS=clock)
-        index = store.command_index(self.build, digests.stat_fields(os.stat(database)))
+        index = store.command_index(self.build, store.database_fields(store.database_statuses(self.build)))
         self.expect(fresh[0] == 0 and not index.exists(),
                     f"the driver writes no index while the compile database is new: {fresh[0]} {fresh[3]}")
         first = self.run("neg_size", *SIZE)
@@ -1080,10 +1080,23 @@ class StoreTest:
         database.write_text(database.read_text())
         self.settle()
         rewritten = self.run("neg_size", *SIZE)
-        renewed = store.command_index(self.build, digests.stat_fields(os.stat(database)))
+        renewed = store.command_index(self.build, store.database_fields(store.database_statuses(self.build)))
         self.expect(rewritten[0] == 0 and self.has(rewritten[3], "the result comes from the store")
                     and renewed.is_dir() and not index.exists(),
                     f"a rewritten compile database replaces the index: {rewritten[0]} {rewritten[3]}")
+        # A new fixture changes the fixture list and not the compile database, and the index must not hide it.
+        listed = compdb.fixture_list(self.build)
+        added = self.root / "neg" / "neg_added.cpp"
+        added.write_text((self.root / "neg" / "neg_size.cpp").read_text())
+        listed.write_text(f"{source}\t{added}\n")
+        self.settle()
+        found = self.run("neg_added", *SIZE)
+        grown = store.command_index(self.build, store.database_fields(store.database_statuses(self.build)))
+        self.expect(found[0] == 0 and grown != renewed and grown.is_dir() and not renewed.exists(),
+                    f"a change of the fixture list alone replaces the index, and the new fixture has the command of its "
+                    f"template: {found[0]} {found[3]}")
+        listed.unlink()
+        added.unlink()
 
     def check_driver_answers(self) -> None:
         """A new assembler on a path that the compiler driver searches gives a new key, also with a memo of answers.

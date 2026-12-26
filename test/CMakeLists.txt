@@ -1255,43 +1255,13 @@ function(crucible_neg_compile_test name)
   list(GET sources 0 source)
   get_filename_component(subject_dir "${source}" DIRECTORY)
   get_filename_component(subject "${subject_dir}" NAME)
-  set(expected_diags ${ARGN})
-  list(LENGTH expected_diags regex_count)
-  if(regex_count LESS 2)
-    message(FATAL_ERROR
-      "crucible_neg_compile_test(${name}): the registration passes ${regex_count} regex, and the "
-      "floor is two.  Split the regex into the generic half that shows the rejection and the "
-      "project-specific half that shows WHICH gate rejected.  The driver requires both.  If the "
-      "fixture has no honest second token, say so rather than invent one: a fixture that cannot "
-      "name what it proves is the defect that the floor exists to find.")
-  endif()
-  # CMake counts brackets when it splits a list.  A regex with an unbalanced
-  # `[` swallows the separator and the regex after it.  A `;` outside
-  # brackets splits one regex into two.  ARGC counts what the caller wrote,
-  # and the list length counts what survived.  The two disagree exactly when
-  # a merge or a split occurred.
   math(EXPR written "${ARGC} - 1")
-  if(NOT regex_count EQUAL written)
-    message(FATAL_ERROR
-      "crucible_neg_compile_test(${name}): ${written} regexes were written and ${regex_count} "
-      "survived.  An unbalanced `[` merged a regex with the next one, or a `;` split a regex in "
-      "two.  Balance the bracket or match it with `.`, and match a `;` with `.`")
-  endif()
-  add_executable(${name} EXCLUDE_FROM_ALL ${source})
-  target_link_libraries(${name} PRIVATE crucible)
-  # The driver uses the standard library only, so `-S` skips the site module,
-  # about 5 ms of each of the 2,000 runs.
-  add_test(NAME ${name}
-    COMMAND python3 -S ${CMAKE_SOURCE_DIR}/utils/bin/loop fixture
-            --warnings-dir ${CRUCIBLE_CHECK_WARNINGS_DIR}
-            ${CMAKE_BINARY_DIR}
-            ${source}
-            ${name}
-            ${expected_diags})
+  crucible_add_fixture(${name} "${source}" ${written} ${ARGN})
   set_tests_properties(${name} PROPERTIES LABELS "${subject}")
   set_property(DIRECTORY APPEND PROPERTY CRUCIBLE_NEG_REGISTERED_SOURCES "${source}")
-  set_property(GLOBAL APPEND PROPERTY CRUCIBLE_NEG_FIXTURE_TESTS ${name})
 endfunction()
+crucible_fixture_template(fixture_template_crucible crucible)
+set(CRUCIBLE_FIXTURE_TEMPLATE fixture_template_crucible)
 
 # The driver keeps the result of each fixture compile in a store, and it uses
 # a stored result only while each input of the compile is the same.  The test
@@ -1368,18 +1338,18 @@ crucible_neg_compile_test(neg_deadline_watchdog_non_ctx
 #   forge-resistance:
 #     (1) no public default ctor (custom-ctor suppression)
 #     (2) private nested mint_tag (friend-only access)
-#   Both fixtures live in bench_neg/ and include <bench_harness.h>.  The
-#   include directive below puts bench/ on the path of each target.
+#   Both fixtures live in bench_neg/ and include <bench_harness.h>.  Their
+#   compile template has bench/ on its path.
+crucible_fixture_template(fixture_template_bench crucible)
+target_include_directories(fixture_template_bench SYSTEM PRIVATE ${CMAKE_SOURCE_DIR}/bench)
+set(CRUCIBLE_FIXTURE_TEMPLATE fixture_template_bench)
 crucible_neg_compile_test(neg_bench_rdtsc_pinned_default_ctor
   "no matching function for call to .bench::RdtscPinned::RdtscPinned\\(\\)."
     "candidate 2: .constexpr bench::RdtscPinned::RdtscPinned\\([^)]*Option<[^)]*CpuIndex[^)]*, mint_tag\\).")
-target_include_directories(neg_bench_rdtsc_pinned_default_ctor
-  SYSTEM PRIVATE ${CMAKE_SOURCE_DIR}/bench)
 crucible_neg_compile_test(neg_bench_rdtsc_pinned_mint_tag_access
   "is private within this context"
     ".struct bench::RdtscPinned::mint_tag. is private within this context")
-target_include_directories(neg_bench_rdtsc_pinned_mint_tag_access
-  SYSTEM PRIVATE ${CMAKE_SOURCE_DIR}/bench)
+set(CRUCIBLE_FIXTURE_TEMPLATE fixture_template_crucible)
 
 # The federation publish boundary gates on ArgsCanonicallyOrdered, which
 # makes CanonicallyOrdered load-bearing: a non-canonical Args stack
@@ -5416,11 +5386,13 @@ crucible_neg_compile_test(neg_pool_allocator_mint_initialized_view_in_field
 # The roster test of the product borrows stops at a planted class that holds a
 # View with no row, and at a planted class that the unit cannot read.  The
 # fixture includes the test, so it needs the list of the product headers.
+crucible_fixture_template(fixture_template_product_headers crucible)
+target_include_directories(fixture_template_product_headers PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/layer/product_headers")
+set(CRUCIBLE_FIXTURE_TEMPLATE fixture_template_product_headers)
 crucible_neg_compile_test(neg_product_class_borrow_without_row
   "static assertion failed: the product class crucible::BorrowRosterProbe holds a borrow in its part crucible::BorrowRosterProbe::held and has no row in kBorrowRoster"
   "the product class crucible::BorrowRosterUnreadProbe is not complete in this unit, so the walk cannot read it")
-target_include_directories(neg_product_class_borrow_without_row PRIVATE
-  "${CMAKE_CURRENT_BINARY_DIR}/layer/product_headers")
+set(CRUCIBLE_FIXTURE_TEMPLATE fixture_template_crucible)
 
 crucible_neg_compile_test(neg_replay_engine_mint_active_view_cross_carrier
   "invalid initialization of reference of type .const crucible::CKernelTable::MutableView&."
@@ -5914,16 +5886,17 @@ crucible_neg_compile_test(neg_vessel_storage_generation_with_no_gil
 # them, and it counts their sources as registered, because the vessel preset
 # compiles them.
 if(TARGET crucible_torch_headers)
+  crucible_fixture_template(fixture_template_torch crucible crucible_torch_headers)
+  set(CRUCIBLE_FIXTURE_TEMPLATE fixture_template_torch)
   crucible_neg_compile_test(neg_vessel_supported_tensor_direct_construction
       ".crucible::vessel::SupportedTensor::SupportedTensor\\(const at::Tensor&, crucible::vessel::TensorKind\\). is private within this context"
       "vessel/torch/tensor_kind.h:[0-9]+:[0-9]+: note: declared private here")
   crucible_neg_compile_test(neg_vessel_supported_tensor_from_raw_tensor
       "invalid initialization of reference of type .const crucible::vessel::SupportedTensor&. from expression of type .const at::Tensor."
       "in passing argument 1 of .uint8_t \\{anonymous\\}::rank_of\\(const crucible::vessel::SupportedTensor&\\).")
-  foreach(_torch_fixture neg_vessel_supported_tensor_direct_construction neg_vessel_supported_tensor_from_raw_tensor)
-    target_link_libraries(${_torch_fixture} PRIVATE crucible_torch_headers)
-    set_tests_properties(${_torch_fixture} PROPERTIES LABELS "vessel_neg;vessel")
-  endforeach()
+  set(CRUCIBLE_FIXTURE_TEMPLATE fixture_template_crucible)
+  set_tests_properties(neg_vessel_supported_tensor_direct_construction neg_vessel_supported_tensor_from_raw_tensor
+    PROPERTIES LABELS "vessel_neg;vessel")
 else()
   set_property(DIRECTORY APPEND PROPERTY CRUCIBLE_NEG_REGISTERED_SOURCES
     ${_crucible_neg_source_neg_vessel_supported_tensor_direct_construction}

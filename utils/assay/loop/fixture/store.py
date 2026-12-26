@@ -19,8 +19,8 @@ scratch directory of the fixture.  It does not call Ninja.  CTest runs many
 fixtures at the same time, and each `cmake --build` call writes to the same
 Ninja log and to the same build graph.
 
-The compile database of a build holds about 3,500 compiles in 18 MB, and its
-parse takes about 100 ms.  A configure writes the database again.  Each
+The compile database of a build holds thousands of compiles, and its parse
+takes more than 100 ms.  A configure writes the database again.  Each
 fixture of each build of the gate then parsed the database: 11,025 parses in
 one gate, in the call profiles of assay.core.calls on 2026-10-17.  The first
 fixture after a change of the database then writes the command index (the
@@ -29,7 +29,9 @@ command index).  Each other fixture reads one small file of it.
 Command index
     The index of a database is the directory .command-index/DIGEST in the
     fixture directory of the build.  DIGEST is the hash of the device, the
-    inode, the size and the two change times of the database.  The directory
+    inode, the size and the two change times of the database and of the
+    fixture list, which gives each fixture its command (assay.readers.compdb,
+    the compiles of the fixtures).  The directory
     holds one file for each compile, with its command and its working
     directory.  The name of the file is the hash of the path of the source.
     A source with a path that resolves to a different text gets a second
@@ -892,6 +894,25 @@ def compile_argv(command: list[str], output: Path, depfile: Path, sarif_log: Pat
     return argv
 
 
+def database_statuses(build_dir: Path) -> list[os.stat_result]:
+    """Return the status of the compile database, and then of the fixture list when the build has one (the command index).
+
+    Raises:
+        OSError: If the build has no compile database
+    """
+    statuses = [os.stat(compdb.database_file(build_dir))]
+    try:
+        statuses.append(os.stat(compdb.fixture_list(build_dir)))
+    except FileNotFoundError:
+        return statuses
+    return statuses
+
+
+def database_fields(statuses: list[os.stat_result]) -> list[int]:
+    """Return the stat fields of each file of database_statuses(), in one list."""
+    return [field for status in statuses for field in stat_fields(status)]
+
+
 def command_index(build_dir: Path, fields: list[int]) -> Path:
     """Return the directory of the index of the compile database with the stat fields `fields` (the command index)."""
     digest = _short_digest(json.dumps(fields).encode("ascii"))
@@ -941,11 +962,10 @@ def write_index(build_dir: Path, fields: list[int]) -> None:
     """
     import shutil
 
-    database = compdb.database_file(build_dir)
     compiles = compdb.entries(build_dir)
     source_root, build_root = root_texts(build_dir)
-    after = os.stat(database)
-    if stat_fields(after) != fields or after.st_ctime_ns >= _now_ns() - _SETTLE_NS:
+    statuses = database_statuses(build_dir)
+    if database_fields(statuses) != fields or max(item.st_ctime_ns for item in statuses) >= _now_ns() - _SETTLE_NS:
         return
     final = command_index(build_dir, fields)
     temporary = final.parent / f".{final.name}.{os.getpid()}.{os.urandom(4).hex()}.tmp"
@@ -982,8 +1002,7 @@ def find_compile_command(build_dir: Path, source: Path) -> tuple[list[str], Path
     """
     import fcntl
 
-    database = compdb.database_file(build_dir)
-    fields = stat_fields(os.stat(database))
+    fields = database_fields(database_statuses(build_dir))
     index = command_index(build_dir, fields)
     found = read_index(index, source)
     if found is False:
@@ -3384,7 +3403,7 @@ def main(argv: list[str]) -> int:
     # EVERY listed regex must appear in the compile output.  AND semantics
     # are mandatory: a fixture whose generic regex matched but whose
     # specific regex went silent would otherwise pass.  See the two-regex
-    # floor above `crucible_neg_compile_test` in test/CMakeLists.txt.
+    # floor of `crucible_add_fixture` in cmake/NegativeFixtures.cmake.
     # `--warnings-dir DIR` before the other arguments names the warnings
     # directory of utils/assay/core/report.py.
     parsed = fixture_arguments(argv)
