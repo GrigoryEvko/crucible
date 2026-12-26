@@ -7,6 +7,7 @@
 import contextlib
 import fcntl
 import os
+import resource
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,8 @@ from assay.tests.loop.test_farm import WAIT_S
 PROGRAM = (
     "import sys; from assay.loop import farm; farm.SILENT_S = int(sys.argv[1]); sys.exit(farm.run_far(*sys.argv[2:]))"
 )
+# The open files that the far process can have at its start.
+FEW_FILES = 256
 # The planted compiler leaves a temporary file, as a compiler that a signal ends does.  It writes its object, and then
 # it waits until the other end of the pipe `hold` closes.
 COMPILER = """#!/bin/sh
@@ -48,7 +51,9 @@ def planted_far(silent_s: int) -> Iterator[tuple[subprocess.Popen[bytes], Path, 
         (tree / "cc").chmod(0o755)
         os.mkfifo(tree / "build" / "hold")
         process = subprocess.Popen(
-            [sys.executable, "-c", PROGRAM, str(silent_s), str(tree), str(lock)],
+            # The server of ssh starts a program with a small limit of open files.
+            ["sh", "-c", f'ulimit -Sn {FEW_FILES}; exec "$@"', "sh"]
+            + [sys.executable, "-c", PROGRAM, str(silent_s), str(tree), str(lock)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             env={**os.environ, "PYTHONPATH": str(paths.REPO_ROOT / "utils")},
@@ -93,6 +98,8 @@ def silent_cases(expect: testing.Expect) -> None:
         send(process, {"kind": "load", "id": 7})
         head, _ = farm.read_message(process.stdout)
         expect("a far process with messages answers and holds its lock", head["id"] == 7 and not is_free(lock))
+        soft, hard = resource.prlimit(process.pid, resource.RLIMIT_NOFILE)
+        expect(f"it can open as many files as the host lets it: {soft} of {hard}", FEW_FILES < soft == hard)
         ended = testing.wait_until(lambda: process.poll() is not None, WAIT_S)
         expect("a far process with no message ends itself and frees the lock", ended and is_free(lock))
 

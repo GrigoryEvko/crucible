@@ -942,6 +942,7 @@ def run_far(tree: str, lock_path: str) -> int:
     While another process holds the lock file of the tree, the function gives that reason in a message of its own, and
     it ends.
     """
+    import resource
     import shutil
     import signal
     import threading
@@ -978,6 +979,9 @@ def run_far(tree: str, lock_path: str) -> int:
         answer({CLOSED: f"another process there holds the lock {lock_path} of the tree"})
         return 1
     lock = taken
+    # Each compile holds three pipes here.  A host with 224 CPUs runs 268 of them, and the usual limit is 1,024 files.
+    _, most = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (most, most))
     os.makedirs(tree, exist_ok=True)
     shutil.rmtree(scratch, ignore_errors=True)
     os.makedirs(scratch)
