@@ -526,6 +526,11 @@ def judge(rule: rule_registry.Rule, context: runner.PluginContext) -> list[check
     return counted.judge(SPEC, rule, fixtures.context_of(context))
 
 
+def prepare(context: runner.PluginContext) -> None:
+    """Start the reads of the fixtures that wait for a different program, before the first rule of a run."""
+    fixtures.context_of(context).start()
+
+
 def run(rule: rule_registry.Rule, context: runner.PluginContext, warnings_dir: Path | None) -> int:
     """Run the rule on the build of the context, judge its counts against the ledger, and write the findings.
 

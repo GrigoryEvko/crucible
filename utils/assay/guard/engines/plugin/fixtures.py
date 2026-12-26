@@ -121,10 +121,12 @@ Plants
 Complexity: linear in the fixtures of the build, the findings of their records and the files of the units.
 """
 
+import concurrent.futures
 import dataclasses
+import functools
 import os
 import sys
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 
 from assay.core import configuration as build_config
@@ -199,6 +201,14 @@ class FixturePart:
     source_root: Path | None = None
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class EarlyReads:
+    """Two reads of a build that run in threads: the fixtures of the test list, and the files of each object."""
+
+    tests: concurrent.futures.Future[list[tuple[str, str]]]
+    dependencies: concurrent.futures.Future[dict[str, tuple[str, ...]]]
+
+
 class FixtureContext(runner.PluginContext):
     """The context of the rule quarantine: the census of the objects of a build and the census of its fixtures.
 
@@ -206,7 +216,7 @@ class FixtureContext(runner.PluginContext):
     build directory (the plants).
     """
 
-    __slots__ = ("_base", "_facts", "_part", "_planted", "_reads", "is_parse")
+    __slots__ = ("_base", "_early", "_facts", "_part", "_planted", "_read_record", "_reads", "is_parse")
 
     def __init__(
         self,
@@ -237,6 +247,43 @@ class FixtureContext(runner.PluginContext):
         self.is_parse = is_parse
         self._part: FixturePart | None = None
         self._facts: tuple[FixtureFacts, ...] = ()
+        self._early: EarlyReads | None = None
+        # The facts of the fixtures and the files of the fixtures both need each record, so the context keeps them.
+        self._read_record: build_census.ReadRecord = functools.lru_cache(maxsize=None)(cost_record.read_fixture)
+
+    def fixture_build(self) -> Path | None:
+        """Return the build directory whose fixtures the context reads, or None with no fixture run (no fixture run).
+
+        A read of named targets, such as the vessel build of the landing gate, reads the objects of those targets only.
+        The build registers each fixture and runs none, so it gives no census of fixtures.
+        """
+        targets = self._base.targets if self._base is not None else self.targets
+        if self.is_parse or targets != runner.ALL_TARGETS or self.build_dir is None:
+            return None
+        has_fixtures = not build_config.is_parse_build(self.build_dir) and has_records(self.build_dir)
+        return self.build_dir if has_fixtures else None
+
+    def early(self, build_dir: Path) -> EarlyReads:
+        """Start the two reads of the build that wait for a different program, one time, and return them.
+
+        ctest and ninja need more than one second each.  In that time this process reads the objects.  An error of a
+        read comes at the use of its result.
+        """
+        if self._early is None:
+            # The end of a with statement would wait for the two reads.  shutdown() ends each thread after its read.
+            threads = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+            self._early = EarlyReads(
+                threads.submit(build_census.fixtures_of, build_dir),
+                threads.submit(build_census.object_dependencies, build_dir, self.root),
+            )
+            threads.shutdown(wait=False)
+        return self._early
+
+    def start(self) -> None:
+        """Start the early reads of a build with a fixture run (early()).  A plant has none."""
+        build_dir = self.fixture_build() if self._planted is None else None
+        if build_dir is not None:
+            self.early(build_dir)
 
     def objects(self) -> runner.Census:
         """Return the census of the objects of the build (the context).
@@ -280,15 +327,15 @@ class FixtureContext(runner.PluginContext):
         """
         targets = self._base.targets if self._base is not None else self.targets
         if self.is_parse or targets != runner.ALL_TARGETS:
-            # A read of named targets, such as the vessel build of the landing gate, reads the objects of those
-            # targets only.  The build registers each fixture and runs none, so it gives no census of fixtures.
             return FixturePart()
+        build_dir = self.fixture_build()
         if self._planted is not None:
             facts, source_root = self._planted, self.root
-        elif self.build_dir is None or build_config.is_parse_build(self.build_dir) or not has_records(self.build_dir):
+        elif build_dir is None:
             return FixturePart()
         else:
-            facts, source_root = read_fixtures(self.build_dir, self.root)
+            tests = self.early(build_dir).tests
+            facts, source_root = read_fixtures(build_dir, self.root, lambda _: tests.result(), self._read_record)
         try:
             kinds = counted_kinds(rule_registry.load())
         except (OSError, rows_grammar.RowsError, KeyError) as problem:
@@ -321,7 +368,10 @@ class FixtureContext(runner.PluginContext):
             return ()
         names = [(item.name, os.path.join(root, item.source)) for item in self._facts]
         try:
-            units = build_census.read_census(self.build_dir, root, fixtures=names).units
+            dependencies = self.early(self.build_dir).dependencies.result
+            units = build_census.read_census(
+                self.build_dir, root, fixtures=names, dependencies=dependencies, read_record=self._read_record
+            ).units
             stamp_directories = stamps_directories(self.build_dir)
         except build_census.NotApplicable as reason:
             check_report.write_line(f"{RULE}: the files of the fixtures are not judged: {reason}")
@@ -385,17 +435,23 @@ def root_of(words: Iterable[str]) -> str:
     return next((word[len(ROOT_ARGUMENT) :] for word in words if word.startswith(ROOT_ARGUMENT)), "")
 
 
-def read_fixtures(build_dir: Path, root: Path) -> tuple[tuple[FixtureFacts, ...], Path]:
+def read_fixtures(
+    build_dir: Path,
+    root: Path,
+    fixtures_of: Callable[[Path], list[tuple[str, str]]] = build_census.fixtures_of,
+    read_record: build_census.ReadRecord = cost_record.read_fixture,
+) -> tuple[tuple[FixtureFacts, ...], Path]:
     """Return the facts of each fixture of the build, and the source root of the build (the source).
 
-    The source root is the argument root= of the compile commands of the fixtures, or `root` when no fixture command
-    gives one.  Complexity: linear in the tests of the build, the rows of the compile database and the records.
+    `fixtures_of` gives the fixtures of the test list, and `read_record` the record of a path.  The source root is the
+    argument root= of the compile commands of the fixtures, or `root` when no fixture command gives one.  Complexity:
+    linear in the tests of the build, the rows of the compile database and the records.
 
     Raises:
         BuildError: If the test list or the compile database cannot be read
     """
     try:
-        fixtures = build_census.fixtures_of(build_dir)
+        fixtures = fixtures_of(build_dir)
         commands = {os.path.realpath(entry.file): entry for entry in compdb.entries(build_dir)}
     except build_census.CensusError as problem:
         raise runner.BuildError(str(problem)) from None
@@ -411,7 +467,7 @@ def read_fixtures(build_dir: Path, root: Path) -> tuple[tuple[FixtureFacts, ...]
         shown = build_census.shown(os.path.realpath(source), source_root)
         path = Path(cost_record.fixture_record_file(build_dir, name))
         try:
-            record = cost_record.read_fixture(path)
+            record = read_record(path)
         except cost_record.MissingRecord:
             facts.append(FixtureFacts(name, shown, stamp, None, None, MISSING))
             continue

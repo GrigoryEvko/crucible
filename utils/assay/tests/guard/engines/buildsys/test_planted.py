@@ -6,8 +6,10 @@ the build back through the readers of assay.readers and assay.core.record.
 Exit 0 when each case holds, else 1.
 """
 
+import concurrent.futures
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 from assay.core import meter as cost_meter
 from assay.core import record as cost_record
@@ -16,6 +18,8 @@ from assay.core import testing
 from assay.guard.engines.buildsys import planted
 from assay.guard.engines.buildsys.runner import BuildContext
 from assay.guard.engines.meta import runner as meta_runner
+from assay.guard.engines.plugin import fixtures as plugin_fixtures
+from assay.guard.engines.plugin import runner as plugin_runner
 from assay.readers import census as build_census
 from assay.readers import cmake as cmake_reader
 from assay.readers import compdb, ctest
@@ -127,6 +131,50 @@ def build_cases(expect: testing.Expect) -> None:
         )
 
 
+def early_cases(expect: testing.Expect) -> None:
+    """Read the census of a planted build with parts that a caller read before, and hold the reads that run in threads."""
+    rows = "".join(line for line in BUILD_ROWS.splitlines(keepends=True) if "hit.cpp" not in line)
+    rows += "file test/unit.cpp size=10\nfile test/neg/planted.cpp size=10\n"
+    with tempfile.TemporaryDirectory(prefix="test-planted-") as scratch:
+        context = context_of(Path(scratch), rows)
+        build, root = context.require_build(), context.root
+        wanted = build_census.read_census(build, root).units
+        lists = build_census.object_dependencies(build, root)
+        paths_read: list[Path] = []
+
+        def read_record(path: Path) -> cost_record.FixtureRecord:
+            """Note each path, and read its record."""
+            paths_read.append(path)
+            return cost_record.read_fixture(path)
+
+        given = build_census.read_census(build, root, dependencies=lambda: lists, read_record=read_record).units
+        expect(
+            f"a census with the lists and the records of its caller gives the same units: {len(wanted)}",
+            given == wanted and {unit.kind for unit in wanted} == {"object", "fixture"} and len(paths_read) == 1,
+        )
+        lacking = build_census.read_census(build, root, dependencies=dict).units
+        expect("a census reads the lists itself when its caller lacks one of an object", lacking == wanted)
+        early = plugin_fixtures.FixtureContext(root, build)
+        early.start()
+        plain, _ = plugin_fixtures.read_fixtures(build, root)
+        read_fixtures = early.early(build).tests.result(), early.early(build).dependencies.result()
+        expect(
+            "the reads in threads give the test list and the lists of the objects",
+            read_fixtures == (build_census.fixtures_of(build), lists)
+            and [item.name for item in plain] == ["neg_planted"],
+        )
+        broken = plugin_fixtures.FixtureContext(root, build)
+        with mock.patch.object(build_census, "fixtures_of", side_effect=build_census.CensusError("a planted error")):
+            broken.start()
+            concurrent.futures.wait([broken.early(build).tests])
+        try:
+            broken.part()
+            said = ""
+        except plugin_runner.BuildError as problem:
+            said = str(problem)
+        expect(f"an error of a read in a thread comes at the use of its result: {said}", said == "a planted error")
+
+
 def refused_cases(expect: testing.Expect) -> None:
     """Refuse a build.txt with no format row, an unknown row kind and a field that its kind does not take."""
     expect("a build.txt with no format row is refused", is_refused("kind k\n"))
@@ -153,4 +201,5 @@ def registry_cases(expect: testing.Expect) -> None:
 
 def main(argv: list[str]) -> int:
     """Run each case, and write one line for each."""
-    return testing.run(__name__.removeprefix("assay."), argv, (build_cases, refused_cases, registry_cases))
+    groups = (build_cases, early_cases, refused_cases, registry_cases)
+    return testing.run(__name__.removeprefix("assay."), argv, groups)

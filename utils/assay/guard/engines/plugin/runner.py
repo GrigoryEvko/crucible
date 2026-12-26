@@ -741,8 +741,14 @@ def run(
     tells the read is partial (the partial read).  With `counts_out`, each rule of the policy count or admit that
     applies writes its counts file into that folder from the same context (the stored counts).  A partial read writes
     no counts file.
+
+    A module with a function prepare() gets the context before the first rule, and starts its slow reads there.
     """
     context = PluginContext(root, build_dir, targets=targets, paths=paths)
+    for rule in rules:
+        prepare = getattr(meta_runner.rule_module(rule), "prepare", None)
+        if prepare is not None:
+            prepare(context)
     statuses: list[int] = []
     for rule in rules:
         status = run_rule(rule, context, warnings_dir)

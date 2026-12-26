@@ -45,13 +45,16 @@ Failures
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from assay.core import paths
 from assay.core import record as cost_record
 from assay.readers import compdb, ctest, ninja
+
+# A reader of the record of a fixture, with the errors of assay.core.record.read_fixture().
+type ReadRecord = Callable[[Path], cost_record.FixtureRecord]
 
 # The command of a negative fixture runs the master loop with the subcommand fixture.
 FIXTURE_MASTER = "utils/bin/loop"
@@ -264,6 +267,16 @@ def read_dependencies(build_dir: Path, keys: list[str]) -> dict[str, tuple[str, 
     return {key: lists[key].files for key in keys}
 
 
+def object_dependencies(build_dir: Path, root: Path) -> dict[str, tuple[str, ...]]:
+    """Read the files of the list of each object of the build, as read_census() does.
+
+    Raises:
+        NotApplicable: If the generator of the build is not Ninja, or the build did not make a target
+        CensusError: As objects_of_all() and read_dependencies()
+    """
+    return read_dependencies(build_dir, [shown(path, build_dir) for path, _ in objects_of_all(build_dir, root)])
+
+
 def object_cost(path: Path) -> Cost:
     """Return the cost of the real compile of one object, from its record (assay.core.record).
 
@@ -321,9 +334,14 @@ def fixture_words(command: list[str]) -> list[str] | None:
 
 
 def read_fixture(
-    build_dir: Path, name: str, source: str, root: Path, read_files: bool
+    build_dir: Path,
+    name: str,
+    source: str,
+    root: Path,
+    read_files: bool,
+    read_record: ReadRecord = cost_record.read_fixture,
 ) -> tuple[Unit | None, list[str] | None, str]:
-    """Read the record of one fixture.
+    """Read the record of one fixture with `read_record`.
 
     Returns:
         The unit and its file names, or None and None with the reason that the record cannot count ("missing" for
@@ -331,7 +349,7 @@ def read_fixture(
     """
     path = Path(cost_record.fixture_record_file(build_dir, name))
     try:
-        record = cost_record.read_fixture(path)
+        record = read_record(path)
     except cost_record.MissingRecord:
         return None, None, "missing"
     except cost_record.RecordError as problem:
@@ -345,13 +363,19 @@ def read_fixture(
 
 
 def read_census(
-    build_dir: Path, root: Path, read_files: bool = True, fixtures: Sequence[tuple[str, str]] | None = None
+    build_dir: Path,
+    root: Path,
+    read_files: bool = True,
+    fixtures: Sequence[tuple[str, str]] | None = None,
+    dependencies: Callable[[], Mapping[str, tuple[str, ...]]] | None = None,
+    read_record: ReadRecord = cost_record.read_fixture,
 ) -> Census:
     """Read the units of one build, and with read_files the real path of each file that they read.
 
-    A stat of each real path makes sure that the file is there.  `fixtures` gives the name and the source of each
-    fixture, when the caller read the test list already (fixtures_of()).  Complexity: linear in the total length of
-    the file lists, with one realpath and one stat for each distinct name.
+    A stat of each real path makes sure that the file is there.  A caller that read a part already gives it:
+    `fixtures` holds the name and the source of each fixture (fixtures_of()), `dependencies` gives the result of
+    object_dependencies(), and `read_record` gives the record of a path.  Complexity: linear in the total length of the
+    file lists, with one realpath and one stat for each distinct name.
 
     Raises:
         NotApplicable: If an input does not exist by the design of the build
@@ -361,13 +385,15 @@ def read_census(
     units: list[Unit] = [Unit("object", shown(path, build_dir), source, object_cost(path)) for path, source in objects]
     names_of: list[Sequence[str]] = []
     if read_files:
-        lists = read_dependencies(build_dir, [unit.item for unit in units])
+        lists = dependencies() if dependencies is not None else {}
+        if not all(unit.item in lists for unit in units):
+            lists = read_dependencies(build_dir, [unit.item for unit in units])
         names_of = [lists[unit.item] for unit in units]
     fixtures = fixtures_of(build_dir) if fixtures is None else list(fixtures)
     missing: list[str] = []
     problems: list[str] = []
     for name, source in fixtures:
-        unit, names, reason = read_fixture(build_dir, name, source, root, read_files)
+        unit, names, reason = read_fixture(build_dir, name, source, root, read_files, read_record)
         if unit is None:
             (missing if reason == "missing" else problems).append(name if reason == "missing" else reason)
             continue
