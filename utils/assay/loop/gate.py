@@ -1103,6 +1103,8 @@ ALWAYS = "default"
 # The target of test/layer/CMakeLists.txt that compiles each header with a check file alone, and that the target all does
 # not hold.  The gate builds it in the build of ALWAYS (the run of a configuration).
 ALONE_TARGET = "layer_alone"
+# The target of utils/tools/quarantine/Quarantine.cmake that writes the fact files of the changed sources (build_all()).
+STAMPS_TARGET = "quarantine_stamps"
 # The configurations of objects that run only with --v4, a lower or a change of EVERY_PREFIXES, and not with
 # --all-configurations: release compiles for the level of the host, x86-64-v4 on luks-a (the selection).
 ON_REQUEST = frozenset({"release"})
@@ -3555,12 +3557,20 @@ class Step:
         suite finds nothing to compile (build_alone()).  When that build gives an error, a build of the target all
         alone tells which of the two targets gives it.
 
+        A build of STAMPS_TARGET alone comes first, because each compile waits for the step of that target.  When the
+        step runs in the build of all, Ninja 1.13 starts the objects of the libraries after it, and each other compile
+        only after the end of one of them, whatever their weights (cmake/CompileFirst.cmake).  In a full round on
+        2026-12-26, 230 short compiles of build-bench-fuzz thus held each slot of the build, and its compile of 180 s
+        started after 182 s.  An error of the step comes again in the build of all, which gives the problem.
+
         Raises:
             GateError: If the CMake cache of the build names no cmake
         """
         build = build_directory(self.gate.tree, configuration)
         log = log_name(configuration, "test.log", is_again)
         command = [configured_program(build, "cmake"), "--build", str(build)]
+        stamps_log = log_name(configuration, "stamps.log", is_again)
+        self.run_logged([*command, "--target", STAMPS_TARGET], stamps_log, share, proc.BUILD_S)
         is_always = configuration.name == ALWAYS
         joined = [*command, "--target", "all", ALONE_TARGET]
         if is_always and self.run_logged(joined, log, share, proc.BUILD_S) == 0:

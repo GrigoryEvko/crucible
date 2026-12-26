@@ -2003,12 +2003,18 @@ def built_cases(expect: testing.Expect) -> None:
             verdict.is_accepted
             and verdict.built == (INVENTORY,)
             and calls == ["derive mint-inventory --write", "test"]
-            and builds == ["--target build.ninja", f"--target all {gate.ALONE_TARGET}", f"--target {gate.ALONE_TARGET}"]
+            and builds
+            == [
+                "--target build.ninja",
+                f"--target {gate.STAMPS_TARGET}",
+                f"--target all {gate.ALONE_TARGET}",
+                f"--target {gate.ALONE_TARGET}",
+            ]
         )
         label = (
-            f"the run of default builds build.ninja for the touched tests, then the target all with no -j, writes the "
-            f"merged inventory, and then runs the suite, which judges the written inventory: the calls {calls} and the "
-            f"builds {builds}"
+            f"the run of default builds build.ninja for the touched tests, then the fact files alone and the target "
+            f"all with no -j, writes the merged inventory, and then runs the suite, which judges the written "
+            f"inventory: the calls {calls} and the builds {builds}"
         )
         expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
         note = f"The gate wrote {INVENTORY} from the build of the composed tree."
@@ -2159,8 +2165,13 @@ def built_fixture_cases(expect: testing.Expect) -> None:
             and git.parent(root, verdict.final) == head
             and calls["build"] == ["derive mint-inventory --write", "test"]
             and all(calls[name] == ["test"] for name in SELECTED_BUILDS)
-            and builds["build"] == [f"--target all {gate.ALONE_TARGET}", f"--target {gate.ALONE_TARGET}"]
-            and all(builds[name] == [""] for name in SELECTED_BUILDS)
+            and builds["build"]
+            == [
+                f"--target {gate.STAMPS_TARGET}",
+                f"--target all {gate.ALONE_TARGET}",
+                f"--target {gate.ALONE_TARGET}",
+            ]
+            and all(builds[name] == [f"--target {gate.STAMPS_TARGET}", ""] for name in SELECTED_BUILDS)
         )
         label = (
             f"a change that adds a fixture and holds no inventory gets the inventory from the build of default.  Each "

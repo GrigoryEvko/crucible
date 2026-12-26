@@ -213,8 +213,9 @@ def log_cases(expect: testing.Expect) -> None:
     with mock.patch.object(gate, "configured_program", lambda _build, name: name):
         for is_again in (False, True):
             gate.Step.run_configured(planted, configuration, [], mock.Mock(), is_again)
-    wanted = [gate.log_name(configuration, "test.log", is_again) for is_again in (False, True)]
-    expect(f"the second round of a configuration keeps the log of the first one: {logs}", logs == wanted)
+    names = ("stamps.log", "test.log")
+    wanted = [gate.log_name(configuration, name, is_again) for is_again in (False, True) for name in names]
+    expect(f"the second round of a configuration keeps the logs of the first one: {logs}", logs == wanted)
 
 
 def main(argv: list[str]) -> int:
