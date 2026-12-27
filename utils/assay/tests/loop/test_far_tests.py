@@ -323,6 +323,32 @@ def equal_cases(expect: testing.Expect) -> None:
         expect(f"a session keeps the last equal files up to a bound: {found}", found == ([True, True], 1))
 
 
+def host_cases(expect: testing.Expect) -> None:
+    """Hold the files of a build that each host writes for itself, and the folder of the cache of Python."""
+    names = (farm.LEVEL_FILE, farm.HOST_PROFILES_FOLDER)
+    expect("the farm knows the files of a host", names == (x86level.CACHE_FILE, teststep.HOST_PROFILES_DIR))
+    with planted_tree() as (tree, work), open_session(tree, work, lambda _: None) as handed:
+        test = PlantedTest(tree, "test_host")
+        level = tree / "build" / farm.LEVEL_FILE
+        level.write_text("boot here - 4\n", encoding="utf-8")
+        profile = tree / "build" / farm.HOST_PROFILES_FOLDER / "launch" / "one.profile"
+        test.entries += [
+            entry(level, "f:9:2:3"),
+            entry(level, "f:9", readset.PROBE),
+            entry(profile, readset.NOT_MEASURED, role=readset.FACT),
+        ]
+        is_far = test.run(handed) is not None
+        expect("a test that reads the level or the profiles of its host can run there", is_far)
+        known = readset.read(str(test.reads))
+        held = [item for item in known.entries if item.path == str(level)] if known is not None else []
+        is_near = [(item.kind, item.end) for item in held] == [(readset.READ, readset.signature(str(level)))]
+        expect("the read set has the level file of this host", is_near)
+        stored: dict[str, farm.State] = {f"build/{farm.LEVEL_FILE}": (1, 2, 3, 4), "build/other": (1, 2, 3, 4)}
+        lists = [os.fsencode(tree / "build" / name) for name in (farm.LEVEL_FILE, "other")]
+        found = [farm.changed_input(str(tree), b"read\t" + path, stored) for path in lists]
+        expect(f"a level file that its host wrote is no changed input: {found}", found == ["", "build/other"])
+
+
 def made_cases(expect: testing.Expect) -> None:
     """Hold a test that makes or removes a file there, and the files of a message in the far tree."""
 
@@ -706,6 +732,11 @@ def launcher_cases(expect: testing.Expect) -> None:
         for listed in (".", "build/folder", "utils/__pycache__", ".github"):
             is_here = words_of(entry(root / listed, "d:0", readset.LIST)) is None
             expect(f"a test that listed the folder {listed} runs here", is_here)
+        level = Path(build) / farm.LEVEL_FILE
+        level.write_text("boot - 4\n", encoding="utf-8")
+        with mock.patch.object(teststep, "__file__", f"{build}/utils/assay/loop/teststep.py"):
+            sent = words_of(entry(level, FAR_FILE), entry(Path(program), FAR_PROGRAM, readset.EXEC))
+        expect("the level file of this host does not go over", sent is not None and sent["needs"] == [])
         sources = words_of(entry(root / "utils" / "assay", "d:0", readset.LIST))
         expect("a test that listed a source folder can go to the far host", sources is not None)
 
@@ -755,6 +786,7 @@ def main(argv: Sequence[str]) -> int:
         pass_cases,
         refused_cases,
         equal_cases,
+        host_cases,
         made_cases,
         ahead_cases,
         pause_cases,

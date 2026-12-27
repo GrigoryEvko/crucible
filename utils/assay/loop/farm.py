@@ -88,6 +88,9 @@ Tests
       * The list also holds each path that the test only asked for, with a stat or an access.  Its type and its length
         must be the same on the two hosts.  The times of a file are different there, and the list does not tell them.
         So a test that compares the times of the files of a build must have --far never.
+      * Each host writes two kinds of files of a build for itself: the level of its processor with its boot id, and the
+        host profiles of one launch.  They do not go over, and the hosts do not compare them (is_host_file()).  The two
+        hosts have equal processors, so their levels are equal.
       * The far tree has each file of the source folders, and only some files of a build.  So a test that lists a folder
         of a build, or the top of the tree, runs here (is_source_folder()).
       * No test changes the tree there: the launcher refuses such a call, and the test runs here (assay.loop.far_guard).
@@ -222,6 +225,10 @@ INPUT_FOLDERS = (PLUGIN_FOLDER, "layer-roots")
 # The folder of a build with the reports of its parses, which no compile reads.
 REPORT_FOLDER = os.path.join(PLUGIN_FOLDER, "syntax")
 INPUT_SUFFIXES = (".h", ".hpp", ".inc", ".def", ".cpp", ".cc", ".c", ".ipp", ".bpf.o")
+# The file of a build with the level of its host (assay.core.x86level), and the folder of a build with the host profiles
+# of each launch (assay.loop.teststep).
+LEVEL_FILE = "x86-host-level.txt"
+HOST_PROFILES_FOLDER = "test-host-profiles"
 SKIPPED_FOLDERS = frozenset({"__pycache__", ".git", ".cmake", "affected-tests", "Testing"})
 # The bytes of the files of one message.  A larger set goes in some messages.
 FILES_PER_MESSAGE_BYTES = 32 << 20
@@ -446,6 +453,11 @@ def processor() -> str:
 def is_input(folder: str, name: str) -> bool:
     """Tell if a file of a build directory is an input of a compile.  `folder` is its path below that directory."""
     return folder.split(os.sep, 1)[0] in INPUT_FOLDERS or name.endswith(INPUT_SUFFIXES)
+
+
+def is_host_file(path: str) -> bool:
+    """Tell if each host writes a file of a build for itself, so the hosts do not compare it (Tests)."""
+    return os.path.basename(path) == LEVEL_FILE or f"{os.sep}{HOST_PROFILES_FOLDER}{os.sep}" in path
 
 
 def is_source_folder(tree: str, path: str) -> bool:
@@ -1228,7 +1240,7 @@ def changed_input(tree: str, listed: bytes, stored: Mapping[str, State]) -> str:
         path = line.rpartition(b"\t")[2]
         name = os.fsdecode(path.removeprefix(top)) if path.startswith(top) else ""
         state = stored.get(name)
-        if state is None:
+        if state is None or is_host_file(name):
             continue
         try:
             is_same = signature(os.lstat(path)) == state

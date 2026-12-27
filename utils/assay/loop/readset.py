@@ -59,7 +59,9 @@ Signature
     signature() gives the state of a path in one word.  A regular file gives
     its length, its modification time, its inode and its executable bit.  A
     link gives its target (link_signature()).  A directory gives a
-    digest of the sorted names in it.  A key part of the kind probe has no
+    digest of the sorted names in it, with no name PYTHON_CACHE: Python makes
+    such a folder at the first import of a module beside it, so the folder
+    says nothing about an input of a test.  A key part of the kind probe has no
     digest, no time and no inode.  Each other file gives its type.  A path
     with no file gives ABSENT.  The tracer takes the signature of each path at
     its first stop, before the kernel does the call.  The launcher takes it
@@ -211,17 +213,22 @@ def read_set_file(build_dir: str | os.PathLike[str], name: str) -> str:
     return os.path.join(build_dir, cost_record.TEST_DIRECTORY, name + SUFFIX)
 
 
+# The name of the folder in which Python keeps the compiled modules of a folder (the signature).
+PYTHON_CACHE = "__pycache__"
+
+
 def listing_digest(path: str) -> str:
     """Return a digest of the sorted names in a directory: the CRC-32 of the text and of the text in reverse.
 
-    The two find a change, and the launcher then pays no import of hashlib.  Complexity: O(n log n) for n names.
+    The two find a change, and the launcher then pays no import of hashlib.  The text has no name PYTHON_CACHE (the
+    signature).  Complexity: O(n log n) for n names.
 
     Raises:
         OSError: If the directory cannot be listed
     """
     import binascii
 
-    text = "\0".join(sorted(os.listdir(path))).encode(errors="surrogateescape")
+    text = "\0".join(sorted(name for name in os.listdir(path) if name != PYTHON_CACHE)).encode(errors="surrogateescape")
     return f"{binascii.crc32(text):08x}{binascii.crc32(text[::-1]):08x}"
 
 

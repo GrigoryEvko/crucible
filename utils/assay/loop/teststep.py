@@ -1101,6 +1101,7 @@ def far_words(
     if any(part.kind == readset.LIST and not farm.is_source_folder(root, part.path) for part in inside):
         return None
     files = [part.path for part in inside if part.end.startswith(readset.FILE_SIGNATURE) and os.path.isfile(part.path)]
+    files = [path for path in files if not farm.is_host_file(path)]
     if has_level:
         files.append(x86level.probe_file(build_dir))
     state = farm.signature(os.lstat(program)) if is_built else version_of([part.end + part.path for part in inside], ())

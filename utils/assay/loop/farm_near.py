@@ -731,6 +731,11 @@ class Near:
             entries, files, different = [], {}, ""
             for entry in read_set.entries:
                 is_inside = entry.path.startswith(self.tree + os.sep)
+                if is_inside and farm.is_host_file(entry.path):
+                    state = readset.state_of(entry.kind, entry.path)
+                    if entry.kind != readset.PROBE:
+                        entries.append(readset.Entry(entry.kind, entry.role, state, state, entry.path))
+                    continue
                 if entry.role != readset.KEY:
                     entries.append(entry)
                     # The kernel and the processes of each host write the files of the runtime roots.

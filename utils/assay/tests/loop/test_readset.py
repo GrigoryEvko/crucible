@@ -72,6 +72,10 @@ def signature_cases(expect: testing.Expect) -> None:
         )
         (root / "new.txt").write_text("")
         expect("a new name in a directory gives a different signature", readset.signature(str(root)) != listing)
+        named = readset.signature(str(root))
+        (root / readset.PYTHON_CACHE).mkdir()
+        expect("the cache folder of Python gives no different signature", readset.signature(str(root)) == named)
+        (root / readset.PYTHON_CACHE).rmdir()
         pipe = root / "pipe"
         os.mkfifo(pipe)
         expect("a pipe gives its type", readset.signature(str(pipe)).startswith(readset.OTHER_SIGNATURE))
