@@ -1160,7 +1160,8 @@ inline constexpr bool calls_as_const_v = calls_as_const_<Closure, TwinArgument>(
 // name ends with the call.
 [[nodiscard]] consteval StoreRegion region_of_body_(std::meta::info body, BodyForm form) {
     if (form == BodyForm::unnamed) return StoreRegion::owned;
-    std::meta::info const type = ::foundation::reflect::bare_type(body);
+    // The derived list of the walk units follows a value through std::meta, and not through bare_type.
+    std::meta::info const type = std::meta::dealias(std::meta::remove_cvref(std::meta::dealias(body)));
     bool const is_const =
         std::meta::is_const_type(std::meta::dealias(body)) || (is_closure_class_(type) && !writes_captures_(type));
     return is_const ? StoreRegion::read_only : StoreRegion::writable;
