@@ -14,6 +14,7 @@ int main() {
     test_on_one_thread<Stream<std::uint64_t, 7>>();
     test_on_one_thread<Stream<std::uint64_t, 64>>();
     test_on_one_thread<Stream<std::uint64_t, 512>>();
+    test_on_one_thread<Stream<std::uint64_t, 1000>>();
     test_on_one_thread<Stream<Wide<2>, 64, CountPlace::in_the_line>>();
     return 0;
 }

@@ -1,5 +1,9 @@
 // Two threads over fixy/concurrent/StreamRing.h: one pushes and one takes, and each role
 // moves to a new thread after each turn.  The test means the most under ThreadSanitizer.
+//
+// Rings with one defect
+//   A ring whose single push publishes its count before it stores the item fails the test
+//   there.  A person who changes the push plants that defect again, in a copy of the header.
 
 #include "stream_ring_threads.h"
 
@@ -35,11 +39,15 @@ void test_two_threads_keep_the_order_over_each_move_of_a_role() {
                 ::fixy::FixedArray<Item, kBatch> source{};
                 for (auto const at : source.indices())
                     source.set(at, item_of<Item>(next + at.raw()));
-                std::uint64_t const size = is_batch ? ::fixy::min<std::uint64_t>(kBatch, first + kPerTurn - next) : 1;
+                std::uint64_t const size = ::fixy::min<std::uint64_t>(kBatch, first + kPerTurn - next);
                 std::uint64_t count = 0;
                 c::wait_for<Waits::Policy>(bg, waits.room, [&]() noexcept {
-                    count = ring.try_push_batch_proven(StreamOwner::producer<Ring>(), own,
-                                                       source.view().prefix_up_to(size));
+                    if (is_batch) {
+                        count = ring.try_push_batch_proven(StreamOwner::producer<Ring>(), own,
+                                                           source.view().prefix_up_to(size));
+                    } else {
+                        count = ring.try_push_proven(StreamOwner::producer<Ring>(), own, item_of<Item>(next)) ? 1 : 0;
+                    }
                     return count != 0;
                 });
                 next += count;

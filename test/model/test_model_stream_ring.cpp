@@ -5,6 +5,7 @@
 // so the five items of a program fill the ring and use each cell a second time.  Each
 // program runs with both places of the count.  The rings of nine lines have one item in a
 // line, and their batches and visits take whole lines after one look at the last of them.
+// The rings of 8-byte items have seven in a line, so single pushes go through a line there.
 //
 // The items are plain memory, so a publish with no order is a data race of an item.  Each
 // thread opens its side and holds the position of it in its own frame, as an end of a
@@ -25,6 +26,7 @@
 //       tail: one slot, or one line.
 //     - A visit or a batch takes a line that it did not read to its end.
 //     - A pop, a batch or a visit takes its lines after the publish of its tail.
+//     - A single push publishes its count before it stores the item, or with no order.
 
 #include "Litmus.h"
 #include "Runtime.h"
@@ -97,6 +99,11 @@ static_assert(TakesLines::is_visited_line_taken && TakesLines::visit_bound == 2 
 // tail stands inside it, and a visit takes each line behind the body that ends it.
 using TakesCountedLines = Ring<1, 112, CountPlace::in_the_line>;
 static_assert(TakesCountedLines::is_popped_line_taken && TakesCountedLines::is_visited_line_taken);
+// Items of 8 bytes, seven for each line.  A ring of seven cells has room for all slots of its two
+// lines, and a ring of one cell has room for one item after its first line.
+using OneWord = Ring<1, 1, CountPlace::in_the_line>;
+using SevenWords = Ring<1, 7, CountPlace::in_the_line>;
+static_assert(OneWord::line_items == 7 && OneWord::most_items == 8 && SevenWords::most_items == 14);
 using ManyLines = Ring<7, 8, CountPlace::in_the_line>;
 using ManyLinesCountApart = Ring<8, 8, CountPlace::in_its_own_line>;
 static_assert(ManyLines::line_items == 1 && ManyLinesCountApart::line_items == 1 && ManyLines::visit_bound == 2);
@@ -158,6 +165,7 @@ public:
         : run_{run}, ring_{ring}, own_{ring.open_consumer(LaneOwner::consume())}, taken_{taken} {}
 
     [[nodiscard]] bool has_all() const noexcept { return taken_ == kItems; }
+    [[nodiscard]] std::uint64_t taken() const noexcept { return taken_; }
     [[nodiscard]] bool try_pop() noexcept {
         for (Item const& item : ring_.try_pop_proven(LaneOwner::consume(), own_)) {
             take_(item);
@@ -381,6 +389,56 @@ void run_next_producer(model::Run run) noexcept {
         });
 }
 
+// Single pushes go on where a batch ended inside a line, over the end of that line.  The batches
+// have few counts, so the search stays short although seven items stand in a line.  With more
+// than 14 items the ring gets full, and the single pushes use the first cells a second time.
+template <class R, std::size_t First, std::size_t Second, std::uint64_t Total, Door By>
+void run_pushes_after_a_batch(model::Run run) noexcept {
+    R ring{};
+    run.threads(
+        [&]() noexcept {
+            Producer<R> producer{ring};
+            run.require(producer.template push_run<First>(1), "an empty ring has too little room");
+            if constexpr (Second != 0) {
+                run.require(producer.template push_run<Second>(1 + First), "a ring of one batch has too little room");
+            }
+            producer.push_from(First + Second + 1, Total);
+        },
+        [&]() noexcept {
+            for (Consumer<R> consumer{run, ring}; consumer.taken() < Total;) {
+                if constexpr (By == Door::batch) {
+                    consumer.template pop_batch<5>();
+                } else {
+                    consumer.visit();
+                }
+            }
+        });
+}
+
+// A second producer opens inside a line of seven items, and its pushes go over the end of it.
+template <class R>
+void run_next_producer_inside_a_line(model::Run run) noexcept {
+    constexpr std::uint64_t kTotal = 8;
+    R ring{};
+    model::Cell has_ended{};
+    run.threads(
+        [&]() noexcept {
+            Producer<R> producer{ring};
+            run.require(producer.template push_run<5>(1), "an empty ring has too little room");
+            producer.push_from(6, 6);
+            has_ended.store<release>(1);
+        },
+        [&]() noexcept {
+            while (has_ended.load<acquire>() == 0)
+                CRUCIBLE_SPIN_PAUSE;
+            Producer<R>{ring}.push_from(7, kTotal);
+        },
+        [&]() noexcept {
+            for (Consumer<R> consumer{run, ring}; consumer.taken() < kTotal;)
+                consumer.visit();
+        });
+}
+
 // Two producers at one time break the rule of the ring.
 template <class R>
 void run_two_producers(model::Run run) noexcept {
@@ -456,6 +514,34 @@ void test_small_ring() {
     expect_orders("StreamLines.h", "", run_each_program_of<R>);
 }
 
+void run_each_program_of_words(model::Run run) noexcept {
+    switch (run.pick(3)) {
+        case 0:
+            return run_pops<OneWord>(run);
+        case 1:
+            return run_next_producer_inside_a_line<SevenWords>(run);
+        default:
+            return run_pushes_after_a_batch<SevenWords, 7, 5, 16, Door::batch>(run);
+    }
+}
+
+void test_rings_of_words() {
+    expect_success("pops of words", run_pops<OneWord>);
+    expect_success("visits of words", run_visits<OneWord>);
+    expect_success("the next consumer of words", run_next_consumer<OneWord, RoleEnd::gives_back, release, acquire>);
+    expect_success("the next producer of words", run_next_producer<OneWord, release, acquire>);
+    expect_failure("the next producer of words with no order", "a data race",
+                   run_next_producer<OneWord, relaxed, relaxed>);
+    expect_failure("two producers of words", "a data race", run_two_producers<OneWord>);
+    expect_success("a next producer inside a line", run_next_producer_inside_a_line<SevenWords>);
+    expect_success("visits of pushes after 5", run_pushes_after_a_batch<SevenWords, 5, 0, 8, Door::visit>);
+    expect_success("batches of pushes after 5", run_pushes_after_a_batch<SevenWords, 5, 0, 8, Door::batch>);
+    // With visits, this program has forty times as many executions.
+    expect_success("batches of pushes after 12", run_pushes_after_a_batch<SevenWords, 7, 5, 16, Door::batch>);
+    // Each order of the count of a line is necessary.
+    expect_orders("StreamLines.h", "", run_each_program_of_words);
+}
+
 }  // namespace
 
 int main() {
@@ -464,6 +550,11 @@ int main() {
         test_small_ring<CountApart>();
         expect_success("batches of whole lines, one count", run_batches<ManyLinesCountApart, 2>);
         expect_success("visits of whole lines, one count", run_visits<ManyLinesCountApart>);
+        return 0;
+    }
+    // The programs with items of 8 bytes.
+    if (is_part_run("words")) {
+        test_rings_of_words();
         return 0;
     }
     // The programs in which a visit, a pop or a batch takes whole lines.

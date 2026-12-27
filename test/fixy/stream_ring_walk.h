@@ -5,11 +5,12 @@
 //
 //   Stream<T, Capacity, Where>    a stream ring of the owner of these tests
 //   item_of<T>(number)            the item of a number, and is_item(item, number)
-//   test_on_one_thread<Ring>()    the two walks below over one ring
+//   test_on_one_thread<Ring>()    the three walks below over one ring
 //
-// The first walk mixes pushes, pops, batches, visits and new openings of each side against a
-// plain count.  The second one holds that a push succeeds whenever fewer items wait than the
-// capacity.
+// The first walk mixes pushes, pops, batches, visits, new openings of each side and moves of
+// the producer against a plain count.  The second one holds that a push succeeds whenever fewer
+// items wait than the capacity.  The third one moves the producer of a ring with little room,
+// from each slot of a line.
 //
 // Each walk makes much code for each ring, so the rings stand in more than one test:
 // test_stream_ring.cpp, test_stream_ring_wide_items.cpp and test_stream_ring_threads.cpp.
@@ -242,9 +243,12 @@ void test_a_walk_keeps_each_item_and_its_order() {
         }
         auto consumer = walked.open_consumer();
         for (int term = 0; term < 24; ++term) {
-            auto producer = walked.open_producer();
-            for (std::uint64_t steps = choices.below(24); steps != 0; --steps)
-                take_a_step(walked, producer, consumer, choices);
+            auto opened = walked.open_producer();
+            for (std::uint64_t steps = choices.below(12); steps != 0; --steps)
+                take_a_step(walked, opened, consumer, choices);
+            auto moved = std::move(opened);
+            for (std::uint64_t steps = choices.below(12); steps != 0; --steps)
+                take_a_step(walked, moved, consumer, choices);
         }
         walked.end_consumer(std::move(consumer));
     }
@@ -269,10 +273,33 @@ void test_a_popped_item_gives_room_at_once() {
     walked.end_consumer(std::move(consumer));
 }
 
+// A producer moves to a new position while the ring has room for a part of a line.  The moved
+// position has that room and no more, and its next pushes carry on the count of the items.  A
+// session moves its position like this before each send.
+template <class Ring>
+void test_a_moved_producer_goes_on_where_it_stood() {
+    Walked<Ring> walked{};
+    auto consumer = walked.open_consumer();
+    for (std::uint64_t lap = 0; lap < 4 * (Ring::line_items + 1); ++lap) {
+        auto opened = walked.open_producer();
+        while (walked.push(opened)) {}
+        for (std::uint64_t pops = lap % (2 * Ring::line_items + 1); pops != 0; --pops)
+            static_cast<void>(walked.pop(consumer));
+        static_cast<void>(walked.push(opened));
+        auto moved = std::move(opened);
+        while (walked.push(moved)) {}
+        CRUCIBLE_TEST_ASSERT(kTest, walked.waiting() >= Ring::channel_capacity);
+        for (std::uint64_t pops = lap % 3 == 0 ? walked.waiting() : 0; pops != 0; --pops)
+            CRUCIBLE_TEST_ASSERT(kTest, walked.pop(consumer));
+    }
+    walked.end_consumer(std::move(consumer));
+}
+
 template <class Ring>
 void test_on_one_thread() {
     test_a_walk_keeps_each_item_and_its_order<Ring>();
     test_a_popped_item_gives_room_at_once<Ring>();
+    test_a_moved_producer_goes_on_where_it_stood<Ring>();
 }
 
 }  // namespace fixy_test::stream_ring
