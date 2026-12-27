@@ -21,8 +21,8 @@
 //                                    the count of such cores in the largest L3
 //                                    group
 //   reserved_cpus_of(topology, affinity)
-//                                    the CPUs that the deployment keeps for
-//                                    the process, where a pin to one CPU holds
+//                                    the isolated CPUs of the affinity, where a
+//                                    pin to one CPU holds
 //   l3_group_of(topology, cpu)       the CPUs of the L3 group of a CPU, or none
 //   nearby_cpus_of(topology, host, cpu, allowed)
 //                                    the allowed CPUs near a CPU: its L3 group,
@@ -246,22 +246,25 @@ private:
     return topology.siblings_of(cpu);
 }
 
-// The CPUs that the deployment reserves for the process in its affinity (the
-// reservation): the isolated and the nohz_full CPUs of the affinity, else the
-// whole affinity when it is narrower than the online CPUs of the host, such as
-// a cpuset or a claim of the process, else no CPU.  A thread pinned to a
-// reserved CPU keeps that CPU, because no other process runs there.  A host
-// that each process shares reserves no CPU, so a pin of each process to one
-// CPU would put the threads of each process on the same CPUs.  Complexity:
-// linear in the words of a mask.
+// The CPUs that the deployment keeps for single threads in the affinity (the
+// reservation): the isolated CPUs of the affinity, or no CPU.  The load balance of
+// the kernel moves no thread onto an isolated CPU, and a thread with a mask of
+// several isolated CPUs stays where it started.  So a pin to one CPU holds there,
+// and it is the only way to spread threads.  A nohz_full CPU that is not isolated
+// has no periodic tick, but the kernel balances threads onto it as onto each other
+// CPU, so it is no reservation.
+//   An affinity that is narrower than the host is no reservation.  It tells
+// where a thread can run, and not who else can run there.  A taskset, the cpuset
+// of a container, the mask of a batch job and a fence around other CPUs each
+// give one mask to many processes, such as the ranks of one job.  The kernel
+// tells no process that it is alone in its mask.
+//   A wrong reservation pins the threads of two processes to one CPU while
+// others are idle.  A missed one gives a thread a wider mask, and a stage of a
+// pipeline parks in place of a spin.  So each doubt gives no reservation, such as
+// a list that the probe could not read.  Complexity: linear in the words of a
+// mask.
 [[nodiscard]] inline AffinityMask reserved_cpus_of(Topology const& topology, AffinityMask const& affinity) noexcept {
-    using ::foundation::algebra::lattices::AffinityLattice;
-    AffinityMask const online = AffinityLattice::meet(affinity, topology.online_cpus());
-    AffinityMask const kept_off =
-        AffinityLattice::meet(online, AffinityLattice::join(topology.isolated_cpus(), topology.nohz_full_cpus()));
-    if (!kept_off.is_empty()) return kept_off;
-    if (online != topology.online_cpus()) return online;
-    return AffinityMask{};
+    return ::foundation::algebra::lattices::AffinityLattice::meet(affinity, topology.isolated_cpus());
 }
 
 // The CPUs of the L3 group of the CPU of the topology, or none for a CPU in no

@@ -563,9 +563,10 @@ public:
     // Complexity: O(1).
     [[nodiscard]] AffinityMask siblings_of(CpuIndex cpu) const noexcept;
 
-    // The CPUs that the kernel command line withheld from the scheduler
-    // (isolcpus), and the CPUs with no periodic tick (nohz_full), of the
-    // online CPUs of the probe.  Empty when the kernel names none.
+    // The CPUs that the load balance of the kernel leaves out, through isolcpus
+    // of its command line or through an isolated partition of a cpuset, and the
+    // CPUs with no periodic tick (nohz_full), of the online CPUs of the probe.
+    // Empty when the kernel names none.
     [[nodiscard]] AffinityMask isolated_cpus() const noexcept { return isolated_; }
     [[nodiscard]] AffinityMask nohz_full_cpus() const noexcept { return nohz_full_; }
 

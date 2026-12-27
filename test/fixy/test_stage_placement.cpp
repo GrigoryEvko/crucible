@@ -7,12 +7,11 @@
 // CPU of a planted tree of eight CPUs in two cache clusters.  A host with no
 // free CPU beside the producer gives unpinned stages.  The stages take the
 // cluster of the producer first, so they share its last-level cache.  A stage
-// pins to one CPU only on a CPU that the deployment reserves for the process:
-// an isolated CPU, or a mask narrower than the host.  On a host that each
-// process shares, each stage takes the mask of the L3 group of its CPU, or of its
-// node on a host with no named L3 group.  So the stages of two processes do not
-// pile onto the same CPUs, and the stages spin only with a reserved core for each
-// stage.  The plans claim in a table of their own.
+// pins to one CPU only on an isolated CPU.  On each other CPU, also in a mask
+// narrower than the host, each stage takes the mask of the L3 group of its CPU,
+// or of its node on a host with no named L3 group.  So the stages of two
+// processes do not pile onto the same CPUs, and the stages spin only with a
+// reserved core for each stage.  The plans claim in a table of their own.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -157,9 +156,10 @@ template <std::size_t Stages>
     return failures == 0 ? 0 : 1;
 }
 
-// A host of six CPUs: the four stages take the CPUs beside the producer, in
-// the order of the clusters, and the run lets its stages spin.
-[[nodiscard]] int a_host_of_six_cpus_has_room_for_each_stage() noexcept {
+// A mask of six CPUs: the four stages claim the CPUs beside the producer, in the
+// order of the clusters.  The mask is narrower than the host, and other processes
+// can share it, so the run does not let its stages spin.
+[[nodiscard]] int a_mask_of_six_cpus_has_room_for_each_stage() noexcept {
     Topology const topology = planted_topology();
     cc::CpuClaims claims{};
     cc::StageCpuClaim<4> const plan =
@@ -167,12 +167,10 @@ template <std::size_t Stages>
                                 topology.cache_clusters(), AffinityMask::single(0));
     int failures = expect_plan("four stages on six CPUs beside the producer on CPU 0", plan.cpus(),
                                FixedArray<cc::StageCpu, 4>{pinned_to(1), pinned_to(2), pinned_to(3), pinned_to(4)});
-    // The six CPUs are a mask narrower than the host, a reservation of the
-    // process, with a free core for each stage beside the producer.
     failures += cc::reserves_core_for_each_stage<4>(cc::CpuClaims{}, topology, kDeclared, AffinityMask::range(0, 5),
                                                     AffinityMask::single(0))
-                  ? 0
-                  : 1;
+                  ? 1
+                  : 0;
     return failures == 0 ? 0 : 1;
 }
 
@@ -275,21 +273,25 @@ template <class PlantNodes>
                        FixedArray<cc::StagePin, 4>{pin_of("1-7"), pin_of("1-7"), pin_of("1-7"), pin_of("1-7")});
 }
 
-// A mask narrower than the host is a reservation of the process: each stage
-// pins to its one claimed CPU, beside the producer.
-[[nodiscard]] int a_narrower_mask_pins_each_stage_to_one_cpu() noexcept {
+// Two ranks of one container, whose cpuset is narrower than the host: each stage
+// takes the CPUs of the mask near its CPU, and no stage of a rank pins to one CPU
+// that a stage of the other rank pins to.
+[[nodiscard]] int two_ranks_of_one_cpuset_pin_to_no_single_cpu() noexcept {
     Topology const topology = planted_topology();
-    cc::CpuClaims claims{};
-    auto const placement =
-        cc::place_stages<4>(claims, topology, kDeclared, AffinityMask::range(0, 5), AffinityMask::single(0));
-    return expect_pins("four stages on six reserved CPUs beside the producer on CPU 0",
-                       placement.at(::foundation::core::index<1>()),
-                       FixedArray<cc::StagePin, 4>{pin_of("1"), pin_of("2"), pin_of("3"), pin_of("4")});
+    cc::CpuClaims first_claims{};
+    cc::CpuClaims second_claims{};
+    auto const first =
+        cc::place_stages<4>(first_claims, topology, kDeclared, AffinityMask::range(0, 5), AffinityMask::single(0));
+    auto const second =
+        cc::place_stages<4>(second_claims, topology, kDeclared, AffinityMask::range(0, 5), AffinityMask::single(0));
+    FixedArray<cc::StagePin, 4> const want{pin_of("1-3"), pin_of("1-3"), pin_of("1-3"), pin_of("4-5")};
+    return expect_pins("four stages of one rank in a cpuset of six CPUs", first.at(::foundation::core::index<1>()),
+                       want)
+         + expect_pins("four stages of a second rank in that cpuset", second.at(::foundation::core::index<1>()), want);
 }
 
-// The isolated CPUs of the whole host are a reservation of the process: the
-// stages pin to them one CPU each, and the run spins.
-[[nodiscard]] int isolated_cpus_take_the_stages() noexcept {
+// Plants a host of eight CPUs in two L3 groups, with CPU 4 to CPU 7 isolated.
+[[nodiscard]] Topology probe_host_with_a_fence() noexcept {
     shape_tree::ShapeTree const tree{};
     for (std::uint32_t cpu = 0; cpu < 8; ++cpu) {
         shape_tree::PlantText const self = shape_tree::ShapeTree::number(cpu);
@@ -300,7 +302,28 @@ template <class PlantNodes>
     }
     tree.node(0, "0-7", "10");
     tree.write("devices/system/cpu/isolated", "4-7");
-    Topology const topology = shape_tree::probe(tree);
+    return shape_tree::probe(tree);
+}
+
+// A process outside the fence: its mask holds each CPU that the fence leaves, as
+// the mask of each other process of the host, so its stages share the group.
+[[nodiscard]] int a_process_beside_a_fence_shares_the_group() noexcept {
+    Topology const topology = probe_host_with_a_fence();
+    cc::CpuClaims claims{};
+    auto const placement = cc::place_stages<4>(claims, topology, kDeclared, AffinityMask::range(0, 3), AffinityMask{});
+    int failures = expect_pins("four stages beside a fence", placement.at(::foundation::core::index<1>()),
+                               FixedArray<cc::StagePin, 4>{pin_of("0-3"), pin_of("0-3"), pin_of("0-3"), pin_of("0-3")});
+    failures += cc::reserves_core_for_each_stage<4>(cc::CpuClaims{}, topology, kDeclared, AffinityMask::range(0, 3),
+                                                    AffinityMask{})
+                  ? 1
+                  : 0;
+    return failures;
+}
+
+// The isolated CPUs in the mask of a process are a reservation: the stages pin to
+// them one CPU each, and the run spins.
+[[nodiscard]] int isolated_cpus_take_the_stages() noexcept {
+    Topology const topology = probe_host_with_a_fence();
     cc::CpuClaims claims{};
     auto const placement =
         cc::place_stages<4>(claims, topology, kDeclared, AffinityMask::range(0, 7), AffinityMask::single(0));
@@ -321,11 +344,12 @@ int main() {
     failures += no_stage_claims_the_cpu_of_the_producer();
     failures += a_host_of_one_cpu_pins_no_stage();
     failures += a_host_of_two_cpus_leaves_stages_unpinned();
-    failures += a_host_of_six_cpus_has_room_for_each_stage();
+    failures += a_mask_of_six_cpus_has_room_for_each_stage();
     failures += the_stages_share_the_cluster_of_the_producer();
     failures += a_shared_host_gives_each_stage_its_group();
     failures += a_shared_host_with_no_l3_group_gives_the_node();
-    failures += a_narrower_mask_pins_each_stage_to_one_cpu();
+    failures += two_ranks_of_one_cpuset_pin_to_no_single_cpu();
+    failures += a_process_beside_a_fence_shares_the_group();
     failures += isolated_cpus_take_the_stages();
     return failures == 0 ? 0 : 1;
 }

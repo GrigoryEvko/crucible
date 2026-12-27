@@ -128,22 +128,52 @@ void test_drift_of_the_sibling_level() {
     ::fixy::check::pass(kTest, "  a contradicted SMT level that holds again is measured, then stable\n");
 }
 
-// The reservation of a process: the isolated and nohz_full CPUs of its
-// affinity, else an affinity narrower than the host, else no CPU.
+// The reservation of a process: the isolated CPUs of its affinity, or no CPU.  A
+// mask narrower than the host is no reservation, and neither is a CPU that has no
+// tick and is not isolated.
 void test_reserved_cpus_of_an_affinity() {
     ShapeTree const shared_tree{};
     Topology const shared = probe_smt_host(shared_tree);
     CRUCIBLE_TEST_ASSERT(kTest, reserved_cpus_of(shared, mask("0-7")).is_empty());
     CRUCIBLE_TEST_ASSERT(kTest, reserved_cpus_of(shared, mask("0-11")).is_empty());
-    CRUCIBLE_TEST_ASSERT(kTest, reserved_cpus_of(shared, mask("1-3,5")) == mask("1-3,5"));
+    // The cpuset of a container, whose processes share it.
+    CRUCIBLE_TEST_ASSERT(kTest, reserved_cpus_of(shared, mask("2-5")).is_empty());
+    // A taskset, which binds a program and keeps no other one away.
+    CRUCIBLE_TEST_ASSERT(kTest, reserved_cpus_of(shared, mask("1-3,5")).is_empty());
+    // One core of a batch job, which can start many ranks in its mask.
+    CRUCIBLE_TEST_ASSERT(kTest, reserved_cpus_of(shared, mask("0,4")).is_empty());
     ShapeTree const kept_tree{};
     kept_tree.write("devices/system/cpu/isolated", "6");
-    kept_tree.write("devices/system/cpu/nohz_full", "3");
+    kept_tree.write("devices/system/cpu/nohz_full", "3,6");
     Topology const kept = probe_smt_host(kept_tree);
-    CRUCIBLE_TEST_ASSERT(kTest, reserved_cpus_of(kept, mask("0-7")) == mask("3,6"));
-    CRUCIBLE_TEST_ASSERT(kTest, reserved_cpus_of(kept, mask("0-5")) == mask("3"));
-    CRUCIBLE_TEST_ASSERT(kTest, reserved_cpus_of(kept, mask("0-2")) == mask("0-2"));
-    ::fixy::check::pass(kTest, "  a process reserves its isolated CPUs, else a mask narrower than the host\n");
+    CRUCIBLE_TEST_ASSERT(kTest, kept.nohz_full_cpus() == mask("3,6"));
+    CRUCIBLE_TEST_ASSERT(kTest, reserved_cpus_of(kept, mask("0-7")) == mask("6"));
+    CRUCIBLE_TEST_ASSERT(kTest, reserved_cpus_of(kept, mask("0-5")).is_empty());
+    ::fixy::check::pass(kTest, "  a process reserves its isolated CPUs, and no mask narrower than the host\n");
+}
+
+// The reservations beside a fence around CPU 3 and CPU 7 of the tree: each
+// process outside it has the mask of the other CPUs and reserves none, and a
+// process inside reserves the CPUs of its mask.
+void expect_reservations_of_a_fence(ShapeTree const& tree) {
+    Topology const topo = probe_smt_host(tree);
+    CRUCIBLE_TEST_ASSERT(kTest, topo.isolated_cpus() == mask("3,7"));
+    CRUCIBLE_TEST_ASSERT(kTest, reserved_cpus_of(topo, mask("0-2,4-6")).is_empty());
+    CRUCIBLE_TEST_ASSERT(kTest, reserved_cpus_of(topo, mask("3,7")) == mask("3,7"));
+    CRUCIBLE_TEST_ASSERT(kTest, reserved_cpus_of(topo, mask("7")) == mask("7"));
+}
+
+// A fence of isolated CPUs for a few programs: a partition of a cpuset, which the
+// root of the cgroups lists, or a list of the command line.
+void test_reserved_cpus_beside_a_fence() {
+    ShapeTree const partition{};
+    partition.write("fs/cgroup/cpuset.cpus.isolated", "3,7");
+    expect_reservations_of_a_fence(partition);
+    ShapeTree const command_line{};
+    command_line.write("devices/system/cpu/isolated", "3,7");
+    command_line.write("devices/system/cpu/nohz_full", "3,7");
+    expect_reservations_of_a_fence(command_line);
+    ::fixy::check::pass(kTest, "  a process outside a fence reserves no CPU, and one inside reserves its mask\n");
 }
 
 // The L3 group of a CPU, and none for a CPU in no L3 group.
@@ -220,6 +250,7 @@ int main() {
     test_measure_covers_only_its_cores();
     test_drift_of_the_sibling_level();
     test_reserved_cpus_of_an_affinity();
+    test_reserved_cpus_beside_a_fence();
     test_l3_group_of_a_cpu();
     test_nearby_cpus_of_a_cpu();
     test_nearby_cpus_past_a_group_of_one_core();

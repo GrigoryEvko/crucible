@@ -725,9 +725,8 @@ using StagePin = ::foundation::core::Option<::foundation::algebra::lattices::Aff
 //   With a reservation (reserved_cpus_of of fixy/os/MachineModel.h) that
 //   holds a CPU beside avoided, the candidates are one CPU of each free
 //   trusted core of the reserved CPUs, and each stage pins to its one claimed
-//   CPU.  No thread of another process runs on a reserved CPU, so the stage
-//   keeps it.
-//   With no reservation, the candidates come from the mask of the caller, and
+//   CPU.  The kernel moves no thread onto an isolated CPU, so the stage keeps it.
+//   With no reservation, such as in the cpuset of a container, the candidates come from the mask of the caller, and
 //   each stage takes the mask of the CPUs near its claimed CPU, cut to that
 //   mask: the L3 group, else the node, else the whole mask (nearby_cpus_of of
 //   fixy/os/MachineModel.h).  The processes of one host then share those CPUs

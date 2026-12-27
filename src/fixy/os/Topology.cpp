@@ -1722,8 +1722,12 @@ void Topology::probe_linux_(::foundation::effects::cap::Alloc alloc, ::foundatio
     ListRefusal refusal{};
     base_core::HeapArray<CacheGroup> caches = probe_cache_table_(alloc, root, cpus, refusal);
     CoreTable core_table = probe_cores_(alloc, root, cpus, refusal);
+    // The first list names the CPUs of isolcpus.  The root of the cgroups lists the
+    // CPUs of each isolated partition, and a container does not see that file.
     AffinityMask const isolated = ::foundation::algebra::lattices::AffinityLattice::meet(
-        cpus, cpus_of_file(PathBuilder{root}.add("/devices/system/cpu/isolated"), refusal));
+        cpus, ::foundation::algebra::lattices::AffinityLattice::join(
+                  cpus_of_file(PathBuilder{root}.add("/devices/system/cpu/isolated"), refusal),
+                  cpus_of_file(PathBuilder{root}.add("/fs/cgroup/cpuset.cpus.isolated"), refusal)));
     AffinityMask const nohz_full = ::foundation::algebra::lattices::AffinityLattice::meet(
         cpus, cpus_of_file(PathBuilder{root}.add("/devices/system/cpu/nohz_full"), refusal));
     ListedGroups die_groups =
