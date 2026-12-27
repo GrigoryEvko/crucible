@@ -4297,6 +4297,14 @@ foundation_neg_compile_test(neg_alloc_purge_with_no_writer
 foundation_neg_compile_test(neg_alloc_host_purge_outside_its_door
   "static foundation::alloc::PurgeStep foundation::alloc::HostChunkPurge::step_\\(\\). is private within this context"
   "neg_alloc_host_purge_outside_its_door\\.cpp:[0-9]+:[0-9]+: error:")
+# Each change of the start of the memory helper takes the proof of its turn, and
+# only the class of the turn makes one.
+foundation_neg_compile_test(neg_alloc_helper_turn_outside_its_class
+  "SoleWriterProof<Owner, Role>::SoleWriterProof\\(\\) .with Owner = foundation::alloc::MemoryHelperTurn. Role = foundation::alloc::MemoryHelperStart.. is private within this context"
+  "neg_alloc_helper_turn_outside_its_class\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_alloc_helper_start_with_no_turn
+  "no matching function for call to .foundation::alloc::HeldMemory::arm\\("
+  "neg_alloc_helper_start_with_no_turn\\.cpp:[0-9]+:[0-9]+: error:")
 # A span source takes only the registry that reserve_span_registry makes, so
 # no source holds a reservation of more records than a link names.
 foundation_neg_compile_test(neg_alloc_span_source_over_a_plain_reservation

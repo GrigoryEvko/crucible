@@ -162,13 +162,10 @@ void test_a_wake_with_no_waiter_wakes_none() {
     CRUCIBLE_FATAL_INVARIANT(futex::wake_all(ctx, word).expect("a wake is valid") == 0);
 }
 
-// A wait with a deadline BOUND_NANOS after now ends when the clock passes the
-// deadline.  A wait that the kernel ends with no cause waits again until the
-// same deadline.
-void expect_the_deadline_to_end_the_wait(std::uint64_t bound_nanos) {
-    BlockCtx const ctx{eff::testing::bg()};
+// A wait with a deadline ends when the clock passes the deadline.  A wait that
+// the kernel ends with no cause waits again until the same deadline.
+void expect_the_deadline_to_end_the_wait(auto const& ctx, Deadline const& deadline) {
     FutexWord word{0};
-    Deadline const deadline = deadline_after(ctx, bound_nanos);
     WaitEnd end = WaitEnd::woken;
     while (end == WaitEnd::woken || end == WaitEnd::interrupted) {
         end = futex::wait(ctx, word, 0, core::Option<Deadline>::some(deadline)).expect("a timed wait is valid");
@@ -179,8 +176,24 @@ void expect_the_deadline_to_end_the_wait(std::uint64_t bound_nanos) {
 // A deadline of one millisecond ends the wait, and a deadline that has
 // passed ends it at once.
 void test_a_deadline_ends_the_wait() {
-    expect_the_deadline_to_end_the_wait(kMillisecond);
-    expect_the_deadline_to_end_the_wait(0);
+    BlockCtx const ctx{eff::testing::bg()};
+    expect_the_deadline_to_end_the_wait(ctx, deadline_after(ctx, kMillisecond));
+    expect_the_deadline_to_end_the_wait(ctx, deadline_after(ctx, 0));
+}
+
+// The two doors of a deadline read one clock, so the deadline of from_now lies
+// between two of after with the same bound, and it ends a wait too.
+void test_a_deadline_from_now_reads_the_same_clock() {
+    BlockCtx const ctx{eff::testing::bg()};
+    auto const nondet = eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx);
+    Deadline const earlier = deadline_after(ctx, kMillisecond);
+    Deadline const deadline = Deadline::from_now(nondet, kMillisecond).expect("the kernel gives the time");
+    Deadline const later = deadline_after(ctx, kMillisecond);
+    CRUCIBLE_FATAL_INVARIANT(earlier.nanoseconds() <= deadline.nanoseconds());
+    CRUCIBLE_FATAL_INVARIANT(deadline.nanoseconds() <= later.nanoseconds());
+    expect_the_deadline_to_end_the_wait(ctx, deadline);
+    Deadline const last = Deadline::from_now(nondet, ~std::uint64_t{0}).expect("the kernel gives the time");
+    CRUCIBLE_FATAL_INVARIANT(last.nanoseconds() == ~std::uint64_t{0});
 }
 
 // A waiter sleeps until a change of the word and a wake.  The change comes
@@ -277,7 +290,7 @@ void test_a_signal_reaches_a_waiter() {
             CRUCIBLE_SPIN_PAUSE;
             thread = waiter_thread.load_acquire();
         }
-        expect_the_deadline_to_end_the_wait(50 * kMillisecond);
+        expect_the_deadline_to_end_the_wait(thread_ctx, deadline_after(thread_ctx, 50 * kMillisecond));
         CRUCIBLE_FATAL_INVARIANT(send_the_signal(thread));
         for (int step = 0; step < 10000 && handler_runs.load_acquire() == 0; ++step) {
             static_cast<void>(futex::wait(thread_ctx, handler_runs, 0,
@@ -345,6 +358,7 @@ int main() {
     test_a_changed_word_ends_the_wait();
     test_a_wake_with_no_waiter_wakes_none();
     test_a_deadline_ends_the_wait();
+    test_a_deadline_from_now_reads_the_same_clock();
     test_a_wake_ends_the_wait();
     test_a_wake_at_the_address_of_a_word_wakes_its_waiter();
     test_a_wake_at_an_ended_word_wakes_nobody();

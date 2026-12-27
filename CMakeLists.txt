@@ -596,6 +596,7 @@ add_library(fixy STATIC
   src/fixy/os/BtfExt.cpp
   src/fixy/os/Cgroup.cpp
   src/fixy/os/ChunkPurger.cpp
+  src/fixy/os/MemoryHelper.cpp
   src/fixy/os/CounterTrap.cpp
   src/fixy/os/CpuPinned.cpp
   src/fixy/os/ExitHooks.cpp

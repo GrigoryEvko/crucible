@@ -91,6 +91,7 @@ enum class SignalNumber : std::uint8_t {
     terminal_stop = 20,
     terminal_input = 21,
     terminal_output = 22,
+    bad_system_call = 31,
 };
 
 // The word of a set of signals, as the kernel reads and writes it: the bit

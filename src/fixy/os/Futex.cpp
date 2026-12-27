@@ -7,8 +7,10 @@
 
 #include <fixy/os/Futex.h>
 
+#include <foundation/core/Arithmetic.h>
 #include <foundation/core/EnumMatch.h>
 #include <foundation/os/FutexWords.h>
+#include <foundation/os/PageSource.h>
 #include <foundation/os/Syscall.h>
 
 #include <cstdint>
@@ -32,6 +34,12 @@ constexpr std::uint64_t kNanosecondsPerSecond = 1000000000U;
 }  // namespace
 
 namespace detail {
+
+core::Option<std::uint64_t> nanoseconds_after_now_(std::uint64_t bound_nanos) noexcept {
+    os::MonotonicStamp const now = os::monotonic_nanoseconds();
+    if (now == os::MonotonicStamp{}) return core::none;
+    return core::some(core::saturating_add(now.word(), bound_nanos));
+}
 
 core::Result<WaitEnd, os::Errno> wait_on(FutexKey key, FutexWord const& word, std::uint32_t expected,
                                          core::Option<Deadline> deadline) noexcept {

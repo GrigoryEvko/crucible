@@ -8463,6 +8463,10 @@ fixy_test(test_os_decommit_refusal)
 # The purger of the host: one purger at a time, the start of the period at
 # the first purge, the decay, a kept reading, and a trim that keeps the period.
 fixy_test(test_os_chunk_purger)
+# The memory helper: its start and its end, takes that meet its end, a refused
+# start, a purger of the program, the setting, and its signals.
+fixy_test(test_os_memory_helper test_os_memory_helper.cpp
+          $<TARGET_OBJECTS:fixy_test_thread_limit>)
 # The slot of a page range: a fill, a read and an empty, and readers that
 # race one writer and see only the range and the label of one fill.
 fixy_test(test_os_page_range_slot)

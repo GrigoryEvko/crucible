@@ -1,8 +1,8 @@
 #pragma once
 
 // The signal door of fixy: the handler of each fatal signal, the alternate
-// signal stack of a thread, and the two signal calls of the child door (the
-// child signals, below).
+// signal stack of a thread, the held signals of a start, and the two signal
+// calls of the child door (the child signals, below).
 //
 // Handlers
 //   install_fatal_handlers puts one handler on SIGABRT, SIGSEGV, SIGBUS,
@@ -53,6 +53,17 @@
 //   guarded memory door of foundation/os/GuardedRegion.h, with a guard of no
 //   access below the stack.  A thread that has an alternate stack of at
 //   least that size keeps it, and the door maps no stack for it.
+//
+// Held signals
+//   A new thread inherits the signal mask of its starter.  A HeldSignals
+//   blocks the signals of the calling thread for the life of the object, so a
+//   thread that starts in that time runs no handler of the program.  The end
+//   of the object puts the mask of before back.
+//   The object leaves the signals of a fault open, because the kernel ends a
+//   process with no report for a blocked fault.  The starter can have a fault
+//   blocked itself, so the new thread calls open_fault_signals.  The object
+//   also leaves 32 and 33 open.  The C library sends these two to each thread
+//   of the process, and setuid waits until each thread ran the handler.
 //
 // This header is in the layer X3_os of utils/rule-table.txt.  The door file
 // is src/fixy/os/Signal.cpp.  It issues each call through the signal door of
@@ -128,6 +139,13 @@ void end_process_(std::int32_t process) noexcept;
 // child reset).  A refused sigaction ends the process.
 void reset_to_default_(FatalSignal fatal_signal) noexcept;
 
+// Blocks the held signals of the calling thread, and gives the mask of before,
+// or none when the kernel refused the change.
+[[nodiscard]] ::foundation::core::Option<::foundation::os::SignalMask> hold_signals_() noexcept;
+
+// Puts the mask of before back.  A refused change ends the process.
+void put_signals_back_(::foundation::os::SignalMask before) noexcept;
+
 }  // namespace detail
 
 // Puts back the default action of fatal_signal in the child of the child
@@ -188,5 +206,38 @@ private:
     ::foundation::os::KernelSignalStack previous_{};
     ::foundation::core::Option<::foundation::os::GuardedRegion> region_{};
 };
+
+// The blocked signals of the calling thread, for the life of the object (the
+// held signals).  The object lives on the stack of its thread: it does not
+// copy or move, and new refuses it.
+class HeldSignals final {
+public:
+    [[nodiscard]] static HeldSignals hold_on_calling_thread() noexcept { return HeldSignals{}; }
+
+    HeldSignals(HeldSignals const&) = delete("the mask belongs to one thread, and one object puts it back");
+    HeldSignals(HeldSignals&&) = delete("the mask belongs to one thread, and one object puts it back");
+    HeldSignals& operator=(HeldSignals const&) = delete("the mask belongs to one thread");
+    HeldSignals& operator=(HeldSignals&&) = delete("the mask belongs to one thread");
+    static void* operator new(std::size_t) = delete("a HeldSignals lives on the stack of its thread");
+    static void* operator new[](std::size_t) = delete("a HeldSignals lives on the stack of its thread");
+
+    ~HeldSignals() {
+        for (::foundation::os::SignalMask const before : before_)
+            detail::put_signals_back_(before);
+    }
+
+    // False when the kernel refused the change, such as under a filter of
+    // system calls.  The mask is then as it was.
+    [[nodiscard]] bool are_held() const noexcept { return before_.is_some(); }
+
+private:
+    HeldSignals() noexcept : before_{detail::hold_signals_()} {}
+
+    ::foundation::core::Option<::foundation::os::SignalMask> before_{};
+};
+
+// Opens the signals of a fault on the calling thread (the held signals).  A
+// refused change leaves the mask as it was.
+void open_fault_signals() noexcept;
 
 }  // namespace fixy::signal

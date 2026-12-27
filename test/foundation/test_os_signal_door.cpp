@@ -207,6 +207,7 @@ static_assert(static_cast<int>(os::SignalNumber::stop) == SIGSTOP);
 static_assert(static_cast<int>(os::SignalNumber::terminal_stop) == SIGTSTP);
 static_assert(static_cast<int>(os::SignalNumber::terminal_input) == SIGTTIN);
 static_assert(static_cast<int>(os::SignalNumber::terminal_output) == SIGTTOU);
+static_assert(static_cast<int>(os::SignalNumber::bad_system_call) == SIGSYS);
 static_assert(os::word_of(os::SignalFlag::info) == SA_SIGINFO);
 static_assert(os::word_of(os::SignalFlag::on_stack) == SA_ONSTACK);
 static_assert(os::word_of(os::SignalFlag::restart) == SA_RESTART);

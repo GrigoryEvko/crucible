@@ -63,6 +63,11 @@
 //   first take or release.  A release that gets no heap ends the process,
 //   because a release gives no error.
 //
+//   A take that maps memory, or that takes purged memory, can start one thread
+//   for the process: the memory helper, which gives free memory back.  The
+//   types of a take do not show this.  A take that a bin or a stack serves
+//   starts none, and a release starts none.
+//
 // This header is in the layer F0_doors of utils/rule-table.txt, beside the
 // span source.  src/foundation/alloc/Spans.cpp holds the bodies of the spans.
 

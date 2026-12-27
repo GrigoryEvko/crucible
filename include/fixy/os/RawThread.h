@@ -22,10 +22,21 @@
 // Caller
 //   Each call takes a RawThreadKey, or the attributes that a call with the key
 //   gave.  Only the thread door of
-//   fixy/os/ThreadTasks.h and the test door of fixy/os/ThreadBlock.h make one.
+//   fixy/os/ThreadTasks.h, the test door of fixy/os/ThreadBlock.h and the turn of
+//   the memory helper make one.
 //   A thread of this door has no gate, no name, no hook of its end, no
 //   alternate signal stack and no duty for its heap.  Each of them comes from
 //   the thread door, so each other caller starts its threads there.
+//
+// Memory helper
+//   A take of the allocator starts the memory helper (fixy/os/MemoryHelper.h).
+//   The take can run in a constructor of a library, under the lock of the
+//   loader.  A hook of the end of a thread takes that lock and a block of
+//   malloc on the new thread, and an alternate signal stack takes a map there.
+//   So the helper has neither, and nothing on it waits for its starter or
+//   fails.  It has a loop of a fixed depth with no recursion, and it takes no
+//   block.  An overflow of its stack meets the guard page and ends the process
+//   with no report.
 //
 // Code
 //   A call of <pthread.h> gives its error number as its result, and zero for a
@@ -33,6 +44,7 @@
 
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/ByteSeal.h>
+#include <foundation/alloc/HeldMemory.h>
 #include <foundation/core/CallRef.h>
 #include <foundation/core/Id.h>
 
@@ -55,6 +67,7 @@ class ThreadBlockDoor;
 class [[nodiscard]] RawThreadKey final {
     friend class detail::ThreadDoorKey;
     friend class ThreadBlockDoor;
+    friend class ::foundation::alloc::MemoryHelperTurn;
 
     constexpr RawThreadKey() noexcept = default;
 

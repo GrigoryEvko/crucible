@@ -90,6 +90,22 @@ constexpr std::uint64_t kMinimumFloorBytes = 2048;
 // the product overflow.
 constexpr std::uint64_t kMinimumCeilingBytes = std::uint64_t{1} << 30;
 
+// The signals that a thread sends to itself: the ones of a fault, and the abort
+// (the held signals of fixy/os/Signal.h).
+constexpr os::SignalMask kFaultSignals = os::SignalMask::of(os::SignalNumber::illegal_instruction)
+                                             .with(os::SignalNumber::breakpoint_trap)
+                                             .with(os::SignalNumber::abort)
+                                             .with(os::SignalNumber::bus_error)
+                                             .with(os::SignalNumber::floating_point)
+                                             .with(os::SignalNumber::segmentation_fault)
+                                             .with(os::SignalNumber::bad_system_call);
+
+// The bits of the signals 32 and 33, which the C library keeps for itself.
+constexpr std::uint64_t kLibrarySignals = std::uint64_t{0b11} << 31U;
+
+constexpr os::SignalMask kHeldSignals{
+    os::KernelSignalSet{~(static_cast<std::uint64_t>(kFaultSignals.set()) | kLibrarySignals)}};
+
 // The bytes of an alternate stack (the alternate stack of fixy/os/Signal.h).
 [[nodiscard]] std::size_t alternate_stack_bytes() noexcept {
     std::size_t const known = g_alternate_stack_bytes.load_acquire();
@@ -177,4 +193,18 @@ void reset_to_default_(FatalSignal fatal_signal) noexcept {
                           .expect("the signal door: sigaction did not put back the default action of a fatal signal"));
 }
 
+::foundation::core::Option<os::SignalMask> hold_signals_() noexcept {
+    return os::change_signal_mask(door_key(), os::SignalMaskChange::block, kHeldSignals).ok();
+}
+
+void put_signals_back_(os::SignalMask before) noexcept {
+    static_cast<void>(os::change_signal_mask(door_key(), os::SignalMaskChange::replace, before)
+                          .expect("the signal door: rt_sigprocmask did not put back the signal mask of the thread"));
+}
+
 }  // namespace fixy::signal::detail
+
+void fixy::signal::open_fault_signals() noexcept {
+    static_cast<void>(::foundation::os::change_signal_mask(
+        detail::door_key(), ::foundation::os::SignalMaskChange::unblock, detail::kFaultSignals));
+}

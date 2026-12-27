@@ -61,6 +61,9 @@
 //   does not move, so the mint builds it in a Box, and one thread at a time
 //   holds the Box.  The home row of HostChunkPurgeDoor in
 //   utils/rule-table.txt names this header as its one home.
+//   A purger ends with no word to the memory helper (fixy/os/MemoryHelper.h),
+//   which looks for the claim itself.  So free memory goes back within four
+//   decay times after the end of a purger.
 //
 // Context
 //   A purge issues madvise(MADV_DONTNEED), so purge and trim take a context

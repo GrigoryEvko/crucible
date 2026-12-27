@@ -50,9 +50,11 @@
 // Deadline
 //   A deadline is an absolute time of CLOCK_MONOTONIC.  Deadline::after reads
 //   the monotonic clock through a reader of fixy/os/Time.h, whose mint holds
-//   the gate of a clock read, and adds a bound.  A caller that waits again
-//   after interrupted keeps the same deadline, so a signal does not make the
-//   wait longer.
+//   the gate of a clock read, and adds a bound.  Deadline::from_now does the
+//   same with no reader, for a source file of the base: a read through the
+//   reader compiles the checks of a reading into the file.  A caller that
+//   waits again after interrupted keeps the same deadline, so a signal does
+//   not make the wait longer.
 //
 // Gate
 //   A wait blocks the thread, and a wake serves the waiters of a blocking
@@ -112,6 +114,14 @@ concept MonotonicClockReader = std::same_as<typename Clock::result_type, Monoton
                                    } -> std::same_as<core::Result<MonotonicClockBytes<std::uint64_t>, os::Errno>>;
                                };
 
+namespace detail {
+
+// The time of CLOCK_MONOTONIC bound_nanos after now, or none when the kernel
+// gives no time (the deadline).
+[[nodiscard]] core::Option<std::uint64_t> nanoseconds_after_now_(std::uint64_t bound_nanos) noexcept;
+
+}  // namespace detail
+
 // An absolute time of CLOCK_MONOTONIC, in nanoseconds (the deadline).
 class Deadline final {
 public:
@@ -132,6 +142,17 @@ public:
                 return Answer{Deadline{end}};
             },
             [](os::Errno error) noexcept -> Answer { return Answer{core::err(error)}; });
+    }
+
+    // The time bound_nanos after now, as an Option<Deadline>, or none when the
+    // kernel gives no time.  A sum past the last time of the clock gives the
+    // last time.  The function is a template, so the compiler deduces the
+    // return type at a call, where the class is complete.
+    template <std::same_as<eff::cap::Nondet> Nondet>
+    [[nodiscard]] static auto from_now(Nondet /*nondet*/, std::uint64_t bound_nanos) noexcept {
+        return detail::nanoseconds_after_now_(bound_nanos).map([](std::uint64_t end) noexcept {
+            return Deadline{end};
+        });
     }
 
     [[nodiscard]] constexpr std::uint64_t nanoseconds() const noexcept { return nanoseconds_; }
