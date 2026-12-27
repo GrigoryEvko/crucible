@@ -99,15 +99,15 @@ def problems_of_script() -> list[str]:
 
 
 def problems_of_time() -> list[str]:
-    """Run a child that never ends beside one that ends."""
-    late, quick = run_children(map(words_of_code, ("import signal\nsignal.pause()", "print('text')")), seconds=2.0)
+    """Run a child that never ends and has no time beside one that ends and has much, so no load changes a result."""
+    late, quick = run_children(map(words_of_code, ("import signal\nsignal.pause()", "print('text')")), {0: 0.0})
     is_right = late is None and quick is not None and quick.stdout == "text\n"
     return [] if is_right else [f"a child with no end gives {late}, and the other one gives {quick}"]
 
 
 def problems_of_server() -> list[str]:
     """Start a server whose OpenBLAS starts four threads."""
-    request = json.dumps({"commands": [words_of_code("print('text')")], "seconds": 60.0})
+    request = json.dumps({"commands": [words_of_code("print('text')")], "seconds": [60.0]})
     server = subprocess.run([sys.executable, "-E", "-B", str(VESSEL_DIRECTORY / "child_server.py")], input=request,
                             env={**os.environ, "OPENBLAS_NUM_THREADS": "4"}, capture_output=True, text=True, check=False)
     is_right = server.returncode == 1 and "a fork needs one" in server.stderr and not server.stdout

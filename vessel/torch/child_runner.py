@@ -17,8 +17,9 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
+from types import MappingProxyType
 
 # The directory that each child puts on its import path.  A child gets it as
 # its first argument, because it starts from a text and not from a file.
@@ -37,13 +38,13 @@ def words_of_code(code: str) -> list[str]:
     return ["-c", code, str(VESSEL_DIRECTORY)]
 
 
-def run_children(commands: Iterable[Sequence[str]],
-                 seconds: float = CHILD_SECONDS) -> list[subprocess.CompletedProcess[str] | None]:
+def run_children(commands: Iterable[Sequence[str]], seconds: Mapping[int, float] = MappingProxyType({}),
+                 ) -> list[subprocess.CompletedProcess[str] | None]:
     """Run a child for the arguments of each command, and give the results in the order of the commands.
 
     Args:
         commands: The arguments of each interpreter: `-c` with a code, or the path of a script, and more words
-        seconds: The most seconds of a child
+        seconds: The most seconds of single children, by their positions.  Each other child has CHILD_SECONDS
 
     Returns:
         The exit code and the two texts of each child, or None for a child that did not end in time
@@ -52,9 +53,10 @@ def run_children(commands: Iterable[Sequence[str]],
         RuntimeError: If the server of the children fails
     """
     listed = [list(words) for words in commands]
+    limits = [seconds.get(position, CHILD_SECONDS) for position in range(len(listed))]
     # With one thread for OpenBLAS, the import of PyTorch starts no thread, and the server can fork.
     server = subprocess.run([sys.executable, "-E", "-B", str(VESSEL_DIRECTORY / "child_server.py")],
-                            input=json.dumps({"commands": listed, "seconds": seconds}), capture_output=True, text=True,
+                            input=json.dumps({"commands": listed, "seconds": limits}), capture_output=True, text=True,
                             env={**os.environ, "OPENBLAS_NUM_THREADS": "1"}, check=False)
     if server.returncode != 0:
         raise RuntimeError(f"the server of the children ends with {server.returncode}: {server.stderr[-2000:]}")

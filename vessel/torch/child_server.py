@@ -1,6 +1,6 @@
 """The server that forks the children of a test of the adapter (run_children() of child_runner).
 
-The server reads one JSON object from its standard input: the words of each child, and the most seconds of a child.  It
+The server reads one JSON object from its standard input: the words of each child, and the most seconds of each one.  It
 imports PyTorch one time and forks at most CHILDREN_AT_ONCE children at one time.  At the end it writes one JSON list:
 the exit code and the two texts of each child, or null for a child that did not end in time.
 
@@ -68,7 +68,7 @@ def text_of(number: int) -> str:
         return handle.read().decode("utf-8", "backslashreplace")
 
 
-def serve(commands: Sequence[Sequence[str]], seconds: float) -> Sequence[str] | None:
+def serve(commands: Sequence[Sequence[str]], seconds: Sequence[float]) -> Sequence[str] | None:
     """Run each child and write the results.  Return the words of a child in that child, and None in the server."""
     results: list[tuple[int, str, str] | None] = [None] * len(commands)
     # Each child by its process descriptor, which poll() can wait for.
@@ -76,7 +76,7 @@ def serve(commands: Sequence[Sequence[str]], seconds: float) -> Sequence[str] | 
     started = 0
     while started < len(commands) or running:
         while started < len(commands) and len(running) < CHILDREN_AT_ONCE:
-            child = fork_child(started, seconds, running)
+            child = fork_child(started, seconds[started], running)
             if child is None:
                 return commands[started]
             running[os.pidfd_open(child.pid)] = child
@@ -140,7 +140,7 @@ def start_server() -> Sequence[str] | None:
         sys.exit(f"the server of the children has {threads} threads after the import of PyTorch, and a fork needs one")
     gc.collect()
     gc.freeze()
-    return serve(request["commands"], float(request["seconds"]))
+    return serve(request["commands"], request["seconds"])
 
 
 if __name__ == "__main__":
