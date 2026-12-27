@@ -2,17 +2,22 @@
 
 A test whose cases can end the process, or whose cases change the state of
 PyTorch, runs each case in a child interpreter of its own.  The children need
-nothing from each other, and each one starts PyTorch, which takes seconds.  So
-the runner starts CHILDREN_AT_ONCE of them at one time.
+nothing from each other, so CHILDREN_AT_ONCE of them run at one time.
+
+The import of PyTorch takes 1.4 s of one CPU, and a test has up to 130 cases.
+So one server imports it one time and forks each child (child_server.py).  On
+2026-12-27, with the heap that the gate gives these tests, the 130 cases of
+test_region_follow took 15.3 s and 224 s of CPU time with an import in each
+child, and 5.8 s and 70 s of CPU time with the server.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 from collections.abc import Iterable, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 # The directory that each child puts on its import path.  A child gets it as
@@ -32,19 +37,30 @@ def words_of_code(code: str) -> list[str]:
     return ["-c", code, str(VESSEL_DIRECTORY)]
 
 
-def run_child(words: Sequence[str]) -> subprocess.CompletedProcess[str] | None:
-    """Run a child interpreter with the arguments WORDS, and give its result, or None after a timeout."""
-    try:
-        return subprocess.run([sys.executable, "-E", "-B", *words], env=dict(os.environ), capture_output=True,
-                              text=True, timeout=CHILD_SECONDS, check=False)
-    except subprocess.TimeoutExpired:
-        return None
+def run_children(commands: Iterable[Sequence[str]],
+                 seconds: float = CHILD_SECONDS) -> list[subprocess.CompletedProcess[str] | None]:
+    """Run a child for the arguments of each command, and give the results in the order of the commands.
 
+    Args:
+        commands: The arguments of each interpreter: `-c` with a code, or the path of a script, and more words
+        seconds: The most seconds of a child
 
-def run_children(commands: Iterable[Sequence[str]]) -> list[subprocess.CompletedProcess[str] | None]:
-    """Run a child for the arguments of each command, and give the results in the order of the commands (run_child)."""
-    with ThreadPoolExecutor(CHILDREN_AT_ONCE) as runners:
-        return list(runners.map(run_child, commands))
+    Returns:
+        The exit code and the two texts of each child, or None for a child that did not end in time
+
+    Raises:
+        RuntimeError: If the server of the children fails
+    """
+    listed = [list(words) for words in commands]
+    # With one thread for OpenBLAS, the import of PyTorch starts no thread, and the server can fork.
+    server = subprocess.run([sys.executable, "-E", "-B", str(VESSEL_DIRECTORY / "child_server.py")],
+                            input=json.dumps({"commands": listed, "seconds": seconds}), capture_output=True, text=True,
+                            env={**os.environ, "OPENBLAS_NUM_THREADS": "1"}, check=False)
+    if server.returncode != 0:
+        raise RuntimeError(f"the server of the children ends with {server.returncode}: {server.stderr[-2000:]}")
+    results: list[tuple[int, str, str] | None] = json.loads(server.stdout)
+    return [None if result is None else subprocess.CompletedProcess(words, *result)
+            for words, result in zip(listed, results, strict=True)]
 
 
 def problems_of_child(name: str, child: subprocess.CompletedProcess[str] | None, markers: Sequence[str]) -> list[str]:
