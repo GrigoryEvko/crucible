@@ -271,7 +271,8 @@ concept HeldOwnerMake = std::is_empty_v<Make> && ::foundation::linear::HoldsNoLi
 // ArmsStoreNoBorrowOutside).
 template <class OnSome, class OnNone, class T, class Brand>
 concept KeyedElementArms =
-    ::foundation::linear::LentNothrowCall<OnSome&&, T&> && ::foundation::linear::LentNothrowCall<OnNone&&>
+    LentElement<T> && ::foundation::linear::LentNothrowCall<OnSome&&, T&>
+    && ::foundation::linear::LentNothrowCall<OnNone&&>
     && std::same_as<detail::body_result_t<OnSome&&, T&>, ::foundation::linear::lent_result_t<OnNone&&>>
     && HoldsNoBorrow<::foundation::linear::lent_result_t<OnNone&&>> && ReachesNoLoanKey<OnSome, Brand>
     && ReachesNoLoanKey<OnNone, Brand> && ReachesNoLoanKey<T, Brand> && ArmsHoldNoLinearValue<OnSome, OnNone>
@@ -562,8 +563,9 @@ public:
                       OnNone&& on_none) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class OnSome, class OnNone>
         requires HoldsHeapArray<Owner> && ArmsHoldNoLinearValue<OnSome, OnNone>
-                  && (!ArmsStoreNoBorrowOutside<OnSome, OnNone>) && ::foundation::linear::LentCall<OnSome&&, T&>
-                  && ReachesNoLoanKey<OnSome, key_brand> && ReachesNoLoanKey<OnNone, key_brand>
+                  && (!ArmsStoreNoBorrowOutside<OnSome, OnNone> || !LentElement<T>)
+                  && ::foundation::linear::LentCall<OnSome&&, T&> && ReachesNoLoanKey<OnSome, key_brand>
+                  && ReachesNoLoanKey<OnNone, key_brand>
     void with_element(std::size_t position, OnSome&& on_some,
                       OnNone&& on_none) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 

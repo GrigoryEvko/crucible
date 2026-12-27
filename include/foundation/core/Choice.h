@@ -2651,7 +2651,8 @@ concept OptionFrameGates = DroppablePayload<T> && ArmsFrameGates<OnSome, OnNone>
 // alone reads no call of an arm, and the door wins over that twin by its
 // constraints.
 template <class T, class OnSome, class OnNone, class Brand>
-concept OptionFrameArms = OptionFrameGates<T, OnSome, OnNone> && OptionFrameCallables<T, OnSome, OnNone, Brand>
+concept OptionFrameArms = OptionFrameGates<T, OnSome, OnNone> && LentElement<detail::option_frame_part_t<T>>
+                       && OptionFrameCallables<T, OnSome, OnNone, Brand>
                        && FrameResult<::foundation::linear::lent_result_t<OnNone&&>, Brand>;
 
 // The callables of the frame door of a Result: on_ok takes the RefMut of the
@@ -2675,7 +2676,8 @@ concept ResultFrameGates = DroppablePayload<T> && DroppablePayload<E> && ArmsFra
 // callables of ResultFrameCallables, and give a result that leaves the frame
 // (FrameResult).  The gates come first, as in OptionFrameArms.
 template <class T, class E, class OnOk, class OnErr, class Brand>
-concept ResultFrameArms = ResultFrameGates<T, E, OnOk, OnErr> && ResultFrameCallables<T, E, OnOk, OnErr, Brand>
+concept ResultFrameArms = ResultFrameGates<T, E, OnOk, OnErr> && LentElement<T> && LentElement<E>
+                       && ResultFrameCallables<T, E, OnOk, OnErr, Brand>
                        && FrameResult<::foundation::linear::lent_result_t<OnErr&&, RefMut<E, Brand>>, Brand>;
 
 template <ChoicePayload T>

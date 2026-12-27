@@ -53,6 +53,19 @@ struct GivesNothing final {
 static_assert(CanMintBrandedScope<int, GivesCount, CheckBrand>);
 static_assert(!CanMintBrandedScope<int, GivesIndex, CheckBrand>);
 static_assert(!CanMintBrandedScope<int, GivesNothing, CheckBrand>);
+
+// The view of a scope gives a writable reference to an element that is not const,
+// so the mint takes no such element that can keep a borrow of a local of the body
+// (LentElement of foundation/core/CaptureStore.h).
+struct KeepsNote final {
+    View<int const> note{};
+};
+struct CountsEach final {
+    constexpr std::size_t operator()(auto view) const noexcept { return view.size(); }
+};
+static_assert(CanMintBrandedScope<int, CountsEach, CheckBrand>);
+static_assert(!CanMintBrandedScope<KeepsNote, CountsEach, CheckBrand>);
+static_assert(CanMintBrandedScope<KeepsNote const, CountsEach, CheckBrand>);
 static_assert(names_brand(^^Record<int, Option<BrandedIndex<CheckBrand>>>, ^^CheckBrand));
 static_assert(!names_brand(^^Record<int, Option<BrandedIndex<CheckBrand>>>, ^^OtherBrand));
 static_assert(names_brand(^^CheckBrand const&, ^^CheckBrand));

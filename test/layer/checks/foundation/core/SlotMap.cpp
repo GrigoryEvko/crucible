@@ -4,6 +4,7 @@
 
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
+#include <foundation/core/Region.h>
 #include <foundation/core/Verbs.h>
 
 #include <cstddef>
@@ -229,6 +230,19 @@ static_assert(WalksValuesWith<HandleMap<int> const, ReadsValues>
 // The constraint of the mint: a value, a class that names a domain, a word of
 // a generation and the allocation capability.
 struct OtherMarker final {};
+// The walk lends no value that can keep a borrow of a local of the body
+// (LentElement of foundation/core/CaptureStore.h).  A body that takes such a value
+// as const reads it, also on a map that is not const.
+struct KeepsNote final {
+    View<int const> note{};
+};
+struct WritesNote final {
+    void operator()(KeepsNote& /*value*/) const noexcept {}
+};
+struct ReadsNote final {
+    void operator()(KeepsNote const& /*value*/) const noexcept {}
+};
+static_assert(WalksValuesWith<HandleMap<KeepsNote>, ReadsNote> && !WalksValuesWith<HandleMap<KeepsNote>, WritesNote>);
 static_assert(CanMintSlotMap<int, HandleTag, std::uint32_t, Alloc>
               && !CanMintSlotMap<int, HandleTag, std::uint32_t, OtherMarker>);
 static_assert(!CanMintSlotMap<int, HandleTag, std::uint64_t, Alloc>

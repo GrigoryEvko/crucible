@@ -985,7 +985,7 @@ public:
     // an erased object, so no code of the body opens a second door of the
     // columns.  Complexity: O(1), and the cost of body.
     template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires(sizeof...(Refused) == 0) && is_fill_body_<Body, Fresh> && FrameGates<Body>
+        requires(sizeof...(Refused) == 0) && (LentElement<Ts> && ...) && is_fill_body_<Body, Fresh> && FrameGates<Body>
              && ReachesNoLoanKey<Body, key_brand> && ReachesNoErasedObject<Body>
     scope_result_t<Fresh, std::size_t> fill_tail(Body&& body) & noexcept {
         ::foundation::linear::lend_kept(body);
@@ -1014,7 +1014,7 @@ public:
     // A body that can store a borrow outside the fill binds to this overload
     // (StoringBody of foundation/core/DoorGates.h).
     template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires(sizeof...(Refused) == 0) && StoringBody<Body>
+        requires(sizeof...(Refused) == 0) && (StoringElementOf<Body, Ts> || ...)
     void fill_tail(Body&& body) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // A body that reaches the key of the columns binds to this overload.

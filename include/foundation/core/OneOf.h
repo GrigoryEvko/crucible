@@ -412,6 +412,7 @@ public:
     // one compare of the tag for each alternative.
     template <class... Arms, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires detail::ArmsOfCount<sizeof...(Ts), Arms...> && detail::DroppableAlternatives<Ts...>
+              && (LentElement<Ts> && ...)
               && ArmsFrameGates<Arms...> && (::foundation::linear::LentNothrowCall<Arms &&, RefMut<Ts, Fresh>> && ...)
               && (std::same_as<::foundation::linear::lent_result_t<Arms &&, RefMut<Ts, Fresh>>,
                                ::foundation::linear::lent_result_t<Arms...[0] &&, RefMut<Ts...[0], Fresh>>>

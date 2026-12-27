@@ -143,7 +143,7 @@ concept WindowArmsCallable =
 // store no borrow outside the frame (ArmsHoldNoLinearValue of
 // foundation/core/DoorGates.h and ArmsStoreNoBorrowOutside).
 template <class OnOpen, class OnClosed, class T, class Brand, std::size_t Extent>
-concept WindowArms = WindowArmsCallable<OnOpen, OnClosed, T, Brand, Extent>
+concept WindowArms = LentElement<T> && WindowArmsCallable<OnOpen, OnClosed, T, Brand, Extent>
                   && FrameResult<window_open_result_t<OnOpen, T, Brand, Extent>, Brand>
                   && ArmsHoldNoLinearValue<OnOpen, OnClosed> && ArmsStoreNoBorrowOutside<OnOpen, OnClosed>;
 
@@ -165,7 +165,7 @@ concept LinearWindowArms = !ArmsHoldNoLinearValue<OnOpen, OnClosed>;
 template <class OnOpen, class OnClosed, class T, class Brand, std::size_t Extent>
 concept StoringWindowArms =
     ::foundation::linear::LentCall<OnOpen&&, ViewMut<T, Brand, Extent>> && ::foundation::linear::LentCall<OnClosed&&>
-    && ArmsHoldNoLinearValue<OnOpen, OnClosed> && (!ArmsStoreNoBorrowOutside<OnOpen, OnClosed>);
+    && ArmsHoldNoLinearValue<OnOpen, OnClosed> && (!ArmsStoreNoBorrowOutside<OnOpen, OnClosed> || !LentElement<T>);
 
 // The arms of a foreign door: they give one type and hold no linear value by
 // value, and the door checks no other fact of them (the foreign doors).

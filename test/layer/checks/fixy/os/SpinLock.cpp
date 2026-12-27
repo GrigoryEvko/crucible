@@ -233,6 +233,19 @@ struct GivesData {
     LockedData& operator()(LockedData& data) const noexcept { return data; }
 };
 static_assert(LockedBody<GivesCount, LockedData const> && LockedBody<GivesCount, LockedData>);
+// A lock lends no data that can keep a borrow of a local of the body, and it lends
+// such data as const (LentElement of foundation/core/CaptureStore.h).
+struct KeepsNote final {
+    ::foundation::core::View<int const> note{};
+};
+struct TakesEach final {
+    void operator()(auto&) const noexcept {}
+};
+static_assert(!LockedBody<TakesEach, KeepsNote> && LockedStoringBody<TakesEach, KeepsNote>);
+static_assert(LockedBody<TakesEach, KeepsNote const> && !LockedStoringBody<TakesEach, LockedData>);
+static_assert(!GateBody<TakesEach, detail::BodyArgs<KeepsNote&>>
+              && GateStoringBody<TakesEach, detail::BodyArgs<KeepsNote&>>);
+static_assert(GateBody<TakesEach, detail::BodyArgs<KeepsNote const&>>);
 static_assert(!LockedBody<GivesData, LockedData> && LockedBorrowGivingBody<GivesData, LockedData>);
 
 // A body that copies the data into a variable of the caller passes.  A body

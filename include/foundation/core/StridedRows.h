@@ -416,7 +416,7 @@ template <class Walk, RowRead OutRead, RowRead... InReads, std::size_t... Is, cl
 // the body, and a call is no consume.
 template <class Body, class Walk, class T, std::size_t Rank, class... Inputs>
 concept CanWalkRows =
-    (PointwiseInput<Inputs, Rank> && ...)
+    LentElement<T> && (PointwiseInput<Inputs, Rank> && ...)
     && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
     && ::foundation::linear::LentNothrowCall<Body&, StridedRow<Walk, 1 + sizeof...(Inputs)> const&,
                                              RowView<T, Walk, 0, RowRead::Strided>,
@@ -506,7 +506,7 @@ void mint_strided_rows(StridedViewMut<T, Rank, Brand>& out, Body body,
 // the refusal gives its reason.
 template <class... Refused, class T, std::size_t Rank, class Brand, class Body, class... Inputs>
     requires(sizeof...(Refused) == 0) && ::foundation::linear::HoldsNoLinearValue<Body>
-             && (PointwiseInput<Inputs, Rank> && ...) && (!StoresNoBorrowOutside<Body>)
+             && (PointwiseInput<Inputs, Rank> && ...) && (!StoresNoBorrowOutside<Body> || !LentElement<T>)
 void mint_strided_rows(StridedViewMut<T, Rank, Brand>& out, Body body,
                        Inputs const&... inputs) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 

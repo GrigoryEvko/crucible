@@ -2678,6 +2678,17 @@ fixy_test(test_cyclic_buffer)
 # finds a slot with a mask, and a mask gives the remainder only for a
 # power of two.  The ring also rejects a push of a const element, because
 # a push writes into the slot that it gets.
+# An update of a ring and a door of a lock lend no element that can keep a borrow
+# of a local of the body (LentElement of foundation/core/CaptureStore.h).
+fixy_neg_compile_test(neg_cyclic_buffer_update_keeps_a_view
+  "use of deleted function .void fixy::CyclicBuffer<T, N, HolderBrand>::update\\(foundation::core::Index<Count>, Body&&\\) &"
+  "a body of a frame door stores no borrow outside the frame.*lends no element that can keep a borrow of a local")
+fixy_neg_compile_test(neg_locked_data_keeps_a_view
+  "use of deleted function .void fixy::spin::Locked<T, Tag, Strategy, Level>::with\\(const CtxT&, Body&&\\) &"
+  "a body of a frame door stores no borrow outside the frame.*lends no element that can keep a borrow of a local")
+fixy_neg_compile_test(neg_locked_value_keeps_a_view
+  "no matching function for call to .foundation::Locked<.anonymous.::Holder>::with\\("
+  "required for the satisfaction of .LentElement<T>.")
 fixy_neg_compile_test(neg_cyclic_buffer_capacity_not_a_power_of_two
   "template constraint failure for .template<class T, long unsigned int N, class HolderBrand> +requires \\(IsBrand<HolderBrand>\\) && \\(N > 0"
   "== 0 && \\(DroppablePayload<T>\\)\\) class fixy::CyclicBuffer.")

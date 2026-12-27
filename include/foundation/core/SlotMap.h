@@ -1038,8 +1038,11 @@ public:
     template <class Body>
         requires SlotValueBody<Body, T> && ::foundation::linear::HoldsNoLinearValue<Body>
               && SlotWalkReach<Body, T, Generation> && SlotWalkReach<T, T, Generation> && StoresNoBorrowOutside<Body>
+              && (LentElement<T> || SlotValueBody<Body, T const>)
     constexpr void for_each_value(Body&& body) & noexcept {
-        for (T& value : SlotWalk<T, Generation, T&>{this->state_}) {
+        // A value that can keep a borrow of a local of body goes to body as const.
+        using Lent = std::conditional_t<LentElement<T>, T, T const>;
+        for (Lent& value : SlotWalk<Lent, Generation, Lent&>{this->state_}) {
             ::foundation::linear::call_lent(body, value);
         }
     }
@@ -1057,7 +1060,7 @@ public:
     template <class Body>
         requires SlotValueBody<Body, T> && ::foundation::linear::HoldsNoLinearValue<Body>
                   && SlotWalkReach<Body, T, Generation> && SlotWalkReach<T, T, Generation>
-                  && (!StoresNoBorrowOutside<Body>)
+                  && (!StoresNoBorrowOutside<Body> || (!LentElement<T> && !SlotValueBody<Body, T const>))
     void for_each_value(Body&& /*body*/) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // The walk of the values of a const map: body gets each value in place as

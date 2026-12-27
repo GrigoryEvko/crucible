@@ -1409,6 +1409,50 @@ foundation_neg_compile_test(neg_core_with_mut_body_stores_a_view_in_a_branded_op
 foundation_neg_compile_test(neg_core_with_mut_body_stores_a_view_of_branded_values
   "use of deleted function .void foundation::core::with_mut\\("
   "a body of a frame door stores no borrow outside the frame")
+# A door lends no element that can keep a borrow of a local of the body
+# (LentElement of foundation/core/CaptureStore.h).  Each body has no capture.
+foundation_neg_compile_test(neg_core_lent_list_element_keeps_a_view
+  "use of deleted function .void foundation::core::with_mut\\(Owner&&, Body&&\\)"
+  "no element of the frame can keep a borrow of a local of the body")
+foundation_neg_compile_test(neg_core_lent_element_keeps_a_loan_of_a_named_tag
+  "use of deleted function .void foundation::core::with_mut\\(Owner&&, Body&&\\)"
+  "no element of the frame can keep a borrow of a local of the body")
+foundation_neg_compile_test(neg_core_lent_element_keeps_a_loan_of_a_stated_brand
+  "use of deleted function .void foundation::core::with_mut\\(Owner&&, Body&&\\)"
+  "no element of the frame can keep a borrow of a local of the body")
+foundation_neg_compile_test(neg_core_lent_box_object_keeps_a_view
+  "use of deleted function .void foundation::core::with_mut\\(Box<T, Place>&&, Body&&\\)"
+  "a body of a frame door stores no borrow outside the frame.*lends no element that can keep a borrow of a local")
+foundation_neg_compile_test(neg_core_lent_option_payload_keeps_a_view
+  "use of deleted function .void foundation::core::Option<T>::with_mut\\(OnSome&&, OnNone&&\\) &"
+  "no part can keep a borrow of a local of the arm")
+foundation_neg_compile_test(neg_core_lent_result_value_keeps_a_view
+  "use of deleted function .void foundation::core::Result<T, E>::with_mut\\(OnOk&&, OnErr&&\\) &"
+  "no part can keep a borrow of a local of the arm")
+foundation_neg_compile_test(neg_core_lent_one_of_part_keeps_a_view
+  "use of deleted function .void foundation::core::OneOf<Ts>::with_mut\\(Arms&& ...\\) &"
+  "no part can keep a borrow of a local of the arm")
+foundation_neg_compile_test(neg_core_lent_update_copy_keeps_a_view
+  "use of deleted function .void foundation::core::FixedRunDoors<Owner, T, N>::update\\(this Owner&, "
+  "a body of a frame door stores no borrow outside the frame.*lends no element that can keep a borrow of a local")
+foundation_neg_compile_test(neg_core_lent_keyed_element_keeps_a_view
+  "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_element\\(index_type_, Body&&\\) &"
+  "a body of a frame door stores no borrow outside the frame.*lends no element that can keep a borrow of a local")
+foundation_neg_compile_test(neg_core_lent_window_element_keeps_a_view
+  "use of deleted function .void foundation::core::WindowStack<T, N>::with_window\\(foundation::core::WindowCount, OnOpen&&, OnClosed&&\\) &"
+  "a body of a frame door stores no borrow outside the frame.*lends no element that can keep a borrow of a local")
+foundation_neg_compile_test(neg_core_lent_atomic_slot_keeps_a_ref
+  "use of deleted function .void foundation::core::HeapArray<T, Align, Place>::with_element\\(std::size_t, OnSome&&, OnNone&&\\) &"
+  "a body of a frame door stores no borrow outside the frame.*lends no element that can keep a borrow of a local")
+foundation_neg_compile_test(neg_core_lent_reborrow_keeps_a_view
+  "use of deleted function .void foundation::core::reborrow\\(ViewMut<T, Brand, Extent>&&, Body&&\\)"
+  "a body of a frame door stores no borrow outside the frame.*lends no element that can keep a borrow of a local")
+foundation_neg_compile_test(neg_core_lent_slot_map_value_keeps_a_view
+  "use of deleted function .void foundation::core::SlotMap<.*>::for_each_value\\(Body&&\\) &"
+  "a body of a frame door stores no borrow outside the frame.*lends no element that can keep a borrow of a local")
+foundation_neg_compile_test(neg_core_lent_column_keeps_a_view
+  "use of deleted function .void foundation::core::FixedColumns<N, Ts>::fill_tail\\(Body&&\\) &"
+  "a body of a frame door stores no borrow outside the frame.*lends no element that can keep a borrow of a local")
 foundation_neg_compile_test(neg_core_with_mut_body_stores_a_ref_of_a_scoped_local
   "use of deleted function .void foundation::core::with_mut\\("
   "a body of a frame door stores no borrow outside the frame")
@@ -8442,8 +8486,8 @@ foundation_neg_compile_test(neg_core_with_mut_static_borrow
 # the niche, so the frame door of an Option refuses a niche that does not
 # state that no door builds its empty value.
 foundation_neg_compile_test(neg_core_with_mut_niche_view
-  "static assertion failed: Option::with_mut: a write through the RefMut can write the empty value of the niche"
-  "T = foundation::core::View<int>")
+  "use of deleted function .void foundation::core::Option<T>::with_mut\\(OnSome&&, OnNone&&\\) &"
+  "no part can keep a borrow of a local of the arm")
 foundation_neg_compile_test(neg_core_with_mut_niche_member
   "static assertion failed: Option::with_mut: a write through the RefMut can write the empty value of the niche"
   "T = .anonymous.::Slot")

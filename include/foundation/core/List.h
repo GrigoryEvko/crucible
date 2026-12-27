@@ -878,7 +878,7 @@ public:
     // past size() ends the process.  Complexity: O(1), and the cost of body,
     // of one copy and of one move.
     template <class Body>
-        requires UpdatableElement<T> && is_assigned_in_place_
+        requires UpdatableElement<T> && LentElement<T> && is_assigned_in_place_
               && ::foundation::linear::LentCall<Body, T&> && HoldsNoBorrow<detail::body_result_t<Body, T&>>
               && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr auto
@@ -892,6 +892,9 @@ public:
     template <class Body>
         requires LinearElementBody<Body, T>
     void update(Index<N> index, Body&& body) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class Body>
+        requires UpdatableElement<T> && is_assigned_in_place_ && StoringElementBody<Body, T>
+    void update(Index<N> index, Body&& body) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class Body>
         requires(!UpdatableElement<T> || !is_assigned_in_place_)
                  && ::foundation::linear::LentCall<Body, T&> && ::foundation::linear::HoldsNoLinearValue<Body>

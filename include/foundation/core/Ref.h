@@ -1475,7 +1475,7 @@ concept BoxWordCallable =
 // The body of the borrow of a word of T: a callable of BoxWordCallable that
 // passes the gates of a frame body (FrameGates of foundation/core/DoorGates.h).
 template <class Body, class T>
-concept BoxWordBody = BoxWordCallable<Body, T> && FrameGates<Body>;
+concept BoxWordBody = LentElement<T> && BoxWordCallable<Body, T> && FrameGates<Body>;
 
 // The object of a Box, given to the words of one authority (the word of a
 // Box).  Only a Box and the open of a cell build a word that holds an object.
@@ -1557,7 +1557,7 @@ public:
     void borrow(box_word_key<Authority> const& key, Body&& body) const = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     template <class Body>
-        requires StoringBody<Body> && ::foundation::linear::LentCall<Body&&, T&>
+        requires StoringElementOf<Body, T> && ::foundation::linear::LentCall<Body&&, T&>
     void borrow(box_word_key<Authority> const& key, Body&& body) const = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // Moves the object of the word into a cell, for a member of the authority
@@ -2006,7 +2006,7 @@ concept BoxFrameCallable = ::foundation::linear::LentNothrowCall<Body&&, T&>
 // foundation/core/DoorGates.h).  It holds no linear value by value, and it
 // stores no borrow outside the frame.
 template <class Body, class T>
-concept BoxFrameBody = BoxFrameCallable<Body, T> && FrameGates<Body>;
+concept BoxFrameBody = LentElement<T> && BoxFrameCallable<Body, T> && FrameGates<Body>;
 
 // The arguments of a frame door of a Box with arguments (the frame of a Box
 // with arguments, below): at least one.  Args holds the type that the door
@@ -2039,8 +2039,8 @@ concept GivesNoBoxWriter = GivesNoWriterOf<Arg, Box<T, Place>>;
 // BoxFrameBody, with the arguments after the object, and the gate of each
 // argument (GivesNoBoxWriter).
 template <class Body, class T, class Place, class... Args>
-concept BoxFrameBodyWith =
-    BoxFrameCallableWith<Body, T, Args...> && FrameGates<Body> && (GivesNoBoxWriter<Args, T, Place> && ...);
+concept BoxFrameBodyWith = LentElement<T> && BoxFrameCallableWith<Body, T, Args...> && FrameGates<Body>
+                        && (GivesNoBoxWriter<Args, T, Place> && ...);
 
 // The type that the frame door of a Box of T with arguments gives back.
 template <class Body, class T, class Place, class... Args>
@@ -2066,7 +2066,7 @@ concept LinearBoxBody = LinearBody<Body>;
 // capture facts come before the call.  A body whose result holds a borrow
 // binds to the result twin alone.
 template <class Body, class T>
-concept StoringBoxFrameBody = StoringBody<Body> && BoxFrameCallable<Body, T>;
+concept StoringBoxFrameBody = StoringElementOf<Body, T> && BoxFrameCallable<Body, T>;
 
 // The type that the frame door of a Box of T gives back for a body.
 template <class Body, class T, class Place>
@@ -2220,7 +2220,7 @@ template <BoxPayload T, StoragePlace Place, class Body, class... Args>
 void with_mut(Box<T, Place>&& box, Body&& body, Args&&... args) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 template <BoxPayload T, StoragePlace Place, class Body, class... Args>
-    requires DroppableBoxPayload<T> && BoxFrameArguments<Args...> && StoringBody<Body>
+    requires DroppableBoxPayload<T> && BoxFrameArguments<Args...> && StoringElementOf<Body, T>
               && BoxFrameCallableWith<Body, T, Args...>
 void with_mut(Box<T, Place>&& box, Body&& body, Args&&... args) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 

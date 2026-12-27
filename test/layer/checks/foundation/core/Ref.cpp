@@ -362,10 +362,13 @@ static_assert(!std::is_copy_constructible_v<detail::NoWidening>);
 static_assert(!std::is_trivially_copyable_v<detail::NoWidening>);
 
 // The statement gives an Option of a Ref the frame door that writes the Ref
-// in place.
+// in place, for a Ref whose brand no body can make: a loan of static storage.  A
+// body can make a Ref with a brand that a class states, so an Option of it has
+// no frame door (LentElement of foundation/core/CaptureStore.h).
 template <class O>
 concept WritesRefInPlace = requires(O& option) { option.with_mut([](auto) noexcept {}, [] noexcept {}); };
-static_assert(WritesRefInPlace<Option<Ref<int, CheckBrand>>>);
+static_assert(WritesRefInPlace<Option<Ref<int const, StaticStorageBrand>>>);
+static_assert(!WritesRefInPlace<Option<Ref<int, CheckBrand>>>);
 
 // The word protocol of a Ref states that only the null Ref of the niche gives
 // the empty word (the word of a stated payload of foundation/core/Atomic.h),

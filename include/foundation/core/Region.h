@@ -539,7 +539,7 @@ void take_next(ViewCursor<Element> const& cursor) =
 // A callable that takes the ViewMut of the brand of the frame with no throw,
 // and whose result leaves the frame (FrameResult of Choice.h).
 template <class Body, class T, class Brand, std::size_t Extent = dynamic_extent>
-concept FrameCallable = ::foundation::linear::LentNothrowCall<Body&&, ViewMut<T, Brand, Extent>>
+concept FrameCallable = LentElement<T> && ::foundation::linear::LentNothrowCall<Body&&, ViewMut<T, Brand, Extent>>
                      && FrameResult<detail::body_result_t<Body&&, ViewMut<T, Brand, Extent>>, Brand>;
 
 // The body of a frame door of an owner whose elements are T: a frame callable
@@ -674,7 +674,7 @@ template <class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
 // (StoresNoBorrowOutside of foundation/core/CaptureStore.h), so no part has a
 // second writer after the walk.
 template <class Body, class T, class Brand, std::size_t Width>
-concept ChunkBody = ::foundation::linear::LentNothrowCall<Body&, ViewMut<T, Brand, Width>>
+concept ChunkBody = LentElement<T> && ::foundation::linear::LentNothrowCall<Body&, ViewMut<T, Brand, Width>>
                  && std::is_void_v<detail::body_result_t<Body&, ViewMut<T, Brand, Width>>>
                  && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>;
 
@@ -690,7 +690,7 @@ template <std::size_t Width, class T, ::foundation::brand::IsBrand Brand, std::s
 // ChunkBody does.
 template <class Body, class T, class Brand, class U, std::size_t Width>
 concept ChunkPairMutBody =
-    ::foundation::linear::LentNothrowCall<Body&, ViewMut<T, Brand, Width>, View<U, Width>>
+    LentElement<T> && ::foundation::linear::LentNothrowCall<Body&, ViewMut<T, Brand, Width>, View<U, Width>>
     && std::is_void_v<::foundation::linear::lent_result_t<Body&, ViewMut<T, Brand, Width>, View<U, Width>>>
     && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>;
 
@@ -2402,6 +2402,13 @@ void reborrow(ViewMut<T, Brand, Extent>&&, Body&&) =
 template <class T, class Brand, std::size_t Extent, class Body>
     requires LinearFrameBody<Body, T, Brand, Extent>
 void reborrow(ViewMut<T, Brand, Extent>&&, Body&&) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+// A body that stores a borrow outside the frame, or that gets an element that can
+// keep one, and that reaches no writer of the parent: the store twin binds to it.
+template <class T, class Brand, std::size_t Extent, class Body>
+    requires StoringElementOf<Body, T> && KeepsNoLentRun<Body, T, Brand, Extent>
+              && ::foundation::linear::LentCall<Body&&, ViewMut<T, Brand, Extent>>
+void reborrow(ViewMut<T, Brand, Extent>&&, Body&&) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // A named ViewMut stays with the caller, so the ViewMut of the body would be
 // a second writer of its run.  A const ViewMut writes nothing.

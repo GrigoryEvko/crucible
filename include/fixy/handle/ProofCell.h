@@ -99,7 +99,9 @@ concept ProofCellResult = std::is_void_v<Result> || ::foundation::core::BorrowsN
 // A body of a door of the cell that gets Value, a reference to a value of T:
 // it holds no linear value by value, it ends with no exception, it stores no
 // borrow of T or of a part of T into a capture, and its result borrows no
-// part of T (the door).
+// part of T (the door).  The door does not ask whether the value can keep a
+// borrow of a local of body (LentElement of foundation/core/CaptureStore.h): a
+// cell can hold a whole owner that body fills, such as a map of regions.
 template <class Body, class Value>
 concept ProofCellBody = ::foundation::linear::LentNothrowCall<Body&&, Value>
                      && ProofCellResult<::foundation::linear::lent_result_t<Body&&, Value>, std::remove_cvref_t<Value>>

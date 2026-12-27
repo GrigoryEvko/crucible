@@ -753,6 +753,19 @@ static_assert(
 // the run, also from a ViewMut that is not const, and the loop over a ViewMut
 // that is not const writes it.
 struct UniqueBrand final {};
+
+// A frame and a walk of chunks lend no element that can keep a borrow of a local
+// of the body (LentElement of foundation/core/CaptureStore.h).
+struct KeepsNote final {
+    View<int const> note{};
+};
+struct TakesEach final {
+    constexpr void operator()(auto...) const noexcept {}
+};
+static_assert(FrameCallable<TakesEach, int, UniqueBrand> && !FrameCallable<TakesEach, KeepsNote, UniqueBrand>);
+static_assert(ChunkBody<TakesEach, int, UniqueBrand, 2> && !ChunkBody<TakesEach, KeepsNote, UniqueBrand, 2>);
+static_assert(ChunkPairMutBody<TakesEach, int, UniqueBrand, int, 2>);
+static_assert(!ChunkPairMutBody<TakesEach, KeepsNote, UniqueBrand, int, 2>);
 static_assert(sizeof(ViewMut<int, UniqueBrand>) == 2 * sizeof(void*));
 static_assert(!std::is_copy_constructible_v<ViewMut<int, UniqueBrand>>);
 static_assert(std::is_nothrow_move_constructible_v<ViewMut<int, UniqueBrand>>);

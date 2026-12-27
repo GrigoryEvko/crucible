@@ -87,7 +87,7 @@ namespace fixy {
 // stores no borrow of the element outside the door.  A later claim reuses
 // each slot, so a borrow that a body kept would name a later element.
 template <class Body, class Element>
-concept CyclicBody = ::foundation::linear::LentCall<Body&&, Element&>
+concept CyclicBody = ::foundation::core::LentElement<Element> && ::foundation::linear::LentCall<Body&&, Element&>
                   && ::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, Element&>>
                   && ::foundation::core::FrameGates<Body>;
 
@@ -105,8 +105,9 @@ concept CyclicLinearBody = ::foundation::core::LinearBody<Body>;
 // door binds to it.  The twin reads the capture facts before the call, so it
 // reads no call of an admitted body.
 template <class Body, class Element>
-concept CyclicStoringBody = ::foundation::core::StoringBody<Body> && ::foundation::linear::LentCall<Body&&, Element&>
-                         && ::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, Element&>>;
+concept CyclicStoringBody =
+    ::foundation::core::StoringElementOf<Body, Element> && ::foundation::linear::LentCall<Body&&, Element&>
+    && ::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, Element&>>;
 
 // A body that takes its element to write it, and no const element: the refused
 // twin of the slot door of a ring of Unkeyed binds to it.

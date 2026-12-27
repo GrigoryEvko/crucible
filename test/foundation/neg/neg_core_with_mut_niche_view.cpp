@@ -1,8 +1,7 @@
-// The frame door of an Option of a View.  The empty value of the niche of a
-// View is a count that no View holds, and a write through the RefMut could
-// write it, so a full Option would read as empty.  The niche of a View does
-// not state that no door builds its empty value, so the door refuses the
-// payload.
+// The frame door of an Option of a View.  A View can keep a borrow of a local of
+// the arm (LentElement of foundation/core/CaptureStore.h), so the door refuses the
+// payload.  The niche of a View does not state that no door builds its empty value,
+// so a write through the RefMut could also make a full Option read as empty.
 
 #include <foundation/core/Region.h>
 

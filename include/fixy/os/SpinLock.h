@@ -621,6 +621,11 @@ template <class Body, class... Args>
 struct gate_body_call<Body, BodyArgs<Args...>> final : ::foundation::NoObject<gate_body_call<Body, BodyArgs<Args...>>> {
     static constexpr bool is_lent_call = ::foundation::linear::LentCall<Body&&, Args...>;
     static constexpr bool is_lent_nothrow_call = ::foundation::linear::LentNothrowCall<Body&&, Args...>;
+    // No argument that the body writes can keep a borrow of a local of the body
+    // (LentElement of foundation/core/CaptureStore.h).
+    static constexpr bool keeps_no_borrow = ((std::is_const_v<std::remove_reference_t<Args>>
+                                              || ::foundation::core::LentElement<std::remove_reference_t<Args>>)
+                                             && ...);
 
     template <class Callee = Body&&>
     using result = ::foundation::linear::lent_result_t<Callee, Args...>;
@@ -664,7 +669,7 @@ concept LeavesTheGate =
 // read it in a data race.
 template <class Body, class Data>
 concept LockedBody =
-    ::foundation::linear::LentNothrowCall<Body&&, Data&>
+    ::foundation::core::LentElement<Data> && ::foundation::linear::LentNothrowCall<Body&&, Data&>
     && LeavesTheGate<::foundation::linear::lent_result_t<Body&&, Data&>> && ::foundation::core::FrameGates<Body>;
 
 // A body of such a door whose result holds a borrow: the refused twin of the
@@ -688,9 +693,10 @@ concept LockedLinearBody = ::foundation::core::LinearBody<Body>;
 // result, so one twin gives the refusal.  The twin reads the capture facts
 // before the call, so it reads no call of an admitted body.
 template <class Body, class Data>
-concept LockedStoringBody = ::foundation::core::StoringBody<Body> && ::foundation::linear::LentCall<Body&&, Data&>
-                         && (std::is_void_v<::foundation::linear::lent_result_t<Body&&, Data&>>
-                             || ::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, Data&>>);
+concept LockedStoringBody =
+    ::foundation::core::StoringElementOf<Body, Data> && ::foundation::linear::LentCall<Body&&, Data&>
+    && (std::is_void_v<::foundation::linear::lent_result_t<Body&&, Data&>>
+        || ::foundation::core::HoldsNoBorrow<::foundation::linear::lent_result_t<Body&&, Data&>>);
 
 // A body of a gate door with the arguments Args: it takes them with no throw,
 // its result leaves the gate, it passes the gates of a body (FrameGates of
@@ -700,8 +706,9 @@ concept LockedStoringBody = ::foundation::core::StoringBody<Body> && ::foundatio
 // a data race.
 template <class Body, class Args>
 concept GateBody =
-    detail::gate_body_call<Body, Args>::is_lent_nothrow_call && LeavesTheGate<gate_body_result_t<Body, Args>>
-    && ::foundation::core::FrameGates<Body> && ReachesNoGateContext<Body>;
+    detail::gate_body_call<Body, Args>::keeps_no_borrow && detail::gate_body_call<Body, Args>::is_lent_nothrow_call
+    && LeavesTheGate<gate_body_result_t<Body, Args>> && ::foundation::core::FrameGates<Body>
+    && ReachesNoGateContext<Body>;
 
 // A body of a gate door whose result holds a borrow: the refused twin of the
 // door binds to it.  A body that also holds a linear value binds to the linear
@@ -722,9 +729,12 @@ concept GateLinearBody = ::foundation::core::LinearBody<Body>;
 // (StoringBody of foundation/core/DoorGates.h): the store twin of the door
 // binds to it.
 template <class Body, class Args>
-concept GateStoringBody = ::foundation::core::StoringBody<Body> && detail::gate_body_call<Body, Args>::is_lent_call
-                       && (std::is_void_v<gate_body_result_t<Body, Args>>
-                           || ::foundation::core::HoldsNoBorrow<gate_body_result_t<Body, Args>>);
+concept GateStoringBody =
+    ::foundation::linear::HoldsNoLinearValue<Body>
+    && (!::foundation::core::StoresNoBorrowOutside<Body> || !detail::gate_body_call<Body, Args>::keeps_no_borrow)
+    && detail::gate_body_call<Body, Args>::is_lent_call
+    && (std::is_void_v<gate_body_result_t<Body, Args>>
+        || ::foundation::core::HoldsNoBorrow<gate_body_result_t<Body, Args>>);
 
 // A body of a gate door that passes the gates of a body and reaches a context
 // that can take a gate: the context twin of the door binds to it.

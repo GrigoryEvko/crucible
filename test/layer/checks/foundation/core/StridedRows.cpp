@@ -82,6 +82,9 @@ struct RowBodyThatKeeps final {
 template <class Body>
 constexpr bool walks_rows_with = CanWalkRows<Body, Walk, int, 2, StridedView<int const, 2>>;
 static_assert(!walks_rows_with<RowBodyThatKeeps<Option<View<int const>>>> && walks_rows_with<RowBodyThatKeeps<int>>);
+// The walk also refuses an element that can keep a borrow of a local of the body
+// (LentElement of foundation/core/CaptureStore.h).
+static_assert(!CanWalkRows<RowBodyThatKeeps<int>, Walk, View<int const>, 2, StridedView<int const, 2>>);
 
 }  // namespace detail::strided_rows_checks
 

@@ -807,12 +807,14 @@ concept KeyedStoringFrameBody = StoringFrameBody<Body, T, Fresh, Extent> && Reac
 template <class Body, class Element>
 concept LinearElementBody = LinearBody<Body>;
 
-// A body of an element door that holds no linear value by value, stores a
-// borrow outside the door (StoringBody of foundation/core/DoorGates.h), and
-// takes the element as Element&: the store twin of each element door binds
-// to it.  The capture facts come before the call.
+// A body of an element door that holds no linear value by value and takes the
+// element as Element&, and that stores a borrow outside the door or writes an
+// element that can keep one (StoringElementOf of foundation/core/DoorGates.h):
+// the store twin of each element door binds to it.  A body that only reads such
+// an element takes the const door.  The capture facts come before the call.
 template <class Body, class Element>
-concept StoringElementBody = StoringBody<Body> && ::foundation::linear::LentCall<Body&&, Element&>;
+concept StoringElementBody = StoringElementOf<Body, Element> && ::foundation::linear::LentCall<Body&&, Element&>
+                          && (StoringBody<Body> || !::foundation::linear::LentCall<Body&&, Element const&>);
 
 namespace detail {
 
@@ -1195,7 +1197,7 @@ copy_into_window_(View<T, N> run, std::size_t start, View<T const> source) noexc
 // keyed frame body (KeyedFrameGates): it reaches no key of the brand, it
 // holds no linear value by value, and it stores no borrow outside the door.
 template <class Body, class T, class Brand>
-concept KeyedElementBody = ::foundation::linear::LentNothrowCall<Body&&, T&>
+concept KeyedElementBody = LentElement<T> && ::foundation::linear::LentNothrowCall<Body&&, T&>
                         && (std::is_void_v<detail::body_result_t<Body&&, T&>>
                             || (HoldsNoBorrow<detail::body_result_t<Body&&, T&>>
                                 && RecordElement<std::remove_cv_t<detail::body_result_t<Body&&, T&>>>))
@@ -1417,7 +1419,7 @@ public:
     // end and the move of such an element are trivial (PutBackElement).
     // Complexity: O(1), and the cost of body, of one copy and of one move.
     template <class Body>
-        requires UpdatableElement<T> && ::foundation::linear::LentCall<Body, T&>
+        requires UpdatableElement<T> && LentElement<T> && ::foundation::linear::LentCall<Body, T&>
               && HoldsNoBorrow<detail::body_result_t<Body, T&>> && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr auto
         update(this Owner& self, Index<N> index,
@@ -1524,7 +1526,7 @@ public:
     // another name of the array, is then correct.  Complexity: O(1), and the
     // cost of body.
     template <class Body>
-        requires ::foundation::transfer::Synchronized<T> && ::foundation::linear::LentCall<Body, T&>
+        requires ::foundation::transfer::Synchronized<T> && LentElement<T> && ::foundation::linear::LentCall<Body, T&>
               && HoldsNoBorrow<detail::body_result_t<Body, T&>> && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr auto
         with_element(this Owner& self, Index<N> index,
@@ -1575,7 +1577,7 @@ public:
     // Complexity: O(1), and the cost of body.
     template <class Body, class... Args>
         requires ::foundation::transfer::Synchronized<T> && (sizeof...(Args) > 0)
-              && ::foundation::linear::LentCall<Body, T&, Args...>
+              && LentElement<T> && ::foundation::linear::LentCall<Body, T&, Args...>
               && HoldsNoBorrow<::foundation::linear::lent_result_t<Body, T&, Args...>> && FrameGates<Body>
               && (GivesNoWriterOf<Args, Owner> && ...)
     [[= ::foundation::linear::borrow_match{}]] constexpr auto
@@ -2897,7 +2899,7 @@ public:
     // update, or the holder Keyed (foundation/core/Keyed.h).
     // Complexity: one compare, and the cost of the arm.
     template <class OnSome, class OnNone>
-        requires ::foundation::transfer::Synchronized<T> && ::foundation::linear::LentCall<OnSome, T&>
+        requires ::foundation::transfer::Synchronized<T> && LentElement<T> && ::foundation::linear::LentCall<OnSome, T&>
               && ::foundation::linear::LentCall<OnNone>
               && std::same_as<::foundation::linear::lent_result_t<OnSome, T&>,
                               ::foundation::linear::lent_result_t<OnNone>>
@@ -2951,7 +2953,7 @@ public:
     // facts come before the call.
     template <class OnSome, class OnNone>
         requires ::foundation::transfer::Synchronized<T> && ArmsHoldNoLinearValue<OnSome, OnNone>
-                  && (!ArmsStoreNoBorrowOutside<OnSome, OnNone>)
+                  && (!ArmsStoreNoBorrowOutside<OnSome, OnNone> || StoringElementBody<OnSome, T>)
                   && ::foundation::linear::LentCall<OnSome, T&> && ::foundation::linear::LentCall<OnNone>
     void with_element(std::size_t position, OnSome&& on_some,
                       OnNone&& on_none) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
@@ -3026,7 +3028,7 @@ public:
     // trivially copyable (HeapUpdatableElement): no code of it runs there.
     // Complexity: O(1), and the cost of body, of one copy and of one move.
     template <class Body>
-        requires HeapUpdatableElement<T> && ::foundation::linear::LentCall<Body, T&>
+        requires HeapUpdatableElement<T> && LentElement<T> && ::foundation::linear::LentCall<Body, T&>
               && HoldsNoBorrow<detail::body_result_t<Body, T&>> && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]]
         CRUCIBLE_INLINE constexpr auto update(std::size_t position,
@@ -3618,7 +3620,7 @@ public:
     // (foundation/core/Keyed.h).  An empty array ends
     // the process, as at_masked does.  Complexity: O(1), and the cost of body.
     template <class Body>
-        requires ::foundation::transfer::Synchronized<T> && ::foundation::linear::LentCall<Body, T&>
+        requires ::foundation::transfer::Synchronized<T> && LentElement<T> && ::foundation::linear::LentCall<Body, T&>
               && HoldsNoBorrow<::foundation::linear::lent_result_t<Body, T&>> && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]] constexpr ::foundation::linear::lent_result_t<Body, T&>
         with_masked(std::uint64_t key, Body&& body) & noexcept(::foundation::linear::LentNothrowCall<Body, T&>) {
@@ -3712,7 +3714,7 @@ public:
     // at_masked does.  Complexity: O(1), and the cost of body, of one copy and
     // of one move.
     template <class Body>
-        requires HeapUpdatableElement<T> && ::foundation::linear::LentCall<Body, T&>
+        requires HeapUpdatableElement<T> && LentElement<T> && ::foundation::linear::LentCall<Body, T&>
               && HoldsNoBorrow<detail::body_result_t<Body, T&>> && FrameGates<Body>
     [[= ::foundation::linear::borrow_match{}]] CRUCIBLE_INLINE constexpr auto
         update_masked(std::uint64_t key, Body&& body) & noexcept(::foundation::linear::LentNothrowCall<Body, T&>) {

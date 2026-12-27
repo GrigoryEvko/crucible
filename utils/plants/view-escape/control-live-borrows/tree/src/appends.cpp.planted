@@ -95,14 +95,15 @@ unsigned long closure_that_a_door_runs() noexcept {
     Items outer{};
     static_cast<void>(outer.append(8));
     Items const& kept = outer;
-    Views views{};
-    static_cast<void>(views.append(kept.view()));
+    fc::FixedArray<View, 1> views{};
+    views.set(fc::index<0>(), kept.view());
     unsigned long total = 0;
     {
         Items items{};
         static_cast<void>(items.append(9));
         Items const& source = items;
-        views.update(fc::index<0>(), [&source, &total](View& each) noexcept { total += each.size() + source.size(); });
+        views.with_element(fc::index<0>(),
+                           [&source, &total](View const& each) noexcept { total += each.size() + source.size(); });
     }
     return total + views.size();
 }

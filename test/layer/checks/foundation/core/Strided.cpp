@@ -293,6 +293,22 @@ static_assert(std::is_same_v<decltype(::foundation::core::reborrow(std::declval<
                                                                    GivesCountOf{})),
                              Record<std::size_t, StridedViewMut<int, 2, CheckBrand>>>);
 
+// A reborrow and a scope lend no element that can keep a borrow of a local of the
+// body (LentElement of foundation/core/CaptureStore.h).
+struct KeepsNote final {
+    View<int const> note{};
+};
+struct TakesElements final {
+    constexpr void operator()(auto const&...) const noexcept {}
+};
+static_assert(CanWalk<TakesElements, int, int const> && CanWalk<TakesElements, KeepsNote const>);
+static_assert(!CanWalk<TakesElements, KeepsNote> && StoringWalkBody<TakesElements, int, KeepsNote>);
+static_assert(StridedFrameBody<GivesCountOf, int, 2, CheckBrand>);
+static_assert(!StridedFrameBody<GivesCountOf, KeepsNote, 2, CheckBrand>);
+static_assert(CanMintStridedScope<int, 2, GivesCountOf, CheckBrand>);
+static_assert(!CanMintStridedScope<KeepsNote, 2, GivesCountOf, CheckBrand>);
+static_assert(CanMintStridedScope<KeepsNote const, 2, GivesCountOf, CheckBrand>);
+
 // A reborrow lends the elements of the matrix: the body splits the lent view
 // and writes each part, and a walk of the parent after the door reads each
 // write.

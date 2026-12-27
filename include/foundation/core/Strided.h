@@ -1526,7 +1526,7 @@ concept KeepsNoLentStridedView = (!detail::is_scope_brand_(^^Brand))
 // passes the gates (FrameGates of foundation/core/DoorGates.h), and it keeps
 // no lent view.
 template <class Body, class T, std::size_t Rank, class Brand>
-concept StridedFrameBody = FrameGates<Body> && KeepsNoLentStridedView<Body, T, Rank, Brand>
+concept StridedFrameBody = LentElement<T> && FrameGates<Body> && KeepsNoLentStridedView<Body, T, Rank, Brand>
                         && ::foundation::linear::LentNothrowCall<Body&&, StridedViewMut<T, Rank, Brand>>
                         && FrameResult<detail::body_result_t<Body&&, StridedViewMut<T, Rank, Brand>>, Brand>;
 
@@ -1579,7 +1579,7 @@ template <class T, std::size_t Rank, class Brand, class Body>
 void reborrow(StridedViewMut<T, Rank, Brand>&&, Body&&) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 template <class T, std::size_t Rank, class Brand, class Body>
-    requires StoringBody<Body> && ::foundation::linear::LentCall<Body&&, StridedViewMut<T, Rank, Brand>>
+    requires StoringElementOf<Body, T> && ::foundation::linear::LentCall<Body&&, StridedViewMut<T, Rank, Brand>>
 void reborrow(StridedViewMut<T, Rank, Brand>&&, Body&&) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // A named unique view stays with the caller, so the unique view of the body
@@ -1832,20 +1832,24 @@ constexpr void run_walk_(Body& body, std::index_sequence<Is...> rest_views,
 // no throw, and holds no linear value by value.  The walk calls the body, and
 // a call is no consume.  The body stores no borrow of an element outside the
 // walk, so a walk of a unique view leaves no second writer of an element
-// after the call (FrameGates of foundation/core/DoorGates.h).
+// after the call (FrameGates of foundation/core/DoorGates.h).  No element that
+// the body writes can keep a borrow of a local of the body (LentElement).
 template <class Body, class... Ts>
-concept CanWalk = ::foundation::linear::LentNothrowCall<Body&, Ts&...> && FrameGates<Body>;
+concept CanWalk = ((std::is_const_v<Ts> || LentElement<Ts>) && ...)
+               && ::foundation::linear::LentNothrowCall<Body&, Ts&...> && FrameGates<Body>;
 
 // A body of a walk that holds a linear value by value: the deleted twin of
 // each walk binds to it (LinearBody of foundation/core/DoorGates.h).
 template <class Body, class... Ts>
 concept LinearWalkBody = LinearBody<Body>;
 
-// A body of a walk that stores a borrow of an element outside the walk: the
-// store twin of each walk binds to it (StoringBody of
-// foundation/core/DoorGates.h).  The capture facts come before the call.
+// A body of a walk that stores a borrow of an element outside the walk, or that
+// writes an element that can keep a borrow: the store twin of each walk binds to
+// it.  The capture facts come before the call.
 template <class Body, class... Ts>
-concept StoringWalkBody = StoringBody<Body> && ::foundation::linear::LentCall<Body&, Ts&...>;
+concept StoringWalkBody = ::foundation::linear::HoldsNoLinearValue<Body>
+                       && (!StoresNoBorrowOutside<Body> || !((std::is_const_v<Ts> || LentElement<Ts>) && ...))
+                       && ::foundation::linear::LentCall<Body&, Ts&...>;
 
 namespace detail {
 
@@ -2048,13 +2052,14 @@ using StridedIndexRange = detail::StridedIndexRange<Rank, Brand>;
 
 // The arguments of mint_strided_scope: a body that takes the branded view of
 // the scope with no throw, holds no linear value by value, stores no borrow
-// outside the scope (FrameGates of foundation/core/DoorGates.h), and gives a
+// outside the scope (FrameGates of foundation/core/DoorGates.h), writes no
+// element that can keep a borrow (LentElement), and gives a
 // value that does not hold the brand (LeavesScope of
 // foundation/core/ScopeMint.h).  The mint calls the body, and a call is no
 // consume.
 template <class T, std::size_t Rank, class Body, class Brand>
 concept CanMintStridedScope =
-    ::foundation::brand::IsBrand<Brand>
+    ::foundation::brand::IsBrand<Brand> && (std::is_const_v<T> || LentElement<T>)
     && ::foundation::linear::LentNothrowCall<Body&&, BrandedStridedView<T, Rank, Brand>> && FrameGates<Body>
     && !std::is_void_v<::foundation::linear::lent_result_t<Body&&, BrandedStridedView<T, Rank, Brand>>>
     && LeavesScope<::foundation::linear::lent_result_t<Body&&, BrandedStridedView<T, Rank, Brand>>, Brand>;

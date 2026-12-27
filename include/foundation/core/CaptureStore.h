@@ -107,6 +107,10 @@
 //       (foundation/Transfer.h), such as the pointer of a StaticText, names
 //       static storage, so it is no borrow slot.  The walk reads each other
 //       part of the class
+//     * a borrow of the base with the brand of static storage, such as the Ref
+//       of ref_of_static (foundation/core/Ref.h), is no borrow slot.  Only that
+//       door gives the brand, so no body puts a borrow of its own frame into
+//       it.  The walk reads its target
 //     * each other class gives its members.  A class template can hold a
 //       value of a type argument in raw bytes, as a FixedList or an Option
 //       does, so a class with an array of bytes or a union in a member gives
@@ -478,8 +482,11 @@ struct SlotPlan {
             parts.is_frame_borrow ? std::meta::extract<TypeParts const&>(kept_held_parts_of(type)) : parts;
         bool const is_epoch_gate = plan.facts == StoreFacts::epoch_borrow;
         if (parts.is_borrow) {
-            bool const holds_no_epoch_borrow = is_epoch_gate && is_arena_tag_(parts.owner_brand);
-            if (region == writable && !holds_no_epoch_borrow) {
+            bool const has_owner = parts.owner_brand != std::meta::info{};
+            bool const is_fixed =
+                has_owner
+                && (is_process_brand_(parts.owner_brand) || (is_epoch_gate && is_arena_tag_(parts.owner_brand)));
+            if (region == writable && !is_fixed) {
                 if (plan.read == SlotRead::first) return true;
                 has_slot = true;
                 targets.push_back(::foundation::reflect::TypeNode{parts.borrow_target});
@@ -1221,11 +1228,40 @@ concept StoresNoEpochBorrowOutside = !detail::stores_borrow_outside_(
     std::is_lvalue_reference_v<Body> ? detail::BodyForm::named : detail::BodyForm::unnamed,
     detail::StoreFacts::epoch_borrow);
 
+// An element that a door lends to a body for writing, and that can keep no
+// borrow of the frame of the body.  The body reaches the element through its
+// parameter and through no capture, and a later read of the element could find a
+// borrow of an ended local there.  The walk is the walk of a capture by
+// reference, from the element in the writable region.  A body that only reads the
+// element takes the const door.
+//
+// The brand of a loan tells only sometimes that the loan names no local of the
+// body:
+//   * a loan of an outer call and a loan of static storage are no slot, because
+//     a body makes no value of either brand
+//   * a loan of a named tag is a slot, because a body can open its own arena of
+//     the tag (mint_bump_arena of foundation/core/BumpArena.h)
+//   * a loan with the brand that a class states is a slot, because a body can
+//     build its own object of the class, and to() gives that brand
+// So an element with such a loan takes the value doors, such as set and
+// exchange, with a loan that the caller made.  One limit stays: two runs of one
+// call share one brand, so a body that enters its own call again could store a
+// loan of the inner run.  The plugin rule brand-reentry reports such a call.
+//
+// The concept reads the element of a door and no other parameter of the body.  An
+// lvalue that a door forwards to its body, such as an argument of with_mut of a
+// Box, is an object of the caller, and no door asks it.  A const element is no
+// question either, so a body can write a mutable member of it.
+// Complexity: one read of a kept answer, and one walk of each type in a unit.
+template <class Element>
+concept LentElement = !detail::stores_borrow_in_(^^Element&);
+
 // The reason of the refused twin of a frame door whose body stores a borrow
-// outside the frame.
+// outside the frame, or whose element can keep one.
 #define CRUCIBLE_STORING_BODY_REFUSAL                                                                            \
     "a body of a frame door stores no borrow outside the frame: capture a View or a Ref by value or by a const " \
     "reference, and capture only the part of an object that the body writes (StoresNoBorrowOutside of "          \
-    "foundation/core/CaptureStore.h)"
+    "foundation/core/CaptureStore.h).  The door also lends no element that can keep a borrow of a local of the " \
+    "body: give the element its value with set or exchange (LentElement of foundation/core/CaptureStore.h)"
 
 }  // namespace foundation::core

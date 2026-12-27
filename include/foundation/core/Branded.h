@@ -384,10 +384,10 @@ using BrandedEnumerateRange = detail::BrandedEnumerateRange<Element, Brand>;
 // holds no linear value by value, because the mint calls the body and a call is
 // no consume, and it stores no borrow outside the scope.
 template <class T, class Body, class Brand>
-concept CanMintBrandedScope =
-    ::foundation::brand::IsBrand<Brand> && ::foundation::linear::LentNothrowCall<Body&&, BrandedView<T, Brand>>
-    && FrameGates<Body> && !std::is_void_v<::foundation::linear::lent_result_t<Body&&, BrandedView<T, Brand>>>
-    && LeavesScope<::foundation::linear::lent_result_t<Body&&, BrandedView<T, Brand>>, Brand>;
+concept CanMintBrandedScope = ::foundation::brand::IsBrand<Brand> && (std::is_const_v<T> || LentElement<T>)
+                           && ::foundation::linear::LentNothrowCall<Body&&, BrandedView<T, Brand>> && FrameGates<Body>
+                           && !std::is_void_v<::foundation::linear::lent_result_t<Body&&, BrandedView<T, Brand>>>
+                           && LeavesScope<::foundation::linear::lent_result_t<Body&&, BrandedView<T, Brand>>, Brand>;
 
 namespace detail {
 

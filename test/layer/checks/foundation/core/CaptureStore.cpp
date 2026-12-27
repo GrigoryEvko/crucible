@@ -11,6 +11,7 @@
 #include <foundation/core/List.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/Scalar.h>
 #include <foundation/core/StaticText.h>
 
 #include <concepts>
@@ -226,6 +227,29 @@ static_assert(!StoresNoBorrowOutside<NamedBody&> && StoresNoBorrowOutside<NamedB
 static_assert(!StoresNoBorrowOutside<Cell const&> && StoresNoBorrowOutside<Cell const>);
 static_assert(!StoresNoBorrowOutside<NamedTemplateBody<int>&> && StoresNoBorrowOutside<NamedTemplateBody<int>>);
 static_assert(StoresNoBorrowOutside<NamedTemplateBody<int> const&>);
+
+// An element that a door lends for writing (LentElement).  A loan of an outer call
+// and a loan of static storage pass, because a body makes no value of either brand.
+// A loan of a named tag and a loan with a stated brand are refused, because a body
+// can open its own arena of the tag and can build its own object of the class.
+consteval bool is_loan_of_a_call_lent() {
+    auto const [is_lent, list] =
+        with_mut(FixedList<int, 1>{}, [](auto run) noexcept { return LentElement<Option<decltype(run)>>; });
+    return is_lent;
+}
+static_assert(is_loan_of_a_call_lent());
+static_assert(LentElement<Option<Ref<int const, StaticStorageBrand>>>);
+static_assert(!LentElement<Option<Ref<int, CheckArena>>>);
+static_assert(!LentElement<Option<Ref<int, CheckBrand>>>);
+static_assert(LentElement<int> && LentElement<Tagged<UndeclaredTag>> && !LentElement<Cache> && !LentElement<int*>);
+// A const element keeps a borrow only in a mutable member.
+static_assert(LentElement<Cache const> && !LentElement<Cell const>);
+// A static object that a loan names can hold a slot of its own.
+static_assert(!LentElement<Ref<Cache, StaticStorageBrand>> && LentElement<Ref<Cache const, StaticStorageBrand>>);
+// The windows of foundation/AlignedBytes.h take only a BitValid element, and no
+// address is one, so their doors do not ask the element.
+static_assert(BitValid<int> && !BitValid<int const*> && !BitValid<View<int>> && !BitValid<Cache>);
+static_assert(!BitValid<Ref<int const, StaticStorageBrand>>);
 // StoresNoBorrowOfPart reads the root in the same region.  The View of each of
 // these classes can name the int that the door lends.
 static_assert(!StoresNoBorrowOfPart<Cell const&, int> && !StoresNoBorrowOfPart<NamedTemplateBody<int>&, int>);

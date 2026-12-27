@@ -124,7 +124,7 @@ concept LeavesTheLock =
 
 // A body of a door of Locked<T> (the body of the header comment).
 template <class Body, class T>
-concept LockBody = ::foundation::linear::LentNothrowCall<Body&&, T&>
+concept LockBody = core::LentElement<T> && ::foundation::linear::LentNothrowCall<Body&&, T&>
                 && LeavesTheLock<::foundation::linear::lent_result_t<Body&&, T&>> && core::FrameGates<Body>;
 
 namespace detail {

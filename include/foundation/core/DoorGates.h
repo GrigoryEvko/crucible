@@ -26,6 +26,10 @@
 //   passes the two gates, and is no      FrameGates    CRUCIBLE_FRAME_BODY_REFUSAL
 //   frame callable
 //
+// A door that lends an element for writing also asks the element (LentElement of
+// foundation/core/CaptureStore.h).  The store twin gives the reason, and the twin
+// of FrameGates names it too, for a door with a brand of its own.
+//
 // A refused twin is a written declaration of its door family.  It states one
 // of these concepts and the call of its door, and it is deleted with the
 // reason of the concept.  The twin of FrameGates states the gates alone, so
@@ -95,6 +99,13 @@ concept LinearBody = !::foundation::linear::HoldsNoLinearValue<Body>;
 template <class Body>
 concept StoringBody = (!StoresNoBorrowOutside<Body>) && ::foundation::linear::HoldsNoLinearValue<Body>;
 
+// A body that holds no linear value by value, and that stores a borrow outside
+// the door or gets an element that can keep one (LentElement).  The store twin of
+// a door that lends an Element for writing states it.
+template <class Body, class Element>
+concept StoringElementOf =
+    ::foundation::linear::HoldsNoLinearValue<Body> && (!StoresNoBorrowOutside<Body> || !LentElement<Element>);
+
 // True when a caller names no template argument of a door.  Each frame door
 // has a pack that takes such an argument, and the door then does not bind.  A
 // door and its refused twin state this concept, and not the bare comparison,
@@ -117,16 +128,18 @@ concept MovedOwner = (!std::is_reference_v<Owner>) && (!std::is_const_v<Owner>);
 
 // The reason of the refused twin of a frame door: the body does not take the
 // ViewMut, it can throw, or its result does not leave the frame.
-#define CRUCIBLE_FRAME_BODY_REFUSAL \
-    "the body of a frame door takes the ViewMut and throws nothing, and " CRUCIBLE_FRAME_RESULT_REFUSAL
+#define CRUCIBLE_FRAME_BODY_REFUSAL                                                                                  \
+    "the body of a frame door takes the ViewMut and throws nothing, no element of the frame can keep a borrow of a " \
+    "local of the body (LentElement of foundation/core/CaptureStore.h), and " CRUCIBLE_FRAME_RESULT_REFUSAL
 
 // The reason of the gates-alone twin of the frame door of a sum: the arms pass
 // the gates, and an arm does not take the RefMut of its part, an arm can
 // throw, the arms give two types, or the result does not leave the frame.
 // The frame doors of an Option, a Result and a OneOf give it.
-#define CRUCIBLE_SUM_FRAME_ARM_REFUSAL                                                                      \
-    "an arm of the frame door of a sum takes the RefMut of its part and throws nothing, the arms give one " \
-    "type, and " CRUCIBLE_FRAME_RESULT_REFUSAL
+#define CRUCIBLE_SUM_FRAME_ARM_REFUSAL                                                                        \
+    "an arm of the frame door of a sum takes the RefMut of its part and throws nothing, the arms give one "   \
+    "type, no part can keep a borrow of a local of the arm (LentElement of foundation/core/CaptureStore.h), " \
+    "and " CRUCIBLE_FRAME_RESULT_REFUSAL
 
 // The reason of the erasure twin of a door of a keyed holder: the body reaches
 // an erased object (ReachesNoErasedObject of foundation/core/Frame.h).
