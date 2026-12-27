@@ -72,6 +72,7 @@ class PlantedTest:
         self.exit_code = 0
         self.is_settled = True
         self.open_files = 100
+        self.directory = self.build
         # The state of a script test, or "" for a test with a program of the build.
         self.script_state = ""
 
@@ -88,13 +89,14 @@ class PlantedTest:
             "outputs": [str(self.record), str(self.reads)],
             "open_files": self.open_files,
             "program": "" if self.script_state else str(self.program),
+            "build_dir": str(self.build),
             "state": self.script_state or list(farm.signature(os.lstat(self.program))),
             "needs": [str(path) for path in self.needs],
             "reads_version": self.version,
             "reads_command": [str(self.program)],
         }
         environment = {**os.environ, **handed}
-        with farm.placed(["sh", "-c", script], str(self.build), environment, None, test=words) as place:
+        with farm.placed(["sh", "-c", script], str(self.directory), environment, None, test=words) as place:
             return place.reply
 
     def far(self, path: Path) -> Path:
@@ -227,8 +229,9 @@ def refused_cases(expect: testing.Expect) -> None:
             script.entries = script.entries[1:]
             is_again = script.run(handed) is None and script.run(handed) is None
             script.script_state, script.exit_code = "two", 0
+            script.directory = tree
             expect(
-                "a refused script test stays here until a file that it read changes",
+                "a refused script test stays here until a file that it read changes, and it can start in the tree",
                 is_again and script.run(handed) is not None,
             )
             expect("a script test sends no program", not script.far(script.program).exists())
@@ -535,7 +538,7 @@ def state_cases(expect: testing.Expect) -> None:
                 """Take longer than a test waits."""
                 await asyncio.sleep(SLOW_S)
 
-            job = {"directory": str(tree / "build"), "program": str(late), "state": "", "needs": []}
+            job = {"build_dir": str(tree / "build"), "program": str(late), "state": "", "needs": []}
             with mock.patch.object(owner.scans, "run", slow), mock.patch.object(farm_near, "PREPARE_S", SLOW_S / 10):
                 await owner.far_test(job)
                 await owner.scanning["build"]

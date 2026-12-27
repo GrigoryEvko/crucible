@@ -690,9 +690,9 @@ class Near:
         counts each wait as time of the test.  So a test whose files are not there after PREPARE_S runs here, and the
         scan and the files still go over for the next test.
         """
-        build = self.build_of(str(job["directory"]))
+        build = self.build_of(str(job["build_dir"]))
         if not build:
-            self.refuse("the directory of the test is not in a build")
+            self.refuse("the build directory of the test is not in the tree")
             return None
         try:
             async with asyncio.timeout(PREPARE_S):

@@ -23,11 +23,11 @@ Group
 Copy
     The text of a row must stand in the header one time, so a row that no
     longer names its arm fails the test.  The copy of each row lives in a
-    directory of its own below the directory of its group in SCRATCH of the
-    build directory, which stands before the include directory of the tree on
-    the command line.  A run removes the directory of its group before its
-    first row and after its last one, so no copy outlives a run and no run
-    reads the copy of another.  No file of the tree changes.
+    directory of its own below a temporary directory of the run, which stands
+    before the include directory of the tree on the command line.  The run
+    removes the temporary directory at its end, so no copy outlives a run and
+    no run reads the copy of another.  No file of the tree or of the build
+    changes, so the far host of the farm can run the test.
 
 Compile
     A row of a phase compiles test/foundation/memory_mutant_probe.cpp at its
@@ -112,10 +112,10 @@ from __future__ import annotations
 import argparse
 import enum
 import os
-import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -133,8 +133,6 @@ READS, WRITES, DOORS = "reads", "writes", "doors"
 READ_CHECKS = ("compare", "places")
 DOOR_CHECK = "doors apart"
 WORKERS = 8
-# The directory of the copies of the groups in the build directory (the copy).
-SCRATCH = "test/foundation/memory-mutants"
 # The start of each report of the harness, and the phase that puts ranges beside a page with no access (the refusal).
 HARNESS_REPORT = "the memory harness at chunks of "
 PAGE_PHASE = "fence"
@@ -578,18 +576,14 @@ def main(arguments: Sequence[str]) -> int:
     rows, problems = rows_of((root / "include" / HEADER).read_text(encoding="utf-8"), options.group)
     host = x86level.host_level(build)
     kept = [row for row in rows if LEVEL_NUMBERS[row.level] <= host]
-    scratch = build / SCRATCH / options.group
-    shutil.rmtree(scratch, ignore_errors=True)
     try:
         if not problems:
-            places = [scratch / str(number) for number in range(len(kept))]
-            with ThreadPoolExecutor(WORKERS) as pool:
+            with tempfile.TemporaryDirectory(prefix="memory-mutants-") as scratch, ThreadPoolExecutor(WORKERS) as pool:
+                places = [Path(scratch) / str(number) for number in range(len(kept))]
                 found = list(pool.map(lambda row, place: check_row(build, row, place), kept, places))
             problems = [problem for row in found for problem in row]
     except RuntimeError as problem:
         problems = [str(problem)]
-    finally:
-        shutil.rmtree(scratch, ignore_errors=True)
     for problem in problems:
         print(f"check_memory_mutants: {problem}")
     if problems:

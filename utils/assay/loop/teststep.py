@@ -1108,6 +1108,7 @@ def far_words(
         "outputs": [record, reads],
         "open_files": resource.getrlimit(resource.RLIMIT_NOFILE)[0],
         "program": program if is_built else "",
+        "build_dir": os.path.abspath(build_dir),
         "state": state,
         "needs": sorted({*files} - {program}),
         "reads_version": "" if plan is None else plan.version,
