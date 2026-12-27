@@ -36,6 +36,8 @@ The trace (ForwardTrace)
     there that can read a state (_unseen_state_of), and each import of a module
     by a name that the code does not hold.  Such a call refuses the region, and
     so does a read of the gradient of a tensor.
+    A call that C code makes gives no event, so the names of the code tell when
+    a forward gives a host read, a clock or id() to other code (_hidden_reads).
 
 The recorder (NameRecorder)
     The code of a forward does not hold a name that it computes, such as
@@ -128,6 +130,15 @@ _IMPURE_MODULES = frozenset({"random", "_random", "time", "secrets", "uuid", "io
 _IMPURE_PACKAGE = "numpy.random"
 # The methods of the classes of datetime that read the clock.
 _CLOCK_METHODS = frozenset({"now", "today", "utcnow"})
+# The functions of these modules that C code can run with no event of a call, by
+# the names that no other object is likely to have (_hidden_reads).
+_IMPURE_NAMES = frozenset({"perf_counter", "perf_counter_ns", "monotonic", "monotonic_ns", "process_time",
+                           "process_time_ns", "thread_time", "thread_time_ns", "time_ns", "getrandbits"})
+# The functions of C that a forward can give to other code of C, which then
+# reads a tensor on the host, the identity of an object or a clock, by the
+# opcode that loads them.  The walk judges the object of each other global
+# (_is_hidden_read), such as the module numpy.
+_HIDDEN_FUNCTIONS = {"LOAD_ATTR": HOST_READS | _IMPURE_NAMES, "LOAD_GLOBAL": _IMPURE_NAMES | {"id"}}
 # The names of the environment of the process.
 _ENVIRONMENT_NAMES = frozenset({"environ", "getenv", "urandom"})
 
@@ -208,7 +219,9 @@ _PLAIN_CONSTANTS = frozenset({type(None), bool, int, float, str})
 _GLOBAL_OPCODES = frozenset({"LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS", "STORE_GLOBAL", "DELETE_GLOBAL",
                              "STORE_NAME", "DELETE_NAME"})
 # The names of the functions and the fields that read a name from a text.
-_NAME_READERS = frozenset({"getattr", "hasattr", "vars", "globals", "attrgetter", "__dict__"})
+_NAME_READERS = frozenset({"getattr", "hasattr", "vars", "globals", "attrgetter", "methodcaller", "__dict__"})
+# Those whose object calls or reads a name from C code.
+_C_READERS = frozenset({"attrgetter", "methodcaller"})
 # The functions of builtins that read an attribute by a name, as they are at
 # the import of this module.  A NameRecorder puts other functions in their
 # place for one forward, and puts these back.
@@ -241,6 +254,9 @@ class ReadKind(enum.Enum):
     COMPUTED = "computed"
     # A key that the code computes, in a whole namespace, such as vars(x)[key].
     NAMESPACE = "namespace"
+    # A function of _HIDDEN_FUNCTIONS that the code does not call itself, such
+    # as the one of map(torch.Tensor.tolist, rows).
+    VALUE = "value"
 
 
 class Read(NamedTuple):
@@ -436,6 +452,37 @@ def _computed_reads(instructions: list[dis.Instruction]) -> set[Read]:
     return found
 
 
+def _is_own_attribute(code: types.CodeType, before: dis.Instruction | None) -> bool:
+    """True when the instruction before a load of an attribute loads self in a method of a class of the program, so
+    the attribute is one of its object and not one of a tensor."""
+    owner = code.co_qualname.rpartition(".")[0]
+    return (before is not None and before.opname.startswith("LOAD_FAST") and before.argval == "self"
+            and owner != "" and not owner.endswith("<locals>"))
+
+
+def _hidden_reads(code: types.CodeType, instructions: list[dis.Instruction]) -> set[Read]:
+    """The functions of _HIDDEN_FUNCTIONS that a code object loads and does not call at once.
+
+    No event shows a call that C code makes, so the trace does not see the
+    calls of map(torch.Tensor.tolist, rows), of sorted(rows, key=id) and of
+    operator.methodcaller("tolist")(row).  A function that the code itself
+    calls gives an event.  An attribute of another object with such a name
+    counts too, but not one of self.  Linear in the instructions and in the
+    constants.
+    """
+    found: set[str] = set()
+    for before, instruction, following in zip([None, *instructions], instructions, instructions[1:]):
+        if (instruction.argval not in _HIDDEN_FUNCTIONS.get(instruction.opname, ())
+                or _is_own_attribute(code, before)):
+            continue
+        # Bit 0 of the argument, or the next instruction, pushes the empty slot of a call.
+        if not instruction.arg & 1 and following.opname != "PUSH_NULL":
+            found.add(instruction.argval)
+    if any(instruction.argval in _C_READERS for instruction in instructions if instruction.opcode in dis.hasname):
+        found.update(text for text in code.co_consts if isinstance(text, str) and text in HOST_READS)
+    return {Read(ReadKind.VALUE, name) for name in found}
+
+
 @functools.lru_cache(maxsize=8192)
 def reads_of(code: types.CodeType) -> frozenset[Read]:
     """Each name that a code object reads or binds outside of its own locals.  Linear in its instructions.
@@ -445,11 +492,12 @@ def reads_of(code: types.CodeType) -> frozenset[Read]:
     as an attribute, and as a global too when the code calls globals().  When
     it imports by a text, each text constant that is a name of a module counts
     as an import.  A name or a key that the code computes gives a read with no
-    name (_computed_reads).
+    name (_computed_reads).  A function that C code can call gives a read of
+    the kind VALUE too (_hidden_reads).
     """
     found = {Read(ReadKind.CELL, name) for name in code.co_freevars}
     instructions = list(dis.get_instructions(code))
-    found |= _computed_reads(instructions)
+    found |= _computed_reads(instructions) | _hidden_reads(code, instructions)
     for instruction in instructions:
         if instruction.opname in _GLOBAL_OPCODES:
             found.add(Read(ReadKind.GLOBAL, instruction.argval))
@@ -576,6 +624,22 @@ def _unseen_state_of(function: Any) -> str | None:
     if is_extension or isinstance(function, _C_CALLABLES):
         return "which is code of a C extension that no watch of a replay sees"
     return None
+
+
+def _is_hidden_read(function: Any) -> bool:
+    """True for a function of C that reads a tensor on the host (HOST_READS) or gives the identity of an object, and for
+    an object of the module operator that calls or reads such a name.
+
+    A program can hold such a function and give it to C code, whose call gives
+    no event (_hidden_reads).
+    """
+    if isinstance(function, (operator.attrgetter, operator.methodcaller)):
+        # A methodcaller with keywords gives a partial of its class in the place of the class.
+        constructor, values = function.__reduce__()
+        names = (*getattr(constructor, "args", ()), *values)
+        return not HOST_READS.isdisjoint(names if isinstance(function, operator.attrgetter) else names[:1])
+    return function is id or (isinstance(function, _C_CALLABLES) and function.__name__ in HOST_READS
+                              and _module_of(function).partition(".")[0] == "torch")
 
 
 def _directory_of(module: Any) -> str:
@@ -1159,6 +1223,9 @@ class _PinWalk:
             self._follow(value.__wrapped__, reader, place)
         elif isinstance(value, (staticmethod, classmethod)):
             self._follow(value.__func__, reader, place)
+        elif _is_hidden_read(value):
+            self.unwatched.append(UnwatchedState(reader, f"{place}, a function that reads a tensor on the host or its "
+                                                         f"identity"))
         else:
             # A logger changes no result, and the walk of the class takes the
             # functions of a property.
@@ -1562,6 +1629,10 @@ class ReplayPins:
             if Read(ReadKind.ATTRIBUTE, name) in readers:
                 return Refusal(f"the forward reads the gradient of a tensor with .{name}, which no watch of a replay "
                                f"sees", place_of_name(ran, name))
+        given = [reader.name for reader in readers if isinstance(reader, Read) and reader.kind is ReadKind.VALUE]
+        if given:
+            return Refusal(f"the forward gives the function {min(given)} to other code, which can call it with no "
+                           f"event of a call", place_of_name(ran, min(given)))
         for state in self.unwatched:
             if state.reader in readers:
                 reader = state.reader

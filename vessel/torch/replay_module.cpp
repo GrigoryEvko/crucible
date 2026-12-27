@@ -122,6 +122,9 @@
 //     watch of the two would end the plans of the other models.
 //   - A state that a function of torch or of numpy reads inside, beside the
 //     flags that the trace and the pins know.
+//   - A clock or a random number that C code reads with no event of a call,
+//     such as iter(random.random, None).  The pins know the names of
+//     _IMPURE_NAMES only.
 //
 //   No follow finds this, because the bits of the result are equal:
 //   - A side effect of the forward, such as print.  Only an eager call has it.

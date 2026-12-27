@@ -19,8 +19,11 @@ of the forward knows such a call only by its name.
                       no follow shows the write.  The wrap refuses the forward,
                       and each call gives the result of eager
     held OBJECT       a forward reads the memory of a buffer through an object
-                      that the module holds, such as an array.  The wrap
-                      refuses the forward
+                      that the module holds, such as an array or a function.
+                      The wrap refuses the forward
+    given FORM        a forward gives a function to C code, which calls it with
+                      no event.  The wrap refuses the forward with the name of
+                      the function
 
 A storage object needs no census of its own.  A forward gets the storage of a
 tensor only through a host read, and the held cases refuse a storage that the
@@ -34,8 +37,11 @@ Exit 0 when each case passes, 1 otherwise.
 
 from __future__ import annotations
 
+import functools
+import operator
 import re
 import sys
+import time
 import zlib
 from collections.abc import Callable
 from pathlib import Path
@@ -343,6 +349,16 @@ HELD: dict[str, tuple[Callable[[torch.Tensor], Any], Callable[[Any], float]]] = 
     "array": (lambda tensor: tensor.numpy(), lambda held: float(held[0])),
     "memoryview": (lambda tensor: memoryview(tensor.numpy()), lambda held: float(held[0])),
     "storage": (lambda tensor: tensor.untyped_storage(), lambda held: float(held[3])),
+    "partial": (lambda tensor: functools.partial(torch.Tensor.tolist, tensor), lambda held: held()[0]),
+    "methodcaller": (lambda tensor: (operator.methodcaller("tolist"), tensor), lambda held: held[0](held[1])[0]),
+}
+# Each form with the function that the refusal names.
+GIVEN: dict[str, tuple[str, Callable[[torch.Tensor], float]]] = {
+    "map": ("tolist", lambda tensor: next(iter(map(torch.Tensor.tolist, [tensor])))[0]),
+    "bound method": ("tolist", lambda tensor: operator.call(tensor.tolist)[0]),
+    "methodcaller": ("tolist", lambda tensor: operator.methodcaller("tolist")(tensor)[0]),
+    "sort by the identity": ("id", lambda tensor: 2.0 * len(sorted([tensor], key=id))),
+    "clock": ("perf_counter", lambda _tensor: 2.0 + 0.0 * next(iter(time.perf_counter, None))),
 }
 
 CASES: dict[str, Callable[[], list[str]]] = {
@@ -353,6 +369,8 @@ CASES: dict[str, Callable[[], list[str]]] = {
        for name, write in WRITES.items()},
     **{f"held {name}": lambda hold=hold, read=read: judge(Reader(read, hold), "Reader.held", False)
        for name, (hold, read) in HELD.items()},
+    **{f"given {name}": lambda text=f"the function {function}", read=read: judge(Reader(read, None), text, False)
+       for name, (function, read) in GIVEN.items()},
 }
 
 
