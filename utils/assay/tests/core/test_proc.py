@@ -774,12 +774,15 @@ def deep_command(pid_file: Path, is_session: bool, timeout_s: float = SAFE_S, is
     """Return a command whose child starts `sleep 600` in a group of its own, writes its pid, and then sleeps too.
 
     A stop of the group of the command does not reach the grandchild, because the grandchild is in a different group
-    (the sweep).  With is_ending, the command ends at once after the write, and it leaves the grandchild.
+    (the sweep).  With is_ending, the command ends at once after the write, and it leaves the grandchild.  The file
+    gets its name with the pid in it, so a reader that sees the name reads the pid.
     """
     code = (
-        "import subprocess, sys, time\n"
+        "import os, subprocess, sys, time\n"
         "child = subprocess.Popen(['sleep', '600'], process_group=0)\n"
-        "open(sys.argv[1], 'w').write(str(child.pid))\n"
+        "with open(sys.argv[1] + '.part', 'w') as part:\n"
+        "    part.write(str(child.pid))\n"
+        "os.replace(sys.argv[1] + '.part', sys.argv[1])\n"
         f"time.sleep({0 if is_ending else 600})\n"
     )
     return proc.Command([*python(code), str(pid_file)], timeout_s=timeout_s, grace_s=0.5, is_session=is_session)
