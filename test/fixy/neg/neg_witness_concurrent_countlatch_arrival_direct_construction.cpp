@@ -1,8 +1,8 @@
 // Written by `loop derive witness-fixtures --write` from the witness row of
-// fixy::concurrent::CountLatch<fixy::concurrent::Spin, 4>::Arrival in utils/rule-table.txt.  Edit the row, not this file.
+// fixy::concurrent::CountLatch<fixy::concurrent::Spin, 4, forge::brand>::Arrival in utils/rule-table.txt.  Edit the row, not this file.
 // clang-format off: the writer owns this layout, and --check compares it byte for byte.
 //
-// fixy::concurrent::CountLatch<fixy::concurrent::Spin, 4>::Arrival attests to a fact that it cannot see.  The expression below is
+// fixy::concurrent::CountLatch<fixy::concurrent::Spin, 4, forge::brand>::Arrival attests to a fact that it cannot see.  The expression below is
 // the raw data that a forger gives its constructor, and the fixture keeps the door
 // shut: the compiler must refuse the construction with "is private within this context".
 //
@@ -21,9 +21,13 @@ namespace forge {
 // construction, so no fixture links, and neither stand-in has a body.
 template <class T> T& lvalue() noexcept;
 template <class T> T&& rvalue() noexcept;
+
+// The brand that the expression names.  It is empty, which is all that
+// foundation::brand::IsBrand asks of a brand.
+struct brand {};
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::concurrent::CountLatch<fixy::concurrent::Spin, 4>::Arrival{forge::lvalue<fixy::concurrent::CountLatch<fixy::concurrent::Spin, 4>>(), fixy::concurrent::BarrierSlot{std::uint32_t{0}}};
+    [[maybe_unused]] auto forged = fixy::concurrent::CountLatch<fixy::concurrent::Spin, 4, forge::brand>::Arrival{forge::lvalue<fixy::concurrent::CountLatch<fixy::concurrent::Spin, 4, forge::brand>>(), fixy::concurrent::BarrierSlot{std::uint32_t{0}}};
     return 0;
 }

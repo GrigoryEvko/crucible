@@ -5836,6 +5836,14 @@ fixy_neg_compile_test(neg_mpmc_ring_capacity_past_the_step_bound
 # defects.  The runs start up to 25 threads, which spin or park.
 fixy_test(test_concurrent_barrier)
 set_tests_properties(test_concurrent_barrier PROPERTIES PROCESSORS 25)
+# test_count_latch_last_touch ends a count latch while the thread of its last arrival still runs.
+# With an argument, that thread also reads the latch after its end, and ThreadSanitizer must report
+# it.  A build with no ThreadSanitizer skips that run.
+fixy_test(test_count_latch_last_touch)
+crucible_part_test(test_count_latch_last_touch_planted_read test_count_latch_last_touch planted_read)
+set_tests_properties(test_count_latch_last_touch test_count_latch_last_touch_planted_read PROPERTIES
+                     LABELS "fixy" PROCESSORS 2)
+set_property(TEST test_count_latch_last_touch_planted_read PROPERTY SKIP_RETURN_CODE 77)
 
 # Two threads copy into one block with no order through the memmove of the
 # base.  ThreadSanitizer reports the race with its first frame in the form
@@ -7263,11 +7271,24 @@ fixy_neg_compile_test(neg_phaser_claim_seat_of_a_temporary
 # Option, in a discarded temporary or in an expression would leave the other side in a wait
 # that never ends.
 fixy_neg_compile_test(neg_count_latch_arrival_ends_in_its_option
-  "a linear sum can end with a payload that no consumer took: main: forgotten .foundation::core::Option<fixy::concurrent::CountLatch<fixy::concurrent::Spin, 2>::Arrival>"
+  "a linear sum can end with a payload that no consumer took: .*forgotten .foundation::core::Option<fixy::concurrent::CountLatch<fixy::concurrent::Spin, 2, .*>::Arrival>"
   "neg_count_latch_arrival_ends_in_its_option\\.cpp:[0-9]+:[0-9]+: error")
-fixy_neg_compile_test(neg_count_latch_claimed_arrival_discarded
-  "the code discards a temporary linear sum, so its payload can drop: main: temporary .foundation::core::Option<fixy::concurrent::CountLatch<fixy::concurrent::Spin, 2>::Arrival>"
-  "neg_count_latch_claimed_arrival_discarded\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_count_latch_arrival_discarded
+  "the code discards a temporary linear sum, so its payload can drop: .*temporary .foundation::core::Option<fixy::concurrent::CountLatch<fixy::concurrent::Spin, 2, .*>::Arrival>"
+  "neg_count_latch_arrival_discarded\\.cpp:[0-9]+:[0-9]+: error")
+# The scope mint of a count latch: its body leaves no value of the scope and stores no borrow,
+# and its context can wait.
+fixy_neg_compile_test(neg_mint_count_latch_body_stores_the_latch
+  "use of deleted function .void fixy::concurrent::mint_count_latch\\("
+  "no capture of it can store a borrow outside the call")
+fixy_neg_compile_test(neg_mint_count_latch_result_holds_the_arrivals
+  "use of deleted function .void fixy::concurrent::mint_count_latch\\("
+  "Its result holds no arrival and no borrow, because the latch ends with the call"
+  "static assertion failed: brand: a member of this named class holds a scope brand"
+  "static assertion failed: fixy::concurrent::CountLatch<fixy::concurrent::Spin, 2, .*>::Arrival::latch_")
+fixy_neg_compile_test(neg_mint_count_latch_ctx_cannot_park
+  "no matching function for call to .mint_count_latch<fixy::concurrent::SpinThenPark<0>, 2>"
+  "constraints not satisfied")
 fixy_neg_compile_test(neg_tree_barrier_seat_ends_in_its_option
   "a linear sum can end with a payload that no consumer took: main: forgotten .foundation::core::Option<fixy::concurrent::TreeBarrier<fixy::concurrent::Spin, 2>::Seat>"
   "neg_tree_barrier_seat_ends_in_its_option\\.cpp:[0-9]+:[0-9]+: error")

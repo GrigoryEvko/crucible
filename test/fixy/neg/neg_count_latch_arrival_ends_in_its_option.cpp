@@ -1,8 +1,8 @@
 // Negative-compile test.  This file must fail to compile.
 //
-// The program claims the arrival of slot 1 and never takes it out of its Option.  The
-// arrival would end there with no arrive, and the wait of the latch would never end (the
-// end of an arrival of fixy/concurrent/CountLatch.h).
+// The body takes an arrival out of the list and leaves it in its Option.  The arrival would end
+// there with no arrive, and the scope of the latch would never end (the end of an arrival of
+// fixy/concurrent/CountLatch.h).
 //
 // Expected diagnostic: the Option is a linear sum that ends with its payload.
 
@@ -18,10 +18,10 @@
 int main() {
     namespace cc = ::fixy::concurrent;
     ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
-    ::fixy::FixedArray<std::uint32_t, 1> const sizes{2u};
-    cc::CountLatch<cc::Spin, 2> latch{sizes.view()};
-    latch.claim_arrival(cc::BarrierSlot{0}).expect("slot 0 has an arrival").arrive(ctx);
-    auto forgotten = latch.claim_arrival(cc::BarrierSlot{1});
-    latch.wait(ctx);
+    ::fixy::FixedArray<std::uint32_t, 1> const sizes{1u};
+    static_cast<void>(cc::mint_count_latch<cc::Spin, 2>(ctx, sizes.view(), [](auto& /*latch*/, auto arrivals) noexcept {
+        auto forgotten = arrivals.take_last();
+        std::move(arrivals).expect_empty("the latch has one slot");
+    }));
     return 0;
 }

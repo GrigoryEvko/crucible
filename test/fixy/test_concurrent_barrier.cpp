@@ -206,50 +206,83 @@ void walk_barrier_alone() noexcept {
 
 // ── Count latch ──────────────────────────────────────────────────────────
 
-// Each slot adds its mark to a sum and arrives, and the waiter reads the full
-// sum after the latch opens.  Each writer waits a word of the Philox stream
-// of the seed first.  Gives true when the waiter read a sum short of the
-// full one.
+// Each writer of a latch run waits a word of the Philox stream of the seed, and
+// then extra pauses, before it adds its mark.
+void pause_writer(std::uint64_t seed, std::uint32_t writer, std::uint32_t extra) noexcept {
+    std::uint32_t const pauses = delay_word(seed, writer) % 2048 + extra;
+    for (std::uint32_t pause = 0; pause < pauses; ++pause)
+        CRUCIBLE_SPIN_PAUSE;
+}
+
+// Each slot adds its mark to a sum and arrives, on a thread of its own, and the
+// caller reads the full sum after the latch opens.  Gives true when the caller
+// read a sum short of the full one.  The planted writer is the slow one, which
+// holds no arrival, so a latch that counts one arrival short opens before it
+// adds its mark.
 template <class Policy>
 [[nodiscard]] bool run_latch(Sizes const& shape, Plant plant, std::uint64_t seed) noexcept {
-    using Latch = c::CountLatch<Policy, kMaxThreads>;
-    Sizes const arrivals = shape_for(shape, plant);
-    auto boxed = ::fixy::mint_box<Latch>(eff::testing::test().alloc, arrivals.view());
-    Atomic<std::uint32_t> sum{0};
-    Atomic<bool> has_failed{false};
+    Sizes const slots = shape_for(shape, plant);
     std::uint32_t const writers = shape.total;
-    std::uint32_t const arrival_count = arrivals.total;
-    boxed =
-        ::fixy::with_mut(std::move(boxed), [&sum, &has_failed, writers, arrival_count, seed](Latch& latch) noexcept {
-            CRUCIBLE_TEST_ASSERT(kTest, !latch.is_open());
-            auto body = [&latch, &sum, &has_failed, writers, arrival_count,
-                         seed](::fixy::thread::BesideIndex index) noexcept {
-                WorkerCtx const ctx{eff::testing::bg()};
-                if (index.raw() == writers) {
-                    latch.wait(ctx);
-                    if (sum.load_acquire() != writers * (writers + 1) / 2) has_failed.store_release(true);
-                    return;
-                }
-                for (std::uint32_t pause = 0; pause < delay_word(seed, index.raw()) % 2048; ++pause)
-                    CRUCIBLE_SPIN_PAUSE;
-                if (index.raw() == arrival_count) {
-                    // The planted writer: the slow one, which adds its mark
-                    // after a longer wait and never arrives.  A latch that
-                    // counts one arrival short opens before it.
-                    for (std::uint32_t pause = 0; pause < kSlowWriterPauses; ++pause)
-                        CRUCIBLE_SPIN_PAUSE;
-                    static_cast<void>(sum.fetch_add_acq_rel(index.raw() + 1));
-                    return;
-                }
-                auto arrival = latch.claim_arrival(c::BarrierSlot{index.raw()}).expect("each slot has one arrival");
+    std::uint32_t const slot_count = slots.total;
+    Atomic<std::uint32_t> sum{0};
+    WorkerCtx const ctx{eff::testing::bg()};
+    return c::mint_count_latch<Policy, kMaxThreads>(
+        ctx, slots.view(), [&sum, &ctx, writers, slot_count, seed](auto& latch, auto arrivals) noexcept -> bool {
+            CRUCIBLE_TEST_ASSERT(kTest, !latch.is_open() && latch.arrivals() == slot_count);
+            CRUCIBLE_TEST_ASSERT(kTest, arrivals.size() == slot_count);
+            auto writer = [&sum, seed](::fixy::thread::BesideIndex index, auto arrival, auto const& own_ctx) noexcept {
+                CRUCIBLE_TEST_ASSERT(kTest, arrival.slot().raw() == index.raw());
+                pause_writer(seed, index.raw(), 0);
                 static_cast<void>(sum.fetch_add_acq_rel(index.raw() + 1));
-                std::move(arrival).arrive(ctx);
+                return std::move(arrival).arrive(own_ctx);
             };
-            run_threads(writers + 1, std::move(body));
+            auto planted_writer = [&sum, slot_count, seed](::fixy::thread::BesideIndex) noexcept {
+                pause_writer(seed, slot_count, kSlowWriterPauses);
+                static_cast<void>(sum.fetch_add_acq_rel(slot_count + 1));
+            };
+            auto read_sum = [&latch, &sum, &ctx]() noexcept {
+                latch.wait(ctx);
+                return sum.load_acquire();
+            };
+            auto join = [&ctx, writers, slot_count, planted_writer, read_sum]() noexcept {
+                return ::fixy::thread::run_beside_each(ctx, ::fixy::thread::ThreadOptions{},
+                                                       Count::check(writers - slot_count).expect("one plant or none"),
+                                                       planted_writer, read_sum)
+                    .expect("the door starts the planted writer");
+            };
+            std::uint32_t const seen = ::fixy::thread::run_beside_rights(ctx, ::fixy::thread::ThreadOptions{},
+                                                                         std::move(arrivals), writer, join)
+                                           .match([](std::uint32_t value) noexcept { return value; },
+                                                  [](auto /*refusal*/) noexcept -> std::uint32_t {
+                                                      ::fixy::fatal("the door starts a thread for each arrival");
+                                                  });
             CRUCIBLE_TEST_ASSERT(kTest, latch.is_open());
-            latch.claim_arrival(c::BarrierSlot{0}).expect_none("slot 0 gave its one arrival");
+            return seen != writers * (writers + 1) / 2;
         });
-    return has_failed.load_acquire();
+}
+
+// One thread holds each arrival of a latch and arrives for each slot.  The latch
+// opens at the last one and not before it, and a wait then returns at once.  The
+// scope of the latch gives the value of the body.
+template <class Policy>
+void walk_latch_alone(Sizes const& shape) noexcept {
+    WorkerCtx const ctx{eff::testing::bg()};
+    std::uint32_t const total = shape.total;
+    std::uint32_t const arrived =
+        c::mint_count_latch<Policy, kMaxThreads>(ctx, shape.view(), [&ctx](auto& latch, auto arrivals) noexcept {
+            std::uint32_t count = 0;
+            for (std::uint32_t slot = latch.arrivals(); slot != 0; --slot) {
+                auto arrival = arrivals.take_last().expect("each slot has one arrival");
+                CRUCIBLE_TEST_ASSERT(kTest, !latch.is_open() && arrival.slot().raw() == slot - 1);
+                static_cast<void>(std::move(arrival).arrive(ctx));
+                ++count;
+            }
+            std::move(arrivals).expect_empty("the loop took each arrival");
+            CRUCIBLE_TEST_ASSERT(kTest, latch.is_open());
+            latch.wait(ctx);
+            return count;
+        });
+    CRUCIBLE_TEST_ASSERT(kTest, arrived == total);
 }
 
 // ── Phaser ───────────────────────────────────────────────────────────────
@@ -381,6 +414,8 @@ int main() {
     CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::CentralBarrier, ParkAtOnce>(uneven, Plant::none));
     CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::CentralBarrier, ParkAtOnce>(many_groups, Plant::none));
 
+    walk_latch_alone<c::Spin>(small_uneven);
+    walk_latch_alone<ParkAtOnce>(many_groups);
     for (std::uint64_t seed = 1; seed <= 4; ++seed) {
         CRUCIBLE_TEST_ASSERT(kTest, !run_latch<c::Spin>(small_uneven, Plant::none, seed));
         CRUCIBLE_TEST_ASSERT(kTest, !run_latch<ParkAtOnce>(uneven, Plant::none, seed));
