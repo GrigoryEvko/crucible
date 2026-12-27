@@ -14,6 +14,7 @@ namespace model = crucible::test::model;
 using namespace crucible::test::model::roster;
 using model::expect_orders;
 using model::is_large_run;
+using model::is_part_run;
 
 void run_each_program(model::Run run) noexcept {
     switch (run.pick(3)) {
@@ -47,22 +48,26 @@ void run_each_program(model::Run run) noexcept {
 // the seq_cst fence of wake_for_left_jobs is necessary there.  So the list holds for one
 // worker, and for two workers within that bound.  It is a question for a person and no
 // permission.
-constexpr ::fixy::TextView kQuestions{"wake_for_left_jobs: load acquire: relaxed\n"
-                                      "wake_each: read-modify-write acq_rel: release\n"
-                                      "wake_each: fence seq_cst: acq_rel, acquire, release, no fence\n"
-                                      "search_and_park_: read-modify-write acq_rel: acquire, release, relaxed\n"
-                                      "spin_before_park_: load acquire: relaxed\n"
-                                      "leave_searching_: read-modify-write acq_rel: acquire, release, relaxed\n"
-                                      "move_odd_events_: load acquire: relaxed\n"
-                                      "move_odd_events_: cas seq_cst: acq_rel, acquire, release, relaxed\n"
-                                      "move_odd_events_: load acquire: relaxed\n"
-                                      "become_sleepy_: load acquire: relaxed\n"
-                                      "become_sleepy_: cas seq_cst: acq_rel, acquire, release, relaxed\n"
-                                      "become_sleepy_: load acquire: relaxed\n"
-                                      "try_mark_sleeping_: load acquire: relaxed\n"
-                                      "try_mark_sleeping_: cas seq_cst: acq_rel, release\n"
-                                      "try_mark_sleeping_: load acquire: relaxed\n"
-                                      "park_: read-modify-write acq_rel: acquire, release, relaxed\n"};
+//
+// The check of all orders takes too long for one test.  So the test takes the functions of
+// the header before kFirstOfLastOrders, and its part last_orders takes the rest.
+constexpr ::fixy::TextView kFirstOfLastOrders{"become_sleepy_"};
+constexpr ::fixy::TextView kFirstQuestions{"wake_for_left_jobs: load acquire: relaxed\n"
+                                           "wake_each: read-modify-write acq_rel: release\n"
+                                           "wake_each: fence seq_cst: acq_rel, acquire, release, no fence\n"
+                                           "search_and_park_: read-modify-write acq_rel: acquire, release, relaxed\n"
+                                           "spin_before_park_: load acquire: relaxed\n"
+                                           "leave_searching_: read-modify-write acq_rel: acquire, release, relaxed\n"
+                                           "move_odd_events_: load acquire: relaxed\n"
+                                           "move_odd_events_: cas seq_cst: acq_rel, acquire, release, relaxed\n"
+                                           "move_odd_events_: load acquire: relaxed\n"};
+constexpr ::fixy::TextView kLastQuestions{"become_sleepy_: load acquire: relaxed\n"
+                                          "become_sleepy_: cas seq_cst: acq_rel, acquire, release, relaxed\n"
+                                          "become_sleepy_: load acquire: relaxed\n"
+                                          "try_mark_sleeping_: load acquire: relaxed\n"
+                                          "try_mark_sleeping_: cas seq_cst: acq_rel, release\n"
+                                          "try_mark_sleeping_: load acquire: relaxed\n"
+                                          "park_: read-modify-write acq_rel: acquire, release, relaxed\n"};
 // The same list for two workers.  They call no wake_each.
 constexpr ::fixy::TextView kQuestionsOfTwoWorkers{
     "wake_for_left_jobs: load acquire: relaxed\n"
@@ -99,6 +104,10 @@ int main() {
         expect_orders("SleepRoster.h", kQuestionsOfTwoWorkers, run_each_program_of_two, kOnePreemption);
         return 0;
     }
-    expect_orders("SleepRoster.h", kQuestions, run_each_program, kRounds);
+    if (is_part_run("last_orders")) {
+        expect_orders("SleepRoster.h", kLastQuestions, run_each_program, kRounds, {.from = kFirstOfLastOrders});
+        return 0;
+    }
+    expect_orders("SleepRoster.h", kFirstQuestions, run_each_program, kRounds, {.until = kFirstOfLastOrders});
     return 0;
 }

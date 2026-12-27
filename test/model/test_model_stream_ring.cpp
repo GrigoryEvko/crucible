@@ -41,6 +41,7 @@ namespace cc = ::fixy::concurrent;
 using model::expect_failure;
 using model::expect_orders;
 using model::expect_success;
+using model::is_part_run;
 using ::foundation::core::CountPlace;
 using enum ::foundation::core::detail::WordOrder;
 
@@ -334,11 +335,15 @@ void test_small_ring() {
 }  // namespace
 
 int main() {
+    // Each place of the count has the same programs, and both together take too long for one test.
+    if (is_part_run("count_apart")) {
+        test_small_ring<CountApart>();
+        expect_success("batches of whole lines, one count", run_batches<ManyLinesCountApart, 2>);
+        expect_success("visits of whole lines, one count", run_visits<ManyLinesCountApart>);
+        return 0;
+    }
     test_small_ring<CountInLine>();
-    test_small_ring<CountApart>();
     expect_success("batches of whole lines", run_batches<ManyLines, 2>);
     expect_success("visits of whole lines", run_visits<ManyLines>);
-    expect_success("batches of whole lines, one count", run_batches<ManyLinesCountApart, 2>);
-    expect_success("visits of whole lines, one count", run_visits<ManyLinesCountApart>);
     return 0;
 }

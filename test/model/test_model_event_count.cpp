@@ -39,6 +39,7 @@ using model::expect_failure;
 using model::expect_orders;
 using model::expect_success;
 using model::is_large_run;
+using model::is_part_run;
 
 using ParkAtOnce = cc::SpinThenPark<0>;
 
@@ -281,19 +282,22 @@ int main() {
         check_large_programs();
         return 0;
     }
+    auto const clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(context());
+    Deadline const deadline =
+        Deadline::after(clock, eff::extract_bare_from_ctx<eff::Effect::Nondet>(context()), 1).expect("a clock reads");
+    // The check of the orders takes most of the time, so it is a test of its own.
+    if (is_part_run("orders")) {
+        expect_orders("EventCount.h", kQuestions, [&](model::Run run) noexcept { run_each_program(run, deadline); });
+        return 0;
+    }
     expect_success("one waiter", run_one_waiter);
     expect_success("one waiter with signals", run_one_waiter, kWithSignals);
     expect_success("a relaxed condition", run_relaxed_condition);
     expect_success("a wake of all", run_wake_of_all);
     expect_success("two notifiers", run_two_notifiers);
     expect_failure("one wake for two waiters", "no thread can take a step", run_one_wake_for_two);
-
-    auto const clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(context());
-    Deadline const deadline =
-        Deadline::after(clock, eff::extract_bare_from_ctx<eff::Effect::Nondet>(context()), 1).expect("a clock reads");
     expect_success("a deadline", [&](model::Run run) noexcept { run_deadline<true>(run, deadline); });
     expect_success("a deadline with no notifier", [&](model::Run run) noexcept { run_deadline<false>(run, deadline); });
-    expect_orders("EventCount.h", kQuestions, [&](model::Run run) noexcept { run_each_program(run, deadline); });
 
     expect_success("a futex word", run_futex_word<WakeOrder::store_then_wake>);
     expect_failure("a wake before the store", "no thread can take a step", run_futex_word<WakeOrder::wake_then_store>);

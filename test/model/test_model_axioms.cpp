@@ -356,17 +356,25 @@ template <class... Operations>
 }  // namespace
 
 int main() {
-    std::uint64_t const programs = model::is_large_run() ? kLargePrograms : kPrograms;
+    bool const is_large = model::is_large_run();
+    std::uint64_t const programs = is_large ? kLargePrograms : kPrograms;
+    // The drawn programs take too long for one test of the gate, so the part odd_numbers takes each second one.
+    bool const is_odd_part = model::is_part_run("odd_numbers");
     Totals totals{};
-    check_program(programs, order_through_a_release(), true, totals);
-    check_program(programs + 1, two_loads_after_a_fence(), true, totals);
-    check_program(programs + 2, load_before_a_fence(), true, totals);
-    check_program(programs + 3, two_fences_and_a_relaxed_store(), true, totals);
-    for (std::uint64_t number = 0; number < programs; ++number) {
+    if (!is_odd_part) {
+        check_program(programs, order_through_a_release(), true, totals);
+        check_program(programs + 1, two_loads_after_a_fence(), true, totals);
+        check_program(programs + 2, load_before_a_fence(), true, totals);
+        check_program(programs + 3, two_fences_and_a_relaxed_store(), true, totals);
+    }
+    std::uint64_t const step = is_large ? 1 : 2;
+    std::uint64_t drawn = 0;
+    for (std::uint64_t number = is_odd_part ? 1 : 0; number < programs; number += step) {
         Program const program = draw_program(number);
         check_program(number, program, program.size() <= kSmall, totals);
+        ++drawn;
     }
     ::fixy::report(::fixy::Sink::Out, "  {} programs, {} outcomes, {} executions and {} repeats, {} with each order\n",
-                   programs, totals.outcomes, totals.executions, totals.repeats, totals.executions_with_each_order);
+                   drawn, totals.outcomes, totals.executions, totals.repeats, totals.executions_with_each_order);
     return 0;
 }

@@ -43,6 +43,7 @@ using model::expect_failure;
 using model::expect_orders;
 using model::expect_success;
 using model::is_large_run;
+using model::is_part_run;
 using Bound = core::Option<Deadline>;
 
 [[nodiscard]] ::fixy::BgLoadCtx const& context() noexcept {
@@ -287,6 +288,13 @@ int main() {
         expect_success("a stop and two items", with_bound(run_stop<2>, core::some(deadline)));
         return 0;
     }
+    // The checks of the orders take most of the time, so they are a test of their own.
+    if (is_part_run("orders")) {
+        expect_orders("WakeWord.h", kWakeWordQuestions, with_deadline(run_each_program));
+        expect_orders("ParkWord.h", kParkWordQuestions, with_deadline(run_each_program));
+        expect_orders("AsymmetricFence.h", "", with_deadline(run_each_program));
+        return 0;
+    }
     expect_success("a full batch", run_full_batch<>);
     expect_failure("a notify with no position", "an item before the position pays a wake",
                    run_full_batch<Notify::with_no_position>);
@@ -311,9 +319,5 @@ int main() {
     }
     expect_success("a stop and one item", with_bound(run_stop<1>, core::some(deadline)));
     expect_success("a stop and two items", with_bound(run_stop<2>, core::some(deadline)), {.preemptions = 1});
-
-    expect_orders("WakeWord.h", kWakeWordQuestions, with_deadline(run_each_program));
-    expect_orders("ParkWord.h", kParkWordQuestions, with_deadline(run_each_program));
-    expect_orders("AsymmetricFence.h", "", with_deadline(run_each_program));
     return 0;
 }
