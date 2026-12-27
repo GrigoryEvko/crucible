@@ -66,6 +66,9 @@ SSH_OPTIONS = ("BatchMode=yes", "ConnectTimeout=10", "ServerAliveInterval=15", "
 # The host of a far process on this host, for a test, and the suffix of its tree.
 OWN_HOST = "-"
 OWN_SUFFIX = "-far"
+# The system headers that the two processes of one host compare.  Both read the same files, so a small folder is enough
+# to run the comparison, and the whole one has 60,000 files.
+OWN_HEADERS = os.path.join(farm.HEADERS, "asm-generic")
 # The suffix of the file of the near host that holds the token of the last session and the state of each sent file (the
 # inputs between two sessions).
 STATE_SUFFIX = ".state"
@@ -205,6 +208,7 @@ class Near:
         self.shell = ["sh", "-c"] if is_own else ["ssh", *(word for each in SSH_OPTIONS for word in ("-o", each)), host]
         self.far_tree = f"{tree}{OWN_SUFFIX}" if is_own else tree
         self.far_lock = f"{lock}{OWN_SUFFIX}" if is_own else lock
+        self.headers = OWN_HEADERS if is_own else farm.HEADERS
         self.inputs = farm.Inputs(tree)
         self.tree = tree
         self.is_open = False
@@ -285,10 +289,10 @@ class Near:
         self.writer.write(code)
         self.is_open = True
         self.answers = asyncio.create_task(self.read_answers())
-        near = await asyncio.to_thread(farm.tree_digest, farm.HEADERS)
-        far, _ = await self.ask({"kind": "digest", "paths": [farm.HEADERS]})
+        near = await asyncio.to_thread(farm.tree_digest, self.headers)
+        far, _ = await self.ask({"kind": "digest", "paths": [self.headers]})
         if far.get("digests") != [near]:
-            raise FarmError(f"{self.host} has different files below {farm.HEADERS}, so its objects can be different")
+            raise FarmError(f"{self.host} has different files below {self.headers}, so its objects can be different")
         held, _ = await self.ask({"kind": "take-token"})
         if held.get("processor") != farm.processor():
             raise FarmError(f"{self.host} has a different processor, so its objects can be different")
