@@ -227,6 +227,10 @@ class Near:
         # The compilers whose code this host puts into huge pages (the code pages of assay.loop.farm).
         self.held_code: dict[str, asyncio.Task[int]] = {}
         self.compared: dict[tuple[str, str, str], asyncio.Task[bool]] = {}
+        # The state of each path outside the tree that a test read, by its kind and the path (same_reads()).
+        self.outside: dict[tuple[str, str], str] = {}
+        # The entry of each line of a far read set, because most tests of the tools read the same files.
+        self.lines: dict[str, readset.Entry | None] = {}
         self.counts = {"there": 0, "here": 0, "again": 0, "tests_there": 0, "tests_here": 0, "tests_again": 0}
         self.reasons: dict[str, int] = {}
         # The send of each state of a file that no scan finds (the tests of assay.loop.farm).
@@ -718,6 +722,12 @@ class Near:
         before the message `number`, which started the test.  Each other file is compared by its digest (is_equal()).
         For a path that the test only asked for, the type and the length count (the kind probe).
 
+        The tests of the tools read some thousand files outside the tree, and most of them read the same ones.  So the
+        near process takes the state of such a path one time in a session (`outside`), and it makes no task for a file
+        that is known to be equal.  A file that changes after that has an old state in the read set, so the next run of
+        the test here is traced again.  On 2026-12-27, with a new state and a task for each file, a test waited 20 s for
+        this compare.
+
         A file that the test made there is the same when this host has no such file, because the test did not run here
         yet.  A file that the test removed there is different, because its content is gone.  A path of the tree with no
         state is different too: the tree is then in a runtime root.
@@ -745,7 +755,11 @@ class Near:
                     if is_blind or (is_measured and readset.state_of(entry.kind, entry.path) != entry.first):
                         different = different or entry.path
                     continue
-                state = readset.state_of(entry.kind, entry.path)
+                state = "" if is_inside else self.outside.get((entry.kind, entry.path), "")
+                if not state:
+                    state = readset.state_of(entry.kind, entry.path)
+                    if not is_inside:
+                        self.outside[entry.kind, entry.path] = state
                 # The next run here asks for no probe but that of a folder that the test opened.
                 if entry.kind != readset.PROBE or state == readset.DIRECTORY_SIGNATURE:
                     entries.append(readset.Entry(entry.kind, entry.role, state, state, entry.path))
@@ -753,7 +767,8 @@ class Near:
                 is_file = is_read and all(part.startswith(readset.FILE_SIGNATURE) for part in (state, entry.end))
                 is_program = [text.endswith(readset.EXECUTABLE_SIGNATURE) for text in (state, entry.end)]
                 if is_file and is_program[0] == is_program[1]:
-                    files[entry.path] = (state, entry.end)
+                    if is_inside or (entry.path, state, entry.end) not in self.inputs.equal:
+                        files[entry.path] = (state, entry.end)
                 elif state != entry.end or state == readset.UNKNOWN:
                     different = different or entry.path
             return entries, files, different
@@ -778,7 +793,7 @@ class Near:
         record, reads = (str(path) for path in job["outputs"])
         entries: list[readset.Entry] = []
         problem = f"exits {head['exit']}" if head["exit"] != 0 else ""
-        read_set = readset.parse(data.get(reads, b"").decode("utf-8", "surrogateescape"))
+        read_set = readset.parse(data.get(reads, b"").decode("utf-8", "surrogateescape"), self.lines)
         if not problem and (record not in data or read_set is None or read_set.status != 0 or not read_set.is_settled):
             problem = "gives no whole list of the files that it read"
         if not problem and read_set is not None:

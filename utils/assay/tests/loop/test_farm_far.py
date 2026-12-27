@@ -27,6 +27,7 @@ FEW_FILES = 256
 # The planted compiler leaves a temporary file, as a compiler that a signal ends does.  It writes its object, and then
 # it waits until the other end of the pipe `hold` closes.
 COMPILER = """#!/bin/sh
+case "$1" in -print-prog-name=*) echo "$0"; exit 0;; esac
 echo "a temporary file" > "$TMPDIR/left.s"
 echo "$TMPDIR" > folder
 echo "an object" > "$2"

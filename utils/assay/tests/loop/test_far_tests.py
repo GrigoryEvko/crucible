@@ -323,6 +323,40 @@ def equal_cases(expect: testing.Expect) -> None:
         expect(f"a session keeps the last equal files up to a bound: {found}", found == ([True, True], 1))
 
 
+def memory_cases(expect: testing.Expect) -> None:
+    """Hold the memory of the files outside the tree: one state and one compare for all tests of a session."""
+    with planted_tree() as (tree, work):
+        outside, inside = work / "outside", tree / "src.cpp"
+        for path in (outside, inside):
+            path.write_text("int one;\n", encoding="utf-8")
+        asked: list[str] = []
+        state_of = readset.state_of
+
+        def counted(kind: str, path: str) -> str:
+            """Hold the path of each state, and return the state."""
+            asked.append(path)
+            return state_of(kind, path)
+
+        async def compared() -> tuple[list[str], int]:
+            """Compare one read set three times in a session, and return the different paths and the asked digests."""
+            near = farm_near.Near("", str(tree), str(work / "near.socket"), lambda: 1000.0, f"{tree}.lock")
+            near.inputs.changes([])
+            near.inputs.sent_at.clear()
+            found = readset.ReadSet("far", 0, True, ["far"], [entry(outside, FAR_FILE), entry(inside, FAR_FILE)])
+            far = mock.AsyncMock(return_value=({"digests": [farm.path_digest(str(outside))]}, b""))
+            with mock.patch.object(near, "ask", far), mock.patch.object(readset, "state_of", counted):
+                answers = [(await near.same_reads(found, 1))[1] for _ in range(3)]
+            return answers, far.await_count
+
+        answers, digests = asyncio.run(compared())
+        counts = [asked.count(str(path)) for path in (outside, inside)]
+        expect(f"three tests that read one equal file ask one digest: {answers}", (answers, digests) == ([""] * 3, 1))
+        expect(
+            f"a file outside has one state in a session, and a file of the tree one for each test: {counts}",
+            counts == [1, 3],
+        )
+
+
 def host_cases(expect: testing.Expect) -> None:
     """Hold the files of a build that each host writes for itself, and the folder of the cache of Python."""
     names = (farm.LEVEL_FILE, farm.HOST_PROFILES_FOLDER)
@@ -786,6 +820,7 @@ def main(argv: Sequence[str]) -> int:
         pass_cases,
         refused_cases,
         equal_cases,
+        memory_cases,
         host_cases,
         made_cases,
         ahead_cases,
