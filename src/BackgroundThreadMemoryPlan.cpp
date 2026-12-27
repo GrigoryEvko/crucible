@@ -19,8 +19,13 @@
 //   The longer life goes first because a long slot meets more slots.  A long
 //   slot that comes late finds no hole that is free over its whole life.
 //
+// Search
+//   The placed slots stand in blocks, and a floor for each stretch of ops skips the
+//   slots below it (src/PlanBlocks.h).  The lowest free offset is one value, so
+//   neither changes a plan.
+//
 // Rounds
-//   A search among all placed slots takes a time that grows with the square of
+//   A search among all placed slots takes a time that can grow with the square of
 //   the count of slots.  So the packing works in rounds of kRoundSlots slots.
 //   A slot searches among the slots of its own round.  It sees the rounds before
 //   only as the highest top over its life (OpTops), so it can miss a hole
@@ -29,6 +34,7 @@
 
 #include <crucible/BackgroundThread.h>
 
+#include "PlanBlocks.h"
 #include "PlanLives.h"
 
 #include <crucible/PoolAllocator.h>
@@ -54,85 +60,71 @@ using plan_lives::slot_of;
 using plan_lives::SlotIds;
 using plan_lives::sort_by_offset;
 using plan_lives::sort_ids;
+using plan_blocks::BlockHead;
+using plan_blocks::PlacedBlocks;
+using plan_blocks::PlacedSlot;
+using plan_blocks::StretchFloors;
+using plan_blocks::units_of;
 
 // The count of slots of one round (the rounds).
 constexpr std::size_t kRoundSlots = std::size_t{1} << 14;
-
-[[nodiscard]] constexpr bool lives_overlap(OpLife first, OpLife second) noexcept {
-    return first.birth <= second.death && second.birth <= first.death;
-}
 
 // The bytes that a checked slot takes in the pool.
 [[nodiscard]] constexpr uint64_t span_of(TensorSlot const& slot) noexcept {
     return find_span(slot).expect("a check before refused each span that does not fit");
 }
 
-// A slot that the packing placed in the round.
-struct PlacedSlot {
-    uint64_t start = 0;
-    uint64_t end = 0;
-    OpLife life{};
-};
-
-[[nodiscard]] constexpr uint64_t start_of(PlacedSlot const& placed) noexcept { return placed.start; }
-
-// The lowest offset from `low` on at which `span` bytes are free over the whole
-// life.  The placed slots stand in the order of their starts, so the first room
-// that is large enough is the lowest one.  Complexity: O(placed.size()).
-[[nodiscard]] uint64_t find_room(::fixy::View<PlacedSlot const> placed, uint64_t low, uint64_t span,
-                                 OpLife life) noexcept {
-    for (PlacedSlot const& other : placed) {
-        if (!lives_overlap(other.life, life)) continue;
-        if (other.start >= ::fixy::saturating_add(low, span)) break;
-        low = ::fixy::max(low, other.end);
-    }
-    return low;
-}
-
 // Gives each slot of the round its offset, and gives the highest end of a slot
-// of the round, or no value when an end does not fit in 64 bits.  `placed` has
-// room for each slot of the round, and it then holds them in the order of their
-// starts.  `tops` holds the tops of the rounds before.  Complexity: O(n^2) for n
-// slots of the round.
-template <class PlacedRun>
-[[nodiscard]] ::fixy::Option<uint64_t> pack_round(::fixy::View<TensorSlot> slots, ::fixy::View<uint32_t const> round,
-                                                  OpTops tops, PlacedRun& placed) noexcept {
-    uint64_t highest_end = 0;
-    // No slot of the round has a larger span than its first one.
-    uint64_t largest_span = 0;
-    std::size_t count = 0;
+// of the round in units, or no value when a slot ends past the largest pool.
+// `placed` holds no slot, and it then holds each slot of the round.  `tops` holds
+// the tops of the rounds before, and `floors` starts at them.  Complexity: O(n^2)
+// for n slots of the round in the worst case, with one step for each block that a
+// search skips.
+template <class Blocks>
+[[nodiscard]] ::fixy::Option<uint32_t> pack_round(::fixy::View<TensorSlot> slots, ::fixy::View<uint32_t const> round,
+                                                  OpTops tops, StretchFloors& floors, Blocks& placed) noexcept {
+    uint32_t highest_end = 0;
     for (uint32_t const id : round) {
         TensorSlot& slot = *slots.get(id).expect("each id of the packing is a position of the slots");
         const OpLife life = life_of(slot);
-        const uint64_t span = span_of(slot);
-        if (count == 0) largest_span = span;
-        const ::fixy::View<PlacedSlot const> earlier =
-            placed.view().window(0, count).expect("the run has room for each slot of the round");
-
-        // The rounds before end at `low`.  A slot of this round that starts more
-        // than largest_span below `low` ends below it, so the search starts
-        // after these slots.
-        const uint64_t low = tops.highest_over(life);
-        const std::size_t skipped =
-            low > largest_span ? ::fixy::find_lower_bound_by_key(earlier, start_of, low - largest_span) : 0;
-        const uint64_t start =
-            find_room(earlier.window(skipped, count - skipped).expect("the search gives a position up to the count"),
-                      low, span, life);
-        CRUCIBLE_LET_ELSE(end, ::fixy::checked_add(start, span), ::fixy::none);
-        slot.offset_bytes = start;
+        if (span_of(slot) > PoolAllocator::kMaxPoolBytes) [[unlikely]]
+            return ::fixy::none;
+        const uint32_t span = units_of(span_of(slot));
+        // The rounds before end at their tops, and this round takes each unit below the
+        // floors of the life.
+        const uint32_t low = ::fixy::max(units_of(tops.highest_over(life)), floors.highest_over(life));
+        const uint32_t start = placed.find_room(low, span, life);
+        const uint32_t end = start + span;
+        if (end > plan_blocks::kMaxPoolUnits) [[unlikely]]
+            return ::fixy::none;
+        slot.offset_bytes = uint64_t{start} * plan_blocks::kUnitBytes;
         highest_end = ::fixy::max(highest_end, end);
 
-        // The slot goes after each slot with the same start or a lower one, and
-        // the slots after it move one place up.
-        const std::size_t place = ::fixy::find_lower_bound_by_key(earlier, start_of, start + 1);
-        ::fixy::copy_within(placed, ::fixy::CopySource{::fixy::ElementCount{place}},
-                            ::fixy::ElementCount{count - place}, ::fixy::CopyTarget{::fixy::ElementCount{place + 1}})
-            .expect("the run has room for one slot more than the count");
-        auto element = placed.get_mut(place).expect("the place is at most the count of the placed slots");
-        *element = PlacedSlot{.start = start, .end = end, .life = life};
-        ++count;
+        const PlacedSlot new_slot{.start = start, .end = end, .life = life};
+        placed.insert(new_slot);
+        floors.raise(new_slot);
     }
     return ::fixy::some(highest_end);
+}
+
+// Calls body with the empty blocks of a round of at most count slots, and gives its result.
+// The two runs of the blocks end with the call.
+template <class Body>
+[[nodiscard]] ::fixy::Option<uint32_t> with_blocks(::foundation::effects::Alloc alloc, uint32_t count,
+                                                   Body const& body) noexcept {
+    const uint32_t blocks = plan_blocks::count_most_blocks(count);
+    ::fixy::HeapArray<uint32_t> rows = ::fixy::mint_heap_array(
+        alloc, ::fixy::HeapCount<uint32_t>::of_width(blocks * plan_blocks::kBlockNumbers), uint32_t{0});
+    ::fixy::HeapArray<BlockHead> heads =
+        ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<BlockHead>::of_width(blocks), BlockHead{});
+    ::fixy::Option<uint32_t> result{};
+    rows = ::fixy::with_mut(std::move(rows), [&heads, &body, &result](auto row_run) noexcept {
+        heads = ::fixy::with_mut(std::move(heads), [&row_run, &body, &result](auto head_run) noexcept {
+            PlacedBlocks placed{std::move(row_run), std::move(head_run)};
+            result = body(placed);
+        });
+    });
+    return result;
 }
 
 }  // namespace
@@ -231,29 +223,29 @@ BackgroundThread::compute_memory_plan(::foundation::effects::Alloc a, PlanTarget
         return first_life.birth < second_life.birth;
     });
 
-    const auto round_count = ::fixy::HeapCount<PlacedSlot>::expect_fits(::fixy::min(ids.size(), kRoundSlots),
-                                                                        "a round has at most kRoundSlots slots");
-    ::fixy::HeapArray<PlacedSlot> placed = ::fixy::mint_heap_array(a, round_count, PlacedSlot{});
-    uint64_t pool_end = 0;
-    for (std::size_t begin = 0; begin < ids.size(); begin += kRoundSlots) {
-        const ::fixy::View<uint32_t const> round =
-            ids.view()
-                .window(begin, ::fixy::min(kRoundSlots, ids.size() - begin))
-                .expect("the round starts below the count of the ids and ends at most there");
-        ::fixy::Option<uint64_t> round_end{};
-        placed = ::fixy::with_mut(std::move(placed), [&round_end, slots, round, tops](auto run) noexcept {
-            round_end = pack_round(slots, round, tops, run);
+    const uint32_t round_slots =
+        ::fixy::narrow<uint32_t>(::fixy::min(ids.size(), kRoundSlots)).expect("a round has at most kRoundSlots slots");
+    ::fixy::Option<uint32_t> packed_end = with_blocks(
+        a, round_slots, [slots, tops, num_ops, order = ids.view()](auto& placed) noexcept -> ::fixy::Option<uint32_t> {
+            uint32_t pool_end = 0;
+            StretchFloors floors{num_ops};
+            for (std::size_t begin = 0; begin < order.size(); begin += kRoundSlots) {
+                const ::fixy::View<uint32_t const> round =
+                    order.window(begin, ::fixy::min(kRoundSlots, order.size() - begin))
+                        .expect("the round starts below the count of the ids and ends at most there");
+                CRUCIBLE_TRY(highest_end, pack_round(slots, round, tops, floors, placed));
+                pool_end = ::fixy::max(pool_end, highest_end);
+                if (order.size() - begin <= kRoundSlots) break;
+                for (uint32_t const id : round) {
+                    TensorSlot const& slot = slot_of(slots, id);
+                    tops.raise(life_of(slot), slot.offset_bytes + span_of(slot));
+                }
+                placed.clear();
+                floors.start_at(tops);
+            }
+            return ::fixy::some(pool_end);
         });
-        CRUCIBLE_LET_ELSE(highest_end, std::move(round_end), ::fixy::err(PlanRefusal::PoolEndOverflow));
-        pool_end = ::fixy::max(pool_end, highest_end);
-
-        // Each round before the last one is full, so `placed` holds only slots of
-        // this round.
-        const bool has_next_round = ids.size() - begin > kRoundSlots;
-        if (!has_next_round) break;
-        for (PlacedSlot const& slot : placed.view())
-            tops.raise(slot.life, slot.end);
-    }
+    CRUCIBLE_LET_ELSE(pool_units, std::move(packed_end), ::fixy::err(PlanRefusal::PoolTooLarge));
 
     // Two slots that share a byte would give wrong results with no sign of it.
     // So the plan proves its lives on the offsets that it wrote.
@@ -261,11 +253,7 @@ BackgroundThread::compute_memory_plan(::foundation::effects::Alloc a, PlanTarget
     tops.clear();
     CRUCIBLE_FATAL_INVARIANT(are_lives_apart(slots, ids.view(), tops));
 
-    // A pool holds at most kMaxPoolBytes bytes (PoolAllocator::init).
-    if (pool_end > PoolAllocator::kMaxPoolBytes) [[unlikely]] {
-        return ::fixy::err(PlanRefusal::PoolTooLarge);
-    }
-    plan.pool_bytes = pool_end;
+    plan.pool_bytes = uint64_t{pool_units} * plan_blocks::kUnitBytes;
     return plan_storage;
 }
 

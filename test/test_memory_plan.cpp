@@ -127,13 +127,13 @@ refusal_of_ids(::foundation::core::FixedArray<crucible::SlotId, 2> const& ids) {
 
 // A span that saturated to 2^64 - 1 rounds past 64 bits, and two spans of
 // 2^63 that live at the same time end the pool at 2^64.  The planner refuses
-// each, so the region has no plan and stays on eager.
+// each before a sum wraps, so the region has no plan and stays on eager.
 void test_refuses_spans_past_64_bits(::fixy::TestRunnerCtx const& test) {
     using Refusal = crucible::BackgroundThread::PlanRefusal;
     CRUCIBLE_TEST_ASSERT(test, is_refusal(refusal_of_spans(~std::uint64_t{0}, 1024), Refusal::SpanTooLarge));
     CRUCIBLE_TEST_ASSERT(test, is_refusal(refusal_of_spans(1024, ~std::uint64_t{0} - 100), Refusal::SpanTooLarge));
     CRUCIBLE_TEST_ASSERT(
-        test, is_refusal(refusal_of_spans(std::uint64_t{1} << 63, std::uint64_t{1} << 63), Refusal::PoolEndOverflow));
+        test, is_refusal(refusal_of_spans(std::uint64_t{1} << 63, std::uint64_t{1} << 63), Refusal::PoolTooLarge));
     CRUCIBLE_TEST_ASSERT(test, refusal_of_spans(1024, 2048).is_none());
     ::fixy::check::pass(test, "  test_refuses_spans_past_64_bits: PASSED\n");
 }

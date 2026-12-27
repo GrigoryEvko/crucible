@@ -39,6 +39,14 @@ struct OpLife {
     return OpLife{.birth = slot.birth_op.raw(), .death = slot.death_op.raw()};
 }
 
+// True when the two lives have an op in common.  The two compares have no branch, so a
+// loop over many lives compares some at one time.
+[[nodiscard]] constexpr bool lives_overlap(OpLife first, OpLife second) noexcept {
+    const bool is_born_before_end = first.birth <= second.death;
+    const bool ends_after_birth = second.birth <= first.death;
+    return is_born_before_end & ends_after_birth;
+}
+
 // The bytes that a slot takes in the pool, or no value when the rounding to the
 // alignment does not fit in 64 bits.
 [[nodiscard]] constexpr ::fixy::Option<uint64_t> find_span(TensorSlot const& slot) noexcept {
@@ -74,6 +82,14 @@ class OpTops {
         if (node < first_leaf_()) raise_(detail::csr_element_(whole_, node), top);
     }
 
+    // The lowest top at an op of the node, from the raises of the node and of the nodes
+    // below it.  The depth of the calls is the height of the node, at most 18.
+    [[nodiscard]] uint64_t lowest_below_(uint32_t node) const noexcept {
+        if (node >= first_leaf_()) return detail::csr_element_(most_, node);
+        const uint64_t lowest = ::fixy::min(lowest_below_(2 * node), lowest_below_(2 * node + 1));
+        return ::fixy::max(lowest, detail::csr_element_(whole_, node));
+    }
+
 public:
     // The two arrays hold zeros, and `most` has twice the count of `whole`,
     // which is a power of two and at least the count of the ops.
@@ -95,6 +111,18 @@ public:
             if (end % 2 == 1) raise_(highest, detail::csr_element_(most_, --end));
         }
         return highest;
+    }
+
+    // The lowest top at an op of the stretch, where the ops fall into stretches of
+    // 2^shift ops, or zero for a stretch past the leaves.  A stretch is the ops of one
+    // node.  Complexity: O(2^shift + log ops).
+    [[nodiscard]] uint64_t lowest_in(uint32_t stretch, uint32_t shift) const noexcept {
+        const uint32_t first = first_leaf_() >> shift;
+        if (stretch >= first) return 0;
+        uint64_t lowest = lowest_below_(first + stretch);
+        for (uint32_t node = (first + stretch) / 2; node != 0; node /= 2)
+            raise_(lowest, detail::csr_element_(whole_, node));
+        return lowest;
     }
 
     // Gives each op of the life a top of at least `top`.

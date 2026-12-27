@@ -2984,8 +2984,6 @@ public:
         // pool, does not fit in 64 bits.  A span that saturated is such a
         // span.
         SpanTooLarge,
-        // The end of the pool does not fit in 64 bits.
-        PoolEndOverflow,
         // A slot has an id that is not its position in the slots.  The ops
         // name a slot by its position, and the replay registers each
         // external slot under its position.
@@ -2993,8 +2991,8 @@ public:
         // The slots are more than a pool takes (PoolAllocator::kMaxNumSlots).
         // The planner refuses them before the packing takes any memory.
         SlotCountTooLarge,
-        // The pool of the packing is larger than a pool takes
-        // (PoolAllocator::kMaxPoolBytes).
+        // A slot ends past the bytes that a pool takes
+        // (PoolAllocator::kMaxPoolBytes).  The packing stops at that slot.
         PoolTooLarge,
         // The ops of the slots pass the budget of the plan scratch
         // (PlanScratch::Arena::epoch_budget).  The budget holds each op of a

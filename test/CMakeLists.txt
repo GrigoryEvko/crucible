@@ -453,6 +453,7 @@ crucible_test(test_merkle_links)
 crucible_test(test_merkle_loop)
 crucible_test(test_memory_plan)
 crucible_test(test_plan_packing)
+crucible_test(test_plan_blocks)
 # The kernels of the CPU reference backend against the oracles of
 # test/exact_sum.h and test/product_rig.h.  On x86_64 the units of the levels
 # x86-64-v3 and x86-64-v4 compute the digests of the kernels with their own
