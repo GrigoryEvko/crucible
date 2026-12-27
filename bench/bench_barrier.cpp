@@ -97,6 +97,7 @@ template <class Barrier>
             RowCtx const ctx{eff::testing::bg()};
             for (std::size_t episode = 0; episode < kEpisodes; ++episode)
                 seat.arrive_and_wait(ctx);
+            std::move(seat).arrive_and_end(ctx);
         };
         auto const main_slot = [&barrier, &samples]() noexcept {
             auto seat = barrier.claim_seat(cc::BarrierSlot{0}).expect("slot 0 has one seat");
@@ -108,6 +109,8 @@ template <class Barrier>
                 if (episode >= kWarmup) static_cast<void>(samples.append(after - before).expect("a sample"));
                 before = after;
             }
+            // The last episode ends the seat of each slot, and it gives no sample.
+            std::move(seat).arrive_and_end(ctx);
         };
         ::fixy::thread::run_beside_each(RowCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
                                         ::fixy::thread::BesideCount<kMostThreads>::check(count.raw() - 1)

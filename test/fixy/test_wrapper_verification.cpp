@@ -466,8 +466,8 @@ static_assert(!satisfies_v<opaque_lifetime::PerRequest<int>, Lifetime_v::PER_FLE
 
 [[nodiscard]] bool smoke_linear() {
     Linear<int> x = mint_linear<int>(42);
-    if (x.peek() != 42) return false;
-    return std::move(x).consume() == 42;
+    int const read = x.peek();
+    return std::move(x).consume() == 42 && read == 42;
 }
 
 [[nodiscard]] bool smoke_affine() {

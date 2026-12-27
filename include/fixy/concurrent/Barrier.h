@@ -10,6 +10,7 @@
 //   TreeBarrier<Policy, MaxParticipants> barrier{group_sizes};
 //   auto seat = barrier.claim_seat(slot);   // an Option, one seat for each slot
 //   seat.arrive_and_wait(ctx);              // on the thread of the slot
+//   std::move(seat).arrive_and_end(ctx);    // in the last episode of the group
 //
 // Choice of a form
 //   Pick the form by the count of the participants.  bench_barrier of a
@@ -91,6 +92,15 @@
 //   participant that never arrives holds each other participant in its wait:
 //   the barrier is for a fixed group.  A group whose members change between
 //   phases takes the phaser of fixy/concurrent/Phaser.h.
+//
+// End of a seat
+//   A seat is linear and owes a consume (foundation/Linear.h).  Its one consumer
+//   is arrive_and_end, which arrives in the last episode, waits for it and ends
+//   the seat.  So a seat cannot end with no arrival: the compiler refuses the
+//   drop door, a seat that ends inside its Option and a seat with no name that
+//   arrives one time.  The rule must-consume counts a named seat that a path
+//   leaves live.  Each participant ends its seat in the same episode.  No type
+//   sees a seat that ends an episode too early, or a slot that nobody claims.
 //
 // Cost
 //   An episode moves each arrival line one time to its parent and each
@@ -281,7 +291,8 @@ public:
     // The seat of one participant (the seats): its slot, the count of its
     // episodes and the binding of its barrier.  Only the barrier builds a
     // seat, so a seat is a proof of its barrier (foundation/Transfer.h).
-    class [[nodiscard]][[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]] Seat final {
+    class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
+                       [[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]] Seat final {
         ::foundation::ChannelBinding<TreeBarrier> barrier_;
         BarrierSlot slot_{std::uint32_t{0}};
         std::uint32_t episode_ = 0;
@@ -307,9 +318,23 @@ public:
         // slot, at most 8 words, and the waits of the tree.
         template <class Ctx>
             requires CtxFitsBarrier<Ctx, Policy>
-        void arrive_and_wait(Ctx const& ctx) noexcept {
+        void arrive_and_wait(Ctx const& ctx) & noexcept {
             ++episode_;
             barrier_->arrive_and_wait_(ctx, slot_, episode_);
+        }
+        template <class Ctx>
+        void arrive_and_wait(Ctx const& ctx) && = delete("this seat ends with the expression, so its slot arrives in "
+                                                         "one episode and in no other.  Give the seat a name, or end "
+                                                         "it with arrive_and_end in the last episode");
+
+        // Arrives in the last episode of the group, waits until each
+        // participant arrived in it, and ends the seat (the end of a seat).
+        // Complexity: that of arrive_and_wait.
+        template <class Ctx>
+            requires CtxFitsBarrier<Ctx, Policy>
+        void arrive_and_end(Ctx const& ctx) && noexcept {
+            barrier_->arrive_and_wait_(ctx, slot_, episode_ + 1);
+            barrier_.unbind();
         }
     };
 
@@ -412,7 +437,8 @@ public:
     static constexpr std::size_t max_participants = MaxParticipants;
 
     // The seat of one participant, as the seat of TreeBarrier (the seats).
-    class [[nodiscard]][[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]] Seat final {
+    class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
+                       [[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]] Seat final {
         ::foundation::ChannelBinding<CentralBarrier> barrier_;
         BarrierSlot slot_{std::uint32_t{0}};
         std::uint32_t episode_ = 0;
@@ -438,9 +464,23 @@ public:
         // the wait.
         template <class Ctx>
             requires CtxFitsBarrier<Ctx, Policy>
-        void arrive_and_wait(Ctx const& ctx) noexcept {
+        void arrive_and_wait(Ctx const& ctx) & noexcept {
             ++episode_;
             barrier_->arrive_and_wait_(ctx, episode_);
+        }
+        template <class Ctx>
+        void arrive_and_wait(Ctx const& ctx) && = delete("this seat ends with the expression, so its slot arrives in "
+                                                         "one episode and in no other.  Give the seat a name, or end "
+                                                         "it with arrive_and_end in the last episode");
+
+        // Arrives in the last episode of the group, waits until each
+        // participant arrived in it, and ends the seat (the end of a seat).
+        // Complexity: that of arrive_and_wait.
+        template <class Ctx>
+            requires CtxFitsBarrier<Ctx, Policy>
+        void arrive_and_end(Ctx const& ctx) && noexcept {
+            barrier_->arrive_and_wait_(ctx, episode_ + 1);
+            barrier_.unbind();
         }
     };
 

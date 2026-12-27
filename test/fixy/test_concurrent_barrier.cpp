@@ -144,8 +144,9 @@ void run_threads(std::uint32_t count, Body&& body) noexcept {
 
 // Each participant adds one to the count before the first episode of a
 // round, and each reads the full count after it.  The second episode keeps
-// the adds of the next round after each read of this one.  Gives true when a
-// read saw a count other than the full one.  Form is TreeBarrier or
+// the adds of the next round after each read of this one.  The last round has
+// one episode, which ends the seat and waits as each other one does.  Gives
+// true when a read saw a count other than the full one.  Form is TreeBarrier or
 // CentralBarrier.
 template <template <class, std::size_t> class Form, class Policy>
 [[nodiscard]] bool run_barrier(Sizes const& shape, Plant plant) noexcept {
@@ -162,7 +163,7 @@ template <template <class, std::size_t> class Form, class Policy>
             if (index.raw() == seat_count) {
                 // The planted participant: it adds and passes each episode
                 // with no wait.
-                for (std::uint32_t round = 1; round <= kRounds; ++round)
+                for (std::uint32_t round = 1; round <= kRounds + 1; ++round)
                     static_cast<void>(count.fetch_add_acq_rel(1));
                 return;
             }
@@ -175,13 +176,15 @@ template <template <class, std::size_t> class Form, class Policy>
                 seat.arrive_and_wait(ctx);
             }
             if (seat.episodes() != 2 * kRounds) has_failed.store_release(true);
+            static_cast<void>(count.fetch_add_acq_rel(1));
+            std::move(seat).arrive_and_end(ctx);
+            if (count.load_acquire() != (kRounds + 1) * threads) has_failed.store_release(true);
         };
         run_threads(threads, std::move(body));
-        // Each slot gave its seat, and a slot past the participants has none.
-        CRUCIBLE_TEST_ASSERT(kTest, barrier.claim_seat(c::BarrierSlot{0}).is_none());
-        CRUCIBLE_TEST_ASSERT(kTest, barrier.claim_seat(c::BarrierSlot{seat_count}).is_none());
+        barrier.claim_seat(c::BarrierSlot{0}).expect_none("slot 0 gave its one seat");
+        barrier.claim_seat(c::BarrierSlot{seat_count}).expect_none("a slot past the participants has no seat");
     });
-    CRUCIBLE_TEST_ASSERT(kTest, count.load_acquire() == kRounds * threads);
+    CRUCIBLE_TEST_ASSERT(kTest, count.load_acquire() == (kRounds + 1) * threads);
     return has_failed.load_acquire();
 }
 
@@ -197,6 +200,7 @@ void walk_barrier_alone() noexcept {
         for (std::uint32_t round = 0; round < 5; ++round)
             seat.arrive_and_wait(ctx);
         CRUCIBLE_TEST_ASSERT(kTest, seat.episodes() == 5);
+        std::move(seat).arrive_and_end(ctx);
     });
 }
 
@@ -243,7 +247,7 @@ template <class Policy>
             };
             run_threads(writers + 1, std::move(body));
             CRUCIBLE_TEST_ASSERT(kTest, latch.is_open());
-            CRUCIBLE_TEST_ASSERT(kTest, latch.claim_arrival(c::BarrierSlot{0}).is_none());
+            latch.claim_arrival(c::BarrierSlot{0}).expect_none("slot 0 gave its one arrival");
         });
     return has_failed.load_acquire();
 }

@@ -35,6 +35,12 @@
 //   an arrival leaves the source empty (foundation/ChannelBinding.h).  A slot
 //   that never arrives keeps the latch closed.
 //
+// End of an arrival
+//   An arrival is linear and owes a consume (foundation/Linear.h), and arrive is
+//   its one consumer.  So the compiler refuses the drop door and an arrival that
+//   ends inside its Option.  The rule must-consume counts a named arrival that a
+//   path leaves live.  No type sees a slot that nobody claims.
+//
 // Waits
 //   wait is wait_for of fixy/concurrent/EventCount.h with the Policy of the
 //   latch, and the last arrival notifies the event count of the latch when a
@@ -115,8 +121,8 @@ public:
 
     // The right of one slot to arrive (the arrivals).  Only the latch builds
     // an arrival, so an arrival is a proof of its latch (foundation/Transfer.h).
-    class [[nodiscard]][[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]]
-        Arrival final {
+    class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]][
+        [= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]] Arrival final {
         ::foundation::ChannelBinding<CountLatch> latch_;
         BarrierSlot slot_{std::uint32_t{0}};
 

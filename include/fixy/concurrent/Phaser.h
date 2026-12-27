@@ -44,6 +44,14 @@
 //   last party of a shard that leaves takes the shard out of the count of the
 //   shards.  When no party is left, the phaser has ended.
 //
+// End of a seat
+//   A seat is linear and owes a consume (foundation/Linear.h), and
+//   arrive_and_leave is its one consumer.  So a seat cannot end while the phaser
+//   still counts its party: the compiler refuses the drop door, a seat that ends
+//   inside its Option and a seat with no name that arrives one time.  The rule
+//   must-consume counts a named seat that a path leaves live.  No type sees a
+//   first slot that nobody claims.
+//
 // Order
 //   Each step is a read-modify-write with acquire and release order, and the
 //   store of the phase has release order.  So the writes of each party before
@@ -150,7 +158,8 @@ public:
     // The seat of one party: its shard, its phase and the binding of its
     // phaser.  Only the phaser and a seat build a seat, so a seat is a proof
     // of its phaser (foundation/Transfer.h).
-    class [[nodiscard]][[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]] Seat final {
+    class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
+                       [[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]] Seat final {
         ::foundation::ChannelBinding<Phaser> phaser_;
         std::uint32_t shard_ = 0;
         std::uint32_t phase_ = 0;
@@ -172,20 +181,26 @@ public:
 
         // A new party in the shard and in the phase of this seat (the join
         // and leave).
-        [[nodiscard]] Seat split() noexcept {
+        [[nodiscard]] Seat split() & noexcept {
             phaser_->join_(shard_);
             return Seat{*phaser_, shard_, phase_};
         }
+        Seat split() && = delete("this seat ends with the expression, and the phaser still counts its party.  Give the "
+                                 "seat a name, and end it with arrive_and_leave");
 
         // Arrives in the phase of the seat, and waits until each party of
         // the phase arrived or left (the phase).
         template <class Ctx>
             requires CtxFitsBarrier<Ctx, Policy>
-        void arrive_and_wait(Ctx const& ctx) noexcept {
+        void arrive_and_wait(Ctx const& ctx) & noexcept {
             phaser_->arrive_(ctx, shard_, phase_, detail::phaser::Arrive::stay);
             phaser_->wait_phase_(ctx, shard_, phase_ + 1);
             ++phase_;
         }
+        template <class Ctx>
+        void arrive_and_wait(Ctx const& ctx) && = delete("this seat ends with the expression, and the phaser still "
+                                                         "counts its party.  Give the seat a name, or end it with "
+                                                         "arrive_and_leave");
 
         // Arrives in the phase of the seat and leaves the phaser (the join
         // and leave).  The seat ends here, and the call does not wait.

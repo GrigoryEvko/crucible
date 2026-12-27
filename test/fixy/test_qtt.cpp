@@ -180,14 +180,16 @@ int check_drop_branches() {
     return 0;
 }
 
+// Each Linear ends at its consume, before each return of the function, so no
+// path leaves one live.
 int check_consume_and_move() {
     Linear<std::unique_ptr<int>> owned = ::fixy::mint_linear<std::unique_ptr<int>>(std::make_unique<int>(5));
-    if (*owned.peek() != 5) return 20;
-
+    const int owned_value = *owned.peek();
     Linear<std::unique_ptr<int>> moved = std::move(owned);
-    if (*moved.peek() != 5) return 21;
-
+    const int moved_value = *moved.peek();
     std::unique_ptr<int> out = std::move(moved).consume();
+    if (owned_value != 5) return 20;
+    if (moved_value != 5) return 21;
     if (out == nullptr || *out != 5) return 22;
 
     Affine<std::unique_ptr<int>> speculative = ::fixy::mint_affine<std::unique_ptr<int>>(std::make_unique<int>(6));
@@ -205,23 +207,29 @@ int check_peek_mut_and_swap() {
     volatile int raw = 41;
     const int seed = raw;
 
-    // The first Linear ends at its consume, before each return of this
-    // function, so no path leaves it live.
+    // Each Linear ends at its consume, before each return of this function, so
+    // no path leaves one live.
     Linear<int> first = ::fixy::mint_linear<int>(seed + 1);
     const int first_value = first.peek();
     Linear<int> a = ::fixy::mint_linear<int>(std::move(first).consume() + 58);
-    if (first_value != 42) return 30;
-    if (a.peek() != 100) return 31;
-
+    const int a_minted = a.peek();
     Linear<int> b = ::fixy::mint_linear<int>(7);
     swap(a, b);
-    if (a.peek() != 7 || b.peek() != 100) return 32;
+    const int a_swapped = a.peek();
+    const int b_swapped = b.peek();
     a.swap(b);
-    if (a.peek() != 100 || b.peek() != 7) return 33;
+    const int a_swapped_back = a.peek();
+    const int b_swapped_back = b.peek();
 
     // The bound is still owed, so both ends are consumed.
-    if (std::move(a).consume() != 100) return 34;
-    if (std::move(b).consume() != 7) return 35;
+    const int a_consumed = std::move(a).consume();
+    const int b_consumed = std::move(b).consume();
+    if (first_value != 42) return 30;
+    if (a_minted != 100) return 31;
+    if (a_swapped != 7 || b_swapped != 100) return 32;
+    if (a_swapped_back != 100 || b_swapped_back != 7) return 33;
+    if (a_consumed != 100) return 34;
+    if (b_consumed != 7) return 35;
 
     Affine<int> aa = ::fixy::mint_affine<int>(seed + 1);
     if (aa.peek() != 42) return 36;

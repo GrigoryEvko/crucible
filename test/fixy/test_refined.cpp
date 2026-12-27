@@ -460,10 +460,13 @@ int check_refined_doors_and_aliases() {
     // The refinement sits outside the linear wrapper, in the canonical
     // order.  The checked mint runs the predicate through the read door of
     // the Linear and takes no copy, and the proof rides with the one use
-    // that the wrapper allows.
+    // that the wrapper allows.  The use comes before each return, so no path
+    // leaves the value live.
     fixy::RefinedLinear<holds_positive, int> linear = fixy::mint_refined<holds_positive>(fixy::mint_linear<int>(seed));
-    if (linear.value().peek() != 42) return 48;
-    if (std::move(linear).into().consume() != 42) return 49;
+    int const linear_read = linear.value().peek();
+    int const linear_consumed = std::move(linear).into().consume();
+    if (linear_read != 42) return 48;
+    if (linear_consumed != 42) return 49;
 
     return 0;
 }
