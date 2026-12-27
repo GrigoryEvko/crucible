@@ -13,6 +13,7 @@ Each case writes one line.  Exit 0 when each case holds, else 1.
 """
 
 import os
+import shlex
 import shutil
 import signal
 import struct
@@ -137,6 +138,32 @@ def keys_of(found: readset.ReadSet | None) -> dict[tuple[str, str], readset.Entr
     return {} if found is None else {(entry.kind, entry.path): entry for entry in found.key_parts()}
 
 
+def link_cases(expect: testing.Expect, planted: Planted) -> None:
+    """Read a file of the build through each kind of path of a runtime root (the calls).
+
+    A link that the test makes again leads to a second file at the same path.
+    """
+    names = [f"linked{number}.txt" for number in range(4)]
+    for name in names:
+        (planted.data / name).write_text("linked\n")
+    through = planted.program("test_through_links")
+    script = """
+        cd "${0%/*}/../data" && own=$(mktemp -d) || exit 1
+        ln -s "$PWD/linked0.txt" "$own/one" && read -r line < "$own/one" || exit 2
+        ln -sfn "$PWD/linked1.txt" "$own/one" && read -r line < "$own/one" || exit 3
+        exec 7< "$PWD" && read -r line < /proc/self/fd/7/linked2.txt || exit 4
+        read -r line < /dev/fd/7/linked3.txt || exit 5
+        rm -r "$own"
+    """
+    status = planted.launch(through, script)
+    keys = keys_of(planted.read_set("test_through_links"))
+    missing = [name for name in names if (readset.READ, os.path.realpath(planted.data / name)) not in keys]
+    expect(
+        f"a file behind a link in a runtime root is a key part, also when the link then changes: {status} {missing}",
+        status == 0 and not missing,
+    )
+
+
 def trace_cases(expect: testing.Expect) -> None:
     """Check the read sets of the planted programs (the trace, the calls).
 
@@ -223,6 +250,17 @@ def trace_cases(expect: testing.Expect) -> None:
         found = planted.read_set("test_rewrites")
         expect(
             "a test that changes a file that it read gives a read set that is not settled",
+            status == 0 and found is not None and not found.is_settled,
+        )
+
+        link_cases(expect, planted)
+        python = shlex.quote(sys.executable)
+        closed = planted.program("test_no_dump")
+        code = "import ctypes, sys; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0); open(sys.argv[1]).close()"
+        status = planted.launch(closed, f'{python} -S -c "{code}" {counter}')
+        found = planted.read_set("test_no_dump")
+        expect(
+            "a process whose memory the kernel refuses gives a read set that is not settled",
             status == 0 and found is not None and not found.is_settled,
         )
 

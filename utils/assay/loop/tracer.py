@@ -57,14 +57,21 @@ Calls
     directory of the caller, from /proc/PID at the stop.  After the read, the
     launcher makes sure that the task waits for its answer at this time.  A
     task that ended between the stop and the read then adds no path.
+    A path in a runtime root can lead out of the runtime roots through a link
+    (assay.loop.readset, the classes of a read).  The launcher follows it at
+    the stop, because the link can be gone at the end of the run.
 
 End
     When the program of the test ends, the launcher answers the other
     processes of the test for at most GRACE_S.  It stops when the kernel tells
-    that no process of the filter stays.  A process that stays longer makes
-    the trace not complete, and the launcher then writes no read set.  When
-    the launcher closes the listener, such a process gets ENOSYS for each call
-    of the calls.
+    that no process of the filter stays.  When the launcher closes the
+    listener, a process that stays gets ENOSYS for each call of the calls.
+    The trace is not complete in these conditions, and its read set is then
+    not settled:
+      * A process stays longer than GRACE_S.
+      * The launcher does not get the path of a stop.  The kernel refuses the
+        memory of a process with no dump (PR_SET_DUMPABLE), such as the child
+        of a death test (src/foundation/os/ChildProcess.cpp).
 
 Cost
     On 2026-10-13, a supervisor in C answered one stop in 2.88 us of CPU time
@@ -127,6 +134,9 @@ BPF_AND = 0x54
 BPF_RETURN = 0x06
 RETURN_ALLOW = 0x7FFF0000
 RETURN_NOTIFY = 0x7FC00000
+# The links of /proc that lead each task to its own directory, and the end of the target of a link to a removed file.
+OWN_LINKS = ("/proc/self", "/proc/thread-self")
+REMOVED = " (deleted)"
 # The bits of the flags of an open, and the arguments of a call relative to a descriptor.  The values are the same on
 # x86_64 and on aarch64.
 ACCESS_MODE = 3
@@ -249,8 +259,9 @@ class Tracer:
     """The supervisor of the trace of one run (the trace).
 
     make_tracer() gives a tracer for the architecture of the host.  The measure of assay.core.meter calls start(),
-    serve() and finish(), in that sequence.  `events` gives the signature at its first stop of each kind and path, and
-    `is_complete` tells if the trace saw each call of the calls.  `stops` counts the stops that the tracer answered.
+    serve() and finish(), in that sequence.  `events` gives the signature at its first stop of each kind and path.
+    `has_trace` tells if the kernel took the filter, and `is_complete` tells if the trace has the path of each stop (the
+    end).  `stops` counts the stops that the tracer answered.
     """
 
     def __init__(self, architecture: Architecture, roots: Sequence[str]) -> None:
@@ -258,6 +269,7 @@ class Tracer:
         self.architecture = architecture
         self.roots = tuple(roots)
         self.events: dict[tuple[str, str], str] = {}
+        self.has_trace = False
         self.is_complete = False
         self.stops = 0
         library = ctypes.CDLL(None, use_errno=True)
@@ -344,7 +356,7 @@ class Tracer:
         finally:
             mine.close()
         self._listener = descriptors[0] if descriptors else -1
-        self.is_complete = self._listener >= 0
+        self.has_trace = self.is_complete = self._listener >= 0
         self._pidfd = os.pidfd_open(child)
         return child
 
@@ -420,7 +432,7 @@ class Tracer:
         try:
             found = self.call_path(pid, number, arguments)
             if found is not None and self.is_valid(ident):
-                self.keep(*found)
+                self.keep(*found, pid)
         except Exception:  # noqa: BLE001
             self.is_complete = False
         finally:
@@ -438,12 +450,21 @@ class Tracer:
             return False
         return True
 
-    def keep(self, kind: str, path: str) -> None:
-        """Record the first stop of a kind and a path, with the signature of the path before the call."""
-        key = (kind, path)
-        if key not in self.events:
-            is_runtime = readset.is_runtime(path, self.roots)
-            self.events[key] = readset.NOT_MEASURED if is_runtime else readset.signature(path)
+    def keep(self, kind: str, path: str, pid: int) -> None:
+        """Record the first stop of a kind and a path, with the signature of the path before the call.
+
+        A path in a runtime root gives its real path too, when a link leads the task `pid` out of the runtime roots.  A
+        removed file, and a file with no name, have no path.  Complexity: one signature of a new path, and one readlink
+        of each part of a path in a runtime root.
+        """
+        real = path
+        if readset.is_runtime(path, self.roots):
+            self.events[kind, path] = readset.NOT_MEASURED
+            _, real = readset.follow(path, {link: f"{readset.LINK_SIGNATURE}{pid}" for link in OWN_LINKS})
+            if readset.is_runtime(real, self.roots) or real.endswith(REMOVED):
+                return
+        if (kind, real) not in self.events:
+            self.events[kind, real] = readset.signature(real)
 
     def call_path(self, pid: int, number: int, arguments: Sequence[int]) -> tuple[str, str] | None:
         """Return the kind and the absolute path of one stopped call, or None for a call that reads nothing.
@@ -478,15 +499,27 @@ class Tracer:
         return None if found is None else (kind, found)
 
     def link(self, path: str) -> str | None:
-        """Return the target of a link of /proc when it is an absolute path, else None."""
+        """Return the target of a link of /proc when it is an absolute path, else None.
+
+        Raises:
+            PermissionError: If the kernel refuses the links of the task (the end)
+        """
         try:
             found = os.readlink(path)
+        except PermissionError:
+            raise
         except OSError:
             return None
         return found if found.startswith("/") else None
 
     def memory(self, pid: int, address: int, size: int) -> bytes | None:
-        """Return at most `size` bytes of the memory of a task at an address, or None when the read fails."""
+        """Return at most `size` bytes of the memory of a task at an address, or None when the task has none there.
+
+        The kernel then refuses the call of the task too, so the call reads nothing.
+
+        Raises:
+            PermissionError: If the kernel refuses the memory of the task (the end)
+        """
         if address == 0 or size <= 0:
             return None
         self._local[1] = size
@@ -500,6 +533,8 @@ class Tracer:
             ctypes.c_ulong(1),
             ctypes.c_ulong(0),
         )
+        if got < 0 and ctypes.get_errno() == errno.EPERM:
+            raise PermissionError(errno.EPERM, "the kernel refuses the memory of the task")
         return ctypes.string_at(self._buffer, got) if got > 0 else None
 
     def text(self, pid: int, address: int) -> bytes | None:

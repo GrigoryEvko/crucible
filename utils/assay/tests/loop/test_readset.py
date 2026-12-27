@@ -120,8 +120,10 @@ def classify_cases(expect: testing.Expect) -> None:
             roles.get((readset.READ, str(missing))) == readset.KEY,
         )
         expect(
-            "an open of a directory gives no entry, and a listing gives a key part",
-            (readset.READ, str(root)) not in roles and roles.get((readset.LIST, str(root))) == readset.KEY,
+            "an open of a directory that a listing or a file below it shows gives no entry, and the listing gives one",
+            not any(kind == readset.PROBE for kind, _ in roles)
+            and (readset.READ, str(root)) not in roles
+            and roles.get((readset.LIST, str(root))) == readset.KEY,
         )
         expect(
             "a path in a runtime root is a fact, which the launcher does not stat",
@@ -131,6 +133,20 @@ def classify_cases(expect: testing.Expect) -> None:
         events[(readset.READ, str(kept))] = "f:0:0:0"
         _, is_settled = readset.classify(events, roots)
         expect("a key part that changed while the test ran makes the read set not settled", not is_settled)
+        folder = root / "folder"
+        folder.mkdir()
+        opened = {(readset.READ, str(folder)): readset.signature(str(folder))}
+        (folder / "new.txt").touch()
+        entries, is_settled = readset.classify(opened, roots)
+        read_set = readset.ReadSet("00", 0, is_settled, [], entries)
+        kinds = [(entry.kind, entry.role, entry.path) for entry in entries]
+        expect(
+            f"an opened directory with no other key part below it is a key part, and its names do not count: {kinds}",
+            kinds == [(readset.PROBE, readset.KEY, str(folder))] and is_settled and read_set.is_current(),
+        )
+        (folder / "new.txt").unlink()
+        folder.rmdir()
+        expect("a read set is not current when an opened directory is gone", not read_set.is_current())
 
 
 def link_cases(expect: testing.Expect) -> None:
@@ -154,12 +170,12 @@ def link_cases(expect: testing.Expect) -> None:
             ("a link with a target that is not there", gone, [gone]),
             ("a parent of a linked directory", folder / ".." / "folder" / "file.txt", [folder, folder]),
         ):
-            found = readset.links_on(str(path), {})
-            expect(f"links_on() follows {label}: {found}", found == [str(link) for link in links])
-        expect(
-            "links_on() ends for a link to itself",
-            len(readset.links_on(str(turn), {})) == readset.LINK_LIMIT,
-        )
+            found, real = readset.follow(str(path), {})
+            expect(
+                f"follow() follows {label}: {found} to {real}",
+                found == [str(link) for link in links] and real == os.path.realpath(path),
+            )
+        expect("follow() ends for a link to itself", len(readset.follow(str(turn), {})[0]) == readset.LINK_LIMIT)
         events = {
             (readset.READ, str(file)): readset.signature(str(file)),
             (readset.READ, str(folder)): readset.signature(str(folder)),

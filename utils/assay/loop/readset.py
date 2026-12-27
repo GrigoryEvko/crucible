@@ -10,8 +10,8 @@ answers them.  This module holds the read set: the classes of a read, the
 signatures, the record and the decision to trace.
 
 Classes of a read
-    The read set holds each path with its kind (read, exec, list or link) and
-    its role: a key part of the test, or a fact of the run.
+    The read set holds each path with its kind (read, exec, list, probe or
+    link) and its role: a key part of the test, or a fact of the run.
       * A path in a runtime root is a fact.  The runtime roots are /proc,
         /sys, /dev, /run, /tmp, /var/tmp, the TMPDIR of the test, the root
         of the caches (assay.core.cache_root) and the directory of ccache.
@@ -20,14 +20,18 @@ Classes of a read
         and the processes write the files of these roots at run time.  The files then change
         from run to run, also with no change of the tree.  The launcher does
         not stat such a path, because /proc/self of the launcher is not
-        /proc/self of the test.
+        /proc/self of the test.  A path in a runtime root can lead out of it
+        through a link, such as a link in the TMPDIR or /proc/self/fd/3.  The
+        real path then counts too, and the tracer finds it at the stop.
       * A path with a device, a socket or a pipe at the end of the run is a
         fact.  Such a file is not a regular file and not a directory.
       * A path with no file at its first stop and a file at the end of the run
         is a fact: the test made it.  A path with a file at its first stop and
         no file at the end is a fact too: the test removed a scratch file.
-      * An open of a directory reads no bytes of it.  Only a listing makes a
-        directory a key part.
+      * An open of a directory reads no name in it.  It gives a key part of the
+        kind probe, for which only the presence of the directory counts.  A
+        key part below the directory shows its presence too, and the directory
+        then has no entry.  A listing gives a key part of the kind list.
       * Each other path is a key part.  It is a file of the tree, of the build
         directory, of the toolchain, or a stable file of the host.  A stable
         file is a file in no runtime root, such as a library of the system or
@@ -36,7 +40,7 @@ Classes of a read
         and at the end of the run is a key part too.  A file there can change
         the result of the next run.
       * Each symbolic link on the way to a path is a key part of the kind
-        link, with its target (links_on()).  The entry of a file holds the
+        link, with its target (follow()).  The entry of a file holds the
         real path.  So without its links, a link that gets a different target
         would change no key part.  This holds also for a directory that the
         test opens or enters, and for a link with a target that is not there.
@@ -46,19 +50,21 @@ Signature
     signature() gives the state of a path in one word.  A regular file gives
     its length, its modification time, its inode and its executable bit.  A
     link gives its target (link_signature()).  A directory gives a
-    digest of the sorted names in it.  Each other file gives its type.  A path
+    digest of the sorted names in it, and a key part of the kind probe has no
+    digest (state_of()).  Each other file gives its type.  A path
     with no file gives ABSENT.  The tracer takes the signature of each path at
     its first stop, before the kernel does the call.  The launcher takes it
     again at the end of the run.  When the two signatures of a key part are not
     equal, the file changed while the test ran.  The read set is then not
-    settled, and `loop test` records no result of the run.
+    settled, and `loop test` records no result of the run.  The read set of a
+    trace that missed a path is not settled either (assay.loop.tracer, the end).
 
 Record
     The read set of the test NAME is BUILD_DIR/test-records/NAME.test.reads.
     The cost record of the test (assay.core.record) is in the same directory.
     The read set is text in UTF-8 with surrogate escapes.  Its lines are, in
     this sequence:
-        crucible-read-set 2
+        crucible-read-set 3
         version HEX
         status INTEGER
         settled yes|no
@@ -108,13 +114,14 @@ if TYPE_CHECKING:
 
 # The suffix and the first line of a read set (the record).
 SUFFIX = ".test.reads"
-FORMAT = "crucible-read-set 2"
+FORMAT = "crucible-read-set 3"
 # The kinds of an entry.
 READ = "read"
 EXEC = "exec"
 LIST = "list"
+PROBE = "probe"
 LINK = "link"
-KINDS = frozenset({READ, EXEC, LIST, LINK})
+KINDS = frozenset({READ, EXEC, LIST, PROBE, LINK})
 # The roles of an entry (the classes of a read).
 KEY = "key"
 FACT = "fact"
@@ -133,7 +140,7 @@ DIRECTORY_SIGNATURE = "d:"
 LINK_SIGNATURE = "l:"
 OTHER_SIGNATURE = "o:"
 EXECUTABLE_SIGNATURE = ":x"
-# The most links on the way to one path, as in the kernel (links_on()).
+# The most links on the way to one path, as in the kernel (follow()).
 LINK_LIMIT = 40
 # The runtime roots of each host (the classes of a read).
 RUNTIME_ROOTS = ("/proc", "/sys", "/dev", "/run", "/tmp", "/var/tmp")
@@ -182,9 +189,7 @@ class ReadSet(Value):
 
         Complexity: one stat of each key part, and one listing of each directory.
         """
-        return all(
-            (link_signature if entry.kind == LINK else signature)(entry.path) == entry.end for entry in self.key_parts()
-        )
+        return all(state_of(entry.kind, entry.path) == entry.end for entry in self.key_parts())
 
 
 def read_set_file(build_dir: str | os.PathLike[str], name: str) -> str:
@@ -236,8 +241,20 @@ def link_signature(path: str) -> str:
         return ABSENT
 
 
-def links_on(path: str, known: dict[str, str]) -> list[str]:
-    """Return each symbolic link that the kernel follows on the way to an absolute path (the classes of a read).
+def state_of(kind: str, path: str) -> str:
+    """Return the state of a key part of a kind: the signature of its path, or the part of it that counts.
+
+    Complexity: that of signature(), and one stat for the kind probe.
+    """
+    if kind == LINK:
+        return link_signature(path)
+    if kind == PROBE:
+        return DIRECTORY_SIGNATURE if os.path.isdir(path) else ABSENT
+    return signature(path)
+
+
+def follow(path: str, known: dict[str, str]) -> tuple[list[str], str]:
+    """Return each symbolic link that the kernel follows on the way to an absolute path, and the real path.
 
     The path of a link holds no other link.  The function follows the links as the kernel does, also when the last
     target is not there.
@@ -269,7 +286,7 @@ def links_on(path: str, known: dict[str, str]) -> list[str]:
         if target.startswith("/"):
             current = "/"
         pending += reversed(target.split("/"))
-    return links
+    return links, os.path.join(current, *reversed(pending))
 
 
 def is_runtime(path: str, roots: Sequence[str]) -> bool:
@@ -305,25 +322,26 @@ def classify(events: Mapping[tuple[str, str], str], roots: Sequence[str]) -> tup
 
     Returns:
         The entries, sorted by kind and path, and True when no key part changed while the test ran.  An entry with a
-        path in no runtime root holds the path that os.path.realpath() gives, and each link on the way has an entry of
-        its own.  Complexity: one call of os.path.realpath(), one links_on() and one signature of each path,
-        O(n log n) for n paths because of the sort
+        path in no runtime root holds the real path, and each link on the way has an entry of its own.  Complexity:
+        one follow() and one signature of each path, O(n log n) for n paths because of the sort
     """
     found: dict[tuple[str, str], Entry] = {}
     known: dict[str, str] = {}
     is_settled = True
-    for (kind, path), first in sorted(events.items()):
+    for (stopped, path), first in sorted(events.items()):
+        kind = stopped
         if is_runtime(path, roots):
             entry = Entry(kind, FACT, first, NOT_MEASURED, path)
         else:
-            for link in links_on(path, known):
+            links, resolved = follow(path, known)
+            for link in links:
                 if not is_runtime(link, roots):
                     found[LINK, link] = Entry(LINK, KEY, known[link], known[link], link)
-            resolved = os.path.realpath(path)
             end = signature(resolved)
             is_directory = end.startswith(DIRECTORY_SIGNATURE)
             if kind == READ and is_directory:
-                continue
+                kind, end = PROBE, DIRECTORY_SIGNATURE
+                first = DIRECTORY_SIGNATURE if first.startswith(DIRECTORY_SIGNATURE) else first
             is_fact = (
                 is_runtime(resolved, roots)
                 or end.startswith(OTHER_SIGNATURE)
@@ -333,7 +351,24 @@ def classify(events: Mapping[tuple[str, str], str], roots: Sequence[str]) -> tup
             entry = Entry(kind, FACT if is_fact else KEY, first, end, resolved)
             is_settled = is_settled and (is_fact or first == end)
         found.setdefault((entry.kind, entry.path), entry)
-    return tuple(found[key] for key in sorted(found)), is_settled
+    shown = shown_folders(found.values())
+    return tuple(found[key] for key in sorted(found) if key[0] != PROBE or key[1] not in shown), is_settled
+
+
+def shown_folders(entries: Iterable[Entry]) -> set[str]:
+    """Return each directory whose presence a key part shows: a listed one, and each one above a path with a file.
+
+    Complexity: linear in the parts of the paths.
+    """
+    shown: set[str] = set()
+    for entry in entries:
+        if entry.role != KEY or entry.end in (ABSENT, UNKNOWN):
+            continue
+        folder = entry.path if entry.kind == LIST else os.path.dirname(entry.path)
+        while folder not in shown:
+            shown.add(folder)
+            folder = os.path.dirname(folder)
+    return shown
 
 
 def escaped(text: str) -> str:
@@ -462,18 +497,20 @@ class Plan:
         self.command = tuple(command)
 
     def save(self, status: int) -> None:
-        """Write the read set of the run, or remove the read set when the trace is not complete.
+        """Write the read set of the run, or remove the read set when the host gave no trace.
 
-        assay.loop.tracer gives the conditions of a trace that is not complete (the end).
+        The read set of a trace that is not complete is not settled, so `loop test` runs the test each time.
+        assay.loop.tracer gives the conditions of such a trace (the end).
 
         Raises:
             OSError: If the read set cannot be written
         """
-        if not self.tracer.is_complete:
+        if not self.tracer.has_trace:
             remove(self.path)
             return
         entries, is_settled = classify(self.tracer.events, self.tracer.roots)
-        write(self.path, ReadSet(self.version, status, is_settled, self.command, entries))
+        is_whole = is_settled and self.tracer.is_complete
+        write(self.path, ReadSet(self.version, status, is_whole, self.command, entries))
 
 
 def plan(build_dir: str, name: str, command: Sequence[str], version: str) -> Plan | None:

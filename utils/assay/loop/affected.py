@@ -51,7 +51,8 @@ Read set
     ran or listed.  It also holds a file that the test opened by a path that
     it made at run time.  The fingerprint holds these items of the key parts:
     - The bytes and the executable bit of each key part that is a file
-    - The names in each key part that is a directory
+    - The names in each directory that the test listed
+    - The presence of each directory that the test only opened
     - The target of each key part that is a symbolic link
     - The mark "missing" of each key part with no file.
     A read set is usable when it is settled, and its command is the command
@@ -1620,15 +1621,15 @@ class Planner:
         return text_digest(local), text_digest(shared)
 
     def part_state(self, kind: str, path: str) -> str:
-        """Return the state of a key part: the signature of a list or of a link, else the digest of the file.
+        """Return the state of a key part: the digest of a file, else the state of its kind (readset.state_of()).
 
         One time for each kind and path between two calls of forget().
         """
         key = (kind, path)
         found = self.part_states.get(key)
         if found is None:
-            value_of = {readset.LIST: readset.signature, readset.LINK: readset.link_signature}
-            found = self.part_states[key] = value_of.get(kind, self.digests.digest)(path)
+            is_file = kind in (readset.READ, readset.EXEC)
+            found = self.part_states[key] = self.digests.digest(path) if is_file else readset.state_of(kind, path)
         return found
 
     def is_elf(self, path: str) -> bool:
