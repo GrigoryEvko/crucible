@@ -59,23 +59,27 @@
 //     whose arenas keep such a loan states the far tag itself, when that is true.  A
 //     chain of statements that leads from a tag back to it stops the build
 //     (check_statements_), also for a tag that states itself.  The check runs when a
-//     gate asks what encloses a tag from which the statements lead there.  A statement
-//     about an epoch is no order.
+//     gate asks what encloses a tag from which the statements lead there.  It reads the
+//     statements of each tag that the unit defines.  So a ring of three tags passes when
+//     each unit defines two of them and only declares the third one.  A statement about
+//     an epoch is no order.
 //
 // Row
-//     A row outlives a row when each life of the first outlives some life of the
-//     second: the second is open only while all of its lives are open, so one of
-//     them is enough.  The empty row depends on nothing, so it is as long as the
-//     process.  The join drops each life that outlives a different life of its two
-//     parts, because the shorter one decides.  A value of the row depends on both, so
-//     both are open now, and the shorter one ends first.  A brand that is no life
-//     stays in the row, and the row then outlives nothing.
+//     A row names the lives of the loans that a value can hold.  Only a call in a row is
+//     surely open, because no value that names a call leaves it.  A tag and an epoch in
+//     a row prove nothing: an empty Link<int, Region> names the tag when no arena of a
+//     region exists.
 //
-//     A join of the same two parts in the other order holds the same lives, in a
-//     different order, so it can be a different type.  The order ends at a tag, so the
-//     lives that a join of three rows holds can depend on which two rows join first.
-//     Each of these rows is true: a dropped life outlives a life that stays, directly or
-//     through lives of the parts.  The longer row only proves less.
+//     A row outlives a row when each life of the first outlives a call of the second.  A
+//     brand alone as the shorter side is no row of a value: it is the arena, the epoch
+//     or the call that keeps the value, so it is open, whatever its kind.  The empty row
+//     depends on nothing, so it is as long as the process.
+//
+//     The join drops each life that outlives a different call of its two parts.  So the
+//     join outlives a brand or a row exactly when both parts do, and it holds the same
+//     lives for each order and each grouping of its parts.  A brand that is no life stays
+//     in the row, and the row then outlives nothing.  The lives of a join stand in the
+//     order of its two parts, so two joins of the same parts can be two types.
 //
 // The class templates and the concepts are empty and run no code.
 
@@ -233,10 +237,16 @@ template <class Enclosed>
 template <class Enclosed>
 inline constexpr std::meta::info enclosing_row_v = read_enclosing_row_<Enclosed>();
 
+// True for a row of lives, and false for a brand alone.
+[[nodiscard]] consteval bool is_row_(std::meta::info type) {
+    std::meta::info const bare = std::meta::dealias(type);
+    return std::meta::has_template_arguments(bare) && std::meta::template_of(bare) == ^^Lives;
+}
+
 // Puts the lives of a row, or the one brand that is no row, into the list.
 consteval void list_row_(LifeList& list, std::meta::info row) {
     std::meta::info const bare = std::meta::dealias(row);
-    if (!std::meta::has_template_arguments(bare) || std::meta::template_of(bare) != ^^Lives) {
+    if (!is_row_(bare)) {
         push_once_(list, bare);
         return;
     }
@@ -280,17 +290,19 @@ inline constexpr bool life_outlives_v = read_order_(^^Longer, ^^Shorter);
     return std::meta::extract<bool>(std::meta::substitute(^^life_outlives_v, arguments));
 }
 
-// The order of two rows (row).  A brand stands for the row that holds it alone.  Only
-// the process outlives the empty row.
+// The order of two rows (row).  A brand alone as the longer side stands for the row
+// that holds it alone.  In a shorter row only a call is surely open, and a brand alone
+// as the shorter side is open.  Only the process outlives the empty row.
 [[nodiscard]] consteval bool outlives_(std::meta::info longer, std::meta::info shorter) {
     LifeList longs;
     LifeList shorts;
     list_row_(longs, longer);
     list_row_(shorts, shorter);
+    bool const is_keeper = !is_row_(shorter);
     for (std::meta::info const life : longs) {
-        bool is_proven = shorts.is_empty() && is_process_brand_(life);
+        bool is_proven = is_process_brand_(life);
         for (std::size_t index = 0; index < shorts.size() && !is_proven; ++index) {
-            is_proven = life_outlives_(life, shorts[index]);
+            is_proven = (is_keeper || is_call_brand_(shorts[index])) && life_outlives_(life, shorts[index]);
         }
         if (!is_proven) return false;
     }
@@ -298,8 +310,8 @@ inline constexpr bool life_outlives_v = read_order_(^^Longer, ^^Shorter);
 }
 
 // The row of the lives of two rows, without the process and without each life that
-// outlives a different one of them.  Of two different lives at most one outlives the
-// other, so the row keeps the last life of each chain.
+// outlives a different call of them (row).  Of two different lives at most one outlives
+// the other, so a chain of calls keeps its last life.
 [[nodiscard]] consteval std::meta::info join_lives_(std::meta::info left, std::meta::info right) {
     LifeList all;
     list_row_(all, left);
@@ -308,7 +320,7 @@ inline constexpr bool life_outlives_v = read_order_(^^Longer, ^^Shorter);
     for (std::meta::info const life : all) {
         bool is_shortest = !is_process_brand_(life);
         for (std::size_t index = 0; index < all.size() && is_shortest; ++index) {
-            is_shortest = all[index] == life || !life_outlives_(life, all[index]);
+            is_shortest = all[index] == life || !is_call_brand_(all[index]) || !life_outlives_(life, all[index]);
         }
         if (is_shortest) kept.push(life);
     }

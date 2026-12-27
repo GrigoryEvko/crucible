@@ -32,6 +32,15 @@ struct[[= arena_family_brand{}]][[= outlived_by<RegionTag>{}]][[= outlived_by<Ke
 struct[[= arena_family_brand{}]][[= outlived_by<RegionTag>{}]] ChainTag final {};
 struct[[= arena_family_brand{}]] LoneTag final {};
 
+// A tag with no name, whose call operator has the mark of a scope brand.  It names many
+// arenas, as each tag does, so it is no call.
+inline constexpr struct[[= arena_family_brand{}]] {
+    [[= ::foundation::brand::scope_brand{}]] constexpr void operator()() const noexcept {}
+} unnamed_tag{};
+using UnnamedTag = std::remove_const_t<decltype(unnamed_tag)>;
+static_assert(is_arena_tag_(^^UnnamedTag) && !is_scope_brand_(^^UnnamedTag));
+static_assert(Life<UnnamedTag> && !Outlives<UnnamedTag, UnnamedTag>);
+
 // An owner with an epoch arena, whose tag states the kernel arena too.
 struct Stage {
     struct[[= arena_member_brand{}]][[= outlived_by<KernelTag>{}]] Tag final {
@@ -227,15 +236,24 @@ template <class Outer>
     return list_of(^^Outer, ^^ShelfTag<Outer>, tag_beside_a_shelf<Outer>());
 }
 
-// The lives that the laws read: each kind, with the chains and with lives of no order.
-[[nodiscard]] consteval LifeList sample_lives() {
+// Two calls, the second one inside the first, and a call beside them.
+[[nodiscard]] consteval LifeList sample_calls() {
     using OuterName = CRUCIBLE_SCOPE_BRAND;
     using InnerName = CRUCIBLE_SCOPE_BRAND;
+    using BesideName = CRUCIBLE_SCOPE_BRAND;
     using Outer = CallLife<OuterName, Body<int>>;
     using Inner = CallLife<InnerName, Body<Ref<int, Outer>>>;
+    return list_of(^^Outer, ^^Inner, ^^CallLife<BesideName, Body<int>>);
+}
+
+// The lives that the laws read: each kind, with the chains and with lives of no order.
+[[nodiscard]] consteval LifeList sample_lives() {
     LifeList lives = list_of(kProcess, ^^KernelTag, ^^RegionTag, ^^NodeTag, ^^ChainTag, ^^LoneTag, ^^Stage::Tag,
-                             ^^StageEpoch, ^^StatesAnEpoch, ^^Outer, ^^Inner);
+                             ^^StageEpoch, ^^StatesAnEpoch, ^^UnnamedTag);
     for (std::meta::info const life : sample_shelf()) {
+        lives.push(life);
+    }
+    for (std::meta::info const life : sample_calls()) {
         lives.push(life);
     }
     return lives;
@@ -270,21 +288,6 @@ template <class Outer>
     return holds_each_life_of(left, right) && holds_each_life_of(right, left);
 }
 
-// True when the life is in the row, or when a chain of the order leads from it to a life
-// of the row, through lives of the parts alone.
-[[nodiscard]] consteval bool leads_to_a_life_of(std::meta::info row, std::meta::info life, LifeList const& parts) {
-    LifeList kept;
-    list_row_(kept, row);
-    LifeList reached = list_of(life);
-    for (std::size_t next = 0; next < reached.size(); ++next) {
-        if (kept.contains(reached[next])) return true;
-        for (std::meta::info const other : parts) {
-            if (other != reached[next] && life_outlives_(reached[next], other)) push_once_(reached, other);
-        }
-    }
-    return false;
-}
-
 // The laws of the order.  A life outlives itself exactly when its brand names one run,
 // no two lives outlive each other, and the order goes through a third life that is no
 // tag of an arena.  The process outlives each life, and only the process outlives the
@@ -306,11 +309,9 @@ consteval bool obeys_the_laws_of_an_order() {
 }
 static_assert(obeys_the_laws_of_an_order());
 
-// The laws of the join.  It has no order of its parts, and a row joined with itself is the
-// row joined with the empty row.  It drops a life only when a chain leads from that life to
-// a life that stays, so a value of the parts is open while the join is.  It outlives each
-// row that both parts outlive.  A second join with one of the parts keeps each life of the
-// first one, and it can hold more, because the order ends at a tag.
+// The laws of the join.  The join outlives a brand and a row exactly when both of its
+// parts do, so it is the longest row that is no longer than them.  It has no order of its
+// parts and no grouping, and a row joined with itself is the row joined with the empty row.
 consteval bool obeys_the_laws_of_a_join(LifeList const& lives) {
     LifeList const rows = rows_of(lives);
     for (std::meta::info const left : rows) {
@@ -318,31 +319,41 @@ consteval bool obeys_the_laws_of_a_join(LifeList const& lives) {
         for (std::meta::info const right : rows) {
             std::meta::info const joined = join_lives_(left, right);
             if (!are_equal_rows(joined, join_lives_(right, left))) return false;
-            if (!holds_each_life_of(join_lives_(joined, right), joined)) return false;
-            LifeList parts;
-            list_row_(parts, left);
-            list_row_(parts, right);
-            for (std::meta::info const life : parts) {
-                if (life != kProcess && !leads_to_a_life_of(joined, life, parts)) return false;
+            for (std::meta::info const shorter : lives) {
+                if (outlives_(joined, shorter) != (outlives_(left, shorter) && outlives_(right, shorter))) return false;
+                std::meta::info const in_two_steps = join_lives_(joined, shorter);
+                if (!are_equal_rows(in_two_steps, join_lives_(left, join_lives_(right, shorter)))) return false;
             }
-            for (std::meta::info const third : lives) {
-                if (outlives_(left, third) && outlives_(right, third) && !outlives_(joined, third)) return false;
+            for (std::meta::info const shorter : rows) {
+                if (outlives_(joined, shorter) != (outlives_(left, shorter) && outlives_(right, shorter))) return false;
             }
         }
     }
     return true;
 }
-static_assert(obeys_the_laws_of_a_join(list_of(kProcess, ^^KernelTag, ^^RegionTag, ^^NodeTag, ^^LoneTag)));
-static_assert(obeys_the_laws_of_a_join(list_of(^^KernelTag, ^^RegionTag, ^^ChainTag)));
+static_assert(obeys_the_laws_of_a_join(list_of(kProcess, ^^KernelTag, ^^RegionTag, ^^ChainTag)));
+static_assert(obeys_the_laws_of_a_join(list_of(^^RegionTag, ^^NodeTag, ^^LoneTag, ^^StageEpoch)));
+static_assert(obeys_the_laws_of_a_join(sample_calls()));
 static_assert(obeys_the_laws_of_a_join(sample_shelf()));
 
-// With a chain that ends at a tag, the two rows that join first decide what stays.  Both
-// rows are true, and the one with more lives proves less.
-static_assert(__is_same(join_lives_t<join_lives_t<KernelTag, RegionTag>, ChainTag>, Lives<ChainTag>));
-static_assert(__is_same(join_lives_t<KernelTag, join_lives_t<RegionTag, ChainTag>>, Lives<KernelTag, ChainTag>));
+// A join of calls keeps the inner one.  A tag and an epoch drop no life, because an empty
+// link of a value names them with no arena and with no epoch.
+consteval bool keeps_the_inner_call() {
+    LifeList const calls = sample_calls();
+    std::meta::info const inner = std::meta::substitute(^^Lives, list_of(calls[1]));
+    return join_lives_(calls[0], calls[1]) == std::meta::dealias(inner) && outlives_(calls[0], inner);
+}
+static_assert(keeps_the_inner_call());
+static_assert(__is_same(join_lives_t<KernelTag, RegionTag>, Lives<KernelTag, RegionTag>));
+static_assert(!Outlives<join_lives_t<KernelTag, RegionTag>, ChainTag>);
 
-// A row holds one life of each chain, the shortest one, and it drops the process.
-static_assert(__is_same(join_lives_t<KernelTag, RegionTag>, Lives<RegionTag>));
+// A brand alone as the shorter side is the arena or the epoch that keeps a value.  The same
+// brand in a row proves nothing, alone and beside a different life.
+static_assert(Outlives<KernelTag, RegionTag> && !Outlives<KernelTag, Lives<RegionTag>>);
+static_assert(!Outlives<KernelTag, Lives<RegionTag, LoneTag>> && !Outlives<StageEpoch, Lives<StageEpoch>>);
+static_assert(Outlives<StaticStorageBrand, Lives<RegionTag>>);
+
+// A row holds the lives of its two parts, and it drops the process.
 static_assert(__is_same(join_lives_t<Lives<RegionTag, LoneTag>, StageEpoch>, Lives<RegionTag, LoneTag, StageEpoch>));
 static_assert(__is_same(join_lives_t<StaticStorageBrand, StaticStorageBrand>, Lives<>));
 static_assert(Outlives<Lives<>, StaticStorageBrand> && Outlives<StaticStorageBrand, Lives<>>);

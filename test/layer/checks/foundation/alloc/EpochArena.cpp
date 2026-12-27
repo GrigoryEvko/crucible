@@ -286,6 +286,12 @@ static_assert(!EpochResult<RefResult, Member> && !EpochResult<core::ArenaRun<int
 static_assert(!EpochResult<IntSlot, Member> && !EpochResult<EpochSpend<int, EpochOf<Member>>, Member>);
 static_assert(EpochResult<EpochFull, Member>);
 static_assert(EpochResult<int, Member> && EpochResult<void, Member>);
+// A class can take the type of a member from the body that the life of a call names, so
+// the gate reads the arguments of the life too.
+template <class Named>
+struct NamesOne final {};
+static_assert(!EpochResult<NamesOne<::foundation::brand::CallLife<int, EpochOf<Member>>>, Member>);
+static_assert(EpochResult<NamesOne<::foundation::brand::CallLife<int, Member>>, Member>);
 
 // A plan fixes the place of each slot at compile time: each slot at the
 // alignment of its type, after the slot before it, in the order of the plan.

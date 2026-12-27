@@ -117,6 +117,7 @@
 #include <foundation/Transfer.h>
 #include <foundation/core/TypeParts.h>
 #include <foundation/reflect/Annotation.h>
+#include <foundation/reflect/ConstevalList.h>
 #include <foundation/reflect/Members.h>
 #include <foundation/reflect/TypeComponents.h>
 
@@ -721,16 +722,16 @@ struct NoPartTest final {
 // completes no class.  The region named of ReachesWriter is this predicate,
 // and names_brand of foundation/core/Choice.h asks it of a type.  The brand is
 // a class (IsBrand of foundation/Brand.h), so the list, which holds no leaf
-// type, holds each type that can be the brand.
+// type, holds each type that can be the brand.  The walk reads the arguments of
+// the life of a call too, because a class can take the type of a member from them.
 struct NamesBrand {
     std::meta::info brand{};
 
     // Lists each type argument of a specialization in the region.
     static consteval void list_named_(TypeWalk& walk, std::meta::info type, WalkRegion region) {
-        namespace refl = ::foundation::reflect;
         if (!std::meta::has_template_arguments(type)) return;
-        for (refl::TypeNode const& argument : refl::argument_components_of(refl::TypeNode{type, false})) {
-            if (!argument.is_value_argument) walk.push_named(argument.type, region);
+        for (std::meta::info const argument : ::foundation::reflect::read_template_arguments(type)) {
+            if (std::meta::is_type(argument)) walk.push_named(::foundation::reflect::bare_type(argument), region);
         }
     }
 

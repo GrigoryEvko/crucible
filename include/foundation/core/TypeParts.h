@@ -417,13 +417,14 @@ struct TypeParts {
 
 // The kept answer of is_marked_brand_ for one class and one mark: a
 // specialization answers by its type arguments, and a closure by the mark of
-// its call operator.
+// its call operator.  The tag of an arena is no such brand, also when it has no
+// name and its call operator has the mark: a tag names many arenas.
 template <class Class, class Mark>
 consteval bool is_kept_marked_brand_() {
     if constexpr (std::meta::has_template_arguments(^^Class)) {
         return names_marked_brand_(^^Class, ^^Mark);
     } else if constexpr (requires { &Class::operator(); }) {
-        return std::meta::annotations_of_with_type(^^Class::operator(), ^^Mark).size() != 0;
+        return std::meta::annotations_of_with_type(^^Class::operator(), ^^Mark).size() != 0 && !is_arena_tag_(^^Class);
     } else {
         return false;
     }

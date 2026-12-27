@@ -5452,6 +5452,13 @@ foundation_neg_compile_test(neg_core_bump_arena_keeps_a_loan_by_a_chain
 foundation_neg_compile_test(neg_core_bump_arena_tag_with_the_mark_of_an_epoch
   "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = foundation::core::Ref<int, MarkedTwice>. .*Arena = foundation::core::BumpArena<MarkedTwice>; Brand = MarkedTwice\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
+# A tag with no name stays a tag when its call operator has the mark of a scope brand.
+foreach(_unnamed_tag_fixture neg_core_bump_arena_keeps_a_loan_of_an_unnamed_tag
+        neg_core_bump_arena_scope_keeps_a_loan_of_an_unnamed_tag)
+  foundation_neg_compile_test(${_unnamed_tag_fixture}
+    "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) .with T = foundation::core::Ref<int, <unnamed struct> >. "
+    "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
+endforeach()
 foundation_neg_compile_test(neg_core_bump_arena_keeps_a_loan_of_a_stated_life
   "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = foundation::core::Ref<const Settings, StatedLife>. .*Arena = foundation::core::BumpArena<Family>; Brand = Family\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
