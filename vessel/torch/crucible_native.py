@@ -59,7 +59,7 @@ import types
 import weakref
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple
 
 import torch
 from torch.optim.optimizer import register_optimizer_step_post_hook
@@ -1399,9 +1399,46 @@ _SANITIZER_RUNTIMES = (
 )
 _SANITIZER_START = {runtime.start.encode(): runtime for runtime in _SANITIZER_RUNTIMES}
 
+_SHT_NOTE = 7
 _SHT_DYNSYM = 11
-_ELF64_SECTION_HEADER = 64
+_ELF64_HEADER = 64
 _ELF64_SYMBOL = 24
+
+
+class ElfSection(NamedTuple):
+    """The words of one section header of an ELF library that the loader needs."""
+
+    kind: int
+    offset: int
+    size: int
+    link: int
+    alignment: int
+
+    def read_from(self, image: BinaryIO) -> bytes:
+        """Read the bytes of the section from the open library."""
+        image.seek(self.offset)
+        return image.read(self.size)
+
+
+def _elf_sections(image: BinaryIO, path: str) -> list[ElfSection]:
+    """Read the section headers of the open ELF library, and no other byte after the ELF header.
+
+    Raises:
+        RuntimeError: If the file is not a 64-bit little-endian ELF object
+    """
+    header = image.read(_ELF64_HEADER)
+    if header[:4] != b"\x7fELF" or header[4] != 2 or header[5] != 1:
+        raise RuntimeError(f"{path} is not a 64-bit little-endian ELF library")
+    entry_size = int.from_bytes(header[0x3A:0x3C], "little")
+    count = int.from_bytes(header[0x3C:0x3E], "little")
+    image.seek(int.from_bytes(header[0x28:0x30], "little"))
+    table = image.read(entry_size * count)
+    return [ElfSection(kind=int.from_bytes(table[at + 4:at + 8], "little"),
+                       offset=int.from_bytes(table[at + 24:at + 32], "little"),
+                       size=int.from_bytes(table[at + 32:at + 40], "little"),
+                       link=int.from_bytes(table[at + 40:at + 44], "little"),
+                       alignment=int.from_bytes(table[at + 48:at + 56], "little"))
+            for at in range(0, entry_size * count, entry_size)]
 
 
 def _find_lib(name: str) -> str | None:
@@ -1429,35 +1466,30 @@ def sanitizer_runtime(path: str) -> SanitizerRuntime | None:
     """Name the sanitizer runtime that the ELF library at path imports.
 
     Returns the runtime for a library built under ASan or ThreadSanitizer,
-    and None for a library that needs neither. The read
-    walks the dynamic symbol table once, O(number of dynamic symbols).
-    A file that is not a 64-bit little-endian ELF object raises, because
-    the check cannot be made on it.
+    and None for a library that needs neither.  The read takes the section
+    headers and the table of the dynamic symbols with their names.  A library
+    with debug information has hundreds of megabytes, and each start of a
+    session makes this check.  Complexity: O(bytes of the names), and
+    O(dynamic symbols) for a library that holds the name of a runtime.
+
+    Raises:
+        RuntimeError: If the file is not a 64-bit little-endian ELF object
     """
-    image = Path(path).read_bytes()
-    if image[:4] != b"\x7fELF" or image[4] != 2 or image[5] != 1:
-        raise RuntimeError(f"{path} is not a 64-bit little-endian ELF library")
-    table = int.from_bytes(image[0x28:0x30], "little")
-    count = int.from_bytes(image[0x3C:0x3E], "little")
-
-    def section(index: int) -> tuple[int, int, int, int]:
-        """Return (type, offset, size, link) of one section header."""
-        at = table + index * _ELF64_SECTION_HEADER
-        return (int.from_bytes(image[at + 4:at + 8], "little"),
-                int.from_bytes(image[at + 24:at + 32], "little"),
-                int.from_bytes(image[at + 32:at + 40], "little"),
-                int.from_bytes(image[at + 40:at + 44], "little"))
-
-    for index in range(count):
-        kind, offset, size, link = section(index)
-        if kind != _SHT_DYNSYM:
-            continue
-        _, names, _, _ = section(link)
-        for at in range(offset, offset + size, _ELF64_SYMBOL):
-            start = names + int.from_bytes(image[at:at + 4], "little")
-            symbol = image[start:image.index(b"\0", start)]
-            if symbol in _SANITIZER_START:
-                return _SANITIZER_START[symbol]
+    with open(path, "rb") as image:
+        sections = _elf_sections(image, path)
+        for section in sections:
+            if section.kind != _SHT_DYNSYM:
+                continue
+            names = sections[section.link].read_from(image)
+            # The name of a runtime can also be the end of a longer name, so a hit asks for the symbols.
+            if not any(start in names for start in _SANITIZER_START):
+                continue
+            symbols = section.read_from(image)
+            for at in range(0, len(symbols), _ELF64_SYMBOL):
+                start = int.from_bytes(symbols[at:at + 4], "little")
+                symbol = names[start:names.index(b"\0", start)]
+                if symbol in _SANITIZER_START:
+                    return _SANITIZER_START[symbol]
     return None
 
 
@@ -1550,8 +1582,6 @@ PROBE_STAMP = AbiStamp("libcrucible_level.so", "crucible_level_abi_version", EXP
 _NOTE_OWNER = b"Crucible\0"
 _NOTE_TYPE_LEVEL = 1
 _NOTE_DESCRIPTOR_SIZE = 4
-_SHT_NOTE = 7
-_ELF64_HEADER = 64
 _LEVELS = (1, 2, 3, 4)
 _LEVEL_DIRECTORIES = frozenset(f"x86-64-v{level}" for level in _LEVELS)
 _PAIR = ("libcrucible_vessel.so", "libcrucible_dispatch.so")
@@ -1619,23 +1649,10 @@ def crucible_notes(path: str) -> list[CrucibleNote]:
     """
     found: list[CrucibleNote] = []
     with open(path, "rb") as image:
-        header = image.read(_ELF64_HEADER)
-        if header[:4] != b"\x7fELF" or header[4] != 2 or header[5] != 1:
-            raise RuntimeError(f"{path} is not a 64-bit little-endian ELF library")
-        table = int.from_bytes(header[0x28:0x30], "little")
-        entry_size = int.from_bytes(header[0x3A:0x3C], "little")
-        count = int.from_bytes(header[0x3C:0x3E], "little")
-        image.seek(table)
-        sections = image.read(entry_size * count)
-        for index in range(count):
-            at = index * entry_size
-            if int.from_bytes(sections[at + 4:at + 8], "little") != _SHT_NOTE:
-                continue
-            offset = int.from_bytes(sections[at + 24:at + 32], "little")
-            size = int.from_bytes(sections[at + 32:at + 40], "little")
-            alignment = max(4, int.from_bytes(sections[at + 48:at + 56], "little"))
-            image.seek(offset)
-            found.extend(_notes_of_section(image.read(size), offset, alignment, path))
+        for section in _elf_sections(image, path):
+            if section.kind == _SHT_NOTE:
+                notes = section.read_from(image)
+                found.extend(_notes_of_section(notes, section.offset, max(4, section.alignment), path))
     return found
 
 

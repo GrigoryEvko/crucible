@@ -38,6 +38,12 @@ at most once:
                declare: a read of such a name raises AttributeError
     declared   each entry line of the layout table has its declaration in a
                wrapper, with the restype and the argtypes of its type words
+    sanitizer  a copy of the vessel library with the start symbol of
+               AddressSanitizer or ThreadSanitizer is refused before dlopen,
+               because the process has no such runtime, and the message names
+               the sanitizer.  A longer symbol with that end needs no runtime
+    read bytes the load of both libraries reads less than a tenth of their
+               bytes, because the loader reads only the tables that it needs
 
 Usage:
     python test_abi_version.py
@@ -230,6 +236,40 @@ print(f"entry lines: {len(table.entries)}", flush=True)
 print(f"each entry of the table has its declaration: {not problems} {problems}", flush=True)
 """
 
+SANITIZER = PRELUDE + """
+def rename_to(start):
+    def change(image, note):
+        # The first text with this name stands in the table of the dynamic symbols.
+        at = image.index(b"\\0crucible_layout_digest\\0") + 1
+        image[at:at + len(start) + 1] = start + b"\\0"
+    return change
+for start, sanitizer in ((b"__asan_init", "AddressSanitizer"), (b"__tsan_init", "ThreadSanitizer")):
+    with tempfile.TemporaryDirectory() as folder:
+        copy = planted_copy(crucible_native.VESSEL_LIBRARY, folder, rename_to(start))
+        try:
+            crucible_native._VesselLib(copy)
+            print(f"the library with {start} loads", flush=True)
+        except RuntimeError as refusal:
+            print(f"refused, naming {sanitizer}: {sanitizer in str(refusal)}", flush=True)
+        print(f"mapped after the refusal: {copy in Path('/proc/self/maps').read_text()}", flush=True)
+with tempfile.TemporaryDirectory() as folder:
+    longer = planted_copy(crucible_native.VESSEL_LIBRARY, folder, rename_to(b"x__asan_init"))
+    print(f"runtime of a longer name: {crucible_native.sanitizer_runtime(longer)}", flush=True)
+"""
+
+READ_BYTES = PRELUDE + """
+import os
+def read_so_far():
+    words = dict(line.split(": ") for line in Path("/proc/self/io").read_text().splitlines())
+    return int(words["rchar"])
+size = sum(os.path.getsize(built_path(name))
+           for name in (crucible_native.VESSEL_LIBRARY, crucible_native.DISPATCH_LIBRARY))
+start = read_so_far()
+crucible_native._VesselLib()
+crucible_native._DispatchLib()
+print(f"the load reads less than a tenth of the libraries: {10 * (read_so_far() - start) < size}", flush=True)
+"""
+
 CHECKS = (
     ("built", BUILT, ("libcrucible_vessel.so note matches: True", "libcrucible_dispatch.so note matches: True",
                       "each wrapper loads")),
@@ -245,6 +285,10 @@ CHECKS = (
     ("undeclared", UNDECLARED, ("crucible_op_addresses raises AttributeError",
                                 "crucible_entry_of_no_table raises AttributeError")),
     ("declared", DECLARED, ("each entry of the table has its declaration: True",)),
+    ("sanitizer", SANITIZER, ("refused, naming AddressSanitizer: True\nmapped after the refusal: False",
+                              "refused, naming ThreadSanitizer: True\nmapped after the refusal: False",
+                              "runtime of a longer name: None")),
+    ("read bytes", READ_BYTES, ("the load reads less than a tenth of the libraries: True",)),
 )
 
 
