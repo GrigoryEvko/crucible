@@ -429,12 +429,6 @@ struct BuiltByStatedArenaTest final {
     consteval BuiltByStatedArenaTest(Class*) noexcept {}
 };
 
-// True for the brand of static storage.  A class can state the brand with a cv
-// qualifier, and the quarantine plugin reads that form as the same brand.
-[[nodiscard]] consteval bool is_process_brand_(std::meta::info brand) {
-    return std::meta::dealias(std::meta::remove_cv(brand)) == ^^StaticStorageBrand;
-}
-
 // The statement of a carrier class with no cv qualifier and no reference, whose
 // brand_type is the brand.  The read is a function and no template, so each
 // carrier costs the instantiation of brand_statement_v alone.

@@ -5268,6 +5268,10 @@ foundation_neg_compile_test(neg_core_epoch_build_array_of_erased_refs
 foundation_neg_compile_test(neg_core_epoch_build_array_linear_make
   "use of deleted function .void foundation::alloc::Epoch<Brand>::build_array\\(this foundation::alloc::Epoch<Brand>&, Marker, foundation::core::ElementCount, Make&&\\) \\[with T = int. .*Brand = foundation::alloc::EpochOf<Owner::Scratch>.*\\]."
   "the body holds a linear value by value, and the door calls it with no consume")
+# The statements of the tags hold no cycle, also when the question starts outside it.
+foundation_neg_compile_test(neg_core_life_tags_state_each_other
+  "static assertion failed: outlived_by: these two tags of arenas state each other, or a tag states itself"
+  "refuse_statement_cycle_\\(\\) \\[with Tag = FirstTag; Stated = SecondTag\\].")
 # A class that states the brand of static storage can have local objects, so to()
 # gives an object of it a fresh brand, which is not the brand of static storage.
 foundation_neg_compile_test(neg_core_to_of_a_stated_static_brand

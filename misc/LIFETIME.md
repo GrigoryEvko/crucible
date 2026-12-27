@@ -23,7 +23,7 @@ A life is a type, so it holds no byte and runs no code. Brands name the lives, a
 | Life | When it ends | Brand | What shows the enclosing life |
 |---|---|---|---|
 | Call | The body of a scope door returns | The scope brand, or `CallLife<Name, Body>` for a door that names its body | The captures of a body that the brand names |
-| Epoch | One round of an arena ends | `EpochOf<Tag>` | The tag of the arena |
+| Epoch | One round of an arena ends | `EpochOf<Tag>` | Nothing, because two arenas can have one tag |
 | Joined thread | The thread joins its parent | `child_thread<Parent, ...>` | The brand of the parent |
 | Object | The holder ends | The tag of the member | The order of the members |
 | Lease | The last lease ends, in the run | The tag of the family | Nothing at compile time |
@@ -50,12 +50,14 @@ The shortest life is the weakest claim. In `Graded`, a grade moves only toward t
 
 - The two are the same life, and the brand names one run: a call, an epoch, or the process.
 - `Long` is the process.
-- `Long` encloses `Short`, directly or through other lives.
-- The two are members of one class, neither can move out, and `Long` stands first.
+- `Long` encloses `Short`, directly or through calls.
+- From step 4 on: the two are members of one class, neither can move out, and `Long` stands first.
 
 A named tag can name many arenas at one time, so it does not outlive itself.
 
-The compiler derives each case. The one statement by hand is `outlived_by`, which `DagArena` makes about `KernelArena`. It goes away in step 5.
+The compiler derives each case. No class can state that it lives as long as the process, or that its brand names one run. The one statement by hand is `outlived_by`, which `DagArena` makes about `KernelArena`. It goes away in step 5.
+
+A chain of two such statements proves nothing about its ends, because no arena in the middle must be alive. Thus, a tag also states each tag that a stated tag states. If it leaves one out, the build stops.
 
 Each check asks about its own life:
 
@@ -178,7 +180,7 @@ Each part keeps its own code, because each has its own hot path. But each part s
 2. The largest number of places. It counts the live contents, the contents that a side has in hand, and the empty places that the part keeps.
 3. The sides: which thread starts and which thread ends, and if it is one thread or many.
 4. The order of the ends.
-5. What a start does when no place is empty: it waits, it refuses, or it grows to a stated limit.
+5. What a start does when no place is empty: it waits, it refuses, it grows to a stated limit, or it ends the oldest content.
 6. The most that a side holds back before it publishes or gives back.
 
 The order of the ends selects the marks. Ends that come together, first in first out, or last in first out cost one mark for the part. Ends with no order cost one mark for each place, such as a turn word, a bit or a generation. Thus, a part states the strongest order that is true.

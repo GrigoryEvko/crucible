@@ -200,6 +200,14 @@ struct scope_brand {};
 // fresh brand.  A scope brand carries scope_brand in its place.
 struct fresh_brand {};
 
+// The base of the mark of each life.  A life is the span from one start to one
+// end, and a brand names it.  A class whose mark derives from this class is a
+// life, so a new kind of life states its own mark beside its brand, and no list
+// names the kinds.  The mark tells nothing about the length of the life, because
+// a statement by hand is no proof.  foundation/core/Life.h gives the order of the
+// lives.
+struct life {};
+
 // The life of one call of a scope door that names its bodies, such as
 // with_bump_arena of foundation/core/BumpArena.h.  Name is the scope brand of the
 // call site.  Bodies are the callables that the call runs, and what they capture
@@ -222,7 +230,7 @@ concept LifeOfCall = std::is_same_v<Life, CallLife<Name, Bodies...>>;
 // shares the brand, and a Ref of one arena does not fit a field that names a
 // different arena of the class.  Two objects of the owner class still share
 // the brand, which no type tells apart.
-struct arena_member_brand {};
+struct arena_member_brand : life {};
 
 // The mark of a family arena tag.  A family arena tag is the brand of a
 // family of arenas of one kind of data, such as the regions of the DAG.  No
@@ -232,7 +240,7 @@ struct arena_member_brand {};
 // (ArenaKeeps of foundation/core/BumpArena.h).  For each other holder that
 // identity needs a run-time id or a graph type that takes the brand of its own
 // arena.
-struct arena_family_brand {};
+struct arena_family_brand : life {};
 
 // The statement of a named arena tag that each arena of the named tag Other
 // outlives each arena of the tag that states it.  An object of an arena keeps a
@@ -240,8 +248,10 @@ struct arena_family_brand {};
 // that borrow (ArenaKeeps of foundation/core/BumpArena.h), so a pair of tags
 // with no statement does not compile.  No mint proves the statement: the code
 // that owns the two arenas keeps their order, and the comment of the tag tells
-// how.  An epoch brand is not its member tag, so a statement of the tag admits
-// nothing in an epoch.
+// how.  Two statements in a chain prove nothing about the two ends, so a tag
+// states each tag that Other states too, or the build stops (statement of
+// foundation/core/Life.h).  An epoch brand is not its member tag, so a statement
+// of the tag admits nothing in an epoch.
 template <class Other>
 struct outlived_by {};
 
@@ -257,8 +267,10 @@ struct branded_arena {};
 // the brand of the bytes of one epoch of an epoch arena.  The end of an epoch
 // ends those bytes.  The rule brand-escape refuses an epoch brand in an object
 // of static or thread storage duration, and in a member of a class that does
-// not state the brand as its brand_type.
-struct epoch_brand {};
+// not state the brand as its brand_type.  The brand names one run: a body of
+// with_epoch reaches no epoch of a second arena of the tag, because the door refuses
+// a capture that can hold a writer of the brand.
+struct epoch_brand : life {};
 
 }  // namespace foundation::brand
 

@@ -127,6 +127,10 @@ struct ClassFamily final {};
 template <auto Tag, class Member>
 struct family_member final {};
 
+// The brand of a Ref that ref_of_static gives.  The definition is in
+// foundation/core/Ref.h.
+struct StaticStorageBrand;
+
 }  // namespace foundation::core
 
 namespace foundation::core::detail {
@@ -368,6 +372,13 @@ struct TypeParts {
     return std::meta::is_class_type(tag) && std::meta::is_complete_type(tag)
         && (::foundation::reflect::carries_annotation(tag, ^^::foundation::brand::arena_member_brand)
             || ::foundation::reflect::carries_annotation(tag, ^^::foundation::brand::arena_family_brand));
+}
+
+// True for the brand of static storage.  It is one class and no mark, so no other
+// class can state that it lives as long as the process.  A class can state the brand
+// with a cv qualifier, and the quarantine plugin reads that form as the same brand.
+[[nodiscard]] consteval bool is_process_brand_(std::meta::info brand) {
+    return std::meta::dealias(std::meta::remove_cv(brand)) == ^^StaticStorageBrand;
 }
 
 // True for a class of the base that states stated_address{} and whose first
