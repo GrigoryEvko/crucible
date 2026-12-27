@@ -26,6 +26,11 @@
 // a reservation whose owner asked for it, and it ends the process at the end of a
 // reservation.  The question for a commit keeps no map.
 //
+// The ranges of one call: a decommit of many ranges makes one call, also with a
+// lock on a part of a range.  A process that refuses the call takes one call for
+// each range, and it asks one time only.  A range past the bytes of one call goes
+// back too, and the set of the answer names each refused range and no other one.
+//
 // The census of a test: a census that a test states names the huge units of
 // the test, and the door refuses a range of no whole units.
 //
@@ -806,6 +811,238 @@ void test_refused_unmap_keeps_the_range(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::pass(test, "a refused unmap keeps the range, and at the end of a reservation it ends the process\n");
 }
 
+// The ranges of a test of decommit_all: kTestRanges ranges of two pages, and two pages that no range
+// holds after each of them.
+constexpr std::size_t kTestRanges = 5;
+constexpr std::uint8_t kWritten = 0x4d;
+
+// Writes each page of a fresh reservation, gives the ranges back, and ends the test when a range does
+// not read zero or a page that no range holds lost its bytes.  A lock holds the first page of the range
+// in the middle, where the kernel has MADV_DONTNEED_LOCKED.
+void require_ranges_go_back(::fixy::TestRunnerCtx const& test) {
+    std::size_t const page = host_page_bytes();
+    os::Reservation reservation = reserve_or_end(ByteCount{kTestRanges * 4 * page}, os::ReserveAlignment::page);
+    os::CommittedRange const whole = commit_whole(reservation);
+    write_each_page(reservation.bytes_of(whole), kWritten);
+    ByteCount const one_page{page};
+    ByteCount const two_pages{2 * page};
+    auto const pages_at = [&reservation, &whole, page](std::size_t first, ByteCount bytes) noexcept {
+        return reservation.part_of(whole, start_at(first * page), bytes).expect("the pages lie in the committed range");
+    };
+    bool const has_locked_advice =
+        os::judge_flag(os::KernelFlag::advise_dont_need_locked, os::running_kernel()) == os::FlagVerdict::admitted;
+    if (CRUCIBLE_TEST_UNDER_EMULATOR == 0 && has_locked_advice) {
+        pages::lock_pages(kStartup, crucible::test::door_key_v<crucible::test::DoorCall::mlock>,
+                          pages::storage_of(reservation.bytes_of(pages_at(kTestRanges / 2 * 4, one_page))))
+            .expect("a lock of one page fits below the limit");
+    }
+    os::DecommitRanges ranges{};
+    for (std::size_t rank = 0; rank < kTestRanges; ++rank) {
+        static_cast<void>(ranges.append(pages_at(rank * 4, two_pages)).expect("the list has room for each range"));
+    }
+    CRUCIBLE_TEST_ASSERT(test, reservation.decommit_all(ranges).is_empty());
+    for (std::size_t rank = 0; rank < kTestRanges; ++rank) {
+        CRUCIBLE_TEST_ASSERT(test, reads_zero(reservation.bytes_of(pages_at(rank * 4, two_pages))));
+        CRUCIBLE_TEST_ASSERT(test, holds_each_page(reservation.bytes_of(pages_at(rank * 4 + 2, two_pages)), kWritten));
+    }
+}
+
+// The calls that a filter answers or ends the process at: a madvise of one range of the test, and the
+// call for all of them.  The runtime of a sanitizer makes calls of madvise too, with other lengths.
+[[nodiscard]] ::crucible::test::FilteredCall one_range_call() noexcept {
+    return {.call = ::crucible::test::FilteredSyscall::madvise,
+            .argument = ::crucible::test::CallArgument::second,
+            .value = ::fixy::narrow<std::uint32_t>(2 * host_page_bytes()).expect("two pages fit the word of a filter")};
+}
+constexpr ::crucible::test::FilteredCall kManyRangesCall{.call = ::crucible::test::FilteredSyscall::process_madvise,
+                                                         .argument = ::crucible::test::CallArgument::third,
+                                                         .value = kTestRanges};
+
+// True when the kernel takes many ranges in one call.
+[[nodiscard]] bool has_many_ranges_call() noexcept {
+    return CRUCIBLE_TEST_UNDER_EMULATOR == 0
+        && os::judge_flag(os::KernelFlag::advise_ranges, os::running_kernel()) == os::FlagVerdict::admitted;
+}
+
+// Runs body in a child, and gives the report of the child, or none when the host refuses a filter.
+// body gives false for such a host.
+template <class Body>
+[[nodiscard]] ::fixy::Option<fp::ChildReport> report_of_filtered_child(::fixy::TestRunnerCtx const& test, Body body) {
+    fp::Child child = fp::spawn_child(test, [test, body] noexcept {
+                          if (!body()) fp::exit_now(test, kNoFilter);
+                      }).expect("the test starts a child");
+    fp::ChildReport report = fp::wait(std::move(child)).expect("the test waits for its child");
+    if (report.is_exit_with(kNoFilter)) {
+        ::fixy::report(::fixy::Sink::Err, "[skipped] the host refuses a filter of the system calls of a child\n");
+        return ::fixy::none;
+    }
+    return ::fixy::some(std::move(report));
+}
+
+// One call gives each range back, also when a lock holds one page of a range in the middle.  In the
+// child, a madvise of one range ends the process.
+void test_decommit_all_takes_one_call(::fixy::TestRunnerCtx const& test) {
+    require_ranges_go_back(test);
+    os::Reservation reservation = reserve_or_end(ByteCount{host_page_bytes()}, os::ReserveAlignment::page);
+    CRUCIBLE_TEST_ASSERT(test, reservation.decommit_all(os::DecommitRanges{}).is_empty());
+    if (!has_many_ranges_call()) return;
+
+    auto const body = [test]() noexcept {
+        if (!::crucible::test::end_process_at(one_range_call())) return false;
+        require_ranges_go_back(test);
+        return true;
+    };
+    CRUCIBLE_LET_ELSE(report, report_of_filtered_child(test, body), );
+    ::crucible::test::require_clean_exit(test, report);
+    ::fixy::check::pass(test, "one call gives many ranges back, also a range that a lock holds in part\n");
+}
+
+// A process that refuses process_madvise takes one madvise for each range, and it asks for the refused
+// call one time.  A second such call would end the child.  The control child shows that the filter ends
+// a process that asks.
+void test_decommit_all_learns_a_refused_call(::fixy::TestRunnerCtx const& test) {
+    ::fixy::FixedArray<os::Errno, 4> const refusals{os::Errno::enosys, os::Errno::eperm, os::Errno::ebadf,
+                                                    os::Errno::einval};
+    for (os::Errno const refusal : refusals) {
+        auto const body = [test, refusal]() noexcept {
+            ::crucible::test::FilteredCall refused = kManyRangesCall;
+            refused.error = ::fixy::some(refusal);
+            if (!::crucible::test::filter_call(refused)) return false;
+            require_ranges_go_back(test);
+            if (!::crucible::test::end_process_at(kManyRangesCall)) return false;
+            require_ranges_go_back(test);
+            return true;
+        };
+        CRUCIBLE_LET_ELSE(report, report_of_filtered_child(test, body), );
+        ::crucible::test::require_clean_exit(test, report);
+    }
+    if (has_many_ranges_call()) {
+        auto const control = [test]() noexcept {
+            if (!::crucible::test::end_process_at(kManyRangesCall)) return false;
+            require_ranges_go_back(test);
+            return true;
+        };
+        CRUCIBLE_LET_ELSE(report, report_of_filtered_child(test, control), );
+        CRUCIBLE_TEST_ASSERT(test, report.is_signaled_by(::crucible::test::kFilterSignal));
+    }
+    ::fixy::check::pass(test, "a process that refuses the call for many ranges asks for it one time\n");
+}
+
+// A refusal for one call only, such as one for want of memory, leaves the next call possible.
+void test_decommit_all_asks_again_after_a_lack_of_memory(::fixy::TestRunnerCtx const& test) {
+    if (!has_many_ranges_call()) return;
+    auto const body = [test]() noexcept {
+        ::crucible::test::FilteredCall refused = kManyRangesCall;
+        refused.error = ::fixy::some(os::Errno::enomem);
+        if (!::crucible::test::filter_call(refused)) return false;
+        require_ranges_go_back(test);
+        if (!::crucible::test::end_process_at(kManyRangesCall)) return false;
+        require_ranges_go_back(test);
+        return true;
+    };
+    CRUCIBLE_LET_ELSE(report, report_of_filtered_child(test, body), );
+    CRUCIBLE_TEST_ASSERT(test, report.is_signaled_by(::crucible::test::kFilterSignal));
+    ::fixy::check::pass(test, "a call for many ranges that found no memory leaves the next one possible\n");
+}
+
+// The first of two ranges is the cause of the refusal: the call for both and each madvise of the first
+// one give the same error.  The set names the first range, the second one goes back, and the next call
+// for both ranges reaches the kernel, where the second filter ends the child.
+void test_decommit_all_asks_again_after_a_refused_range(::fixy::TestRunnerCtx const& test) {
+    if (!has_many_ranges_call()) return;
+    ::fixy::FixedArray<os::Errno, 2> const refusals{os::Errno::einval, os::Errno::eperm};
+    for (os::Errno const refusal : refusals) {
+        auto const body = [test, refusal]() noexcept {
+            std::size_t const page = host_page_bytes();
+            ByteCount const three_pages{3 * page};
+            os::Reservation reservation = reserve_or_end(ByteCount{8 * page}, os::ReserveAlignment::page);
+            os::CommittedRange const whole = commit_whole(reservation);
+            os::CommittedRange const first =
+                reservation.part_of(whole, start_at(0), three_pages).expect("the first three pages");
+            os::CommittedRange const second =
+                reservation.part_of(whole, start_at(4 * page), ByteCount{2 * page}).expect("two later pages");
+            os::DecommitRanges ranges{};
+            static_cast<void>(ranges.append(first).expect("an empty list has room"));
+            static_cast<void>(ranges.append(second).expect("the list has room for two ranges"));
+            write_each_page(reservation.bytes_of(whole), kWritten);
+            ::crucible::test::FilteredCall both = kManyRangesCall;
+            both.value = 2;
+            ::crucible::test::FilteredCall refused_both = both;
+            refused_both.error = ::fixy::some(refusal);
+            ::crucible::test::FilteredCall refused_first = one_range_call();
+            refused_first.value =
+                ::fixy::narrow<std::uint32_t>(three_pages.raw()).expect("three pages fit the word of a filter");
+            refused_first.error = ::fixy::some(refusal);
+            if (!::crucible::test::filter_call(refused_both)) return false;
+            if (!::crucible::test::filter_call(refused_first)) return false;
+            os::DecommitRangeSet const refused = reservation.decommit_all(ranges);
+            CRUCIBLE_TEST_ASSERT(test, refused.size() == 1 && refused.test(::foundation::core::index<0>()));
+            CRUCIBLE_TEST_ASSERT(test, holds_each_page(reservation.bytes_of(first), kWritten));
+            CRUCIBLE_TEST_ASSERT(test, reads_zero(reservation.bytes_of(second)));
+            if (!::crucible::test::end_process_at(both)) return false;
+            static_cast<void>(reservation.decommit_all(ranges));
+            return true;
+        };
+        CRUCIBLE_LET_ELSE(report, report_of_filtered_child(test, body), );
+        CRUCIBLE_TEST_ASSERT(test, report.is_signaled_by(::crucible::test::kFilterSignal));
+    }
+    ::fixy::check::pass(test, "one refused range does not end the call for many ranges\n");
+}
+
+// Three ranges that pass the bytes of one call: the kernel stops in the middle range.  Its length is
+// the length of no other range, so a filter can refuse it alone.
+constexpr std::size_t kLargeRange = std::size_t{1} << 30;
+
+// Gives the three ranges back, and gives the set of the refused ones.  Each range that is not in the set
+// must read zero in its last page, and each other one must keep that page.
+[[nodiscard]] os::DecommitRangeSet give_large_ranges_back(::fixy::TestRunnerCtx const& test) {
+    std::size_t const page = host_page_bytes();
+    os::Reservation reservation = reserve_or_end(ByteCount{3 * kLargeRange}, os::ReserveAlignment::page);
+    os::CommittedRange const whole = commit_whole(reservation);
+    os::DecommitRanges ranges{};
+    std::size_t start = 0;
+    ::fixy::FixedArray<std::size_t, 3> const lengths{kLargeRange, kLargeRange + page, 2 * page};
+    for (std::size_t const bytes : lengths) {
+        os::CommittedRange const range =
+            reservation.part_of(whole, start_at(start), ByteCount{bytes}).expect("a part of the reservation");
+        *reservation.bytes_of(range).get(bytes - page).expect("the last page of the range") = kWritten;
+        static_cast<void>(ranges.append(range).expect("the list has room for each range"));
+        start += bytes;
+    }
+    os::DecommitRangeSet const refused = reservation.decommit_all(ranges);
+    std::size_t rank = 0;
+    for (os::CommittedRange const& range : ranges) {
+        bool const is_refused = refused.test(::fixy::Index<os::kMaxDecommitRanges>::mask(rank));
+        std::uint8_t const last = *reservation.bytes_of(range).get(range.size().raw() - page).expect("the last page");
+        CRUCIBLE_TEST_ASSERT(test, last == (is_refused ? kWritten : std::uint8_t{0}));
+        ++rank;
+    }
+    return refused;
+}
+
+// One call of the kernel goes through less than 2 GiB, and the ranges past that count go back too.  A
+// refusal of the middle range stays with that range.
+void test_decommit_all_goes_on_after_a_stop(::fixy::TestRunnerCtx const& test) {
+    CRUCIBLE_TEST_ASSERT(test, give_large_ranges_back(test).is_empty());
+    auto const body = [test]() noexcept {
+        std::uint32_t const refused_bytes = ::fixy::narrow<std::uint32_t>(kLargeRange + host_page_bytes())
+                                                .expect("the length fits the word of a filter");
+        if (!::crucible::test::filter_call({.call = ::crucible::test::FilteredSyscall::madvise,
+                                            .argument = ::crucible::test::CallArgument::second,
+                                            .value = refused_bytes,
+                                            .error = ::fixy::some(os::Errno::enomem)})) {
+            return false;
+        }
+        os::DecommitRangeSet const refused = give_large_ranges_back(test);
+        CRUCIBLE_TEST_ASSERT(test, refused.size() == 1);
+        CRUCIBLE_TEST_ASSERT(test, refused.test(::foundation::core::index<1>()));
+        return true;
+    };
+    CRUCIBLE_LET_ELSE(report, report_of_filtered_child(test, body), );
+    ::crucible::test::require_clean_exit(test, report);
+    ::fixy::check::pass(test, "a stop of the one call and a refused range leave no later range behind\n");
+}
+
 // Under a limit of the address space, the kernel admits a commit while its bytes and one period of
 // the places of spans fit.  The door gives its map back, so a hundred questions get one answer.
 void test_admits_commit(::fixy::TestRunnerCtx const& test) {
@@ -1302,6 +1539,11 @@ int main() {
     test_refused_move_of_a_grow(test);
     test_try_unmap_ends_the_range(test);
     test_refused_unmap_keeps_the_range(test);
+    test_decommit_all_takes_one_call(test);
+    test_decommit_all_learns_a_refused_call(test);
+    test_decommit_all_asks_again_after_a_lack_of_memory(test);
+    test_decommit_all_asks_again_after_a_refused_range(test);
+    test_decommit_all_goes_on_after_a_stop(test);
     test_admits_commit(test);
     test_read_host_memory(test);
     test_reserved_page_faults(test);

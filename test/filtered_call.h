@@ -9,6 +9,11 @@
 //       reach the kernel: it gives the error of `call`, or zero for no error.
 //       Each other call runs as before.  False when the host refuses a filter,
 //       and each call then runs as before.
+//   end_process_at(call)
+//       true when the filter is in place.  From then on, the first such call ends
+//       the process with the signal kFilterSignal, also when an earlier filter
+//       gives an error to it.  So a child that ends well made no such call.  False
+//       as for filter_call.
 //   refuse_moves(left)
 //       true when the filter is in place.  From then on, each mremap of the
 //       calling thread with MREMAP_FIXED gives enomem, and it leaves at its new
@@ -48,7 +53,11 @@ enum class FilteredSyscall : std::uint8_t {
     madvise,
     munmap,
     prctl,
+    process_madvise,
 };
+
+// The signal that ends a process at a call of end_process_at, SIGSYS.
+inline constexpr std::uint8_t kFilterSignal = 31;
 
 // The position of an argument of a system call.
 enum class CallArgument : std::uint8_t {
@@ -132,29 +141,40 @@ namespace crucible::test {
             return SYS_munmap;
         case FilteredSyscall::prctl:
             return SYS_prctl;
+        case FilteredSyscall::process_madvise:
+            return SYS_process_madvise;
         default:
             break;
     }
     ::foundation::core::unreachable();
 }
 
-[[nodiscard]] inline bool filter_call(FilteredCall const& call) noexcept {
+// Puts a filter in place that gives the answer to each call of `call`.
+[[nodiscard]] inline bool answer_call(FilteredCall const& call, std::uint32_t answer) noexcept {
     std::uint32_t const number = number_of(call.call);
     constexpr std::uint32_t kFirstArgument = offsetof(::seccomp_data, args);
     constexpr std::uint32_t kArgumentBytes = sizeof(std::uint64_t);
     std::uint32_t const place = kFirstArgument + kArgumentBytes * static_cast<std::uint32_t>(call.argument);
-    auto const error =
-        call.error.match([](::foundation::os::Errno refused) noexcept { return static_cast<std::uint32_t>(refused); },
-                         []() noexcept { return std::uint32_t{0}; });
     ::sock_filter filter[] = {
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(::seccomp_data, nr)),
         BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, number, 0, 3),
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, place),
         BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, call.value, 0, 1),
-        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | error),
+        BPF_STMT(BPF_RET | BPF_K, answer),
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
     };
     return install_filter(::sock_fprog{.len = 6, .filter = filter});
+}
+
+[[nodiscard]] inline bool filter_call(FilteredCall const& call) noexcept {
+    auto const error =
+        call.error.match([](::foundation::os::Errno refused) noexcept { return static_cast<std::uint32_t>(refused); },
+                         []() noexcept { return std::uint32_t{0}; });
+    return answer_call(call, SECCOMP_RET_ERRNO | error);
+}
+
+[[nodiscard]] inline bool end_process_at(FilteredCall const& call) noexcept {
+    return answer_call(call, SECCOMP_RET_KILL_PROCESS);
 }
 
 // The place of a register in the record that the kernel gives a handler.

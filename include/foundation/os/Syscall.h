@@ -240,6 +240,9 @@ enum class Syscall : std::uint8_t {
     // foundation/os/ChildProcess.h issues with no record of the use of the
     // child.
     wait4,
+    // The advice of many ranges of the calling process in one call, with which
+    // the page source door of foundation/os/PageSource.h gives their frames back.
+    process_madvise,
 };
 
 // True when the call can wait for a long time: for another thread or process

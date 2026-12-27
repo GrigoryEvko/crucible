@@ -51,6 +51,16 @@ static_assert(Placement{} == Placement::unknown());
 // Only the turn of a refused take makes the key of a sleep, and the key costs no byte.
 static_assert(!std::is_default_constructible_v<RefusalSleepKey> && std::is_empty_v<RefusalSleepKey>);
 
+// A refusal of the call for many ranges holds for the process only when the call itself is
+// the cause.  Each other error can come from the state of one moment.
+static_assert(reach_of_ranges_refusal(Errno::enosys) == RefusalReach::each_call);
+static_assert(reach_of_ranges_refusal(Errno::eperm) == RefusalReach::each_call);
+static_assert(reach_of_ranges_refusal(Errno::ebadf) == RefusalReach::each_call);
+static_assert(reach_of_ranges_refusal(Errno::einval) == RefusalReach::each_call);
+static_assert(reach_of_ranges_refusal(Errno::enomem) == RefusalReach::one_call);
+static_assert(reach_of_ranges_refusal(Errno::eagain) == RefusalReach::one_call);
+static_assert(reach_of_ranges_refusal(Errno::eintr) == RefusalReach::one_call);
+
 // The floor of a booking holds only proofs that a mint made: no constructor
 // of it takes no proof, and it holds from Linux 6.10, where both rows hold.
 static_assert(!std::is_default_constructible_v<BookingFloor>);

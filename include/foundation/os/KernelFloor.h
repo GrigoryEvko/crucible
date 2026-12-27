@@ -30,8 +30,11 @@
 //   A fallback call is a call whose door does the same work with older calls
 //   on a kernel that lacks it: close_range, which the child of the start of a
 //   program of foundation/os/ChildProcess.h replaces with one close for each
-//   descriptor.  The minimum does not count its release, and the flag row
-//   close_descriptor_range states the fallback in the report of the rows.
+//   descriptor, and process_madvise, which the page source door of
+//   foundation/os/PageSource.h replaces with one madvise for each range.  The
+//   minimum does not count its release, and the flag rows
+//   close_descriptor_range and advise_ranges state the fallback in the report
+//   of the rows.
 //
 // The start-up check is a function of that door file that the loader runs
 // before main, and before the constructors of the other objects, in each
@@ -287,6 +290,10 @@ enum class KernelFlag : std::uint8_t {
     // PR_GET_AUXV of the start-up read of the auxiliary vector of
     // foundation/os/Auxiliary.h.
     auxiliary_vector_call,
+    // PIDFD_SELF_THREAD and MADV_DONTNEED_LOCKED of process_madvise, with which
+    // the page source door gives the frames of many ranges back in one call (a
+    // fallback call).
+    advise_ranges,
 };
 
 // What a door does on a kernel that lacks the word of a row.
@@ -691,6 +698,14 @@ inline constexpr KernelVersion kBpfAtomics{5, 12, 0};
                              .fallback = "The start-up hook reads the auxiliary vector from /proc/self/auxv. A "
                                          "library that opens in a process that is not dumpable gets no entry of the "
                                          "vector, and each of its doors takes a default."};
+        case KernelFlag::advise_ranges:
+            // Linux 6.13 takes each advice for the calling process, and 6.15 takes
+            // the calling thread in place of a descriptor.
+            return FlagFloor{.release = {6, 15, 0},
+                             .need = FlagNeed::fallback,
+                             .word = "PIDFD_SELF_THREAD",
+                             .fallback = "The page source gives the frames of many ranges back with one madvise "
+                                         "for each range."};
         default:
             break;
     }

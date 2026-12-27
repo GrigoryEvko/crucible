@@ -53,6 +53,10 @@
 //                          MADV_DONTNEED_LOCKED for a range that a lock
 //                          holds.  The range keeps its access, and a page of
 //                          either DONTNEED reads zero again
+//   decommit_all(ranges)   decommit of at most kMaxDecommitRanges ranges with
+//                          one process_madvise of the own process, which
+//                          passes MADV_DONTNEED_LOCKED.  That advice takes a
+//                          range with a lock and one with none
 //   bind(range, placement) mbind with MPOL_PREFERRED for one node or
 //                          MPOL_INTERLEAVE for a set of nodes
 //   advise_huge(range)     MADV_HUGEPAGE
@@ -148,6 +152,18 @@
 //                 An older kernel, and each other refusal, give a
 //                 DecommitRefusal with the error of the kernel, and the
 //                 range keeps its frames and its bytes
+//     decommit_all
+//                 The kernel goes through the ranges in order, and it stops
+//                 at the first one that it refuses.  One call also takes less
+//                 than 2 GiB.  The kernel gives the bytes that it went
+//                 through, so the door knows each range that the call gave
+//                 back whole.  Each later range takes a decommit of its own.
+//                 A kernel before 6.15 takes a decommit for each range, with
+//                 no call of process_madvise.  So does a process whose filter
+//                 of system calls refuses the call.  The door keeps that fact
+//                 for the process when the call refused the first range and a
+//                 decommit of that range alone works.  So one refused range
+//                 does not end the one call for the process
 //     bind        a refused mbind keeps the policy of the thread, and the
 //                 result is the unknown placement
 //     advise_huge a refused advice keeps the pages of the base size
@@ -189,6 +205,7 @@
 #include <foundation/core/Identity.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/IoTag.h>
+#include <foundation/core/List.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Side.h>
@@ -311,6 +328,27 @@ enum class DecommitStep : std::uint8_t {
 [[nodiscard]] constexpr DecommitStep
 step_with_locked_advice(Errno refused, FlagAdmitted<KernelFlag::advise_dont_need_locked> const& /*locked*/) noexcept {
     return refused == Errno::einval ? DecommitStep::take_locked_advice : DecommitStep::give_refusal;
+}
+
+// How long a refusal of process_madvise can hold (the fallbacks).
+enum class RefusalReach : std::uint8_t {
+    // For one call: the kernel had no memory for the call, or a signal came.
+    one_call,
+    // For each call of the process, when the kernel or a filter of its system calls
+    // refuses the call itself.  The first range can give the same error: a device
+    // mapping that other code put over it gives einval, and a seal gives eperm.  So
+    // the door keeps the refusal only when the first range then goes back alone.
+    each_call,
+};
+
+// The reach of a refusal of process_madvise that gave no range back.  A filter
+// gives enosys or eperm.  A kernel that does not take the calling thread in place
+// of a descriptor gives ebadf, and one that does not take the advice for the own
+// process gives einval.
+[[nodiscard]] constexpr RefusalReach reach_of_ranges_refusal(Errno refused) noexcept {
+    bool const is_for_each_call =
+        refused == Errno::enosys || refused == Errno::eperm || refused == Errno::ebadf || refused == Errno::einval;
+    return is_for_each_call ? RefusalReach::each_call : RefusalReach::one_call;
 }
 
 // The meaning of an einval of MADV_POPULATE_WRITE (the fallbacks).
@@ -503,6 +541,13 @@ private:
     ReservedRange reserved_;
 };
 
+// The most ranges of one decommit_all.
+inline constexpr std::size_t kMaxDecommitRanges = 16;
+
+// The ranges of one decommit_all, and a set of them by their places in the list.
+using DecommitRanges = core::FixedList<CommittedRange, kMaxDecommitRanges>;
+using DecommitRangeSet = core::BitSet<kMaxDecommitRanges>;
+
 // The census of a committed range of whole 2 MiB units (the spans): the
 // Identity of its reservation and the start of the range, the count of its
 // units, and the units that a huge page maps.  The kernel gave each bit at the
@@ -675,6 +720,13 @@ public:
     // no call, and the range keeps its frames and its bytes.
     [[nodiscard]] core::Result<PurgeKind, DecommitRefusal> decommit(CommittedRange const& range,
                                                                     PurgeKind kind) noexcept;
+
+    // Gives the frames of each range back to the kernel, and gives the set of the
+    // ranges that the kernel refused (the fallbacks).  Each page of a range that is
+    // not in the set reads zero again.  A refused range keeps its access, and the
+    // other ranges still go back.  A range of a different reservation ends the
+    // process.  Complexity: one call, or at most two for each range.
+    [[nodiscard]] DecommitRangeSet decommit_all(DecommitRanges const& ranges) noexcept;
 
     // Makes each later decommit of this reservation give the refusal einval
     // with no call, until admit_decommits (the fallbacks).  Only a test calls

@@ -10,8 +10,8 @@
 // <asm/statfs.h>, <linux/fcntl.h>, <linux/futex.h>, <linux/magic.h>,
 // <linux/memfd.h>, <linux/mempolicy.h>, <linux/mman.h>, <linux/prctl.h>,
 // <linux/resource.h>, <linux/sched.h>, <linux/sched/types.h>,
-// <linux/sysinfo.h>, <linux/time_types.h> and <linux/utsname.h>.  It includes no header of the
-// C library, because some declarations of the two kinds of header conflict.
+// <linux/sysinfo.h>, <linux/time_types.h>, <linux/uio.h> and <linux/utsname.h>.  It includes no
+// header of the C library, because some declarations of the two kinds of header conflict.
 // In a build with ThreadSanitizer, the primitive gives a read, a write or a
 // wait4 that can block to src/foundation/os/Intercepted.cpp, which is the one
 // door of the floor that calls the C library, and the exit of the child door
@@ -51,6 +51,7 @@
 #include <linux/sched/types.h>
 #include <linux/sysinfo.h>
 #include <linux/time_types.h>
+#include <linux/uio.h>
 #include <linux/utsname.h>
 
 #include <cstddef>
@@ -174,6 +175,13 @@ static_assert(offsetof(KernelMemoryRecord, swap) == offsetof(::sysinfo, totalswa
               "KernelMemoryRecord::swap is not at the place of totalswap of struct sysinfo");
 static_assert(offsetof(KernelMemoryRecord, unit) == offsetof(::sysinfo, mem_unit),
               "KernelMemoryRecord::unit is not at the place of mem_unit of struct sysinfo");
+static_assert(kCallingThread == PIDFD_SELF_THREAD, "kCallingThread is not PIDFD_SELF_THREAD of <linux/fcntl.h>");
+static_assert(sizeof(KernelRange) == sizeof(::iovec),
+              "KernelRange does not have the size of struct iovec of <linux/uio.h>");
+static_assert(offsetof(KernelRange, first) == offsetof(::iovec, iov_base),
+              "KernelRange::first is not at the place of iov_base of struct iovec");
+static_assert(offsetof(KernelRange, bytes) == offsetof(::iovec, iov_len),
+              "KernelRange::bytes is not at the place of iov_len of struct iovec");
 
 // The argument words of foundation/os/MembarrierWords.h are the words of the
 // kernel header.
@@ -500,6 +508,8 @@ constexpr long kNoCall = -1;
             return __NR_sysinfo;
         case Syscall::wait4:
             return __NR_wait4;
+        case Syscall::process_madvise:
+            return __NR_process_madvise;
         default:
             return kNoCall;
     }
@@ -733,7 +743,9 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
 // AT_EMPTY_PATH, which came in 2.6.39.  execve came before 2.6.0, and
 // close_range came in 5.9.  membarrier came in 4.3, and the membarrier door
 // uses MEMBARRIER_CMD_PRIVATE_EXPEDITED and its registration, which came in
-// 4.14.  sched_yield, sysinfo and wait4 came before 2.6.0.  bpf came in 3.18, and the
+// 4.14.  sched_yield, sysinfo and wait4 came before 2.6.0.  process_madvise came in
+// 5.10, and the row advise_ranges of flag_floor gives the release that takes the words
+// of the page source door.  bpf came in 3.18, and the
 // release of each command and flag of the bpf door is a row of flag_floor.
 // The file door opens
 // each path under a directory with openat2 and RESOLVE_BENEATH, and an open
@@ -812,6 +824,9 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
         case Syscall::close_range:
             added = KernelVersion{5, 9, 0};
             break;
+        case Syscall::process_madvise:
+            added = KernelVersion{5, 10, 0};
+            break;
         case Syscall::ptrace:
         case Syscall::pidfd_open:
             added = KernelVersion{5, 3, 0};
@@ -885,8 +900,12 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
 // True when the door of the call falls back to other calls on an older
 // kernel (the fallback calls of foundation/os/KernelFloor.h): the child of
 // the start of a program closes each descriptor with close when close_range
-// gives enosys.  The row close_descriptor_range of the flags states it.
-[[nodiscard]] constexpr bool is_fallback_call(Syscall call) noexcept { return call == Syscall::close_range; }
+// gives enosys, and the page source gives the frames of each range back with
+// madvise when it has no process_madvise.  The rows close_descriptor_range and
+// advise_ranges of the flags state it.
+[[nodiscard]] constexpr bool is_fallback_call(Syscall call) noexcept {
+    return call == Syscall::close_range || call == Syscall::process_madvise;
+}
 
 // The largest release that an enumerator of Syscall needs, other than a
 // feature call and a fallback call, and that a flag of the need each_call

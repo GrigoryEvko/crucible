@@ -340,6 +340,7 @@ door <linux/sched.h> src/foundation/os/Syscall.cpp
 door <linux/sched/types.h> src/foundation/os/Syscall.cpp
 door <linux/sysinfo.h> src/foundation/os/Syscall.cpp
 door <linux/time_types.h> src/foundation/os/Syscall.cpp
+door <linux/uio.h> src/foundation/os/Syscall.cpp
 door <asm/statfs.h> src/foundation/os/Syscall.cpp
 door <linux/magic.h> src/foundation/os/Syscall.cpp
 door <errno.h> src/foundation/os/Intercepted.cpp

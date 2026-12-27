@@ -3,6 +3,7 @@
 //   - While a test refuses the decommits of a reservation, a decommit gives
 //     the refusal einval, and the range keeps its bytes.  After admit, the
 //     decommit gives MADV_DONTNEED, and the range reads zero.
+//   - The decommit of many ranges then names each of them as refused.
 //   - The state lives in the one reservation: a second reservation decommits
 //     while the first refuses, and a move gives the state to the target.
 
@@ -74,6 +75,24 @@ void refused_decommit_keeps_the_bytes(TestRunnerCtx const& test) {
     pass(test, "  refused_decommit_keeps_the_bytes: PASSED\n");
 }
 
+// The set of a refused decommit of two ranges names both, and none after the end of the refusal.  The two
+// ranges are one range two times, which the kernel permits.
+void refused_ranges_are_in_the_set(TestRunnerCtx const& test) {
+    os::Reservation reservation = reserve_or_end();
+    os::CommittedRange const committed = commit_whole(reservation);
+    write_mark(reservation, committed);
+    os::DecommitRanges ranges{};
+    static_cast<void>(ranges.append(committed).expect("an empty list has room"));
+    static_cast<void>(ranges.append(committed).expect("the list has room for two ranges"));
+    pages::refuse_decommits(test, reservation);
+    CRUCIBLE_TEST_ASSERT(test, reservation.decommit_all(ranges).size() == 2);
+    CRUCIBLE_TEST_ASSERT(test, first_byte(reservation, committed) == kMark);
+    pages::admit_decommits(test, reservation);
+    CRUCIBLE_TEST_ASSERT(test, reservation.decommit_all(ranges).is_empty());
+    CRUCIBLE_TEST_ASSERT(test, first_byte(reservation, committed) == 0);
+    pass(test, "  refused_ranges_are_in_the_set: PASSED\n");
+}
+
 void refusal_lives_in_one_reservation(TestRunnerCtx const& test) {
     os::Reservation refusing = reserve_or_end();
     os::Reservation other = reserve_or_end();
@@ -94,6 +113,7 @@ void refusal_lives_in_one_reservation(TestRunnerCtx const& test) {
 int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
     refused_decommit_keeps_the_bytes(test);
+    refused_ranges_are_in_the_set(test);
     refusal_lives_in_one_reservation(test);
     pass(test, "test_os_decommit_refusal: PASSED\n");
     return 0;

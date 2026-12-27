@@ -281,6 +281,10 @@ void test_judges_each_flag_above_the_floor() {
                              == FlagVerdict::fallback);
     CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::tcp_rto_min_us, KernelVersion{6, 15, 0})
                              == FlagVerdict::admitted);
+    CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::advise_ranges, KernelVersion{6, 14, 11})
+                             == FlagVerdict::fallback);
+    CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::advise_ranges, KernelVersion{6, 15, 0})
+                             == FlagVerdict::admitted);
     CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::thp_refusal_flags, KernelVersion{6, 17, 13})
                              == FlagVerdict::fallback);
     CRUCIBLE_FATAL_INVARIANT(os::judge_flag(KernelFlag::thp_refusal_flags, KernelVersion{6, 18, 0})
@@ -360,8 +364,8 @@ void test_refuses_a_flag_of_each_call() {
 // The text of the report of the init door holds one line for each row of the need
 // fallback that a release lacks, and nothing for a release that has each
 // word.  The release of the floor lacks each row above it.  The release just
-// before TCP_RTO_MIN_US lacks that word, the refusal flags of THP and
-// OPENAT2_REGULAR.
+// before TCP_RTO_MIN_US lacks that word, the refusal flags of THP,
+// PIDFD_SELF_THREAD and OPENAT2_REGULAR.
 void test_reports_each_fallback_row_of_a_release() {
     core::FixedText<os::kernel_fallback_text_capacity> text{};
     os::KernelVersion const floor{5, 6, 0};
@@ -375,9 +379,10 @@ void test_reports_each_fallback_row_of_a_release() {
     CRUCIBLE_FATAL_INVARIANT(core::find(at_floor, "close_range, which 5.9.0 added. ").is_some());
 
     os::KernelVersion const before_rto{6, 14, 11};
-    core::TextView const at_rto = os::format_kernel_fallbacks(before_rto, text).expect("three rows fit the text");
-    CRUCIBLE_FATAL_INVARIANT(count_lines(at_rto) == 3 && count_fallback_rows(before_rto) == 3);
+    core::TextView const at_rto = os::format_kernel_fallbacks(before_rto, text).expect("four rows fit the text");
+    CRUCIBLE_FATAL_INVARIANT(count_lines(at_rto) == 4 && count_fallback_rows(before_rto) == 4);
     CRUCIBLE_FATAL_INVARIANT(core::find(at_rto, "OPENAT2_REGULAR, which 7.2.0 added. ").is_some());
+    CRUCIBLE_FATAL_INVARIANT(core::find(at_rto, "PIDFD_SELF_THREAD, which 6.15.0 added. ").is_some());
     CRUCIBLE_FATAL_INVARIANT(core::find(at_rto, "TCP_RTO_MIN_US, which 6.15.0 added. ").is_some());
     CRUCIBLE_FATAL_INVARIANT(core::find(at_rto, "The option door gives enoprotoopt.").is_some());
 

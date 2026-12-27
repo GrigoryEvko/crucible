@@ -89,6 +89,18 @@ public:
 // would move one place.
 CRUCIBLE_PROCESS_WIDE inline constinit core::Atomic<std::uint64_t> span_place_bytes_{0U};
 
+// Whether process_madvise can work in the process (the fallbacks of
+// foundation/os/PageSource.h).
+enum class RangesCall : std::uint8_t {
+    possible,
+    refused,
+};
+
+// The one fact of the process, which its libraries share.  Its one change goes
+// from possible to refused.  A thread that reads the old value makes one more call
+// that the kernel refuses.
+CRUCIBLE_PROCESS_WIDE inline constinit core::Atomic<RangesCall> ranges_call_{RangesCall::possible};
+
 }  // namespace detail
 
 namespace {
@@ -425,6 +437,61 @@ core::Result<PurgeKind, DecommitRefusal> Reservation::decommit(CommittedRange co
         unit_of(raw_syscall(key_of<Syscall::madvise>(), first, bytes, kAdviseDontNeedLocked));
     if (released_locked.is_ok()) return PurgeKind::dont_need_locked;
     return Decommitted{core::err(DecommitRefusal{released_locked.err().value_or(Errno::einval)})};
+}
+
+namespace {
+
+// The answer of one process_madvise: the bytes that it went through from the first byte
+// of the first range, and the reach of its refusal when it went through none.
+struct RangesAnswer final {
+    std::uint64_t bytes = 0;
+    RefusalReach reach = RefusalReach::one_call;
+};
+
+// The answer for the ranges.  A process that has no such call gets the answer of zero
+// bytes, with no call.
+[[nodiscard]] RangesAnswer release_in_one_call(KernelRange const* ranges, std::size_t count) noexcept {
+    bool const has_call = mint_flag_admitted<KernelFlag::advise_ranges>(running_kernel()).is_some()
+                       && detail::ranges_call_.load_acquire() == detail::RangesCall::possible;
+    if (!has_call) return RangesAnswer{};
+    return result_of(raw_syscall(key_of<Syscall::process_madvise>(), kCallingThread, static_cast<void const*>(ranges),
+                                 count, kAdviseDontNeedLocked, 0))
+        .match([](std::uint64_t bytes) noexcept { return RangesAnswer{.bytes = bytes}; },
+               [](Errno refused) noexcept { return RangesAnswer{.reach = reach_of_ranges_refusal(refused)}; });
+}
+
+}  // namespace
+
+// One range takes a decommit, which costs less than a call with a list.
+DecommitRangeSet Reservation::decommit_all(DecommitRanges const& ranges) noexcept {
+    KernelRange words[kMaxDecommitRanges]{};
+    std::size_t count = 0;
+    for (CommittedRange const& range : ranges) {
+        words[count] = KernelRange{.first = word_of(first_of_(range)), .bytes = range.size().raw()};
+        ++count;
+    }
+    bool const is_one_call = count > 1 && decommit_admission_ == DecommitAdmission::admitted;
+    RangesAnswer const answer = is_one_call ? release_in_one_call(words, count) : RangesAnswer{};
+    std::uint64_t bytes_left = answer.bytes;
+    DecommitRangeSet refused{};
+    std::size_t position = 0;
+    for (CommittedRange const& range : ranges) {
+        core::Index<kMaxDecommitRanges> const place = core::Index<kMaxDecommitRanges>::mask(position);
+        ++position;
+        if (range.size().raw() <= bytes_left) {
+            bytes_left -= range.size().raw();
+            continue;
+        }
+        // The call stopped in this range or before it.
+        bytes_left = 0;
+        if (decommit(range, PurgeKind::dont_need).is_err()) {
+            refused.set(place);
+        } else if (place.raw() == 0 && answer.reach == RefusalReach::each_call) {
+            // The first range goes back alone, so the call for all of them was the cause.
+            detail::ranges_call_.store_release(detail::RangesCall::refused);
+        }
+    }
+    return refused;
 }
 
 Placement Reservation::bind(ReservedRange const& range, Placement placement) noexcept {

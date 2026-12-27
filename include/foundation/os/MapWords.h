@@ -1,14 +1,15 @@
 #pragma once
 
 // The argument words of a memory map of the doors: the protections, the
-// flags of a map, the advice words of madvise, the flag of mlock2, the
-// flags of mremap, the record of fstatfs with the type of hugetlbfs, and the
-// record of sysinfo.  The values are the values of <linux/mman.h>,
-// <asm/statfs.h>, <linux/magic.h> and <linux/sysinfo.h> on x86_64 and on
-// aarch64.  The door file src/foundation/os/Syscall.cpp holds a check of each
-// value against its header.  A door that includes a header of the C library
-// cannot include <linux/mman.h>, because some declarations of the two kinds of
-// header conflict, so the doors take the values from here.
+// flags of a map, the advice words of madvise, the words of process_madvise, the
+// flag of mlock2, the flags of mremap, the record of fstatfs with the type of
+// hugetlbfs, and the record of sysinfo.  The values are the values of
+// <linux/mman.h>, <linux/fcntl.h>, <linux/uio.h>, <asm/statfs.h>,
+// <linux/magic.h> and <linux/sysinfo.h> on x86_64 and on aarch64.  The door
+// file src/foundation/os/Syscall.cpp holds a check of each value against its
+// header.  A door that includes a header of the C library cannot include
+// <linux/mman.h>, because some declarations of the two kinds of header
+// conflict, so the doors take the values from here.
 //
 // This header is in the floor layer F0_os of utils/rule-table.txt.
 
@@ -85,6 +86,18 @@ inline constexpr int kAdvisePopulateRead = 22;
 inline constexpr int kAdvisePopulateWrite = 23;
 inline constexpr int kAdviseDontNeedLocked = 24;
 inline constexpr int kAdviseCollapse = 25;
+
+// The calling thread in place of a descriptor of a process, for the first
+// argument of process_madvise.  PIDFD_SELF_THREAD.  Its value is the same in
+// each release since Linux 6.15.  The value of PIDFD_SELF_THREAD_GROUP changed
+// in 6.17, so no door passes it.
+inline constexpr int kCallingThread = -10000;
+
+// One range of process_madvise: struct iovec of <linux/uio.h>.
+struct KernelRange final {
+    std::uint64_t first = 0;
+    std::uint64_t bytes = 0;
+};
 
 // The flag of mlock2 that locks each page of a range when it faults in, and
 // not at the call.  MLOCK_ONFAULT.
