@@ -6488,8 +6488,7 @@ foreach(_assay_test core.test_rows core.test_registry core.test_ledger core.test
         loop.derive.test_mint_inventory loop.derive.test_row_hashes loop.test_inputs loop.test_syntax
         loop.test_heavy loop.test_heal loop.test_tiers loop.test_plan loop.test_readset
         loop.test_preflight loop.test_merge loop.test_memory_use loop.test_page_cache
-        loop.test_audit loop.test_farm loop.test_farm_far loop.test_farm_failures loop.test_desk loop.test_ahead
-        loop.test_far_tests
+        loop.test_audit loop.test_farm_far loop.test_desk loop.test_ahead
         loop.test_balance
         loop.test_database
         loop.test_machine
@@ -6508,11 +6507,11 @@ foreach(_assay_test core.test_rows core.test_registry core.test_ledger core.test
     COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.${_assay_test})
   set_tests_properties(${_assay_test_name} PROPERTIES LABELS "ci_guard;meta")
 endforeach()
-# The two longest of these tests run in parts, so that ctest can run the parts at the same time (the parts of
+# The longest of these tests run in parts, so that ctest can run the parts at the same time (the parts of
 # assay.core.testing).  Part K runs each group of cases whose position modulo the count of parts is K.
 set(ASSAY_LONG_TEST_PARTS 6)
 math(EXPR _assay_last_part "${ASSAY_LONG_TEST_PARTS} - 1")
-foreach(_assay_test loop.test_land loop.test_gate)
+foreach(_assay_test loop.test_land loop.test_gate loop.test_farm loop.test_farm_failures loop.test_far_tests)
   string(REPLACE "." "_" _assay_test_name "assay_${_assay_test}")
   foreach(_assay_part RANGE ${_assay_last_part})
     crucible_script_test(NAME ${_assay_test_name}_${_assay_part}
