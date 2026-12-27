@@ -103,8 +103,14 @@ _LIBRARY_ROOTS = frozenset({"torch", "numpy", "builtins"}) | frozenset(sys.stdli
 # The methods and the functions that give the values, the memory or the address
 # of a tensor to Python and run no op of the dispatcher, so the scan of the
 # prepare cannot see them.  Tensor.item() runs an op, and the scan names it.
-HOST_READS = frozenset({"tolist", "numpy", "data_ptr", "storage", "untyped_storage", "_typed_storage",
-                        "__dlpack__", "to_dlpack", "_to_dlpack", "__array_interface__"})
+#
+# A library that takes a tensor by the DLPack protocol, such as
+# numpy.from_dlpack, calls Tensor.__dlpack__ from C, and no event names that
+# call.  The method then calls _to_dlpack, or _to_dlpack_versioned for a library
+# that asks for version 1.0 of the protocol, and the trace sees this call.
+HOST_READS = frozenset({"tolist", "numpy", "data_ptr", "const_data_ptr", "storage", "untyped_storage",
+                        "_typed_storage", "__dlpack__", "to_dlpack", "_to_dlpack", "_to_dlpack_versioned",
+                        "__array_interface__"})
 
 # The modules whose functions give another value at each call, and the module
 # of open().  torch.rand runs an op, and the scan of the prepare names it.

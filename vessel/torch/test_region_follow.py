@@ -42,9 +42,9 @@ program that ran it.
                   no module makes the next call STALE at each change of the
                   attribute, with the eager result of the new value
     host read     a forward that reads its argument with tolist(), through
-                  numpy or with data_ptr() refuses with the name of the read.
-                  Such a read runs no op, so only the trace of the forward
-                  sees it
+                  numpy, through the DLPack protocol, or with data_ptr() or
+                  const_data_ptr() refuses with the name of the read.  Such a
+                  read runs no op, so only the trace of the forward sees it
     impure call   a forward that calls random.random() or time.time() refuses
                   the same way
     flag of torch a forward that reads a flag of torch which no part of a plan
@@ -1534,6 +1534,10 @@ CASES = {
                                       "Tensor.tolist"),
     "host read numpy": state_refusal("return self.lin(x) * float(numpy.asarray(x)[0, 0])", "Tensor.numpy"),
     "host read data_ptr": state_refusal("return self.lin(x) if x.data_ptr() else -self.lin(x)", "Tensor.data_ptr"),
+    "host read const_data_ptr": state_refusal("return self.lin(x) if x.const_data_ptr() else -self.lin(x)",
+                                              "Tensor.const_data_ptr"),
+    "host read dlpack": state_refusal("return self.lin(x) * float(numpy.from_dlpack(x)[0, 0])",
+                                      "Tensor._to_dlpack_versioned"),
     "impure random": state_refusal("return self.lin(x) * random.random()", "random.random"),
     "impure time": state_refusal("return self.lin(x) * time.time()", "time.time"),
     "flag of the threads": state_refusal("return self.lin(x) * torch.get_num_threads()", "torch.get_num_threads"),
