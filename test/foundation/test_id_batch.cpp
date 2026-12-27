@@ -36,6 +36,10 @@ namespace core = ::foundation::core;
 using ::fixy::TestRunnerCtx;
 using ::fixy::check::pass;
 
+// A refill of one thread writes the counter, and the takes of the others must not wait for its line.
+static_assert(alignof(::foundation::IdDomain) == 64 && sizeof(::foundation::IdDomain) == 128,
+              "the counter of a domain and the offset of its cell have a cache line each");
+
 // The domains of the cases.  Each case takes from its own domain, so it knows
 // each id that its domain gave.
 constinit ::foundation::IdDomain const race_ids{1};

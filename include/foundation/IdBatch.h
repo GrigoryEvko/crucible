@@ -93,8 +93,9 @@ private:
         range.end = first + kIdBatchIds;
     }
 
-    // The first id of the next batch.
-    mutable core::Atomic<std::uint64_t> next_range_;
+    // The first id of the next batch.  Each take of a domain reads the offset beside its counter, and each
+    // refill writes the counter.  So the counter has a cache line of its own.
+    alignas(64) mutable core::Atomic<std::uint64_t> next_range_;
 };
 
 }  // namespace detail
