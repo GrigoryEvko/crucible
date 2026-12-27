@@ -96,11 +96,11 @@ void set_lane(Lanes& lanes, std::size_t axis, int64_t value) {
 // A key of a view that mixes each of its numbers in a step of its own.  So two
 // views with two keys are different.
 [[nodiscard]] uint64_t identity_of(StridedView const& view) {
-    uint64_t state = ::foundation::reflect::combine_ids(view.rank, static_cast<uint64_t>(view.offset));
+    uint64_t state = ::foundation::reflect::combine_ids(view.rank, ::fixy::bit_cast<uint64_t>(view.offset));
     state = ::foundation::reflect::combine_ids(state, uint64_t{view.source.bits()});
     for (std::size_t axis = 0; axis < view.rank; ++axis) {
-        state = ::foundation::reflect::combine_ids(state, static_cast<uint64_t>(lane_of(view.sizes, axis)));
-        state = ::foundation::reflect::combine_ids(state, static_cast<uint64_t>(lane_of(view.strides, axis)));
+        state = ::foundation::reflect::combine_ids(state, ::fixy::bit_cast<uint64_t>(lane_of(view.sizes, axis)));
+        state = ::foundation::reflect::combine_ids(state, ::fixy::bit_cast<uint64_t>(lane_of(view.strides, axis)));
     }
     return state;
 }
