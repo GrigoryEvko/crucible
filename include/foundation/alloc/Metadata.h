@@ -355,15 +355,16 @@ protected:
 };
 
 // The door of the chunk source to the dirty chunks (the chunk states): the
-// proof of the census, the proof of a decommit, and the dirty link of a
-// chunk record for the stacks of the source.  Its three doors are protected,
-// and the chunk source of foundation/alloc/Window.h derives from it, so only
-// the release of a chunk makes a NoLiveSlots, only the purge makes a
-// PagesReturned, and only the stacks of a source link a record.
+// proof of the census, the proof of a decommit, the record of a chunk at rest,
+// and the dirty link of a chunk record for the stacks of the source.  Its four
+// doors are protected, and the chunk source of foundation/alloc/Window.h
+// derives from it, so only the release of a chunk makes a NoLiveSlots, only the
+// purge makes a PagesReturned, and only the stacks of a source link a record.
 class DirtyChunkDoor {
 protected:
     [[nodiscard]] static constexpr NoLiveSlots census_proof_(ChunkIndex chunk) noexcept;
     [[nodiscard]] static constexpr PagesReturned pages_proof_(ChunkIndex chunk) noexcept;
+    [[nodiscard]] static constexpr auto record_at_rest_(ChunkIndex chunk) noexcept;
     [[nodiscard]] static consteval auto dirty_link_() noexcept;
 };
 
@@ -379,14 +380,15 @@ protected:
 // stays on the thread of its owner.
 //   A chunk with no live slot goes from owned to dirty, with the proof
 // NoLiveSlots of the census of the chunk source.  A dirty chunk keeps its
-// committed pages and waits parked on the dirty stack of a node, and a
-// purge thread can take it, so the dirty state crosses threads.  The take of
-// a dirty chunk ends its life, and a heap starts a new one.
+// committed pages and waits parked on the stack of a node, and a purge thread
+// can change it there, so the dirty state crosses threads.  The take of a
+// dirty chunk ends its life, and a heap starts a new one.
 //   The purge gives the pages of a dirty chunk back to the kernel, with the
 // proof PagesReturned of the decommit, and the chunk goes from dirty to
-// purged.  A purged chunk keeps its range reserved and its pages read zero,
-// and it waits parked on the purged stack of a node.  Its take ends its
-// life too.
+// purged at its place on the stack.  A purged chunk keeps its range reserved
+// and its pages read zero.  Its take ends its life too.  The entry of the
+// chunk in the chunk map decides between a take and the purge of one chunk
+// (the chunks at rest of foundation/alloc/Purge.h).
 struct ChunkFree final {};
 struct[[= ::foundation::transfer::not_sendable{}]] ChunkOwned final {};
 struct[[= ::foundation::transfer::sendable{}]] ChunkDirty final {};
@@ -804,7 +806,22 @@ public:
         return ::foundation::core::Option<SlabBuilt>::some(SlabBuilt{
             chunk.index().raw() * kUnitsPerChunk + ::foundation::core::wrapping_narrow<std::uint32_t>(unit.raw())});
     }
+
+private:
+    friend class detail::DirtyChunkDoor;
+
+    // The record of a chunk at rest (foundation/alloc/Purge.h), for the thread that
+    // has the chunk.  A release has it from its owner, and a take has it from a stack.
+    // The purge has it from an acquire read of a dirty entry, which only a release of
+    // an owned chunk writes.  Each owned chunk has a built record.
+    [[nodiscard]] static constexpr ChunkBuilt chunk_at_rest_(ChunkIndex chunk) noexcept {
+        return ChunkBuilt{chunk.raw()};
+    }
 };
+
+constexpr auto detail::DirtyChunkDoor::record_at_rest_(ChunkIndex chunk) noexcept {
+    return ChunkVoucher::chunk_at_rest_(chunk);
+}
 
 // ── The slot of an offset ──────────────────────────────────────────────
 //

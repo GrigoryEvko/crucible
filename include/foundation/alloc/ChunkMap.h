@@ -8,7 +8,7 @@
 //   kExtentShift, kExtentBytes     an extent: 1 GiB, 512 chunks
 //   kChunksPerExtent               512.  The last chunk of an extent is its
 //                                  guard (the extent)
-//   HeapId                         the id of a heap, 1 to 65,534
+//   HeapId                         the id of a heap, 1 to 65,532
 //   UnitIndex                      a unit of a chunk
 //   ClaimedChunk                   a chunk that one claim took, linear until
 //                                  its start (the owned chunk)
@@ -96,9 +96,9 @@ struct HeapIdTag final {};
 using HeapId = ::foundation::core::Id<HeapIdTag, std::uint16_t>;
 
 // The count of the heaps of the heap table, host and device together.
-inline constexpr std::uint32_t kHeapCount = 65534;
+inline constexpr std::uint32_t kHeapCount = 65532;
 inline constexpr std::uint16_t kFirstHeapId = 1;
-inline constexpr std::uint16_t kLastHeapId = 65534;
+inline constexpr std::uint16_t kLastHeapId = 65532;
 
 // The slot of a heap in the heap table.  Slot S holds the heap of the id
 // S + 1.
@@ -112,10 +112,10 @@ using HeapSlot = ::foundation::core::Index<kHeapCount>;
 // foundation/alloc/OwnerMap.h).
 [[nodiscard]] constexpr ChunkOwner owner_entry_of(HeapId heap) noexcept { return ChunkOwner{heap.raw()}; }
 
-// The heap of an entry, or none for a chunk with no owner and for a chunk of
-// a span.
+// The heap of an entry, or none for a chunk with no owner, for a dirty chunk and
+// for a chunk of a span.
 [[nodiscard]] constexpr ::foundation::core::Option<HeapId> heap_of(ChunkOwner owner) noexcept {
-    if (owner == ChunkOwner::none || owner == ChunkOwner::span) return ::foundation::core::none;
+    if (owner == ChunkOwner::none || owner >= ChunkOwner::dirty_even) return ::foundation::core::none;
     return ::foundation::core::Option<HeapId>::some(HeapId{static_cast<std::uint16_t>(owner)});
 }
 

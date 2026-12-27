@@ -26,10 +26,11 @@
 // Owner entry
 //   The chunk map holds one ChunkOwner of 16 bits for each chunk of a window.
 //   Zero means no owner, so a map that the kernel gives as zero pages is a
-//   map of free chunks.  The value 0xFFFF means a chunk of a span.  Each
-//   other value is the id of the heap that owns the chunk.  One heap table
-//   gives the ids of the host heaps and of the device heaps, so an envelope
-//   of a host thread can name a heap of a device.
+//   map of free chunks.  The value 0xFFFF means a chunk of a span.  The two
+//   values before it mean a dirty chunk (the chunks at rest of
+//   foundation/alloc/Window.h).  Each other value is the id of the heap that
+//   owns the chunk.  One heap table gives the ids of the host heaps and of the
+//   device heaps, so an envelope of a host thread can name a heap of a device.
 //
 // Map read
 //   A BiasedChunkMap holds the address of the map less two bytes for each
@@ -45,7 +46,8 @@
 //
 //   One thread writes the entry of a chunk: the thread that takes or gives
 //   back the chunk, before it gives out a block of it, or after the last
-//   block of it ended.  The entry is an Atomic<ChunkOwner> cell of
+//   block of it ended.  Only a dirty entry has two writers, a take and the
+//   purge, and each of them swaps it.  The entry is an Atomic<ChunkOwner> cell of
 //   foundation/core/Atomic.h: the write is a release store, and owner_of is
 //   an acquire load.  A thread that frees a block got the block through a
 //   publish that happens after the write.  But the census of a heap reads
@@ -109,9 +111,13 @@ struct ChunkIndexTag final {};
 using ChunkIndex = ::foundation::core::Id<ChunkIndexTag, std::uint32_t>;
 
 // The entry of a chunk in the chunk map (the owner entry).  Each value
-// between none and span is the id of a heap.
+// between none and dirty_even is the id of a heap.
 enum class ChunkOwner : std::uint16_t {
     none = 0,
+    // A chunk that no heap owns and whose pages the purge can take: it went
+    // dirty in an even or in an odd epoch of the purge.
+    dirty_even = 0xFFFD,
+    dirty_odd = 0xFFFE,
     span = 0xFFFF,
 };
 

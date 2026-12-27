@@ -44,8 +44,8 @@
 //                                    of an entry)
 //   source.release_chunk(owned, node)
 //                                    gives an owned chunk with no live slot
-//                                    to the current dirty generation of the
-//                                    node, or live_slots (the dirty chunks)
+//                                    to the stack of the node as a dirty one,
+//                                    or live_slots (the dirty chunks)
 //   source.release_chunks(node, next)
 //                                    the same for each chunk of next(), with
 //                                    one push that keeps their order
@@ -57,10 +57,9 @@
 //   ChunkPurgeWriter<Owner>          the proof of the one purger of a source
 //                                    that Owner holds (the purge)
 //   source.purge_step(writer)        gives the pages of at most
-//                                    kPurgeRunsPerStep runs of the older
-//                                    dirty generation back to the kernel,
-//                                    and flips the epoch when that
-//                                    generation is empty (the purge)
+//                                    kChunkPurgeBytesPerStep of aged chunks
+//                                    back to the kernel, and flips the epoch
+//                                    at the end of its pass (the purge)
 //   WindowTableWriter<Owner>         the proof of the one writer of a window
 //                                    table that Owner holds (the writers of a
 //                                    table)
@@ -148,9 +147,9 @@
 //   section at the same time: the kernel gives it the same access two times,
 //   and the mappings stay merged.  Each word and each front rises only after
 //   its commit, with release, and a reader reads it with acquire, so each
-//   byte below a front that a thread reads is committed.  The dirty stacks give a chunk back
-//   to a node, and a later claim takes it before the claim index (the dirty
-//   chunks).
+//   byte below a front that a thread reads is committed.  The stacks of the
+//   chunks at rest give a chunk back to a node, and a later claim takes it
+//   before the claim index (the dirty chunks).
 //
 //   An atomic word does not move, and a Window moves out of the door that
 //   reserves it.  So a ChunkSource takes the Window by move and stays in its
@@ -190,7 +189,8 @@
 //   and the owner check of the owner heap give.  The take of a dirty chunk
 //   pops the chunk off a stack, and one pop gives each pushed record.  So
 //   only the thread that starts or takes a chunk, or the owner heap of the
-//   chunk, writes its entry.
+//   chunk, writes its entry.  The purge can swap a dirty entry too, and a take
+//   swaps it for that reason (the chunks at rest).
 //
 // Dirty chunks
 //   A heap gives a chunk with no live slot back with release_chunk.  The
@@ -198,54 +198,73 @@
 //   is the one writer of the slab records of its chunks, so no block of the
 //   chunk goes live between the census and the edge.  The entry of a dirty
 //   chunk names no heap, so a release of a block of the chunk finds no owner
-//   and reports the bad release.  The entry and the record change before the
-//   push, and the push stores with release, so a taker that pops with
-//   acquire reads them.  The dirty chunk keeps its committed pages, and its
-//   records stay built.  The take ends the dirty life and clears the built
-//   units, so the new owner builds the record of each unit again at the
-//   start of its slab.  A dirty chunk is poisoned for AddressSanitizer
-//   (foundation/os/Poison.h), as a span on a stack is, so a read of a block
-//   of it after the release dies with a report, and the take unpoisons it.
+//   and reports the bad release.  The record changes before the push, and the
+//   push stores with release, so a taker that pops with acquire reads it.  The
+//   dirty chunk keeps its committed pages, and its records stay built.  The
+//   take ends the dirty life and clears the built units, so the new owner
+//   builds the record of each unit again at the start of its slab.  A dirty
+//   chunk is poisoned for AddressSanitizer (foundation/os/Poison.h), as a span
+//   on a stack is, so a read of a block of it after the release dies with a
+//   report, and the take unpoisons it.
+//
+// Chunks at rest
+//   Each node has one stack of the chunks that no heap owns, dirty or purged.
+//   The purge changes a chunk at its place on the stack.  The table of its
+//   states, and who moves it from one state to the next one, are in
+//   foundation/alloc/Purge.h.  Each such move of the source is a function of
+//   that header.
+//
+//   A take that pops a chunk in the state purging does not wait.  It keeps the
+//   chunk, pops the next one, and then puts the first one back on top.  A step
+//   has at most kPurgeBatch chunks.  A take that passed over one more met the
+//   chunks of two steps, so it puts them back and starts again.  With no other
+//   chunk on the stack, the take gives none, and its caller claims a fresh one.
+//
+//   Only one take has a chunk of a step in its hand, whatever the count of the
+//   threads is.  So a source claims at most kPurgeBatch chunks more than it
+//   claims with no purge, while no take is in its call when a step ends.  Each
+//   such take keeps the chunks that it passed over until it returns, at most
+//   kPurgeBatch + 1.  They add to that number for each such take, so many
+//   threads that the scheduler stops there can add many chunks.
+//
 //   A fork keeps the stacks: each push and each pop is one compare-and-swap,
 //   so a child sees each record on a stack or off it, and a pop of a thread
-//   that the fork left gives a chunk to no heap of the child.  A purge that
-//   the fork stopped leaves its word set in the child, with the fork epoch of
-//   the parent (foundation/os/Fork.h), so the first step of the child takes
-//   its place.  The chunks that the step of that purge held are on no stack, as a
-//   pop of a thread that the fork left gives a chunk to no heap.
+//   that the fork left gives a chunk to no heap of the child.  A step that the
+//   fork stopped leaves its word set in the child, with the fork epoch of the
+//   parent (foundation/os/Fork.h), so the first step of the child takes its
+//   place.  A take of the child that pops a chunk of that step finds no step of
+//   its own process, and it takes the chunk as a dirty one.
 //
 // Purge
-//   The decay reads no clock: the dirty chunks of a node are in two
-//   generations, and the parity of an epoch names the current one.  A
-//   release pushes onto the current generation and stamps the epoch in the
-//   record.  The steps of purge_step empty the older generation of each
-//   node, and the step that finds it empty raises the epoch, so the current
-//   generation becomes the older one.  So each chunk that a purge gives back
-//   went dirty before the last flip.  One step gives back at most
-//   kPurgeRunsPerStep runs, so a caller such as the publish stage of the
-//   background thread spends a bounded time in one call, and the older
-//   generation keeps the rest for the next step.  When the caller flips once each decay time D, a purged chunk
-//   was dirty at least D and at most 2D.  A release that read the epoch just
-//   before a flip pushes onto the generation that the flip makes older, so it
-//   still waits a whole period.  Only a release that the scheduler holds
-//   across two flips can go back early, and that costs only its pages.
-//   The purge sorts each batch by the index of its chunks, and each run of
-//   adjacent chunks goes back with one madvise.  The guard chunk of each
-//   extent is never dirty, so a run lies inside one extent, and the part of
-//   the range of that extent costs no call.  A purged chunk stays poisoned
-//   for AddressSanitizer until its take.  Each purge takes a ChunkPurgeWriter,
-//   the proof of the one purger of the source that only its owner makes.
-//   A purge keeps the order of the takes of a node: the chunks that a take gives
-//   from the current generation, then from the older one, then from the purged
-//   stack.  So a heap that takes a chunk after a purge gets the chunk that it would
-//   get with no purge.  Three cases change the order, and the source counts each one:
-//     takes_beside_a_step   a take while a step of the purge holds chunks
-//     carried_steps         an older generation that takes more than one step
-//     refused_decommits     a refused decommit, whose chunks go onto the current
-//                           generation
-//   The effect of such a case is that the later blocks of a heap have other
-//   addresses.  No other result changes: no block is lost, no byte of a live block
-//   changes, and the memory that a heap holds stays the same.
+//   The decay reads no clock.  The steps of purge_step pass over the entries of
+//   the claimed chunks in the order of their index, and they give the pages of
+//   each aged chunk back.  The step that reaches the last claimed chunk raises
+//   the epoch, so each dirty chunk is then an aged one, and the next pass starts
+//   at the first chunk.  So each chunk that a purge gives back went dirty before
+//   the last flip.  When the caller flips once each decay time D, a purged chunk
+//   was dirty at least D and at most 2D.  A release that read the epoch before a
+//   flip and stores its entry after it stores an aged one.  So that chunk can go
+//   back before D passed, which costs only its pages.
+//
+//   One step gives back at most kChunkPurgeBytesPerStep, and it reads at most
+//   kPurgeScanPerStep entries.  So a caller such as the publish stage of the
+//   background thread spends a bounded time in one call.  The next step goes on
+//   at the entry where this one stopped.  A chunk that goes dirty in the middle
+//   of a pass has the parity of the epoch, so the pass leaves it for the next
+//   one.  A chunk that a claim takes in that time is at the end of the entries,
+//   and the pass reads it too.
+//
+//   The runs of adjacent chunks of a step go back with one madvise each.  The
+//   guard chunk of each extent is never dirty, so a run lies inside one extent,
+//   and the part of the range of that extent costs no call.  A purged chunk stays
+//   poisoned for AddressSanitizer until its take.  Each purge takes a
+//   ChunkPurgeWriter, the proof of the one purger of the source that only its
+//   owner makes.
+//
+//   A purge keeps the order of the takes of a node.  Only a take that passes over
+//   a chunk of a running step gives a different chunk, and takes_beside_a_step
+//   counts it.  The later blocks of a heap then have other addresses, and no
+//   other result changes.
 //
 // The thread that reserves a Window owns the reservations: the init of the
 // root, or a test.  The door issues each call through the page source of
@@ -267,6 +286,7 @@
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Immortal.h>
+#include <foundation/core/List.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
@@ -308,13 +328,17 @@ enum class ChunkRelease : std::uint8_t {
     live_slots,
 };
 
-// The most dirty chunks of one node that one batch of a purge holds (the
-// purge).
-inline constexpr std::size_t kPurgeBatch = 64;
+// The most bytes of chunks that one step of a purge gives back (the purge).  The time of a
+// decommit grows with the bytes, and the thread of the purger does nothing else in that time:
+// about 4 ms for this bound.  A run of adjacent chunks costs one system call for each step, so a
+// smaller bound makes more calls and gives no byte back sooner.
+inline constexpr ::foundation::core::ByteCount kChunkPurgeBytesPerStep{std::size_t{32} << 20};
 
-// The most runs that one step of a purge gives back, one madvise and one
-// shootdown of the TLB for each (the purge).
-inline constexpr std::size_t kPurgeRunsPerStep = 32;
+// The most chunks that one step of a purge has in the state purging (the chunks at rest).
+inline constexpr std::size_t kPurgeBatch = kChunkPurgeBytesPerStep.raw() / kChunkBytes;
+
+// The most entries of the chunk map that one step of a purge reads: the chunks of 16 GiB.
+inline constexpr std::uint32_t kPurgeScanPerStep = std::uint32_t{1} << 13;
 
 // The largest count of the characters of the text of a WindowDiagnostic.
 inline constexpr std::size_t kWindowDiagnosticBytes = 384;
@@ -389,6 +413,10 @@ private:
     // process.  Complexity: O(1), one store.
     void write_owner_(ChunkIndex chunk, ChunkOwner owner) noexcept;
 
+    // The entry of a chunk, for the chunks at rest.  The chunk source is its one
+    // caller.  A chunk past the window ends the process.  Complexity: O(1).
+    [[nodiscard]] ::foundation::core::Atomic<ChunkOwner>& entry_of_(ChunkIndex chunk) noexcept;
+
     ::foundation::os::Reservation window_;
     ::foundation::os::Reservation region_;
     MetadataLayout layout_;
@@ -420,7 +448,7 @@ private:
 //   release_chunk, release_chunks, take_dirty_chunk
 //                            write the owner of one built record and one
 //                            entry of the chunk map, and link one record
-//                            on a dirty stack of the source, or off it
+//                            on a stack of the source, or off it
 //   return_pages             gives the frames of free pages of an owned chunk
 //                            back with MADV_DONTNEED.  Each page stays mapped
 //                            with its access and reads zero, and its proof
@@ -531,14 +559,14 @@ public:
     // and one release store into the map.
     void set_owner(OwnedChunk chunk, ChunkOwner owner) noexcept;
 
-    // Gives an owned chunk with no live slot back to the current dirty
-    // generation of the node (the dirty chunks).  The census reads the
-    // records of the chunk: each built slab holds each of its slots free, or
-    // each unit of a chunk of large runs is free.  Then the entry of the
-    // chunk in the map and the owner of its record name no heap, the record
-    // takes the epoch as its decay stamp, the life of the chunk goes from
-    // owned to dirty with the proof of the census, and the dirty lease parks
-    // on the stack.  A chunk with a live slot stays owned, and the door gives
+    // Gives an owned chunk with no live slot back to the stack of the node as a
+    // dirty one (the dirty chunks).  The census reads the records of the
+    // chunk: each built slab holds each of its slots free, or each unit of a
+    // chunk of large runs is free.  Then the owner of its record names no
+    // heap, the record takes the epoch as its decay stamp, the life of the
+    // chunk goes from owned to dirty with the proof of the census, the entry
+    // in the map takes the parity of the epoch, and the dirty lease parks on
+    // the stack.  A chunk with a live slot stays owned, and the door gives
     // live_slots.  Only the owner heap holds the OwnedChunk, so only that heap
     // calls it, on its own thread, after it took each slab of the chunk out
     // of its slab heaps.  Complexity: O(kUnitsPerChunk) reads of the slab
@@ -560,7 +588,7 @@ public:
             { next() } noexcept -> std::same_as<::foundation::core::Option<OwnedChunk>>;
         }
     void release_chunks(::foundation::os::NumaNodeId node, Next next) noexcept {
-        std::uint32_t const epoch = dirty_epoch_.load_acquire();
+        std::uint32_t const epoch = rest_words_.epoch();
         ::foundation::core::Option<ChunkBuilt> first = ::foundation::core::none;
         ::foundation::core::Option<ChunkBuilt> last = ::foundation::core::none;
         for (;;) {
@@ -575,63 +603,55 @@ public:
             last = ::foundation::core::Option<ChunkBuilt>::some(built);
         }
         if (first.is_none()) return;
-        dirty_generation_(epoch).push_chain(
+        chunks_at_rest_.push_chain(
             chunk_records_.view(), node,
             static_cast<::foundation::core::Option<ChunkBuilt>&&>(first).expect("the test above found a chunk"),
             static_cast<::foundation::core::Option<ChunkBuilt>&&>(last).expect("the first chunk of a chain set both"));
     }
 
     // A dirty or purged chunk of the node, as a chunk of a new life that the
-    // owner owns, or none when the node holds none (the dirty chunks).  The
-    // order: the current dirty generation, the older one, then the purged
-    // stack, so a warm chunk goes first.  The take ends the life of the
-    // chunk, which steps the generation of the record, clears the built
+    // owner owns, or none when the node holds none but the chunks of a running
+    // step of the purge (the chunks at rest).  The last released chunk goes
+    // first, so a warm chunk goes before a purged one.  The take ends the life
+    // of the chunk, which steps the generation of the record, clears the built
     // units, the role and the unit map of the record, starts the owned life
     // of the owner, and writes the owner into the record and the map.  The
     // pages of a dirty chunk hold what the last owner wrote, and the pages of
-    // a purged chunk read zero.  The owner names a heap.  Complexity: at most
-    // three pops, two compare-and-swaps of the state word, and three stores.
+    // a purged chunk read zero.  The owner names a heap.  Complexity: one pop,
+    // the swap of the entry of a dirty chunk, two compare-and-swaps of the state
+    // word, and three stores, and one pop and one push for each chunk of a step.
     [[nodiscard]] ::foundation::core::Option<OwnedChunk> take_dirty_chunk(::foundation::os::NumaNodeId node,
                                                                           ChunkOwner owner) noexcept;
 
     // The same from the first other node that holds one, in the order of the
-    // nodes.  Complexity: O(kMaxNumaNodes) pops for each of the three stacks.
+    // nodes.  Complexity: O(kMaxNumaNodes) pops.
     [[nodiscard]] ::foundation::core::Option<OwnedChunk>
     take_dirty_chunk_of_other_node(::foundation::os::NumaNodeId node, ChunkOwner owner) noexcept;
 
-    // One step of the purge of the older dirty generation of each node (the
-    // purge).  Each chunk of the older generation went dirty before the last
-    // flip.  The step pops the older generation of a node in batches of
-    // kPurgeBatch, each in the order of the index of its chunks.  Each run of
-    // adjacent chunks goes back with one madvise(MADV_DONTNEED) of a part of
-    // the range of its extent, which Reservation::part_of makes with no call.
-    // Each chunk of a run that the kernel took goes from dirty to purged with
-    // the proof of the decommit, onto the purged stack of its node.  A
-    // refused run, or a run whose extent holds no range yet, keeps each chunk
-    // dirty on the current generation, and the census counts it.  Each chunk
-    // of a refused run takes the epoch as its stamp and one more refusal
+    // One step of the purge of the aged chunks (the purge).  The step swaps the
+    // entries of at most kPurgeBatch aged chunks.  Each run of adjacent ones
+    // goes back with one madvise(MADV_DONTNEED) of a part of the range of its
+    // extent, which Reservation::part_of makes with no call.  Each chunk of a
+    // run that the kernel took goes from dirty to purged with the proof of the
+    // decommit.  A refused run, or a run whose extent holds no range yet, keeps
+    // each chunk dirty in the epoch, and the census counts it.  Each chunk of a
+    // refused run takes the epoch as its stamp and one more refusal
     // (PurgeRefusals of foundation/alloc/Metadata.h), and the source counts
-    // the run in refused_decommits.  A later step skips a chunk with r
-    // refusals onto the current generation, with no call, until 2^(r - 1)
-    // flips passed since its stamp, and the census counts it as deferred.  So
-    // a kernel that refuses each decommit, such as under mlockall, costs one
-    // call for each chunk in a doubling period, up to 32 periods.  A take and
-    // a purged chunk start with no refusal.
-    //   The step gives back at most kPurgeRunsPerStep runs.  When it spends
-    // that bound, it puts the rest of its batch back onto the older
-    // generation and gives carried, and the epoch stays.  When the older
-    // generation of each node is empty, the step flips the epoch, so the
-    // current generation becomes the older one, and gives flipped.  So no
-    // popped chunk leaves both generations and the purged stack.
-    //   A purge changes which pages are resident, and in the three cases of the
-    // comment at the top of this file the order of the takes.  It changes no value
-    // that a caller reads: a dirty chunk holds no live block, and its take gives a
-    // new life in each case.
+    // the run in refused_decommits.  A later step leaves a chunk with r
+    // refusals dirty in its epoch, with no call, until 2^(r - 1) flips passed
+    // since its stamp, and the census counts it as deferred.  So a kernel that
+    // refuses each decommit, such as under mlockall, costs one call for each
+    // run in a doubling period, up to 32 periods.  A take and a purged chunk
+    // start with no refusal.
+    //   A step that stops before the last claimed chunk gives carried, and the
+    // epoch stays.  The step that reaches it flips the epoch and gives flipped.
+    //   A purge changes which pages are resident, and it changes no value that a
+    // caller reads: a dirty chunk holds no live block, and its take gives a new
+    // life in each case.
     // One step runs at a time: the writer proves the one purger of the
     // source.  A second step at the same time still ends the process, as a
     // check of the owner that made the proof.  Complexity: at most
-    // kPurgeRunsPerStep madvise calls, O(kPurgeRunsPerStep * kPurgeBatch)
-    // moves of the batches, and O(kMaxNumaNodes) pops of empty stacks.
+    // kPurgeBatch madvise calls and kPurgeScanPerStep loads.
     template <class Owner>
     [[nodiscard]] PurgeStep purge_step(ChunkPurgeWriter<Owner> const& /*writer*/) noexcept {
         return purge_step_();
@@ -639,7 +659,7 @@ public:
 
     // The count of the flips of the purge, modulo 2^32 (the purge).  Two reads that
     // differ have a flip between them.  One acquire load.
-    [[nodiscard]] std::uint32_t purge_epoch() const noexcept { return dirty_epoch_.load_acquire(); }
+    [[nodiscard]] std::uint32_t purge_epoch() const noexcept { return rest_words_.epoch(); }
 
     // The decommits of runs that the kernel refused in the life of the source
     // (the back-off of the purge).  One acquire load.
@@ -647,15 +667,14 @@ public:
         return ::foundation::core::ElementCount{std::size_t{refused_decommits_.load_acquire()}};
     }
 
-    // The steps of the purge that spent their bound and left a rest for a later
-    // step, in the life of the source (the purge).  One acquire load.
+    // The steps of the purge that stopped before the last claimed chunk, in the life
+    // of the source (the purge).  One acquire load.
     [[nodiscard]] ::foundation::core::ElementCount carried_steps() const noexcept {
         return ::foundation::core::ElementCount{std::size_t{carried_steps_.load_acquire()}};
     }
 
-    // The takes of a dirty chunk that found a step of the purge in progress at their
-    // start, in the life of the source (the purge).  A step that starts in the
-    // middle of a take is not in the count.  One acquire load.
+    // The takes that passed over a chunk of a running step of the purge, in the life of
+    // the source (the chunks at rest).  One acquire load.
     [[nodiscard]] ::foundation::core::ElementCount takes_beside_a_step() const noexcept {
         return ::foundation::core::ElementCount{std::size_t{takes_beside_a_step_.load_acquire()}};
     }
@@ -663,11 +682,28 @@ public:
 private:
     friend class ChunkSourceTestingDoor;
 
-    // The stack that a take pops (the dirty chunks): a dirty generation or
-    // the purged stack.
-    enum class StackKind : std::uint8_t {
-        dirty,
-        purged,
+    // The record of one chunk of the source for the functions of the chunks at rest
+    // of foundation/alloc/Purge.h, for the time of one call.  The object names a
+    // chunk that no heap started too, because the purge reads the entry of each
+    // chunk first.  A function reads the record, so its caller has the chunk.
+    // src/foundation/alloc/Window.cpp holds the bodies, and only that file calls
+    // them.
+    class ChunkAtRest final {
+    public:
+        ChunkAtRest(ChunkSource& source, ChunkIndex chunk) noexcept;
+        [[nodiscard]] bool is_dirty() const noexcept;
+        [[nodiscard]] bool is_purged() const noexcept;
+        void become_dirty(std::uint32_t epoch) const noexcept;
+        void become_purged() const noexcept;
+        void note_refusal(std::uint32_t epoch) const noexcept;
+        [[nodiscard]] bool is_backing_off(std::uint32_t epoch) const noexcept;
+
+    private:
+        [[nodiscard]] ChunkBuilt built_() const noexcept { return record_at_rest_(chunk_); }
+
+        ChunkSource& source_;
+        ChunkView view_;
+        ChunkIndex chunk_;
     };
 
     // The reservation of the window, for the test door of a refused decommit
@@ -684,13 +720,9 @@ private:
     // rule of the dirty chunks).
     [[nodiscard]] static std::uint64_t purge_mark_() noexcept;
 
-    // Counts a take of a dirty chunk that starts while a step of this process runs
-    // (takes_beside_a_step).  Complexity: O(1), one load with no step.
-    void count_take_beside_a_step_() noexcept;
-
     // Stores the word of a step of this process, as a step that runs, for the
     // test door of a purge that a fork stopped (ChunkSourceTestingDoor).
-    void mark_purge_running_() noexcept { purging_.store_release(purge_mark_()); }
+    void mark_purge_running_() noexcept { static_cast<void>(rest_words_.try_begin_step(purge_mark_())); }
 
     // Commits the extent of the chunk, the record of the chunk and the records
     // of its units, or gives the part that the kernel refused (the commits).
@@ -717,45 +749,15 @@ private:
     void mark_extent_claimed_(ChunkIndex chunk) noexcept;
     void free_extent_claim_(ChunkIndex chunk) noexcept;
 
-    // How one batch of a purge ended (the purge).
-    enum class BatchEnd : std::uint8_t {
-        // The pop found the older generation of the node empty.
-        emptied,
-        // The batch was full, so the generation can hold more.
-        full,
-        // The bound of runs ran out, and the rest of the batch went back onto
-        // the older generation.
-        bound_spent,
-    };
-
     // The body of purge_step (the purge).
     [[nodiscard]] PurgeStep purge_step_() noexcept;
 
-    // The dirty generation of the parity of the epoch (the purge).
-    [[nodiscard]] NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& dirty_generation_(std::uint32_t epoch) noexcept;
+    // The chunks of one step in the state purging, in the order of their index.
+    using PurgeBatch = ::foundation::core::FixedList<ChunkIndex, kPurgeBatch>;
 
-    // The chunks of one node that a step purged, as a chain in the order of the
-    // takes (the purge).  Each chunk of it is on no stack until the push.
-    struct PurgedChain final {
-        ::foundation::core::Option<ChunkBuilt> first = ::foundation::core::none;
-        ::foundation::core::Option<ChunkBuilt> last = ::foundation::core::none;
-    };
-
-    // Where a chunk of a batch goes: back onto the older generation, onto the
-    // current one, or into the chain of the purged chunks (the purge).
-    enum class BatchPlace : std::uint8_t {
-        older,
-        current,
-        purged,
-    };
-
-    // One batch of the older generation of the node at the epoch, with at
-    // most runs_left runs, each of which it takes from runs_left (the purge).  The
-    // purged chunks go to the end of the chain.
-    [[nodiscard]] BatchEnd purge_batch_(NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& older,
-                                        NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& current,
-                                        ::foundation::os::NumaNodeId node, std::uint32_t epoch, PurgeCensus& census,
-                                        std::size_t& runs_left, PurgedChain& chain) noexcept;
+    // Gives the pages of the batch back, with one call for each run of adjacent
+    // chunks, and ends the state purging of each chunk (the purge).
+    void purge_batch_(PurgeBatch const& batch, std::uint32_t epoch, PurgeCensus& census) noexcept;
 
     // The pages of a range of the window given back, which starts at the offset
     // from the first byte of the chunk and stays in its extent: one madvise of a
@@ -764,28 +766,32 @@ private:
     [[nodiscard]] bool decommit_range_(ChunkIndex chunk, ::foundation::core::ByteCount offset,
                                        ::foundation::core::ByteCount bytes) noexcept;
 
-    // A chunk of the node, or of the first other node, from one stack of the
-    // kind, as a new life of the owner.
-    [[nodiscard]] ::foundation::core::Option<OwnedChunk>
-    take_from_(NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& stack, StackKind kind,
-               ::foundation::os::NumaNodeId node, ChunkOwner owner) noexcept;
-    [[nodiscard]] ::foundation::core::Option<OwnedChunk>
-    take_from_other_(NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>& stack, StackKind kind,
-                     ::foundation::os::NumaNodeId node, ChunkOwner owner) noexcept;
+    // try_take_rest of foundation/alloc/Purge.h for a chunk that the caller popped.
+    [[nodiscard]] ::foundation::core::Option<RestKind> try_take_popped_(ChunkBuilt chunk) noexcept;
+
+    // The take of a chunk of the node after the first pop met a chunk of a running step
+    // (the chunks at rest).  Each chunk that the take passed over goes back onto the
+    // stack.  Gives none only when a pop found the stack empty.  Complexity: at most
+    // kPurgeBatch + 1 pops and pushes, and as many again for each step that ends
+    // during the take.  A child of a fork that meets a chunk of a step of its parent
+    // can go on until its own running step ends.
+    using PassedChunks = ::foundation::core::FixedList<ChunkBuilt, kPurgeBatch + 1>;
+    [[nodiscard, gnu::cold, gnu::noinline]] ::foundation::core::Option<OwnedChunk>
+    take_past_a_step_(ChunkBuilt first, ::foundation::os::NumaNodeId node, ChunkOwner owner) noexcept;
 
     // True when no slot of the chunk holds a live block (the census of
     // release_chunk).  Complexity: O(kUnitsPerChunk) reads.
     [[nodiscard]] bool holds_no_live_slot_(ChunkMeta const& meta, ChunkBuilt chunk) const noexcept;
 
     // The steps of a release before the push: the census, the owner none in
-    // the record and in the map, the decay stamp of the epoch, and the edge
-    // from owned to dirty.  Gives the record, which is on no stack, or
-    // live_slots for a chunk that stays owned (the dirty chunks).
+    // the record, the decay stamp of the epoch, the edge from owned to dirty,
+    // and the dirty entry of the epoch.  Gives the record, which is on no
+    // stack, or live_slots for a chunk that stays owned (the dirty chunks).
     [[nodiscard]] ::foundation::core::Result<ChunkBuilt, ChunkRelease> end_owned_life_(OwnedChunk chunk,
                                                                                        std::uint32_t epoch) noexcept;
 
-    // The new life of a chunk that a stack of the kind gave, for the owner.
-    [[nodiscard]] OwnedChunk restart_chunk_(ChunkBuilt chunk, StackKind kind, ChunkOwner owner) noexcept;
+    // The new life of a chunk that a take got, for the owner.
+    [[nodiscard]] OwnedChunk restart_chunk_(ChunkBuilt chunk, RestKind kind, ChunkOwner owner) noexcept;
 
     // The committed range of the extent of the chunk, when the committed bit
     // of the extent is set, or none (the chunk source).  Complexity: one
@@ -812,24 +818,20 @@ private:
     RecordTable<SlabMeta, SlabRecordTag> const slab_records_;
     // The index of the first chunk that no claim took.
     ::foundation::core::Atomic<std::uint32_t> next_chunk_{0};
-    // The two dirty generations of each node and the purged chunks of each
-    // node, linked through the dirty link of their records: a record is on
-    // one stack at most (the dirty chunks).  The parity of the epoch names
-    // the current generation.  A release reads the epoch with acquire and
-    // pushes onto the current generation.  The purge empties the older one
-    // and then raises the epoch.
-    NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()> dirty_even_{};
-    NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()> dirty_odd_{};
-    NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()> purged_chunks_{};
-    ::foundation::core::Atomic<std::uint32_t> dirty_epoch_{0};
-    // Zero while no step of a purge runs, else the fork epoch of the process
-    // of the step plus one (the purge and the fork rule of the dirty chunks).
-    ::foundation::core::Atomic<std::uint64_t> purging_{0};
+    // The chunks at rest of each node, linked through the dirty link of their
+    // records (the chunks at rest).
+    NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()> chunks_at_rest_{};
+    // The epoch of the purge and the word of its running step: the fork epoch of the
+    // process of the step plus one, or zero (the chunks at rest).
+    RestWords rest_words_{};
+    // The chunk whose entry the next step reads first.  Only the purger reads and
+    // writes it.
+    std::uint32_t purge_cursor_ = 0;
     // The decommits of runs that the kernel refused in the life of the
     // source.  The purger is the one writer.
     ::foundation::core::Atomic<std::uint64_t> refused_decommits_{0};
-    // The steps that left a rest, whose one writer is the purger, and the takes that
-    // found a step in progress, which each taker counts (the purge).
+    // The steps that stopped in the middle of a pass, whose one writer is the purger,
+    // and the takes that passed over a chunk of a step, which each taker counts.
     ::foundation::core::Atomic<std::uint64_t> carried_steps_{0};
     ::foundation::core::Atomic<std::uint64_t> takes_beside_a_step_{0};
 };

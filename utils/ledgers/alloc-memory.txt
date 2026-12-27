@@ -104,7 +104,7 @@ rule alloc-memory
 - | memory.held-0s | 277106688 | small-first/64KiB/256MiB/1t | the measure of the landing gate
 - | memory.held-0s | 539250688 | small-last/4MiB/256MiB/1t | the measure of the landing gate
 - | memory.held-0s | 275005440 | small-last/64KiB/256MiB/1t | the measure of the landing gate
-- | memory.held-0s | 94208 | start-root/16B/16B/1t | the measure of the landing gate
+- | memory.held-0s | 90112 | start-root/16B/16B/1t | the measure of the landing gate
 - | memory.held-0s | 535056384 | survivors/4MiB/256MiB/1t | the measure of the landing gate
 - | memory.held-0s | 535564288 | survivors/64KiB/256MiB/1t | the measure of the landing gate
 - | memory.held-0s | 268967936 | three-sizes/16KiB/256MiB/1t | the measure of the landing gate
@@ -314,7 +314,7 @@ rule alloc-memory
 - | memory.peak | 277106688 | small-first/64KiB/256MiB/1t | the measure of the landing gate
 - | memory.peak | 539250688 | small-last/4MiB/256MiB/1t | the measure of the landing gate
 - | memory.peak | 275005440 | small-last/64KiB/256MiB/1t | the measure of the landing gate
-- | memory.peak | 94208 | start-root/16B/16B/1t | the measure of the landing gate
+- | memory.peak | 90112 | start-root/16B/16B/1t | the measure of the landing gate
 - | memory.peak | 535056384 | survivors/4MiB/256MiB/1t | the measure of the landing gate
 - | memory.peak | 535564288 | survivors/64KiB/256MiB/1t | the measure of the landing gate
 - | memory.peak | 268967936 | three-sizes/16KiB/256MiB/1t | the measure of the landing gate

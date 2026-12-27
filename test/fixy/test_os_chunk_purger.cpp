@@ -21,8 +21,9 @@
 //   - A trim purges both generations with no reading, and keeps the period.
 //   - The time to the next step is zero before the first call, the rest of
 //     the decay time after it, and the whole decay time for a kept reading.
-//   - A generation of the host with more runs than one bound takes carried
-//     steps of a full bound each, with no wait between them, up to its flip.
+//   - A generation of the host with more chunks than one step takes needs
+//     carried steps, each with the chunks of a full step and no wait between
+//     them, up to its flip.
 //   - The free spans of the process and the chunks flip in one step, also when the
 //     spans take more steps than the chunks.
 //   - The purger in the frame of a call takes a step with no look at the
@@ -256,31 +257,31 @@ void next_step_waits_out_the_decay(TestRunnerCtx const& test) {
 }
 
 // A long generation of the host takes bounded steps.  The host holds two
-// bounds of runs and one run more, so at least two steps carry a full bound,
+// full steps of chunks and one chunk more, so at least two steps carry a rest,
 // and the steps that follow reach the flip.
 void long_generation_carries_its_steps(TestRunnerCtx const& test) {
-    std::uint32_t const runs = ::foundation::core::narrow<std::uint32_t>(2 * ::foundation::alloc::kPurgeRunsPerStep + 1)
-                                   .expect("two bounds of runs fit a count of 32 bits");
-    ::foundation::heap::RootTesting::release_host_chunks(::foundation::effects::testing::test(), runs);
+    std::uint32_t const released = ::foundation::core::narrow<std::uint32_t>(2 * ::foundation::alloc::kPurgeBatch + 1)
+                                       .expect("the chunks of two steps fit a count of 32 bits");
+    ::foundation::heap::RootTesting::release_host_chunks(::foundation::effects::testing::test(), released);
     auto const reader = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(test);
     ::fixy::Box<pages::HostChunkPurger> purger = mint_or_end(test, kNoDecay);
     CRUCIBLE_TEST_ASSERT(test, purger->purge(test, read_now(test, reader)).is_none());
     std::size_t carried_steps = 0;
-    std::size_t total_runs = 0;
+    std::size_t total_chunks = 0;
     std::uint32_t flips = 0;
     while (flips < 2) {
         ::foundation::alloc::PurgeStep const step =
             purger->purge(test, read_now(test, reader)).expect("a decay of zero takes a step at each call");
-        total_runs += step.census.runs.raw();
+        total_chunks += step.census.purged_chunks.raw();
         if (step.progress == ::foundation::alloc::PurgeProgress::carried) {
             ++carried_steps;
-            CRUCIBLE_TEST_ASSERT(test, step.census.runs.raw() == ::foundation::alloc::kPurgeRunsPerStep);
+            CRUCIBLE_TEST_ASSERT(test, step.census.purged_chunks.raw() == ::foundation::alloc::kPurgeBatch);
             CRUCIBLE_TEST_ASSERT(test, purger->time_to_next_step(read_now(test, reader)).raw() == 0);
         } else {
             ++flips;
         }
     }
-    CRUCIBLE_TEST_ASSERT(test, carried_steps >= 2 && total_runs >= runs);
+    CRUCIBLE_TEST_ASSERT(test, carried_steps >= 2 && total_chunks >= released);
     pass(test, "  long_generation_carries_its_steps: PASSED\n");
 }
 

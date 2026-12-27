@@ -84,8 +84,9 @@
 //   the metadata region of each window (the decision of 2026-11-20): one
 //   table and one id space hold the host heaps and the device heaps, with no
 //   change to the layout of a window.  Slot S holds the heap of the id S + 1,
-//   kHeapSlotBytes after slot S - 1, so the ids are 1 to 65,534, and the id
-//   0xFFFF stays the entry of a chunk of a span.  A guard of
+//   kHeapSlotBytes after slot S - 1, so the ids are 1 to 65,532, and the
+//   three values after them stay the entries of a dirty chunk and of a chunk
+//   of a span.  A guard of
 //   kHeapTableGuardBytes with no access lies before the first slot and after
 //   the last.  The init of the root reserves the table, and it commits
 //   nothing.
@@ -147,8 +148,8 @@
 //   it wrote the entry, so the entry is the fact of the build.
 //
 // Purge of the host
-//   The host source keeps the dirty chunks of each node in two generations,
-//   and a claim of a chunk takes a dirty chunk first (the dirty chunks of
+//   The dirty chunks of the host source have two generations, and a claim of a
+//   chunk takes a chunk at rest first (the chunks at rest of
 //   foundation/alloc/Window.h).  Each step of HostChunkPurge gives the pages
 //   of the older generation back to the kernel, in a bounded step.  The same steps
 //   purge the free spans, whose source has two generations of its own (the purge of

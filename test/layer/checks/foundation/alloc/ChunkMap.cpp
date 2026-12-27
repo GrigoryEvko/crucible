@@ -19,14 +19,17 @@ static_assert(kChunkBytes == kSlabChunkBytes);
 static_assert(kUnitsPerChunk == 32 && kSlabUnitBytes * kUnitsPerChunk == kChunkBytes);
 static_assert(kChunksPerExtent == 512 && kExtentBytes == kChunkBytes * kChunksPerExtent);
 
-// The ids of the heap table are 1 to 65,534, so no id is the entry of no
-// owner or of a span.
+// The ids of the heap table are 1 to 65,532, so no id is the entry of no
+// owner, of a dirty chunk or of a span.
 static_assert(heap_id_of(HeapSlot{::foundation::core::StaticIndex<0>{}}) == HeapId{1});
 static_assert(heap_id_of(HeapSlot{::foundation::core::StaticIndex<kHeapCount - 1>{}}) == HeapId{kLastHeapId});
 static_assert(owner_entry_of(HeapId{kFirstHeapId}) != ChunkOwner::none);
-static_assert(owner_entry_of(HeapId{kLastHeapId}) != ChunkOwner::span);
+static_assert(static_cast<std::uint16_t>(owner_entry_of(HeapId{kLastHeapId})) + 1
+              == static_cast<std::uint16_t>(ChunkOwner::dirty_even));
 static_assert(heap_of(ChunkOwner::none).is_none());
+static_assert(heap_of(ChunkOwner::dirty_even).is_none() && heap_of(ChunkOwner::dirty_odd).is_none());
 static_assert(heap_of(ChunkOwner::span).is_none());
+static_assert(heap_of(owner_entry_of(HeapId{kLastHeapId})).value_or(HeapId{1}) == HeapId{kLastHeapId});
 static_assert(heap_of(owner_entry_of(HeapId{7})).value_or(HeapId{1}) == HeapId{7});
 
 // An owned chunk is one word of 32 bits that no class makes from an index or

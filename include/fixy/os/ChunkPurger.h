@@ -23,11 +23,11 @@
 //                    for a caller that parks until then
 //
 // Decay
-//   The host source reads no clock.  It keeps the dirty chunks of each node
-//   in two generations, and the steps of a purge empty the older one and then
-//   flip them (purge_step of foundation/alloc/Window.h).  The span source keeps
-//   its free spans in the same way, and it flips in the same call.  One step gives
-//   back at most kPurgeRunsPerStep runs of chunks and kSpanPurgeBytesPerStep bytes of
+//   The host source reads no clock.  Its dirty chunks have two generations, and the
+//   steps of a purge give the pages of the older one back and then flip them
+//   (purge_step of foundation/alloc/Window.h).  The span source keeps its free spans
+//   in two generations too, and it flips in the same call.  One step gives back at
+//   most kChunkPurgeBytesPerStep bytes of chunks and kSpanPurgeBytesPerStep bytes of
 //   spans, so one call of purge takes a bounded time.  The purger starts a
 //   generation once for each decay time D: purge takes a step when D or more
 //   passed since the start of the period.  A step that spends its bound carries

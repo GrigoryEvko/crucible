@@ -3,7 +3,7 @@
 //
 //   - 66,560 threads of the thread door, 64 at a time, each take a block and
 //     free the block of a thread of the batch before, so most frees reach an
-//     orphan heap.  The table has 65,534 places, so a heap that each thread
+//     orphan heap.  The table has 65,532 places, so a heap that each thread
 //     keeps fills it.  The ThreadSanitizer build runs 1,024 of them.  The heap
 //     table takes at most 73 fresh slots for each node, and after the last
 //     join the count of the held heaps is the count before the run.

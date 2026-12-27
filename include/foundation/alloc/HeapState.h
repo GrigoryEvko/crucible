@@ -245,7 +245,7 @@
 //   each chunk with a live block, its slabs, its spare envelopes and its inbox.
 //   A remote free into it waits in the inbox for the next claim, which drains
 //   it.  So the heap table holds at most one heap for each live thread, and
-//   65,534 live threads, not 65,534 threads in the life of the process.
+//   65,532 live threads, not 65,532 threads in the life of the process.
 //
 //   An object of the thread can end after the detach, such as a thread_local
 //   object that is older than the claim.  A take or a release of its destructor

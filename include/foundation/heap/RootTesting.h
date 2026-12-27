@@ -44,7 +44,7 @@
 //   back before a heap needs a fresh envelope.
 //
 // Full heap table
-//   A live thread holds each heap of a full table, and no test starts 65,534
+//   A live thread holds each heap of a full table, and no test starts 65,532
 //   threads.  The door writes the count of the table into the count of the
 //   claimed slots, and a claim then finds no fresh slot.  It builds no slot, so
 //   no reader of a slot can run while the table reads full: a test fills the

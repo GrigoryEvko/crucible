@@ -8,6 +8,16 @@
 //   PurgeStep                the census of one step and its progress: the
 //                            flip of the epoch, or the rest carried to the
 //                            next step
+//   RestWords                the epoch and the word of the running step of a
+//                            chunk source
+//   rest_chunk(entry, chunk, epoch)
+//                            the release of a chunk that no heap owns any more
+//   try_take_rest(entry, chunk, words, process)
+//                            the take of a chunk that its caller popped
+//   try_start_purge(entry, chunk, epoch)
+//                            the start of the purge of an aged chunk
+//   end_purge(entry, chunk, epoch, is_returned)
+//                            its end, after the decommit
 //   ChunkPurgeWriter<Owner>  the proof of the one purger of a source that
 //                            Owner holds
 //   SpanPurgeWriter<Owner>   the same proof for a span source
@@ -17,6 +27,58 @@
 //                            source, which only the door reaches (the purge of
 //                            the host of foundation/alloc/Root.h)
 //
+// Chunks at rest
+//   Each node has one stack of the chunks that no heap owns, dirty or purged.
+//   The purge changes a chunk at its place on the stack, so a take gives the
+//   chunk that it would give with no purge: the last released one.  The entry
+//   of the chunk in the chunk map (foundation/alloc/OwnerMap.h) decides between
+//   a take and the purge.  A dirty entry names the parity of the epoch of its
+//   release.  The state of a chunk is its entry and the state word of its record:
+//
+//     state     entry                        record   place
+//     owned     the heap                     owned    its heap
+//     dirty     the parity of the epoch      dirty    on the stack
+//     aged      the other parity             dirty    on the stack
+//     purging   none                         dirty    on the stack
+//     purged    none                         purged   on the stack
+//     taken     none                         either   with the thread that popped it
+//
+//     move               who                       how
+//     owned to dirty     the owner heap            the edge of the record, a release
+//                                                  store of the entry, then the push
+//     dirty to aged      the purger                the flip of the epoch, and no write
+//                                                  to the chunk
+//     aged to purging    the purger                a swap of the entry, acquire and
+//                                                  release
+//     purging to purged  the purger                the edge of the record, after the
+//                                                  decommit
+//     purging to dirty   the purger                a release store of the entry, after
+//                                                  a refusal or in a back-off
+//     dirty to taken     the thread that popped    a swap of the entry, acquire and
+//     aged to taken                                release
+//     purged to taken    the thread that popped    an acquire load of the record
+//     taken to owned     the thread that popped    the two edges of the record, then a
+//                                                  release store of the entry
+//
+//   A swap of a dirty entry has one winner, so a chunk is with a take or with
+//   the purge and never with both.  Only the winner writes the record, until it
+//   stores the entry or takes the next edge.
+//
+//   A take that pops a chunk in the state purging does not wait: it gives none,
+//   and its caller goes on with a different chunk.
+//
+//   A fork in the middle of a step leaves a chunk with no entry and a dirty
+//   record in the child, and no thread of the child ends that step.  A take tells
+//   that chunk from one in a step of its own process by three facts.  No step of
+//   the process runs, the entry is none, and the epoch did not change since the
+//   first read.  Without the third fact, a chunk whose decommit the kernel refused
+//   could be in the next pass already, and the take would write pages that go
+//   back.  Within one epoch, a chunk that a step made dirty again is not aged, so
+//   no step takes it a second time.
+//
+// The programs of test/model/test_model_chunks_at_rest.cpp search these four
+// functions, and they weaken each order of this file.
+//
 // The header reads no type of the heap, so a purger includes it with no
 // header of the window or of the root.  This header is in the layer
 // F0_primitives of utils/rule-table.txt, and src/foundation/alloc/Root.cpp
@@ -24,8 +86,12 @@
 
 #include <foundation/NoObject.h>
 #include <foundation/SoleWriterProof.h>
+#include <foundation/alloc/OwnerMap.h>
+#include <foundation/core/Atomic.h>
+#include <foundation/core/Choice.h>
 #include <foundation/core/Quantity.h>
 
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 
@@ -63,11 +129,11 @@ struct PurgeCensus final {
 
 // The progress of one step of a purge (the purge).
 enum class PurgeProgress : std::uint8_t {
-    // The older generation of each node was empty at the end of the step, so
-    // the step flipped the epoch.
+    // No chunk of the older generation was left at the end of the step, so the
+    // step flipped the epoch.
     flipped,
-    // The step spent its bound of runs, and the older generation keeps the
-    // rest for the next step.  The epoch did not flip.
+    // The step spent its bound, and the rest of the older generation waits for
+    // the next step.  The epoch did not flip.
     carried,
 };
 
@@ -76,6 +142,136 @@ struct PurgeStep final {
     PurgeCensus census{};
     PurgeProgress progress{PurgeProgress::carried};
 };
+
+// The two words of a chunk source that its chunks at rest share (the chunks at
+// rest).  Each thread reads them, and only the purger writes them.
+class RestWords final {
+public:
+    constexpr RestWords() noexcept = default;
+    RestWords(RestWords const&) = delete("the words are one pair for a source, which many threads reach in place");
+    RestWords& operator=(RestWords const&) = delete("the words are one pair for a source");
+
+    // The count of the flips, modulo 2^32.  Its parity names the dirty entries of a
+    // release.  Two reads that differ have a flip between them.
+    [[nodiscard]] std::uint32_t epoch() const noexcept { return epoch_.load_acquire(); }
+
+    // True while a step of the process runs.  The process is a word that is not zero and
+    // that a child of a fork does not share with its parent.
+    [[nodiscard]] bool has_step_of(std::uint64_t process) const noexcept { return step_.load_acquire() == process; }
+
+    // Starts a step of the process, or is false when one runs.  A step of a different
+    // process is one that a fork stopped, and the new step takes its place.
+    [[nodiscard]] bool try_begin_step(std::uint64_t process) noexcept {
+        return step_.exchange_acq_rel(process) != process;
+    }
+    void end_step() noexcept { step_.store_release(0); }
+
+    // Raises the epoch, so each dirty chunk is an aged one (the flip).
+    void flip() noexcept { static_cast<void>(epoch_.fetch_add_acq_rel(1)); }
+
+private:
+    ::foundation::core::Atomic<std::uint32_t> epoch_{0};
+    ::foundation::core::Atomic<std::uint64_t> step_{0};
+};
+
+// The steps on the record of one chunk for the functions below (the chunks at rest).
+// A chunk source gives its own record, and a model gives a small one.  Each function
+// takes the entry of the same chunk beside it.
+template <class Chunk>
+concept RestingChunk = requires(Chunk const& chunk, std::uint32_t epoch) {
+    // The state of the record, each with one acquire load.
+    { chunk.is_dirty() } noexcept -> std::same_as<bool>;
+    { chunk.is_purged() } noexcept -> std::same_as<bool>;
+    // The stamp of the epoch and the edge from owned to dirty.
+    { chunk.become_dirty(epoch) } noexcept;
+    // The edge from dirty to purged, which is the last access to the record.
+    { chunk.become_purged() } noexcept;
+    // The stamp of the epoch and one more refusal.
+    { chunk.note_refusal(epoch) } noexcept;
+    // True while the back-off of an earlier refusal runs.
+    { chunk.is_backing_off(epoch) } noexcept -> std::same_as<bool>;
+};
+
+// The entry of a chunk that goes dirty in the epoch.  The entry of the next epoch is the
+// one of the aged chunks.
+[[nodiscard]] constexpr ChunkOwner dirty_entry_of(std::uint32_t epoch) noexcept {
+    return (epoch & 1U) == 0 ? ChunkOwner::dirty_even : ChunkOwner::dirty_odd;
+}
+
+// Releases a chunk that its owner emptied.  The purge can have it from the store on, so the
+// record is whole before it.  The caller pushes the chunk after that.
+template <RestingChunk Chunk>
+void rest_chunk(::foundation::core::Atomic<ChunkOwner>& entry, Chunk const& chunk, std::uint32_t epoch) noexcept {
+    chunk.become_dirty(epoch);
+    entry.store_release(dirty_entry_of(epoch));
+}
+
+// What a take got: a chunk whose pages can hold old bytes, or a purged one.
+enum class RestKind : std::uint8_t {
+    dirty,
+    purged,
+};
+
+// Takes a chunk that the caller popped, or none while a step of the process has it.  The caller
+// of a chunk that it got starts its new life.  Complexity: one load and one compare-and-swap
+// for a dirty chunk, and some loads for each other one.  A further turn needs a step that
+// changed the chunk since the last one.
+template <RestingChunk Chunk>
+[[nodiscard]] ::foundation::core::Option<RestKind> try_take_rest(::foundation::core::Atomic<ChunkOwner>& entry,
+                                                                 Chunk const& chunk, RestWords const& words,
+                                                                 std::uint64_t process) noexcept {
+    for (;;) {
+        // The epoch comes before the first read of the entry.  A read after it could give the epoch
+        // of a pass that has the chunk already.
+        std::uint32_t const epoch = words.epoch();
+        ChunkOwner const seen = entry.load_acquire();
+        if (seen != ChunkOwner::none) {
+            if (entry.cas_acq_rel(seen, ChunkOwner::none).is_ok()) return ::foundation::core::some(RestKind::dirty);
+            continue;
+        }
+        if (chunk.is_purged()) return ::foundation::core::some(RestKind::purged);
+        if (words.has_step_of(process)) return ::foundation::core::none;
+        // The chunk left its step since the reads above, or a fork stopped the step.
+        if (entry.load_acquire() == ChunkOwner::none && chunk.is_dirty() && words.epoch() == epoch) {
+            return ::foundation::core::some(RestKind::dirty);
+        }
+    }
+}
+
+// How the purge of one chunk began.
+enum class PurgeStart : std::uint8_t {
+    // The chunk is not aged, or a take has it.
+    not_aged,
+    // The chunk is dirty again, because the back-off of an earlier refusal runs.
+    backs_off,
+    // The caller has the chunk, and it calls end_purge after the decommit.
+    started,
+};
+
+template <RestingChunk Chunk>
+[[nodiscard]] PurgeStart try_start_purge(::foundation::core::Atomic<ChunkOwner>& entry, Chunk const& chunk,
+                                         std::uint32_t epoch) noexcept {
+    // The usual entry is not aged, and one load tells it.
+    ChunkOwner const aged = dirty_entry_of(epoch + 1);
+    if (entry.load_acquire() != aged) return PurgeStart::not_aged;
+    if (entry.cas_acq_rel(aged, ChunkOwner::none).is_err()) return PurgeStart::not_aged;
+    if (!chunk.is_backing_off(epoch)) return PurgeStart::started;
+    entry.store_release(dirty_entry_of(epoch));
+    return PurgeStart::backs_off;
+}
+
+// Ends the purge of a chunk whose decommit the kernel took or refused.  A take can have the chunk
+// from the last step on.
+template <RestingChunk Chunk>
+void end_purge(::foundation::core::Atomic<ChunkOwner>& entry, Chunk const& chunk, std::uint32_t epoch,
+               bool is_returned) noexcept {
+    if (is_returned) {
+        chunk.become_purged();
+        return;
+    }
+    chunk.note_refusal(epoch);
+    entry.store_release(dirty_entry_of(epoch));
+}
 
 // The role of the one purger of a chunk source (the purge).
 struct ChunkSourcePurge final {};
@@ -128,7 +324,7 @@ class HostChunkPurge final : ::foundation::NoObject<HostChunkPurge> {
     // whose root is not ready, the step makes no root: it finds no chunk and no
     // span, and its progress is flipped (src/foundation/alloc/Root.cpp).
     // Complexity: one step of each purge, so at most kSpanPurgeBytesPerStep bytes
-    // of spans, and kPurgeRunsPerStep madvise calls for the chunks.
+    // of spans and kChunkPurgeBytesPerStep bytes of chunks.
     [[nodiscard]] static PurgeStep step_() noexcept;
 };
 

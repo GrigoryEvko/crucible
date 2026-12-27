@@ -71,6 +71,11 @@
 //     decommit changes no byte of it.
 //   - After an error of the kernel in the middle of a decommit, each byte of the span counts
 //     as old, also when an earlier step gave a part of it back.
+//   - A take of a chunk passes over the chunks of a step that stands still, and it does not
+//     wait when the stack holds no other chunk.  The chunks keep their order.
+//   - A child of a fork takes the chunks of a step that stands still in its parent.
+//   - Eight threads that take beside a purger with no rest claim a bounded count of fresh
+//     chunks.
 //
 // ThreadSanitizer unmaps a part of its shadow in an unmap and then maps it again.
 // Under a limit of the address space, a mapping of another thread between the two
@@ -86,6 +91,7 @@
 #include <foundation/alloc/Metadata.h>
 #include <foundation/alloc/Root.h>
 #include <foundation/alloc/Spans.h>
+#include <foundation/alloc/Window.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Immortal.h>
@@ -99,6 +105,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/os/ChunkPurger.h>
+#include <fixy/os/ChunkSourceTesting.h>
 #include <fixy/os/OwnedThread.h>
 #include <fixy/os/Process.h>
 #include <fixy/os/ThreadTasks.h>
@@ -363,7 +370,11 @@ template <class Ask>
 // such span.
 constexpr std::size_t kFlippedBytes = 4 * kMiB;
 
-// What the wrapper of Reservation::decommit does with a range of kFlippedBytes.
+// The bytes of the chunks that one full step of the purge gives back in one run.
+constexpr std::size_t kChunkStepBytes = alloc::kChunkPurgeBytesPerStep.raw();
+
+// What the wrapper of Reservation::decommit does with a range of kFlippedBytes or of
+// kChunkStepBytes.
 enum class DecommitPlan : std::uint8_t {
     // Asks the kernel.
     kernel,
@@ -381,11 +392,12 @@ template <class Ask>
 [[nodiscard]] core::Result<os::PurgeKind, os::DecommitRefusal>
 answer_decommit(os::Reservation const& owner, os::CommittedRange const& range, Ask ask) noexcept {
     DecommitPlan const plan = decommit_plan.load_acquire();
-    if (plan == DecommitPlan::kernel || range.size().raw() != kFlippedBytes) return ask(range);
+    std::size_t const bytes = range.size().raw();
+    if (plan == DecommitPlan::kernel || (bytes != kFlippedBytes && bytes != kChunkStepBytes)) return ask(range);
     decommit_plan.store_release(DecommitPlan::kernel);
     if (plan == DecommitPlan::lose_half) {
         static_cast<void>(
-            ask(owner.part_of(range, range.start(), core::ByteCount{kFlippedBytes / 2}).expect("half of the range")));
+            ask(owner.part_of(range, range.start(), core::ByteCount{bytes / 2}).expect("half of the range")));
         return core::err(os::DecommitRefusal{os::Errno::enomem});
     }
     is_purger_stopped.store_release(1);
@@ -964,7 +976,7 @@ void full_heap_table(TestRunnerCtx const& test) {
             static_cast<void>(::foundation::heap::RootTesting::fill_heap_table(::foundation::effects::testing::test()));
             take_or_end<kSlotBytes>();
         },
-        core::TextView{"the heap table of the allocator holds 65534 heaps, and a live thread holds each one"});
+        core::TextView{"the heap table of the allocator holds 65532 heaps, and a live thread holds each one"});
     pass(test, "  full_heap_table: PASSED\n");
 }
 
@@ -1487,7 +1499,220 @@ public:
         alloc::SpanPurgeWriter<CasePurger> const writer{};
         source.flip(writer);
     }
+    [[nodiscard]] static alloc::PurgeStep step(alloc::ChunkSource& source) noexcept {
+        alloc::ChunkPurgeWriter<CasePurger> const writer{};
+        return source.purge_step(writer);
+    }
 };
+
+// The chunks of a case at rest.  The next step of the purge takes the chunks of_step, which are
+// adjacent and as many as a step can have, and it leaves other.  With no purge, the takes give the
+// chunks of_step from the last one to the first one, and then other.
+struct RestingChunks final {
+    core::FixedList<alloc::OwnedChunk, alloc::kPurgeBatch> of_step;
+    alloc::OwnedChunk other;
+};
+
+// The chunks of a case in the order of the takes with no purge.
+using ChunksInOrder = core::FixedList<alloc::OwnedChunk, alloc::kPurgeBatch + 1>;
+
+[[nodiscard]] ChunksInOrder order_of_takes(RestingChunks const& chunks) noexcept {
+    ChunksInOrder order{};
+    for (std::size_t left = chunks.of_step.size(); left > 0; --left) {
+        alloc::OwnedChunk const chunk = *chunks.of_step.get(left - 1).expect("a position below the size");
+        static_cast<void>(order.append(chunk).expect("the list holds each chunk of the case"));
+    }
+    static_cast<void>(order.append(chunks.other).expect("the list holds each chunk of the case"));
+    return order;
+}
+
+constexpr os::NumaNodeId kNodeZero = os::NumaNodeId::constant<0>();
+
+[[nodiscard]] alloc::ChunkOwner owner_of_case() noexcept { return alloc::owner_entry_of(alloc::HeapId{3}); }
+
+[[nodiscard]] alloc::Window reserve_case_window() noexcept {
+    alloc::WindowDiagnostic diagnostic{};
+    return alloc::reserve_window(os::ReserveCap{4 * kGiB}, core::to(diagnostic)).expect("the host gives 4 GiB");
+}
+
+// Releases the chunks, so that the takes give them in the order of order_of_takes.
+void release_chunks_of_case(alloc::ChunkSource& source, RestingChunks const& chunks) noexcept {
+    source.release_chunk(chunks.other, kNodeZero).expect("a chunk of the case holds no slab");
+    for (alloc::OwnedChunk const& chunk : chunks.of_step)
+        source.release_chunk(chunk, kNodeZero).expect("a chunk of the case holds no slab");
+}
+
+[[nodiscard]] RestingChunks rest_chunks_of_a_step(TestRunnerCtx const& test, alloc::ChunkSource& source) noexcept {
+    static_assert(alloc::kPurgeBatch * alloc::kChunkBytes == kChunkStepBytes);
+    auto const start = [&test, &source]() noexcept {
+        alloc::OwnedChunk const chunk =
+            source.start_chunk(source.claim_chunk().expect("the window holds a chunk"), owner_of_case());
+        core::fill(::fixy::pages::bytes_of_chunk(test, source, chunk).expect("an owned chunk"), kStamp);
+        return chunk;
+    };
+    core::FixedList<alloc::OwnedChunk, alloc::kPurgeBatch> of_step{};
+    while (of_step.size() < alloc::kPurgeBatch)
+        static_cast<void>(of_step.append(start()).expect("the list holds the chunks of a step"));
+    RestingChunks const chunks{.of_step = of_step, .other = start()};
+    release_chunks_of_case(source, chunks);
+    CRUCIBLE_TEST_ASSERT(test, CasePurger::step(source).progress == alloc::PurgeProgress::flipped);
+    return chunks;
+}
+
+// Runs the body while a step of the purge stands still before its decommit of the chunks of_step.
+template <class Body>
+void run_beside_a_held_step(alloc::ChunkSource& source, Body body) noexcept {
+    decommit_plan.store_release(DecommitPlan::hold);
+    ::fixy::thread::run_joined_raw_probe(
+        ::fixy::BgLoadCtx{::foundation::effects::testing::bg()}, TestRunnerCtx{::foundation::effects::testing::test()},
+        "the source under test is the state of the case", ::fixy::thread::ThreadOptions{},
+        [&source] noexcept { static_cast<void>(CasePurger::step(source)); },
+        [&body] noexcept {
+            wait_for(is_purger_stopped);
+            body();
+            is_purger_released.store_release(1);
+        })
+        .expect("the host starts the two threads of the case");
+}
+
+// True when the take gives the chunk and its first and last bytes read zero.
+[[nodiscard]] bool take_gives_zeroed(TestRunnerCtx const& test, alloc::ChunkSource& source,
+                                     alloc::OwnedChunk wanted) noexcept {
+    alloc::OwnedChunk const taken = source.take_dirty_chunk(kNodeZero, owner_of_case()).expect("a chunk at rest");
+    core::View<std::uint8_t> const bytes =
+        ::fixy::pages::bytes_of_chunk(test, source, taken).expect("an owned chunk lies in a committed extent");
+    return taken.chunk() == wanted.chunk() && *bytes.get(0).expect("the first byte") == 0
+        && *bytes.get(bytes.size() - 1).expect("the last byte") == 0;
+}
+
+// The chunks on top of the stack are in the hand of a step, as many as a step can have.  A take
+// passes over them and gets the one below them, and the next take finds none and does not wait.
+// The chunks of the step keep their places, so the later takes give them in their order, with no
+// page left.
+void take_passes_over_the_chunks_of_a_step(TestRunnerCtx const& test) {
+    fp::ChildReport const report = run_child(test, [&test] noexcept {
+        alloc::ChunkSource source{reserve_case_window()};
+        RestingChunks const chunks = rest_chunks_of_a_step(test, source);
+        run_beside_a_held_step(source, [&test, &source, &chunks] noexcept {
+            alloc::OwnedChunk const taken =
+                source.take_dirty_chunk(kNodeZero, owner_of_case()).expect("the chunk below the ones of the step");
+            CRUCIBLE_TEST_ASSERT(test, taken.chunk() == chunks.other.chunk());
+            CRUCIBLE_TEST_ASSERT(test, source.take_dirty_chunk(kNodeZero, owner_of_case()).is_none());
+            CRUCIBLE_TEST_ASSERT(test, source.takes_beside_a_step().raw() == 2);
+        });
+        for (std::size_t left = chunks.of_step.size(); left > 0; --left) {
+            alloc::OwnedChunk const wanted = *chunks.of_step.get(left - 1).expect("a position below the size");
+            CRUCIBLE_TEST_ASSERT(test, take_gives_zeroed(test, source, wanted));
+        }
+        CRUCIBLE_TEST_ASSERT(test, source.take_dirty_chunk(kNodeZero, owner_of_case()).is_none());
+        CRUCIBLE_TEST_ASSERT(test, source.takes_beside_a_step().raw() == 2);
+    });
+    require_clean_exit(test, report);
+    pass(test, "  take_passes_over_the_chunks_of_a_step: PASSED\n");
+}
+
+// A fork while a step has its chunks in its hand.  No thread of the child ends that step, so the
+// child takes these chunks as dirty ones, in the order of the stack, and its own purge serves them
+// again.  The parent sees nothing of it.
+void child_takes_the_chunks_of_a_stopped_step(TestRunnerCtx const& test) {
+    fp::ChildReport const report = run_child(test, [&test] noexcept {
+        os::arm_fork_epoch().expect("the C library registers the fork handlers of the base");
+        alloc::ChunkSource source{reserve_case_window()};
+        RestingChunks const chunks = rest_chunks_of_a_step(test, source);
+        ChunksInOrder const order = order_of_takes(chunks);
+        alloc::OwnedChunk const on_top = *order.get(0).expect("the first chunk of the takes");
+        run_beside_a_held_step(source, [&test, &source, &chunks, &order, on_top] noexcept {
+            fp::ChildReport const forked = run_child(test, [&test, &source, &chunks, &order, on_top] noexcept {
+                for (alloc::OwnedChunk const& wanted : order) {
+                    alloc::OwnedChunk const taken =
+                        source.take_dirty_chunk(kNodeZero, owner_of_case()).expect("a chunk at rest");
+                    CRUCIBLE_TEST_ASSERT(test, taken.chunk() == wanted.chunk());
+                    core::fill(::fixy::pages::bytes_of_chunk(test, source, taken).expect("an owned chunk"), kStamp);
+                }
+                CRUCIBLE_TEST_ASSERT(test, source.takes_beside_a_step().raw() == 0);
+                release_chunks_of_case(source, chunks);
+                std::size_t purged = 0;
+                for (std::uint32_t flips = 0; flips < 2;) {
+                    alloc::PurgeStep const step = CasePurger::step(source);
+                    purged += step.census.purged_chunks.raw();
+                    if (step.progress == alloc::PurgeProgress::flipped) ++flips;
+                }
+                CRUCIBLE_TEST_ASSERT(test, purged == order.size() && take_gives_zeroed(test, source, on_top));
+            });
+            require_clean_exit(test, forked);
+        });
+        CRUCIBLE_TEST_ASSERT(test, take_gives_zeroed(test, source, on_top));
+        CRUCIBLE_TEST_ASSERT(test, source.takes_beside_a_step().raw() == 0);
+    });
+    require_clean_exit(test, report);
+    pass(test, "  child_takes_the_chunks_of_a_stopped_step: PASSED\n");
+}
+
+// The threads of the next case, the chunks that each one holds, and the rounds of each one.
+constexpr std::uint32_t kClaimers = 8;
+constexpr std::uint32_t kHeldChunks = 4;
+constexpr std::uint32_t kClaimRounds = 5000;
+constinit core::Atomic<std::uint32_t> fresh_claims{0};
+constinit core::Atomic<std::uint32_t> first_takes{0};
+constinit core::Atomic<std::uint32_t> ended_claimers{0};
+
+// Eight threads take chunks as the root of the allocator does, beside a purger that takes one step
+// after the other: each one releases a chunk and takes one, and it claims a fresh chunk when the
+// take finds none.  The first step stands still until each thread ended its first take, so a take
+// meets the chunks of a step on each host.  The later steps are short, so many of them end during a
+// take.  A take finds no chunk only when the stack is empty.  Then each chunk is with a thread,
+// which holds it or passed over it.  So the count of the fresh chunks has a bound, whatever the
+// count of the rounds is.
+void takes_beside_a_purger_claim_few_chunks(TestRunnerCtx const& test) {
+    fp::ChildReport const report = run_child(test, [&test] noexcept {
+        alloc::ChunkSource source{reserve_case_window()};
+        std::size_t const claimed_before = order_of_takes(rest_chunks_of_a_step(test, source)).size();
+        decommit_plan.store_release(DecommitPlan::hold);
+        auto const claim_beside_the_steps = [&source](alloc::HeapId heap) noexcept {
+            auto const take = [&source, heap] noexcept {
+                return source.take_dirty_chunk(kNodeZero, alloc::owner_entry_of(heap))
+                    .match([](alloc::OwnedChunk taken) noexcept { return taken; },
+                           [&source, heap] noexcept {
+                               static_cast<void>(fresh_claims.fetch_add_acq_rel(1));
+                               return source.start_chunk(source.claim_chunk().expect("the window holds a chunk"),
+                                                         alloc::owner_entry_of(heap));
+                           });
+            };
+            wait_for(is_purger_stopped);
+            alloc::OwnedChunk const first = take();
+            if (first_takes.fetch_add_acq_rel(1) + 1 == kClaimers) is_purger_released.store_release(1);
+            core::FixedArray<alloc::OwnedChunk, kHeldChunks> held{first, take(), take(), take()};
+            for (std::uint32_t round = 0; round < kClaimRounds; ++round) {
+                for (core::Index<kHeldChunks> const place : held.indices()) {
+                    source.release_chunk(held.at(place), kNodeZero).expect("a chunk of the case holds no slab");
+                    held.set(place, take());
+                }
+            }
+            static_cast<void>(ended_claimers.fetch_add_acq_rel(1));
+        };
+        ::fixy::thread::run_joined_raw_probe(
+            ::fixy::BgLoadCtx{::foundation::effects::testing::bg()}, test,
+            "the source under test is the state of the case", ::fixy::thread::ThreadOptions{},
+            [&claim_beside_the_steps] noexcept { claim_beside_the_steps(alloc::HeapId{1}); },
+            [&claim_beside_the_steps] noexcept { claim_beside_the_steps(alloc::HeapId{2}); },
+            [&claim_beside_the_steps] noexcept { claim_beside_the_steps(alloc::HeapId{3}); },
+            [&claim_beside_the_steps] noexcept { claim_beside_the_steps(alloc::HeapId{4}); },
+            [&claim_beside_the_steps] noexcept { claim_beside_the_steps(alloc::HeapId{5}); },
+            [&claim_beside_the_steps] noexcept { claim_beside_the_steps(alloc::HeapId{6}); },
+            [&claim_beside_the_steps] noexcept { claim_beside_the_steps(alloc::HeapId{7}); },
+            [&claim_beside_the_steps] noexcept { claim_beside_the_steps(alloc::HeapId{8}); },
+            [&source] noexcept {
+                while (ended_claimers.load_acquire() < kClaimers)
+                    static_cast<void>(CasePurger::step(source));
+            })
+            .expect("the host starts the nine threads of the case");
+        CRUCIBLE_TEST_ASSERT(test, source.takes_beside_a_step().raw() > 0);
+        CRUCIBLE_TEST_ASSERT(test, claimed_before + fresh_claims.load_acquire()
+                                       <= kClaimers * (kHeldChunks + alloc::kPurgeBatch + 1));
+    });
+    require_clean_exit(test, report);
+    pass(test, "  takes_beside_a_purger_claim_few_chunks: PASSED\n");
+}
 
 // Takes a span whose bytes can all be old, and makes sure that its zeroed form reads zero.  Then it
 // writes a stamp to each byte and ends the span.
@@ -1688,6 +1913,9 @@ int main() {
     take_with_an_older_span_waits_for_no_flip(test);
     take_during_a_decommit_gets_another_span(test);
     refused_part_counts_each_byte_as_old(test);
+    take_passes_over_the_chunks_of_a_step(test);
+    child_takes_the_chunks_of_a_stopped_step(test);
+    takes_beside_a_purger_claim_few_chunks(test);
     unmaps_meet_takes_and_gives(test);
     second_request_after_a_refusal_reads_zero(test);
     full_heap_table(test);

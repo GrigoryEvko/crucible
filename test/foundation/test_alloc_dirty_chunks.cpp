@@ -94,8 +94,8 @@ void release_needs_each_slot_free(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, meta->state().is_in<alloc::ChunkDirty>()
                                    && meta->live_generation() == alloc::LiveGeneration{0U});
     CRUCIBLE_TEST_ASSERT(test, meta->owner() == alloc::ChunkOwner::none);
-    CRUCIBLE_TEST_ASSERT(test, source.record().chunk_map().owner_of(inside_of(source, owned.chunk()))
-                                   == alloc::ChunkOwner::none);
+    alloc::ChunkOwner const entry = source.record().chunk_map().owner_of(inside_of(source, owned.chunk()));
+    CRUCIBLE_TEST_ASSERT(test, entry == alloc::ChunkOwner::dirty_even && alloc::heap_of(entry).is_none());
     pass(test, "  release_needs_each_slot_free: PASSED\n");
 }
 
