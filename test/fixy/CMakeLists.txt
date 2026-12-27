@@ -10734,6 +10734,23 @@ fixy_neg_compile_test(neg_thread_run_joined_writes_a_field_of_a_shareable_class
 fixy_neg_compile_test(neg_thread_run_joined_body_gives_an_owner_thread_value
   "no matching function for call to .run_joined"
   "the expression .\\(?fits_joined_values_<Ctx, Site, Bodies \\.\\.\\.>\\)?\\(\\{\\}\\) \\[with Ctx = [^;]*; Site = [^;]*; Bodies = \\{main::")
+# A body gives a loan of an outer call back.  When the body can store a borrow of
+# its own frame in the object of the loan, the store check refuses it.
+fixy_neg_compile_test(neg_thread_run_joined_body_gives_a_loan_of_a_view_it_stores
+  "use of deleted function .void fixy::thread::run_joined\\("
+  "run_joined: a body or a continuation of a thread door can store a borrow of its own frame")
+# A loan through which one can write an object of an outer call is not Sendable.  So
+# no body gives it back, also in a class and in a sum.  These bodies capture
+# nothing, so only the rule of the value refuses them.
+fixy_neg_compile_test(neg_thread_run_joined_body_gives_a_writable_loan
+  "no matching function for call to .run_joined"
+  "the expression .\\(?fits_joined_values_<Ctx, Site, Bodies \\.\\.\\.>\\)?\\(\\{\\}\\) \\[with Ctx = [^;]*; Site = [^;]*; Bodies = \\{main::")
+fixy_neg_compile_test(neg_thread_run_joined_body_gives_a_writable_loan_in_a_class
+  "no matching function for call to .run_joined"
+  "the expression .\\(?fits_joined_values_<Ctx, Site, Bodies \\.\\.\\.>\\)?\\(\\{\\}\\) \\[with Ctx = [^;]*; Site = [^;]*; Bodies = \\{main::")
+fixy_neg_compile_test(neg_thread_run_joined_body_gives_a_writable_loan_in_a_sum
+  "no matching function for call to .run_joined"
+  "the expression .\\(?fits_joined_values_<Ctx, Site, Bodies \\.\\.\\.>\\)?\\(\\{\\}\\) \\[with Ctx = [^;]*; Site = [^;]*; Bodies = \\{main::")
 # No door mints a key.  A frame body of a holder that starts a joined thread,
 # a dispatch or a pipeline whose body reaches the holder, by a reference, a
 # pointer, a Ref or a member of a captured object, meets the gate of the

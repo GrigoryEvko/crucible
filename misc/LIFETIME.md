@@ -63,15 +63,16 @@ Each check asks about its own life:
 |---|---|
 | `LeavesScope` | Does the result name this call? |
 | `FrameResult` | Does each borrow in the result name a call that is still open? |
+| `JoinedValue` | Does each borrow that the body of a joined thread gives back name a call that is still open? |
 | `StoresNoBorrowOutside` | Does each stored borrow outlive the object that keeps it? |
 | `ArenaKeeps` | Does each borrow in the object outlive the arena? |
 | `SendableBeside` | Does each borrow outlive the join of the thread? |
 | `SendableOwned` | Does each borrow live as long as the process? |
 | `lends_before`, the last-member check of a thread | Does the lender outlive the borrower? |
 
-No value that names a call leaves the door of that call. Thus, each other call that a result names is still open, and the first two checks ask for no order.
+No value that names a call leaves the door of that call. Thus, each other call that a result names is still open, and the first three checks ask for no order.
 
-The two `Sendable` checks keep their second condition: no thread writes the object while a different thread reads it. A long life does not prove that.
+The two `Sendable` checks keep their second condition: no thread writes the object while a different thread reads it. A long life does not prove that. For the same reason, the body of a joined thread gives back a loan through which one can write only when two threads can write the object at the same time.
 
 ## End of a block
 

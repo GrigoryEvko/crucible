@@ -246,9 +246,14 @@
 //     order of the bodies, with Unit for a body that gives nothing.  When no
 //     body gives a value, the call gives Unit.  So a body needs no slot of
 //     its caller for its result.  A value crosses from the thread of its body
-//     to the caller, so it is Sendable, and it holds no borrow.  The slot
-//     takes the value by an assignment of an Option, so a linear value is
-//     refused.
+//     to the caller, so it is Sendable.  Each borrow in it is a loan of a call
+//     (BorrowsOnlyFromCalls of foundation/core/Choice.h).  Such a call encloses
+//     the call of the door, so its loan outlives the join.  Sendable refuses a
+//     loan through which one can write its object, unless two threads can write
+//     the object at the same time, as an Atomic.  The result of the door names
+//     no value of its own call (LeavesScope of foundation/core/ScopeMint.h).
+//     The slot takes the value by an assignment of an Option, so a linear value
+//     is refused.
 //
 // Stores of a body
 //     A body can write an object of its caller that it captures, where the
@@ -647,7 +652,7 @@ using joined_result_t_ = ::foundation::core::body_value_t<raw_joined_result_t_<C
 // sit in the result of run_joined (the results).
 template <typename Value>
 concept JoinedValue = ::foundation::transfer::Sendable<Value> && ::foundation::core::DroppablePayload<Value>
-                   && ::foundation::core::HoldsNoBorrow<Value>;
+                   && ::foundation::core::BorrowsOnlyFromCalls<Value>;
 
 // The frame of one body of run_joined: the Option that holds the body, the
 // context of the call and the slot of the value of the body.  The Option and

@@ -22,6 +22,11 @@
 #include <foundation/ThreadSlot.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/BumpArena.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Link.h>
+#include <foundation/core/Quantity.h>
+#include <foundation/core/Ref.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/PageSource.h>
@@ -233,6 +238,10 @@ using ::foundation::os::Errno;
 using ::fixy::thread::ThreadOptions;
 
 using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+using Bytes = ::foundation::core::Quantity<::foundation::core::unit::Byte, std::size_t>;
+
+// The object of the loan with the erased brand.
+inline constexpr std::uint32_t kStaticNumber = 100;
 
 // A call site for the value types of the doors.
 struct TestSite {};
@@ -405,6 +414,61 @@ void test_each_body_gives_its_value() {
     static_assert(::fixy::thread::JoinedBody<decltype(seven), WorkerCtx>);
     static_assert(!::fixy::thread::JoinedBody<decltype(gives_an_owner_thread_value), WorkerCtx>);
     static_assert(!::fixy::thread::JoinedBody<decltype(gives_a_view), WorkerCtx>);
+}
+
+// A body gives a loan of the arena of an outer call back, alone and in a sum.  The
+// outer call is open past the join, so the caller reads the object through the loan,
+// and a write of the caller after the join shows that it is the same object.  The
+// loan reads alone.  A Ref with the erased brand names no call, so no body gives it.
+void test_a_body_gives_a_loan_of_an_outer_call() {
+    WorkerCtx const ctx{eff::testing::bg()};
+    eff::Alloc const alloc = eff::testing::test().alloc;
+    std::uint32_t const sum = ::foundation::core::with_bump_arena(
+        alloc, Bytes{4096}, [&ctx, alloc]<class Outer>(Outer& outer) noexcept -> std::uint32_t {
+            using Loan = ::foundation::core::Ref<std::uint32_t const, typename Outer::brand_type>;
+            auto const small = outer.template make<std::uint32_t>(alloc, 3U);
+            auto const large = outer.template make<std::uint32_t>(alloc, 9U);
+            auto picks_the_larger = [low = Loan{small}, high = Loan{large}]() noexcept {
+                return *low < *high ? high : low;
+            };
+            auto gives_a_sum = [low = Loan{small}]() noexcept { return ::foundation::core::some(low); };
+            auto [picked, given] =
+                ::fixy::thread::run_joined(ctx, ThreadOptions{}, std::move(picks_the_larger), std::move(gives_a_sum))
+                    .expect("the door starts two threads with the default options");
+            static_assert(std::is_same_v<decltype(picked), Loan>);
+
+            // A closure over the loan crosses too.  A View beside the loan names no
+            // owner, and a Link and a run of the arena write their objects, so no body
+            // gives them.
+            auto gives_a_closure = [low = Loan{small}]() noexcept { return [low]() noexcept { return *low; }; };
+            auto hides_a_view = [low = Loan{small}]() noexcept {
+                using Hidden = ::foundation::core::View<int const>;
+                return [low, hidden = Hidden{}]() noexcept { return *low + hidden.size(); };
+            };
+            auto gives_a_link = []() noexcept {
+                return ::foundation::core::Link<std::uint32_t, typename Outer::brand_type>{};
+            };
+            auto gives_a_run = []() noexcept {
+                using Run = ::foundation::core::ArenaRun<std::uint32_t, typename Outer::brand_type>;
+                return ::foundation::core::Option<Run>{::foundation::core::none};
+            };
+            static_assert(::fixy::thread::JoinedBody<decltype(gives_a_closure), WorkerCtx>);
+            static_assert(!::fixy::thread::JoinedBody<decltype(hides_a_view), WorkerCtx>);
+            static_assert(!::fixy::thread::JoinedBody<decltype(gives_a_link), WorkerCtx>);
+            static_assert(!::fixy::thread::JoinedBody<decltype(gives_a_run), WorkerCtx>);
+
+            *large = 20;
+            *small = 4;
+            std::uint32_t const summed = given.match([](Loan const& loan) noexcept { return *loan; },
+                                                     []() noexcept { return std::uint32_t{0}; });
+            return *picked + summed;
+        });
+    CRUCIBLE_FATAL_INVARIANT(sum == 24);
+
+    auto gives_an_erased_loan = []() noexcept {
+        return ::foundation::core::erase_brand(::foundation::core::ref_of_static<kStaticNumber>());
+    };
+    static_assert(!::fixy::thread::JoinedBody<decltype(gives_an_erased_loan), WorkerCtx>);
 }
 
 // The body runs on a thread of its own beside the continuation, which runs on
@@ -1032,6 +1096,7 @@ int main() {
     test_each_body_runs_on_a_thread_of_its_own();
     test_a_body_takes_the_context_of_its_thread();
     test_each_body_gives_its_value();
+    test_a_body_gives_a_loan_of_an_outer_call();
     test_a_body_runs_beside_the_continuation();
     test_each_index_runs_beside_the_continuation();
     test_a_count_past_the_padded_list_limit_runs_each_index();
