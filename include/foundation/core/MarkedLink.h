@@ -53,6 +53,7 @@
 //   parameter of the posted object takes no lifetime mark: the mark states a
 //   store that outlives the call, and this store ends in the call.
 
+#include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
@@ -178,7 +179,19 @@ public:
             ::foundation::core::MarkedLinkRefDoor::lend_<::foundation::brand::brand_of_t<T>>(object));
     }
 
-    [[nodiscard]] friend constexpr bool operator==(MarkedLink const&, MarkedLink const&) noexcept = default;
+    // The word of an Atomic cell of links (foundation/core/Atomic.h).  Only a cell makes a link of a
+    // word, and a cell holds only words that a link gave.
+    using atomic_word_type = std::uintptr_t;
+    [[nodiscard]] constexpr std::uintptr_t to_atomic_word() const noexcept { return word_; }
+    [[nodiscard]] static constexpr MarkedLink
+    from_atomic_word(::foundation::core::atomic_word_key<MarkedLink> const& /*key*/, std::uintptr_t word) noexcept {
+        return MarkedLink{word};
+    }
+
+    // The byte_seal member has no ==, so the == cannot be defaulted.
+    [[nodiscard]] friend constexpr bool operator==(MarkedLink const& left, MarkedLink const& right) noexcept {
+        return left.word_ == right.word_;
+    }
 
 private:
     template <class U, class M, class Wait>
@@ -198,6 +211,8 @@ private:
     }
 
     std::uintptr_t word_ = 0;
+    // The word can name an object, so no copy of bytes builds a link.
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
 namespace detail {
