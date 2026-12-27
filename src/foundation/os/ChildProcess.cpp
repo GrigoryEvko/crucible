@@ -302,20 +302,21 @@ using ExecPointers = core::FixedArray<char const*, kProgramTexts + 2>;
 [[nodiscard]] ExecPointers exec_pointers_of(char const* first,
                                             ProgramTexts const& texts CRUCIBLE_LIFETIMEBOUND) noexcept {
     char const* const base = core::detail::text_first_(texts.bytes());
+    core::View<std::uint16_t const> const starts = texts.starts();
+    std::size_t const texts_before = first != nullptr ? 1 : 0;
     // The array starts with a null pointer in each place, so the pointer
     // after the last text is null.
-    return core::build_fixed_array<char const*, kProgramTexts + 2>([first, base, &texts](auto run) noexcept {
-        auto cursor = run.begin();
-        if (first != nullptr) {
-            *cursor = first;
-            ++cursor;
+    ExecPointers pointers{};
+    for (core::Index<kProgramTexts + 2> const place : pointers.indices()) {
+        if (place.raw() < texts_before) {
+            pointers.set(place, first);
+            continue;
         }
-        for (std::uint16_t const start : texts.starts()) {
-            *cursor = base + start;
-            ++cursor;
-        }
-        *cursor = nullptr;
-    });
+        starts.get(place.raw() - texts_before)
+            .match([&pointers, place, base](auto start) noexcept { pointers.set(place, base + *start); },
+                   [] noexcept {});
+    }
+    return pointers;
 }
 void exec_pointers_of(char const* first, ProgramTexts const&& texts) =
     delete("the pointers name the characters of the texts, and a temporary list ends with the full expression");
