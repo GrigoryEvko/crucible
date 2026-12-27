@@ -17,6 +17,7 @@ import socket
 import tempfile
 import threading
 from collections.abc import Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 from unittest import mock
@@ -96,11 +97,19 @@ def compiled(
 ) -> farm.Reply | None:
     """Ask the farm for one compile in the build directory, and return its reply, or None for a compile here.
 
-    A compile here gives the exit `here_exit` and the cost HERE_COST.
+    A compile here gives the exit `here_exit` and the cost HERE_COST.  The farm gives the thread of such a compile a low
+    priority, and no thread can raise its own again.  So each compile has a thread of its own.  On the thread of the
+    test, each later process of the test had a tenth of the CPU time of its neighbors.
     """
-    with farm.placed(words, str(tree / "build"), {**os.environ, **handed}, None, expects_error) as place:
-        place.note(here_exit, HERE_PEAK_KB, HERE_COST[1])
-        return place.reply
+
+    def ask() -> farm.Reply | None:
+        """Take a place, and note the cost of a compile here."""
+        with farm.placed(words, str(tree / "build"), {**os.environ, **handed}, None, expects_error) as place:
+            place.note(here_exit, HERE_PEAK_KB, HERE_COST[1])
+            return place.reply
+
+    with ThreadPoolExecutor(max_workers=1) as asking:
+        return asking.submit(ask).result()
 
 
 def preload_cases(expect: testing.Expect) -> None:
@@ -465,7 +474,11 @@ def priority_cases(expect: testing.Expect) -> None:
         expect("a compile with no farm keeps its priority", nice_beside({}) == own)
         with farm_near.session("", tree, work, lambda _line: None) as handed:
             expect("a compile of the farm here gets a low priority", nice_beside(handed) == max(own, desk.COMPILE_NICE))
-        expect("the caller keeps its priority", os.getpriority(os.PRIO_PROCESS, 0) == own)
+            kept_here = compiled(tree, handed, words) is None
+        expect(
+            "the caller keeps its priority, also after a compile of the test here",
+            kept_here and os.getpriority(os.PRIO_PROCESS, 0) == own,
+        )
 
 
 def load_cases(expect: testing.Expect) -> None:
