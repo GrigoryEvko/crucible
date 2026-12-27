@@ -62,6 +62,8 @@ CALLS = 60
 # The call that changes the numbers of the buffer, or the sign of the input.  A plan has its proof long before it.
 CHANGE = 30
 
+# The reason of the names that test_tensor_facts.py judges one by one.
+FACTS_OF_A_TENSOR = "a fact of the type, the shape, the device or the autograd state"
 # The names of torch.Tensor that are no host read, by the reason.  The names of
 # the operators of ATen are not here: such a method runs its op.
 TENSOR_NAMES = {
@@ -77,9 +79,9 @@ TENSOR_NAMES = {
     "a host read runs inside, and the trace sees that call":
         "__array__ __cuda_array_interface__ __deepcopy__ __reduce_ex__ __repr__ __setstate__ _reduce_ex_internal "
         "is_shared share_memory_ storage_type",
-    "the identity of the object, which is neither its bytes nor the address of its data": "__hash__ _cdata",
-    "a fact of the type, the shape, the device or the autograd state":
-        "__dlpack_device__ __len__ _backward_hooks _base _grad _grad_fn _has_grad_dtype_override "
+    "the identity of the object, whose forms test_tensor_facts.py judges": "__hash__",
+    FACTS_OF_A_TENSOR:
+        "__dlpack_device__ __len__ _backward_hooks _base _cdata _grad _grad_fn _has_grad_dtype_override "
         "_has_symbolic_sizes_strides _is_view _post_accumulate_grad_hooks _python_dispatch _use_count device dim_order "
         "dtype element_size grad grad_dtype grad_fn is_cpu is_cuda is_ipu is_maia is_meta is_mkldnn is_mps is_mtia "
         "is_nested is_quantized is_sparse is_sparse_csr is_vulkan is_xla is_xpu itemsize layout name nbytes ndim "
@@ -158,7 +160,7 @@ FUNCTION_NAMES = {
         "set_num_interop_threads set_num_threads",
     "a function that ends the process": "_abort _crash_if_aten_asan _crash_if_csrc_asan _crash_if_csrc_ubsan "
                                         "_crash_if_debug_asserts_fail _crash_if_vptr_ubsan",
-    "a fact of the type, the shape, the device or the autograd state":
+    FACTS_OF_A_TENSOR:
         "_DTensor_compute_global_tensor_info _any_requires_grad _check_sparse_tensor_invariants "
         "_conv_determine_backend_memory_format _dispatch_isTensorSubclassLike _dispatch_key_set _dispatch_keys "
         "_get_cudnn_batch_norm_reserve_space_size _get_tensor_metadata _group_tensors_by_device_and_dtype _has_storage "

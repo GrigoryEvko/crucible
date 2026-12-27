@@ -125,6 +125,9 @@
 //   - A clock or a random number that C code reads with no event of a call,
 //     such as iter(random.random, None).  The pins know the names of
 //     _IMPURE_NAMES only.
+//   - A fact of a tensor that C code reads through a bound method, such as
+//     operator.call(x.is_inference).  The pins know the function of the class,
+//     such as the one of map(torch.Tensor.is_inference, rows).
 //
 //   No follow finds this, because the bits of the result are equal:
 //   - A side effect of the forward, such as print.  Only an eager call has it.

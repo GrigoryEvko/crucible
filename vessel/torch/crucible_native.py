@@ -3754,6 +3754,7 @@ class CrucibleNative:
                 return run_eagerly(*args)
             trace = ForwardTrace(lambda: vessel.status(self._handle).replay_cursor)
             asked: frozenset[str] = frozenset()
+            asked_of_tensors: frozenset[str] = frozenset()
             has_drawn = True
             if pins is None:
                 result = run_eagerly(*args)
@@ -3776,6 +3777,7 @@ class CrucibleNative:
                 has_drawn = not has_generator_state(generator_before)
                 if recorder is not None:
                     asked = frozenset(recorder.names)
+                    asked_of_tensors = frozenset(recorder.tensor_names)
                     learned.update(asked)
                 if written is not None:
                     owner, key = written
@@ -3799,7 +3801,7 @@ class CrucibleNative:
             if not asked <= pins.known:
                 reasons.note("getattr")
                 return result
-            refusal = pins.refusal_of(trace, asked)
+            refusal = pins.refusal_of(trace, asked, asked_of_tensors, args)
             if refusal is not None:
                 refuse(refusal)
                 return result
