@@ -22,6 +22,11 @@
 //   word through MarkedLinkRefDoor, the one door of Ref.h that this header
 //   defines.
 //
+//   The word is a number, so no walk of the types sees a borrow in a link.  So
+//   only post_and_wait makes a link of an object: its frame holds the object
+//   until the slot gave the link back.  Each other caller makes the empty word
+//   and the marks.
+//
 // post_and_wait
 //   A thread posts a link of an object of its frame into a slot that a reader
 //   thread reads, and it waits until the reader is done with the object.  The
@@ -37,7 +42,9 @@
 //   The part that no check sees: the reader must not use the link after it
 //   signals the end.  The poster then returns, and its frame ends the object.
 //   A copy of the link that the reader keeps past its signal names a dead
-//   object.  The end check reads the slot, and no copy of the link.
+//   object, and a match of that copy reads dead memory.  The end check reads the
+//   slot, and no copy of the link.  A slot class that matches its link in place
+//   and never gives it away as a value would close this.
 //
 //   The rule view-escape reads a call of the door as no store of the posted
 //   object: the slot keeps a word, and the posted object comes in at T
@@ -87,6 +94,21 @@ template <class T, class Mark>
     requires MarkedLinkTarget<T, Mark>
 class MarkedLink;
 
+// A wait body of post_and_wait: the door calls it with no argument and no
+// throw, and it passes the gates of a frame body (FrameGates of
+// foundation/core/DoorGates.h): it holds no linear value, and it stores no
+// borrow outside the frame.
+template <class Wait>
+concept PostWait = ::foundation::linear::LentNothrowCall<Wait&> && ::foundation::core::FrameGates<Wait>;
+
+// The one maker of a link of an object (the definition below).  MarkedLink
+// names it as a friend, so this declaration stands before the class.
+template <class T, class Mark, class Wait>
+    requires PostWait<Wait>
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::CasRefusal<MarkedLink<T, Mark>>>
+post_and_wait(::foundation::core::Atomic<MarkedLink<T, Mark>>& slot, MarkedLink<T, Mark> expected, T const& posted,
+              Wait&& wait) noexcept;
+
 // The door of a marked link to the door of a Ref: RefDoor befriends it, and
 // its one definition lends the object of the word of a link only to
 // MarkedLink.  A home owner row of utils/rule-table.txt keeps this definition
@@ -112,15 +134,6 @@ public:
 
     // The empty word.
     constexpr MarkedLink() noexcept = default;
-
-    // The link of an object of the frame of the caller.  The address of the
-    // object is the word.  Complexity: O(1).
-    [[nodiscard]] static MarkedLink of(T const& object) noexcept {
-        return MarkedLink{__builtin_bit_cast(std::uintptr_t, __builtin_addressof(object))};
-    }
-    static MarkedLink of(T const&& object) noexcept = delete(
-        "a link of a temporary names an object that ends at the end of the full expression: link an object of the "
-        "frame of the caller");
 
     // The word of the mark.  Complexity: O(1).
     [[nodiscard]] static constexpr MarkedLink mark(Mark marked) noexcept {
@@ -168,19 +181,24 @@ public:
     [[nodiscard]] friend constexpr bool operator==(MarkedLink const&, MarkedLink const&) noexcept = default;
 
 private:
+    template <class U, class M, class Wait>
+        requires PostWait<Wait>
+    friend ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::CasRefusal<MarkedLink<U, M>>>
+    post_and_wait(::foundation::core::Atomic<MarkedLink<U, M>>& slot, MarkedLink<U, M> expected, U const& posted,
+                  Wait&& wait) noexcept;
+
     static constexpr std::uintptr_t kMarkCount = ::foundation::reflect::enum_count<Mark>;
 
     constexpr explicit MarkedLink(std::uintptr_t word) noexcept : word_{word} {}
 
+    // The link of the object that post_and_wait lends: the address of the object
+    // is the word.  Complexity: O(1).
+    [[nodiscard]] static MarkedLink of_(T const& object) noexcept {
+        return MarkedLink{__builtin_bit_cast(std::uintptr_t, __builtin_addressof(object))};
+    }
+
     std::uintptr_t word_ = 0;
 };
-
-// A wait body of post_and_wait: the door calls it with no argument and no
-// throw, and it passes the gates of a frame body (FrameGates of
-// foundation/core/DoorGates.h): it holds no linear value, and it stores no
-// borrow outside the frame.
-template <class Wait>
-concept PostWait = ::foundation::linear::LentNothrowCall<Wait&> && ::foundation::core::FrameGates<Wait>;
 
 namespace detail {
 
@@ -204,7 +222,7 @@ template <class T, class Mark, class Wait>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::CasRefusal<MarkedLink<T, Mark>>>
 post_and_wait(::foundation::core::Atomic<MarkedLink<T, Mark>>& slot, MarkedLink<T, Mark> expected, T const& posted,
               Wait&& wait) noexcept {
-    auto stored = slot.cas_acq_rel(expected, MarkedLink<T, Mark>::of(posted));
+    auto stored = slot.cas_acq_rel(expected, MarkedLink<T, Mark>::of_(posted));
     if (stored.is_err()) {
         return stored;
     }

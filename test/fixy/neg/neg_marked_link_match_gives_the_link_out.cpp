@@ -24,8 +24,7 @@ using Kept = ::foundation::core::Option<Link::LinkRef>;
 }  // namespace
 
 int main() {
-    Request const request{.question = 7};
-    Link const link = Link::of(request);
+    Link const link{};
     Kept const kept =
         link.match([] noexcept { return Kept{::foundation::core::none}; },
                    [](Link::LinkRef linked) noexcept { return Kept{::foundation::core::some(linked)}; },

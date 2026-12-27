@@ -7203,8 +7203,7 @@ fixy_neg_compile_test(neg_phaser_claim_seat_of_a_temporary
 # calls no wait, and a wait that returns while the slot still names the
 # request ends the process.  The door refuses a posted temporary and a wait
 # body that stores a borrow outside its frame.  The link refuses a class that
-# states no brand, marks that do not fit below the alignment of the target,
-# and a link of a temporary.
+# states no brand, and marks that do not fit below the alignment of the target.
 fixy_test(test_marked_link)
 set_tests_properties(test_marked_link PROPERTIES PROCESSORS 2)
 fixy_neg_compile_test(neg_post_and_wait_temporary
@@ -7225,9 +7224,15 @@ fixy_neg_compile_test(neg_marked_link_static_brand
 fixy_neg_compile_test(neg_marked_link_marks_above_alignment
   "template constraint failure for .template<class T, class Mark>  requires  MarkedLinkTarget<T, Mark> class foundation::core::MarkedLink."
   "the expression .\\(enum_count<Mark>\\) < alignof \\(T\\) \\[with Mark = <unnamed>::TwoMarks. T = <unnamed>::Request\\]. evaluated to .false.")
-fixy_neg_compile_test(neg_marked_link_of_temporary
-  "use of deleted function .static foundation::core::MarkedLink<T, Mark> foundation::core::MarkedLink<T, Mark>::of\\(const T&&\\)"
-  "a link of a temporary names an object that ends at the end of the full expression")
+# Only post_and_wait makes a link of an object.  Each fixture carries the link of a
+# local of a body out on a road of its own: the elements of a shard, an object of the
+# caller of a frame, the value of a map, a cell of the caller of a grain, and a cell in
+# an input of reads().
+foreach(road of_a_shard_local of_a_frame_local of_a_map_local of_a_grain_local in_an_input)
+  fixy_neg_compile_test(neg_marked_link_${road}
+    "error: .static foundation::core::MarkedLink<T, Mark> foundation::core::MarkedLink<T, Mark>::of_\\(const T&\\) \\[with T = stored_borrow_rig::SharedNumber; Mark = foundation::core::NoMark\\]. is private within this context"
+    "foundation/core/MarkedLink\\.h:[0-9]+:[0-9]+: note: declared private here")
+endforeach()
 # The arms of match give a result that holds no borrow, so no Ref of the
 # linked object leaves the match: the object can end after it.
 fixy_neg_compile_test(neg_marked_link_match_gives_the_link_out

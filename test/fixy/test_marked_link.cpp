@@ -92,7 +92,8 @@ enum class Arm : std::uint8_t {
 }
 
 // Each state of the word goes to its own arm, and the link arm reads the
-// object of the link.  The word is the value, so the cell holds one word.
+// object of the link.  The word is the value, so the cell holds one word.  Only
+// the door of the post makes a link, so the wait body reads it from the slot.
 [[nodiscard]] int each_state_takes_its_arm() {
     static_assert(sizeof(MarkedSlotLink) == sizeof(std::uintptr_t));
     Request const request{.question = 7};
@@ -100,22 +101,37 @@ enum class Arm : std::uint8_t {
     if (arm_of(MarkedSlotLink{}, question) != Arm::empty) return 1;
     if (arm_of(MarkedSlotLink::mark(SlotMark::closed), question) != Arm::closed) return 2;
     if (arm_of(MarkedSlotLink::mark(SlotMark::busy), question) != Arm::busy) return 3;
-    if (arm_of(MarkedSlotLink::of(request), question) != Arm::link || question != 7) return 4;
-    if (!MarkedSlotLink::of(request).names(request) || MarkedSlotLink::mark(SlotMark::closed).names(request)) return 5;
-    if (!MarkedSlotLink{}.is_empty() || MarkedSlotLink::mark(SlotMark::closed).is_empty()) return 6;
-    return 0;
+    if (MarkedSlotLink::mark(SlotMark::closed).names(request)) return 4;
+    if (!MarkedSlotLink{}.is_empty() || MarkedSlotLink::mark(SlotMark::closed).is_empty()) return 5;
+    core::Atomic<MarkedSlotLink> slot{MarkedSlotLink{}};
+    Arm arm = Arm::empty;
+    bool is_named = false;
+    auto const read_the_slot = [&slot, &request, &arm, &is_named, &question] noexcept {
+        MarkedSlotLink const word = slot.load_acquire();
+        arm = arm_of(word, question);
+        is_named = word.names(request) && !word.is_empty();
+        slot.store_release(MarkedSlotLink{});
+    };
+    if (!cc::post_and_wait(slot, MarkedSlotLink{}, request, read_the_slot).is_ok()) return 6;
+    return arm == Arm::link && question == 7 && is_named ? 0 : 7;
 }
 
-// A compare-and-swap moves the slot from a mark to a link, refuses a stale
-// expected word, and moves the slot back to the mark.
+// A post moves the slot from a mark to a link, a compare-and-swap refuses a stale
+// expected word, and another one moves the slot back to the mark.
 [[nodiscard]] int cas_moves_between_a_mark_and_a_link() {
     Request const request{.question = 9};
     core::Atomic<MarkedSlotLink> slot{MarkedSlotLink::mark(SlotMark::closed)};
-    if (!slot.cas_acq_rel(MarkedSlotLink::mark(SlotMark::closed), MarkedSlotLink::of(request)).is_ok()) return 1;
-    if (slot.cas_acq_rel(MarkedSlotLink::mark(SlotMark::closed), MarkedSlotLink{}).is_ok()) return 2;
-    if (!slot.load_acquire().names(request)) return 3;
-    if (!slot.cas_acq_rel(MarkedSlotLink::of(request), MarkedSlotLink::mark(SlotMark::closed)).is_ok()) return 4;
-    return slot.load_acquire() == MarkedSlotLink::mark(SlotMark::closed) ? 0 : 5;
+    bool is_stale_refused = false;
+    bool is_moved_back = false;
+    auto const move_back = [&slot, &is_stale_refused, &is_moved_back] noexcept {
+        MarkedSlotLink const closed = MarkedSlotLink::mark(SlotMark::closed);
+        is_stale_refused = slot.cas_acq_rel(closed, MarkedSlotLink{}).is_err();
+        is_moved_back = slot.cas_acq_rel(slot.load_acquire(), closed).is_ok();
+    };
+    if (!cc::post_and_wait(slot, MarkedSlotLink::mark(SlotMark::closed), request, move_back).is_ok()) return 1;
+    if (!is_stale_refused) return 2;
+    if (!is_moved_back) return 3;
+    return slot.load_acquire() == MarkedSlotLink::mark(SlotMark::closed) ? 0 : 4;
 }
 
 // A reader thread spins until the slot holds a link, writes the answer
@@ -164,16 +180,20 @@ enum class Arm : std::uint8_t {
 [[nodiscard]] int refused_compare_calls_no_wait() {
     Request const held{.question = 1};
     Request const posted{.question = 2};
-    core::Atomic<Link> slot{Link::of(held)};
+    core::Atomic<Link> slot{Link{}};
     core::Atomic<std::uint64_t> waits{};
-    auto const count_waits = [&waits] noexcept { static_cast<void>(waits.fetch_add_acq_rel(1)); };
-    if (cc::post_and_wait(slot, Link{}, posted, count_waits).is_ok()) {
-        return 1;
-    }
-    if (waits.load_acquire() != 0) {
-        return 2;
-    }
-    return slot.load_acquire().names(held) ? 0 : 3;
+    bool is_refused = false;
+    bool is_kept = false;
+    auto const post_a_second = [&slot, &held, &posted, &waits, &is_refused, &is_kept] noexcept {
+        auto const count_waits = [&waits] noexcept { static_cast<void>(waits.fetch_add_acq_rel(1)); };
+        is_refused = cc::post_and_wait(slot, Link{}, posted, count_waits).is_err();
+        is_kept = slot.load_acquire().names(held);
+        slot.store_release(Link{});
+    };
+    if (!cc::post_and_wait(slot, Link{}, held, post_a_second).is_ok()) return 1;
+    if (!is_refused) return 2;
+    if (waits.load_acquire() != 0) return 3;
+    return is_kept ? 0 : 4;
 }
 
 // A wait that returns while the slot still names the posted object ends the
