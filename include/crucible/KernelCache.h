@@ -314,48 +314,46 @@ public:
         CRUCIBLE_PRE(::foundation::decide::is_non_zero(content_hash));
         CRUCIBLE_PRE(::foundation::decide::not_sentinel_hash(content_hash));
         const uint64_t lookup_hash = content_hash.raw();
-        // The element door of each probe lends the slot in place.  The slots
-        // are atomic cells, and the door writes no state of the table, so two
-        // inserts can probe one table at the same time.
+        // Each probe takes a Ref of its slot.  The slots are atomic cells, and
+        // the door writes no state of the table, so two inserts can probe one
+        // table at the same time.
         enum class ProbeStep : uint8_t {
             Placed,
             Next,
         };
-        // The body takes the Ref of the kernel by value.  The Ref names a
-        // const kernel, so the body writes no part of the kernel.
-        const auto place = [&size = size_, kernel, nondet, content_hash, row_hash](KernelCacheSlot& entry) noexcept {
-            return entry.claim(content_hash)
-                .match(
-                    // The claim that won gives the one writer of the slot.
-                    [&size, kernel, row_hash](KernelCacheSlot::WriterHandle writer) noexcept {
-                        std::move(writer).publish(row_hash, kernel);
-                        // Nothing branches on the exact count.  The content
-                        // hash CAS carries the real synchronization.
-                        (void)size.fetch_add_acq_rel(1);
-                        return ProbeStep::Placed;
-                    },
-                    [&entry, kernel, nondet, content_hash, row_hash](ContentHash held) noexcept {
-                        if (held != content_hash) return ProbeStep::Next;
-                        // The content matches, so the row decides.  Spin on
-                        // the kernel, never on the row: a CLAIMED slot reads
-                        // row 0, which is indistinguishable from a published
-                        // row of 0.
-                        bool is_published = entry.kernel_.load_acquire().is_some();
-                        if (!is_published) [[unlikely]] {
-                            is_published = await_claimed_(nondet, entry).is_some();
-                        }
-                        // A published kernel makes the row visible too.
-                        if (!is_published || entry.row_hash() != row_hash.raw()) return ProbeStep::Next;
-                        // Variant update: the row stays pinned and only the
-                        // kernel changes, so a concurrent reader observes one
-                        // kernel or the other and both are valid.
-                        entry.replace_kernel_(kernel);
-                        return ProbeStep::Placed;
-                    });
-        };
         const std::size_t slots = table_.size();
         for (std::size_t probe = 0; probe < slots; probe++) {
-            if (table_.with_masked(lookup_hash + probe, place) == ProbeStep::Placed) return ::fixy::Unit{};
+            KernelCacheSlot& entry = *table_.ref_masked(lookup_hash + probe);
+            const ProbeStep step =
+                entry.claim(content_hash)
+                    .match(
+                        // The claim that won gives the one writer of the slot.
+                        [&size = size_, kernel, row_hash](KernelCacheSlot::WriterHandle writer) noexcept {
+                            std::move(writer).publish(row_hash, kernel);
+                            // Nothing branches on the exact count.  The content
+                            // hash CAS carries the real synchronization.
+                            (void)size.fetch_add_acq_rel(1);
+                            return ProbeStep::Placed;
+                        },
+                        [&entry, kernel, nondet, content_hash, row_hash](ContentHash held) noexcept {
+                            if (held != content_hash) return ProbeStep::Next;
+                            // The content matches, so the row decides.  Spin on
+                            // the kernel, never on the row: a CLAIMED slot reads
+                            // row 0, which is indistinguishable from a published
+                            // row of 0.
+                            bool is_published = entry.kernel_.load_acquire().is_some();
+                            if (!is_published) [[unlikely]] {
+                                is_published = await_claimed_(nondet, entry).is_some();
+                            }
+                            // A published kernel makes the row visible too.
+                            if (!is_published || entry.row_hash() != row_hash.raw()) return ProbeStep::Next;
+                            // Variant update: the row stays pinned and only the
+                            // kernel changes, so a concurrent reader observes one
+                            // kernel or the other and both are valid.
+                            entry.replace_kernel_(kernel);
+                            return ProbeStep::Placed;
+                        });
+            if (step == ProbeStep::Placed) return ::fixy::Unit{};
         }
         return ::fixy::err(InsertError::TableFull);
     }

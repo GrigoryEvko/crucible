@@ -189,6 +189,8 @@
 //   with_masked(key, body)
 //                       the element door: body gets the element at
 //                       key & (count - 1) in place (the element door)
+//   ref_masked(key)     a Ref of the Synchronized element at
+//                       key & (count - 1), with no body
 //
 // A MaskedArray owns its storage as a HeapArray does.  It has no operator[]
 // and no pointer to its elements.  A write of one element takes set_masked,
@@ -385,11 +387,21 @@ public:
 // size() of an owner name its live elements only, as the View that view() of
 // the owner gives, so get() names a live element.  enumerate() gives the View
 // of the N elements of an owner of a fixed count and the fresh brand of its
-// call.  A home owner row of utils/rule-table.txt keeps this definition in this
-// header.
+// call.  A MaskedArray is the second friend: ref_masked gives a live element
+// that two threads can write.  A home owner row of utils/rule-table.txt keeps
+// this definition in this header.
 class ArrayRefDoor final : ::foundation::NoObject<ArrayRefDoor> {
     template <class Owner, class T, std::size_t Extent, std::size_t Bound, ReadVerbSet Verbs>
     friend class RunReadVerbs;
+    template <class T, std::size_t Align, StoragePlace Place>
+        requires OwnedElement<T> && detail::HeapArrayAlignment<T, Align>
+    friend class MaskedArray;
+
+    // The element, as a Ref of the brand.
+    template <::foundation::brand::IsBrand Brand, class T>
+    [[nodiscard]] CRUCIBLE_INLINE static constexpr Ref<T, Brand> lend_(T& element) noexcept {
+        return RegionRefDoor::lend_<Brand>(element);
+    }
 
     // The element at position of the count live elements from first, as an
     // Option of a Ref of the brand, or no value at or past the count.
@@ -3567,6 +3579,29 @@ public:
                                               "expression");
     void at_masked(std::uint64_t) const&& = delete("an element of a temporary MaskedArray dangles at the end of the "
                                                    "full expression");
+
+    // The Ref of the element at key & (count - 1), for an element that two
+    // threads can write at the same time (Synchronized of
+    // foundation/Transfer.h), such as a class of Atomic cells.  A second name of
+    // such an element is correct, so the door needs no frame.  It takes no body,
+    // so no local of a body can go into the element.  The Ref has the fresh
+    // brand of its call.  It is a borrow of the array, and the plugin rule
+    // view-escape refuses a use of it after another storage takes the place of
+    // this one.  An empty array ends the process, as at_masked does.
+    // Complexity: O(1).
+    template <class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
+        requires(sizeof...(Refused) == 0) && ::foundation::transfer::Synchronized<T>
+    [[nodiscard]] constexpr Ref<T, ::foundation::brand::undeducible_brand_t<Fresh>>
+    ref_masked(std::uint64_t key) & noexcept {
+        return ArrayRefDoor::lend_<Fresh>(held_()[key & this->state_.mask]);
+    }
+    void ref_masked(std::uint64_t) &
+        requires(!::foundation::transfer::Synchronized<T>)
+    = delete("a MaskedArray gives a Ref of an element only when two threads can write the element (Synchronized), "
+             "because a second Ref can name the same element: call set_masked, exchange_masked or "
+             "update_masked(key, body)");
+    void ref_masked(std::uint64_t) && = delete("an element of a temporary MaskedArray dangles at the end of the full "
+                                               "expression");
 
     // The element door of a masked key (the element door): body gets the
     // element at key & (count - 1) in place, as T&, for the time of the call,

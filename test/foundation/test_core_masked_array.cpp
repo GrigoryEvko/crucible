@@ -224,6 +224,28 @@ void test_element_door_writes_in_place() {
     CRUCIBLE_FATAL_INVARIANT(read == 5);
 }
 
+// The door of a Ref gives the element at a masked key with no body, when two
+// threads can write the element.  Two keys with the same low bits give two
+// names of one element, and a write through one of them shows through the other.
+template <class T>
+concept gives_a_ref = requires(MaskedArray<T>& array) { array.ref_masked(std::uint64_t{0}); };
+static_assert(gives_a_ref<::foundation::core::Atomic<std::uint64_t>> && gives_a_ref<PinnedSlot>);
+static_assert(!gives_a_ref<std::uint64_t>);
+
+void test_ref_door_names_one_element() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    MaskedArray<PinnedSlot, 64> slots = mint_masked_array<PinnedSlot, 64>(alloc, MaskedCount::constant<8>());
+    auto const first = slots.ref_masked(3);
+    auto const second = slots.ref_masked(3 + 8 * 5);
+    first->key.store_release(7);
+    CRUCIBLE_FATAL_INVARIANT(second->key.load_acquire() == 7 && slots.at_masked(3).key.load_acquire() == 7);
+    std::uint64_t total = 0;
+    for (PinnedSlot const& slot : slots.view()) {
+        total += slot.key.load_acquire();
+    }
+    CRUCIBLE_FATAL_INVARIANT(total == 7);
+}
+
 // The update door writes one plain element at a masked key, and a key with the
 // same low bits names the same element.  The door gives the result of the
 // body, which writes a copy that the door puts back.
@@ -556,6 +578,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPl
     test_element_of_an_empty_array_aborts(test);
     test_counts_and_wrapping_keys();
     test_element_door_writes_in_place();
+    test_ref_door_names_one_element();
     test_update_door_writes_one_element();
     test_each_alignment();
     test_pinned_slots();

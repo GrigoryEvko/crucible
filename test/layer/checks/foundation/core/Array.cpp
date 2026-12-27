@@ -993,6 +993,17 @@ static_assert(!ViewsTemporary<MaskedArray<int> const>);
 static_assert(ReadsMaskedTemporary<MaskedArray<int>&> && !ReadsMaskedTemporary<MaskedArray<int>>);
 static_assert(!ReadsMaskedTemporary<MaskedArray<int> const>);
 
+// ref_masked gives a Ref of an element that two threads can write, from an
+// array that is not const and that has a name.  Each call gives a brand of its
+// own.
+template <class Array>
+concept GivesMaskedRef = requires { std::declval<Array>().ref_masked(std::uint64_t{0}); };
+static_assert(std::is_same_v<decltype(*std::declval<MaskedArray<Atomic<int>>&>().ref_masked(0)), Atomic<int>&>);
+static_assert(!std::is_same_v<decltype(std::declval<MaskedArray<Atomic<int>>&>().ref_masked(0)),
+                              decltype(std::declval<MaskedArray<Atomic<int>>&>().ref_masked(0))>);
+static_assert(!GivesMaskedRef<MaskedArray<int>&> && !GivesMaskedRef<MaskedArray<Atomic<int>> const&>);
+static_assert(!GivesMaskedRef<MaskedArray<Atomic<int>>> && !GivesMaskedRef<MaskedArray<Atomic<int>> const>);
+
 // A MaskedArray has no public default constructor.  Its emptied state is the
 // empty value of its Option, so the Option is two words.  An array of a linear
 // element is no droppable payload, so its Option takes the owning form, whose

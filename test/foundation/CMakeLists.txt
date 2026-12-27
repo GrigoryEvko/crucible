@@ -8148,6 +8148,17 @@ foundation_neg_compile_test(neg_core_heap_array_const_element_gives_a_ref_out
 foundation_neg_compile_test(neg_core_masked_array_element_gives_a_ref_out
   "no matching function for call to .foundation::core::MaskedArray<\\{anonymous\\}::Node>::with_masked\\(int, "
   "required for the satisfaction of .HoldsNoBorrow<foundation::linear::lent_result_t<[A-Za-z]+, T&> >.")
+# The door ref_masked gives a Ref only of a Synchronized element, and the plugin
+# follows the Ref as a borrow of the array.
+foundation_neg_compile_test(neg_core_masked_array_ref_of_a_plain_element
+  "use of deleted function .void foundation::core::MaskedArray<T, Align, Place>::ref_masked\\(uint64_t\\) &"
+  "a MaskedArray gives a Ref of an element only when two threads can write the element")
+foundation_neg_compile_test(neg_core_masked_array_ref_of_a_partly_plain_element
+  "use of deleted function .void foundation::core::MaskedArray<T, Align, Place>::ref_masked\\(uint64_t\\) &"
+  "a MaskedArray gives a Ref of an element only when two threads can write the element")
+foundation_neg_compile_test(neg_core_masked_array_ref_used_after_a_replace
+  "neg_core_masked_array_ref_used_after_a_replace\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of table in kept"
+  "after an assignment of table")
 foundation_neg_compile_test(neg_core_masked_array_const_element_gives_a_ref_out
   "no matching function for call to .foundation::core::MaskedArray<int>::with_masked\\(uint64_t, "
   "required for the satisfaction of .HoldsNoBorrow<foundation::linear::lent_result_t<[A-Za-z]+, const T&> >.")
