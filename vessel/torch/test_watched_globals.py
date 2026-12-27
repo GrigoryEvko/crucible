@@ -20,6 +20,10 @@ next results with those of a twin that no session knows.
                argument, as an attribute, from a closure, a default or a dict, for
                a name that it did not have before the change, and for a class that
                takes the name of its base (FACTORS)
+    new        an attribute that a parameter, a buffer, another tensor or a
+               function did not have ends the plan of a forward that asks for it.
+               Another attribute keeps the plan.  A forward that gives a tensor of
+               the module an attribute gets no plan
     errors     a program in C changes the dict while an error is set.  The error
                comes out as it was, for a plain name and for one whose compare
                with a name of the forward raises an error of its own.  The
@@ -57,6 +61,8 @@ WIDTH = 8
 WARM_CALLS = 24
 INPUTS = [torch.randn(4, WIDTH, generator=torch.Generator().manual_seed(900 + call)) for call in range(WARM_CALLS)]
 
+# A tensor that a forward reaches by a global.
+HELD = torch.ones(1)
 # The global that the forward reads, and one that it does not read.
 SCALE = 2.0
 NOISE = 0
@@ -148,6 +154,7 @@ class FactorNet(Net):
         super().__init__(seed)
         self.backend = math
         self.kind = fractions.Fraction
+        self.register_buffer("table", torch.ones(WIDTH))
         self.factor = factor
 
     def forward(self, source: torch.Tensor) -> torch.Tensor:
@@ -306,6 +313,43 @@ def judge_factor(factor: Factor) -> list[str]:
                          first=factor.first)
 
 
+def judge_new_attribute(holder_of: Callable[[FactorNet], Any], name: str = "scale",
+                        asked: str = "scale") -> list[str]:
+    """Give an object that a net reaches an attribute that it did not have, and that the forward asks for or not."""
+    nets: list[FactorNet] = []
+
+    def make(seed: int) -> FactorNet:
+        """Make a net that asks the object for the attribute."""
+        nets.append(FactorNet(seed, lambda net: getattr(holder_of(net), asked, 2.0)))
+        return nets[-1]
+
+    def change() -> None:
+        """Set the attribute."""
+        for net in nets:
+            setattr(holder_of(net), name, 3.0)
+
+    try:
+        return judge_change(change, name != asked, make)
+    finally:
+        for net in nets:
+            vars(holder_of(net)).pop(name, None)
+
+
+def judge_written_attribute() -> list[str]:
+    """Call a forward that gives its weight an attribute, which a replay would not do."""
+    model = FactorNet(1, lambda net: setattr(net.layer.weight, "calls", 1) or 2.0)
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        for source in INPUTS:
+            vars(model.layer.weight).clear()
+            model(source)
+            ctx.flush()
+            if not hasattr(model.layer.weight, "calls"):
+                return ["a replay gives the weight no attribute"]
+        refusal = str(ctx.replay_refusal)
+    return [] if "wrote" in refusal and "calls" in refusal else [f"the refusal is {refusal!r}"]
+
+
 CASES: dict[str, Callable[[], list[str]]] = {
     "constant of math": lambda: judge_library(ConstantNet, math, "pi", 3.0),
     "constant of math that the forward does not read": lambda: judge_library(ConstantNet, math, "e", 3.0, True),
@@ -320,6 +364,15 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "computed name": lambda: judge_library(ComputedNet, math, "pi", 3.0),
     "function of the builtins": lambda: judge_library(BuiltinNet, builtins, "abs", lambda _value: 3.0),
     **{name: functools.partial(judge_factor, factor) for name, factor in FACTORS.items()},
+    "new attribute of a parameter": lambda: judge_new_attribute(lambda net: net.layer.weight),
+    "new attribute of a buffer": lambda: judge_new_attribute(lambda net: net.table),
+    "new attribute of another tensor": lambda: judge_new_attribute(lambda _net: HELD),
+    "new attribute of a function": lambda: judge_new_attribute(lambda _net: read_pi),
+    "new attribute that the forward does not ask for": lambda: judge_new_attribute(
+        lambda net: net.layer.weight, "other"),
+    "new attribute with a computed name": lambda: judge_new_attribute(
+        lambda net: net.layer.weight, "pi", "".join(PARTS)),
+    "attribute that the forward writes": judge_written_attribute,
     "name that the forward does not read": lambda: judge_change(change_noise, keeps_plan=True),
     "name that the forward reads": lambda: judge_change(change_scale, keeps_plan=False),
     "error and a plain name": lambda: judge_error("a_name_of_no_one", keeps_plan=True),

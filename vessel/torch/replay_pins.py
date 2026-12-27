@@ -1472,7 +1472,7 @@ class ReplayPins:
 
     __slots__ = ("owners", "sizes", "modules", "training", "hooks", "bound", "dicts", "names", "globals", "types",
                  "functions", "codes", "unwatched", "bindings", "cells", "objects", "computes_names", "known",
-                 "reached", "libraries", "plan")
+                 "attribute_dicts", "reached", "libraries", "plan")
 
     def __init__(self, model: nn.Module, session_hooks: frozenset[int], learned: frozenset[str] = frozenset()) -> None:
         """Pin the state of model, with the ids of the scope hooks that the session owns, and the names that the
@@ -1572,6 +1572,25 @@ class ReplayPins:
             *walk.objects.values(),
             *(ObjectPin(f"the tensor {name}", tensor, type(tensor), vars(tensor))
               for key, (name, tensor) in tensors.items() if key not in walk.objects))
+        self._hold_attributes([(f"the tensor {name}", tensor) for name, tensor in tensors.values()]
+                              + [(f"the function {function.__qualname__}", function) for function in self.functions
+                                 if not is_library_code(function.__code__)], walk.reads_namespaces)
+
+    def _hold_attributes(self, holders: list[tuple[str, Any]], is_whole: bool) -> None:
+        """Keep the __dict__ of each tensor and of each function of the program, with its place.
+
+        Most of them hold no attribute, but a forward can ask for one that the
+        program sets later, such as getattr(self.weight, "scale", 1.0).  The
+        module watches each such dict for the names that the program reads, which
+        costs a replay nothing, or for each name when is_whole is true.
+        """
+        self.attribute_dicts: tuple[dict[str, Any], ...] = tuple(vars(holder) for _, holder in holders)
+        self.names.update((id(vars(holder)), f"{place}.__dict__") for place, holder in holders
+                          if id(vars(holder)) not in self.names)
+        # A recorder keeps the computed names that a forward asks of them.
+        self.reached |= {id(holder) for _, holder in holders}
+        if is_whole:
+            self.dicts += self.attribute_dicts
 
     def pinned_state(self) -> tuple[tuple[Any, ...], ...]:
         """The state for the replay module, in the order of its PinnedPart: the watched dicts, globals, types and
@@ -1585,7 +1604,8 @@ class ReplayPins:
         """
         cells = tuple(item for _, cell, content in self.cells for item in (cell, content))
         objects = tuple(item for pin in self.objects for item in (pin.holder, pin.cls, pin.namespace))
-        return (self.dicts, self.globals, self.types, self.functions, cells, objects,
+        attributes = tuple((owner, self.known) for owner in self.attribute_dicts)
+        return (self.dicts, self.globals + attributes, self.types, self.functions, cells, objects,
                 (torch.library._impls, torch.ops.loaded_libraries))
 
     def holds_any(self, arguments: Iterable[Any]) -> bool:

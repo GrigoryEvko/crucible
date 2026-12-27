@@ -3768,7 +3768,7 @@ class CrucibleNative:
                     return run_eagerly(*args)
                 generator_before = read_generator()
                 try:
-                    module.arm(self._handle, pins.dicts)
+                    module.arm(self._handle, pins.dicts + pins.attribute_dicts)
                     try:
                         with trace:
                             result = run_eagerly(*args)
