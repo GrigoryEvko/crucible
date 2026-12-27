@@ -139,6 +139,13 @@ static_assert(!pipeline_stage_is_value_preserving_v<&f_int_to_float>);
 static_assert(std::is_same_v<pipeline_stage_input_value_t<&f_int_to_float>, int>);
 static_assert(std::is_same_v<pipeline_stage_output_value_t<&f_int_to_float>, float>);
 
+// The statement of a body counts one time for each annotation, and a reason of two
+// bytes of one UTF-8 letter is a reason on each target.
+[[= keeps_cpus_of_starter{"\xd0\xbf"}]] inline void f_with_statement(fake_consumer<int>&&,
+                                                                     fake_producer<int>&&) noexcept {}
+static_assert(count_starter_statements<&f_with_statement>() == 1);
+static_assert(count_starter_statements<&f_int_to_float>() == 0);
+
 }  // namespace detail::stage_shape_self_test
 
 }  // namespace fixy::concurrent

@@ -32,7 +32,8 @@ struct Producer {
     static constexpr std::size_t channel_capacity = 0;
     [[nodiscard]] bool try_push(int const&) noexcept { return true; }
 };
-void reading_stage(Consumer&& in, Producer&&) noexcept {
+constexpr cc::keeps_cpus_of_starter kNoMask{"a foreground stage sets no mask"};
+[[= kNoMask]] void reading_stage(Consumer&& in, Producer&&) noexcept {
     static_cast<void>(in.route.holder.read(::foundation::core::index<0>()));
 }
 void run_reading_stage(Route const& route) noexcept {

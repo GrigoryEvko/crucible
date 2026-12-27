@@ -114,11 +114,14 @@ struct Producer {
 ::fixy::Atomic<std::uint64_t> first_stage_bits{0};
 ::fixy::Atomic<std::uint64_t> second_stage_bits{0};
 
-void first_stage(Consumer&&, Producer&&) noexcept {
+// The stages under the foreground context set no mask.
+constexpr cc::keeps_cpus_of_starter kForegroundStage{"a foreground stage of this test sets no mask"};
+
+[[= kForegroundStage]] void first_stage(Consumer&&, Producer&&) noexcept {
     first_stage_bits.store_release(::fixy::bit_cast<std::uint64_t>(value_of(17.0)));
 }
 
-void second_stage(Consumer&&, Producer&&) noexcept {
+[[= kForegroundStage]] void second_stage(Consumer&&, Producer&&) noexcept {
     second_stage_bits.store_release(::fixy::bit_cast<std::uint64_t>(value_of(4099.0)));
 }
 

@@ -65,12 +65,21 @@ static void require(bool condition, const char* message) {
     }
 }
 
-static void one_to_one_body(FakeConsumer<int>&&, FakeProducer<int>&&) noexcept { dag_calls.add(1); }
+// The stages under the foreground context set no mask, so their bodies state that
+// the thread keeps the CPUs of its starter.
+inline constexpr cc::keeps_cpus_of_starter kForegroundStage{"a foreground stage of this test sets no mask"};
+
+[[= kForegroundStage]] static void one_to_one_body(FakeConsumer<int>&&, FakeProducer<int>&&) noexcept {
+    dag_calls.add(1);
+}
 
 // A fan-out stage has two output ports, and a fan-in stage has two input
 // ports.  Each edge names the port that it leaves and the port that it
 // enters.  The fan-in body names the context of its stage.
-static void fan_out_body(FakeConsumer<int>&&, FakeProducer<int>&&, FakeProducer<int>&&) noexcept { dag_calls.add(1); }
+[[= kForegroundStage]] static void fan_out_body(FakeConsumer<int>&&, FakeProducer<int>&&,
+                                                FakeProducer<int>&&) noexcept {
+    dag_calls.add(1);
+}
 struct FanInTag final {};
 static void fan_in_body(FakeConsumer<int>&&, FakeConsumer<int>&&, FakeProducer<int>&&,
                         cc::stage_context_t<fixy::BgDrainCtx, FanInTag> const&) noexcept {

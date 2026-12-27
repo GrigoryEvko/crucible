@@ -788,15 +788,20 @@ struct FakeWriter {
     void publish(T const&) noexcept {}
 };
 
-inline void stage_pass_through(FakeConsumer<int>&&, FakeProducer<int>&&) noexcept {}
+// The place of the witness stages under the foreground context, which sets no mask
+// (the place of a stage of fixy/concurrent/StageShape.h).
+inline constexpr keeps_cpus_of_starter witness_place{"a foreground stage of a witness sets no mask"};
 
-inline void stage_transform_int_to_float(FakeConsumer<int>&&, FakeProducer<float>&&) noexcept {}
+[[= witness_place]] inline void stage_pass_through(FakeConsumer<int>&&, FakeProducer<int>&&) noexcept {}
+
+[[= witness_place]] inline void stage_transform_int_to_float(FakeConsumer<int>&&, FakeProducer<float>&&) noexcept {}
 
 // A fan-in body with two consumer handles and one producer handle, and a
 // body that publishes into a single-writer cell.
-inline void stage_fan_in_two(FakeConsumer<int>&&, FakeConsumer<int>&&, FakeProducer<int>&&) noexcept {}
+[[= witness_place]] inline void stage_fan_in_two(FakeConsumer<int>&&, FakeConsumer<int>&&,
+                                                 FakeProducer<int>&&) noexcept {}
 
-inline void stage_swmr_publish(FakeConsumer<int>&&, FakeWriter<int>&&) noexcept {}
+[[= witness_place]] inline void stage_swmr_publish(FakeConsumer<int>&&, FakeWriter<int>&&) noexcept {}
 
 }  // namespace detail::stage_witness
 

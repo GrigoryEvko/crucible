@@ -105,6 +105,14 @@ static_assert(can_apply_mask<fixy::ColdInitCtx>);
 static_assert(!can_apply_mask<fixy::HotFgCtx>);
 static_assert(!can_apply_mask<int>);
 
+// The change with no prior mask asks the same concept.
+template <class Ctx>
+concept can_change_mask = requires(Ctx const& ctx) { fixy::sched::change_affinity_to_mask(ctx, kSetAffinity, kCore0); };
+static_assert(can_change_mask<BgWitness>);
+static_assert(can_change_mask<fixy::ColdInitCtx>);
+static_assert(!can_change_mask<fixy::HotFgCtx>);
+static_assert(!can_change_mask<int>);
+
 // The read of the current CPU asks for a context that owns Nondet: the test
 // context and the startup load context own it, and the foreground context
 // and a value that is not a context do not.
@@ -274,6 +282,39 @@ holds_prior_mask(foundation::core::Result<fixy::sched::PriorAffinity, foundation
         return 1;
     }
     return 0;
+}
+
+// The change with no prior mask sets the mask that it gets.  The kernel refuses an
+// empty mask, and the mask then stays.  The last change gives the thread its whole
+// set back.
+[[nodiscard]] int change_with_no_prior_mask_sets_the_mask() {
+    using fixy::Sink;
+    BgWitness bg{eff::testing::bg()};
+    const ml::AffinityMask allowed =
+        fixy::sched::read_affinity(bg, kReadAffinity).expect("the thread reads its affinity");
+    ml::AffinityMask last{};
+    for (fixy::CpuIndex const cpu : allowed) {
+        last = ml::mask_of_cpu(cpu).value_or(last);
+    }
+    int failures = 0;
+    auto const expect_mask = [&](fixy::TextView step, ml::AffinityMask const& mask, ml::AffinityMask const& want) {
+        if (fixy::sched::change_affinity_to_mask(bg, kSetAffinity, mask).is_err()
+            || fixy::sched::read_affinity(bg, kReadAffinity).expect("the thread reads its new affinity") != want) {
+            fixy::report(Sink::Err, "the change with no prior mask did not give {}\n", step);
+            ++failures;
+        }
+    };
+    expect_mask("the one CPU of the mask", last, last);
+    if (fixy::sched::change_affinity_to_mask(bg, kSetAffinity, ml::AffinityMask{})
+                .err()
+                .value_or(foundation::os::Errno::eio)
+            != foundation::os::Errno::einval
+        || fixy::sched::read_affinity(bg, kReadAffinity).expect("the thread reads its kept affinity") != last) {
+        fixy::report(Sink::Err, "a change to an empty mask was not refused with EINVAL, or it changed the mask\n");
+        ++failures;
+    }
+    expect_mask("each allowed CPU", allowed, allowed);
+    return failures == 0 ? 0 : 1;
 }
 
 // Every pin here is earned.  CpuPinned has one constructor, it is
@@ -533,6 +574,7 @@ void attribute_doors_read_and_put_back_the_attributes() {
 int main() {
     if (const int rc = mask_door_pins_to_the_highest_allowed_cpu(); rc != 0) return rc;
     if (const int rc = current_cpu_door_reads_the_cpu_of_each_pin(); rc != 0) return rc;
+    if (const int rc = change_with_no_prior_mask_sets_the_mask(); rc != 0) return rc;
     if (const int rc = pin_proof_round_trips_through_an_earned_pin(); rc != 0) return rc;
     if (const int rc = sched_class_answers_read_at_run_time(); rc != 0) return rc;
     if (const int rc = thread_name_reaches_the_kernel(); rc != 0) return rc;

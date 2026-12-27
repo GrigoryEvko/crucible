@@ -181,9 +181,11 @@ void writer_move_keeps_the_source_claim() {
 
 // A stage body that drains one link into the next.  The body only ends its two
 // handles, because the cases below check the mint and not the transfer.  Each handle
-// names the scope of its frame, so the body is a template over the handles.
+// names the scope of its frame, so the body is a template over the handles.  The
+// stage runs under the foreground context, which sets no mask.
 template <class In, class Out>
-void into_link(In&& in, Out&& out) noexcept {
+[[= c::keeps_cpus_of_starter{"a foreground stage of this test sets no mask"}]] void into_link(In&& in,
+                                                                                              Out&& out) noexcept {
     foundation::linear::drop(std::move(in));
     foundation::linear::drop(std::move(out));
 }

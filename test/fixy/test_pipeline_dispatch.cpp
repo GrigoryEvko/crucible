@@ -80,17 +80,21 @@ static void record_call() noexcept {
     }
 }
 
-static void small_a(Consumer<1 * KiB>&&, Producer<1 * KiB>&&) noexcept { record_call(); }
+// The stages run under the foreground context, which sets no mask, so each body
+// states that its thread keeps the CPUs of its starter.
+inline constexpr cc::keeps_cpus_of_starter kForegroundStage{"a foreground stage of this test sets no mask"};
 
-static void small_b(Consumer<1536>&&, Producer<1536>&&) noexcept { record_call(); }
+[[= kForegroundStage]] static void small_a(Consumer<1 * KiB>&&, Producer<1 * KiB>&&) noexcept { record_call(); }
 
-static void small_c(Consumer<1536>&&, Producer<1536>&&) noexcept { record_call(); }
+[[= kForegroundStage]] static void small_b(Consumer<1536>&&, Producer<1536>&&) noexcept { record_call(); }
 
-static void large(Consumer<10 * MiB>&&, Producer<10 * MiB>&&) noexcept { record_call(); }
+[[= kForegroundStage]] static void small_c(Consumer<1536>&&, Producer<1536>&&) noexcept { record_call(); }
+
+[[= kForegroundStage]] static void large(Consumer<10 * MiB>&&, Producer<10 * MiB>&&) noexcept { record_call(); }
 
 // A stage that builds a holder in place on the thread of the stage and opens a
 // frame of it.  The stage door mints no key.
-static void holder_stage(Consumer<1 * KiB>&&, Producer<1 * KiB>&&) noexcept {
+[[= kForegroundStage]] static void holder_stage(Consumer<1 * KiB>&&, Producer<1 * KiB>&&) noexcept {
     auto holder = ::foundation::core::mint_keyed(::foundation::core::fixed_array_owner<int, 4>);
     holder.with_mut([](auto run) noexcept {
         auto element = run.get_mut(0).expect("the holder holds the element");

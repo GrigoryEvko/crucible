@@ -678,9 +678,12 @@ void drain_until_closed(Consumer& in, Atomic<bool> const& has_upstream_ended, ::
 
 // The start channel ends before the run, so its drain ends at once.  The
 // source then pushes its items and ends its handle at the drop door, with no
-// last message.
+// last message.  The three stages run under the foreground context, which sets no
+// mask.
+constexpr cc::keeps_cpus_of_starter kForegroundStage{"a foreground stage of this test sets no mask"};
+
 template <class In, class Out>
-void threaded_source(In&& start, Out&& out) noexcept {
+[[= kForegroundStage]] void threaded_source(In&& start, Out&& out) noexcept {
     Atomic<bool> const is_started{true};
     drain_until_closed(start, is_started, "source", [](int) noexcept {});
     ::foundation::linear::drop(std::move(start));
@@ -694,7 +697,7 @@ void threaded_source(In&& start, Out&& out) noexcept {
 // The fan channel is an MPSC channel, so the producer of the middle stage is
 // not linear and ends when its local does.
 template <class In, class Out>
-void threaded_middle(In&& in, Out&& out) noexcept {
+[[= kForegroundStage]] void threaded_middle(In&& in, Out&& out) noexcept {
     {
         Out producer = std::move(out);
         drain_until_closed(in, has_source_ended, "middle",
@@ -705,7 +708,7 @@ void threaded_middle(In&& in, Out&& out) noexcept {
 }
 
 template <class In, class Out>
-void threaded_sink(In&& in, Out&& out) noexcept {
+[[= kForegroundStage]] void threaded_sink(In&& in, Out&& out) noexcept {
     drain_until_closed(in, has_middle_ended, "sink", [](int item) noexcept {
         if (item != sink_received.load_acquire()) static_cast<void>(stage_failures.fetch_add_acq_rel(1));
         static_cast<void>(sink_received.fetch_add_acq_rel(1));

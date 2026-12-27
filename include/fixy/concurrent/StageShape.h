@@ -23,14 +23,31 @@
 //   (fixy/concurrent/HandleTraits.h), such as a parked handle, names the
 //   context, because each door of such a handle takes it.
 //
+// Place of a stage
+//   The context of a stage gives its place (stage_place_t of
+//   fixy/concurrent/Pipeline.h).  A context that can set the mask of its thread puts
+//   the stage near the threads that the run names as its feeders (run_avoiding).  In
+//   a run that names none, the stage begins in the cluster with the most free CPUs.
+//   A stage under each other context has no place of its own, and its body states
+//   that one time:
+//       [[= keeps_cpus_of_starter{"the reason of the author"}]] void body(In&&, Out&&);
+//   The thread of such a stage keeps the CPUs of the thread that runs the
+//   pipeline.  A pipeline refuses such a stage with no statement or with two.  It
+//   also refuses a statement under a context that can set the mask.  So a statement
+//   never changes a place, and two units that compile agree on it, also when one of
+//   them sees only a declaration with no statement.
+//
 // The shape this header recognizes is the shape of a stage, so the
 // header sits beside the stage.
 
 #include <fixy/concurrent/HandleTraits.h>
+#include <foundation/core/Scalar.h>
 #include <foundation/effects/Ctx.h>
+#include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/Signature.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <type_traits>
 #include <utility>
 
@@ -213,6 +230,49 @@ template <auto FnPtr>
         }
     }
     return ^^void;
+}
+
+namespace detail {
+
+// The proof that a reason has a character that a reader sees.  An empty or a blank
+// reason stops the constant evaluation of the constructor.  The test reads each byte
+// as an unsigned one, because the sign of char differs from target to target, so a
+// reason in UTF-8 letters passes on each of them.
+class StatedReason final {
+public:
+    template <std::size_t Length>
+    consteval explicit StatedReason(char const (&reason)[Length]) noexcept {
+        for (char const letter : reason) {
+            if (::foundation::core::bit_cast<std::uint8_t>(letter) > space_) return;
+        }
+        reason_is_blank_();
+    }
+
+private:
+    // The byte of a space.  Each byte before it is a control character.
+    static constexpr std::uint8_t space_ = 0x20;
+
+    // Not constexpr, so the diagnostic of a blank reason names it.
+    static void reason_is_blank_() noexcept;
+};
+
+}  // namespace detail
+
+// The statement of the author of a body that the thread of its stage keeps the CPUs
+// of its starter (the place of a stage).  The reason is a string literal of 1 to 95
+// characters, and it is not blank.  An annotation is a structural value, so the
+// class holds the characters, with zero bytes after them, and not their address.
+struct keeps_cpus_of_starter final {
+    char reason[96]{};
+    detail::StatedReason check{reason};
+};
+
+// The count of the statements of the body that its thread keeps the CPUs of its
+// starter.
+template <auto FnPtr>
+[[nodiscard]] consteval std::size_t count_starter_statements() {
+    return ::foundation::reflect::typed_annotations_of(std::meta::reflect_function(*FnPtr), ^^keeps_cpus_of_starter)
+        .count;
 }
 
 template <auto FnPtr>

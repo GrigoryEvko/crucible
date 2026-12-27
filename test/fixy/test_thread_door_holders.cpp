@@ -197,7 +197,9 @@ struct ReadingProducer {
     [[nodiscard]] bool try_push(int const&) noexcept { return true; }
 };
 
-void reading_stage(ReadingConsumer&& in, ReadingProducer&&) noexcept {
+constexpr cc::keeps_cpus_of_starter kForegroundStage{"a foreground stage of this test sets no mask"};
+
+[[= kForegroundStage]] void reading_stage(ReadingConsumer&& in, ReadingProducer&&) noexcept {
     CRUCIBLE_FATAL_INVARIANT(in.holder.read(fc::index<1>()) == 1);
 }
 

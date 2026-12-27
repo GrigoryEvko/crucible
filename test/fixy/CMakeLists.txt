@@ -7499,6 +7499,15 @@ target_compile_definitions(test_stage_cpus PRIVATE STAGE_CPUS_SYSFS_ROOT="${_sta
 # leaves the stages unpinned.
 fixy_test(test_stage_placement)
 target_compile_definitions(test_stage_placement PRIVATE STAGE_CPUS_SYSFS_ROOT="${_stage_cpus_root}")
+# The real threads of the stages of a run keep the node of the thread that feeds the
+# run, on a planted host of sixteen CPUs that the process loads as its own.  A mask of
+# fewer CPUs skips the test.
+fixy_test(test_stage_threads)
+set_property(TEST test_stage_threads PROPERTY SKIP_RETURN_CODE 77)
+# The masks of a stage take the group and then the node, each of its own type.
+fixy_neg_compile_test(neg_stage_masks_in_the_wrong_order
+  "cannot convert .const fixy::concurrent::NodeCpus. to .long unsigned int. in initialization"
+  "cannot convert .const foundation::algebra::lattices::AffinityMask. to .long unsigned int. in initialization")
 # A claim of the CPUs of a run is the one owner of its CPUs: it has no copy,
 # and no code outside a claim gives a CPU back to the table.
 fixy_neg_compile_test(neg_stage_cpu_claim_copy
@@ -7588,6 +7597,24 @@ fixy_neg_compile_test(neg_pipeline_mint_not_a_stage
 fixy_neg_compile_test(neg_pipeline_two_stages_name_one_brand
   "no matching function for call to .mint_pipeline\\(const fixy::BgDrainCtx&"
   "required for the satisfaction of .StagesNameDistinctThreads<Stages \\.\\.\\.>. \\[with Stages = \\{fixy::concurrent::Stage<&int_pass")
+# The context of a stage gives its place.  A body under a context that sets no mask
+# states one time, with a reason, that the thread keeps the CPUs of its starter, and
+# no body under a context that sets a mask states it.
+fixy_neg_compile_test(neg_pipeline_stage_states_no_place
+  "no matching function for call to .mint_pipeline\\(const fixy::BgDrainCtx&"
+  "required for the satisfaction of .StagesStateTheirPlace<Stages \\.\\.\\.>. \\[with Stages = \\{fixy::concurrent::Stage<&placed_by_its_context")
+fixy_neg_compile_test(neg_pipeline_dag_stage_states_no_place
+  "no matching function for call to .mint_pipeline_dag\\(const fixy::BgDrainCtx&"
+  "required for the satisfaction of .GraphStagesStateTheirPlace<Graph>.")
+fixy_neg_compile_test(neg_pipeline_stage_states_its_place_two_times
+  "no matching function for call to .mint_pipeline\\(const fixy::BgDrainCtx&"
+  "required for the satisfaction of .StagesStateTheirPlace<Stages \\.\\.\\.>. \\[with Stages = \\{fixy::concurrent::Stage<&with_two_statements")
+fixy_neg_compile_test(neg_pipeline_background_stage_keeps_starter_cpus
+  "no matching function for call to .mint_pipeline\\(const fixy::BgDrainCtx&"
+  "required for the satisfaction of .StagesStateTheirPlace<Stages \\.\\.\\.>. \\[with Stages = \\{fixy::concurrent::Stage<&against_its_context")
+fixy_neg_compile_test(neg_stage_place_with_blank_reason
+  "call to non-.constexpr. function"
+  "static void fixy::concurrent::detail::StatedReason::reason_is_blank_\\(\\)")
 fixy_neg_compile_test(neg_pipeline_mint_chain_break
   "required for the satisfaction of .pipeline_chain<Stages \\.\\.\\.>."
   "StageGraphCheck\\{fixy::concurrent::StageGraphFault::EdgeAcrossChannels, 0, 0, 0\\}"

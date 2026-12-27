@@ -10,14 +10,17 @@ namespace eff = ::foundation::effects;
 
 using namespace ::fixy::concurrent::detail::stage_witness;
 
-inline void stage_transform_float_to_double(FakeConsumer<float>&&, FakeProducer<double>&&) noexcept {}
+[[= witness_place]] inline void stage_transform_float_to_double(FakeConsumer<float>&&,
+                                                                FakeProducer<double>&&) noexcept {}
 static_assert(PipelineStage<&stage_transform_float_to_double>);
 
 using S_int_to_int = Stage<&stage_pass_through, HotFgCtx>;
 using S_int_to_float = Stage<&stage_transform_int_to_float, HotFgCtx>;
 using S_float_to_double = Stage<&stage_transform_float_to_double, HotFgCtx>;
-using S_bg_int_to_int = Stage<&stage_pass_through, BgDrainCtx>;
-using S_init_int_to_int = Stage<&stage_pass_through, ColdInitCtx>;
+// The body of a stage under a context that sets a mask states no place.
+inline void stage_with_no_statement(FakeConsumer<int>&&, FakeProducer<int>&&) noexcept {}
+using S_bg_int_to_int = Stage<&stage_with_no_statement, BgDrainCtx>;
+using S_init_int_to_int = Stage<&stage_with_no_statement, ColdInitCtx>;
 
 static_assert(IsStage<S_int_to_int>);
 static_assert(IsStage<S_int_to_float>);
@@ -127,9 +130,31 @@ static_assert(CtxStartsStageThreads<BgDrainCtx> && CtxStartsStageThreads<ColdIni
 // The coordinating context admits fewer effects than the stage needs.
 static_assert(!CtxFitsPipeline<ColdInitCtx, S_bg_int_to_int>);
 
+// The place of a stage comes from its context.  A body states one time that the
+// thread keeps the CPUs of its starter under a context that sets no mask, and never
+// under one that sets a mask.  Each other stage has no place, and no pipeline takes
+// it.
+[[= witness_place]][[= witness_place]] inline void stage_with_two_statements(FakeConsumer<int>&&,
+                                                                             FakeProducer<int>&&) noexcept {}
+using S_unplaced = Stage<&stage_with_no_statement, HotFgCtx>;
+using S_stated_two_times = Stage<&stage_with_two_statements, HotFgCtx>;
+using S_bg_stated = Stage<&stage_pass_through, BgDrainCtx>;
+using S_init_stated = Stage<&stage_pass_through, ColdInitCtx>;
+static_assert(std::is_same_v<stage_place_t<S_bg_int_to_int>, NearItsFeeder>);
+static_assert(std::is_same_v<stage_place_t<S_init_int_to_int>, NearItsFeeder>);
+static_assert(std::is_same_v<stage_place_t<S_int_to_int>, OnTheCpusOfItsStarter>);
+static_assert(std::is_void_v<stage_place_t<S_unplaced>> && std::is_void_v<stage_place_t<S_stated_two_times>>);
+static_assert(std::is_void_v<stage_place_t<S_bg_stated>> && std::is_void_v<stage_place_t<S_init_stated>>);
+static_assert(StagesStateTheirPlace<S_bg_int_to_int, S_int_to_int>
+              && !StagesStateTheirPlace<S_bg_int_to_int, S_unplaced>);
+static_assert(CtxFitsPipeline<BgDrainCtx, S_bg_int_to_int> && !CtxFitsPipeline<BgDrainCtx, S_unplaced>);
+using UnplacedGraph = StageGraph<StagePack<S_bg_int_to_int, S_unplaced>, EdgePack<StageEdge<0, 1>>>;
+static_assert(StageGraphWellFormed<UnplacedGraph> && !CtxFitsPipelineDag<BgDrainCtx, UnplacedGraph>);
+
 // A fan-out body with one consumer handle and two producer handles.  With
 // the fan-in stage M1, it makes the two branches of a diamond.
-inline void stage_fan_out_two(FakeConsumer<int>&&, FakeProducer<int>&&, FakeProducer<int>&&) noexcept {}
+[[= witness_place]] inline void stage_fan_out_two(FakeConsumer<int>&&, FakeProducer<int>&&,
+                                                  FakeProducer<int>&&) noexcept {}
 using O1 = MpmcStage<&stage_fan_out_two, HotFgCtx>;
 
 // The first stage and the last stage are the ends of a graph, and each

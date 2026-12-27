@@ -143,9 +143,9 @@ CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local std::ui
 // Each change of affinity comes through this function, so a proof of an
 // earlier pin on this thread stops being in force.  The function mints
 // nothing.  The proof is built by mint_affinity, on its success, and
-// nowhere else.  The gated callers are mint_affinity, apply_affinity_to_mask
-// and PriorAffinity::restore in fixy/os/Sched.h.  apply_affinity_to_cpu
-// calls apply_affinity_to_mask.
+// nowhere else.  The gated callers are mint_affinity, apply_affinity_to_mask,
+// change_affinity_to_mask and PriorAffinity::restore in fixy/os/Sched.h.
+// apply_affinity_to_cpu calls apply_affinity_to_mask.
 [[nodiscard]] ::foundation::core::Result<std::uint64_t, ::foundation::os::Errno>
 sched_setaffinity_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::sched_setaffinity> key,
                       AffinityMask const& mask) noexcept;
@@ -162,14 +162,14 @@ sched_getaffinity_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::sched_g
 
 namespace sched {
 
-// The gate on each change to where and how a thread runs.  Five doors in
+// The gate on each change to where and how a thread runs.  Six doors in
 // fixy/os/Sched.h read it: mint_affinity, mint_scheduler_policy,
-// mint_priority, and the two runtime doors apply_affinity_to_mask and
-// apply_affinity_to_cpu, which give back no proof.
+// mint_priority, and the three runtime doors apply_affinity_to_mask,
+// apply_affinity_to_cpu and change_affinity_to_mask, which give back no proof.
 //
 // A context passes when it owns Bg or Init.  A background worker pins
 // itself, sets its policy and sets its nice value at startup, and that is
-// the primary use of the five doors.  An init context prepares the
+// the primary use of the six doors.  An init context prepares the
 // threads that it starts.
 //
 // The foreground hot path owns neither effect, and the gate refuses it.

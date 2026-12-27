@@ -239,6 +239,18 @@ void test_nearby_cpus_of_a_cpu() {
     HostTrust const contradicted = measured_on(no_groups, topo.online_cpus());
     CRUCIBLE_TEST_ASSERT(kTest, nearby_cpus_of(topo, contradicted, CpuIndex{0}, mask("0-7")) == mask("0-3"));
     ::fixy::check::pass(kTest, "  the CPUs near a CPU are its L3 group, else its node, else each allowed CPU\n");
+
+    // The CPUs of the node hold the L3 group and the rest of the node.  A node with
+    // no allowed CPU of a second core gives way to each allowed CPU, and so does a
+    // node that the trust does not hold.
+    CRUCIBLE_TEST_ASSERT(kTest, node_cpus_of(topo, declared, CpuIndex{0}, mask("0-7")) == mask("0-3"));
+    CRUCIBLE_TEST_ASSERT(kTest, node_cpus_of(topo, declared, CpuIndex{0}, mask("1-2,4-7")) == mask("1-2"));
+    CRUCIBLE_TEST_ASSERT(kTest, node_cpus_of(topo, declared, CpuIndex{5}, mask("0-3,5")) == mask("0-3,5"));
+    LevelTrust const no_nodes =
+        LevelTrust::of_declaration(SmtDeclaration::trusted).with(TopologyLevel::node, LevelConfidence::contradicted);
+    CRUCIBLE_TEST_ASSERT(kTest, node_cpus_of(topo, measured_on(no_nodes, topo.online_cpus()), CpuIndex{0}, mask("0-7"))
+                                    == mask("0-7"));
+    ::fixy::check::pass(kTest, "  the CPUs of the node of a CPU, else each allowed CPU\n");
 }
 
 }  // namespace

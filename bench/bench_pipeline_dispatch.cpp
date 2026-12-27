@@ -96,9 +96,12 @@ template <std::size_t Rounds, std::uint64_t Seed, std::uint64_t Multiplier, unsi
     return acc;
 }
 
+// The stages run under the foreground context, which sets no mask.
+constexpr fixy::concurrent::keeps_cpus_of_starter kForegroundStage{"a foreground stage of this bench sets no mask"};
+
 // A small stage mixes Count words of small_data from Begin.
 template <std::size_t Ws, std::size_t Begin, std::size_t Count>
-static void small_stage(Consumer<Ws>&&, Producer<Ws>&&) noexcept {
+[[= kForegroundStage]] static void small_stage(Consumer<Ws>&&, Producer<Ws>&&) noexcept {
     static_assert(Begin + Count <= decltype(small_data)::size());
     // The window of a View of a fixed extent at constant positions has no
     // check that runs.
@@ -111,7 +114,7 @@ static void small_stage(Consumer<Ws>&&, Producer<Ws>&&) noexcept {
 
 // Large stage Stage mixes its own 20 MiB slice of large_data.
 template <std::size_t Stage>
-static void large_stage(Consumer<10 * MiB>&&, Producer<10 * MiB>&&) noexcept {
+[[= kForegroundStage]] static void large_stage(Consumer<10 * MiB>&&, Producer<10 * MiB>&&) noexcept {
     static_assert(Stage < kLargeStages);
     const ::fixy::HeapArray<std::uint64_t>& data = large_data;
     // Each stage writes only the sink cell of its own index, so no two threads write one cell.

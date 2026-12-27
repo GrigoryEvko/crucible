@@ -33,7 +33,8 @@ struct FakeProducer {
     [[nodiscard]] bool try_push(T const&) noexcept { return false; }
 };
 
-inline void pass_through(FakeConsumer<int>&&, FakeProducer<int>&&) noexcept {}
+constexpr cc::keeps_cpus_of_starter kNoMask{"a foreground stage sets no mask"};
+[[= kNoMask]] inline void pass_through(FakeConsumer<int>&&, FakeProducer<int>&&) noexcept {}
 
 using PlainStage = cc::Stage<&pass_through, fixy::HotFgCtx>;
 using TwoStageGraph = cc::StageGraph<cc::StagePack<PlainStage, PlainStage>, cc::EdgePack<cc::StageEdge<0, 1>>>;

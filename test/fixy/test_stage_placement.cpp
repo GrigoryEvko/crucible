@@ -8,9 +8,9 @@
 // free CPU beside the producer gives unpinned stages.  The stages take the
 // cluster of the producer first, so they share its last-level cache.  A stage
 // pins to one CPU only on an isolated CPU.  On each other CPU, also in a mask
-// narrower than the host, each stage takes the mask of the L3 group of its CPU,
-// or of its node on a host with no named L3 group.  So the stages of two
-// processes do not pile onto the same CPUs, and the stages spin only with a
+// narrower than the host, each stage begins on the L3 group of its CPU, or on its
+// node on a host with no named L3 group, and it keeps the node.  So the stages of
+// two processes do not pile onto the same CPUs, and the stages spin only with a
 // reserved core for each stage.  The plans claim in a table of their own.
 
 #include <fixy/Core.h>
@@ -192,8 +192,10 @@ template <std::size_t Stages>
 [[nodiscard]] ::fixy::FixedText<256> reported_pin(cc::StagePin const& pin) noexcept {
     ::fixy::FixedText<256> text{};
     pin.match(
-        [&text](AffinityMask const& mask) noexcept {
-            static_cast<void>(::fixy::topology::append_cpu_list(text, mask));
+        [&text](cc::StageMasks const& masks) noexcept {
+            static_cast<void>(::fixy::topology::append_cpu_list(text, masks.begin));
+            text.append(::fixy::TextView{" and then "}).expect("two lists fit 256 characters");
+            static_cast<void>(::fixy::topology::append_cpu_list(text, masks.keep()));
         },
         [&text]() noexcept { text.append(::fixy::TextView{"none"}).expect("a word fits 256 characters"); });
     return text;
@@ -215,34 +217,95 @@ template <std::size_t Stages>
     return failures == 0 ? 0 : 1;
 }
 
-[[nodiscard]] cc::StagePin pin_of(::fixy::TextView list) noexcept {
-    return cc::StagePin::some(::fixy::topology::parse_cpu_list(list).expect("a planted list names CPUs of a mask"));
+[[nodiscard]] AffinityMask mask_of(::fixy::TextView list) noexcept {
+    return ::fixy::topology::parse_cpu_list(list).expect("a planted list names CPUs of a mask");
 }
 
-// The whole host, which each process shares: each stage takes the mask of
-// the L3 group of its CPU, cut to the mask with no CPU of the producer.  Two
+// The pin of a stage that begins on the CPUs of the list and keeps them.
+[[nodiscard]] cc::StagePin pin_of(::fixy::TextView list) noexcept {
+    return cc::StagePin::some(cc::StageMasks{.begin = mask_of(list)});
+}
+
+// The pin of a stage that begins on the CPUs of the first list and keeps the CPUs
+// of both.
+[[nodiscard]] cc::StagePin pin_of(::fixy::TextView begin, ::fixy::TextView beside) noexcept {
+    return cc::StagePin::some(cc::StageMasks{.begin = mask_of(begin), .beside = cc::NodeCpus{mask_of(beside)}});
+}
+
+// The whole host, which each process shares: each stage begins on the L3 group of
+// its CPU and keeps the node, each cut to the mask with no CPU of the producer.  The
+// host has two nodes of two groups of four CPUs.  The group of the producer has no
+// core for the fourth stage, which takes the other group of the same node, on the
+// first node and on the second one.  Two
 // processes, each with its own table of claims, give the same masks, so no
 // stage of either pins to one CPU that the other pins to.
-[[nodiscard]] int a_shared_host_gives_each_stage_its_group() noexcept {
-    Topology const topology = planted_topology();
+[[nodiscard]] int a_shared_host_gives_each_stage_its_group_and_its_node() noexcept {
+    shape_tree::ShapeTree const tree{};
+    for (std::uint32_t cpu = 0; cpu < 16; ++cpu) {
+        shape_tree::PlantText const self = shape_tree::ShapeTree::number(cpu);
+        std::uint32_t const group_begin = cpu - cpu % 4;
+        shape_tree::PlantText const group = shape_tree::ShapeTree::range(group_begin, group_begin + 3);
+        tree.cpu(cpu, 0, cpu, self.view());
+        tree.cache(cpu, 0, 3, "Unified", "32768K", group.view());
+    }
+    tree.node(0, "0-7", "10 20");
+    tree.node(1, "8-15", "20 10");
+    Topology const topology = shape_tree::probe(tree);
     cc::CpuClaims first_claims{};
     cc::CpuClaims second_claims{};
     auto const first =
-        cc::place_stages<4>(first_claims, topology, kDeclared, AffinityMask::range(0, 7), AffinityMask::single(5));
+        cc::place_stages<4>(first_claims, topology, kDeclared, AffinityMask::range(0, 15), AffinityMask::single(5));
     auto const second =
-        cc::place_stages<4>(second_claims, topology, kDeclared, AffinityMask::range(0, 7), AffinityMask::single(5));
-    FixedArray<cc::StagePin, 4> const want{pin_of("4,6-7"), pin_of("4,6-7"), pin_of("4,6-7"), pin_of("0-3")};
+        cc::place_stages<4>(second_claims, topology, kDeclared, AffinityMask::range(0, 15), AffinityMask::single(5));
+    cc::StagePin const near_the_producer = pin_of("4,6-7", "0-4,6-7");
+    FixedArray<cc::StagePin, 4> const want{near_the_producer, near_the_producer, near_the_producer,
+                                           pin_of("0-3", "0-4,6-7")};
+    cc::CpuClaims far_claims{};
+    auto const on_second_node =
+        cc::place_stages<4>(far_claims, topology, kDeclared, AffinityMask::range(0, 15), AffinityMask::single(13));
+    cc::StagePin const near_the_far_producer = pin_of("12,14-15", "8-12,14-15");
     return expect_pins("four stages of one process on a shared host", first.at(::foundation::core::index<1>()), want)
          + expect_pins("four stages of a second process on a shared host", second.at(::foundation::core::index<1>()),
-                       want);
+                       want)
+         + expect_pins("four stages beside a producer on the second node",
+                       on_second_node.at(::foundation::core::index<1>()),
+                       FixedArray<cc::StagePin, 4>{near_the_far_producer, near_the_far_producer, near_the_far_producer,
+                                                   pin_of("8-11", "8-12,14-15")});
 }
 
-// The pins of four stages beside the producer on CPU 0 of a shared host of eight
-// CPUs whose sysfs names no L3 cache, with the nodes that plant writes.
-template <class PlantNodes>
-[[nodiscard]] FixedArray<cc::StagePin, 4> pins_with_no_l3_group(PlantNodes const& plant) noexcept {
+// A pool holds two cores of the group of the producer and three of the first group of
+// its node.  So one stage has a core beside the producer, and the other three share
+// the last-level cache of the group of the node that has a core for each of them.
+[[nodiscard]] int stages_past_a_full_group_take_the_widest_group_of_the_node() noexcept {
     shape_tree::ShapeTree const tree{};
-    for (std::uint32_t cpu = 0; cpu < 8; ++cpu) {
+    for (std::uint32_t cpu = 0; cpu < 12; ++cpu) {
+        shape_tree::PlantText const self = shape_tree::ShapeTree::number(cpu);
+        std::uint32_t const group_begin = cpu - cpu % 4;
+        shape_tree::PlantText const group = shape_tree::ShapeTree::range(group_begin, group_begin + 3);
+        tree.cpu(cpu, 0, cpu, self.view());
+        tree.cache(cpu, 0, 3, "Unified", "32768K", group.view());
+    }
+    tree.node(0, "0-11", "10");
+    Topology const topology = shape_tree::probe(tree);
+    cc::CpuClaims claims{};
+    FixedArray<::fixy::CpuIndex, 5> const pool_cpus{::fixy::CpuIndex{1}, ::fixy::CpuIndex{2}, ::fixy::CpuIndex{3},
+                                                    ::fixy::CpuIndex{6}, ::fixy::CpuIndex{7}};
+    cc::CpuSetClaim const pool = claims.claim_each(pool_cpus.view(), pool_cpus.size());
+    auto const placement =
+        cc::place_stages<4>(claims, topology, kDeclared, AffinityMask::range(0, 11), AffinityMask::single(5));
+    cc::StagePin const past_the_group = pin_of("8-11", "0-4,6-11");
+    return expect_pins(
+        "four stages beside a pool", placement.at(::foundation::core::index<1>()),
+        FixedArray<cc::StagePin, 4>{pin_of("4,6-7", "0-4,6-11"), past_the_group, past_the_group, past_the_group});
+}
+
+// The pins of four stages beside the producer of a shared host of Cpus CPUs whose
+// sysfs names no L3 cache, with the nodes that plant writes.
+template <std::uint16_t Cpus, class PlantNodes>
+[[nodiscard]] FixedArray<cc::StagePin, 4> pins_with_no_l3_group(::fixy::CpuIndex producer,
+                                                                PlantNodes const& plant) noexcept {
+    shape_tree::ShapeTree const tree{};
+    for (std::uint32_t cpu = 0; cpu < Cpus; ++cpu) {
         shape_tree::PlantText const self = shape_tree::ShapeTree::number(cpu);
         tree.cpu(cpu, 0, cpu, self.view());
         tree.cache(cpu, 0, 2, "Unified", "1024K", self.view());
@@ -250,24 +313,36 @@ template <class PlantNodes>
     plant(tree);
     Topology const topology = shape_tree::probe(tree);
     cc::CpuClaims claims{};
-    auto const placement =
-        cc::place_stages<4>(claims, topology, kDeclared, AffinityMask::range(0, 7), AffinityMask::single(0));
+    auto const placement = cc::place_stages<4>(
+        claims, topology, kDeclared, AffinityMask::range(0, Cpus - 1),
+        ::foundation::algebra::lattices::mask_of_cpu(producer).expect("a CPU of the planted host has a mask"));
     return placement.at(::foundation::core::index<1>());
 }
 
 // A shared host with no named L3 group: each stage takes the mask of the node of
 // its CPU, and on a CPU in no node the mask of the caller, with no CPU of the
 // producer.  No stage pins to one CPU, which a stage of a second process would
-// pin to as well.  The second tree names a node of CPU 0 only, because a tree
+// pin to as well.  The stages of a producer on the second node stay there.  The
+// second tree names a node of CPU 0 only, because a tree
 // with no node reads as one node of the online CPUs of the real host.
 [[nodiscard]] int a_shared_host_with_no_l3_group_gives_the_node() noexcept {
-    FixedArray<cc::StagePin, 4> const two_nodes = pins_with_no_l3_group([](shape_tree::ShapeTree const& tree) noexcept {
-        tree.node(0, "0-3", "10 20");
-        tree.node(1, "4-7", "20 10");
-    });
-    FixedArray<cc::StagePin, 4> const no_node =
-        pins_with_no_l3_group([](shape_tree::ShapeTree const& tree) noexcept { tree.node(0, "0", "10"); });
-    return expect_pins("four stages on two nodes with no L3 group", two_nodes,
+    ::fixy::CpuIndex const first_cpu{0};
+    FixedArray<cc::StagePin, 4> const two_nodes =
+        pins_with_no_l3_group<8>(first_cpu, [](shape_tree::ShapeTree const& tree) noexcept {
+            tree.node(0, "0-3", "10 20");
+            tree.node(1, "4-7", "20 10");
+        });
+    FixedArray<cc::StagePin, 4> const no_node = pins_with_no_l3_group<8>(
+        first_cpu, [](shape_tree::ShapeTree const& tree) noexcept { tree.node(0, "0", "10"); });
+    FixedArray<cc::StagePin, 4> const on_second_node =
+        pins_with_no_l3_group<16>(::fixy::CpuIndex{13}, [](shape_tree::ShapeTree const& tree) noexcept {
+            tree.node(0, "0-7", "10 20");
+            tree.node(1, "8-15", "20 10");
+        });
+    cc::StagePin const second_node = pin_of("8-12,14-15");
+    return expect_pins("four stages beside a producer on the second node with no L3 group", on_second_node,
+                       FixedArray<cc::StagePin, 4>{second_node, second_node, second_node, second_node})
+         + expect_pins("four stages on two nodes with no L3 group", two_nodes,
                        FixedArray<cc::StagePin, 4>{pin_of("1-3"), pin_of("1-3"), pin_of("1-3"), pin_of("4-7")})
          + expect_pins("four stages on CPUs in no L3 group and no node", no_node,
                        FixedArray<cc::StagePin, 4>{pin_of("1-7"), pin_of("1-7"), pin_of("1-7"), pin_of("1-7")});
@@ -284,7 +359,9 @@ template <class PlantNodes>
         cc::place_stages<4>(first_claims, topology, kDeclared, AffinityMask::range(0, 5), AffinityMask::single(0));
     auto const second =
         cc::place_stages<4>(second_claims, topology, kDeclared, AffinityMask::range(0, 5), AffinityMask::single(0));
-    FixedArray<cc::StagePin, 4> const want{pin_of("1-3"), pin_of("1-3"), pin_of("1-3"), pin_of("4-5")};
+    cc::StagePin const near_the_producer = pin_of("1-3", "1-5");
+    FixedArray<cc::StagePin, 4> const want{near_the_producer, near_the_producer, near_the_producer,
+                                           pin_of("4-5", "1-5")};
     return expect_pins("four stages of one rank in a cpuset of six CPUs", first.at(::foundation::core::index<1>()),
                        want)
          + expect_pins("four stages of a second rank in that cpuset", second.at(::foundation::core::index<1>()), want);
@@ -346,7 +423,8 @@ int main() {
     failures += a_host_of_two_cpus_leaves_stages_unpinned();
     failures += a_mask_of_six_cpus_has_room_for_each_stage();
     failures += the_stages_share_the_cluster_of_the_producer();
-    failures += a_shared_host_gives_each_stage_its_group();
+    failures += a_shared_host_gives_each_stage_its_group_and_its_node();
+    failures += stages_past_a_full_group_take_the_widest_group_of_the_node();
     failures += a_shared_host_with_no_l3_group_gives_the_node();
     failures += two_ranks_of_one_cpuset_pin_to_no_single_cpu();
     failures += a_process_beside_a_fence_shares_the_group();

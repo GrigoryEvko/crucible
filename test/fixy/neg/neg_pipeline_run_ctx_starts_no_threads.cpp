@@ -22,7 +22,8 @@ struct FakeProducer {
     [[nodiscard]] bool try_push(T const&) noexcept { return false; }
 };
 
-inline void pass_through(FakeConsumer<int>&&, FakeProducer<int>&&) noexcept {}
+constexpr fixy::concurrent::keeps_cpus_of_starter kNoMask{"a foreground stage sets no mask"};
+[[= kNoMask]] inline void pass_through(FakeConsumer<int>&&, FakeProducer<int>&&) noexcept {}
 
 }  // namespace
 

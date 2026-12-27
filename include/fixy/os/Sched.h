@@ -692,6 +692,20 @@ template <eff::IsCtx Ctx>
     return PriorAffinityDoor::held_(set_key, prior);
 }
 
+// The change of the mask of a thread that never takes its prior mask back, such
+// as a thread of the base that takes the masks of its place at its start.  It
+// reads no prior mask, so it is one system call where apply_affinity_to_mask is
+// two.  The kernel refuses an empty mask with EINVAL, and a refused change changes
+// nothing.  It records a pin event as that door does.
+template <eff::IsCtx Ctx>
+    requires CtxFitsRuntimeAffinity<Ctx>
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+change_affinity_to_mask(Ctx const&, ::fixy::GrantKey<sc::SyscallId::sched_setaffinity> set_key,
+                        AffinityMask const& mask) noexcept {
+    CRUCIBLE_TRY(_, sf::detail::sched_setaffinity_sys(set_key, mask));
+    return ::foundation::core::Unit{};
+}
+
 // A pin to one CPU, through apply_affinity_to_mask.  An index past the last
 // core of a mask is einval, and the call then changes nothing.
 template <eff::IsCtx Ctx>
