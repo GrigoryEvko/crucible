@@ -1,4 +1,4 @@
-# A pop of a channel has one instruction more than its row of 9.  The noise of a call is 0.2 %, so one instruction is an
-# error.
+# A pop of a channel has one instruction more than its row of 9.  The noise of a call is less than one instruction, so
+# one more is an error.
 format 1
 kind x86_64-release-v3

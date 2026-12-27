@@ -168,16 +168,23 @@ def limit_cases(expect: testing.Expect) -> None:
         "work.take-instructions": (WORK, 1003),
         "work.give-instructions": (WORK, 1003),
         "work.round-instructions": (WORK, 1003),
-        "work.shard-instructions": (DOOR, 1002),
-        "work.call-instructions": (DOOR, 1002),
+        "work.shard-instructions": (DOOR, 1000.75),
+        "work.call-instructions": (DOOR, 1000.75),
     }
     for kind, (rule_id, limit) in noisy.items():
         plant = Plant(rows={(kind, CELL): "1000"})
         passes, fails = (replace(plant, values=with_kind(kind, 2000, best, 2000)) for best in (limit, limit + 0.25))
         expect(f"{kind} can be {limit:,} with a row of 1,000", not kinds_of(passes, rule_id))
         expect(f"{kind} above that is worse", kinds_of(fails, rule_id) == ["worse"])
-    pop = Plant(values=with_kind("work.call-instructions", 10, 10, 10), rows={("work.call-instructions", CELL): "9"})
-    expect("one instruction more in a call of 9 instructions is worse", kinds_of(pop, DOOR) == ["worse"])
+    # The share of 0.2 % is larger than one instruction from a row of 500 on.
+    for kind in ("work.shard-instructions", "work.call-instructions"):
+        for limit in (9, 499, 500, 1000):
+            plant = Plant(values=with_kind(kind, limit + 1, limit + 1, limit + 2), rows={(kind, CELL): str(limit)})
+            found, _ = findings_of(plant, DOOR)
+            expect(
+                f"one instruction more than a row of {limit} of {kind} is worse",
+                [item.kind for item in found] == ["worse"] and f"1 more than its row of {limit:,}" in found[0].message,
+            )
     judged = {kind for kinds in cell_budgets.KINDS.values() for kind in kinds}
     expect("a case holds the limit of each kind", judged == {*exact, *noisy, cell_record.FAULTS})
 

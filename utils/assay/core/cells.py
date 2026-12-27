@@ -165,7 +165,7 @@ class Cost:
     """What a kind counts, and its noise: a share of the value and a fixed amount.  An exact kind has no noise.
 
     `many` is the count of the cells that are together a loss when each of them is one or more above its row (many small
-    losses).  0 is for a kind with no such count.
+    losses).  With 1, each such cell is a loss alone.  0 is for a kind with no such count.
     """
 
     unit: str
@@ -202,9 +202,10 @@ class Cost:
 
 # The noise of the counter of the processor: two runs of one program differ by less, also on a crowded host.
 INSTRUCTIONS = Cost("instructions", share=0.002, amount=1, many=20)
-# The same noise with no whole instruction, for a cell that divides by so many calls that the counter adds less than
-# that.  A pop of a channel has about 9 instructions, so one more in each pop is a loss.
-CALLS = Cost("instructions", share=0.002)
+# The same share with no whole instruction, for a cell that divides by so many calls that the counter adds less than one.
+# A pop of a channel has about 9 instructions, so one more in each pop is a loss.  With many=1, one whole instruction is
+# a loss at each size of the row, also where the share is larger than one.
+CALLS = Cost("instructions", share=0.002, many=1)
 # The cost of each kind that a rule judges.  A kind of the record with no cost is a fact.
 COSTS: Mapping[str, Cost] = {
     "memory.peak": Cost("bytes"),

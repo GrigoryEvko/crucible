@@ -2600,7 +2600,7 @@ The other rules of the table count findings or facts, and no rule gives a warnin
 | `edit-build-instructions` | The user instructions of the build after one code edit of a base header, the median of the runs | 11,800 G | `loop gauge` (rule 17) | Before each stage gate |
 | `alloc-memory` | The peak of the memory and of the address space of each cell of the allocator, the memory that stays 0, 1, 5 and 10 s after its work, the bytes of one purge step, and its mappings (rule 18) | The row of the value | The test `guard_alloc_memory` | Test run |
 | `alloc-work` | The page faults, the system calls and the user instructions of each cell of the allocator, the calls of one purge step, and the chunks that threads claim beside it (rule 18) | The row of the value, with 4 more page faults, or with 0.2 % and one more instruction | The test `guard_alloc_work` | Test run |
-| `door-work` | The user instructions of one shard of a parallel loop and of one call of a channel, and the instructions in the code of a large caller (rule 18) | The row of the value, with 0.2 % for a shard and a call | The test `guard_door_work` | Test run |
+| `door-work` | The user instructions of one shard of a parallel loop and of one call of a channel, and the instructions in the code of a large caller (rule 18) | The row of the value, with 0.2 % and less than one instruction for a shard and a call | The test `guard_door_work` | Test run |
 
 ### Include order convention
 

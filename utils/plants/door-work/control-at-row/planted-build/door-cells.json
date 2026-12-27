@@ -5,7 +5,7 @@
  "cells": {
   "channel-caller": {"code.instructions": [300, 300, 300]},
   "channel-visit": {"work.call-instructions": [9.5, 9.5, 9.5]},
-  "shard-table/64KiB": {"work.shard-instructions": [1002, 1004, 1009]}
+  "shard-table/64KiB": {"work.shard-instructions": [1000.9, 1004, 1009]}
  },
  "notes": {},
  "skipped": {},

@@ -418,7 +418,9 @@ def broken_rows(
                 f"this value again.  Only the owner removes this row.  {alone}"
             )
             found.append(Broken("absent", entry, message))
-        elif (value := cost.value_of(record.values[cell][key.kind])) > cost.limit_of(values[key]):
+        elif (value := cost.value_of(record.values[cell][key.kind])) > cost.limit_of(values[key]) or (
+            cost.many == 1 and cell in small[key.kind]
+        ):
             message = (
                 f"the cell {cell} is worse: {key.kind} is {number_text(value)} {cost.unit}, "
                 f"{number_text(value - values[key])} more than its row of {row}.  Correct the change.  Only the owner "
