@@ -1480,34 +1480,27 @@ inline void recompute_merkle(TraceNode& node) {
     node.merkle_hash = compute_merkle_hash(node);
 }
 
-// Writes the region of each node of the chain that starts at first, and of
-// the arms and the bodies on it, after the first count entries of out, the
-// ViewMut of a frame.  The walk only reads the chain, so a frame body can
-// give it a node through a const reference and store no borrow outside its
-// frame.  The walk recurses into the arms and the bodies, so it takes out by
-// reference.  Returns the count of entries, at most the size of out.
-template <class Brand, std::size_t Extent>
-[[nodiscard]] inline uint32_t
-collect_regions(TraceNode const& first, ::fixy::ViewMut<RegionNode const*, Brand, Extent>& out, uint32_t count = 0) {
+// Appends the region of each node of the chain that starts at first, and of the
+// arms and the bodies on it, to out.  The walk only reads the chain, and it stops
+// when out is full.  It recurses into the arms and the bodies, so it takes out by
+// reference.
+template <std::size_t Capacity>
+inline void collect_regions(TraceNode const& first, ::fixy::FixedList<DagRef<RegionNode const>, Capacity>& out) {
     for (const DagRef<TraceNode const> node :
          walk_trace(::fixy::Option<DagRef<TraceNode const>>::some(::fixy::to(first)))) {
-        if (count >= out.size()) break;
         switch (node->kind) {
-            case TraceNodeKind::REGION: {
-                auto element = out.get_mut(count).expect("the count is below the size of out");
-                *element = &*node->expect_region();
-                ++count;
+            case TraceNodeKind::REGION:
+                if (out.append(node->expect_region()).is_err()) return;
                 break;
-            }
             case TraceNodeKind::BRANCH: {
                 for (BranchNode::Arm const& arm : node->expect_branch()->arms())
                     for (const DagRef<TraceNode const>& target : arm.target)
-                        count = collect_regions(*target, out, count);
+                        collect_regions(*target, out);
                 break;
             }
             case TraceNodeKind::LOOP:
                 for (const DagRef<TraceNode const>& body : node->expect_loop()->body)
-                    count = collect_regions(*body, out, count);
+                    collect_regions(*body, out);
                 break;
             case TraceNodeKind::TERMINAL:
                 break;  // not a stop condition here: the walk follows next
@@ -1515,7 +1508,6 @@ collect_regions(TraceNode const& first, ::fixy::ViewMut<RegionNode const*, Brand
                 ::fixy::unreachable();
         }
     }
-    return count;
 }
 
 // Returns the link to the first node of the shared suffix, or an empty link

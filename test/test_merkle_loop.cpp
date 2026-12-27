@@ -108,13 +108,13 @@ void check_loops(::foundation::effects::Alloc alloc, crucible::DagFrame<Fresh>& 
     CRUCIBLE_TEST_ASSERT(kTest, crucible::feedback_signature(loop->feedback_edges.view()) != 0);
 
     crucible::LoopNode const& loop_read = *loop;
-    auto const [n_collected, collected] = ::foundation::core::build_fixed_array<crucible::RegionNode const*, 16>(
-        [&loop_read](auto run) noexcept { return crucible::collect_regions(loop_read, run); });
+    ::fixy::FixedList<crucible::DagRef<crucible::RegionNode const>, 16> collected{};
+    crucible::collect_regions(loop_read, collected);
     // Two body regions, counted once, plus the region after the loop.
-    CRUCIBLE_TEST_ASSERT(kTest, n_collected == 3);
-    CRUCIBLE_TEST_ASSERT(kTest, *collected.view().get(0).expect("the run holds 16 regions") == &*body_r1);
-    CRUCIBLE_TEST_ASSERT(kTest, *collected.view().get(1).expect("the run holds 16 regions") == &*body_r2);
-    CRUCIBLE_TEST_ASSERT(kTest, *collected.view().get(2).expect("the run holds 16 regions") == &*final_region);
+    CRUCIBLE_TEST_ASSERT(kTest, collected.size() == 3);
+    CRUCIBLE_TEST_ASSERT(kTest, &**collected.view().get(0).expect("the list holds three regions") == &*body_r1);
+    CRUCIBLE_TEST_ASSERT(kTest, &**collected.view().get(1).expect("the list holds three regions") == &*body_r2);
+    CRUCIBLE_TEST_ASSERT(kTest, &**collected.view().get(2).expect("the list holds three regions") == &*final_region);
 
     // The replays of this test share one guard callback.  The replays that
     // count regions share one closure type of counter_of, so the unit

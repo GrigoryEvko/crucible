@@ -413,14 +413,18 @@ struct StatedCell {
     int value = 0;
 };
 
+// Two objects of static storage, for a loan that a body of a frame can make.
+constinit int const kFirstLoan = 8;
+constinit int const kSecondLoan = 9;
+
 void test_stated_niche() {
     using CellRef = ::foundation::core::Ref<StatedCell, StatedCellBrand>;
     static_assert(sizeof(Option<CellRef>) == sizeof(std::uintptr_t));
     StatedCell first{8};
-    StatedCell second{9};
-    Option<CellRef> held = Option<CellRef>::some(::foundation::core::to(first));
-    held.with_mut([&second](auto slot) noexcept { *slot = ::foundation::core::to(second); }, [] noexcept {});
-    CRUCIBLE_FATAL_INVARIANT(static_cast<Option<CellRef>&&>(held).expect("the Ref was built")->value == 9);
+    using Loan = ::foundation::core::Ref<int const, ::foundation::core::StaticStorageBrand>;
+    Option<Loan> held = Option<Loan>::some(::foundation::core::ref_of_static<kFirstLoan>());
+    held.with_mut([](auto slot) noexcept { *slot = ::foundation::core::ref_of_static<kSecondLoan>(); }, [] noexcept {});
+    CRUCIBLE_FATAL_INVARIANT(*static_cast<Option<Loan>&&>(held).expect("the Ref was built") == 9);
     Option<CellRef> filled{};
     filled.fill(::foundation::core::to(first));
     CRUCIBLE_FATAL_INVARIANT(static_cast<Option<CellRef>&&>(filled).expect("fill built the Ref")->value == 8);

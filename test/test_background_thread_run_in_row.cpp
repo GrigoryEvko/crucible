@@ -329,14 +329,17 @@ void test_uncompiled_queue_answers_as_its_walk() {
     ::fixy::check::pass(kTest, "  uncompiled_queue_answers_as_its_walk:      PASSED\n");
 }
 
+// The push itself, as a call result.  The plugin does not read through the call,
+// so the test below can read a push after a move out of it, which is its probe.
+[[nodiscard]] crucible::QueuedRegion& through(crucible::QueuedRegion& queued) noexcept { return queued; }
+
 // A move of a QueuedRegion leaves its source with no push, so one push stands in
-// one place.  Each case moves the pushes between the slots of an array and then
-// asks the queue for each slot, so it reads each source through the array.
+// one place.  Each case moves a push and then asks the queue for the source and
+// for the target.
 //
-// An exchange assigns each slot that it leaves, so it shows no source.  The
-// frame of a HeapArray gives two parts that do not overlap: a move from the one
-// part to the other leaves its source in the slot.  One push goes by the move
-// assignment, and the other one by the move constructor.
+// One push goes by the move assignment, and the other one by the move
+// constructor.  An exchange assigns each slot that it leaves, so it shows no
+// source.
 void test_moved_push_leaves_no_push_in_its_source() {
     run_publish_job([](BackgroundThread::PublishStageView&, BackgroundThread::PublishStage const& stage) noexcept {
         using Count = ::fixy::Quantity<::fixy::unit::Element, uint32_t>;
@@ -353,26 +356,19 @@ void test_moved_push_leaves_no_push_in_its_source() {
                 .queued;
         };
 
-        ::fixy::HeapArray<crucible::QueuedRegion> slots = ::fixy::mint_heap_array_with<crucible::QueuedRegion>(
-            alloc, ::fixy::HeapCount<crucible::QueuedRegion>::constant<4>(),
-            [](std::size_t) noexcept { return crucible::QueuedRegion{}; });
-        static_cast<void>(slots.exchange(0, push_new(0)));
-        static_cast<void>(slots.exchange(1, push_new(1)));
-        slots = ::fixy::with_mut(std::move(slots), [](auto run) noexcept {
-            auto [sources, targets] = ::fixy::split_at(std::move(run), 2).expect("the array has four slots");
-            auto assigned = sources.get_mut(0).expect("a part of two slots");
-            auto first_target = targets.get_mut(0).expect("a part of two slots");
-            *first_target = std::move(*assigned);
-            auto constructed = sources.get_mut(1).expect("a part of two slots");
-            auto second_target = targets.get_mut(1).expect("a part of two slots");
-            crucible::QueuedRegion taken{std::move(*constructed)};
-            *second_target = std::move(taken);
-        });
-        for (std::size_t position = 0; position < slots.size(); ++position) {
-            crucible::QueuedRegion const& queued = *slots.get(position).expect("the array has four slots");
-            CRUCIBLE_TEST_ASSERT(kTest, queue.holds(stage, queued) == (position >= 2));
-            CRUCIBLE_TEST_ASSERT(kTest, queued.node().is_some() == (position >= 2));
-        }
+        // A move assignment and a move construction each take the push out of
+        // the source, so a read of the source after the move finds none.
+        crucible::QueuedRegion assigned_from = push_new(0);
+        crucible::QueuedRegion constructed_from = push_new(1);
+        auto const has_push = [&queue, &stage](crucible::QueuedRegion const& queued) noexcept {
+            CRUCIBLE_TEST_ASSERT(kTest, queue.holds(stage, queued) == queued.node().is_some());
+            return queued.node().is_some();
+        };
+        crucible::QueuedRegion assigned{};
+        assigned = std::move(through(assigned_from));
+        crucible::QueuedRegion const constructed{std::move(through(constructed_from))};
+        CRUCIBLE_TEST_ASSERT(kTest, has_push(assigned) && has_push(constructed));
+        CRUCIBLE_TEST_ASSERT(kTest, !has_push(through(assigned_from)) && !has_push(through(constructed_from)));
 
         // An exchange of two slots keeps the two pushes, each one time.
         ::fixy::FixedArray<crucible::QueuedRegion, 2> pair{};

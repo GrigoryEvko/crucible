@@ -170,11 +170,15 @@ void test_masked_array() {
     CRUCIBLE_TEST_ASSERT(kTest, array.at_masked(7) == 3 && array.at_masked(8 + 2) == 3);
 }
 
+// The count of the ends of the elements of the list below.  It has static
+// storage, because a frame lends no element that can keep a loan of a local.
+constinit int list_ends = 0;
+
 // A FixedList moves each element into the frame and back.  Each element
 // ends one time, and the moved-from list holds no element.
 void test_fixed_list() {
-    int ends = 0;
-    auto const counter = ::foundation::core::to(ends);
+    int& ends = list_ends;
+    auto const counter = ::foundation::core::ref_of_static<list_ends>();
     using Element = Counted<std::remove_const_t<decltype(counter)>>;
     {
         FixedList<Element, 4> list{};

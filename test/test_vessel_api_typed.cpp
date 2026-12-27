@@ -284,6 +284,22 @@ void test_array_door_judges_each_pair() {
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 }
 
+// A record of the C interface whose data pointer has the bits of address.
+[[nodiscard]] CrucibleMeta record_at(std::uintptr_t address) noexcept {
+    CrucibleMeta record{};
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[data-ptr-typed]: the case writes the data pointers of the CrucibleMeta records of vessel_api.h")
+    record.data_ptr = std::bit_cast<void*>(address);
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    return record;
+}
+
+// A record of the C interface whose rank names it.
+[[nodiscard]] CrucibleMeta record_of_rank(std::uint8_t rank) noexcept {
+    CrucibleMeta record{};
+    record.ndim = rank;
+    return record;
+}
+
 void test_data_ptr_typed() {
     // The typed read must return the same bits the wire struct holds,
     // only carrying provenance.
@@ -291,17 +307,9 @@ void test_data_ptr_typed() {
     const CrucibleMeta& first = arr.at(::fixy::index<0>());
     const CrucibleMeta& second = arr.at(::fixy::index<1>());
     const CrucibleMeta& third = arr.at(::fixy::index<2>());
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[data-ptr-typed]: the case writes the data pointers of the CrucibleMeta records of vessel_api.h")
-    arr.update(::fixy::index<0>(), [](CrucibleMeta& record) noexcept {
-        record.data_ptr = std::bit_cast<void*>(static_cast<std::uintptr_t>(0xAAAA0000));
-    });
-    arr.update(::fixy::index<1>(), [](CrucibleMeta& record) noexcept {
-        record.data_ptr = std::bit_cast<void*>(static_cast<std::uintptr_t>(0xBBBB0000));
-    });
-    arr.update(::fixy::index<2>(), [](CrucibleMeta& record) noexcept {
-        record.data_ptr = std::bit_cast<void*>(static_cast<std::uintptr_t>(0xCCCC0000));
-    });
-    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    arr.set(::fixy::index<0>(), record_at(0xAAAA0000));
+    arr.set(::fixy::index<1>(), record_at(0xBBBB0000));
+    arr.set(::fixy::index<2>(), record_at(0xCCCC0000));
 
     auto typed_arr = typed_records(&first, 3);
 
@@ -355,9 +363,9 @@ template <std::size_t Count>
 void test_ffi_records_copy() {
     // Each record has a different rank, which names it.
     ::fixy::FixedArray<CrucibleMeta, 3> sources{};
-    sources.update(::fixy::index<0>(), [](CrucibleMeta& source) noexcept { source.ndim = 1; });
-    sources.update(::fixy::index<1>(), [](CrucibleMeta& source) noexcept { source.ndim = 2; });
-    sources.update(::fixy::index<2>(), [](CrucibleMeta& source) noexcept { source.ndim = 3; });
+    sources.set(::fixy::index<0>(), record_of_rank(1));
+    sources.set(::fixy::index<1>(), record_of_rank(2));
+    sources.set(::fixy::index<2>(), record_of_rank(3));
     const TypedMeta typed = typed_records(&sources.at(::fixy::index<0>()), 3);
 
     auto const [ranks, slots] = ::fixy::build_fixed_array<crucible::TensorMeta, 3>([typed](auto run) noexcept {
@@ -515,11 +523,11 @@ void test_ffi_records_reuse_the_slots_of_the_producer() {
     // position 5 breaks a claim of TensorMeta.
     ::fixy::FixedArray<CrucibleMeta, 6> sources{};
     for (auto const position : sources.indices()) {
-        sources.update(position, [position](CrucibleMeta& source) noexcept {
-            source.ndim = static_cast<uint8_t>(position.raw() + 1);
-        });
+        sources.set(position, record_of_rank(static_cast<std::uint8_t>(position.raw() + 1)));
     }
-    sources.update(::fixy::index<5>(), [](CrucibleMeta& source) noexcept { source.requires_grad = 2; });
+    CrucibleMeta refused = record_of_rank(6);
+    refused.requires_grad = 2;
+    sources.set(::fixy::index<5>(), refused);
     const CrucibleMeta& first = sources.at(::fixy::index<0>());
     const CrucibleMeta& fourth = sources.at(::fixy::index<3>());
     const auto typed_at = [](const CrucibleMeta& record, uint32_t count) noexcept {

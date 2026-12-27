@@ -577,7 +577,7 @@ void test_data_address_column() {
     Address const address = core::mint_run_address(pool.view(), 4);
     core::Keyed<core::HeapArray<Address>, ColumnBrand> column{
         core::mint_heap_array(alloc, core::HeapCount<Address>::constant<4>(), Address{})};
-    column.with_element(1, [address](Address& slot) noexcept { slot = address; }, [] noexcept {});
+    column.write(1, address);
     CRUCIBLE_FATAL_INVARIANT(address.is_some() && column.read(1).expect("the column holds four slots") == address);
     // The value doors copy an element that holds an address of the pool.  The
     // copy names the bytes of the pool, and no byte of the column.

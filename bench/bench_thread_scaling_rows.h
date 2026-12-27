@@ -170,7 +170,7 @@
 //
 // Raw workers
 //   The rows measure the bare rings of fixy/concurrent/ and their pinned
-//   references.  The threads of a row share the rings of RowHome, and a
+//   references.  The threads of a row share the rings of RowState, and a
 //   ring keeps plain positions that one side writes and the other reads.  No
 //   type of the base states that, so no door of the base can check the
 //   workers.  The rows thus keep the raw rings and raw threads as a
@@ -810,11 +810,12 @@ struct RowState : RowControl {
     BenchHistogram hdr{};
 };
 
-// The pinned references of a row, which each row builds beside its state.
-// Their queues hold raw pointers, and the store check refuses a frame body
-// that writes such an object.  So each op of a reference runs outside each
-// frame.
-struct RowReferences {
+// The control and the pinned references of a reference row.  Their queues hold
+// raw pointers, and the store check refuses a frame body that captures such an
+// object or that gets it to write.  So a reference row stands in no Box, and
+// each op of a reference runs outside each frame.  An op reads its queue and the
+// phase of the row from one address, as an op of a ring does.
+struct RowReferences : RowControl {
     MpmcQueueReference mpsc{};
     MpmcQueueReference mpmc{};
     SpscReference spsc{};
@@ -823,13 +824,9 @@ struct RowReferences {
     ConcurrentQueueReference merge{};
 };
 
-// The state and the references of a row in one block of the heap, so an op
-// of a reference reads its queue and the phase of the row from one address.
-// A frame body captures only the state.
-struct RowHome {
-    RowState state{};
-    RowReferences references{};
-};
+// The row of an op: the references for a reference op, and else the rings.
+template <OpKind Kind>
+using RowOf = std::conditional_t<kIsReference<Kind>, RowReferences, RowState>;
 
 [[nodiscard]] inline Phase read_phase(RowControl const& control) noexcept { return control.phase.phase.load_acquire(); }
 
@@ -889,7 +886,7 @@ struct TripSide final {
 // two positions of a trip, the open lane of a producer of the ring of lanes, and
 // no value for another op.
 template <OpKind Kind>
-[[nodiscard]] auto open_producer_side(RowState& state, Seat const& seat) noexcept {
+[[nodiscard]] auto open_producer_side(RowOf<Kind>& state, Seat const& seat) noexcept {
     using Owner = SideOwner<Kind>;
     if constexpr (kIsSidePush<Kind> || kIsSideBatch<Kind>) {
         static_cast<void>(seat);
@@ -1056,10 +1053,9 @@ template <std::size_t Place>
 // ring that the thread holds (open_producer_side).  A reference op runs outside
 // each frame (RowReferences).
 template <OpKind Kind, class Line, class Side>
-[[gnu::always_inline]] inline void run_op(RowHome& home, Line line, Seat const& seat,
+[[gnu::always_inline]] inline void run_op(RowOf<Kind>& state, Line line, Seat const& seat,
                                           [[maybe_unused]] Side& side) noexcept {
     static_assert(!kIsMergeRing<Kind>, "a producer of the merge ring pushes through its lease (push_merge_batch)");
-    RowState& state = home.state;
     if constexpr (Kind == OpKind::SharedAdd) {
         static_cast<void>(state.shared.value.fetch_add_acq_rel(1));
     } else if constexpr (Kind == OpKind::OwnAdd) {
@@ -1121,21 +1117,19 @@ template <OpKind Kind, class Line, class Side>
         // The batch of the MPMC ring is all or nothing.
         push_waiting(state, [&state]() noexcept { return state.mpmc.try_push_batch(state.batch.view()) == kBatch; });
     } else if constexpr (Kind == OpKind::MpmcReferencePush) {
-        push_waiting(state, [&home]() noexcept { return home.references.mpmc.try_push(Item{1}); });
+        push_waiting(state, [&state]() noexcept { return state.mpmc.try_push(Item{1}); });
     } else if constexpr (Kind == OpKind::MpscBatchPush) {
         // The batch of the MPSC ring is all or nothing.
         push_waiting(state, [&state]() noexcept { return state.mpsc.try_push_batch(state.batch.view()) == kBatch; });
     } else if constexpr (Kind == OpKind::MpscReferencePush) {
-        push_waiting(state, [&home]() noexcept { return home.references.mpsc.try_push(Item{1}); });
+        push_waiting(state, [&state]() noexcept { return state.mpsc.try_push(Item{1}); });
     } else if constexpr (Kind == OpKind::MergeReferencePush) {
         // Each producer pushes with the token of its own slot.
-        push_waiting(state,
-                     [&home, line]() noexcept { return home.references.merge.try_push(slot_of_line(line), Item{1}); });
+        push_waiting(state, [&state, line]() noexcept { return state.merge.try_push(slot_of_line(line), Item{1}); });
     } else if constexpr (Kind == OpKind::MergeReferenceBatchPush) {
         // Each producer pushes the batch with the token of its own slot.  The
         // bulk push is all or nothing.
-        push_waiting(state,
-                     [&home, line]() noexcept { return home.references.merge.try_push_batch(slot_of_line(line)); });
+        push_waiting(state, [&state, line]() noexcept { return state.merge.try_push_batch(slot_of_line(line)); });
     } else if constexpr (kIsSidePush<Kind>) {
         push_waiting(state, [&state, &side]() noexcept {
             return side_ring<Kind>(state).try_push_proven(SideOwner<Kind>::producer(), side, Item{1});
@@ -1145,7 +1139,7 @@ template <OpKind Kind, class Line, class Side>
     } else if constexpr (kIsTrip<Kind>) {
         make_trip<Kind>(state, side);
     } else {
-        push_waiting(state, [&home]() noexcept { return home.references.spsc.try_push(Item{1}); });
+        push_waiting(state, [&state]() noexcept { return state.spsc.try_push(Item{1}); });
     }
 }
 
@@ -1189,19 +1183,18 @@ void run_producer_loop(RowControl& control, Op const& op, LineIndex line) noexce
 // ready, so the claim is outside the windows, and the lane goes back at the
 // end of the loop (the merge ring).
 template <OpKind Kind>
-void run_producer(RowHome& home, LineIndex line, Seat const& seat) noexcept {
+void run_producer(RowOf<Kind>& state, LineIndex line, Seat const& seat) noexcept {
     if constexpr (kIsMergeRing<Kind>) {
         static_cast<void>(seat);
-        MergeOwner::Ring::LaneLease lease = claim_merge_lane(home.state);
+        MergeOwner::Ring::LaneLease lease = claim_merge_lane(state);
         run_producer_loop<Kind>(
-            home.state, [&home, &lease] [[gnu::always_inline]] () noexcept { push_merge_batch(home.state, lease); },
-            line);
+            state, [&state, &lease] [[gnu::always_inline]] () noexcept { push_merge_batch(state, lease); }, line);
         std::move(lease).release();
     } else {
-        auto side = open_producer_side<Kind>(home.state, seat);
+        auto side = open_producer_side<Kind>(state, seat);
         run_producer_loop<Kind>(
-            home.state,
-            [&home, line, &seat, &side] [[gnu::always_inline]] () noexcept { run_op<Kind>(home, line, seat, side); },
+            state,
+            [&state, line, &seat, &side] [[gnu::always_inline]] () noexcept { run_op<Kind>(state, line, seat, side); },
             line);
     }
 }
@@ -1330,8 +1323,7 @@ template <class Pop, class Source, class Items>
 // the buffer of a batch pop.  The pop of a reference takes one item, and it
 // runs outside each frame (RowReferences).
 template <OpKind Kind>
-void run_consumer(RowHome& home, LineIndex line) noexcept {
-    RowState& state = home.state;
+void run_consumer(RowOf<Kind>& state, LineIndex line) noexcept {
     // Each thread writes only the line of its own slot, and each field of a line is an Atomic.
     state.lines.with_element(line, [](ThreadLine& own) noexcept { own.is_published.store_release(true); });
     std::uint64_t item_sum = 0;
@@ -1340,7 +1332,7 @@ void run_consumer(RowHome& home, LineIndex line) noexcept {
             state,
             [] [[gnu::always_inline]] (RowReferences & from, ::fixy::View<Item> /*items*/,
                                        std::uint64_t& sum) noexcept { return pop_reference<Kind>(from, sum); },
-            home.references, ::fixy::View<Item>{});
+            state, ::fixy::View<Item>{});
     } else {
         constexpr std::size_t run_items = Kind == OpKind::MergeBatchPush ? kMergePopBatch : kPopBatch;
         auto out = ::fixy::mint_keyed(::fixy::fixed_array_owner<Item, run_items>);
@@ -1413,11 +1405,12 @@ template <OpKind Kind, class Op>
 }
 
 template <OpKind Kind>
-[[nodiscard]] Window run_window(RowHome& home, LineIndex line, Seat const& seat, ::fixy::CpuIndex cpu) noexcept {
-    auto side = open_producer_side<Kind>(home.state, seat);
+[[nodiscard]] Window run_window(RowOf<Kind>& state, LineIndex line, Seat const& seat, ::fixy::CpuIndex cpu) noexcept {
+    auto side = open_producer_side<Kind>(state, seat);
     return run_window_loop<Kind>(
-        home.state,
-        [&home, line, &seat, &side] [[gnu::always_inline]] () noexcept { run_op<Kind>(home, line, seat, side); }, cpu);
+        state,
+        [&state, line, &seat, &side] [[gnu::always_inline]] () noexcept { run_op<Kind>(state, line, seat, side); },
+        cpu);
 }
 
 // The result of one row.
@@ -1554,7 +1547,7 @@ namespace bench_scaling {
 class RawWorkers {
 public:
     template <OpKind Kind>
-    void start(RowHome& home, bench::Spread const& spread, ThreadCount threads, ConsumerPlace place) {
+    void start(RowOf<Kind>& state, bench::Spread const& spread, ThreadCount threads, ConsumerPlace place) {
         std::uint32_t const first_consumer_slot = threads.raw() - consumers_of<Kind>(threads);
         for (std::uint32_t slot = 1; slot < threads.raw(); ++slot) {
             Role const role = slot >= first_consumer_slot ? Role::Consumer : Role::Producer;
@@ -1562,12 +1555,12 @@ public:
             ::fixy::CpuIndex const cpu = cpu_of_slot(spread, bench::ThreadSlot{slot}, role, place);
             Seat const seat = role == Role::Producer ? seat_of<Kind>(bench::ThreadSlot{slot}, threads) : Seat{};
             // Each worker writes only the line of its own slot, through the frames of its loop.
-            threads_[slot] = std::jthread{[&home, line_index, role, cpu, seat]() noexcept {
+            threads_[slot] = std::jthread{[&state, line_index, role, cpu, seat]() noexcept {
                 bench::pin_calling_thread_to(cpu).expect("the pin of a worker to the CPU of its slot");
                 if (role == Role::Consumer) {
-                    run_consumer<Kind>(home, line_index);
+                    run_consumer<Kind>(state, line_index);
                 } else {
-                    run_producer<Kind>(home, line_index, seat);
+                    run_producer<Kind>(state, line_index, seat);
                 }
             }};
         }
@@ -1655,52 +1648,64 @@ void end_lanes_past_the_producers(RowState& state, ThreadCount threads) noexcept
     }
 }
 
+// Runs the workers and the main thread of one row on its state, and joins the
+// workers before it returns.  The result owns its reports.
+template <OpKind Kind>
+void run_threads_of_row(RowOf<Kind>& state, bench::Spread const& spread, ThreadCount threads, ConsumerPlace place,
+                        RowResult& result) noexcept {
+    RawWorkers workers{};
+    workers.start<Kind>(state, spread, threads, place);
+    while (state.ready.value.load_acquire() + 1 < threads.raw())
+        CRUCIBLE_SPIN_PAUSE;
+
+    Seat const own_seat = seat_of<Kind>(bench::kMeasuringSlot, threads);
+    ::fixy::CpuIndex const main_cpu =
+        spread.of_slot(bench::kMeasuringSlot).expect("a row has the slot of the main thread");
+    if constexpr (kIsMergeRing<Kind>) {
+        // The main thread holds its lane until each worker has joined.
+        MergeOwner::Ring::LaneLease lease = claim_merge_lane(state);
+        result = finish_row<Kind>(state, threads, place, main_cpu, [&state, &lease] [[gnu::always_inline]] () noexcept {
+            push_merge_batch(state, lease);
+        });
+        workers.join();
+        std::move(lease).release();
+    } else {
+        auto side = open_producer_side<Kind>(state, own_seat);
+        result = finish_row<Kind>(state, threads, place, main_cpu,
+                                  [&state, &own_seat, &side] [[gnu::always_inline]] () noexcept {
+                                      run_op<Kind>(state, ::fixy::index<bench::kMeasuringSlot.raw()>(), own_seat, side);
+                                  });
+        workers.join();
+    }
+}
+
 // Runs one row of an op on the first threads.count slots of the spread.  The
-// state of a row holds each ring, more than half a megabyte, so it lives on the
-// heap and not on the stack of the main thread.  The row runs in the frame of
-// its Box, and each worker joins in the body.  The result owns its reports, so
-// it is no result of a frame: the body moves it into result.
+// state of a ring row holds each ring, more than half a megabyte, so it lives on
+// the heap and not on the stack of the main thread.  Such a row runs in the frame
+// of its Box, and each worker joins in the body.  The result owns its reports, so
+// it is no result of a frame: the body moves it into result.  A reference row
+// lives in this call (RowReferences).
 template <OpKind Kind>
 [[nodiscard]] RowResult run_row(bench::Spread const& spread, ThreadCount threads, ConsumerPlace place) {
-    ::fixy::Box<RowHome> boxed = ::fixy::mint_box<RowHome>(eff::testing::test().alloc);
     RowResult result{};
-    boxed = ::fixy::with_mut(std::move(boxed), [&spread, threads, place, &result](RowHome& home) noexcept {
-        RowState& state = home.state;
-        for (::fixy::Index<kBatch> const index : state.batch.indices())
-            state.batch.set(index, Item{index.raw() + 1});
-        end_lanes_past_the_producers<Kind>(state, threads);
+    if constexpr (kIsReference<Kind>) {
+        RowReferences references{};
         // The producers of a merge reference row are the slots before the
         // last one, the consumer, and each gets its token before its thread
         // starts.
         if constexpr (Kind == OpKind::MergeReferencePush || Kind == OpKind::MergeReferenceBatchPush) {
-            home.references.merge.prepare(threads.raw() - 1);
+            references.merge.prepare(threads.raw() - 1);
         }
-        RawWorkers workers{};
-        workers.start<Kind>(home, spread, threads, place);
-        while (state.ready.value.load_acquire() + 1 < threads.raw())
-            CRUCIBLE_SPIN_PAUSE;
-
-        Seat const own_seat = seat_of<Kind>(bench::kMeasuringSlot, threads);
-        ::fixy::CpuIndex const main_cpu =
-            spread.of_slot(bench::kMeasuringSlot).expect("a row has the slot of the main thread");
-        if constexpr (kIsMergeRing<Kind>) {
-            // The main thread holds its lane until each worker has joined.
-            MergeOwner::Ring::LaneLease lease = claim_merge_lane(state);
-            result =
-                finish_row<Kind>(state, threads, place, main_cpu, [&state, &lease] [[gnu::always_inline]] () noexcept {
-                    push_merge_batch(state, lease);
-                });
-            workers.join();
-            std::move(lease).release();
-        } else {
-            auto side = open_producer_side<Kind>(state, own_seat);
-            result = finish_row<Kind>(
-                state, threads, place, main_cpu, [&home, &own_seat, &side] [[gnu::always_inline]] () noexcept {
-                    run_op<Kind>(home, ::fixy::index<bench::kMeasuringSlot.raw()>(), own_seat, side);
-                });
-            workers.join();
-        }
-    });
+        run_threads_of_row<Kind>(references, spread, threads, place, result);
+    } else {
+        ::fixy::Box<RowState> boxed = ::fixy::mint_box<RowState>(eff::testing::test().alloc);
+        boxed = ::fixy::with_mut(std::move(boxed), [&spread, threads, place, &result](RowState& state) noexcept {
+            for (::fixy::Index<kBatch> const index : state.batch.indices())
+                state.batch.set(index, Item{index.raw() + 1});
+            end_lanes_past_the_producers<Kind>(state, threads);
+            run_threads_of_row<Kind>(state, spread, threads, place, result);
+        });
+    }
     return result;
 }
 

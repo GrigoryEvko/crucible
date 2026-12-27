@@ -48,6 +48,7 @@
 // is src/foundation/os/GuardedRegion.cpp, which issues raw_syscall.
 
 #include <foundation/core/Choice.h>
+#include <foundation/core/Owner.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/os/Errno.h>
 
@@ -141,8 +142,10 @@ enum class RegionAccess : std::uint8_t {
     ReadOnly = 1,
 };
 
-// A run of usable bytes with a guard on each side (the fenced region).
-class FencedRegion final {
+// A run of usable bytes with a guard on each side (the fenced region).  The
+// region is the one owner of its map, and no door of it takes a pointer of a
+// caller, so it states owns_its_storage{} of foundation/core/Owner.h.
+class[[= core::owns_its_storage{}]] FencedRegion final {
 public:
     FencedRegion(FencedRegion&& other) noexcept
         : first_{other.first_}, total_bytes_{other.total_bytes_}, access_{other.access_} {
