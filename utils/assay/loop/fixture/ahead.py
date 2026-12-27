@@ -22,7 +22,8 @@ Run
     in a search directory are an input too.  The setup of the build writes into such directories at the time of the
     first compiles here.  On 2026-12-26, two long fixtures lost their results that way in a round on one host, and
     they compiled again after the build for 70 s and 85 s.  So a compile whose result the store refuses runs one more
-    time here.  The output names each fixture whose second result the store refuses too, with the reason.
+    time here.  The output names each fixture that compiled two times, and each one whose second result the store
+    refuses too, with the reason.
 
 Wait
     The command holds the lock LOCK_FILE of the build until its last fixture ends.  With --wait it only waits for that
@@ -101,13 +102,15 @@ class End(NamedTuple):
     """The end of one fixture: its status, the text of a problem, the CPU time of its compile, and if it ran now.
 
     The time is None for a fixture with no result.  `is_compiled` is True when this process ran a compile, also one
-    that failed, and False for a result of the store.
+    that failed, and False for a result of the store.  `refusal` is the reason of the store to refuse the result of the
+    first compile, or "" for a fixture with no second compile.
     """
 
     status: int
     text: str
     cpu_s: float | None
     is_compiled: bool
+    refusal: str = ""
 
 
 class Work:
@@ -239,18 +242,19 @@ def compile_one(test: ctest_reader.TestEntry, words: Sequence[str]) -> End:
     TOOL_FAILED after an exception.
     """
     build_dir, source, fixture_name = Path(words[0]).resolve(), Path(words[1]).resolve(), words[2]
+    refusal = ""
     with environment_of(test):
         try:
             compiled = store.compiled_fixture(build_dir, source, fixture_name)
-            if compiled is not None and compiled[0].refusal:
+            if compiled is not None and (refusal := compiled[0].refusal):
                 compiled = store.compiled_fixture(build_dir, source, fixture_name)
         except Exception:  # noqa: BLE001
-            return End(ExitCode.TOOL_FAILED, traceback.format_exc(), None, is_compiled=True)
+            return End(ExitCode.TOOL_FAILED, traceback.format_exc(), None, is_compiled=True, refusal=refusal)
     if compiled is None:
         return End(ExitCode.MISSING_INPUT, "the build has no compile command for the source", None, is_compiled=False)
     result, is_stored, _ = compiled
     status = ExitCode.FINDINGS if result.refusal else ExitCode.OK
-    return End(status, result.refusal, result.user_s + result.system_s, not is_stored)
+    return End(status, result.refusal, result.user_s + result.system_s, not is_stored, refusal)
 
 
 def serve(work: Work) -> int:
@@ -305,8 +309,9 @@ def compile_each(build_dir: Path, tests: Sequence[ctest_reader.TestEntry], worke
     ]
     failed = [(name, end) for name, _, end in named if end.status != ExitCode.OK]
     problems += [f"{name} ends with {end.status}: {end.text[-SHOWN_TEXT:]}" for name, end in failed]
-    for problem in problems[:SHOWN_PROBLEMS]:
-        check_report.write_line(f"{PROGRAM}: {problem}")
+    again = [f"{name} compiled two times: {end.refusal[-SHOWN_TEXT:]}" for name, _, end in named if end.refusal]
+    for line in (*problems[:SHOWN_PROBLEMS], *again[:SHOWN_PROBLEMS]):
+        check_report.write_line(f"{PROGRAM}: {line}")
     compiled = sum(end.is_compiled for _, _, end in named)
     check_report.write_line(
         f"{PROGRAM}: {len(fixtures)} fixtures, {compiled} of them compiled now, {len(failed)} with a problem"

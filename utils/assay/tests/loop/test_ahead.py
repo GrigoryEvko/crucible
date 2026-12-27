@@ -201,6 +201,16 @@ def refusal_cases(expect: testing.Expect) -> None:
         build = Path(work_text)
         ends = [ahead.compile_one(planted_fixture(build, name), [work_text, f"/s/{name}.cpp", name]) for name in names]
         counts = {name: len((build / f"{name}.calls").read_text(encoding="utf-8").splitlines()) for name in names}
+        for name in names:
+            (build / f"{name}.calls").unlink()
+        (build / ahead.COSTS_FILE).parent.mkdir()
+        tests = [planted_fixture(build, name) for name in names]
+        _, printed = testing.captured(lambda: ahead.compile_each(build, tests, workers=1))
+    twice = [line for line in printed.splitlines() if "compiled two times: a search directory changed" in line]
+    expect(
+        f"the output names each fixture that compiled two times, with the reason: {twice}",
+        len(twice) == 2 and any(" once compiled" in line for line in twice) and " always compiled" in "".join(twice),
+    )
     expect(
         f"a compile whose result the store refuses runs one more time, and no other one does: {counts}",
         counts == {"kept": 1, "once": 2, "always": 2, "hit": 1},
