@@ -6,7 +6,7 @@
 // The threaded tests run on the host, after the load of its host facts, and
 // claim in the table of the process: one on a reserved mask, where each stage
 // pins to one CPU, and one on the whole host, where each stage takes the mask
-// of its L3 group.
+// of the CPUs near its CPU, such as its L3 group.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -222,7 +222,7 @@ struct PinProducer {
 
 // The count of the stage bodies that started, and the mask of the thread of
 // each one after its pin.  A stage pinned to a reserved CPU has a mask of one
-// CPU, and a stage on a shared host has the mask of its L3 group.  A stage
+// CPU, and a stage on a shared host has the mask of the CPUs near it.  A stage
 // with no CPU keeps the mask of the caller.
 Atomic<std::uint32_t> stage_arrivals{0};
 ::fixy::futex::FutexWord stage_gate{0};
@@ -340,11 +340,14 @@ void run_two_pipelines() noexcept {
 }
 
 // Two runs of twelve stages at the same time on the whole host, which each
-// process shares: each stage takes the mask of the L3 group of its CPU, cut
-// to the mask of the caller, and not one CPU.  So the stages of two processes
-// do not pile onto the same CPUs.  A caller whose mask is narrower than the
-// host holds a reservation, and the case then does not run.
-[[nodiscard]] int shared_runs_take_the_masks_of_their_groups() noexcept {
+// process shares: each stage takes the mask of the CPUs near its CPU
+// (nearby_cpus_of of fixy/os/MachineModel.h), and not one CPU.  So the stages of
+// two processes do not pile onto the same CPUs.  A stage reports its mask and not
+// its CPU, so the mask must be the one of a CPU that it holds.  A host with fewer
+// cores than stages leaves some stages with no CPU, and they keep the mask of
+// the caller.  A caller whose mask is narrower than the host holds a
+// reservation, and the case then does not run.
+[[nodiscard]] int shared_runs_take_the_masks_near_their_cpus() noexcept {
     const ::fixy::BgDrainCtx bg{eff::testing::bg()};
     AffinityMask const caller =
         ::fixy::sched::read_affinity(bg, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>)
@@ -353,15 +356,19 @@ void run_two_pipelines() noexcept {
     if (!(AffinityLattice::meet(caller, host.online_cpus()) == host.online_cpus())) return 0;
     if (!::fixy::topology::reserved_cpus_of(host, caller).is_empty()) return 0;
     run_two_pipelines();
+    ::fixy::topology::HostTrust const trust = cc::ParallelismRule::host_trust();
+    std::size_t const cores =
+        ::fixy::topology::one_cpu_of_each_trusted_core(host, trust, caller, AffinityMask{}).popcount();
     int failures = 0;
     for (Index<kStagesOfTwoRuns> const stage : FixedArray<AffinityMask, kStagesOfTwoRuns>::indices()) {
         AffinityMask const& mask = stage_masks.at(stage);
-        bool is_group = false;
-        for (AffinityMask const& group : host.l3_groups()) {
-            is_group = is_group || mask == AffinityLattice::meet(group, caller);
+        bool is_expected = cores < kStagesOfTwoRuns && mask == caller;
+        for (::fixy::CpuIndex const cpu : mask) {
+            is_expected = is_expected || mask == ::fixy::topology::nearby_cpus_of(host, trust, cpu, caller);
         }
-        if (is_group) continue;
-        ::fixy::report(::fixy::Sink::Err, "stage {} of a run on the shared host has a mask of {} CPUs, no L3 group\n",
+        if (is_expected && (mask.popcount() > 1 || caller.popcount() == 1)) continue;
+        ::fixy::report(::fixy::Sink::Err,
+                       "stage {} of a run on the shared host has a mask of {} CPUs, not the CPUs near one of them\n",
                        stage.raw(), mask.popcount());
         ++failures;
     }
@@ -406,7 +413,7 @@ int main() {
     failures += one_stage_gives_its_cpu_back();
     failures += the_mask_orders_the_clusters();
     failures += two_reserved_runs_share_no_pinned_cpu();
-    failures += shared_runs_take_the_masks_of_their_groups();
+    failures += shared_runs_take_the_masks_near_their_cpus();
     failures += unpinnable_stages_hold_no_claim();
     return failures == 0 ? 0 : 1;
 }

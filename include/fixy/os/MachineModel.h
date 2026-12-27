@@ -23,7 +23,10 @@
 //   reserved_cpus_of(topology, affinity)
 //                                    the CPUs that the deployment keeps for
 //                                    the process, where a pin to one CPU holds
-//   l3_group_of(topology, cpu)       the CPUs of the L3 group of a CPU
+//   l3_group_of(topology, cpu)       the CPUs of the L3 group of a CPU, or none
+//   nearby_cpus_of(topology, host, cpu, allowed)
+//                                    the allowed CPUs near a CPU: its L3 group,
+//                                    else its node, else each allowed CPU
 //
 // Coverage
 //   A calibration measures the CPUs that it can run on, such as the cores of
@@ -261,13 +264,43 @@ private:
     return AffinityMask{};
 }
 
-// The CPUs of the L3 group of the CPU of the topology, or the CPU alone for a
-// CPU in no L3 group.  Complexity: linear in the L3 groups.
-[[nodiscard]] inline AffinityMask l3_group_of(Topology const& topology, CpuIndex cpu) noexcept {
+// The CPUs of the L3 group of the CPU of the topology, or none for a CPU in no
+// L3 group, such as each CPU of a guest whose sysfs names no L3 cache.
+// Complexity: linear in the L3 groups.
+[[nodiscard]] inline Option<AffinityMask> l3_group_of(Topology const& topology, CpuIndex cpu) noexcept {
     for (AffinityMask const& group : topology.l3_groups()) {
-        if (group.holds(cpu)) return group;
+        if (group.holds(cpu)) return some(group);
     }
-    return ::foundation::algebra::lattices::mask_of_cpu(cpu).value_or(AffinityMask{});
+    return none;
+}
+
+// The CPUs of allowed that a thread near the CPU can share with the other
+// threads of the host: the L3 group of the CPU, else its NUMA node, else each
+// allowed CPU.  A step counts only when the trust of the CPU holds its level and
+// when it has an allowed CPU of a second core.  Else a host with no named L3
+// group, or with one group for each core, would put each such thread on the one
+// core, and the threads of two processes would share it.  The two CPUs of a pair
+// are one core as trusted_siblings_of gives them.  The last step has no such
+// test, so an allowed mask of one core gives that core.  Complexity: linear in
+// the L3 groups, in the nodes and in the siblings of the CPU.
+[[nodiscard]] inline AffinityMask nearby_cpus_of(Topology const& topology, HostTrust const& trust, CpuIndex cpu,
+                                                 AffinityMask const& allowed) noexcept {
+    using ::foundation::algebra::lattices::AffinityLattice;
+    AffinityMask const core =
+        AffinityLattice::join(::foundation::algebra::lattices::mask_of_cpu(cpu).value_or(AffinityMask{}),
+                              trusted_siblings_of(topology, trust, cpu));
+    LevelTrust const levels = trust.trust_of_core(topology, cpu);
+    if (levels.is_trusted(TopologyLevel::l3_group)) {
+        AffinityMask const group = AffinityLattice::meet(l3_group_of(topology, cpu).value_or(AffinityMask{}), allowed);
+        if (!AffinityLattice::difference(group, core).is_empty()) return group;
+    }
+    if (levels.is_trusted(TopologyLevel::node)) {
+        for (NumaNodeId const node_id : topology.numa_node_of_cpu(cpu)) {
+            AffinityMask const node = AffinityLattice::meet(topology.cores_on_node(node_id), allowed);
+            if (!AffinityLattice::difference(node, core).is_empty()) return node;
+        }
+    }
+    return allowed;
 }
 
 // One CPU of each free core of the allowed CPUs: one_cpu_of_each_free_core

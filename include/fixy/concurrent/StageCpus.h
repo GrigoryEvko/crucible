@@ -5,8 +5,9 @@
 // A threaded run claims one CPU of the mask of the caller for each stage.
 // The pipeline pins the thread of the stage to that CPU when the deployment
 // reserves the CPU for the process, so a stage that spins keeps a CPU of its
-// own, and else to the L3 group of the CPU, so the stages of two processes do
-// not pile onto one CPU (place_stages of fixy/concurrent/Pipeline.h).
+// own, and else to the CPUs near that CPU, such as its L3 group.  So the stages of
+// two processes do not pile onto one CPU while the mask of the caller holds a
+// second one (place_stages of fixy/concurrent/Pipeline.h).
 //
 // Order of the candidates
 //     The candidates of a run are the CPUs of the mask, in the order of the

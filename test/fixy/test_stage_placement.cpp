@@ -9,10 +9,10 @@
 // cluster of the producer first, so they share its last-level cache.  A stage
 // pins to one CPU only on a CPU that the deployment reserves for the process:
 // an isolated CPU, or a mask narrower than the host.  On a host that each
-// process shares, each stage takes the mask of the L3 group of its CPU, so the
-// stages of two processes do not pile onto the same CPUs, and the stages spin
-// only with a reserved core for each stage.  The plans claim in a table of
-// their own.
+// process shares, each stage takes the mask of the L3 group of its CPU, or of its
+// node on a host with no named L3 group.  So the stages of two processes do not
+// pile onto the same CPUs, and the stages spin only with a reserved core for each
+// stage.  The plans claim in a table of their own.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -239,6 +239,42 @@ template <std::size_t Stages>
                        want);
 }
 
+// The pins of four stages beside the producer on CPU 0 of a shared host of eight
+// CPUs whose sysfs names no L3 cache, with the nodes that plant writes.
+template <class PlantNodes>
+[[nodiscard]] FixedArray<cc::StagePin, 4> pins_with_no_l3_group(PlantNodes const& plant) noexcept {
+    shape_tree::ShapeTree const tree{};
+    for (std::uint32_t cpu = 0; cpu < 8; ++cpu) {
+        shape_tree::PlantText const self = shape_tree::ShapeTree::number(cpu);
+        tree.cpu(cpu, 0, cpu, self.view());
+        tree.cache(cpu, 0, 2, "Unified", "1024K", self.view());
+    }
+    plant(tree);
+    Topology const topology = shape_tree::probe(tree);
+    cc::CpuClaims claims{};
+    auto const placement =
+        cc::place_stages<4>(claims, topology, kDeclared, AffinityMask::range(0, 7), AffinityMask::single(0));
+    return placement.at(::foundation::core::index<1>());
+}
+
+// A shared host with no named L3 group: each stage takes the mask of the node of
+// its CPU, and on a CPU in no node the mask of the caller, with no CPU of the
+// producer.  No stage pins to one CPU, which a stage of a second process would
+// pin to as well.  The second tree names a node of CPU 0 only, because a tree
+// with no node reads as one node of the online CPUs of the real host.
+[[nodiscard]] int a_shared_host_with_no_l3_group_gives_the_node() noexcept {
+    FixedArray<cc::StagePin, 4> const two_nodes = pins_with_no_l3_group([](shape_tree::ShapeTree const& tree) noexcept {
+        tree.node(0, "0-3", "10 20");
+        tree.node(1, "4-7", "20 10");
+    });
+    FixedArray<cc::StagePin, 4> const no_node =
+        pins_with_no_l3_group([](shape_tree::ShapeTree const& tree) noexcept { tree.node(0, "0", "10"); });
+    return expect_pins("four stages on two nodes with no L3 group", two_nodes,
+                       FixedArray<cc::StagePin, 4>{pin_of("1-3"), pin_of("1-3"), pin_of("1-3"), pin_of("4-7")})
+         + expect_pins("four stages on CPUs in no L3 group and no node", no_node,
+                       FixedArray<cc::StagePin, 4>{pin_of("1-7"), pin_of("1-7"), pin_of("1-7"), pin_of("1-7")});
+}
+
 // A mask narrower than the host is a reservation of the process: each stage
 // pins to its one claimed CPU, beside the producer.
 [[nodiscard]] int a_narrower_mask_pins_each_stage_to_one_cpu() noexcept {
@@ -288,6 +324,7 @@ int main() {
     failures += a_host_of_six_cpus_has_room_for_each_stage();
     failures += the_stages_share_the_cluster_of_the_producer();
     failures += a_shared_host_gives_each_stage_its_group();
+    failures += a_shared_host_with_no_l3_group_gives_the_node();
     failures += a_narrower_mask_pins_each_stage_to_one_cpu();
     failures += isolated_cpus_take_the_stages();
     return failures == 0 ? 0 : 1;

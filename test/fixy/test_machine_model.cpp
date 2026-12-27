@@ -1,7 +1,7 @@
 // The trust of fixy/os/MachineModel.h on a planted host with SMT: a trusted
 // SMT level gives one CPU of each core, an SMT level that is not trusted
 // makes each CPU a core of its own, and each new measure moves the level.
-// Then the reservation of a process and the L3 group of a CPU.
+// Then the reservation of a process, the L3 group of a CPU and the CPUs near it.
 
 #include <fixy/Core.h>
 #include <fixy/check/Check.h>
@@ -146,13 +146,69 @@ void test_reserved_cpus_of_an_affinity() {
     ::fixy::check::pass(kTest, "  a process reserves its isolated CPUs, else a mask narrower than the host\n");
 }
 
-// The L3 group of a CPU, and the CPU alone for a CPU in no L3 group.
+// The L3 group of a CPU, and none for a CPU in no L3 group.
 void test_l3_group_of_a_cpu() {
     ShapeTree const tree{};
     Topology const topo = probe_smt_host(tree);
-    CRUCIBLE_TEST_ASSERT(kTest, l3_group_of(topo, CpuIndex{5}) == mask("0-7"));
-    CRUCIBLE_TEST_ASSERT(kTest, l3_group_of(topo, CpuIndex{9}) == mask("9"));
-    ::fixy::check::pass(kTest, "  a CPU belongs to its L3 group, and a CPU outside each group to itself\n");
+    CRUCIBLE_TEST_ASSERT(kTest, l3_group_of(topo, CpuIndex{5}) == ::fixy::some(mask("0-7")));
+    CRUCIBLE_TEST_ASSERT(kTest, l3_group_of(topo, CpuIndex{9}).is_none());
+    ::fixy::check::pass(kTest, "  a CPU belongs to its L3 group, and a CPU outside each group to none\n");
+}
+
+// The CPUs near a CPU of a host whose L3 groups are one SMT pair each: a group of
+// one core gives way to the node, and a node of one core to each allowed CPU.
+// When a calibration contradicts the pairs, the two CPUs are two cores, and the
+// group stays.
+void test_nearby_cpus_past_a_group_of_one_core() {
+    HostTrust const declared = HostTrust::of_declaration(SmtDeclaration::trusted);
+    ShapeTree const tree{};
+    for (std::uint32_t core = 0; core < 4; ++core) {
+        PlantText const pair = ShapeTree::pair(core, core + 4);
+        for (std::uint32_t const cpu : ::fixy::FixedArray<std::uint32_t, 2>{core, core + 4}) {
+            tree.cpu(cpu, 0, core, pair.view());
+            tree.cache(cpu, 0, 3, "Unified", "32768K", pair.view());
+        }
+    }
+    tree.node(0, "0-2,4-6", "10 20");
+    tree.node(1, "3,7", "20 10");
+    Topology const topo = probe(tree);
+    CRUCIBLE_TEST_ASSERT(kTest, nearby_cpus_of(topo, declared, CpuIndex{0}, mask("0-7")) == mask("0-2,4-6"));
+    CRUCIBLE_TEST_ASSERT(kTest, nearby_cpus_of(topo, declared, CpuIndex{0}, mask("0,3-4,7")) == mask("0,3-4,7"));
+    CRUCIBLE_TEST_ASSERT(kTest, nearby_cpus_of(topo, declared, CpuIndex{7}, mask("0-7")) == mask("0-7"));
+    // An allowed mask of one core has no second core, so it gives that core.
+    CRUCIBLE_TEST_ASSERT(kTest, nearby_cpus_of(topo, declared, CpuIndex{0}, mask("0,4")) == mask("0,4"));
+    LevelTrust const no_pairs =
+        LevelTrust::of_declaration(SmtDeclaration::trusted).with(TopologyLevel::sibling, LevelConfidence::contradicted);
+    HostTrust const contradicted = measured_on(no_pairs, topo.online_cpus());
+    CRUCIBLE_TEST_ASSERT(kTest, nearby_cpus_of(topo, contradicted, CpuIndex{0}, mask("0-7")) == mask("0,4"));
+    ::fixy::check::pass(kTest, "  a step of one core gives way to the next step\n");
+}
+
+// The CPUs near a CPU: its L3 group while the trust holds the level, else its
+// node, else each allowed CPU.  A step with no allowed CPU of a second core
+// gives way to the next one.
+void test_nearby_cpus_of_a_cpu() {
+    HostTrust const declared = HostTrust::of_declaration(SmtDeclaration::trusted);
+    ShapeTree const tree{};
+    for (std::uint32_t cpu = 0; cpu < 8; ++cpu) {
+        PlantText const self = ShapeTree::number(cpu);
+        PlantText const group = cpu < 2 ? ShapeTree::range(0, 1) : ShapeTree::range(2, 3);
+        tree.cpu(cpu, 0, cpu, self.view());
+        tree.cache(cpu, 0, 3, "Unified", "32768K", cpu < 4 ? group.view() : self.view());
+    }
+    tree.node(0, "0-3", "10 20");
+    tree.node(1, "4-7", "20 10");
+    Topology const topo = probe(tree);
+    CRUCIBLE_TEST_ASSERT(kTest, nearby_cpus_of(topo, declared, CpuIndex{0}, mask("0-7")) == mask("0-1"));
+    CRUCIBLE_TEST_ASSERT(kTest, nearby_cpus_of(topo, declared, CpuIndex{0}, mask("0,2-7")) == mask("0,2-3"));
+    // Each CPU of the second node is an L3 group of its own, as on some guests.
+    CRUCIBLE_TEST_ASSERT(kTest, nearby_cpus_of(topo, declared, CpuIndex{5}, mask("0-7")) == mask("4-7"));
+    CRUCIBLE_TEST_ASSERT(kTest, nearby_cpus_of(topo, declared, CpuIndex{5}, mask("0-3,5")) == mask("0-3,5"));
+    LevelTrust const no_groups = LevelTrust::of_declaration(SmtDeclaration::trusted)
+                                     .with(TopologyLevel::l3_group, LevelConfidence::contradicted);
+    HostTrust const contradicted = measured_on(no_groups, topo.online_cpus());
+    CRUCIBLE_TEST_ASSERT(kTest, nearby_cpus_of(topo, contradicted, CpuIndex{0}, mask("0-7")) == mask("0-3"));
+    ::fixy::check::pass(kTest, "  the CPUs near a CPU are its L3 group, else its node, else each allowed CPU\n");
 }
 
 }  // namespace
@@ -165,6 +221,8 @@ int main() {
     test_drift_of_the_sibling_level();
     test_reserved_cpus_of_an_affinity();
     test_l3_group_of_a_cpu();
+    test_nearby_cpus_of_a_cpu();
+    test_nearby_cpus_past_a_group_of_one_core();
     ::fixy::check::pass(kTest, "test_machine_model: ALL PASSED\n");
     return 0;
 }

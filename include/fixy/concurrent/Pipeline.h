@@ -728,12 +728,16 @@ using StagePin = ::foundation::core::Option<::foundation::algebra::lattices::Aff
 //   CPU.  No thread of another process runs on a reserved CPU, so the stage
 //   keeps it.
 //   With no reservation, the candidates come from the mask of the caller, and
-//   each stage takes the mask of the L3 group of its claimed CPU, cut to that
-//   mask.  The processes of one host then share the CPUs of a group through
-//   the scheduler, and no two of them pin their stages to the same CPUs.
+//   each stage takes the mask of the CPUs near its claimed CPU, cut to that
+//   mask: the L3 group, else the node, else the whole mask (nearby_cpus_of of
+//   fixy/os/MachineModel.h).  The processes of one host then share those CPUs
+//   through the scheduler, and no two of them pin their stages to one CPU.  The
+//   one exception is a mask of the caller with one CPU beside avoided: the
+//   stages of each process then share that CPU, because no other CPU is left.
 // The claim holds the CPUs of the stages in the table of the process in each
 // case, so the pools of the process keep off them.  Complexity: the claim of
-// claim_stage_cpus, and one walk of the L3 groups for each stage.
+// claim_stage_cpus, and one walk of the L3 groups and of the nodes for each
+// stage.
 template <std::size_t Count>
 [[nodiscard]] ::foundation::core::Record<StageCpuClaim<Count>, ::foundation::core::FixedArray<StagePin, Count>>
 place_stages(CpuClaims& claims, ::fixy::topology::Topology const& host, ::fixy::topology::HostTrust const& trust,
@@ -751,10 +755,10 @@ place_stages(CpuClaims& claims, ::fixy::topology::Topology const& host, ::fixy::
     ::foundation::core::FixedArray<StagePin, Count> pins{};
     for (::foundation::core::Index<Count> const stage : ::foundation::core::IndexRange<Count>{}) {
         for (::fixy::CpuIndex const cpu : claim.cpu_of(stage)) {
-            AffinityMask const group = AffinityLattice::meet(::fixy::topology::l3_group_of(host, cpu), allowed);
+            AffinityMask const nearby = ::fixy::topology::nearby_cpus_of(host, trust, cpu, allowed);
             pins.set(stage,
-                     StagePin::some(is_reserved ? ::foundation::algebra::lattices::mask_of_cpu(cpu).value_or(group)
-                                                : group));
+                     StagePin::some(is_reserved ? ::foundation::algebra::lattices::mask_of_cpu(cpu).value_or(nearby)
+                                                : nearby));
         }
     }
     return ::foundation::core::Record{std::move(claim), pins};
@@ -826,7 +830,7 @@ template <class Ctx>
 // runs its worker unpinned rather than under a context it does not hold.  No
 // background context is built from nothing here, because that is a forgery.
 // A stage with no pin does nothing, and a refused pin is tolerated.  The pin
-// is one CPU or the mask of an L3 group (place_stages).  It runs one time at
+// is one CPU or the mask of the CPUs near it (place_stages).  It runs one time at
 // the start of a stage thread, so it stays out of line.  It is not cold: each
 // stage thread calls it, and GCC takes a function that always calls a cold one for
 // cold code as a whole.  run_threaded_stage_ and the body of the stage in it would
@@ -1027,8 +1031,9 @@ private:
     // claim no CPU two times, no stage takes a CPU of avoided, and a mask that
     // the caller sets after the first run still applies.  A stage pins to one
     // CPU only on a reserved CPU of the process, and else it takes the mask of
-    // the L3 group of its CPU, so the stages of two processes never pile onto
-    // the same CPUs.  The candidates are one CPU of each free core by the
+    // the CPUs near its CPU, such as its L3 group, so the stages of two processes
+    // pile onto one CPU only when the mask of the caller holds no second CPU
+    // beside avoided.  The candidates are one CPU of each free core by the
     // trust of the host (one_cpu_of_each_trusted_core of
     // fixy/os/MachineModel.h, and ParallelismRule::host_trust), and the
     // cluster of each CPU of avoided comes first, so the stages share the
