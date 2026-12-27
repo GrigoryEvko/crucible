@@ -2912,7 +2912,7 @@ crucible_neg_compile_test(neg_trace_graph_assign_over_built
 # ─── ValidMetaAppendCount negative-compile fixtures ──────────────────
 #
 # The count that MetaLog::try_append takes has a Refined bound at
-# kMetaLogCapacity (1 << 20 = 1,048,576 records, 176 MiB), the largest run
+# kMostMetaRunRecords (1 << 17 = 131,072 records), the largest run
 # of one append.  A larger count is no run of an append.  The alias
 # ValidMetaAppendCount holds the bound in its type.  mint_refined is its
 # one checked door, and in a constant evaluation a count above the bound
@@ -2921,15 +2921,15 @@ crucible_neg_compile_test(neg_trace_graph_assign_over_built
 # Each fixture mints through the predicate and the value type of the
 # alias itself, and each regex names the value that the mint refused:
 #   * neg_metalog_append_count_above_max is the boundary edge
-#     (kMetaLogCapacity + 1).  It fails if the bound widens by one or more.
+#     (kMostMetaRunRecords + 1).  It fails if the bound widens by one or more.
 #   * neg_metalog_append_count_uint32_max is the wide miss (UINT32_MAX).
 #     It fails if the bound is removed.
 crucible_neg_compile_test(neg_metalog_append_count_above_max
-    "in .constexpr. expansion of .fixy::mint_refined<BoundedAbove<1048576>\\(\\), unsigned int>\\(\\(\\(\\(unsigned int\\)crucible::kMetaLogCapacity\\) \\+ 1\\)\\)."
+    "in .constexpr. expansion of .fixy::mint_refined<BoundedAbove<131072>\\(\\), unsigned int>\\(\\(\\(\\(unsigned int\\)crucible::kMostMetaRunRecords\\) \\+ 1\\)\\)."
     "__builtin_trap\\(\\). is not a constant expression"
     "in expansion of macro .CRUCIBLE_PRE.")
 crucible_neg_compile_test(neg_metalog_append_count_uint32_max
-    "in .constexpr. expansion of .fixy::mint_refined<BoundedAbove<1048576>\\(\\), unsigned int>\\(4294967295\\)."
+    "in .constexpr. expansion of .fixy::mint_refined<BoundedAbove<131072>\\(\\), unsigned int>\\(4294967295\\)."
     "__builtin_trap\\(\\). is not a constant expression"
     "in expansion of macro .CRUCIBLE_PRE.")
 
@@ -5086,9 +5086,9 @@ crucible_neg_compile_test(neg_vigil_dispatch_op_pure_no_ctx
 # checks of the trust ladder change.
 crucible_neg_compile_test(neg_validated_op_built_outside_mint
   "is private within this context"
-  "crucible::ValidatedOp::ValidatedOp\\(foundation::core::Ref<const foundation::core::Sealed<crucible::TraceRing::Entry> >, foundation::core::View<const crucible::TensorMeta(, 18446744073709551615)?>\\)")
+  "crucible::ValidatedOp::ValidatedOp\\(foundation::core::Ref<const foundation::core::Sealed<crucible::TraceRing::Entry> >, crucible::MetaRun\\)")
 crucible_neg_compile_test(neg_validated_op_counted_outside_door
-  ".static constexpr crucible::ValidatedOp crucible::detail::ValidatedOpDoor::counted_\\(foundation::core::Ref<const foundation::core::Sealed<crucible::TraceRing::Entry> >, foundation::core::View<const crucible::TensorMeta(, 18446744073709551615)?>\\). is private within this context"
+  ".static constexpr crucible::ValidatedOp crucible::detail::ValidatedOpDoor::counted_\\(foundation::core::Ref<const foundation::core::Sealed<crucible::TraceRing::Entry> >, crucible::MetaRun\\). is private within this context"
   "declared private here")
 crucible_neg_compile_test(neg_validated_op_unchecked_entry
   "no matching function for call to .mint_validated_op\\(crucible::TraceRing::FromPytorchEntry\\)."
@@ -5740,15 +5740,15 @@ crucible_neg_compile_test(neg_metalog_consumer_reference_read
 crucible_neg_compile_test(neg_meta_log_buffer_assignment
     "crucible::MetaLog::records_. is private within this context"
     "neg_meta_log_buffer_assignment\\.cpp:17:[0-9]+: error:")
-# An append of the log takes a MetaRun, a View of at most the capacity of the
-# log.  The door of a fixed extent takes an extent up to the capacity and no
+# An append of the log takes a MetaRun, a View of at most kMostMetaRunRecords
+# records.  The door of a fixed extent takes an extent up to that bound and no
 # dynamic extent.  The checked door takes the dynamic extent of a View of
 # const records only.  A plain View converts to no run.
 crucible_neg_compile_test(neg_meta_run_fixed_extent_past_capacity
     "no matching function for call to .mint_meta_run\\(PastCapacity&\\)."
-    "the expression .Extent <= crucible::kMetaLogCapacity \\[with Extent = 1048577\\]. evaluated to .false.")
+    "the expression .Extent <= crucible::kMostMetaRunRecords \\[with Extent = 131073\\]. evaluated to .false.")
 crucible_neg_compile_test(neg_meta_run_fixed_door_of_a_dynamic_view
-    "no matching function for call to .mint_meta_run\\(foundation::core::View<const crucible::TensorMeta>&\\)."
+    "no matching function for call to .mint_meta_run\\(foundation::core::View<const crucible::TensorMeta(, 18446744073709551615)?>&\\)."
     "constraints not satisfied")
 crucible_neg_compile_test(neg_meta_run_checked_door_of_a_fixed_view
     "no matching function for call to .mint_checked_meta_run\\(FourRecords&\\)."
@@ -5757,7 +5757,7 @@ crucible_neg_compile_test(neg_meta_run_checked_door_of_writable_records
     "no matching function for call to .mint_checked_meta_run\\(foundation::core::View<crucible::TensorMeta(, 18446744073709551615)?>&\\)."
     "types .const crucible::TensorMeta. and .crucible::TensorMeta. have incompatible cv-qualifiers")
 crucible_neg_compile_test(neg_meta_log_append_of_a_plain_view
-    "neg_meta_log_append_of_a_plain_view\\.cpp:[0-9]+:[0-9]+: error: cannot convert .const foundation::core::View<const crucible::TensorMeta>. to .crucible::MetaRun."
+    "neg_meta_log_append_of_a_plain_view\\.cpp:[0-9]+:[0-9]+: error: cannot convert .const foundation::core::View<const crucible::TensorMeta(, 18446744073709551615)?>. to .crucible::MetaRun."
     "initializing argument 2 of .static crucible::MetaIndex crucible::MetaLog::try_append\\(Producer&, crucible::MetaRun\\).")
 # copy_run and copy_record read the records of a PublishedRun, and a raw
 # position of the log names no such run.  A read of copy_record past the head

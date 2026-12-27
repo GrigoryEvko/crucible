@@ -1,19 +1,19 @@
 // Negative-compile test.  This file must fail to compile.
 //
 // Violation: minting ValidMetaAppendCount with the value
-// kMetaLogCapacity + 1 in a constant expression.  This is the boundary
+// kMostMetaRunRecords + 1 in a constant expression.  This is the boundary
 // edge of the cap on the count that MetaLog::try_append takes.
 //
-// ValidMetaAppendCount is fixy::Refined<fixy::bounded_above<kMetaLogCapacity>,
-// uint32_t>, and kMetaLogCapacity is 1 << 20.  The admitted range is
-// [0, kMetaLogCapacity]: an empty append is well-formed, and one batch can
-// fill a log of the default budget.  A count above kMetaLogCapacity is no
-// run of an append, so the producer would get MetaIndex::none() from every
-// retry.
+// ValidMetaAppendCount is
+// fixy::Refined<fixy::bounded_above<kMostMetaRunRecords>, uint32_t>, and
+// kMostMetaRunRecords is 1 << 17.  The admitted range is
+// [0, kMostMetaRunRecords]: an empty append is well-formed, and one run can
+// fill the smallest log.  A count above kMostMetaRunRecords is no run of an
+// append.
 //
 // Companion fixture: neg_metalog_append_count_uint32_max.cpp
-//   * This one is the boundary edge (kMetaLogCapacity + 1).  It catches a bound
-//     that widens by one or more.
+//   * This one is the boundary edge (kMostMetaRunRecords + 1).  It catches a
+//     bound that widens by one or more.
 //   * That one is the wide miss (UINT32_MAX).  It catches a bound that
 //     is removed.
 //
@@ -32,7 +32,7 @@
 int main() {
     using Count = crucible::ValidMetaAppendCount;
     constexpr Count bad =
-        ::fixy::mint_refined<Count::predicate_type{}, Count::value_type>(crucible::kMetaLogCapacity + 1u);
+        ::fixy::mint_refined<Count::predicate_type{}, Count::value_type>(crucible::kMostMetaRunRecords + 1u);
     (void)bad;
     return 0;
 }

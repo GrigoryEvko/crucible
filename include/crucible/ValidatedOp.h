@@ -393,8 +393,8 @@ class ValidatedOpDoor;
 // An entry that passed the trust ladder, with a View of its metadata
 // records.  The count of the records is the size of the View, and it is the
 // input count plus the output count of the entry, two counts of 16 bits.  So
-// the op holds at most 131070 records, and the log takes them with no check
-// of their count (records, and MetaRun of crucible/MetaLog.h).  The entry and
+// the op holds at most 131070 records, and it holds them as the run that an
+// append of the log takes (MetaRun of crucible/MetaLog.h).  The entry and
 // the records live in the caller, each in a source that no code writes while
 // the op lives: a sealed entry (TraceRing::SealedEntry), and the sources of
 // the doors below.  So an op lives no longer than its sealed entry and the
@@ -407,7 +407,7 @@ public:
     [[nodiscard]] constexpr const TraceRing::Entry& entry() const noexcept { return **entry_; }
 
     // The records of the op: the inputs, then the outputs.
-    [[nodiscard]] constexpr ::fixy::View<const TensorMeta> metas() const noexcept { return metas_; }
+    [[nodiscard]] constexpr ::fixy::View<const TensorMeta> metas() const noexcept { return metas_.view(); }
 
     // The records of the inputs of the op: the first num_inputs records.  The
     // door of the op checked that the count of the records is the input count
@@ -415,26 +415,22 @@ public:
     // the prefix has no test.  A read of one input through a window of this
     // View is the one compare of the position against the input count.
     [[nodiscard]] constexpr ::fixy::View<const TensorMeta> input_records() const noexcept {
-        const ::fixy::View<const TensorMeta> records = metas_;
         const std::size_t inputs = entry().num_inputs;
-        [[assume(inputs <= records.size())]];
-        return records.prefix_up_to(inputs);
+        [[assume(inputs <= metas_.view().size())]];
+        return metas_.view().prefix_up_to(inputs);
     }
 
-    // The same records as the run that an append of the log takes.  The door
-    // of the op makes the run at this call (ValidatedOpDoor), so the op keeps
-    // its View and a replay of the op builds no run.
-    [[nodiscard]] constexpr MetaRun records() const noexcept;
+    // The same records as the run that an append of the log takes.
+    [[nodiscard]] constexpr MetaRun records() const noexcept { return metas_; }
 
 private:
-    constexpr ValidatedOp(::fixy::Ref<TraceRing::SealedEntry const> entry,
-                          ::fixy::View<const TensorMeta> metas) noexcept
+    constexpr ValidatedOp(::fixy::Ref<TraceRing::SealedEntry const> entry, MetaRun metas) noexcept
         : entry_{entry}, metas_{metas} {}
 
     friend class detail::ValidatedOpDoor;
 
     ::fixy::Ref<TraceRing::SealedEntry const> entry_;
-    ::fixy::View<const TensorMeta> metas_{};
+    MetaRun metas_;
 };
 
 // The sealed records of an op: a list that no code changes from its
@@ -559,29 +555,24 @@ namespace detail {
 // private.  The three doors of mint_validated_op are the friends of mint_.
 // The return type of a mint names an Option of a ValidatedOp, and that Option
 // needs a complete class.  So the class itself cannot name a mint as its
-// friend.  It is also the door of an op to a MetaRun, and records of
-// ValidatedOp is the friend of run_.
+// friend.
 class ValidatedOpDoor {
     [[nodiscard]] static constexpr ::fixy::Option<ValidatedOp> mint_(::fixy::Ref<TraceRing::SealedEntry const> entry,
                                                                      ::fixy::View<const TensorMeta> records) noexcept {
         const TraceRing::Entry& fields = **entry;
         const uint64_t expected = uint64_t{fields.num_inputs} + uint64_t{fields.num_outputs};
         if (records.size() != expected) return ::fixy::none;
-        return ::fixy::Option<ValidatedOp>::some(ValidatedOp{entry, records});
-    }
-
-    // The run of the records of an op.  The test of the count in mint_
-    // bounds them by two counts of 16 bits, 131070 records, below the
-    // capacity of the log.
-    [[nodiscard]] static constexpr MetaRun run_(::fixy::View<const TensorMeta> records) noexcept {
-        return MetaRun{records};
+        // The test above bounds the count by two counts of 16 bits, 131070
+        // records, so the compiler folds the check of the run.
+        return ::fixy::Option<ValidatedOp>::some(ValidatedOp{
+            entry, MetaRun::check(records).expect("two counts of 16 bits hold at most kMostMetaRunRecords records")});
     }
 
     // The op of an entry whose counts cut the records, for the source of a
     // recorded op, whose build wrote the counts and whose door cut the run
     // from the same counts.
     [[nodiscard]] static constexpr ValidatedOp counted_(::fixy::Ref<TraceRing::SealedEntry const> entry,
-                                                        ::fixy::View<const TensorMeta> records) noexcept {
+                                                        MetaRun records) noexcept {
         return ValidatedOp{entry, records};
     }
 
@@ -589,8 +580,6 @@ class ValidatedOpDoor {
     friend class crucible::RecordedOpSource;
     template <uint32_t Capacity>
     friend class crucible::RecordedOpRecords;
-
-    friend constexpr MetaRun ValidatedOp::records() const noexcept;
 
     template <::foundation::brand::IsBrand Brand, std::size_t Extent>
     friend constexpr ::fixy::Option<ValidatedOp>
@@ -604,8 +593,6 @@ class ValidatedOpDoor {
 };
 
 }  // namespace detail
-
-constexpr MetaRun ValidatedOp::records() const noexcept { return detail::ValidatedOpDoor::run_(metas_); }
 
 template <::foundation::brand::IsBrand Brand, std::size_t Extent>
 [[nodiscard]] constexpr ::fixy::Option<ValidatedOp>
@@ -652,7 +639,7 @@ public:
     // the body of the lap.
     [[nodiscard]] CRUCIBLE_INLINE ValidatedOp op_of(::foundation::core::LapRef<TraceRing::Entry> entry) const noexcept {
         TraceRing::ValidatedEntry const validated = validate_entry_within_ceiling<Capacity>(mint_ffi_entry(*entry));
-        return detail::ValidatedOpDoor::mint_(validated.value(), records_)
+        return detail::ValidatedOpDoor::mint_(validated.value(), records_.view())
             .expect("the entry of a source holds the counts that cut its records");
     }
 
@@ -660,9 +647,9 @@ private:
     template <uint32_t C, class Build>
     friend class RecordedOpSource;
 
-    constexpr explicit RecordedOpRecords(::fixy::View<const TensorMeta> records) noexcept : records_{records} {}
+    constexpr explicit RecordedOpRecords(MetaRun records) noexcept : records_{records} {}
 
-    ::fixy::View<const TensorMeta> records_{};
+    MetaRun records_;
 };
 
 // The source of one recorded op: the records of its inputs, all its records,
@@ -725,12 +712,12 @@ private:
     friend decltype(auto) crucible::with_recorded_source(::fixy::ViewMut<TensorMeta, Brand, Extent>&& slots,
                                                          OpRecordCounts counts, B const& build, Body&& body) noexcept;
 
-    constexpr RecordedOpSource(::fixy::View<const TensorMeta> inputs, ::fixy::View<const TensorMeta> records,
-                               OpRecordCounts counts, Build const& build) noexcept
+    constexpr RecordedOpSource(::fixy::View<const TensorMeta> inputs, MetaRun records, OpRecordCounts counts,
+                               Build const& build) noexcept
         : inputs_{inputs}, records_{records}, counts_{counts}, build_{build} {}
 
     ::fixy::View<const TensorMeta> inputs_{};
-    ::fixy::View<const TensorMeta> records_{};
+    MetaRun records_;
     OpRecordCounts counts_{};
     uint32_t pad_word_ = 0;
     Build const& build_;
@@ -745,7 +732,7 @@ CRUCIBLE_INLINE decltype(auto) with_recorded_source(::fixy::ViewMut<TensorMeta, 
     ::fixy::ViewMut<TensorMeta, Brand, Extent> const held{std::move(slots)};
     ::fixy::View<const TensorMeta, Extent> const all = held.view();
     RecordedOpSource<Capacity, std::remove_cvref_t<Build>> const source{
-        all.prefix_up_to(counts.inputs), all.prefix_up_to(counts.total()), counts, build};
+        all.prefix_up_to(counts.inputs), MetaRun::prefix_of(all, counts.total()), counts, build};
     return static_cast<Body&&>(body)(source);
 }
 
@@ -778,29 +765,25 @@ try_record(TraceRing::Producer& ring, MetaLog::Producer& log, const ValidatedOp&
 // entry, or an entry of a tail with no tail, would slip each later pairing.
 //
 // The order of the drops: the slot of the trace ring is reserved first, and a
-// full trace ring drops the op before any write.  The record of the tail ring
-// is reserved next, and a full tail ring drops the op before any write too,
-// so the slot of the trace ring stays free.  Then the records go into the log
-// (a full log gives the op no index, as try_record does), the tail goes into
-// its record with the position of the reserved slot, and the entry commits.
-// The record is the one copy of the tail on this path.  The tail is published before the entry, so a stage that sees
-// the entry sees its tail.  Cold: only an op whose entry overflows takes it.
-[[nodiscard, gnu::cold]] CRUCIBLE_NOINLINE inline bool
+// full trace ring drops the op before any write.  The tail goes next, with the
+// position of the reserved slot, and a full tail ring drops the op before any
+// write too, so the slot of the trace ring stays free.  From there on nothing
+// drops the op: the records go into the log (a full log gives the op no index,
+// as try_record does), and the entry commits.  The tail is published before
+// the entry, so a stage that sees the entry sees its tail.  Cold: only an op
+// whose entry overflows takes it.  The door flattens, as try_record does, so
+// each arm of a match reads the arguments in registers and not through a
+// closure in memory.
+[[nodiscard, gnu::cold, gnu::flatten]] CRUCIBLE_NOINLINE inline bool
 try_record_tailed(TraceRing::Producer& ring, MetaLog::Producer& log, const ValidatedOp& op, ScopeHash scope_hash,
                   CallsiteHash callsite_hash, OpDepth depth, ScalarTail const& tail) noexcept
     CRUCIBLE_NO_THREAD_SAFETY {
     return TraceRing::try_reserve_(ring).match(
         [&](TraceRing::Reservation reserved) noexcept {
-            return MetaLog::try_reserve_tail(log).match(
-                [&](MetaLog::TailReservation tail_reserved) noexcept {
-                    const MetaIndex meta_start = MetaLog::try_append(log, op.records());
-                    MetaLog::commit_tail(log, std::move(tail_reserved), tail,
-                                         TracePosition{TraceRing::reserved_position_(reserved)});
-                    TraceRing::commit_(ring, std::move(reserved), op.entry(), meta_start, scope_hash, callsite_hash,
-                                       depth);
-                    return true;
-                },
-                [] noexcept { return false; });
+            if (!MetaLog::try_put_tail(log, tail, TracePosition{TraceRing::reserved_position_(reserved)})) return false;
+            const MetaIndex meta_start = MetaLog::try_append(log, op.records());
+            TraceRing::commit_(ring, std::move(reserved), op.entry(), meta_start, scope_hash, callsite_hash, depth);
+            return true;
         },
         [] noexcept { return false; });
 }

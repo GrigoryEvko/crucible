@@ -4203,7 +4203,18 @@ foundation_neg_compile_test(neg_alloc_reserved_ring_of_records_with_destructor
   "required for the satisfaction of .ReservedRingElement<T>. \\[with T = <unnamed>::Counted\\]")
 foundation_neg_compile_test(neg_alloc_reserved_ring_window_outside_the_owner
   "is private within this context"
-  "ReservedRing<.*>::window")
+  "ReservedRing<.*>::window_parts")
+foundation_neg_compile_test(neg_alloc_reserved_ring_write_outside_the_owner
+  "is private within this context"
+  "ReservedRing<.*>::try_put_run")
+# A write into a ring tests no count: the type of the run bounds it by the least
+# capacity of the ring, and the door of a fixed extent bounds the run.
+foundation_neg_compile_test(neg_alloc_reserved_ring_run_past_the_least
+  "no matching function for call to .foundation::alloc::ReservedRing<.*, 1024>::try_put_run\\("
+  "the expression .Most <= Least \\[with Most = 1025; Least = 1024\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_alloc_ring_run_of_an_extent_past_its_most
+  "no matching function for call to .foundation::alloc::RingRun<long unsigned int, 2>::of\\("
+  "the expression .Extent <= Most \\[with Extent = 3; Most = 2\\]. evaluated to .false.")
 # The cache of released spans and the owners of pages: the limits of the
 # cache, the reuse of a span after the end of an owner, and the zero bytes of
 # a mint over a dirty span.

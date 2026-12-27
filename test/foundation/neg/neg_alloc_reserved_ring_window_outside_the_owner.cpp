@@ -22,7 +22,7 @@ int main() {
                     ::foundation::effects::testing::test().alloc, ::foundation::alloc::RingRecords{std::uint64_t{1024}},
                     ::foundation::alloc::RingRecords{std::uint64_t{256}})
                     .expect("the host reserves a small ring");
-    auto const records = ring.window(0, 1);
-    static_cast<void>(records);
+    auto const parts = ring.window_parts(0, 1);
+    static_cast<void>(parts);
     return 0;
 }

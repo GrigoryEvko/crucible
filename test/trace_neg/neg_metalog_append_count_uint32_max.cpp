@@ -4,14 +4,13 @@
 // constant expression.  This is the wide miss of the cap on the count
 // that MetaLog::try_append takes.
 //
-// ValidMetaAppendCount is fixy::Refined<fixy::bounded_above<kMetaLogCapacity>,
-// uint32_t>, and kMetaLogCapacity is 1 << 20.  UINT32_MAX is more than
-// 4,095 times the cap.  Without the gate, a caller that took UINT32_MAX
-// as a count would get MetaIndex::none() from every retry, or, on a path
-// that skipped the runtime check, copy far past the end of the buffer.
+// ValidMetaAppendCount is
+// fixy::Refined<fixy::bounded_above<kMostMetaRunRecords>, uint32_t>, and
+// kMostMetaRunRecords is 1 << 17.  UINT32_MAX is more than 32,767 times the
+// cap.
 //
 // Companion fixture: neg_metalog_append_count_above_max.cpp
-//   * That one is the boundary edge (kMetaLogCapacity + 1).
+//   * That one is the boundary edge (kMostMetaRunRecords + 1).
 //   * This one is the wide miss (UINT32_MAX).  It catches a bound that
 //     is removed, so that ValidMetaAppendCount becomes a plain uint32_t.
 //

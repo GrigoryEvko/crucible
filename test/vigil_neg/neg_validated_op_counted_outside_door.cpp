@@ -17,7 +17,8 @@ int main() {
                                                      built.num_inputs = 1;
                                                      return built;
                                                  }};
-    const crucible::ValidatedOp op = crucible::detail::ValidatedOpDoor::counted_(
-        ::fixy::erase_brand(::fixy::to(entry)), ::fixy::View<const crucible::TensorMeta>{});
+    const crucible::MetaRun records = crucible::mint_checked_meta_run(::fixy::View<const crucible::TensorMeta>{});
+    const crucible::ValidatedOp op =
+        crucible::detail::ValidatedOpDoor::counted_(::fixy::erase_brand(::fixy::to(entry)), records);
     return static_cast<int>(op.entry().num_inputs);
 }

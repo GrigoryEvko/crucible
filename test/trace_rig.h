@@ -490,12 +490,7 @@ public:
     // Appends one tail to the tail ring, or gives false when the ring is full.
     [[nodiscard]] bool try_append_tail(ScalarTail const& tail) noexcept {
         return local_.with_producer([&tail](MetaLog::Producer& end) noexcept {
-            return MetaLog::try_reserve_tail(end).match(
-                [&end, &tail](MetaLog::TailReservation reserved) noexcept {
-                    MetaLog::commit_tail(end, std::move(reserved), tail, tail.trace_position());
-                    return true;
-                },
-                [] noexcept { return false; });
+            return MetaLog::try_put_tail(end, tail, tail.trace_position());
         });
     }
 
@@ -616,12 +611,7 @@ public:
     // tails out of order, takes it.  Returns false when the ring is full.
     [[nodiscard]] bool append_tail(ScalarTail const& tail) noexcept {
         return log_.log_.producer_side().with_end(RigProducerProof{}, [&tail](MetaLog::Producer& log) noexcept {
-            return MetaLog::try_reserve_tail(log).match(
-                [&log, &tail](MetaLog::TailReservation reserved) noexcept {
-                    MetaLog::commit_tail(log, std::move(reserved), tail, tail.trace_position());
-                    return true;
-                },
-                [] noexcept { return false; });
+            return MetaLog::try_put_tail(log, tail, tail.trace_position());
         });
     }
 

@@ -5,9 +5,10 @@
 // CAPACITY ops and stays full.  A full ring refuses the op, and the log must
 // then hold no record of it: a record with no op in the ring is a record that
 // no op names.  An op with no records takes no metadata index.  A full log
-// gives the op no metadata index, and the ring still takes the op.  Each
-// test holds a ring and a log of its own.  The reservation is private to the
-// doors of the ring, so no test holds one (the fixtures
+// gives the op no metadata index, and the ring still takes the op.  An op with
+// a tail that a full trace ring or a full tail ring refuses leaves each count
+// as it was.  Each test holds a ring and a log of its own.  The reservation is
+// private to the doors of the ring, so no test holds one (the fixtures
 // neg_tracering_reservation_named and neg_tracering_try_reserve_called).
 
 #include <crucible/MetaLog.h>
@@ -165,6 +166,84 @@ void test_full_log_records_the_op_with_no_index() {
     CRUCIBLE_TEST_ASSERT(kTest, drained.schema_hash == crucible::SchemaHash{0x500});
 }
 
+// The counts of what the producer side of a rig took and refused.
+struct ProducedCounts {
+    uint64_t entries = 0;
+    uint64_t records = 0;
+    crucible::TailRecord tails{};
+    uint64_t refused_ops = 0;
+    uint64_t refused_records = 0;
+
+    [[nodiscard]] bool operator==(ProducedCounts const&) const noexcept = default;
+};
+
+[[nodiscard]] ProducedCounts counts_of(crucible::test::TraceRig& rig) {
+    return ProducedCounts{.entries = rig.ring_total_produced(),
+                          .records = rig.log_total_produced().raw(),
+                          .tails = rig.tails_produced(),
+                          .refused_ops = rig.log_view()->refused_ops(),
+                          .refused_records = rig.log_view()->refused_records()};
+}
+
+// The tail of an op of one data scalar past its inline slots.
+[[nodiscard]] crucible::ScalarTail tail_of_one_scalar() {
+    crucible::ScalarTail tail{};
+    CRUCIBLE_TEST_ASSERT(kTest, tail.try_append(17, 5, crucible::ScalarType2::INT));
+    return tail;
+}
+
+// Records one op of two records with its tail.
+[[nodiscard]] bool record_tailed(crucible::test::TraceRig& rig, uint64_t schema) {
+    const OpMetas metas{};
+    return crucible::test::with_synthetic_op(
+        entry_with_two_tensors(schema), metas, 2,
+        [&rig](crucible::ValidatedOp const& op) { return rig.record_tailed(op, tail_of_one_scalar()); });
+}
+
+// An op with a tail goes into the trace ring, the log and the tail ring, or
+// into none of them.  A full trace ring and a full tail ring each refuse it
+// before any write, so each count stays as it was.
+void test_full_ring_refuses_an_op_with_a_tail() {
+    crucible::test::TraceRig rig{};
+    CRUCIBLE_TEST_ASSERT(kTest, record_tailed(rig, 0x600));
+    const ProducedCounts one_op = counts_of(rig);
+    CRUCIBLE_TEST_ASSERT(
+        kTest, (one_op == ProducedCounts{.entries = 1, .records = 2, .tails = crucible::TailRecord{uint64_t{1}}}));
+    while (rig.append_entry(entry_with_two_tensors(0x610))) {}
+    const ProducedCounts full = counts_of(rig);
+    CRUCIBLE_TEST_ASSERT(kTest, full.entries == TraceRing::CAPACITY);
+    CRUCIBLE_TEST_ASSERT(kTest, !record_tailed(rig, 0x620) && "a full trace ring took an op with a tail");
+    CRUCIBLE_TEST_ASSERT(kTest, counts_of(rig) == full && "a refused op with a tail left a part of itself");
+}
+
+void test_full_tail_ring_refuses_the_op() {
+    crucible::test::TraceRig rig{};
+    while (rig.append_tail(tail_of_one_scalar())) {}
+    const ProducedCounts full = counts_of(rig);
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         (full == ProducedCounts{.tails = crucible::TailRecord{uint64_t{MetaLog::TAIL_CAPACITY}}}));
+    CRUCIBLE_TEST_ASSERT(kTest, !record_tailed(rig, 0x700) && "a full tail ring took an op with a tail");
+    CRUCIBLE_TEST_ASSERT(kTest, counts_of(rig) == full && "a refused op with a tail left a part of itself");
+}
+
+// A full log refuses the records of an op with a tail, and nothing else of the
+// op: the entry and the tail go in, and the log counts one refused op.
+void test_full_log_takes_the_tail_of_the_op() {
+    crucible::test::TraceRig rig{};
+    const ::fixy::HeapArray<crucible::TensorMeta> run = ::fixy::mint_heap_array(
+        ::foundation::effects::testing::test().alloc, ::fixy::HeapCount<crucible::TensorMeta>::constant<kFillRecords>(),
+        crucible::TensorMeta{});
+    for (uint32_t i = 0; i < MetaLog::DEFAULT_CAPACITY / kFillRecords; ++i)
+        CRUCIBLE_TEST_ASSERT(kTest, rig.append_metas(run.view()).is_valid());
+    CRUCIBLE_TEST_ASSERT(kTest, record_tailed(rig, 0x800) && "a full log made the ring refuse an op with a tail");
+    CRUCIBLE_TEST_ASSERT(kTest, (counts_of(rig)
+                                 == ProducedCounts{.entries = 1,
+                                                   .records = MetaLog::DEFAULT_CAPACITY,
+                                                   .tails = crucible::TailRecord{uint64_t{1}},
+                                                   .refused_ops = 1,
+                                                   .refused_records = 2}));
+}
+
 }  // namespace
 
 int main() {
@@ -172,5 +251,8 @@ int main() {
     test_op_with_no_records_takes_no_index();
     test_op_names_the_records_it_appended();
     test_full_log_records_the_op_with_no_index();
+    test_full_ring_refuses_an_op_with_a_tail();
+    test_full_tail_ring_refuses_the_op();
+    test_full_log_takes_the_tail_of_the_op();
     return 0;
 }

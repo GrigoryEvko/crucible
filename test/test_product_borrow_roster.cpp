@@ -113,7 +113,7 @@ struct RosterRow {
     ::fixy::TextView reason{};
 };
 
-constexpr std::size_t kRosterRows = 95;
+constexpr std::size_t kRosterRows = 94;
 
 using enum BorrowForm;
 
@@ -275,8 +275,6 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
               "The argument of one fill of a descriptor: a view of the strides of a tensor of the front end."},
     RosterRow{"crucible::detail::TraceName", forms_of(call_value),
               "A name of the name table of a trace image, which borrows the bytes of the image for the load."},
-    RosterRow{"crucible::MetaRun", forms_of(call_value),
-              "The metadata records of one op, from a View of the caller, for one append to the log."},
     RosterRow{"crucible::DagDiff", forms_of(call_value),
               "The result of one diff of two DAGs: the two nodes where the walks part, in the arenas of the caller."},
     RosterRow{"crucible::BackgroundThread::Setup", forms_of(call_value),

@@ -1,8 +1,8 @@
 // Negative-compile test.  This file must fail to compile.
 //
-// An append of the metadata log takes a MetaRun, whose doors bound its count
-// by the capacity of the log, so the append checks no count.  A plain View
-// has no such bound, and no conversion makes a run of it.
+// An append of the metadata log takes a MetaRun, whose type bounds its count
+// by the slots of the smallest log, so the append checks no count.  A plain
+// View has no such bound, and no conversion makes a run of it.
 //
 // Expected diagnostic: no conversion from a View to a MetaRun.
 

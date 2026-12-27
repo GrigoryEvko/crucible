@@ -51,7 +51,7 @@ that the axis does not apply to the row.
 | `SchemaTableOf::mint_mutable_view` | `include/crucible/SchemaTable.h` | Y | - | Y | · | member | · | HS14: 9 |
 | `SchemaTableOf::mint_sealed_view` | `include/crucible/SchemaTable.h` | Y | - | Y | · | member | · | HS14: 2 |
 | `VigilRecorder::mint_producer_context` | `include/crucible/VigilRecorder.h` | Y | - | Y | · | member | · | HS14: 3 |
-| `mint_checked_meta_run` | `include/crucible/MetaLog.h` | Y | Y | Y | Y | token | · | HS14: 3 |
+| `mint_checked_meta_run` | `include/crucible/MetaLog.h` | Y | Y | Y | Y | token | · | HS14: 5 |
 | `mint_dag_node` | `include/crucible/MerkleDag.h` | Y | - | Y | Y | token | · | HS14: 11 |
 | `mint_ffi_entry` | `include/crucible/TraceRing.h` | Y | Y | Y | · | token | · | HS14: 16 |
 | `mint_meta_run` | `include/crucible/MetaLog.h` | Y | Y | Y | Y | token | · | HS14: 12 |
@@ -384,7 +384,7 @@ that the axis does not apply to the row.
 | `mint_node_span` | `include/foundation/alloc/Spans.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_page_box` | `include/foundation/alloc/PageOwners.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_record_lease` | `include/foundation/alloc/RecordLease.h` | Y | - | Y | Y | token | · | HS14: 2 |
-| `mint_reserved_ring` | `include/foundation/alloc/ReservedRing.h` | Y | - | Y | Y | token | · | HS14: 3 |
+| `mint_reserved_ring` | `include/foundation/alloc/ReservedRing.h` | Y | - | Y | Y | token | · | HS14: 4 |
 | `mint_zero_page_array` | `include/foundation/alloc/PageOwners.h` | Y | - | Y | Y | token | · | HS14: 2 |
 
 ## include/foundation/core/

@@ -3,11 +3,16 @@
 // A ring of records over one reservation of address space, whose pages a
 // background thread makes resident ahead of the writer.
 //
-//   mint_reserved_ring<T, Owner>(alloc, capacity, segment)
+//   mint_reserved_ring<T, Owner, Least>(alloc, capacity, segment)
 //                          the ring of capacity records in segments of segment
 //                          records, or the error of the kernel.  The two
-//                          counts are powers of two, and segment is at most
-//                          capacity
+//                          counts are powers of two, segment is at most
+//                          capacity, and capacity is at least Least
+//   RingRun<T, Most>       a run of at most Most records, for a write
+//   RingRun::of(view)      the run of a View of a fixed extent, with no check
+//   RingRun::prefix_of(view, count)
+//                          the run of the first count records of such a View
+//   RingRun::check(view)   the run of a View, or none past Most records
 //   ring.capacity()        the count of slots of the ring
 //   ring.segment_count()   the count of segments of the ring
 //   ring.populate_segment(segment)
@@ -15,13 +20,16 @@
 //                          the Errno of the kernel
 //
 // The doors of the Owner, the one class that befriends the ring:
-//   ring.put_run(position, run)
+//   ring.try_put_run(head, released, run, refresh)
 //                          copy-constructs each record of run into the slots
-//                          from the slot of position on, and wraps at the end
-//                          of the slots
-//   ring.window(position, count)
-//                          the View of the count records from the slot of
-//                          position, within one lap of the slots
+//                          from the slot of head, and wraps at the end of the
+//                          slots.  False when the ring has no room for the run
+//                          (the room).  When released shows no room, refresh
+//                          gives a later position
+//   ring.window_parts(position, count)
+//                          the count records from the slot of position, as the
+//                          View before the end of the slots and the View after
+//                          it
 //   ring.at(position)      the record in the slot of position
 //   ring.prefetch_slot<Access>(position)
 //                          asks the cache for each line of the slot
@@ -45,14 +53,35 @@
 //   which proves that no writer and no reader is in the segment.  The
 //   destructor unmaps the whole range.
 //
+// Room
+//   try_put_run is the one door that writes a slot.  It tests the room and
+//   writes in one call: head less released is the count of the records that the
+//   writer keeps, and the ring has room for a run when the two counts together
+//   are at most the capacity.  The test is a fact of the run, so it stays, and
+//   the write tests no count again:
+//     - The run fits the slots by its type.  A run has at most Most records,
+//       and each ring of the type has at least Least slots, which its mint
+//       checks one time.  A run whose Most is past Least does not compile.  So
+//       no value of head or released, also a wrong one, gives a write past the
+//       slots.
+//     - The slots are free, because no answer of the test leaves the call.  So
+//       no writer keeps an answer past a later write or a decommit, uses it two
+//       times, or gives it to another ring.  Only the refresh of the Owner runs
+//       between the test and the write.  It reads the released count, and it must
+//       not write the ring: the write of the call would replace that record.
+//   A View of window_parts and a reference of at() can be older than a write.
+//   No rule ends them there: the protocol of the Owner keeps their records.
+//
 // Lifetime
-//   No slot holds a record until put_run copy-constructs one, so no record
+//   No slot holds a record until a write copy-constructs one, so no record
 //   starts over bytes.  A record of the ring is trivially destructible, so a
-//   later put_run into the slot ends the old record and starts a new one.
-//   window, at and holds read only the slots that the protocol of the Owner
-//   proves written, such as the published records of a metadata log.  So the
-//   reads are doors of the Owner alone, and no other code reads a slot.
+//   later write into the slot ends the old record and starts a new one.
+//   window_parts, at and holds read only the slots that the protocol of the
+//   Owner proves written, such as the published records of a metadata log.  So
+//   the reads are doors of the Owner alone, and no other code reads a slot.
 
+#include <foundation/Linear.h>
+#include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/contracts/Pre.h>
@@ -60,6 +89,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/PowerOfTwo.h>
 #include <foundation/core/Quantity.h>
+#include <foundation/core/Record.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 #include <foundation/os/Errno.h>
@@ -78,8 +108,58 @@ template <class T>
 concept ReservedRingElement = core::ViewElement<T> && (!std::is_const_v<T>) && std::is_trivially_destructible_v<T>
                            && std::is_nothrow_copy_constructible_v<T> && (alignof(T) <= 4096);
 
-template <ReservedRingElement T, class Owner>
+// Least is the least capacity of each ring of the type.
+template <ReservedRingElement T, class Owner, std::uint64_t Least = 1>
+    requires(Least >= 1)
 class ReservedRing;
+
+// A run of at most Most records for a write into a ring (the room).  Each door
+// proves the bound once: of and prefix_of by the extent of the View, and check
+// by one compare.  The constructor is private, and the seal of the View keeps
+// std::bit_cast from a run of bytes.
+template <class T, std::uint64_t Most>
+    requires ReservedRingElement<T> && (Most >= 1)
+class[[= ::foundation::transfer::refers{^^T}]] RingRun final {
+    core::View<T const> records_{};
+
+    constexpr explicit RingRun(core::View<T const> records) noexcept : records_{records} {}
+
+public:
+    // The most records of a run of the type.
+    static constexpr std::uint64_t kMostRecords = Most;
+
+    // The run of each record of a View of a fixed extent, with no check.
+    template <std::size_t Extent>
+        requires(Extent != core::dynamic_extent && Extent <= Most)
+    [[nodiscard]] static constexpr RingRun of(core::View<T const, Extent> records) noexcept {
+        return RingRun{core::View<T const>{records}};
+    }
+
+    // The run of the first count records of a View of a fixed extent, or of
+    // each one when count is larger, with no check.
+    template <std::size_t Extent>
+        requires(Extent != core::dynamic_extent && Extent <= Most)
+    [[nodiscard]] static constexpr RingRun prefix_of(core::View<T const, Extent> records, std::size_t count) noexcept {
+        return RingRun{records.prefix_up_to(count)};
+    }
+
+    // The run of each record of a View, or none for more than Most records: an
+    // Option<RingRun>, whose body comes after the class.  Complexity: one
+    // compare.
+    [[nodiscard]] static constexpr auto check(core::View<T const> records) noexcept;
+
+    [[nodiscard]] constexpr core::View<T const> view() const noexcept { return records_; }
+};
+
+template <class T, std::uint64_t Most>
+    requires ReservedRingElement<T> && (Most >= 1)
+constexpr auto RingRun<T, Most>::check(core::View<T const> records) noexcept {
+    using Checked = core::Option<RingRun>;
+    if (records.size() > Most) [[unlikely]] {
+        return Checked{core::none};
+    }
+    return Checked::some(RingRun{records});
+}
 
 // The domain of a count of the records of a ring: its capacity and its
 // segment.
@@ -125,12 +205,13 @@ template <std::size_t Bytes>
 namespace foundation::core {
 
 // The door of a ring to the raw constructors of a View.  The invariant: the
-// Owner of the ring proves that each slot of the run holds a record that
-// put_run built and that no later write ended, and the run lies within one
-// lap of the slots.  ReservedRing is the one friend, and its window is a
-// door of the Owner alone.
+// Owner of the ring proves that each slot of the run holds a record that a
+// write built and that no later write ended, and the run lies within one lap of
+// the slots.  ReservedRing is the one friend, and its window_parts is a door
+// of the Owner alone.
 class ReservedRingDoor final : ::foundation::NoObject<ReservedRingDoor> {
-    template <::foundation::alloc::ReservedRingElement T, class Owner>
+    template <::foundation::alloc::ReservedRingElement T, class Owner, std::uint64_t Least>
+        requires(Least >= 1)
     friend class ::foundation::alloc::ReservedRing;
 
     // The count records from first.
@@ -148,9 +229,13 @@ namespace foundation::alloc {
 // records and the range of its slots, as a FixedHeapArray owns its elements,
 // and it moves between threads as its record type does.  Its one pointer
 // names the first byte of its own reservation.
-template <ReservedRingElement T, class Owner>
+template <ReservedRingElement T, class Owner, std::uint64_t Least>
+    requires(Least >= 1)
 class[[= ::foundation::transfer::by_arguments<0>{}]] ReservedRing final {
 public:
+    // The least capacity of a ring of the type.
+    static constexpr std::uint64_t kLeastRecords = Least;
+
     ReservedRing(ReservedRing const&) = delete("a ring owns its reservation, and a copy would unmap it two times");
     ReservedRing& operator=(ReservedRing const&) = delete("a ring owns its reservation");
     ReservedRing(ReservedRing&&) noexcept = default;
@@ -239,27 +324,46 @@ private:
         }
     }
 
-    // Copy-constructs each record of run into the slots from the slot of
-    // position on, and wraps at the end of the slots.  The run holds at most
-    // capacity() records.  Complexity: O(run.size()).
+    // Writes the run at the position head, or gives false when the ring has no
+    // room for it (the room).  released is the position of the oldest record
+    // that the writer keeps, as the writer last read it: an older value only
+    // refuses more.  When it refuses, the door calls refresh one time for the
+    // position of that time, and tests again.
     //
-    //
-    // The copy is a function of its own (copy_run_).  Its loop holds more
-    // registers than the code around a call of it, and a function that
-    // inlines the loop saves those registers and aligns the stack at its
-    // entry, on each path.  A caller with a path that does not copy, such as
-    // the replay of an op in Vigil::dispatch_op, then pays the frame of the
-    // copy on that path too (test/shape/check_frames.py).  The test of the
-    // precondition stays here: its failure path calls the handler, and in the
-    // copy that call makes the copy align the stack.  So the copy is a leaf
-    // with no frame, and its call costs the record path about as much as the
-    // call of memcpy that it replaces.
-    CRUCIBLE_INLINE void put_run(std::uint64_t position, core::View<T const> run) noexcept {
-        CRUCIBLE_PRE(run.size() <= capacity_.value());
-        copy_run_(position, run);
+    // The Owner proves that released is at most head, so head - released is the
+    // count of the kept records.  The test decides which records the write
+    // replaces.  It is not what keeps the write in the slots: that is the bound
+    // Most of the run.  The refresh runs between the test and the write, so the
+    // door reads the View of the run one time, before the test, and the write
+    // takes the records that the test counted.  Complexity: O(1) for each
+    // record, and one compare, or two and the refresh.
+    template <std::uint64_t Most, class Refresh>
+        requires(Most <= Least) && ::foundation::linear::LentNothrowCallTo<std::uint64_t, Refresh const&>
+    [[nodiscard]] CRUCIBLE_INLINE bool try_put_run(std::uint64_t head, std::uint64_t released,
+                                                   RingRun<T, Most> const& run, Refresh const& refresh) noexcept {
+        core::View<T const> const records = run.view();
+        std::uint64_t const end = head + records.size();
+        if (end - released > capacity_.value()) [[unlikely]] {
+            if (end - ::foundation::linear::call_lent(refresh) > capacity_.value()) [[unlikely]] {
+                return false;
+            }
+        }
+        copy_run_(head, records);
+        return true;
     }
 
-    // The copy of put_run, with no test of the precondition.
+    // Copy-constructs each record of run into the slots from the slot of
+    // position on, and wraps at the end of the slots.  Only try_put_run calls
+    // it, so the run holds at most Least records.  Complexity: O(run.size()).
+    //
+    // The copy is a function of its own.  Its loop holds more registers than
+    // the code around a call of it, and a function that inlines the loop saves
+    // those registers and aligns the stack at its entry, on each path.  A
+    // caller with a path that does not copy, such as the replay of an op in
+    // Vigil::dispatch_op, then pays the frame of the copy on that path too
+    // (test/shape/check_frames.py).  The copy makes no call, so it is a leaf
+    // with no frame, and its call costs the record path about as much as the
+    // call of memcpy that it replaces.
     [[gnu::noinline, gnu::hot]] void copy_run_(std::uint64_t position, core::View<T const> run) noexcept {
         std::uint64_t const count = run.size();
         std::uint64_t const slot = capacity_.remainder(position);
@@ -271,13 +375,18 @@ private:
         }
     }
 
-    // The count records from the slot of position, within one lap of the
-    // slots.  The Owner proves each written.
-    [[nodiscard]] core::View<T const> window(std::uint64_t position, std::uint64_t count) const noexcept {
-        std::uint64_t const slot = capacity_.remainder(position);
-        CRUCIBLE_PRE(count <= capacity_.value() - slot);
-        return core::ReservedRingDoor::written_run_(
-            __builtin_launder(static_cast<T const*>(static_cast<void const*>(slot_bytes_(position)))), count);
+    // The count records from the slot of position, as two Views: the records
+    // before the end of the slots, and the records from the first slot on.  The
+    // Owner proves each record written.  The count comes from two counters of
+    // two threads, and no type ties it to this ring, so its one test against the
+    // capacity stays here, for the two Views.  Complexity: O(1).
+    [[nodiscard]] core::Record<core::View<T const>, core::View<T const>>
+    window_parts(std::uint64_t position, std::uint64_t count) const noexcept {
+        CRUCIBLE_PRE(count <= capacity_.value());
+        std::uint64_t const room = capacity_.value() - capacity_.remainder(position);
+        std::uint64_t const head = count <= room ? count : room;
+        return {core::ReservedRingDoor::written_run_(__builtin_addressof(at(position)), head),
+                core::ReservedRingDoor::written_run_(__builtin_addressof(at(0)), count - head)};
     }
 
     // Asks the cache for each line of the slot of position, at each 64 bytes
@@ -295,7 +404,7 @@ private:
     // with MADV_DONTNEED, and gives the bytes that went back, or the refusal
     // of the kernel, after which the segment keeps its frames and its bytes.
     // Each record of the pages that went back ends, and a slot there reads
-    // zero bytes until a later put_run.  A page that the segment shares with
+    // zero bytes until a later write.  A page that the segment shares with
     // the next or the previous segment keeps its frame, so no record of
     // another segment changes.  The Owner proves that no reader holds a
     // record of the segment and that no writer writes it during the call.
@@ -344,29 +453,33 @@ private:
 namespace detail {
 
 struct ReservedRingBuild {
-    template <ReservedRingElement T, class Owner>
-    [[nodiscard]] static ReservedRing<T, Owner> build(os::Reservation&& reservation, os::CommittedRange committed,
-                                                      RingRecords capacity, RingRecords segment) noexcept {
-        return ReservedRing<T, Owner>{static_cast<os::Reservation&&>(reservation), committed, capacity, segment};
+    template <ReservedRingElement T, class Owner, std::uint64_t Least>
+    [[nodiscard]] static ReservedRing<T, Owner, Least> build(os::Reservation&& reservation,
+                                                             os::CommittedRange committed, RingRecords capacity,
+                                                             RingRecords segment) noexcept {
+        return ReservedRing<T, Owner, Least>{static_cast<os::Reservation&&>(reservation), committed, capacity, segment};
     }
 };
 
 }  // namespace detail
 
 // Reserves and commits the address space of the ring.  Each count is a power
-// of two by its type, and segment is at most capacity.  The mint takes the
+// of two by its type, segment is at most capacity, and capacity is at least
+// Least, the bound that each write relies on (the room).  The mint takes the
 // allocation capability (foundation/core/AllocTag.h), because the ring takes
 // pages of memory.  The reserve and the commit give the error of the kernel.
 // Complexity: two calls of the kernel.
-template <ReservedRingElement T, class Owner>
-[[nodiscard]] core::Result<ReservedRing<T, Owner>, os::Errno>
+template <ReservedRingElement T, class Owner, std::uint64_t Least = 1>
+    requires(Least >= 1)
+[[nodiscard]] core::Result<ReservedRing<T, Owner, Least>, os::Errno>
 mint_reserved_ring(core::Alloc /*allocation*/, RingRecords capacity, RingRecords segment) noexcept {
+    CRUCIBLE_FATAL_INVARIANT(capacity.value() >= Least);
     CRUCIBLE_PRE(segment <= capacity);
     CRUCIBLE_PRE(capacity.value() <= (std::uint64_t{1} << 40) / sizeof(T));
     CRUCIBLE_TRY(reservation, os::reserve(core::ByteCount{capacity.value() * sizeof(T)}, os::ReserveAlignment::page));
     CRUCIBLE_TRY(committed, reservation.commit(reservation.whole()));
-    return detail::ReservedRingBuild::build<T, Owner>(static_cast<os::Reservation&&>(reservation), committed, capacity,
-                                                      segment);
+    return detail::ReservedRingBuild::build<T, Owner, Least>(static_cast<os::Reservation&&>(reservation), committed,
+                                                             capacity, segment);
 }
 
 }  // namespace foundation::alloc

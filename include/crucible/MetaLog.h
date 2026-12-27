@@ -55,19 +55,23 @@ namespace crucible {
     return position.raw() >= bound.raw();
 }
 
-// The largest count of the records of one append, and the capacity of a log
-// of the default budget (MetaLog::DEFAULT_CAPACITY).
+// The capacity of a log of the default budget (MetaLog::DEFAULT_CAPACITY).
 inline constexpr uint32_t kMetaLogCapacity = uint32_t{1} << 20;
+
+// The largest count of the records of one append.  An op has at most 131070
+// records, the sum of two counts of 16 bits, and the smallest log holds one
+// run of this count (MetaLog::MIN_CAPACITY).
+inline constexpr uint32_t kMostMetaRunRecords = uint32_t{1} << 17;
 
 // The largest capacity of a log of any budget (MetaLog::MAX_CAPACITY).  A run
 // of published records holds at most so many.
 inline constexpr uint32_t kMetaLogMaxCapacity = uint32_t{1} << 24;
 
 // The extent of a View of records that the door of a fixed extent takes: at
-// most the capacity of the log.  The dynamic extent is the largest word, so
-// it fails the bound, and a View of the dynamic extent takes the checked door.
+// most the largest run.  The dynamic extent is the largest word, so it fails
+// the bound, and a View of the dynamic extent takes the checked door.
 template <std::size_t Extent>
-concept MetaRunFixedExtent = Extent <= kMetaLogCapacity;
+concept MetaRunFixedExtent = Extent <= kMostMetaRunRecords;
 
 // The extent of a View of records that the checked door takes: the dynamic
 // extent.  A View of a fixed extent takes the door of a fixed extent, which
@@ -75,76 +79,31 @@ concept MetaRunFixedExtent = Extent <= kMetaLogCapacity;
 template <std::size_t Extent>
 concept MetaRunDynamicExtent = Extent == ::fixy::dynamic_extent;
 
-namespace detail {
-class ValidatedOpDoor;
-}  // namespace detail
-
-class MetaRun;
-
-template <std::size_t Extent>
-    requires MetaRunFixedExtent<Extent>
-[[nodiscard]] constexpr MetaRun mint_meta_run(::fixy::View<const TensorMeta, Extent> records) noexcept;
-
-template <std::size_t Extent>
-    requires MetaRunDynamicExtent<Extent>
-[[nodiscard]] constexpr MetaRun mint_checked_meta_run(::fixy::View<const TensorMeta, Extent> records) noexcept;
-
-// A run of records that one append of the metadata log takes: a View of at
-// most kMetaLogCapacity records.  The constructor is private, and three doors
-// make a run:
-//   - records of a ValidatedOp, through the door of an op (ValidatedOpDoor of
-//     crucible/ValidatedOp.h).  The door gives an op only when the count of
-//     its records is the input count plus the output count of the entry, two
-//     counts of 16 bits, so at most 131070 records
-//   - mint_meta_run, for a View of a fixed extent of at most the capacity,
-//     with no check at run time
-//   - mint_checked_meta_run, for a View of the dynamic extent, whose
-//     precondition refuses more records than the capacity
-// No member writes the run after its door.  So view() states the bound to the
-// optimizer, and an append that reads the count needs no check of it.
-class MetaRun {
-public:
-    MetaRun(MetaRun const&) = default;
-    MetaRun& operator=(MetaRun const&) = delete("a run names its records from its door to its end");
-    MetaRun& operator=(MetaRun&&) = delete("a run names its records from its door to its end");
-
-    // The records.  O(1).
-    [[nodiscard]] constexpr ::fixy::View<const TensorMeta> view() const noexcept {
-        const ::fixy::View<const TensorMeta> records = records_;
-        [[assume(records.size() <= kMetaLogCapacity)]];
-        return records;
-    }
-
-private:
-    constexpr explicit MetaRun(::fixy::View<const TensorMeta> records) noexcept : records_{records} {}
-
-    friend class detail::ValidatedOpDoor;
-    template <std::size_t Extent>
-        requires MetaRunFixedExtent<Extent>
-    friend constexpr MetaRun mint_meta_run(::fixy::View<const TensorMeta, Extent> records) noexcept;
-    template <std::size_t Extent>
-        requires MetaRunDynamicExtent<Extent>
-    friend constexpr MetaRun mint_checked_meta_run(::fixy::View<const TensorMeta, Extent> records) noexcept;
-
-    ::fixy::View<const TensorMeta> records_{};
-};
+// A run of records that one append of the metadata log takes: at most
+// kMostMetaRunRecords records by its type (RingRun of
+// foundation/alloc/ReservedRing.h).  Each log has at least so many slots, so
+// an append tests its room one time, and its write tests no count.  A
+// ValidatedOp holds the run of its records, and two doors make one from a
+// View:
+//   - mint_meta_run, for a View of a fixed extent, with no check at run time
+//   - mint_checked_meta_run, for a View of the dynamic extent, with one check
+using MetaRun = ::foundation::alloc::RingRun<TensorMeta, kMostMetaRunRecords>;
 
 // The run of the records of a View of a fixed extent.  The constraint bounds
-// the extent by the capacity, so the door checks nothing.  O(1).
+// the extent, so the door checks nothing.  O(1).
 template <std::size_t Extent>
     requires MetaRunFixedExtent<Extent>
 [[nodiscard]] constexpr MetaRun mint_meta_run(::fixy::View<const TensorMeta, Extent> records) noexcept {
-    return MetaRun{::fixy::View<const TensorMeta>{records}};
+    return MetaRun::of(records);
 }
 
 // The run of the records of a View of the dynamic extent.  A View of more
-// records than the log holds is a mistake of the caller, so the precondition
-// ends the process for it.  O(1).
+// records than one append takes is a mistake of the caller, so it ends the
+// process.  O(1).
 template <std::size_t Extent>
     requires MetaRunDynamicExtent<Extent>
 [[nodiscard]] constexpr MetaRun mint_checked_meta_run(::fixy::View<const TensorMeta, Extent> records) noexcept {
-    CRUCIBLE_PRE(records.size() <= kMetaLogCapacity);
-    return MetaRun{records};
+    return MetaRun::check(records).expect("one append of the log takes at most kMostMetaRunRecords records");
 }
 
 struct MetaLog;
@@ -464,11 +423,10 @@ private:
     //   decommit on the thread of the consumer races an append.  Only trim,
     //   which takes the producer end, gives frames back.  Without a trim the
     //   residency grows to the high-water mark of the log.
-    ::foundation::alloc::ReservedRing<TensorMeta, MetaLog> records_;
-
-    // The capacity of the ring, a power of two.  The append reads it from
-    // this object, one load next to the load of the ring.
-    uint64_t capacity_ = 0;
+    //
+    //   The least capacity of the ring is MIN_CAPACITY by its type, so each run
+    //   of one append (MetaRun) fits the slots of each log.
+    ::foundation::alloc::ReservedRing<TensorMeta, MetaLog, MIN_CAPACITY> records_;
 
     // The count of the segments that the producer reached before the
     // provisioner made them resident.  The consumer thread is the one writer.
@@ -533,13 +491,12 @@ public:
     MetaLog(::foundation::effects::Alloc allocation, ::fixy::WideStart start, ::fixy::ByteCount budget = DEFAULT_BUDGET)
         : head_{::fixy::mint_atomic_monotonic<uint64_t, head_writer>(start.value())},
           start_{start},
-          records_{::foundation::alloc::mint_reserved_ring<TensorMeta, MetaLog>(
+          records_{::foundation::alloc::mint_reserved_ring<TensorMeta, MetaLog, MIN_CAPACITY>(
                        allocation,
                        ::fixy::mint_power_of_two<::foundation::alloc::RingRecordsTag>(capacity_of(budget))
                            .expect("the capacity of the metadata log is a power of two"),
                        ::foundation::alloc::RingRecords{SEGMENT_RECORDS})
                        .expect("the host reserves the address space of the records of the metadata log")},
-          capacity_{records_.capacity()},
           tail_{start},
           tails_{::foundation::alloc::mint_reserved_ring<ScalarTail, MetaLog>(
                      allocation, ::foundation::alloc::RingRecords{TAIL_CAPACITY},
@@ -571,7 +528,7 @@ public:
     }
 
     // The count of the records that the log holds.
-    [[nodiscard]] uint64_t capacity() const noexcept { return capacity_; }
+    [[nodiscard]] uint64_t capacity() const noexcept { return records_.capacity(); }
 
     // The count of the segments that the producer reached before the
     // provisioner made them resident.  The foreground reads it for a report.
@@ -733,9 +690,7 @@ public:
     // or no index if the log is full or the run is empty.  The producer end
     // proves the one writer of the counter and of the slots it is about to
     // fill, which the thread-safety analysis cannot express, so it is
-    // suppressed here.  The publish loads nothing from the head.  A run longer
-    // than the capacity of the log fails the test of the room, so the log
-    // refuses it.
+    // suppressed here.  The publish loads nothing from the head.
     [[nodiscard]] CRUCIBLE_INLINE static MetaIndex try_append(Producer& producer, MetaRun metas)
         CRUCIBLE_NO_THREAD_SAFETY {
         MetaLog& log = *producer.owner_;
@@ -764,56 +719,34 @@ public:
         return try_append(producer, metas);
     }
 
-    // A free record of the tail ring, which try_reserve_tail found.  The token
-    // holds the head of the tails at the reservation.  Only commit_tail moves
-    // the head, so a token that the producer drops leaves the ring as it was.
-    class [[nodiscard]] TailReservation {
-    public:
-        TailReservation(TailReservation const&) = delete("one reservation fills one record of the tail ring");
-        TailReservation&
-        operator=(TailReservation const&) = delete("one reservation fills one record of the tail ring");
-        TailReservation(TailReservation&&) noexcept = default;
-        TailReservation& operator=(TailReservation&&) noexcept = default;
-        ~TailReservation() = default;
-
-    private:
-        explicit constexpr TailReservation(uint64_t head) noexcept : head_{head} {}
-        friend struct MetaLog;
-
-        uint64_t head_ = 0;
-    };
-
-    // Reserves the record at the head of the tail ring, or gives no token
-    // when the ring is full.  The ring does not change: the head moves in
-    // commit_tail.  A stale view of the release can only under-report free
-    // room, so only a full view reads the counter of the consumer.  O(1).
-    [[nodiscard]] static ::fixy::Option<TailReservation> try_reserve_tail(Producer& producer) noexcept
+    // Puts a copy of the tail, with the position of its op in the trace ring,
+    // into the record at the head of the tail ring, and publishes the head past
+    // it.  False when the ring is full, and the ring then stays as it was.  The
+    // test of the room, the write and the publish are one call, so each
+    // published tail is a written one, and no answer of the test leaves the
+    // call.  A stale view of the release can only under-report free room, so
+    // only a full view reads the counter of the consumer.  The caller keeps its
+    // own tail as it was.  The release of the publish carries the record to the
+    // consumer.  O(1).
+    [[nodiscard]] static bool try_put_tail(Producer& producer, ScalarTail const& tail, TracePosition position) noexcept
         CRUCIBLE_NO_THREAD_SAFETY {
         MetaLog& log = *producer.owner_;
         producer_state& state = producer.state_;
-        const uint64_t head = state.own_tail_head.get();
-        if (head - state.cached_tails_released.get() >= TAIL_CAPACITY) [[unlikely]] {
-            state.cached_tails_released.advance(log.tails_released_.get());
-            if (head - state.cached_tails_released.get() >= TAIL_CAPACITY) [[unlikely]]
-                return ::fixy::none;
-        }
-        return ::fixy::Option<TailReservation>::some(TailReservation{head});
-    }
-
-    // Writes the tail into the reserved record with the position of its op in
-    // the trace ring, and publishes the head of the tails past it.  The
-    // record is the one copy of the tail, so the caller keeps its own tail
-    // as it was.  The release of the publish carries the record to the
-    // consumer.  O(1).
-    static void commit_tail(Producer& producer, TailReservation reserved, ScalarTail const& tail,
-                            TracePosition position) noexcept CRUCIBLE_NO_THREAD_SAFETY {
-        MetaLog& log = *producer.owner_;
         ::fixy::FixedArray<ScalarTail, 1> record{tail};
         record.update(::fixy::index<0>(),
                       [position](ScalarTail& written) noexcept { written.set_trace_position(position); });
-        log.tails_.put_run(reserved.head_, record.view());
-        log.tail_head_.advance_sole_writer_by_wide_step(prove_tail_head_writer_(), producer.state_.own_tail_head,
+        const bool is_written = log.tails_.try_put_run(
+            state.own_tail_head.get(), state.cached_tails_released.get(),
+            ::foundation::alloc::RingRun<ScalarTail, 1>::of(record.view()), [&log, &state] noexcept {
+                state.cached_tails_released.advance(log.tails_released_.get());
+                return state.cached_tails_released.get();
+            });
+        if (!is_written) [[unlikely]] {
+            return false;
+        }
+        log.tail_head_.advance_sole_writer_by_wide_step(prove_tail_head_writer_(), state.own_tail_head,
                                                         ::fixy::WideStep<1>::one());
+        return true;
     }
 
     // The position past the last tail that the producer published, with the
@@ -932,13 +865,13 @@ public:
         if (dst.size() == 0) return;
         const MetaIndex start = run.start();
         const uint64_t count = dst.size();
-        const uint64_t first_chunk = first_part_(start.raw(), count);
-        ::fixy::copy(dst.window(0, first_chunk).expect("the records fit in the destination of the copy"),
-                     records_.window(start.raw(), first_chunk))
+        const auto parts = records_.window_parts(start.raw(), count);
+        const ::fixy::View<const TensorMeta> front = parts.at(::fixy::index<0>());
+        const ::fixy::View<const TensorMeta> back = parts.at(::fixy::index<1>());
+        ::fixy::copy(dst.window(0, front.size()).expect("the records fit in the destination of the copy"), front)
             .expect("the two windows of the copy hold the same count");
-        ::fixy::copy(
-            dst.window(first_chunk, count - first_chunk).expect("the records fit in the destination of the copy"),
-            records_.window(start.raw() + first_chunk, count - first_chunk))
+        ::fixy::copy(dst.window(front.size(), back.size()).expect("the records fit in the destination of the copy"),
+                     back)
             .expect("the two windows of the copy hold the same count");
         // The first and the last record of the copy are the records at the
         // two ends of the run.  A start without the mask, or a split of the
@@ -957,12 +890,13 @@ public:
         if (dst.size() == 0) return;
         const MetaIndex start = run.start();
         const uint64_t count = dst.size();
-        const uint64_t first_chunk = first_part_(start.raw(), count);
-        dst = ::fixy::reborrow(std::move(dst), [this, start, first_chunk, count](auto lent) noexcept {
-            auto [front, back] = ::fixy::split_at(std::move(lent), first_chunk).expect("the first part fits the run");
-            ::fixy::copy(std::move(front), records_.window(start.raw(), first_chunk))
-                .expect("the two windows of the copy hold the same count");
-            ::fixy::copy(std::move(back), records_.window(start.raw() + first_chunk, count - first_chunk))
+        const auto parts = records_.window_parts(start.raw(), count);
+        dst = ::fixy::reborrow(std::move(dst), [&parts](auto lent) noexcept {
+            const ::fixy::View<const TensorMeta> first_part = parts.at(::fixy::index<0>());
+            auto [front, back] =
+                ::fixy::split_at(std::move(lent), first_part.size()).expect("the first part fits the run");
+            ::fixy::copy(std::move(front), first_part).expect("the two windows of the copy hold the same count");
+            ::fixy::copy(std::move(back), parts.at(::fixy::index<1>()))
                 .expect("the two windows of the copy hold the same count");
         });
         // The checks of the form above, through a read of the run.
@@ -983,10 +917,9 @@ public:
         CRUCIBLE_PRE(dst.remaining() == run.count());
         const uint64_t count = run.count();
         if (count == 0) return;
-        const uint64_t start = run.start().raw();
-        const uint64_t first_chunk = first_part_(start, count);
-        dst.put_run(records_.window(start, first_chunk));
-        dst.put_run(records_.window(start + first_chunk, count - first_chunk));
+        const auto parts = records_.window_parts(run.start().raw(), count);
+        dst.put_run(parts.at(::fixy::index<0>()));
+        dst.put_run(parts.at(::fixy::index<1>()));
     }
 
     // Copies the record at the position index of the published run, with the
@@ -1014,7 +947,7 @@ public:
     [[nodiscard]] ::fixy::Stale<uint32_t> size() const CRUCIBLE_NO_THREAD_SAFETY {
         const uint64_t tail_seen = tail_.get();
         const uint64_t live = head_.get() - tail_seen;
-        return ::fixy::Stale<uint32_t>::at_infinity(static_cast<uint32_t>(live < capacity_ ? live : capacity_));
+        return ::fixy::Stale<uint32_t>::at_infinity(static_cast<uint32_t>(live < capacity() ? live : capacity()));
     }
 
     // The position past the last record that the producer published, with
@@ -1066,7 +999,7 @@ private:
     // A run that fill_run_ wrote: the index of its first record, and its
     // count as the step of the wide copy of the head.  fill_run_ is the one
     // place that makes such a step, from a count that its test of zero and
-    // the type of its run (MetaRun) bound to 1 thru kMetaLogCapacity.
+    // the type of its run (MetaRun) bound to 1 thru kMostMetaRunRecords.
     struct FilledRun {
         MetaIndex start{};
         ::fixy::WideStep<MAX_CAPACITY> step = ::fixy::WideStep<MAX_CAPACITY>::one();
@@ -1077,33 +1010,30 @@ private:
     // the head past the run.  An Option and not the index none, so the
     // optimizer folds the test of the append into the branch that wrote the
     // run.
-    [[nodiscard]] CRUCIBLE_INLINE ::fixy::Option<FilledRun> fill_run_(producer_state& state, MetaRun run)
+    [[nodiscard]] CRUCIBLE_INLINE ::fixy::Option<FilledRun> fill_run_(producer_state& state, MetaRun const& run)
         CRUCIBLE_NO_THREAD_SAFETY {
-        // The run holds at most kMetaLogCapacity records (MetaRun).  The
-        // assume states that bound on the count that the step below reads, so
-        // the optimizer folds its check.
-        const ::fixy::View<const TensorMeta> metas = run.view();
-        const uint64_t n = metas.size();
-        [[assume(n <= kMetaLogCapacity)]];
+        // The run holds at most kMostMetaRunRecords records by its type.  The
+        // step below takes a number, which carries no bound of a type, so the
+        // assume states that bound to the optimizer, which folds its check.
+        const uint64_t n = run.view().size();
+        [[assume(n <= MetaRun::kMostRecords)]];
         if (n == 0) [[unlikely]]
             return ::fixy::none;
 
-        const uint64_t h = state.own_head.get();
-
         // A private view that says there is room is always right, because the
-        // real counter only ever frees more. Only the other answer needs the
-        // cross-core read.  A run longer than the capacity fails both tests.
-        if (h - state.cached_tail.get() + n > capacity_) [[unlikely]] {
+        // real counter only ever frees more.  Only the other answer needs the
+        // cross-core read, so the ring asks for it on that answer.
+        // The ring then copy-constructs each record into its slot, and a run
+        // past the end of the slots wraps to the first slot.
+        const uint64_t h = state.own_head.get();
+        const bool is_written = records_.try_put_run(h, state.cached_tail.get(), run, [this, &state] noexcept {
             state.cached_tail.advance(tail_.get());
-            if (h - state.cached_tail.get() + n > capacity_) [[unlikely]] {
-                count_refusal_(n);
-                return ::fixy::none;
-            }
+            return state.cached_tail.get();
+        });
+        if (!is_written) [[unlikely]] {
+            count_refusal_(n);
+            return ::fixy::none;
         }
-
-        // The ring copy-constructs each record into its slot, and a run past
-        // the end of the slots wraps to the first slot.
-        records_.put_run(h, metas);
 
         // A record spans three cache lines, so the ring asks for each line of
         // the next slot.  Issuing them before the publishing store rather than
@@ -1120,7 +1050,7 @@ private:
         // an oracle of the test builds.
         CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, result.raw() == h);
         // n is at least one after the test of zero and at most
-        // kMetaLogCapacity by the type of the run, so the check of the step
+        // kMostMetaRunRecords by the type of the run, so the check of the step
         // folds away.
         return ::fixy::Option<FilledRun>::some(
             FilledRun{.start = result, .step = ::fixy::WideStep<MAX_CAPACITY>::check_within_bound(n)});
@@ -1128,13 +1058,6 @@ private:
 
     // The record in the slot of index, which a published run holds.
     [[nodiscard]] TensorMeta const& record_at_(uint64_t index) const noexcept { return records_.at(index); }
-
-    // The count of the records of a run of count records from start that lie
-    // before the end of the slots: the first part of a copy of the run.
-    [[nodiscard]] uint64_t first_part_(uint64_t start, uint64_t count) const noexcept {
-        const uint64_t room = capacity_ - (start & (capacity_ - 1));
-        return count <= room ? count : room;
-    }
 
     // Counts one append of records records that the log refused at its
     // capacity.  Cold: only a full log reaches it.  The producer is the one
@@ -1191,12 +1114,12 @@ template <class View>
 }
 
 // An append count that has already been checked against the largest run of
-// one append (kMetaLogCapacity). Asking for more records than that is not a
+// one append (kMostMetaRunRecords). Asking for more records than that is not a
 // transient failure that a retry clears: no state of the consumer can ever
 // satisfy it, so the request is refused rather than looping. A caller that
 // establishes the bound once at a boundary can carry this instead of
 // re-checking at every layer.
-using ValidMetaAppendCount = ::fixy::Refined<::fixy::bounded_above<kMetaLogCapacity>, uint32_t>;
+using ValidMetaAppendCount = ::fixy::Refined<::fixy::bounded_above<kMostMetaRunRecords>, uint32_t>;
 
 [[nodiscard, gnu::pure]] inline constexpr uint32_t make_meta_append_count(ValidMetaAppendCount raw) noexcept {
     return raw.value();

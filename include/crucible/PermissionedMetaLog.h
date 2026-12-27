@@ -210,7 +210,8 @@ public:
                   && ::foundation::effects::CtxHasPureSource<Ctx>
         [[nodiscard, gnu::hot]] ::crucible::MetaIndex try_append_pure(Ctx const&,
                                                                       ::fixy::View<const value_type> metas) {
-            // A View of more records than the log holds is a mistake of the
+            // One append takes at most kMostMetaRunRecords records, 131072, and
+            // an op has at most 131070.  A longer View is a mistake of the
             // caller, and the checked door of a run ends the process for it.
             return ch_->log_.producer_side().with_end(
                 ProducerSideProof{},

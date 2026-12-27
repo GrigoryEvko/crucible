@@ -1,47 +1,17 @@
 // The compile-time checks of crucible/MetaLog.h.
 
 #include <crucible/MetaLog.h>
-#include <foundation/reflect/Members.h>
 
 #include <cstdint>
-#include <meta>
-#include <type_traits>
 
 namespace crucible {
 
-// The view of a MetaRun states that it holds at most kMetaLogCapacity records.
-// That rests on the doors: no default run, no public constructor and no
-// conversion from a View, and no assignment, so no code writes a run after
-// its door.  A run is a View and nothing more.
-static_assert(!std::is_default_constructible_v<MetaRun>);
-static_assert(!std::is_constructible_v<MetaRun, ::fixy::View<const TensorMeta>>);
-static_assert(!std::is_convertible_v<::fixy::View<const TensorMeta>, MetaRun>);
-static_assert(!std::is_copy_assignable_v<MetaRun> && !std::is_move_assignable_v<MetaRun>);
-static_assert(!std::is_assignable_v<MetaRun&, ::fixy::View<const TensorMeta>>);
-static_assert(std::is_trivially_copy_constructible_v<MetaRun>);
-static_assert(sizeof(MetaRun) == sizeof(::fixy::View<const TensorMeta>));
-
-// The one public constructor of a run is its copy, so no public constructor
-// takes records.  So only the friends of MetaRun make a run: the door of an op
-// (ValidatedOpDoor, for records of a ValidatedOp), mint_meta_run and
-// mint_checked_meta_run.  The check file of crucible/ValidatedOp.h pins the
-// door of an op.  The second search is the control of the first: the same
-// search finds the copy.
-static_assert(::foundation::reflect::find_member(^^MetaRun, std::meta::access_context::current(),
-                                                 [](std::meta::info member) {
-                                                   return std::meta::is_constructor(member)
-                                                       && !std::meta::is_copy_constructor(member);
-                                                 })
-              == std::meta::info{});
-static_assert(::foundation::reflect::find_member(^^MetaRun, std::meta::access_context::current(),
-                                                 [](std::meta::info member) {
-                                                   return std::meta::is_copy_constructor(member);
-                                                 })
-              != std::meta::info{});
-
 // The count of the records of an op is the sum of two counts of 16 bits, so
-// the run of an op fits the log (the door of an op, ValidatedOpDoor).
-static_assert(uint32_t{::fixy::max_of<uint16_t>} + uint32_t{::fixy::max_of<uint16_t>} <= kMetaLogCapacity);
+// they fit one run (the door of an op, ValidatedOpDoor).  Each log holds the
+// largest run, so the write of an append tests no count (the check file of
+// foundation/alloc/ReservedRing.h pins the doors of a run).
+static_assert(uint32_t{::fixy::max_of<uint16_t>} + uint32_t{::fixy::max_of<uint16_t>} <= kMostMetaRunRecords);
+static_assert(kMostMetaRunRecords <= MetaLog::MIN_CAPACITY);
 static_assert(MetaLog::DEFAULT_CAPACITY == kMetaLogCapacity);
 
 // The capacity of a budget: the largest power of two of records whose bytes
@@ -61,10 +31,10 @@ static_assert(MetaLog::MIN_CAPACITY >= MetaLog::SPARE_SEGMENTS * MetaLog::SEGMEN
 static_assert(MetaLog::SPARE_SEGMENTS >= MetaLog::PROVISION_LEAD);
 static_assert(MetaLog::SEGMENT_RECORDS * sizeof(TensorMeta) % 4096 == 0);
 
-// The door of a fixed extent takes each extent up to the capacity, and the
+// The door of a fixed extent takes each extent up to the largest run, and the
 // checked door takes only the dynamic extent.
-static_assert(MetaRunFixedExtent<1> && MetaRunFixedExtent<kMetaLogCapacity>);
-static_assert(!MetaRunFixedExtent<kMetaLogCapacity + 1> && !MetaRunFixedExtent<::fixy::dynamic_extent>);
+static_assert(MetaRunFixedExtent<1> && MetaRunFixedExtent<kMostMetaRunRecords>);
+static_assert(!MetaRunFixedExtent<kMostMetaRunRecords + 1> && !MetaRunFixedExtent<::fixy::dynamic_extent>);
 static_assert(MetaRunDynamicExtent<::fixy::dynamic_extent> && !MetaRunDynamicExtent<4>);
 
 // The state of each side lives in its end, on a cache line of its own.  An end

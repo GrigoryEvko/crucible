@@ -2,7 +2,9 @@
 //
 // A run that fits writes its slots, and a run at the end of the slots wraps
 // to the first slot.  A window reads the written records back, and a record
-// of the ring lies in it.  A record that is not trivially copyable is
+// of the ring lies in it.  The ring takes only the records that fit beside
+// the kept ones, and it asks for a later released position only when the old
+// one shows no room.  A record that is not trivially copyable is
 // copy-constructed in its slot, and each other record goes in one copy of
 // the run.  The segments split the slots, and a populate of
 // each segment changes no record.  A populate that the kernel refuses gives
@@ -51,21 +53,55 @@ struct Record {
     return record.index == expected.index && record.square == expected.square && record.mark == expected.mark;
 }
 
+constexpr std::uint64_t kCapacity = 1024;
+constexpr std::uint64_t kSegment = 256;
+
 // The owner of the rings of the test: the one class that reaches the doors of
 // the Owner.
 struct RingOwner {
-    using Ring = alloc::ReservedRing<Record, RingOwner>;
+    using Ring = alloc::ReservedRing<Record, RingOwner, kCapacity>;
+    using Run = alloc::RingRun<Record, kCapacity>;
 
-    static void put(Ring& ring, std::uint64_t position, ::fixy::View<Record const> run) noexcept {
-        ring.put_run(position, run);
+    // Writes the run at position over the records of the slots: the writer
+    // keeps no record, so the ring has room for each run of its type.
+    template <std::size_t Extent>
+    static void put(Ring& ring, std::uint64_t position, ::fixy::View<Record const, Extent> run) noexcept {
+        CRUCIBLE_TEST_ASSERT(
+            kTest, ring.try_put_run(position, position, Run::of(run), [position] noexcept { return position; }));
+    }
+    // Writes the run at head beside the records from released on, or gives
+    // false when the ring has no room.  later is the answer of the refresh,
+    // and refreshes counts its calls.
+    [[nodiscard]] static bool put_beside(Ring& ring, std::uint64_t head, std::uint64_t released, std::uint64_t later,
+                                         Run run, std::uint64_t& refreshes) noexcept {
+        return ring.try_put_run(head, released, run, [&refreshes, later] noexcept {
+            ++refreshes;
+            return later;
+        });
+    }
+    // Writes the run at head with a refresh that gives the name of the run
+    // the run longer in the middle of the call, and frees one slot.
+    [[nodiscard]] static bool put_while_the_run_changes(Ring& ring, std::uint64_t head, Run run,
+                                                        Run const& longer) noexcept {
+        return ring.try_put_run(head, head - kCapacity, run, [&run, &longer, head] noexcept {
+            run = longer;
+            return head - kCapacity + 1;
+        });
     }
     // The first record of the window of count records from position, and the
-    // count of the window.
+    // counts of its two parts.
     [[nodiscard]] static Record first_of_window(Ring const& ring, std::uint64_t position, std::uint64_t count,
-                                                std::uint64_t& window_count) noexcept {
-        ::fixy::View<Record const> const records = ring.window(position, count);
-        window_count = records.size();
-        return *records.get(0).expect("a window of the test holds a record");
+                                                std::uint64_t& front_count, std::uint64_t& back_count) noexcept {
+        auto const parts = ring.window_parts(position, count);
+        front_count = parts.at(::fixy::index<0>()).size();
+        back_count = parts.at(::fixy::index<1>()).size();
+        return *parts.at(::fixy::index<0>()).get(0).expect("a window of the test holds a record");
+    }
+    // The first record of the part after the end of the slots.
+    [[nodiscard]] static Record first_past_the_end(Ring const& ring, std::uint64_t position,
+                                                   std::uint64_t count) noexcept {
+        auto const parts = ring.window_parts(position, count);
+        return *parts.at(::fixy::index<1>()).get(0).expect("the window passes the end of the slots");
     }
     [[nodiscard]] static Record at(Ring const& ring, std::uint64_t position) noexcept { return ring.at(position); }
     [[nodiscard]] static bool holds(Ring const& ring, Record const& record) noexcept { return ring.holds(record); }
@@ -83,12 +119,9 @@ struct RingOwner {
 
 using Ring = RingOwner::Ring;
 
-constexpr std::uint64_t kCapacity = 1024;
-constexpr std::uint64_t kSegment = 256;
-
 [[nodiscard]] Ring ring_or_end() noexcept {
-    return alloc::mint_reserved_ring<Record, RingOwner>(kAlloc, alloc::RingRecords{kCapacity},
-                                                        alloc::RingRecords{kSegment})
+    return alloc::mint_reserved_ring<Record, RingOwner, kCapacity>(kAlloc, alloc::RingRecords{kCapacity},
+                                                                   alloc::RingRecords{kSegment})
         .expect("the host reserves and commits a small ring");
 }
 
@@ -101,9 +134,10 @@ void test_run_and_wrap() {
         run.set(::fixy::Index<8>::check(index).expect("an index of the run"), record_of(index));
     // A run inside the slots.
     RingOwner::put(ring, 4, run.view());
-    std::uint64_t window_count = 0;
-    CRUCIBLE_TEST_ASSERT(kTest, is_record_of(RingOwner::first_of_window(ring, 4, 8, window_count), 0));
-    CRUCIBLE_TEST_ASSERT(kTest, window_count == 8);
+    std::uint64_t front_count = 0;
+    std::uint64_t back_count = 0;
+    CRUCIBLE_TEST_ASSERT(kTest, is_record_of(RingOwner::first_of_window(ring, 4, 8, front_count, back_count), 0));
+    CRUCIBLE_TEST_ASSERT(kTest, front_count == 8 && back_count == 0);
     for (std::uint64_t index = 0; index < 8; ++index)
         CRUCIBLE_TEST_ASSERT(kTest, is_record_of(RingOwner::at(ring, 4 + index), index));
     // A run at the end of the slots wraps to the first slot: the position of a
@@ -112,11 +146,88 @@ void test_run_and_wrap() {
     RingOwner::put(ring, position, run.view());
     for (std::uint64_t index = 0; index < 8; ++index)
         CRUCIBLE_TEST_ASSERT(kTest, is_record_of(RingOwner::at(ring, position + index), index));
-    CRUCIBLE_TEST_ASSERT(kTest, is_record_of(RingOwner::first_of_window(ring, 0, 5, window_count), 3));
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         is_record_of(RingOwner::first_of_window(ring, position, 8, front_count, back_count), 0));
+    CRUCIBLE_TEST_ASSERT(kTest, front_count == 3 && back_count == 5);
+    CRUCIBLE_TEST_ASSERT(kTest, is_record_of(RingOwner::first_past_the_end(ring, position, 8), 3));
     CRUCIBLE_TEST_ASSERT(kTest, RingOwner::holds_slot(ring, position));
     Record const outside = record_of(0);
     CRUCIBLE_TEST_ASSERT(kTest, !RingOwner::holds(ring, outside));
+    ::fixy::check::expect_dies(
+        kTest,
+        [&ring] noexcept {
+            std::uint64_t count = 0;
+            static_cast<void>(RingOwner::first_of_window(ring, 0, kCapacity + 1, count, count));
+        },
+        ::fixy::TextView{"foundation: contract violation: count <= capacity_.value()"});
     ::fixy::check::pass(kTest, "a run writes its slots, a run at the end wraps, and a window reads them back\n");
+}
+
+// The room test: a run that fits beside the kept records gets a room with no
+// refresh, a full view asks for one refresh, and a ring that is full at the
+// refresh too gives no room and writes nothing.
+void test_room_of_a_run() {
+    Ring ring = ring_or_end();
+    ::fixy::FixedArray<Record, 3> const run{record_of(0), record_of(1), record_of(2)};
+    RingOwner::Run const records = RingOwner::Run::of(run.view());
+    std::uint64_t refreshes = 0;
+    // The last three free slots.
+    CRUCIBLE_TEST_ASSERT(kTest, RingOwner::put_beside(ring, kCapacity - 3, 0, 0, records, refreshes));
+    CRUCIBLE_TEST_ASSERT(kTest, refreshes == 0 && is_record_of(RingOwner::at(ring, kCapacity - 1), 2));
+    // The ring is full, and the refresh frees two slots and then three.
+    CRUCIBLE_TEST_ASSERT(kTest, !RingOwner::put_beside(ring, kCapacity, 0, 2, records, refreshes) && refreshes == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, RingOwner::at(ring, kCapacity).mark == 0 && "a refused run wrote a record");
+    CRUCIBLE_TEST_ASSERT(kTest, RingOwner::put_beside(ring, kCapacity, 0, 3, records, refreshes) && refreshes == 2);
+    CRUCIBLE_TEST_ASSERT(kTest, is_record_of(RingOwner::at(ring, kCapacity), 0));
+    // A run of one record takes the last free slot, and none past it.
+    ::fixy::FixedArray<Record, 1> const one{record_of(7)};
+    RingOwner::Run const last = RingOwner::Run::of(one.view());
+    CRUCIBLE_TEST_ASSERT(kTest, RingOwner::put_beside(ring, 2 * kCapacity - 1, kCapacity, kCapacity, last, refreshes));
+    CRUCIBLE_TEST_ASSERT(kTest, is_record_of(RingOwner::at(ring, 2 * kCapacity - 1), 7));
+    CRUCIBLE_TEST_ASSERT(kTest, !RingOwner::put_beside(ring, 2 * kCapacity, kCapacity, kCapacity, last, refreshes));
+    ::fixy::check::pass(kTest, "a ring takes only the records that fit beside the kept ones\n");
+}
+
+// The write takes the records that the test counted.  The refresh runs between
+// the two, and here it gives the name of the run a run of four records after a
+// test of one.  The three records past the first one are kept ones, and they
+// stay as they were.
+void test_run_that_changes_in_its_refresh() {
+    Ring ring = ring_or_end();
+    ::fixy::FixedArray<Record, 1> kept{};
+    for (std::uint64_t position = 0; position < kCapacity; ++position) {
+        kept.set(::fixy::index<0>(), record_of(position));
+        RingOwner::put(ring, position, kept.view());
+    }
+    ::fixy::FixedArray<Record, 1> const one{record_of(5000)};
+    ::fixy::FixedArray<Record, 4> const four{record_of(6000), record_of(6001), record_of(6002), record_of(6003)};
+    CRUCIBLE_TEST_ASSERT(kTest, RingOwner::put_while_the_run_changes(ring, kCapacity, RingOwner::Run::of(one.view()),
+                                                                     RingOwner::Run::of(four.view())));
+    CRUCIBLE_TEST_ASSERT(kTest, is_record_of(RingOwner::at(ring, kCapacity), 5000));
+    for (std::uint64_t position = 1; position < kCapacity; ++position)
+        CRUCIBLE_TEST_ASSERT(kTest, is_record_of(RingOwner::at(ring, position), position)
+                                        && "a write of one tested record replaced a kept one");
+    ::fixy::check::pass(kTest, "a run that changes in its refresh writes the records that the test counted\n");
+}
+
+// The doors of a run bound its count, and the mint of a ring refuses fewer
+// slots than the type states.
+void test_bounds_of_a_run_and_of_a_ring() {
+    using Pair = alloc::RingRun<Record, 2>;
+    ::fixy::FixedArray<Record, 3> const run{record_of(0), record_of(1), record_of(2)};
+    ::fixy::View<Record const> const records = run.view();
+    CRUCIBLE_TEST_ASSERT(kTest, Pair::check(records).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, Pair::check(records.prefix_up_to(2)).expect("two records").view().size() == 2);
+    CRUCIBLE_TEST_ASSERT(kTest, RingOwner::Run::prefix_of(run.view(), 1).view().size() == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, RingOwner::Run::prefix_of(run.view(), 9).view().size() == 3);
+    ::fixy::check::expect_dies(
+        kTest,
+        [] noexcept {
+            static_cast<void>(alloc::mint_reserved_ring<Record, RingOwner, kCapacity>(
+                kAlloc, alloc::RingRecords{kCapacity / 2}, alloc::RingRecords{kSegment}));
+        },
+        ::fixy::TextView{"foundation: fatal invariant failed: capacity.value() >= Least"});
+    ::fixy::check::pass(kTest, "a run holds at most its bound, and a ring at least its own\n");
 }
 
 void test_populate_changes_no_record() {
@@ -298,10 +409,11 @@ struct CountedRecord {
 
 // The owner of the ring of counted records.
 struct CountedOwner {
-    using Ring = alloc::ReservedRing<CountedRecord, CountedOwner>;
+    using Ring = alloc::ReservedRing<CountedRecord, CountedOwner, 4>;
 
-    static void put(Ring& ring, std::uint64_t position, ::fixy::View<CountedRecord const> run) noexcept {
-        ring.put_run(position, run);
+    static void put(Ring& ring, std::uint64_t position, ::fixy::View<CountedRecord const, 4> run) noexcept {
+        CRUCIBLE_TEST_ASSERT(kTest, ring.try_put_run(position, position, alloc::RingRun<CountedRecord, 4>::of(run),
+                                                     [position] noexcept { return position; }));
     }
     // The value and the count of copies of the record in the slot of position.
     // A copy of the record would count one more copy, so the doors give the
@@ -315,7 +427,7 @@ struct CountedOwner {
 };
 
 void test_copy_construct_of_a_record_that_is_not_trivially_copyable() {
-    CountedOwner::Ring ring = alloc::mint_reserved_ring<CountedRecord, CountedOwner>(
+    CountedOwner::Ring ring = alloc::mint_reserved_ring<CountedRecord, CountedOwner, 4>(
                                   kAlloc, alloc::RingRecords{kCapacity}, alloc::RingRecords{kSegment})
                                   .expect("the host reserves and commits a small ring");
     ::fixy::FixedArray<CountedRecord, 4> run{};
@@ -340,6 +452,9 @@ void test_copy_construct_of_a_record_that_is_not_trivially_copyable() {
 
 int main() {
     test_run_and_wrap();
+    test_room_of_a_run();
+    test_run_that_changes_in_its_refresh();
+    test_bounds_of_a_run_and_of_a_ring();
     test_copy_construct_of_a_record_that_is_not_trivially_copyable();
     test_populate_changes_no_record();
     test_populate_in_parts_changes_no_record();

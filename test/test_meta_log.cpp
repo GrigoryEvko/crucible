@@ -255,21 +255,51 @@ static void test_published_run_holds_only_live_records() {
     ::fixy::check::pass(kTest, "  test_published_run_holds_only_live_records: PASSED\n");
 }
 
-// A run of more records than the log holds is no run of an append, so the
-// checked door of a run ends the process for it, and a run of the capacity
-// passes.  The refusal runs in a child.  A run of a fixed extent past the
-// capacity does not compile (neg_meta_run_fixed_extent_past_capacity).
-static void test_checked_meta_run_refuses_more_than_the_capacity(::fixy::TestRunnerCtx const& test) {
+// The largest run goes into the smallest log from a slot in the middle, so it
+// wraps, and each record is different.  So a record in a wrong slot, or a part
+// of the wrong length, shows.
+static void test_largest_run_wraps(::fixy::TestRunnerCtx const& test) {
+    constexpr uint64_t kStart = 5 * MetaLog::MIN_CAPACITY + 777;
+    static_assert(MetaLog::MIN_CAPACITY == kMostMetaRunRecords);
+    ::fixy::HeapArray<TensorMeta> const records = ::fixy::mint_heap_array_with<TensorMeta>(
+        ::foundation::effects::testing::test().alloc, ::fixy::HeapCount<TensorMeta>::constant<kMostMetaRunRecords>(),
+        [](std::size_t position) noexcept {
+            return crucible::test::synthetic_meta(SyntheticAddress{(uint64_t{position} + 1) * 64});
+        });
+    crucible::test::OpenLog log{crucible::MetaIndex{kStart}, ::fixy::ByteCount{0}};
+    CRUCIBLE_TEST_ASSERT(test, log.capacity() == kMostMetaRunRecords);
+    CRUCIBLE_TEST_ASSERT(test, log.try_append(mint_checked_meta_run(records.view())) == crucible::MetaIndex{kStart});
+    uint64_t position = kStart;
+    for (TensorMeta const& expected : records.view())
+        CRUCIBLE_TEST_ASSERT(test, log.copy_record(crucible::MetaIndex{position++}).data_ptr == expected.data_ptr
+                                       && "a record of the largest run stands in a wrong slot");
+    ::fixy::check::pass(test, "  test_largest_run_wraps:         PASSED\n");
+}
+
+// A run of more records than one append takes ends the process at the checked
+// door, and the largest run passes.  It fills the smallest log, which then
+// refuses one record more.  The refusal of the door runs in a child.  A run of
+// a fixed extent past the largest one does not compile
+// (neg_meta_run_fixed_extent_past_capacity).
+static void test_checked_meta_run_refuses_more_than_the_largest_run(::fixy::TestRunnerCtx const& test) {
     const ::fixy::HeapArray<TensorMeta> records =
         ::fixy::mint_heap_array(::foundation::effects::testing::test().alloc,
-                                ::fixy::HeapCount<TensorMeta>::constant<kMetaLogCapacity + 1>(), TensorMeta{});
+                                ::fixy::HeapCount<TensorMeta>::constant<kMostMetaRunRecords + 1>(),
+                                crucible::test::synthetic_meta(SyntheticAddress{0x9000}));
     const ::fixy::View<const TensorMeta> all = records.view();
     const MetaRun full =
-        mint_checked_meta_run(all.window(0, kMetaLogCapacity).expect("the array holds one record more"));
-    CRUCIBLE_TEST_ASSERT(test, full.view().size() == kMetaLogCapacity);
+        mint_checked_meta_run(all.window(0, kMostMetaRunRecords).expect("the array holds one record more"));
+    CRUCIBLE_TEST_ASSERT(test, full.view().size() == kMostMetaRunRecords);
+    crucible::test::OpenLog log{crucible::MetaIndex{0}, ::fixy::ByteCount{0}};
+    CRUCIBLE_TEST_ASSERT(test, log.capacity() == kMostMetaRunRecords && log.try_append(full).is_valid());
+    CRUCIBLE_TEST_ASSERT(test, log.copy_record(crucible::MetaIndex{kMostMetaRunRecords - 1}).data_ptr
+                                   == (*all.get(0).expect("the array holds a record")).data_ptr);
+    CRUCIBLE_TEST_ASSERT(
+        test, !log.try_append(mint_checked_meta_run(all.window(0, 1).expect("the array holds a record"))).is_valid());
+    CRUCIBLE_TEST_ASSERT(test, log.refused_ops() == 1 && log.refused_records() == 1);
     ::fixy::check::expect_dies(
         test, [all] noexcept { (void)mint_checked_meta_run(all); },
-        ::fixy::TextView{"foundation: contract violation: records.size() <= kMetaLogCapacity"});
+        ::fixy::TextView{"one append of the log takes at most kMostMetaRunRecords records"});
     ::fixy::check::pass(test, "  test_checked_meta_run_refuses: PASSED\n");
 }
 
@@ -568,6 +598,8 @@ static void test_tail_ring_appends_copies_and_releases() {
     for (uint64_t index = 2; index < MetaLog::TAIL_CAPACITY; ++index)
         CRUCIBLE_TEST_ASSERT(kTest, log.try_append_tail(tail_of(1, 0, index)));
     CRUCIBLE_TEST_ASSERT(kTest, !log.try_append_tail(tail_of(1, 0, 0)) && "a full ring refuses a tail");
+    CRUCIBLE_TEST_ASSERT(kTest, log.tails_produced() == TailRecord{MetaLog::TAIL_CAPACITY}
+                                    && log.copy_tail(TailRecord{0}) == first && "a refused tail changed the ring");
     log.release_tails_to(TailRecord{1});
     CRUCIBLE_TEST_ASSERT(kTest, log.tails_released() == TailRecord{1} && log.try_append_tail(tail_of(2, 70, 100)));
     CRUCIBLE_TEST_ASSERT(kTest, log.copy_tail(TailRecord{MetaLog::TAIL_CAPACITY}) == tail_of(2, 70, 100)
@@ -599,7 +631,8 @@ int main() {
     // a child process.
     test_copy_run_refuses_a_run_longer_than_the_buffer(test);
     test_advance_meta_index_refuses_no_position(test);
-    test_checked_meta_run_refuses_more_than_the_capacity(test);
+    test_checked_meta_run_refuses_more_than_the_largest_run(test);
+    test_largest_run_wraps(test);
     test_release_to_moves_the_tail_forward_only(test);
     test_empty_state();
     test_published_run_holds_only_live_records();

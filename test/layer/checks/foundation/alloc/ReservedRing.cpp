@@ -40,4 +40,17 @@ static_assert(!std::is_move_assignable_v<Ring>);
 // No door gives a ring but the mint.
 static_assert(!std::is_default_constructible_v<Ring>);
 
+// A run holds at most its bound, because no constructor takes records: only its
+// doors build one.  A run is a View and nothing more, so a call passes it in
+// registers, and its View seals it against std::bit_cast.
+using Run = RingRun<PlainRecord, 4>;
+template <std::size_t Extent>
+concept GivesARun = requires(core::View<PlainRecord const, Extent> records) { Run::of(records); };
+static_assert(GivesARun<4> && !GivesARun<5> && !GivesARun<core::dynamic_extent>);
+static_assert(!std::is_default_constructible_v<Run>);
+static_assert(!std::is_constructible_v<Run, core::View<PlainRecord const>>);
+static_assert(!std::is_convertible_v<core::View<PlainRecord const>, Run>);
+static_assert(sizeof(Run) == sizeof(core::View<PlainRecord const>));
+static_assert(std::is_trivially_copy_constructible_v<Run> && !std::is_trivially_copyable_v<Run>);
+
 }  // namespace foundation::alloc::reserved_ring_checks
