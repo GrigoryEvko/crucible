@@ -48,7 +48,8 @@ Calls
         starts at the real path of the directory.
     The filter does not stop a stat, an access or a readlink.  A test that
     only probes for a file with such a call does not give the file to its
-    read set.  An open through io_uring and a read through an inherited
+    read set.  A run on the far host of the farm stops these calls and the
+    calls that change a file too (assay.loop.far_guard).  An open through io_uring and a read through an inherited
     descriptor are not in the read set.  The kernel opens the interpreter of
     a program itself, and the interpreter is not in the read set.  The C
     library opens the other libraries of the package of the interpreter.
@@ -100,7 +101,7 @@ from assay.loop import readset
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
 # The longest wait for the processes of a test after the end of its program, in seconds (the end).
 GRACE_S = 5.0
@@ -206,15 +207,18 @@ ARCHITECTURES = {
 }
 
 
-def filter_program(architecture: Architecture) -> bytes:
+def filter_program(architecture: Architecture, more: Iterable[int] = ()) -> bytes:
     """Return the classic BPF program of the filter of the calls, as the bytes of its struct sock_filter array.
 
     The program lets each call of a different architecture go through.  For open and openat, it lets a write-only
     open with no O_PATH go through.  It stops each other call of the calls with RETURN_NOTIFY, and lets each other
-    call go through.  Complexity: linear in the number of traced calls.
+    call go through.  With numbers of `more` calls, it stops these too, and each open.  Complexity: linear in the
+    number of traced calls.
     """
-    filtered = sorted(number for number, shape in architecture.calls.items() if shape.has_access_filter)
-    plain = sorted(number for number, shape in architecture.calls.items() if not shape.has_access_filter)
+    more = frozenset(more)
+    calls = architecture.calls
+    filtered = sorted(number for number, shape in calls.items() if shape.has_access_filter and not more)
+    plain = sorted(more.union(calls).difference(filtered))
     # Each instruction is (code, jump when the test holds, jump when it does not hold, constant).  A jump is a label
     # until the end.
     code: list[tuple[int, str | int, str | int, int]] = [
@@ -255,6 +259,11 @@ def signed(word: int) -> int:
     return low - (1 << 32) if low >= 1 << 31 else low
 
 
+def is_only_write(flags: int) -> bool:
+    """Tell if the flags of an open let the task only write, so that the open reads nothing."""
+    return not flags & PATH_ONLY and flags & ACCESS_MODE == WRITE_ONLY
+
+
 class Tracer:
     """The supervisor of the trace of one run (the trace).
 
@@ -264,8 +273,11 @@ class Tracer:
     end).  `stops` counts the stops that the tracer answered.
     """
 
-    def __init__(self, architecture: Architecture, roots: Sequence[str]) -> None:
-        """Prepare the filter and the functions of the C library, before the fork of the child."""
+    def __init__(self, architecture: Architecture, roots: Sequence[str], more: Iterable[int] = ()) -> None:
+        """Prepare the filter and the functions of the C library, before the fork of the child.
+
+        The filter also stops the `more` calls, for a class that judges them (filter_program()).
+        """
         self.architecture = architecture
         self.roots = tuple(roots)
         self.events: dict[tuple[str, str], str] = {}
@@ -279,7 +291,7 @@ class Tracer:
         self._syscall.restype = ctypes.c_long
         self._read_memory = library.process_vm_readv
         self._read_memory.restype = ctypes.c_ssize_t
-        program = filter_program(architecture)
+        program = filter_program(architecture, more)
         self._program = ctypes.create_string_buffer(program, len(program))
         self._description = ctypes.create_string_buffer(
             struct.pack("@HP", len(program) // 8, ctypes.addressof(self._program))
@@ -414,7 +426,7 @@ class Tracer:
             raise OSError(number, os.strerror(number))
 
     def answer(self) -> None:
-        """Receive one stop, record its path, and let the kernel do the call.
+        """Receive one stop, judge it, and let the kernel do the call, or answer the call with an error.
 
         A stop of a task that ended gives no path.  A failure to read a path makes the trace not complete, and the
         answer goes out also then.
@@ -429,18 +441,35 @@ class Tracer:
         self.stops += 1
         ident, pid, _, number = struct.unpack_from("=QIIi", request)
         arguments = struct.unpack_from("=6Q", request, NOTIF_DATA + DATA_ARGUMENTS)
+        error = 0
         try:
-            found = self.call_path(pid, number, arguments)
-            if found is not None and self.is_valid(ident):
-                self.keep(*found, pid)
+            error = self.judge(ident, pid, number, arguments)
         except Exception:  # noqa: BLE001
             self.is_complete = False
+            error = self.blind_error(number, arguments)
         finally:
-            response = bytearray(struct.pack("=QqiI", ident, 0, 0, FLAG_CONTINUE))
+            response = bytearray(struct.pack("=QqiI", ident, 0, -error, 0 if error else FLAG_CONTINUE))
             try:
                 fcntl.ioctl(self._listener, NOTIF_SEND, response, True)
             except OSError:
                 pass
+
+    def judge(self, ident: int, pid: int, number: int, arguments: Sequence[int]) -> int:
+        """Record the path of the stop `ident`, and return the error of the call, or 0 when the kernel does it."""
+        shape = self.architecture.calls.get(number)
+        if shape is None:
+            return 0
+        flags = self.flags_of(pid, shape, arguments)
+        if shape.kind == readset.READ and is_only_write(flags):
+            return 0
+        path = self.path_of(pid, shape, arguments, flags)
+        if path is not None and self.is_valid(ident):
+            self.keep(shape.kind, path, pid)
+        return 0
+
+    def blind_error(self, _number: int, _arguments: Sequence[int]) -> int:
+        """Return the error of a call whose path the launcher does not get, or 0 when the kernel does the call."""
+        return 0
 
     def is_valid(self, ident: int) -> bool:
         """Return True when the task of a stop waits for its answer at this time: the path then came from that task."""
@@ -460,43 +489,40 @@ class Tracer:
         real = path
         if readset.is_runtime(path, self.roots):
             self.events[kind, path] = readset.NOT_MEASURED
-            _, real = readset.follow(path, {link: f"{readset.LINK_SIGNATURE}{pid}" for link in OWN_LINKS})
+            real = self.real_path(path, pid)
             if readset.is_runtime(real, self.roots) or real.endswith(REMOVED):
                 return
         if (kind, real) not in self.events:
-            self.events[kind, real] = readset.signature(real)
+            self.events[kind, real] = readset.state_of(kind, real)
 
-    def call_path(self, pid: int, number: int, arguments: Sequence[int]) -> tuple[str, str] | None:
-        """Return the kind and the absolute path of one stopped call, or None for a call that reads nothing.
+    def real_path(self, path: str, pid: int) -> str:
+        """Return the real path of a path of the task `pid`, whose /proc/self is not that of the launcher."""
+        return readset.follow(path, {link: f"{readset.LINK_SIGNATURE}{pid}" for link in OWN_LINKS})[1]
 
-        Complexity: one or two reads of the memory of the task, and one read of a link of /proc for a relative path.
-        """
-        shape = self.architecture.calls.get(number)
-        if shape is None:
-            return None
-        if shape.path < 0:
-            return self.descriptor_path(pid, signed(arguments[shape.directory]), shape.kind)
-        flags = arguments[shape.flags] if shape.flags >= 0 else 0
+    def flags_of(self, pid: int, shape: Shape, arguments: Sequence[int]) -> int:
+        """Return the flags of one stopped call, or 0 for a call with none."""
         if shape.in_memory:
-            flags = int.from_bytes(self.memory(pid, arguments[shape.flags], 8) or bytes(8), "little")
-        if shape.kind == readset.READ and not flags & PATH_ONLY and flags & ACCESS_MODE == WRITE_ONLY:
-            return None
-        raw = self.text(pid, arguments[shape.path])
-        if raw is None:
-            return None
+            return int.from_bytes(self.memory(pid, arguments[shape.flags], 8) or bytes(8), "little")
+        return arguments[shape.flags] if shape.flags >= 0 else 0
+
+    def path_of(self, pid: int, shape: Shape, arguments: Sequence[int], flags: int) -> str | None:
+        """Return the absolute path of one stopped call, or None for a call that names no path.
+
+        A call with an empty path fails, or it asks for an open descriptor.  Complexity: one or two reads of the memory
+        of the task, and one read of a link of /proc for a relative path.
+        """
         directory = signed(arguments[shape.directory]) if shape.directory >= 0 else AT_FDCWD
-        if not raw and shape.kind == readset.EXEC and flags & AT_EMPTY_PATH:
-            return self.descriptor_path(pid, directory, shape.kind)
+        if shape.path < 0:
+            return self.link(f"/proc/{pid}/fd/{directory}")
+        raw = self.text(pid, arguments[shape.path])
+        if not raw:
+            is_descriptor = raw is not None and shape.kind == readset.EXEC and flags & AT_EMPTY_PATH
+            return self.link(f"/proc/{pid}/fd/{directory}") if is_descriptor else None
         path = os.fsdecode(raw)
         if path.startswith("/"):
-            return shape.kind, path
+            return path
         base = self.link(f"/proc/{pid}/cwd" if directory == AT_FDCWD else f"/proc/{pid}/fd/{directory}")
-        return None if base is None else (shape.kind, os.path.join(base, path))
-
-    def descriptor_path(self, pid: int, descriptor: int, kind: str) -> tuple[str, str] | None:
-        """Return the kind and the path of a descriptor of a task, or None when the descriptor names no path."""
-        found = self.link(f"/proc/{pid}/fd/{descriptor}")
-        return None if found is None else (kind, found)
+        return None if base is None else os.path.join(base, path)
 
     def link(self, path: str) -> str | None:
         """Return the target of a link of /proc when it is an absolute path, else None.
@@ -558,11 +584,16 @@ class Tracer:
         return None
 
 
-def make_tracer(roots: Sequence[str]) -> Tracer | None:
+def make_tracer(roots: Sequence[str], is_far: bool = False) -> Tracer | None:
     """Return a tracer for the architecture of the host, or None for an architecture with no row of ARCHITECTURES.
 
     Args:
         roots: The runtime roots of the test (assay.loop.readset, the classes of a read)
+        is_far: True on the far host of the farm, where the tracer lets no test change the tree (assay.loop.far_guard)
     """
     architecture = ARCHITECTURES.get(os.uname().machine)
-    return None if architecture is None else Tracer(architecture, roots)
+    if architecture is None or not is_far:
+        return None if architecture is None else Tracer(architecture, roots)
+    from assay.loop import far_guard
+
+    return far_guard.FarTracer(architecture, roots, far_guard.CALLS[os.uname().machine])

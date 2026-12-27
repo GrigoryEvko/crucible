@@ -348,6 +348,8 @@ ALLOCATOR_SETTINGS = "thp:always,metadata_thp:always,dirty_decay_ms:-1,muzzy_dec
 # The variable that names the socket of the farm (SOCKET_ENV of assay.loop.farm).  This module reads it before it
 # imports that module, because most compiles have no farm.
 FARM_ENV = "CRUCIBLE_FARM"
+# The variable of each process of the far host of the farm (FAR_ENV of assay.loop.farm).
+FAR_TREE_ENV = "CRUCIBLE_FARM_TREE"
 # The variable of the GNU make jobserver, and the variable that gives its value to a test (the jobserver of a test).
 MAKEFLAGS_ENV = "MAKEFLAGS"
 TEST_JOBSERVER_ENV = "CRUCIBLE_TEST_MAKEFLAGS"

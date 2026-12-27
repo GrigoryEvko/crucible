@@ -31,7 +31,10 @@ Classes of a read
       * An open of a directory reads no name in it.  It gives a key part of the
         kind probe, for which only the presence of the directory counts.  A
         key part below the directory shows its presence too, and the directory
-        then has no entry.  A listing gives a key part of the kind list.
+        then has no entry.  A listing gives a key part of the kind list.  On
+        the far host of the farm, a stat, an access and a readlink give a probe
+        too (assay.loop.far_guard).  For a probe of a file, its length and its
+        executable bit count.
       * Each other path is a key part.  It is a file of the tree, of the build
         directory, of the toolchain, or a stable file of the host.  A stable
         file is a file in no runtime root, such as a library of the system or
@@ -50,8 +53,8 @@ Signature
     signature() gives the state of a path in one word.  A regular file gives
     its length, its modification time, its inode and its executable bit.  A
     link gives its target (link_signature()).  A directory gives a
-    digest of the sorted names in it, and a key part of the kind probe has no
-    digest (state_of()).  Each other file gives its type.  A path
+    digest of the sorted names in it.  A key part of the kind probe has no
+    digest, no time and no inode.  Each other file gives its type.  A path
     with no file gives ABSENT.  The tracer takes the signature of each path at
     its first stop, before the kernel does the call.  The launcher takes it
     again at the end of the run.  When the two signatures of a key part are not
@@ -211,10 +214,10 @@ def listing_digest(path: str) -> str:
     return f"{binascii.crc32(text):08x}{binascii.crc32(text[::-1]):08x}"
 
 
-def signature(path: str) -> str:
-    """Return the state of a path in one word (the signature).
+def signature(path: str, is_probe: bool = False) -> str:
+    """Return the state of a path in one word (the signature), or the part of it that counts for a probe.
 
-    Complexity: one stat, and one listing for a directory.
+    Complexity: one stat, and one listing for a directory that is no probe.
     """
     try:
         found = os.stat(path)
@@ -224,13 +227,28 @@ def signature(path: str) -> str:
         return UNKNOWN
     if stat.S_ISREG(found.st_mode):
         mode = EXECUTABLE_SIGNATURE if found.st_mode & stat.S_IXUSR else ""
-        return f"{FILE_SIGNATURE}{found.st_size}:{found.st_mtime_ns}:{found.st_ino}{mode}"
+        times = "" if is_probe else f":{found.st_mtime_ns}:{found.st_ino}"
+        return f"{FILE_SIGNATURE}{found.st_size}{times}{mode}"
     if stat.S_ISDIR(found.st_mode):
         try:
-            return DIRECTORY_SIGNATURE + listing_digest(path)
+            return DIRECTORY_SIGNATURE + ("" if is_probe else listing_digest(path))
         except OSError:
             return UNKNOWN
     return f"{OTHER_SIGNATURE}{stat.S_IFMT(found.st_mode):o}"
+
+
+def opened_files(entries: Iterable[Entry]) -> set[str]:
+    """Return each file that a process of a test opened, also through a link such as /proc/PID/exe.
+
+    The kernel maps a program itself, so a program that only runs gives an entry of the kind exec, and it is not here.
+    """
+    return {entry.path for entry in entries if entry.kind == READ}
+
+
+def file_size(state: str) -> int:
+    """Return the length in bytes that the signature of a regular file holds, or 0 for each other signature."""
+    size = state.removeprefix(FILE_SIGNATURE).partition(":")[0]
+    return int(size) if state.startswith(FILE_SIGNATURE) and size.isdecimal() else 0
 
 
 def link_signature(path: str) -> str:
@@ -244,13 +262,9 @@ def link_signature(path: str) -> str:
 def state_of(kind: str, path: str) -> str:
     """Return the state of a key part of a kind: the signature of its path, or the part of it that counts.
 
-    Complexity: that of signature(), and one stat for the kind probe.
+    Complexity: that of signature().
     """
-    if kind == LINK:
-        return link_signature(path)
-    if kind == PROBE:
-        return DIRECTORY_SIGNATURE if os.path.isdir(path) else ABSENT
-    return signature(path)
+    return link_signature(path) if kind == LINK else signature(path, kind == PROBE)
 
 
 def follow(path: str, known: dict[str, str]) -> tuple[list[str], str]:
@@ -337,7 +351,7 @@ def classify(events: Mapping[tuple[str, str], str], roots: Sequence[str]) -> tup
             for link in links:
                 if not is_runtime(link, roots):
                     found[LINK, link] = Entry(LINK, KEY, known[link], known[link], link)
-            end = signature(resolved)
+            end = state_of(kind, resolved)
             is_directory = end.startswith(DIRECTORY_SIGNATURE)
             if kind == READ and is_directory:
                 kind, end = PROBE, DIRECTORY_SIGNATURE
@@ -351,12 +365,12 @@ def classify(events: Mapping[tuple[str, str], str], roots: Sequence[str]) -> tup
             entry = Entry(kind, FACT if is_fact else KEY, first, end, resolved)
             is_settled = is_settled and (is_fact or first == end)
         found.setdefault((entry.kind, entry.path), entry)
-    shown = shown_folders(found.values())
+    shown = shown_paths(found.values())
     return tuple(found[key] for key in sorted(found) if key[0] != PROBE or key[1] not in shown), is_settled
 
 
-def shown_folders(entries: Iterable[Entry]) -> set[str]:
-    """Return each directory whose presence a key part shows: a listed one, and each one above a path with a file.
+def shown_paths(entries: Iterable[Entry]) -> set[str]:
+    """Return each path for which a probe tells nothing more: a file that is a key part, and each directory above one.
 
     Complexity: linear in the parts of the paths.
     """
@@ -364,10 +378,10 @@ def shown_folders(entries: Iterable[Entry]) -> set[str]:
     for entry in entries:
         if entry.role != KEY or entry.end in (ABSENT, UNKNOWN):
             continue
-        folder = entry.path if entry.kind == LIST else os.path.dirname(entry.path)
-        while folder not in shown:
-            shown.add(folder)
-            folder = os.path.dirname(folder)
+        path = os.path.dirname(entry.path) if entry.kind in (PROBE, LINK) else entry.path
+        while path not in shown:
+            shown.add(path)
+            path = os.path.dirname(path)
     return shown
 
 
@@ -449,12 +463,20 @@ def read(path: str, known: dict[str, Entry | None] | None = None) -> ReadSet | N
 
     Complexity: linear in the length of the file.
     """
-    parsed = {} if known is None else known
     try:
         with open(path, encoding="utf-8", errors="surrogateescape") as handle:
-            lines = handle.read().splitlines()
+            return parse(handle.read(), known)
     except OSError:
         return None
+
+
+def parse(text: str, known: dict[str, Entry | None] | None = None) -> ReadSet | None:
+    """Return the read set of the text of a record, or None for a text of a different shape.  read() gives `known`.
+
+    Complexity: linear in the length of the text.
+    """
+    parsed = {} if known is None else known
+    lines = text.splitlines()
     if len(lines) < 5 or lines[0] != FORMAT:
         return None
     version = head_value(lines[1], "version")
@@ -513,7 +535,7 @@ class Plan:
         write(self.path, ReadSet(self.version, status, is_whole, self.command, entries))
 
 
-def plan(build_dir: str, name: str, command: Sequence[str], version: str) -> Plan | None:
+def plan(build_dir: str, name: str, command: Sequence[str], version: str, is_far: bool = False) -> Plan | None:
     """Return the plan of a traced run of a test, or None when its read set is current (the retrace).
 
     Args:
@@ -521,6 +543,7 @@ def plan(build_dir: str, name: str, command: Sequence[str], version: str) -> Pla
         name: The name of the test
         command: The command of the test, after the options of the launcher
         version: The version of the run: the command, the clean environment and the files of the command
+        is_far: True for a run on the far host of the farm (assay.loop.far_guard)
 
     Complexity: one read of the read set, and one signature of each of its key parts.
     """
@@ -538,7 +561,7 @@ def plan(build_dir: str, name: str, command: Sequence[str], version: str) -> Pla
         return None
     from assay.loop import tracer as call_tracer
 
-    tracer = call_tracer.make_tracer(runtime_roots(os.environ))
+    tracer = call_tracer.make_tracer(runtime_roots(os.environ), is_far)
     if tracer is None:
         remove(path)
         return None

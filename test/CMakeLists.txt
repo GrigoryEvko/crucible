@@ -6533,10 +6533,13 @@ set_tests_properties(assay_core_test_kinds PROPERTIES LABELS "ci_guard;meta"
 crucible_script_test(NAME assay_guard_test_denied_syscalls
   COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.guard.test_denied_syscalls)
 set_tests_properties(assay_guard_test_denied_syscalls PROPERTIES LABELS "ci_guard;meta")
-# The test of the tracer traces planted tests, so the launcher does not trace it.
-crucible_script_test(NAME assay_loop_test_tracer TRACE never
-  COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.loop.test_tracer)
-set_tests_properties(assay_loop_test_tracer PROPERTIES LABELS "ci_guard;meta")
+# The tests of the tracer and of its guard for the far host trace planted tests, so the launcher does not trace them.
+foreach(_assay_test loop.test_tracer loop.test_far_guard)
+  string(REPLACE "." "_" _assay_test_name "assay_${_assay_test}")
+  crucible_script_test(NAME ${_assay_test_name} TRACE never
+    COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.${_assay_test})
+  set_tests_properties(${_assay_test_name} PROPERTIES LABELS "ci_guard;meta")
+endforeach()
 # The tests of the items of the evidence and of the runner of the kind repetition run the ctest of this build on the
 # fake build tree of `loop test`.  The test of the items also builds a planted project with the compiler of this build.
 foreach(_assay_test loop.evidence.test_items loop.evidence.test_repetition loop.evidence.test_search)

@@ -1032,9 +1032,12 @@ def judge_and_record(
 
 
 def traced_run(
-    build_dir: str, name: str, command: Sequence[str], version: str, clean: Iterable[tuple[str, str]]
+    build_dir: str, name: str, command: Sequence[str], version: str, clean: Iterable[tuple[str, str]], is_far: bool
 ) -> Plan | None:
     """Return the plan of a traced run of a test, or None when its read set is current (the read set).
+
+    With `is_far`, the launcher runs on the far host of the farm, and the trace lets no test change the tree
+    (assay.loop.far_guard).
 
     Args:
         build_dir: The build directory of the test
@@ -1046,7 +1049,7 @@ def traced_run(
     from assay.loop import readset
 
     words = [version, *(f"{key}={value}" for key, value in clean)]
-    return readset.plan(build_dir, name, command, version_of(words, ()))
+    return readset.plan(build_dir, name, command, version_of(words, ()), is_far)
 
 
 def limit_line(name: str, run: cost_meter.Measurement) -> str | None:
@@ -1242,6 +1245,7 @@ def main(argv: list[str]) -> int:
     makeflags = os.environ.get(cost_meter.MAKEFLAGS_ENV)
     handed = {variable: os.environ[variable] for variable in HANDED_NAMES if os.environ.get(variable)}
     heap_pad = os.environ.get(HEAP_PAD_ENV)
+    is_far = cost_meter.FAR_TREE_ENV in os.environ
     os.environ.clear()
     os.environ.update(clean)
     os.environ[LAUNCHED_ENV] = name
@@ -1251,7 +1255,9 @@ def main(argv: list[str]) -> int:
         os.environ[cost_meter.TEST_JOBSERVER_ENV] = makeflags
     os.environ.update(handed)
     traced_dir = None if trace == TRACE_NEVER or has_derived_inputs(command) else build_dir
-    plan = None if traced_dir is None else safely(lambda: traced_run(traced_dir, name, command, version, clean), None)
+    plan = None
+    if traced_dir is not None:
+        plan = safely(lambda: traced_run(traced_dir, name, command, version, clean, is_far), None)
     if plan is not None:
         os.environ[TRACED_ENV] = "1"
     cpu_limit_s = None if is_built else TEST_CPU_LIMIT_S
@@ -1265,7 +1271,10 @@ def main(argv: list[str]) -> int:
     with contextlib.ExitStack() as stack:
         if not is_kept_tmpdir:
             os.environ[TMPDIR_ENV] = str(stack.enter_context(scratch.owned_directory(scratch.TEST_LABEL)))
-        os.environ[HOST_PROFILES_ENV] = host_profiles_of(build_dir, name, stack)
+        profiles = os.environ[HOST_PROFILES_ENV] = host_profiles_of(build_dir, name, stack)
+        if plan is not None:
+            # Only this launch has the folder, so a file in it is a fact of the run, as a file of the TMPDIR is.
+            plan.tracer.roots += (os.path.realpath(profiles),)
         reserved = reserved_arguments(program, build_dir, os.environ.get(TMPDIR_ENV), heap_pad)
         try:
             run = cost_meter.measure(
