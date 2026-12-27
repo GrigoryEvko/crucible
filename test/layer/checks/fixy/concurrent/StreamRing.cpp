@@ -4,6 +4,8 @@
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Equatable.h>
+#include <foundation/core/LendTable.h>
+#include <foundation/core/LoanKeyTrait.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -83,5 +85,12 @@ inline constexpr bool only_moves =
 static_assert(only_moves<Small::ProducerPosition> && only_moves<Small::ConsumerPosition>);
 static_assert(only_moves<Large::ProducerPosition> && only_moves<Large::ConsumerPosition>);
 static_assert(!std::is_move_constructible_v<Small> && !std::is_copy_constructible_v<Small>);
+
+// No static object holds the position with which a consumer pops, so no body of a visit
+// reaches it there (the visit in place).
+using ::foundation::core::states_mark;
+static_assert(states_mark<Small::ConsumerPosition, ^^::foundation::core::loan_key_mark>
+              && states_mark<Large::ConsumerPosition, ^^::foundation::core::loan_key_mark>
+              && !states_mark<Small::ProducerPosition, ^^::foundation::core::loan_key_mark>);
 
 }  // namespace fixy::concurrent::detail::stream_ring_checks

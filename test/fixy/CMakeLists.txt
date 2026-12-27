@@ -5964,6 +5964,24 @@ fixy_neg_compile_test(neg_stream_ring_position_copied
 fixy_neg_compile_test(neg_stream_ring_position_of_another_owner
   "cannot convert .fixy::concurrent::StreamRing<int, 8, .anonymous.::Other>::ProducerPosition. to .fixy::concurrent::StreamRing<int, 8, .anonymous.::Owner>::ProducerPosition&"
   "neg_stream_ring_position_of_another_owner\\.cpp:[0-9]+:[0-9]+: error")
+# No body of a visit reaches a pop of the ring that lends to it.  The body holds no
+# position of the consumer and no erased object, and no position stands in static or
+# thread storage, where a body with no capture reaches it.
+fixy_neg_compile_test(neg_stream_ring_visit_body_holds_the_position
+  "no matching function for call to .fixy::concurrent::StreamRing<long unsigned int, 64, .anonymous.::Owner>::try_visit_proven\\("
+  "the expression .\\(ReachesNoWriterOf<typename std::remove_cvref<_Tp>::type, Positions> && \\.\\.\\.\\) .*::ConsumerPosition}\\]. evaluated to .false.")
+fixy_neg_compile_test(neg_spsc_ring_visit_body_holds_the_position
+  "no matching function for call to .fixy::concurrent::SpscRing<long unsigned int, 64, .anonymous.::Owner>::try_visit_deferred_proven\\("
+  "the expression .\\(ReachesNoWriterOf<typename std::remove_cvref<_Tp>::type, Positions> && \\.\\.\\.\\) .*::DeferredPosition}\\]. evaluated to .false.")
+fixy_neg_compile_test(neg_stream_ring_visit_body_holds_an_erased_object
+  "no matching function for call to .fixy::concurrent::StreamRing<long unsigned int, 64, .anonymous.::Owner>::try_visit_proven\\("
+  "required for the satisfaction of .ReachesNoErasedObject<Body>")
+fixy_neg_compile_test(neg_stream_ring_position_in_static_storage
+  "neg_stream_ring_position_in_static_storage\\.cpp:[0-9]+:[0-9]+: error: an object with static or thread storage duration reaches a loan key, a keyed owner or an owner of the base through a path that is not const"
+  "so a body with no capture reaches it: .anonymous namespace.::Owner::kept_position\\(\\)::own")
+fixy_neg_compile_test(neg_spsc_ring_position_in_thread_storage
+  "neg_spsc_ring_position_in_thread_storage\\.cpp:[0-9]+:[0-9]+: error: an object with static or thread storage duration reaches a loan key, a keyed owner or an owner of the base through a path that is not const"
+  "so a body with no capture reaches it: .anonymous namespace.::t_kept_position")
 # A counter of many writers takes no proof of one writer.
 fixy_neg_compile_test(neg_sole_writer_proof_many_writers
   "use of deleted function"
@@ -6325,14 +6343,17 @@ fixy_neg_compile_test(neg_channel_batch_push_of_a_temporary
   "cannot bind non-const lvalue reference of type .foundation::core::View<const long unsigned int>&. to an rvalue of type"
   "neg_channel_batch_push_of_a_temporary\\.cpp")
 # The body of a batch receive reads the cells of the ring in place.  It stores
-# no borrow of them, it reaches no consumer end, and a ring lends no value that
-# holds an address.
+# no borrow of them, it reaches no consumer end and no erased object, and a ring
+# lends no value that holds an address.
 fixy_neg_compile_test(neg_channel_batch_body_stores_its_view
   "no matching function for call to .fixy::concurrent::ConsumerHandle<fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::wire, "
   "required for the satisfaction of .StoresNoBorrowOutside<Body>")
 fixy_neg_compile_test(neg_channel_batch_body_reaches_its_consumer
   "no matching function for call to .fixy::concurrent::ConsumerHandle<fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::wire, "
   "required for the satisfaction of .HoldsNoLinearValue<")
+fixy_neg_compile_test(neg_channel_batch_body_holds_an_erased_object
+  "no matching function for call to .fixy::concurrent::ConsumerHandle<fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::wire, "
+  "required for the satisfaction of .ReachesNoErasedObject<Body>")
 fixy_neg_compile_test(neg_channel_batch_of_a_box_word
   "no matching function for call to .fixy::concurrent::ConsumerHandle<fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::wire, "
   "required for the satisfaction of .RingLendValue<")
@@ -8264,10 +8285,14 @@ fixy_neg_compile_test(neg_merge_ring_batch_push_of_a_temporary
   "cannot bind non-const lvalue reference of type .foundation::core::View<const long unsigned int>&. to an rvalue of type"
   "neg_merge_ring_batch_push_of_a_temporary\\.cpp")
 # The body of a visit in place reads the cells of a lane, so it reaches no writer
-# of the ring, and the ring lends no value that holds an address.
+# of the ring and no erased object, and the ring lends no value that holds an
+# address.
 fixy_neg_compile_test(neg_merge_ring_visit_body_reaches_the_ring
   "no matching function for call to .fixy::concurrent::MergeRing<long unsigned int, .fixy::concurrent::LaneCells.8, .fixy::concurrent::LaneCount.2, .anonymous.::Owner>::try_visit\\("
   "required for the satisfaction of .ReachesNoWriterOf<")
+fixy_neg_compile_test(neg_merge_ring_visit_body_holds_a_call_ref
+  "no matching function for call to .fixy::concurrent::MergeRing<long unsigned int, .fixy::concurrent::LaneCells.8, .fixy::concurrent::LaneCount.2, .anonymous.::Owner>::try_visit\\("
+  "required for the satisfaction of .ReachesNoErasedObject<Body>")
 fixy_neg_compile_test(neg_merge_ring_visit_of_a_box_word
   "static assertion failed: fixy::concurrent::MergeRing::try_visit: a body can copy each cell that it reads"
   "Take such a value with a pop")

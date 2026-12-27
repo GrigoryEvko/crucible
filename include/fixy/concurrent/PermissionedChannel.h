@@ -121,9 +121,10 @@
 //         bodies of one receive.
 //       - A producer can push and close while the body runs.  The next calls give
 //         each of those items, and then the end.
-//       - The body keeps no borrow of the View, and it reaches no writer of the
-//         ring and no consumer end (SpscRunBody of fixy/concurrent/SpscRing.h
-//         and HoldsNoLinearValue of foundation/Linear.h).  A channel lends no
+//       - The body keeps no borrow of the View.  It reaches no writer of the
+//         ring, no consumer end and no erased object, such as a pointer to void
+//         (SpscRunBody of fixy/concurrent/SpscRing.h and HoldsNoLinearValue of
+//         foundation/Linear.h).  A channel lends no
 //         value that holds an address, such as the word of a Box
 //         (RingLendValue of foundation/core/RingCells.h).  A pop gives it.
 //
@@ -225,6 +226,7 @@
 #include <foundation/Transfer.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
+#include <foundation/core/Frame.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/RingCells.h>
@@ -480,7 +482,7 @@ struct channel_form_parts<ChannelForm::wire, T, Capacity, LaneCount{1},
     // in place, and the publish of the tail after the body returned.
     // Complexity: the cost of body.
     template <class Body>
-        requires SpscRunBody<Body, T, ring_type>
+        requires SpscRunBody<Body, T, ring_type, consumer_position>
     [[nodiscard, gnu::always_inline]] static ::foundation::core::Result<std::size_t, NoItem>
     receive_batch(ring_type& ring, ProducerRoster const& roster, consumer_proof const& proof, consumer_position& own,
                   Body&& body) noexcept {
@@ -889,11 +891,13 @@ template <ChannelForm Form, typename T, typename Handle>
 class consumer_pops;
 
 // The body of a batch receive (the batches): the body of a lent run of cells,
-// over a value that a ring lends.  The ring also refuses a body that reaches a
-// writer of the ring (SpscRunBody).  The consumer end is linear, so the gate of
-// a lent run refuses a body that borrows it.
+// over a value that a ring lends.  The consumer end is linear, so the gate of a
+// lent run refuses a body that borrows it, and the last gate refuses a body that
+// holds it behind an erased object.  The ring also refuses a body that reaches a
+// writer of the ring or of the position of its consumer (SpscRunBody).
 template <class Body, class T>
-concept BatchBody = ::foundation::core::RingLendValue<T> && ::foundation::core::CellRunBody<Body, T>;
+concept BatchBody = ::foundation::core::RingLendValue<T> && ::foundation::core::CellRunBody<Body, T>
+                 && ::foundation::core::ReachesNoErasedObject<Body>;
 
 template <typename T, typename Handle>
 class consumer_pops<ChannelForm::wire, T, Handle> {

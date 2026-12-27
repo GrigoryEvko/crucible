@@ -203,6 +203,9 @@
 //   item and the positions in memory.  Their stream went at 68 M items/s with three copies, and
 //   at between 144 and 184 with six.
 //
+//   No body of a visit reaches a pop of the same ring.  The means, and the one way that
+//   no type sees, stand in fixy/concurrent/SpscRing.h (the pop inside a visit).
+//
 // Orders
 //   The publish of the count is a release store, and each look at it is an acquire
 //   load.  The same holds for the tail, in the other direction.  The producer
@@ -224,6 +227,7 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/LoanKeyTrait.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/RingCells.h>
 #include <foundation/core/StreamLines.h>
@@ -362,8 +366,10 @@ public:
         ~ProducerPosition() = default;
     };
 
-    // The position of the one consumer (the positions).
-    class [[nodiscard]][[= ::foundation::transfer::not_shareable{}]] ConsumerPosition final {
+    // The position of the one consumer (the positions).  No object of static or thread
+    // storage holds it (the visit in place).
+    class [[nodiscard]][[= ::foundation::transfer::not_shareable{}]][[= ::foundation::core::loan_key_mark{}]]
+        ConsumerPosition final {
         // The last look ahead saw full lines, so a refill can ask for them.
         static constexpr std::uint64_t may_ask_ = 1;
         // The last look that found enough items found the consumer behind (the lines that come
@@ -515,7 +521,7 @@ public:
     // of the items that the bodies read, and zero for an empty ring.  Complexity: the
     // cost of the bodies.
     template <class Body>
-        requires detail::SpscRunBody<Body, T, StreamRing> && ::foundation::core::RingLendValue<T>
+        requires detail::SpscRunBody<Body, T, StreamRing, ConsumerPosition> && ::foundation::core::RingLendValue<T>
     [[nodiscard, gnu::always_inline]] std::size_t try_visit_proven(consumer_proof const& /*proof*/,
                                                                    ConsumerPosition& own, Body&& body) noexcept {
         if constexpr (is_visit_short_) {

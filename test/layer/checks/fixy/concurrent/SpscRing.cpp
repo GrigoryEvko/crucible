@@ -3,6 +3,9 @@
 #include <fixy/concurrent/SpscRing.h>
 
 #include <foundation/core/Equatable.h>
+#include <foundation/core/LendTable.h>
+#include <foundation/core/LoanKeyTrait.h>
+#include <foundation/core/Region.h>
 #include <foundation/core/Scalar.h>
 
 #include <cstddef>
@@ -87,6 +90,32 @@ static_assert(std::is_nothrow_move_constructible_v<Plain::ConsumerPosition>
               && !std::is_copy_constructible_v<Plain::ConsumerPosition>);
 static_assert(!std::is_move_constructible_v<Plain::DeferredPosition>
               && !std::is_copy_constructible_v<Plain::DeferredPosition>);
+
+// No static object holds a position with which a consumer pops, and the producer
+// position can stand there (the pop inside a visit).
+using ::foundation::core::states_mark;
+static_assert(states_mark<Plain::ConsumerPosition, ^^::foundation::core::loan_key_mark>
+              && states_mark<Plain::DeferredPosition, ^^::foundation::core::loan_key_mark>
+              && !states_mark<Plain::ProducerPosition, ^^::foundation::core::loan_key_mark>);
+
+// A body that holds a value of type Held.  It reaches no pop when Held is a sum or a
+// position of another ring.  It reaches one through a position of its ring, also behind
+// another class, and it can reach one through a pointer to void.
+template <class Held>
+struct HoldingBody final {
+    Held held;
+    void operator()(::foundation::core::View<std::uint64_t const> items) const noexcept;
+};
+template <class Held>
+inline constexpr bool is_visit_body =
+    SpscRunBody<HoldingBody<Held>, std::uint64_t, Plain, Plain::ConsumerPosition, Plain::DeferredPosition>;
+struct HoldsPosition final {
+    Plain::ConsumerPosition& own;
+};
+static_assert(is_visit_body<std::uint64_t&> && is_visit_body<Ring<std::uint64_t, 128>::ConsumerPosition&>);
+static_assert(!is_visit_body<Plain&> && !is_visit_body<Plain::ConsumerPosition&>
+              && !is_visit_body<Plain::DeferredPosition&> && !is_visit_body<HoldsPosition&>);
+static_assert(!is_visit_body<void*> && !is_visit_body<void* const&>);
 
 }  // namespace detail::spsc_ring_checks
 

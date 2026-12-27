@@ -111,8 +111,8 @@
 //   try_visit_proven publishes the tail after the body returned.
 //   try_visit_deferred_proven counts its items as deferred pops, so its caller
 //   publishes.  The tail moves only after the body returns, so the producer
-//   writes no cell that the body reads.  A body that stores the View, or that
-//   reaches the ring, does not compile (SpscRunBody).
+//   writes no cell that the body reads.  A body that stores the View does not
+//   compile (SpscRunBody).
 //
 //   A visit calls the body one time, with one View.  The View ends at the end
 //   of the cells, so a visit of items that wrap gives the items up to that end,
@@ -128,6 +128,21 @@
 //   for each line of cells in the bench of the merge consumer.  The window of
 //   the core then holds few lines, and few misses on the lines of the producer
 //   overlap.
+//
+// Pop inside a visit
+//   A visit moves the position of the consumer only after its body returned.  So a
+//   pop of the body from the same ring takes the items of the visit a second time.
+//   The end of the visit then moves the tail over them again, past the head, and
+//   the next visits give cells that no push wrote.
+//   So no body of a visit reaches such a pop:
+//     - A body that reaches the ring, a position of its consumer or an erased
+//       object does not compile (SpscRunBody).
+//     - A position in static or thread storage does not compile, because a body
+//       with no capture reaches it.  A position states loan_key_mark{}
+//       (foundation/core/LoanKeyTrait.h) for this.
+//   One way stays open: a program can give the address of a position to a function
+//   that keeps it in static storage as a pointer to void, and no type sees that.
+//   The author of such code calls no pop behind that address in a body of a visit.
 //
 // Choice of the capacity
 //   A ring whose cells take as many bytes as the first cache of a core, or more,
@@ -202,7 +217,9 @@
 #include <foundation/Platform.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Frame.h>
 #include <foundation/core/Index.h>
+#include <foundation/core/LoanKeyTrait.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/RingCells.h>
 #include <foundation/core/TypeWalk.h>
@@ -229,13 +246,19 @@ struct SpscConsumerRole final {};
 namespace detail {
 
 // The body of a visit of a ring (the visit in place): the body of a lent run of
-// cells that reaches no writer of the ring.  A pop of the body from the same
-// ring would take the items of the visit a second time and free their cells
-// while the body reads them.  The concept judges the body alone, and the value
-// of the ring passes RingLendValue of foundation/core/RingCells.h.
-template <class Body, class T, class Ring>
+// cells that reaches no way to a pop of the same ring (the pop inside a visit).
+// It reaches no writer of the ring and no writer of a position of its consumer.
+// It also reaches no erased object, such as a pointer to void or a CallRef,
+// because no gate sees what stands behind it (foundation/core/Frame.h).
+// Positions are the types of the positions with which a consumer pops.  A ring
+// that holds the position of its consumer, such as a MergeRing, names none.  The
+// concept judges the body alone, and the value of the ring passes RingLendValue
+// of foundation/core/RingCells.h.
+template <class Body, class T, class Ring, class... Positions>
 concept SpscRunBody =
-    ::foundation::core::CellRunBody<Body, T> && ::foundation::core::ReachesNoWriterOf<std::remove_cvref_t<Body>, Ring>;
+    ::foundation::core::CellRunBody<Body, T> && ::foundation::core::ReachesNoWriterOf<std::remove_cvref_t<Body>, Ring>
+    && (::foundation::core::ReachesNoWriterOf<std::remove_cvref_t<Body>, Positions> && ...)
+    && ::foundation::core::ReachesNoErasedObject<Body>;
 
 // The bytes after the cells of a ring to the end of their last line, so the
 // ring holds no padding byte.
@@ -341,8 +364,10 @@ public:
     // The position of the one consumer (the positions): its own tail and its copy
     // of the head.  Each door that takes it publishes the tail before it returns,
     // so the published tail is always the tail of the position.  The next
-    // consumer can then start from the published tail on each path.
-    class [[nodiscard]][[= ::foundation::transfer::not_shareable{}]] ConsumerPosition final {
+    // consumer can then start from the published tail on each path.  No object of
+    // static or thread storage holds it (the pop inside a visit).
+    class [[nodiscard]][[= ::foundation::transfer::not_shareable{}]][[= ::foundation::core::loan_key_mark{}]]
+        ConsumerPosition final {
         ::fixy::WideMonotonic<Capacity> own_tail_;
         ::fixy::Monotonic<std::uint64_t> cached_head_;
 
@@ -369,8 +394,10 @@ public:
     // deferred pops, so no consumer can start from the published tail after it.
     // The position therefore stays beside its ring for the life of the ring, and
     // it starts at zero with the ring.  It does not move or copy, and no door
-    // builds one from a ring.
-    class[[= ::foundation::transfer::not_shareable{}]] DeferredPosition final : ::foundation::Pinned<DeferredPosition> {
+    // builds one from a ring.  No object of static or thread storage holds it
+    // (the pop inside a visit).
+    class[[= ::foundation::transfer::not_shareable{}]][[= ::foundation::core::loan_key_mark{}]] DeferredPosition final
+        : ::foundation::Pinned<DeferredPosition> {
         ::fixy::WideMonotonic<Capacity> own_tail_ = ::fixy::mint_wide_monotonic<Capacity>();
         ::fixy::Monotonic<std::uint64_t> cached_head_ = ::fixy::mint_monotonic<std::uint64_t>(0);
         std::uint64_t deferred_pops_ = 0;
@@ -515,7 +542,8 @@ public:
     // body returned, and gives the count of the items (the visit in place).  Only
     // the count zero says that the ring is empty.  Complexity: the cost of body.
     template <class Body>
-        requires ::foundation::core::RingLendValue<T> && detail::SpscRunBody<Body, T, SpscRing>
+        requires ::foundation::core::RingLendValue<T>
+              && detail::SpscRunBody<Body, T, SpscRing, ConsumerPosition, DeferredPosition>
     [[nodiscard, gnu::always_inline]] std::size_t try_visit_proven(consumer_proof const& /*proof*/,
                                                                    ConsumerPosition& own, Body&& body) noexcept {
         const std::size_t count = lend_oldest_(own, visit_bound, body);
@@ -531,7 +559,8 @@ public:
     // pops after the body returned, so the producer sees no free cell before the
     // consumer runs publish_tail_proven.  Complexity: the cost of body.
     template <class Body>
-        requires ::foundation::core::RingLendValue<T> && detail::SpscRunBody<Body, T, SpscRing>
+        requires ::foundation::core::RingLendValue<T>
+              && detail::SpscRunBody<Body, T, SpscRing, ConsumerPosition, DeferredPosition>
     [[nodiscard, gnu::always_inline]] std::size_t try_visit_deferred_proven(consumer_proof const& /*proof*/,
                                                                             DeferredPosition& own, std::size_t most,
                                                                             Body&& body) noexcept {
