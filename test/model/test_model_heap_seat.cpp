@@ -47,6 +47,7 @@ using model::expect_failure;
 using model::expect_orders;
 using model::expect_success;
 using model::is_large_run;
+using model::is_part_run;
 
 // The rule that a program leaves out.
 enum class Missing : std::uint8_t {
@@ -523,25 +524,39 @@ void run_each_program(model::Run run) noexcept {
 //                         give the order to the seats.
 //
 // It is a question for a person and no permission.
-constexpr ::fixy::TextView kQuestions{"hold_fresh: load acquire: relaxed\n"
-                                      "hold_fresh: store release: relaxed\n"
-                                      "is_held: load acquire: relaxed\n"
-                                      "try_purge: load acquire: relaxed\n"
-                                      "try_purge: cas acq_rel: acquire\n"
-                                      "try_purge: failed cas acquire: relaxed\n"
-                                      "is_unsettled: load acquire: relaxed\n"
-                                      "try_come_back_: read-modify-write acq_rel: acquire\n"
-                                      "try_come_back_: store release: relaxed\n"
-                                      "put_back_: cas acq_rel: release\n"
-                                      "put_back_: failed cas acquire: relaxed\n"
-                                      "put_back_: store release: relaxed\n"
-                                      "try_watch_if_wanted: load acquire: relaxed\n"
-                                      "try_watch_if_wanted: cas acq_rel: release\n"
-                                      "try_watch_if_wanted: failed cas acquire: relaxed\n"
-                                      "ask_for_watcher: load acquire: relaxed\n"
-                                      "ask_for_watcher: cas acq_rel: acquire, release, relaxed\n"
-                                      "ask_for_watcher: failed cas acquire: relaxed\n"
-                                      "try_take_: cas acq_rel: release\n"};
+//
+// The check of all orders takes too long for one test.  So one test takes the functions of
+// the header before kFirstOfLastOrders, and a second one takes the rest.
+constexpr ::fixy::TextView kFirstOfLastOrders{"is_unsettled"};
+constexpr ::fixy::TextView kFirstQuestions{"hold_fresh: load acquire: relaxed\n"
+                                           "hold_fresh: store release: relaxed\n"
+                                           "is_held: load acquire: relaxed\n"
+                                           "try_purge: load acquire: relaxed\n"
+                                           "try_purge: cas acq_rel: acquire\n"
+                                           "try_purge: failed cas acquire: relaxed\n"};
+constexpr ::fixy::TextView kLastQuestions{"is_unsettled: load acquire: relaxed\n"
+                                          "try_come_back_: read-modify-write acq_rel: acquire\n"
+                                          "try_come_back_: store release: relaxed\n"
+                                          "put_back_: cas acq_rel: release\n"
+                                          "put_back_: failed cas acquire: relaxed\n"
+                                          "put_back_: store release: relaxed\n"
+                                          "try_watch_if_wanted: load acquire: relaxed\n"
+                                          "try_watch_if_wanted: cas acq_rel: release\n"
+                                          "try_watch_if_wanted: failed cas acquire: relaxed\n"
+                                          "ask_for_watcher: load acquire: relaxed\n"
+                                          "ask_for_watcher: cas acq_rel: acquire, release, relaxed\n"
+                                          "ask_for_watcher: failed cas acquire: relaxed\n"
+                                          "try_take_: cas acq_rel: release\n"};
+
+template <class Body>
+void expect_first_orders(Body const& body) noexcept {
+    expect_orders("HeapSeat.h", kFirstQuestions, body, {}, {.until = kFirstOfLastOrders});
+}
+
+template <class Body>
+void expect_last_orders(Body const& body) noexcept {
+    expect_orders("HeapSeat.h", kLastQuestions, body, {}, {.from = kFirstOfLastOrders});
+}
 
 // The sizes for a person.  The command is
 //
@@ -560,7 +575,8 @@ void check_large_programs() noexcept {
     expect_success("an end beside a watcher with work", run_silence<kWhole, First::gets_work, Second::end_and_join>);
     expect_success("an end beside a stage", run_stage<kWhole, 1, Second::end_and_join>);
     expect_success("a free beside a stage with two sleeps", run_stage<kWhole, 2, Second::free_and_sleep>);
-    expect_orders("HeapSeat.h", kQuestions, run_each_program);
+    expect_first_orders(run_each_program);
+    expect_last_orders(run_each_program);
     expect_success("an end and a claim beside a watcher", run_silence_with_a_claim,
                    {.executions = 1000000000, .preemptions = 2});
 }
@@ -570,6 +586,14 @@ void check_large_programs() noexcept {
 int main() {
     if (is_large_run()) {
         check_large_programs();
+        return 0;
+    }
+    if (is_part_run("first_orders")) {
+        expect_first_orders(run_each_small_program);
+        return 0;
+    }
+    if (is_part_run("last_orders")) {
+        expect_last_orders(run_each_small_program);
         return 0;
     }
     constexpr ::fixy::TextView kRace{"a data race"};
@@ -608,6 +632,5 @@ int main() {
     // The watcher finds the same heap for ever.
     expect_failure("a step that settles nothing", "an execution has too many",
                    run_silence<Missing::settle, First::last_step, Second::sleep>);
-    expect_orders("HeapSeat.h", kQuestions, run_each_small_program);
     return 0;
 }

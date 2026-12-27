@@ -11,8 +11,8 @@
 //       the same, and a failure is a value
 //   replay(limits, choices, body)
 //       the one execution of the choices of a failure
-//   check_orders(name, file, limits, body)
-//       the search with each atomic operation of a file in a weaker order
+//   check_orders(name, file, range, limits, body)
+//       the search with each atomic operation of a range of a file in a weaker order
 //   run.threads(bodies...)
 //       one thread for each body, and the end of all of them
 //   run.pick(count)
@@ -189,6 +189,15 @@ struct Explored final {
 // The orders with no failure of a check of the orders, one line for each.
 using OrderText = ::fixy::FixedText<4096>;
 
+// The functions of a source file whose orders a check takes, in the sequence of the file:
+// from the function `from` up to the function `until`, which is not a part of it.  With no
+// name, the check begins with the first function or ends after the last one.  Two tests
+// that share one name take each order of the file together.
+struct OrderRange final {
+    ::fixy::TextView from{};
+    ::fixy::TextView until{};
+};
+
 // How a wait on a futex word ended.
 enum class SleepEnd : std::uint8_t {
     woken,
@@ -224,7 +233,8 @@ namespace detail {
 [[nodiscard]] CRUCIBLE_MODEL_EXPORT ::fixy::Option<Failure> replay_(Limits limits, ::fixy::TextView choices,
                                                                     BodyRef const& body) noexcept;
 CRUCIBLE_MODEL_EXPORT Explored explore_(::fixy::TextView name, Limits limits, BodyRef const& body) noexcept;
-[[nodiscard]] CRUCIBLE_MODEL_EXPORT OrderText check_orders_(::fixy::TextView name, ::fixy::TextView file, Limits limits,
+[[nodiscard]] CRUCIBLE_MODEL_EXPORT OrderText check_orders_(::fixy::TextView name, ::fixy::TextView file,
+                                                            OrderRange range, Limits limits,
                                                             BodyRef const& body) noexcept;
 [[nodiscard]] CRUCIBLE_MODEL_EXPORT std::uint32_t pick_(std::uint32_t count) noexcept;
 
@@ -286,7 +296,7 @@ private:
     template <class Body>
     friend ::fixy::Option<Failure> replay(Limits limits, ::fixy::TextView choices, Body const& body) noexcept;
     template <class Body>
-    friend OrderText check_orders(::fixy::TextView name, ::fixy::TextView file, Limits limits,
+    friend OrderText check_orders(::fixy::TextView name, ::fixy::TextView file, OrderRange range, Limits limits,
                                   Body const& body) noexcept;
     Run() noexcept = default;
 };
@@ -312,16 +322,16 @@ template <class Body>
     return detail::replay_(limits, choices, BodyRef{call});
 }
 
-// Gives each atomic operation of the source file a weaker order, one at a time, and
-// searches body with it.  A failure shows that body needs the order.  The text has a
+// Gives each atomic operation of the range of the source file a weaker order, one at a time,
+// and searches body with it.  A failure shows that body needs the order.  The text has a
 // line for each operation with a weaker order that gives no failure, such as
 // "take: load acquire: relaxed".  Such a line is a question and no permission: body is
 // small, and a larger program or a different use can need the order.
 template <class Body>
-[[nodiscard]] OrderText check_orders(::fixy::TextView name, ::fixy::TextView file, Limits limits,
+[[nodiscard]] OrderText check_orders(::fixy::TextView name, ::fixy::TextView file, OrderRange range, Limits limits,
                                      Body const& body) noexcept {
     auto call = [&body]() noexcept { body(Run{}); };
-    return detail::check_orders_(name, file, limits, BodyRef{call});
+    return detail::check_orders_(name, file, range, limits, BodyRef{call});
 }
 
 }  // namespace crucible::test::model

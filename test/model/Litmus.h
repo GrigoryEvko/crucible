@@ -3,6 +3,7 @@
 // The parts that the small programs of the tests of the model checker share.
 //
 //   Cell             a word whose operations name their order
+//   is_part_run      the choice between the parts of a test
 //   is_large_run     the choice between the sizes of the gate and the large ones
 //   pick_spin_budget no spin before a sleep, or one that ends only for its cause
 //   expect_success   a search with no failure, and its size
@@ -37,12 +38,17 @@ struct Cell final {
     }
 };
 
+// True when the first argument of the program is the name of a part.  A test whose search
+// takes too long for one test runs each part as a test of its own (model_test of
+// test/model/CMakeLists.txt).
+[[nodiscard]] inline bool is_part_run(::fixy::TextView part) noexcept {
+    return ::fixy::os::args().get(1).value_or(::fixy::CText{""}).view() == part;
+}
+
 // True when the first argument of the program is large.  A test then runs its large
 // sizes, which take minutes or hours.  No preset runs them.  The text of the test has
 // the command and its last result with the date.
-[[nodiscard]] inline bool is_large_run() noexcept {
-    return ::fixy::os::args().get(1).value_or(::fixy::CText{""}).view() == ::fixy::TextView{"large"};
-}
+[[nodiscard]] inline bool is_large_run() noexcept { return is_part_run("large"); }
 
 // The budget of a spin before a sleep: none, or one whose spin ends only for its cause.  A
 // search with it needs is_counter_still, so no spin ends because of its time.  Such a spin
@@ -63,12 +69,13 @@ void expect_success(::fixy::TextView name, Body const& body, Limits limits = Lim
                    explored.repeats, explored.steps);
 }
 
-// The orders of the source file that body does not need, one at a time, are questions
-// (check_orders of test/model/Runtime.h).  The text of the test gives the reason of each.
+// The orders of the range of the source file that body does not need, one at a time, are
+// questions (check_orders of test/model/Runtime.h).  The text of the test gives the reason
+// of each.
 template <class Body>
-void expect_orders(::fixy::TextView file, ::fixy::TextView questions, Body const& body,
-                   Limits limits = Limits{}) noexcept {
-    OrderText const found = check_orders("each program", file, limits, body);
+void expect_orders(::fixy::TextView file, ::fixy::TextView questions, Body const& body, Limits limits = Limits{},
+                   OrderRange range = OrderRange{}) noexcept {
+    OrderText const found = check_orders("each program", file, range, limits, body);
     if (found.view() == questions) return;
     ::fixy::report(::fixy::Sink::Err, "the orders of {} with no failure in a weaker form:\n{}", file, found.view());
     ::fixy::fatal("the orders that a test does not need are different from its text");

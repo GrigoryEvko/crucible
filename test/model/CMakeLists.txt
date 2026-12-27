@@ -63,7 +63,8 @@ foreach(_name IN LISTS _model_base_names)
 endforeach()
 
 # One test of the model checker.  The limit of ten seconds is a part of the design:
-# a test takes sizes whose search ends in that time.
+# a test takes sizes whose search ends in that time.  Each further argument is the name
+# of a part of the program, which runs as the test NAME_PART (is_part_run of Litmus.h).
 function(model_test name)
   add_executable(${name} ${name}.cpp)
   target_link_libraries(${name} PRIVATE crucible_model_program crucible_model crucible_model_wraps
@@ -74,6 +75,10 @@ function(model_test name)
   target_compile_definitions(${name} PRIVATE CRUCIBLE_MODEL_CHECK=1)
   add_test(NAME ${name} COMMAND ${name})
   set_tests_properties(${name} PROPERTIES LABELS "model" TIMEOUT 10)
+  foreach(_part IN LISTS ARGN)
+    add_test(NAME ${name}_${_part} COMMAND ${name} ${_part})
+    set_tests_properties(${name}_${_part} PROPERTIES LABELS "model" TIMEOUT 10)
+  endforeach()
 endfunction()
 
 model_test(test_model_litmus)
@@ -91,6 +96,6 @@ model_test(test_model_sleep_roster)
 model_test(test_model_sleep_roster_orders)
 model_test(test_model_pool_tickets)
 model_test(test_model_range_call)
-model_test(test_model_heap_seat)
+model_test(test_model_heap_seat first_orders last_orders)
 model_test(test_model_recall_gate)
 model_test(test_model_returned_blocks)

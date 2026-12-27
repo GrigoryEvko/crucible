@@ -435,13 +435,22 @@ Explored explore_(::fixy::TextView name, Limits limits, BodyRef const& body) noe
     }
     return explored;
 }
-OrderText check_orders_(::fixy::TextView name, ::fixy::TextView file, Limits limits, BodyRef const& body) noexcept {
+OrderText check_orders_(::fixy::TextView name, ::fixy::TextView file, OrderRange range, Limits limits,
+                        BodyRef const& body) noexcept {
     order_sites.collect();
     static_cast<void>(explore_(name, limits, body));
     order_sites.stop();
     OrderText questions{};
     ::fixy::report(::fixy::Sink::Out, "  the orders of {} that {} needs\n", file, name);
+    bool is_inside = range.from.size() == 0;
+    bool has_end = range.until.size() == 0;
     for (OrderGroup const& group : groups_in(file, order_sites.sites())) {
+        if (!is_inside) is_inside = group.function.view() == range.from;
+        if (!has_end && group.function.view() == range.until) {
+            has_end = true;
+            break;
+        }
+        if (!is_inside) continue;
         ::fixy::report(::fixy::Sink::Out, "    line {}, {}, {} {}\n", group.line, group.function.view(),
                        name_of(group.use), name_of(group.order));
         ::fixy::FixedText<64> question{};
@@ -465,6 +474,7 @@ OrderText check_orders_(::fixy::TextView name, ::fixy::TextView file, Limits lim
                         .expect("the line has room"))
             .expect("the text has room for each question");
     }
+    if (!is_inside || !has_end) ::fixy::fatal("the range of the orders names a function with no atomic operation");
     ::fixy::report(::fixy::Sink::Out,
                    "    An order that fails is necessary.  An order with no failure is a question and no permission, "
                    "because this program is small.\n");
