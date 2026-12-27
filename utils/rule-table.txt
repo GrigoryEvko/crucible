@@ -1502,6 +1502,10 @@ witness <foundation/core/Ref.h> private | foundation::core::detail::AddressOfKey
 # only AddressKeyDoor and lower_by call it, so each key comes from a pointer
 # through mint_address_key or from a key through lower_by.
 witness <foundation/core/Ref.h> private | foundation::core::AddressKey | foundation::core::AddressKey{forge::rvalue<unsigned long>()}
+# The word of a MarkedLink is a number, so no walk of the types sees a borrow in
+# it.  Its constructor is private, and only post_and_wait makes a link of an
+# object.
+witness <foundation/core/MarkedLink.h> private | foundation::core::MarkedLink<foundation::core::SoleWriter<forge::brand, forge::brand>, foundation::core::NoMark> | foundation::core::MarkedLink<foundation::core::SoleWriter<forge::brand, forge::brand>, foundation::core::NoMark>{forge::rvalue<unsigned long>()}
 # A RunAddress has no constructor from a pointer, so no RunAddress holds the
 # null pointer.  Its constructor takes the key that only RunAddressDoor
 # builds, and only the two mints reach the door, so each RunAddress comes
