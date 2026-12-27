@@ -49,6 +49,9 @@ target_include_directories(constant_copy_probes PRIVATE ${CMAKE_SOURCE_DIR}/incl
 target_link_libraries(constant_copy_probes PRIVATE crucible_dialect)
 add_library(hot_frame_probes OBJECT hot_frames.cpp)
 target_link_libraries(hot_frame_probes PRIVATE crucible)
+add_library(bound_loop_probes OBJECT bound_loops.cpp)
+target_include_directories(bound_loop_probes PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(bound_loop_probes PRIVATE crucible_dialect)
 add_library(store_fence_probes OBJECT store_fences.cpp)
 target_include_directories(store_fence_probes PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(store_fence_probes PRIVATE crucible_dialect)
@@ -142,6 +145,13 @@ if(CMAKE_BUILD_TYPE MATCHES "Release")
   # of a save (test/shape/check_frames.py).
   crucible_script_test(NAME hot_path_frames
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_frames.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
+
+  # The loops over a type that states a bound.  A Ranged states its bound with
+  # an assume at each read, and no step of a vector loop over a run of them may
+  # test it.  The control states its bound with a plain comparison, and its
+  # loop keeps the branch (test/shape/check_bound_loops.py).
+  crucible_script_test(NAME bound_type_loops
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_bound_loops.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
 
   # The store fence of the memory forms.  A store past the caches is weakly
   # ordered, and no test of the bytes sees a missing fence.  The check compiles

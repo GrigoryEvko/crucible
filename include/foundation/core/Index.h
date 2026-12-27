@@ -529,10 +529,12 @@ public:
     constexpr Ranged(Index<Count> index) noexcept : value_{static_cast<Word>(index.raw())} {}
 
     // The number, which is in [Lo, Hi] in each state.  The optimizer reads
-    // the bounds.
+    // the bounds.  The assume calls a predicate and holds no comparison of its
+    // own.  GCC 16 turns an assume of a plain comparison into a branch, and
+    // each step of a vector loop over a run of Ranged then keeps that branch.
     [[nodiscard]] constexpr Word raw() const noexcept {
         Word const value = value_;
-        [[assume(static_cast<std::int64_t>(value) >= Lo && static_cast<std::int64_t>(value) <= Hi)]];
+        [[assume(detail::is_in_range_<Lo, Hi>(value))]];
         return value;
     }
 
