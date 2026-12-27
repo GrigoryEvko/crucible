@@ -7,7 +7,7 @@ Claim
     of the store fence (test/shape/check_store_fences.py) see each kind of
     defect of the memory forms.  Each row of MUTANTS plants one defect: it
     replaces a text of foundation/core/MemoryForms.h in a copy of the header,
-    compiles the program of its check against the copy, and runs the check.
+    compiles the program of its check against the copy, and runs the program.
     The check must refuse the mutant.  The row with no defect, the control,
     must pass each phase.  A weaker harness then fails this test.  A new arm of
     a form adds its row in the same change.
@@ -30,9 +30,11 @@ Copy
     reads the copy of another.  No file of the tree changes.
 
 Compile
-    A row of a phase compiles test/foundation/test_os_memory.cpp at its level
-    with the command of that source in the build, at -O2, with no plugin and
-    with no sanitizer.  The masked arms of AVX-512BW run only in a build with
+    A row of a phase compiles test/foundation/memory_mutant_probe.cpp at its
+    level, with the command of test_os_memory.cpp in the build, at -O2, with no
+    plugin and with no sanitizer.  The program holds the phase of the row and
+    no other one, so its compile is short.  The control has one program for
+    each phase.  The masked arms of AVX-512BW run only in a build with
     no sanitizer, and the guards and the pages with no access of the harness
     see each defect with no sanitizer too, except one kind.  An aligned load
     of a line that holds a byte of its range and bytes outside it crosses no
@@ -121,6 +123,8 @@ from pathlib import Path
 
 HEADER = "foundation/core/MemoryForms.h"
 PROGRAM = "test/foundation/test_os_memory.cpp"
+# The source of the program of a phase, beside PROGRAM, whose command compiles it (the compile).
+PROBE = "memory_mutant_probe.cpp"
 FENCES = "test/shape/store_fences.cpp"
 # The check of the store fence, beside the phases of the harness.
 FENCE_CHECK = "store-fence"
@@ -399,11 +403,11 @@ LEVEL_NUMBERS = {"x86-64": 1, "x86-64-v2": 2, "x86-64-v3": 3, "x86-64-v4": 4}
 
 @dataclass(frozen=True, slots=True)
 class Row:
-    """One compile of a check: the copy of the header, the level and the checks that run on the program."""
+    """One compile of a check: the copy of the header, the level and the check that runs on the program."""
 
     label: str
     level: str
-    checks: tuple[str, ...]
+    check: str
     header: str
     is_control: bool
     keeps_sanitizer: bool
@@ -423,8 +427,17 @@ def command_of(build: Path, source: str):
     return entry
 
 
-def compile_row(entry, row: Row, copies: Path, obj: Path) -> None:
-    """Compile the source of an entry against the copy of the header of a row, into obj (the compile).
+def phase_words(check: str) -> list[str]:
+    """Return the words that give the probe the phase and the kind of forms of a check of the harness (the compile)."""
+    phase, _, forms = check.partition(" ")
+    return [f"-DCRUCIBLE_MEMORY_PHASE={phase}", f"-DCRUCIBLE_MEMORY_FORMS={forms or 'level'}"]
+
+
+def compile_row(entry, row: Row, check: str, copies: Path, obj: Path) -> None:
+    """Compile the source of a check of a row against the copy of the header of the row, into obj (the compile).
+
+    The source is the probe of the harness for a phase, with the command of PROGRAM, and the source of the entry for
+    the check of the store fence.
 
     Raises:
         RuntimeError: If the source does not compile
@@ -434,17 +447,21 @@ def compile_row(entry, row: Row, copies: Path, obj: Path) -> None:
     arguments = entry.argv()
     output = arguments.index("-o") + 1
     include = next(index for index, word in enumerate(arguments) if word.startswith("-I"))
+    is_phase = check != FENCE_CHECK
+    source = str(Path(entry.file).with_name(PROBE)) if is_phase else entry.file
     for index, word in enumerate(arguments):
         if index == include:
             words += ["-I", str(copies)]
         if index == output:
             words.append(str(obj))
+        elif word == entry.file:
+            words.append(source)
         elif not word.startswith(dropped) and word not in DROPPED_WORDS:
             words.append(word)
-    words += ["-O2", f"-march={row.level}"]
+    words += ["-O2", f"-march={row.level}", *(phase_words(check) if is_phase else ())]
     done = subprocess.run(words, cwd=entry.directory, capture_output=True, text=True, check=False)
     if done.returncode != 0:
-        raise RuntimeError(f"{row.label}: {entry.file} does not compile:\n{done.stderr[-4000:]}")
+        raise RuntimeError(f"{row.label}: {source} does not compile:\n{done.stderr[-4000:]}")
 
 
 def link_program(build: Path, entry, obj: Path, program: Path) -> None:
@@ -465,8 +482,8 @@ def link_program(build: Path, entry, obj: Path, program: Path) -> None:
         raise RuntimeError(f"the program of the harness does not link:\n{done.stderr[-4000:]}")
 
 
-def outcome_of(build: Path, check: str, objects: dict[str, Path], scratch: Path) -> tuple[Outcome, str]:
-    """Return the outcome of a check on the code of a row, and its last text (the refusal).
+def outcome_of(build: Path, check: str, obj: Path) -> tuple[Outcome, str]:
+    """Return the outcome of a check on its object of a row, and its last text (the refusal).
 
     The check is a phase of the harness, or the check of the store fence.
     """
@@ -474,19 +491,16 @@ def outcome_of(build: Path, check: str, objects: dict[str, Path], scratch: Path)
         import check_store_fences as fences
         from assay.guard.engines.elf import codegen_shapes as shapes
 
-        codes = shapes.codes_of(shapes.disassembled(objects[FENCES]))
+        codes = shapes.codes_of(shapes.disassembled(obj))
         found = {name: fences.unfenced_ends(codes[fences.NAMESPACE + name]) for name in fences.FENCED}
         unread = [name for name, (stores, _) in found.items() if stores == 0]
         if unread:
             return Outcome.BREAKS, f"{' '.join(unread)} holds no store past the caches, so the check reads nothing"
         open_names = [name for name, (_, ends) in found.items() if ends]
         return (Outcome.REFUSES if open_names else Outcome.PASSES), " ".join(open_names)
-    program = scratch / "program"
-    if not program.exists():
-        link_program(build, command_of(build, PROGRAM), objects[PROGRAM], program)
-    phase, _, forms = check.partition(" ")
-    words = [program, phase, forms or "level", "split"]
-    done = subprocess.run(words, env=os.environ | FAULT_OPTIONS, capture_output=True, text=True, check=False)
+    program = obj.with_suffix("")
+    link_program(build, command_of(build, PROGRAM), obj, program)
+    done = subprocess.run([program], env=os.environ | FAULT_OPTIONS, capture_output=True, text=True, check=False)
     if done.returncode == 0:
         return Outcome.PASSES, ""
     text = f"code {done.returncode}, {done.stderr[-600:].strip()}"
@@ -500,17 +514,14 @@ def check_row(build: Path, row: Row, scratch: Path) -> list[str]:
     copies = scratch / "include"
     (copies / HEADER).parent.mkdir(parents=True)
     (copies / HEADER).write_text(row.header, encoding="utf-8")
-    sources = {FENCES if check == FENCE_CHECK else PROGRAM for check in row.checks}
-    objects = {source: scratch / f"{Path(source).stem}.o" for source in sources}
-    for source, obj in objects.items():
-        compile_row(command_of(build, source), row, copies, obj)
+    entry = command_of(build, FENCES if row.check == FENCE_CHECK else PROGRAM)
+    obj = scratch / "check.o"
+    compile_row(entry, row, row.check, copies, obj)
     expected = Outcome.PASSES if row.is_control else Outcome.REFUSES
-    found = {check: outcome_of(build, check, objects, scratch) for check in row.checks}
-    return [
-        f"{row.label}: the check {check} {outcome.value}, and it must be the check that {expected.value}. {text}"
-        for check, (outcome, text) in found.items()
-        if outcome is not expected
-    ]
+    outcome, text = outcome_of(build, row.check, obj)
+    if outcome is expected:
+        return []
+    return [f"{row.label}: the check {row.check} {outcome.value}, and it must be the check that {expected.value}. {text}"]
 
 
 def group_of(check: str) -> str:
@@ -521,7 +532,7 @@ def group_of(check: str) -> str:
 
 
 def rows_of(header: str, group: str) -> tuple[list[Row], list[str]]:
-    """Return the rows of the mutants of a group and of the control at each of their levels, and each text that does not
+    """Return the rows of the mutants of a group and of the control of each of their checks, and each text that does not
     stand in the header one time (the group, the copy)."""
     mutants = [mutant for mutant in MUTANTS if group_of(mutant.check) == group]
     problems = [
@@ -533,21 +544,17 @@ def rows_of(header: str, group: str) -> tuple[list[Row], list[str]]:
         Row(
             mutant.name,
             mutant.level,
-            (mutant.check,),
+            mutant.check,
             header.replace(mutant.text, mutant.planted),
             False,
             mutant.keeps_sanitizer,
         )
         for mutant in mutants
     ]
-    for level, keeps_sanitizer in dict.fromkeys((mutant.level, mutant.keeps_sanitizer) for mutant in mutants):
-        checks = tuple(
-            dict.fromkeys(
-                mutant.check for mutant in mutants if (mutant.level, mutant.keeps_sanitizer) == (level, keeps_sanitizer)
-            )
-        )
+    kinds = dict.fromkeys((mutant.level, mutant.check, mutant.keeps_sanitizer) for mutant in mutants)
+    for level, check, keeps_sanitizer in kinds:
         label = f"the control at {level}{' with the sanitizers' if keeps_sanitizer else ''}"
-        rows.append(Row(label, level, checks, header, True, keeps_sanitizer))
+        rows.append(Row(label, level, check, header, True, keeps_sanitizer))
     return rows, problems
 
 
