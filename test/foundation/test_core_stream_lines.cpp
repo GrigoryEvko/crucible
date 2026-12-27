@@ -240,6 +240,41 @@ void test_an_item_and_its_line_meet_in_the_same_cells() {
     }
 }
 
+// The doors that take the cache lines of a line change no item and no count.
+template <class T, class Lines, CountPlace Where>
+void test_the_takes_change_no_item() {
+    Lines lines{};
+    auto const number_at = [](std::size_t steps, std::uint64_t slot) noexcept {
+        return 300 + steps * Lines::line_items + slot;
+    };
+    for (std::size_t steps = 0; steps < kLines; ++steps) {
+        typename Lines::LinePlace const line = Lines::line_of(steps * Lines::line_items);
+        ::fixy::FixedArray<T, Lines::line_items> items{};
+        for (auto const slot : items.indices())
+            items.set(slot, item_of<T>(number_at(steps, slot.raw())));
+        lines.store_line(line, items.view());
+        lines.publish(line, 9 + steps);
+    }
+    for (std::size_t steps = 0; steps < kLines; ++steps) {
+        typename Lines::LinePlace const line = Lines::line_of(steps * Lines::line_items);
+        lines.own_line(line);
+        for (std::uint64_t first = 0; first < Lines::line_items; ++first) {
+            for (auto const slot : Lines::SlotIndex::check(first))
+                lines.own_from(line, slot);
+        }
+    }
+    for (std::size_t steps = 0; steps < kLines; ++steps) {
+        typename Lines::LinePlace const line = Lines::line_of(steps * Lines::line_items);
+        std::uint64_t slot = 0;
+        for (typename Lines::Span span = Lines::Span::over(line, 0, Lines::line_items); !span.is_done(); ++slot) {
+            for (auto const cell : span.take_cell())
+                CRUCIBLE_TEST_ASSERT(kTest, lines.load_item(cell) == item_of<T>(number_at(steps, slot)));
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, lines.published_count(line)
+                                        == (Where == CountPlace::in_the_line ? 9 + steps : 8 + kLines));
+    }
+}
+
 // A count in the line belongs to that line, and a count in its own line to all.
 template <class Lines, CountPlace Where>
 void test_a_line_shows_the_published_count() {
@@ -265,6 +300,7 @@ void test_lines() {
     test_each_door_reads_what_a_store_wrote<T, Lines>();
     test_an_item_and_its_line_meet_in_the_same_cells<T, Lines, Where>();
     test_a_line_shows_the_published_count<Lines, Where>();
+    test_the_takes_change_no_item<T, Lines, Where>();
 }
 
 }  // namespace

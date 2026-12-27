@@ -38,6 +38,9 @@ target_compile_options(core_shape_probes PRIVATE ${CRUCIBLE_LIBRARY_CHECKS})
 add_library(spsc_pop_probes OBJECT spsc_pop.cpp)
 target_include_directories(spsc_pop_probes PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(spsc_pop_probes PRIVATE crucible_dialect)
+add_library(visit_body_probes OBJECT visit_bodies.cpp)
+target_include_directories(visit_body_probes PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(visit_body_probes PRIVATE crucible_dialect)
 add_library(fresh_push_probes OBJECT fresh_push.cpp)
 target_include_directories(fresh_push_probes PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(fresh_push_probes PRIVATE crucible_dialect)
@@ -87,6 +90,14 @@ if(CMAKE_BUILD_TYPE MATCHES "Release")
   # so the control must call it (test/shape/check_spsc_pop.py).
   crucible_script_test(NAME spsc_empty_pop_loop
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_spsc_pop.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
+
+  # The body of a visit in place of a stream ring.  visit_bodies.cpp visits two
+  # rings whose consumer takes the lines that it read, and two rings of the same
+  # items that take none.  The check compiles it with its own command, and it
+  # refuses a visit that takes its lines and holds its body more often than the
+  # other one (test/shape/check_visit_bodies.py).
+  crucible_script_test(NAME stream_visit_bodies
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_visit_bodies.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
 
   # The push of an item that its caller built right before.  fresh_push.cpp
   # builds items of 32 bytes with members of 8 and of 4 bytes and pushes them.

@@ -1,9 +1,8 @@
 // Two threads over fixy/concurrent/StreamRing.h: one pushes and one takes, and each role
 // moves to a new thread after each turn.  The test means the most under ThreadSanitizer.
 
-#include "stream_ring_walk.h"
+#include "stream_ring_threads.h"
 
-#include <fixy/concurrent/EventCount.h>
 #include <fixy/os/OwnedThread.h>
 #include <foundation/effects/Ctx.h>
 
@@ -15,25 +14,6 @@ namespace {
 
 namespace c = ::fixy::concurrent;
 using namespace fixy_test::stream_ring;
-
-// The waits of two threads.  A side whose ring is full or empty spins for a short
-// time and then parks on the event count that the other side notifies after each of
-// its calls.
-//
-// The pop of the last item of a full ring publishes a tail.  The room holds more
-// items than one line, so that pop goes on to a line after the published tail.  So
-// a parked producer always gets its room.
-struct Waits final {
-    using Policy = c::SpinThenPark<2000>;
-    c::EventCount items{};
-    c::EventCount room{};
-};
-
-enum class TakeBy : std::uint8_t {
-    pop,
-    batch,
-    visit,
-};
 
 // One producer and one consumer.  Each role moves to a new thread after each turn,
 // and each turn gives the producer and the consumer other doors.
@@ -115,5 +95,6 @@ int main() {
     test_two_threads_keep_the_order_over_each_move_of_a_role<Stream<Wide<2>, 1>>();
     test_two_threads_keep_the_order_over_each_move_of_a_role<Stream<Wide<2>, 256>>();
     test_two_threads_keep_the_order_over_each_move_of_a_role<Stream<Wide<3>, 64>>();
+    test_two_threads_keep_the_order_over_each_move_of_a_role<Stream<Wide<3>, 1536>>();
     return 0;
 }

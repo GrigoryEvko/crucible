@@ -43,6 +43,22 @@ static_assert(Ring<Wide<2>, 1024>::line_items == 4 && Ring<Wide<2>, 1024>::visit
 static_assert(Ring<std::uint64_t, 64>::visit_bound == 14 && Ring<std::uint64_t, 8>::visit_bound == 2);
 static_assert(Ring<std::uint64_t, 1>::visit_bound == 1);
 
+// Each door takes its lines from 36 KB of lines on, apart from the batches of 8-byte items.
+static_assert(!Ring<std::uint64_t, 4096>::is_batched_line_taken && Ring<Wide<3>, 1536>::is_batched_line_taken);
+static_assert(!Ring<std::uint64_t, 4025>::is_popped_line_taken && Ring<std::uint64_t, 4026>::is_popped_line_taken);
+static_assert(!Ring<std::uint64_t, 4025>::is_visited_line_taken && Ring<std::uint64_t, 4026>::is_visited_line_taken);
+static_assert(!Ring<Wide<3>, 1528>::is_popped_line_taken && Ring<Wide<3>, 1529>::is_popped_line_taken);
+static_assert(!Ring<Wide<3>, 1528>::is_visited_line_taken && Ring<Wide<3>, 1529>::is_visited_line_taken);
+// The visits of 8-byte items take them up to 128 KB.  No ring of more than 768 KB takes one.
+static_assert(Ring<std::uint64_t, 8192>::is_visited_line_taken && !Ring<std::uint64_t, 16384>::is_visited_line_taken);
+static_assert(Ring<std::uint64_t, 86016>::is_popped_line_taken && !Ring<std::uint64_t, 86017>::is_popped_line_taken);
+static_assert(Ring<Wide<3>, 32768>::is_popped_line_taken && !Ring<Wide<3>, 32769>::is_popped_line_taken);
+static_assert(Ring<Wide<3>, 32768>::is_batched_line_taken && !Ring<Wide<3>, 32769>::is_batched_line_taken);
+static_assert(Ring<Wide<3>, 32768>::is_visited_line_taken && !Ring<Wide<3>, 32769>::is_visited_line_taken);
+// No ring of another item takes a line.
+static_assert(!Ring<Wide<2>, 65536>::is_visited_line_taken && !Ring<Wide<4>, 65536>::is_visited_line_taken);
+static_assert(!Ring<std::uint32_t, 65536>::is_visited_line_taken);
+
 // A pair of lines for the tail, a pair for the copy of the producer, and the lines of the
 // items with one line more than the capacity asks for.
 template <class R, std::size_t ItemLines>

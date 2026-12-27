@@ -20,6 +20,11 @@
 //     - A refill publishes the tail of a line before the consumer popped it.
 //     - A refill of the consumer takes the slots of a line that holds fewer items.
 //     - A visit of whole lines leaves out the last line.
+//     - A publish inside a line, or a position that opens there, sets no flag for that tail.
+//     - A pop takes a line with a tail inside it, or a batch or a visit starts its take before the
+//       tail: one slot, or one line.
+//     - A visit or a batch takes a line that it did not read to its end.
+//     - A pop, a batch or a visit takes its lines after the publish of its tail.
 
 #include "Litmus.h"
 #include "Runtime.h"
@@ -82,6 +87,16 @@ using Ring = cc::StreamRing<Wide<Words>, Capacity, LaneOwner, Where>;
 using CountInLine = Ring<3, 1, CountPlace::in_the_line>;
 using CountApart = Ring<4, 1, CountPlace::in_its_own_line>;
 static_assert(CountInLine::line_items == 2 && CountApart::line_items == 2);
+// The consumer of this ring takes the lines that it read, by each of its doors.  Outside a model
+// check no ring of so few cells takes one (least_taken_bytes of fixy/concurrent/StreamRing.h).
+// Each push of a batch publishes one count, so a program that fills the ring stays small.
+using TakesLines = Ring<3, 64, CountPlace::in_its_own_line>;
+static_assert(TakesLines::is_popped_line_taken && TakesLines::is_batched_line_taken);
+static_assert(TakesLines::is_visited_line_taken && TakesLines::visit_bound == 2 * TakesLines::line_items);
+// The same with a count in each line.  A store into the last item takes such a line, also when a
+// tail stands inside it, and a visit takes each line behind the body that ends it.
+using TakesCountedLines = Ring<1, 112, CountPlace::in_the_line>;
+static_assert(TakesCountedLines::is_popped_line_taken && TakesCountedLines::is_visited_line_taken);
 using ManyLines = Ring<7, 8, CountPlace::in_the_line>;
 using ManyLinesCountApart = Ring<8, 8, CountPlace::in_its_own_line>;
 static_assert(ManyLines::line_items == 1 && ManyLinesCountApart::line_items == 1 && ManyLines::visit_bound == 2);
@@ -114,6 +129,18 @@ public:
             pushed += count;
         }
     }
+    // Size numbers from first on as one batch, as far as the ring has room.  False when it had
+    // too little.
+    template <std::size_t Size>
+    bool push_run(std::uint64_t first) noexcept {
+        ::fixy::FixedArray<Item, Size> items{};
+        for (auto const at : items.indices())
+            items.set(at, Item::of(first + at.raw()));
+        return ring_.try_push_batch_proven(LaneOwner::produce(), own_, items.view()) == Size;
+    }
+    // The numbers from first on as one batch, as many as the ring has room for.  They have one
+    // count, so the search stays short.
+    void fill_from(std::uint64_t first) noexcept { static_cast<void>(push_run<R::channel_capacity>(first)); }
 
 private:
     R& ring_;
@@ -207,6 +234,103 @@ void run_visits(model::Run run) noexcept {
                     for (Consumer<R> consumer{run, ring}; !consumer.has_all();)
                         consumer.visit();
                 });
+}
+
+// A tail stands in the middle of the second line, and a door reads the rest of that line.  The
+// producer fills the ring up to that tail, so it writes the first slots of the same line.  A
+// take that stores into one of them is a data race of an item.
+enum class FirstTail : std::uint8_t {
+    batch,
+    empty_pop,
+    end_of_the_consumer,
+};
+enum class Door : std::uint8_t {
+    pops,
+    batch,
+    visit,
+};
+template <Door By, std::size_t Size, class R>
+void read_the_rest_of_a_line(Consumer<R>& consumer) noexcept {
+    if constexpr (By == Door::batch) {
+        consumer.template pop_batch<Size>();
+    } else if constexpr (By == Door::visit) {
+        consumer.visit();
+    } else {
+        // The last pop goes on to the next line.
+        for (std::size_t pops = 0; pops <= R::line_items / 2; ++pops)
+            consumer.pop();
+    }
+}
+template <class R, FirstTail Tail, Door By>
+void run_a_take_beside_a_push(model::Run run) noexcept {
+    constexpr std::size_t kPart = R::line_items + R::line_items / 2;
+    R ring{};
+    run.threads(
+        [&]() noexcept {
+            Producer<R> producer{ring};
+            run.require(producer.template push_run<kPart>(1) && producer.template push_run<kPart>(1 + kPart),
+                        "an empty ring has too little room");
+            producer.fill_from(1 + 2 * kPart);
+        },
+        [&]() noexcept {
+            Consumer<R> consumer{run, ring};
+            if constexpr (Tail == FirstTail::batch) {
+                consumer.template pop_batch<kPart>();
+            } else {
+                for (std::size_t pops = 0; pops < kPart; ++pops)
+                    consumer.pop();
+            }
+            if constexpr (Tail == FirstTail::end_of_the_consumer) {
+                std::move(consumer).end();
+                Consumer<R> next{run, ring, kPart};
+                read_the_rest_of_a_line<By, kPart>(next);
+            } else {
+                // An empty ring makes a pop publish its tail.
+                if constexpr (Tail == FirstTail::empty_pop) static_cast<void>(consumer.try_pop());
+                read_the_rest_of_a_line<By, kPart>(consumer);
+            }
+        });
+}
+
+// A door takes whole lines, and the producer fills the ring up to the tail behind them.  So a
+// take after that tail is a data race of an item.  Two lines go by two visits: the first one
+// uses its bound, so the second one takes whole lines after one look.  The pops leave the first
+// line, because a position opens with a tail there.
+template <class R, Door By>
+void run_a_take_of_whole_lines(model::Run run) noexcept {
+    constexpr std::size_t kTwoVisits = 2 * R::visit_bound;
+    R ring{};
+    run.threads(
+        [&]() noexcept {
+            Producer<R> producer{ring};
+            run.require(producer.template push_run<kTwoVisits>(1), "an empty ring has too little room");
+            producer.fill_from(1 + kTwoVisits);
+        },
+        [&]() noexcept {
+            Consumer<R> consumer{run, ring};
+            if constexpr (By == Door::visit) {
+                consumer.visit();
+                consumer.visit();
+            } else {
+                for (std::size_t pops = 0; pops <= 2 * R::line_items; ++pops)
+                    consumer.pop();
+            }
+        });
+}
+
+// A visit that ends inside a line leaves that line, because the producer writes its next slots.
+template <class R>
+void run_a_visit_inside_a_line(model::Run run) noexcept {
+    constexpr std::size_t kFirst = 3;
+    R ring{};
+    run.threads(
+        [&]() noexcept {
+            Producer<R> producer{ring};
+            run.require(producer.template push_run<kFirst>(1)
+                            && producer.template push_run<R::line_items - kFirst>(1 + kFirst),
+                        "an empty ring has too little room");
+        },
+        [&]() noexcept { Consumer<R>{run, ring}.visit(); });
 }
 
 // A second consumer takes the role after the first one ended inside a line.  The first
@@ -340,6 +464,26 @@ int main() {
         test_small_ring<CountApart>();
         expect_success("batches of whole lines, one count", run_batches<ManyLinesCountApart, 2>);
         expect_success("visits of whole lines, one count", run_visits<ManyLinesCountApart>);
+        return 0;
+    }
+    // The programs in which a visit, a pop or a batch takes whole lines.
+    if (is_part_run("takes")) {
+        expect_success("two visits of whole lines", run_a_take_of_whole_lines<TakesLines, Door::visit>);
+        expect_success("pops of whole lines", run_a_take_of_whole_lines<TakesLines, Door::pops>);
+        expect_success("two visits of counted lines", run_a_take_of_whole_lines<TakesCountedLines, Door::visit>);
+        expect_success("pops of counted lines", run_a_take_of_whole_lines<TakesCountedLines, Door::pops>);
+        expect_success("a visit inside a line", run_a_visit_inside_a_line<TakesLines>);
+        expect_success("a visit after a batch", run_a_take_beside_a_push<TakesLines, FirstTail::batch, Door::visit>);
+        expect_success("a batch after a batch", run_a_take_beside_a_push<TakesLines, FirstTail::batch, Door::batch>);
+        expect_success("pops after a batch", run_a_take_beside_a_push<TakesLines, FirstTail::batch, Door::pops>);
+        expect_success("pops after an empty pop",
+                       run_a_take_beside_a_push<TakesLines, FirstTail::empty_pop, Door::pops>);
+        expect_success("pops of the next consumer",
+                       run_a_take_beside_a_push<TakesLines, FirstTail::end_of_the_consumer, Door::pops>);
+        expect_success("a visit after a batch, counted",
+                       run_a_take_beside_a_push<TakesCountedLines, FirstTail::batch, Door::visit>);
+        expect_success("pops after a batch, counted",
+                       run_a_take_beside_a_push<TakesCountedLines, FirstTail::batch, Door::pops>);
         return 0;
     }
     test_small_ring<CountInLine>();

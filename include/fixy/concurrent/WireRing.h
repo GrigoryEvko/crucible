@@ -35,13 +35,14 @@
 //   value that no line holds, such as a signal or an Option (StreamLineValue of
 //   foundation/core/StreamLines.h).
 //
-//   In a larger ring of 8-byte items the StreamRing still wins each row of single pushes, and
-//   it loses rows of batches.  Two cores of one L3 group of an EPYC 9754 gave, in M items/s
-//   against the SpscRing:
-//     - 2048 cells: 643 against 191 with single pops, and 741 against 1009 with visits of
-//       pushes of 64.
-//     - 4096 cells: 205 against 85 with single pops, 355 against 426 with pushes of 16, and
-//       360 against 407 with batches of 16.
+//   In a larger ring of 8-byte items the StreamRing still wins each row of single pops, and it
+//   loses rows of visits and of batches.  Two cores of one L3 group of an EPYC 9754 gave, in M
+//   items/s for a StreamRing against an SpscRing:
+//     - 2048 cells: 650 against 200 with single pops, and 754 against 970 with visits of pushes
+//       of 64.
+//     - 4096 cells: 240 against 87 with single pops, 467 against 426 with pushes of 16, and
+//       358 against 396 with batches of 16.
+//   The consumer adds its items up, and the one of the batches throws them away.
 //   A program that pushes single items into so large a ring gains when it takes fewer cells.
 //   At 16 and 24 bytes the StreamRing won each row up to 4096 cells.
 //

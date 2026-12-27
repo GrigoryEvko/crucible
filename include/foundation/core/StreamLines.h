@@ -14,6 +14,8 @@
 //   lines.publish(cell, count)            publishes the count of the items
 //   lines.published_count(line)           reads the published count
 //   lines.prefetch(line)                  asks the cache for a line
+//   lines.own_line(line)                  takes the cache lines of a line that the caller read
+//   lines.own_from(line, slot)            takes those of its items from one slot on
 //
 // Count
 //   The producer publishes how many items it pushed in all.  CountPlace says
@@ -172,10 +174,12 @@ class[[= ::foundation::transfer::handoff_cell{}]] StreamLines : ::foundation::Pi
 public:
     static constexpr std::size_t line_items = Line::items;
     static constexpr std::size_t line_count = Lines;
+    // The bytes of one line, with its count when that stands in the line.
+    static constexpr std::size_t line_bytes = sizeof(Line);
     using SlotIndex = Index<line_items>;
 
 private:
-    static constexpr std::uint64_t line_bytes_ = sizeof(Line);
+    static constexpr std::uint64_t line_bytes_ = line_bytes;
     // True when the copy of a part of a line always stands in line (store_few of
     // foundation/core/RingCells.h): the items of a line take at most two lines of the
     // cache.
@@ -377,6 +381,22 @@ public:
     [[gnu::always_inline]] void lend_line(LinePlace line, Body&& body) const noexcept {
         at_(line).cells.lend_all(static_cast<Body&&>(body));
     }
+
+    // Makes the core of the consumer the one holder of the cache lines of the items of line.  A
+    // line starts at a line of the cache, so this takes the last item byte of each cache line.
+    // The consumer read each item that holds such a byte, and no published tail gives one back.
+    // A line with its count in it is one cache line, so there the last item is enough.
+    [[gnu::always_inline]] void own_line(LinePlace line) noexcept {
+        constexpr std::uint64_t item_bytes = line_items * sizeof(T);
+#pragma GCC unroll 4
+        for (std::uint64_t bytes = 0; bytes < line_bytes_; bytes += detail::stream_line_bytes) {
+            std::uint64_t const end = bytes + detail::stream_line_bytes;
+            detail::own_bytes_(bytes_of_lines_() + line.bytes_ + (end < item_bytes ? end : item_bytes) - 1, 1);
+        }
+    }
+    // The same for the items from slot on.  The consumer read each of them, and no published
+    // tail gives one back.
+    [[gnu::always_inline]] void own_from(LinePlace line, SlotIndex slot) noexcept { at_(line).cells.own_from(slot); }
 
     // Asks the cache for a line of the ring.  The hint changes no value.
     [[gnu::always_inline]] void prefetch(LinePlace line) const noexcept {

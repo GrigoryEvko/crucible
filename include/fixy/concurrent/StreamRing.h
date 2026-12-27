@@ -28,7 +28,7 @@
 //   The position of a side lives in the end that holds the side, as in SpscRing.
 //   A session moves it at each step, so it is small.  The producer holds the span
 //   of its cursor and the count of its items.  The consumer holds its span, and
-//   the count of the items before its line with three flags in one word.  With a
+//   the count of the items before its line with its flags in one word.  With a
 //   count in its own line, the consumer also holds a copy of that count.  The line
 //   of a side follows from its span.  So a side that finished a line stays at the
 //   end of it, and it goes on when it needs the next one.
@@ -79,8 +79,26 @@
 //       channel through a reference.  When the compiler does not see through it, each push
 //       loads and stores the position, and bench_thread_scaling gives 324 that way.  The place
 //       of the position of the consumer changes 1 % or less there.
-//     - The cells take at most 16 KB or little more.  With 4096 cells a single push gives 205,
-//       and 110 to 114 with its position in memory.
+//     - The cells take at most 16 KB or little more.  With 4096 cells a single push gives 240,
+//       and 120 with its position in memory.
+//
+//   The consumer of these rates adds its items up, and the one of the batches throws them away.
+//   A consumer that works makes each ring slower.  Four loops show it with 4096 cells, pushes of
+//   16 and the positions in registers.  The first loop does no read, and the second one adds the
+//   first word of each item to a sum.  The third one also multiplies that sum one time for each
+//   item, and the fourth one four times.  Each multiply waits for the one before it, so an item
+//   of the fourth loop costs about 8 ns.  The four numbers of a row are in this order:
+//     - 24 bytes with single pops: 366, 344, 315 and 128.  With no take: 181, 176, 177 and 128.
+//     - 24 bytes with batches of 16: 271, 303, 258 and 108.  With no take: 182, 172, 167 and 108.
+//     - 24 bytes with visits: 569, 565, 348 and 128.  With no take: 182, 181, 174 and 128.
+//     - 8 bytes with visits: 855, 862, 436 and 129.  With no take: 423, 425, 428 and 129.
+//   So at one multiply the takes give 24-byte items 1.5 to 2 times the rate, and 8-byte items
+//   nothing.  In the fourth loop the consumer sets the rate, and the ring no longer matters.
+//   The takes are those of the consumer (the lines that come back).
+//
+//   One thread that fills the ring and drains it has no second core, so a take only costs there.
+//   With 24-byte items in 4096 cells and the positions in memory, single pops and visits then
+//   need 0.2 to 0.3 ns more for each item.
 //
 // Trip
 //   A trip is one item to the other side and one item back (the trip of
@@ -102,6 +120,51 @@
 //   a hint for a line that the producer still fills takes that line away from it.  A
 //   visit and a batch ask for no line: the core holds many of their lines at one time
 //   already.  A ring of fewer than 16 lines asks for none.
+//
+// Lines that come back
+//   The producer writes each line again one lap later.  The consumer read the line in between,
+//   so both caches hold a shared copy of it, and the store of the producer waits for a trip to
+//   the core of the consumer.
+//
+//   So the consumer takes a line that it read, before its tail gives the line back.  It stores
+//   one byte of each cache line that it just loaded (foundation/core/OwnLines.h).  That ends the
+//   copy of the producer, and the producer then gets the whole line in one trip.
+//     - A take writes only cells that no tail gave back.  The producer can have the other ones
+//       again, also in the line where the consumer stands (the room).
+//     - A batch takes its lines when it asks for more items than one line holds and for at most
+//       visit_bound, and when the ring has them all.  Each other batch takes no line.
+//     - A batch takes its lines after its last item, by one call.  With one count for all lines
+//       a visit does so too.  With a count in each line, a visit takes each line behind the body
+//       that ends it.  So the caller holds the body of a visit no more often than with no take.
+//     - A line with its count in it is one cache line, so a store into its last item takes it.
+//       With one count for all lines, a line can hold more cache lines.  A single pop then
+//       leaves a line with an earlier tail inside it.
+//
+//   A take pays when the producer waits for the line.  It costs when the consumer is the slower
+//   side, because the ring then stays full, and the producer waits for room and not for lines.
+//   A look that finds more than half of the ring in wait shows the second case.
+//     - With one count for all lines, a look keeps this answer until the next look that finds
+//       enough items, and each door asks it.  A door that compares its copy of the count at each
+//       line still takes half of the lines of a full ring, because the copy gets old.  With
+//       24-byte items, 4096 cells and the positions in registers, single pops of a consumer that
+//       needs 8 ns for each item then go at 0.85 of the rate with no take.
+//     - With a count in each line, a pop asks its look ahead (the lines ahead).  A visit takes
+//       its lines always, because it lost nothing in any loop.
+//
+//   The size of the item and of the ring picks the doors that take their lines.  The type
+//   states the choice, so each other ring has none of this code:
+//     - Items of 8 and of 24 bytes take them from 36 KB of lines on, an eighth more than the
+//       first cache of a core, and up to 768 KB, three quarters of its second cache.  In a
+//       larger ring the consumer loses its lines before the producer comes back, so the
+//       producer often waits for nothing.  Batches of 16 items of 24 bytes lose 2 to 3 % with
+//       takes in 43688 cells, with one multiply for each item and the positions in registers.
+//     - Visits of 8-byte items take them only up to 128 KB, because they gain nothing above it.
+//     - Batches of 8-byte items take none.  Batches of 16 lose 1 to 3 % with takes in 4096
+//       cells, with one multiply for each item and the positions in memory.
+//     - Items of another size take none, because no measure shows a gain with no loss.
+//   Below 36 KB the answer of a look does not tell the two cases apart.  With 24-byte items, 256
+//   cells and the positions in memory, batches of 16 go at 1.4 times the rate when the consumer
+//   throws its items away, and at 0.86 of it when it does one multiply for each item.
 //
 // Visit in place
 //   A visit lends the oldest items to a body in their cells, with no copy, and
@@ -161,6 +224,23 @@ struct SeenCount final {
 };
 struct NoSeenCount final {};
 
+// The bytes of the first data cache of a core, 32 KB on an EPYC 9754 (the lines that come
+// back).
+inline constexpr std::size_t first_cache_bytes = 32 * 1024;
+// The bytes of the second one, 1 MB there.
+inline constexpr std::size_t second_cache_bytes = 1024 * 1024;
+// The least and the most bytes of lines of a ring whose consumer takes them: an eighth more than
+// the first cache, and three quarters of the second one.  The model checker holds at most 64
+// atomic locations, and each byte that a take stores is one.  So the least bytes are 1 KB there
+// (CRUCIBLE_SPIN_PAUSE of foundation/Platform.h names the tests that define
+// CRUCIBLE_MODEL_CHECK).
+#if defined(CRUCIBLE_MODEL_CHECK)
+inline constexpr std::size_t least_taken_bytes = 1024;
+#else
+inline constexpr std::size_t least_taken_bytes = first_cache_bytes + first_cache_bytes / 8;
+#endif
+inline constexpr std::size_t most_taken_bytes = second_cache_bytes / 4 * 3;
+
 }  // namespace detail
 
 // Capacity is at least one item and at most 2^32 items, as for SpscRing.  Owner is
@@ -197,6 +277,8 @@ private:
     // The lines between the line of a refill and the line that it asks for, or
     // zero in a ring of few lines (the lines ahead).
     static constexpr std::uint64_t ahead_ = line_count_ >= 32 ? 8 : line_count_ >= 16 ? 4 : 0;
+    // The bytes of the lines that hold Capacity items.
+    static constexpr std::size_t lap_bytes_ = (line_count_ - 1) * Lines::line_bytes;
 
 public:
     // The items of one line, the most that one body of a visit gets.
@@ -205,7 +287,24 @@ public:
     static constexpr std::size_t most_items = room_;
     // The most items that one visit in place lends (the visit in place).
     static constexpr std::size_t visit_bound = visit_lines_ == 0 ? quarter_ : visit_lines_ * line_items_;
+    // The doors of the consumer that take the lines that they read: the single pops, the
+    // batches and the visits (the lines that come back).
+    static constexpr bool is_popped_line_taken = (sizeof(T) == 8 || sizeof(T) == 24)
+                                              && lap_bytes_ >= detail::least_taken_bytes
+                                              && lap_bytes_ <= detail::most_taken_bytes;
+    static constexpr bool is_batched_line_taken = is_popped_line_taken && sizeof(T) == 24;
+    static constexpr bool is_visited_line_taken =
+        is_popped_line_taken && (sizeof(T) == 24 || lap_bytes_ <= 4 * detail::first_cache_bytes);
 
+private:
+    // Whether a visit takes its lines by one call after its last body.  Another visit that takes
+    // its lines takes each one behind the body that ends it (take_visited_line_).
+    static constexpr bool is_visit_taken_at_its_end_ = is_visited_line_taken && !is_count_in_line_;
+    // Whether the consumer flags a tail inside a line.  A line with its count in it is one cache
+    // line, and a store into its last item takes it.  No earlier tail gave that item back.
+    static constexpr bool is_tail_flagged_ = is_popped_line_taken && !is_count_in_line_;
+
+public:
     // The position of the one producer (the positions).
     class [[nodiscard]][[= ::foundation::transfer::not_shareable{}]] ProducerPosition final {
         Span span_ = Span::over(Lines::line_of(0), 0, 1);
@@ -232,20 +331,34 @@ public:
     class [[nodiscard]][[= ::foundation::transfer::not_shareable{}]] ConsumerPosition final {
         // The last look ahead saw full lines, so a refill can ask for them.
         static constexpr std::uint64_t may_ask_ = 1;
+        // The last look that found enough items found the consumer behind (the lines that come
+        // back).  It has the bit of may_ask_, because only a ring with one count for all lines
+        // keeps this answer.
+        static constexpr std::uint64_t was_behind_ = 1;
         // The last visit took as many items as a visit can.
         static constexpr std::uint64_t used_bound_ = 2;
         // The tail of this position is published (the lazy tail).
         static constexpr std::uint64_t is_published_ = 4;
+        // A tail that this position published stands inside the line of the span, so the
+        // producer can write the slots before that tail again (the lines that come back).
+        static constexpr std::uint64_t is_tail_inside_ = 8;
+        // The flags that a publish sets.  A consumer publishes inside a line while it waits.  So
+        // both flags change there, and the item that ends the wait needs no step for them.
+        static constexpr std::uint64_t published_flags_ = is_published_ | (is_tail_flagged_ ? is_tail_inside_ : 0);
+        // The bits below the count, which hold the flags.  Only a ring that flags a tail inside
+        // a line uses the last one.  Each other ring has three bits there, because one address
+        // sum of the processor shifts by at most 3 and adds the flags too.
+        static constexpr int flag_bits_ = is_tail_flagged_ ? 4 : 3;
         static constexpr std::uint64_t kept_flags_ = may_ask_ | used_bound_;
 
         Span span_ = Span::over(Lines::line_of(0), 0, 1);
-        // Eight times the count of the items before the line of the span, and the
-        // three flags.
+        // The count of the items before the line of the span, and the flags in the bits below
+        // it.
         std::uint64_t base_and_flags_ = 0;
         [[no_unique_address]] std::conditional_t<is_count_in_line_, detail::NoSeenCount, detail::SeenCount> seen_{};
 
         ConsumerPosition(Span span, std::uint64_t base, std::uint64_t tail) noexcept
-            : span_{span}, base_and_flags_{base << 3 | is_published_} {
+            : span_{span}, base_and_flags_{base << flag_bits_ | published_flags_} {
             if constexpr (!is_count_in_line_) {
                 seen_.count = tail;
             } else {
@@ -381,9 +494,14 @@ public:
                     LinePlace line = spot.line;
                     for (std::uint64_t each = 1; each < visit_lines_; ++each) {
                         lines_.lend_line(line, body);
+                        take_visited_line_(line);
                         line = line.next();
                     }
                     lines_.lend_line(line, body);
+                    take_visited_line_(line);
+                    if constexpr (is_visit_taken_at_its_end_) {
+                        if (!is_consumer_behind_(own)) take_lines_(own.span_, visit_bound);
+                    }
                     settle_(own, Spot{.line = line, .slot = line_items_, .base = end - line_items_});
                     return visit_bound;
                 }
@@ -396,11 +514,13 @@ public:
                                                                 std::size_t part) noexcept {
             if (part == line_items) [[likely]] {
                 lines_.lend_line(line, body);
+                take_visited_line_(line);
             } else {
                 lines_.lend_part(line, slot_(slot), part, body);
+                if (slot + part == line_items_) take_visited_line_(line);
             }
         };
-        std::size_t const taken = take_(own, bound, 1, lend);
+        std::size_t const taken = take_<is_visit_taken_at_its_end_>(own, bound, 1, lend);
         if (taken == bound) {
             own.base_and_flags_ |= ConsumerPosition::used_bound_;
         } else {
@@ -471,7 +591,9 @@ private:
         return Spot{.line = Lines::line_of(count - slot), .slot = slot, .base = count - slot};
     }
     [[nodiscard, gnu::always_inline]] static Spot spot_(ConsumerPosition const& own) noexcept {
-        return Spot{.line = own.span_.line(), .slot = own.span_.slot(), .base = own.base_and_flags_ >> 3};
+        return Spot{.line = own.span_.line(),
+                    .slot = own.span_.slot(),
+                    .base = own.base_and_flags_ >> ConsumerPosition::flag_bits_};
     }
 
     [[gnu::always_inline]] void publish_(std::uint64_t tail) noexcept {
@@ -484,14 +606,15 @@ private:
     [[gnu::always_inline]] void publish_once_(ConsumerPosition& own, std::uint64_t tail) noexcept {
         if ((own.base_and_flags_ & ConsumerPosition::is_published_) == 0) [[likely]] {
             publish_(tail);
-            own.base_and_flags_ |= ConsumerPosition::is_published_;
+            own.base_and_flags_ |= ConsumerPosition::published_flags_;
         }
     }
     // Puts the cursor behind the items that a visit or a batch took, and publishes the
     // tail.  The slot of spot is at least one.
     [[gnu::always_inline]] void settle_(ConsumerPosition& own, Spot spot) noexcept {
         own.span_ = Span::over(spot.line, spot.slot, spot.slot);
-        own.base_and_flags_ = spot.base << 3 | kept_flags_of_(own) | ConsumerPosition::is_published_;
+        own.base_and_flags_ =
+            spot.base << ConsumerPosition::flag_bits_ | kept_flags_of_(own) | ConsumerPosition::published_flags_;
         publish_(spot.count());
     }
 
@@ -505,8 +628,74 @@ private:
             static_cast<void>(wanted);
             return lines_.published_count(line);
         } else {
-            if (own.seen_.count < wanted) own.seen_.count = lines_.published_count(line);
+            if (own.seen_.count < wanted) {
+                own.seen_.count = lines_.published_count(line);
+                // A look that finds too little changes nothing, so a consumer that waits has no
+                // step for the answer.
+                if constexpr (is_popped_line_taken) {
+                    if (own.seen_.count >= wanted) keep_answer_(own, wanted);
+                }
+            }
             return own.seen_.count;
+        }
+    }
+    // Keeps the answer of a look that found wanted items: whether the consumer is behind.  It
+    // stands until the next look that finds enough.  The position takes a store only when the
+    // answer changes.
+    [[gnu::always_inline]] static void keep_answer_(ConsumerPosition& own, std::uint64_t wanted) noexcept {
+        bool const is_behind = own.seen_.count > wanted + Capacity / 2;
+        if (is_behind != is_consumer_behind_(own)) [[unlikely]]
+            own.base_and_flags_ ^= ConsumerPosition::was_behind_;
+    }
+    // The answer of the last look that found enough.
+    [[nodiscard, gnu::always_inline]] static bool is_consumer_behind_(ConsumerPosition const& own) noexcept {
+        return (own.base_and_flags_ & ConsumerPosition::was_behind_) != 0;
+    }
+
+    // Takes the line of a done span, whose last item a single pop took, before the tail gives
+    // the line back.  One test leaves the line in two cases:
+    //   - The consumer knows that it is behind.
+    //   - The ring flags an earlier tail inside the line.  That tail gave the slots before it
+    //     back, and the producer can write them again, so no store may touch the whole line.
+    //     With 24-byte items in 1536 cells and the positions in registers, a take of the rest
+    //     gave single pushes up to about a tenth more, and it made each pop larger.
+    [[gnu::always_inline]] void take_popped_line_(ConsumerPosition const& own) noexcept {
+        constexpr std::uint64_t is_behind =
+            is_count_in_line_ ? ConsumerPosition::may_ask_ : ConsumerPosition::was_behind_;
+        constexpr std::uint64_t is_inside = is_tail_flagged_ ? ConsumerPosition::is_tail_inside_ : 0;
+        if ((own.base_and_flags_ & (is_behind | is_inside)) == 0) lines_.own_line(own.span_.line());
+    }
+
+    // Takes a line that a body of a visit read to its end, in a ring with a count in each line.
+    // The store then runs beside the work of the next body.  With 8-byte items in 4096 cells,
+    // pushes of 16 or of 64 and the positions in registers, one burst of the stores after the
+    // last body cost 1 to 3 % when the consumer did one multiply or four for each item.
+    [[gnu::always_inline]] void take_visited_line_(LinePlace line) noexcept {
+        if constexpr (is_visited_line_taken && is_count_in_line_) lines_.own_line(line);
+    }
+
+    // Takes each line that a batch or a visit of count items read to its end, before the tail
+    // gives them back.  The items reach the end of at least one line.  span is the one of the
+    // position before the batch or the visit.  A visit runs its bodies before the take, so its
+    // caller holds no body for each answer.  The take is a call, so a batch and a visit stay
+    // small in their caller, also when they find no item.  It takes no reference to the
+    // position, so the compiler can keep the position in registers.
+    CRUCIBLE_NOINLINE void take_lines_(Span span, std::size_t count) noexcept {
+        LinePlace line = span.line();
+        std::uint64_t slot = span.slot();
+        if (slot == line_items_) {
+            line = line.next();
+            slot = 0;
+        }
+        std::uint64_t lines = (slot + count) / line_items_;
+        if (slot != 0) {
+            lines_.own_from(line, slot_(slot));
+            line = line.next();
+            --lines;
+        }
+        for (; lines != 0; --lines) {
+            lines_.own_line(line);
+            line = line.next();
         }
     }
 
@@ -538,8 +727,12 @@ private:
         if (!own.span_.is_at_line_end()) [[unlikely]]
             return refill_in_line_(own);
         LinePlace const line = own.span_.line().next();
-        std::uint64_t const base = (own.base_and_flags_ >> 3) + line_items_;
-        // A line that is done gives its room to the producer.
+        std::uint64_t const base = (own.base_and_flags_ >> ConsumerPosition::flag_bits_) + line_items_;
+        // A line that is done gives its room to the producer, one time.
+        if constexpr (is_popped_line_taken) {
+            if ((own.base_and_flags_ & ConsumerPosition::is_published_) == 0) [[likely]]
+                take_popped_line_(own);
+        }
         publish_once_(own, base);
         // One count for all lines changes at each push, and each look takes its line
         // from the producer.  So a consumer that knows an item takes it, and does not
@@ -549,12 +742,12 @@ private:
         // only a branch (the overlap).
         if (count >= base + line_items_) [[likely]] {
             own.span_ = Span::over(line, 0, line_items_);
-            own.base_and_flags_ = base << 3 | ask_ahead_(own, line, base);
+            own.base_and_flags_ = base << ConsumerPosition::flag_bits_ | ask_ahead_(own, line, base);
             return true;
         }
         if (count <= base) return false;
         own.span_ = Span::over(line, 0, count - base);
-        own.base_and_flags_ = base << 3 | kept_flags_of_(own);
+        own.base_and_flags_ = base << ConsumerPosition::flag_bits_ | kept_flags_of_(own);
         return true;
     }
 
@@ -615,8 +808,9 @@ private:
     // tail one time.  With a count in its own line it looks at that count one time, and
     // only when the consumer knows fewer than enough items: one for a visit, and its
     // size for a batch.  use takes a line, a slot, the count of the items before, and
-    // the count of its items.  Complexity: linear in the items.
-    template <class Use>
+    // the count of its items.  A visit whose ring takes lines takes those that it read to
+    // their end, before the tail (the lines that come back).  Complexity: linear in the items.
+    template <bool IsLineTaken, class Use>
     [[nodiscard, gnu::always_inline]] std::size_t take_(ConsumerPosition& own, std::size_t bound, std::size_t enough,
                                                         Use const& use) noexcept {
         Spot spot = spot_(own);
@@ -648,6 +842,11 @@ private:
             taken += part;
             next.slot += part;
             spot = next;
+        }
+        if constexpr (IsLineTaken) {
+            // All items of the call lie in one line, and it goes on after them: no line ended.
+            bool const is_inside_a_line = taken <= spot.slot && spot.slot != line_items_;
+            if (taken != 0 && !is_inside_a_line && !is_consumer_behind_(own)) take_lines_(own.span_, taken);
         }
         // With no item taken, the position can still hold single pops that no publish
         // showed.
@@ -735,6 +934,11 @@ private:
                     } else {
                         lines_.load_part(spot.line, slot_(0), out.suffix_after(done));
                     }
+                    // Each store waits until its line comes, so no store stands between two
+                    // loads of the batch.
+                    if constexpr (is_batched_line_taken) {
+                        if (!is_consumer_behind_(own)) take_lines_(own.span_, wanted);
+                    }
                     settle_(own, Spot{.line = spot.line, .slot = rest, .base = end - rest});
                     return wanted;
                 }
@@ -749,7 +953,7 @@ private:
                 lines_.load_part(line, slot_(slot), out.suffix_after(taken).prefix_up_to(part));
             }
         };
-        return take_(own, bound, bound, load);
+        return take_<false>(own, bound, bound, load);
     }
 
     // The count of the items that the producer published, from a count that a tail

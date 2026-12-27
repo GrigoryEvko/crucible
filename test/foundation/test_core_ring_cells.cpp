@@ -8,6 +8,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/OwnedThread.h>
 #include <foundation/core/Array.h>
 #include <foundation/effects/Effect.h>
 
@@ -120,6 +121,45 @@ void test_the_doors_of_all_cells() {
     CRUCIBLE_TEST_ASSERT(kTest, next == 500 + kCells);
 }
 
+// The door that takes the cache lines of the cells changes no cell.
+void test_a_take_changes_no_cell() {
+    Cells cells{};
+    for (std::uint64_t cell = 0; cell < kCells; ++cell)
+        cells.store(CellIndex::mask(cell), 700 + cell);
+    for (std::uint64_t first = 0; first < kCells; ++first)
+        cells.own_from(CellIndex::mask(first));
+    for (std::uint64_t cell = 0; cell < kCells; ++cell)
+        CRUCIBLE_TEST_ASSERT(kTest, cells.load(CellIndex::mask(cell)) == 700 + cell);
+}
+
+// Two threads share one cache line of cells.  One writes the first cells again and again, as
+// a producer does with the cells that a tail gave back.  The other one takes the line from
+// cell 4 on.  A take that wrote a cell before cell 4 would bring an old number back there.
+void test_a_take_leaves_the_cells_before_it() {
+    constexpr std::uint64_t kTurns = 20000;
+    ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
+    Cells cells{};
+    bool is_right = true;
+    auto writer = [&cells, &is_right](auto const& /*bg*/) noexcept {
+        for (std::uint64_t turn = 1; turn <= kTurns; ++turn) {
+            for (std::uint64_t cell = 0; cell < 4; ++cell) {
+                is_right = is_right && cells.load(CellIndex::mask(cell)) == (turn - 1) * (cell + 1);
+                cells.store(CellIndex::mask(cell), turn * (cell + 1));
+            }
+        }
+    };
+    auto taker = [&cells](auto const& /*bg*/) noexcept {
+        for (std::uint64_t turn = 1; turn <= kTurns; ++turn)
+            cells.own_from(CellIndex::mask(4));
+    };
+    ::fixy::thread::run_joined_raw_probe(ctx, kTest, "the bare cells are the state under test",
+                                         ::fixy::thread::ThreadOptions{}, std::move(writer), std::move(taker))
+        .expect("the thread door starts the writer and the taker");
+    CRUCIBLE_TEST_ASSERT(kTest, is_right);
+    for (std::uint64_t cell = 0; cell < 4; ++cell)
+        CRUCIBLE_TEST_ASSERT(kTest, cells.load(CellIndex::mask(cell)) == kTurns * (cell + 1));
+}
+
 // A signal: an empty item, whose run copies no byte.
 struct StartSignal final {};
 
@@ -212,6 +252,8 @@ int main() {
     test_a_run_wraps_at_the_end();
     test_a_load_of_each_count_ends_after_its_items();
     test_the_doors_of_all_cells();
+    test_a_take_changes_no_cell();
+    test_a_take_leaves_the_cells_before_it();
     test_a_run_of_signals_passes();
     foundation_test::for_each_ring_item([]<class Kind>() { test_the_doors_take_a_kind<Kind>(); });
     test_a_run_past_the_cells_ends_the_process();

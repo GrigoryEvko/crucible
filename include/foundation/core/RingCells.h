@@ -62,6 +62,7 @@
 #include <foundation/core/FreshCopy.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/MemoryRuns.h>
+#include <foundation/core/OwnLines.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Scalar.h>
 
@@ -322,6 +323,13 @@ public:
             return 0;
         ::foundation::linear::call_lent(body, run);
         return run.size();
+    }
+
+    // Makes the core of the caller the one holder of the cache lines of the cells from first
+    // on (foundation/core/OwnLines.h).  The caller read each of these cells, and it did not
+    // give them back.
+    [[gnu::always_inline]] void own_from(Index<Capacity> first) noexcept {
+        detail::own_elements_(&cells_[first.raw()], room_to_end_(first));
     }
 
     // The same reads into the run of a frame, which a frame door lends.
