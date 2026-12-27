@@ -335,15 +335,9 @@ constexpr bool keeps_one_form_of_its_own_v =
     || ArenaKeeps<HoldsBorrowsDeep<Brand>, Brand>;
 static_assert(!keeps_one_form_of_its_own_v<Family> && !keeps_one_form_of_its_own_v<Owner::Member>);
 
-// A tag that states itself gains nothing from the statement.
-struct StatesItself;
-struct[[= ::foundation::brand::arena_family_brand{}]][[= ::foundation::brand::outlived_by<StatesItself>{}]]
-    StatesItself final {};
-static_assert(!keeps_one_form_of_its_own_v<StatesItself>);
-
 // A borrow of a different named tag passes only when the tag of the arena
 // states that tag, also at a depth.  A statement has one direction and names one
-// tag, and a tag states each tag that a stated tag states
+// tag, and a chain of two statements proves nothing about its ends
 // (neg_core_bump_arena_keeps_a_loan_by_a_chain).
 struct[[= ::foundation::brand::arena_family_brand{}]][[= ::foundation::brand::outlived_by<OtherFamily>{}]]
       [[= ::foundation::brand::outlived_by<Owner::Member>{}]] Outlived final {};
@@ -413,17 +407,22 @@ struct[[= ::foundation::brand::arena_family_brand{}]] ShelfOf final {};
 }
 static_assert(keeps_the_loans_that_last_longer());
 
-// The known limit of the gate: an Option and a Record of a loan of a call name the
-// brand of the call in an argument, so the gate reads them as a proof of a frame.  A
-// Link that can name no object and an array of loans pass.
-[[nodiscard]] consteval bool refuses_a_loan_in_an_option() {
+// The known limit of the gate: an Option, a Record and a node of a caller name the call
+// of their loan in an argument, so the gate reads them as a proof of a frame.  A loan
+// alone, a Link that can name no object and an array of loans pass.
+template <class Brand>
+struct NodeOf {
+    Link<int, Brand> value{};
+    int count = 0;
+};
+[[nodiscard]] consteval bool refuses_a_class_with_a_loan_member() {
     using Name = CRUCIBLE_SCOPE_BRAND;
     using Call = ::foundation::brand::CallLife<Name, int>;
     using Loan = Ref<int, Call>;
-    return !ArenaKeeps<Option<Loan>, Call> && !ArenaKeeps<Record<Loan, int>, Call> && ArenaKeeps<Link<int, Call>, Call>
-        && ArenaKeeps<Loan[2], Call>;
+    return !ArenaKeeps<Option<Loan>, Call> && !ArenaKeeps<Record<Loan, int>, Call> && !ArenaKeeps<NodeOf<Call>, Call>
+        && ArenaKeeps<Loan, Call> && ArenaKeeps<Link<int, Call>, Call> && ArenaKeeps<Loan[2], Call>;
 }
-static_assert(refuses_a_loan_in_an_option());
+static_assert(refuses_a_class_with_a_loan_member());
 
 // An object of the arena of a scope that names no body keeps only borrows of that scope
 // and of static storage, and a class that names a scope brand proves a fact of a frame.

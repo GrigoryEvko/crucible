@@ -85,11 +85,16 @@
 //     - Each other class that states refers{}, refers_unique{} or
 //       refers_deep{} is a refusal, such as a View, a Ref of the erased brand
 //       and a class outside the base that states the mark.  So is a class
-//       with a scope brand in its type arguments, which proves a fact of a
-//       frame.  The known limit of that rule is an Option or a Record of a loan
-//       of a call: it proves no fact, and it is a refusal too.  Use a
-//       Link<T, Brand>, which can name no object, for an Option of a Ref.  Make
-//       each part of the Record as an object or as a run of its own
+//       with a scope brand in its type arguments, which can prove a fact of a
+//       frame
+//     - The known limit: no class with a loan of a call as a member passes.  An
+//       Option, a Record and a class template of a caller, such as a
+//       Node<Brand>, name the call in an argument, so they are refusals, and
+//       they prove no fact.  A named class with such a member, also a local
+//       class, stops the build where a walk reads it (refuse_scope_member_ of
+//       foundation/core/TypeParts.h).  The loan itself passes, as an object, as an
+//       element of an array and as a Link<T, Brand>, which can name no object.  So
+//       make each part of a node as an object or as a run of its own
 //     - A reference member, a pointer to an object and an incomplete class are
 //       refusals.  A class whose state reflection does not show stops the
 //       build, because the walk cannot tell what it holds
@@ -457,7 +462,9 @@ concept ArenaKeeps = !detail::holds_loose_borrow_(^^T, ^^Brand);
     "holds a Ref, a Link or an ArenaRun of that scope or epoch.  An object of a scope also holds one of an outer " \
     "call that the body of the scope names in a capture, and an object of each arena holds one of static "         \
     "storage.  Hold a copy of the value, and not a View, a Ref of the erased brand or a pointer.  A named tag "    \
-    "states each other arena tag that its objects keep a borrow of (outlived_by of foundation/Brand.h)"
+    "states each other arena tag that its objects keep a borrow of (outlived_by of foundation/Brand.h).  No "      \
+    "class with a loan of a call as a member passes, also no Option and no Record of one: make each loan as an "   \
+    "object, as an element of an array or as a Link of its own"
 
 namespace detail {
 

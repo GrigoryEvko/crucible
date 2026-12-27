@@ -90,8 +90,9 @@
 //     * a handle of the base that states keeps_own_borrows{}
 //       (foundation/core/TypeParts.h), such as an Epoch, is no borrow slot,
 //       and the walk reads no part of it.  Each door of it that stores an
-//       object runs ArenaKeeps, so the object holds borrows only of the brand
-//       of the handle
+//       object runs ArenaKeeps, so the object holds only borrows whose owner
+//       outlives the handle, such as those of the handle itself and those of
+//       static storage
 //     * a slot of the base that states filled_by_frame{}
 //       (foundation/core/TypeParts.h), such as a FrameLink, goes from the
 //       writable region to the framed region.  Only the store of an arena
