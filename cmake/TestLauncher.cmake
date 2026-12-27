@@ -51,7 +51,8 @@ file(REMOVE "${CMAKE_BINARY_DIR}/CTestCustom.cmake")
 # NEAR gives the launcher the option --far never, for a test that starts many
 # short processes.  The far host of the gate stops each file call of a test
 # (utils/assay/loop/far_guard.py).  On 2026-12-27, the self-tests of the gate
-# took 1.5 to 3 times longer there, and the other script tests did not.
+# and the PyTorch tests, which fork a child for each case, took 1.4 to 3.6
+# times longer there.  The script tests that start compilers did not.
 #
 # On x86_64, a command that names the file of a target ($<TARGET_FILE:NAME>)
 # gives the launcher --x86-level with the need of each such target, so the

@@ -6242,9 +6242,10 @@ if(NOT "${TORCH_DIR}" STREQUAL "")
         string(APPEND _vessel_name "_${_vessel_index}")
         list(APPEND _vessel_command --part ${_vessel_part})
       endif()
+      # Each case is a child that reads some thousand files (NEAR of crucible_script_test()).
       crucible_script_test(NAME ${_vessel_name}
         COMMAND ${_vessel_command}
-        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/vessel/torch ${_vessel_heap})
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/vessel/torch ${_vessel_heap} NEAR)
       set_tests_properties(${_vessel_name} PROPERTIES LABELS vessel TIMEOUT 1800
         ENVIRONMENT "CRUCIBLE_BUILD_DIR=${CMAKE_BINARY_DIR}")
       if(_vessel_blocker)
