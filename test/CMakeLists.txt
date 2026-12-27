@@ -6534,15 +6534,19 @@ foreach(_assay_part RANGE 4)
 endforeach()
 # The longest of these tests run in parts, so that ctest can run the parts at the same time (the parts of
 # assay.core.testing).  Part K runs each group of cases whose position modulo the count of parts is K.
-set(ASSAY_LONG_TEST_PARTS 6)
-math(EXPR _assay_last_part "${ASSAY_LONG_TEST_PARTS} - 1")
 foreach(_assay_test loop.test_land loop.test_gate loop.test_farm loop.test_farm_failures loop.test_far_tests
         core.test_proc)
   string(REPLACE "." "_" _assay_test_name "assay_${_assay_test}")
+  # The two tests of the gate have more than fifty groups each.
+  set(_assay_parts 6)
+  if(_assay_test MATCHES "test_land$|test_gate$")
+    set(_assay_parts 16)
+  endif()
+  math(EXPR _assay_last_part "${_assay_parts} - 1")
   foreach(_assay_part RANGE ${_assay_last_part})
     crucible_script_test(NAME ${_assay_test_name}_${_assay_part}
       COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.${_assay_test}
-              --part ${_assay_part}/${ASSAY_LONG_TEST_PARTS})
+              --part ${_assay_part}/${_assay_parts})
     set_tests_properties(${_assay_test_name}_${_assay_part} PROPERTIES LABELS "ci_guard;meta")
   endforeach()
 endforeach()

@@ -2573,14 +2573,17 @@ def right_cases(expect: testing.Expect) -> None:
             and taken_waits_for == [1]
             and not land.queue_file(queue, 5, land.RIGHT_SUFFIX).exists(),
         )
+        # Each pause of a wait reads the branch one time with git, so the waits of these cases have few pauses.
+        waited_s = 5 * land.POLL_S
         pauses: list[float] = []
         turn = turn_landing(root, queue, 5, pauses.append)
-        is_moved, printed = testing.captured(lambda: turn.wait_turn(land.SWAP_STEP))
+        with mock.patch.object(land, "RIGHT_WAIT_S", waited_s):
+            is_moved, printed = testing.captured(lambda: turn.wait_turn(land.SWAP_STEP))
         expect(
             "a right of way that is never freed, with no move of the branch, holds the swap for RIGHT_WAIT_S seconds "
             "only, with a line",
             not is_moved
-            and len(pauses) == int(land.RIGHT_WAIT_S / land.POLL_S)
+            and pauses == [land.POLL_S] * 5
             and "for the right of way of 00000001 00000009" in printed
             and "waited" in printed,
         )
@@ -2592,7 +2595,8 @@ def right_cases(expect: testing.Expect) -> None:
                 added.append(other_right(queue, 7))
 
         turn = turn_landing(root, queue, 5, new_holder)
-        _, printed = testing.captured(lambda: turn.wait_turn(land.SWAP_STEP))
+        with mock.patch.object(land, "RIGHT_WAIT_S", waited_s):
+            _, printed = testing.captured(lambda: turn.wait_turn(land.SWAP_STEP))
         os.close(added[0])
         expect(
             "a holder that takes a right of way during the wait gets its own line, and no line names a holder again",
