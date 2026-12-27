@@ -49,10 +49,14 @@ Calls
     The filter does not stop a stat, an access or a readlink.  A test that
     only probes for a file with such a call does not give the file to its
     read set.  A run on the far host of the farm stops these calls and the
-    calls that change a file too (assay.loop.far_guard).  An open through io_uring and a read through an inherited
-    descriptor are not in the read set.  The kernel opens the interpreter of
-    a program itself, and the interpreter is not in the read set.  The C
-    library opens the other libraries of the package of the interpreter.
+    calls that change a file too (assay.loop.far_guard).  An open through
+    io_uring, an open with the numbers of a different architecture, and a read
+    through an inherited descriptor are not in the read set.  An openat2 with
+    RESOLVE_IN_ROOT has a path that the launcher does not know, so it makes
+    the trace not complete.  The kernel opens the interpreter of a program
+    itself.  The interpreter of a script is in the read set
+    (readset.interpreter_of()).  The dynamic linker of an ELF program is not.
+    The C library opens the other libraries of the package of that linker.
     A new version of the C library then changes a key part.
     A relative path takes the directory of its descriptor, or the working
     directory of the caller, from /proc/PID at the stop.  After the read, the
@@ -130,6 +134,7 @@ DATA_ARGUMENTS = 16
 # The classic BPF codes of the filter, and its two results.
 BPF_LOAD_WORD = 0x20
 BPF_JUMP_EQUAL = 0x15
+BPF_JUMP_NOT_LESS = 0x35
 BPF_JUMP_SET = 0x45
 BPF_AND = 0x54
 BPF_RETURN = 0x06
@@ -145,6 +150,14 @@ WRITE_ONLY = 1
 PATH_ONLY = 0o10000000
 AT_FDCWD = -100
 AT_EMPTY_PATH = 0x1000
+# The struct open_how of openat2: the flags, the mode and the rules of the path, and the rule that makes the directory
+# the root of the path.
+OPEN_HOW = struct.Struct("=3Q")
+RESOLVE_IN_ROOT = 0x10
+# The number that a call of a different architecture has for judge(), and the first number of the x32 calls of x86_64,
+# which have the same architecture and other numbers.
+FOREIGN = -1
+X32_CALLS = 0x40000000
 
 
 class Shape(Value):
@@ -212,8 +225,8 @@ def filter_program(architecture: Architecture, more: Iterable[int] = ()) -> byte
 
     The program lets each call of a different architecture go through.  For open and openat, it lets a write-only
     open with no O_PATH go through.  It stops each other call of the calls with RETURN_NOTIFY, and lets each other
-    call go through.  With numbers of `more` calls, it stops these too, and each open.  Complexity: linear in the
-    number of traced calls.
+    call go through.  With numbers of `more` calls, it stops these too, each open, and each call of a different
+    architecture or of x32.  Complexity: linear in the number of traced calls.
     """
     more = frozenset(more)
     calls = architecture.calls
@@ -223,9 +236,10 @@ def filter_program(architecture: Architecture, more: Iterable[int] = ()) -> byte
     # until the end.
     code: list[tuple[int, str | int, str | int, int]] = [
         (BPF_LOAD_WORD, 0, 0, DATA_ARCHITECTURE),
-        (BPF_JUMP_EQUAL, 0, "allow", architecture.audit),
+        (BPF_JUMP_EQUAL, 0, "notify" if more else "allow", architecture.audit),
         (BPF_LOAD_WORD, 0, 0, DATA_NUMBER),
     ]
+    code += [(BPF_JUMP_NOT_LESS, "notify", 0, X32_CALLS)] if more else []
     code += [(BPF_JUMP_EQUAL, f"flags {number}", 0, number) for number in filtered]
     code += [(BPF_JUMP_EQUAL, "notify", 0, number) for number in plain]
     code.append((BPF_RETURN, 0, 0, RETURN_ALLOW))
@@ -439,7 +453,9 @@ class Tracer:
                 return
             raise
         self.stops += 1
-        ident, pid, _, number = struct.unpack_from("=QIIi", request)
+        ident, pid, _, named, audit = struct.unpack_from("=QIIiI", request)
+        # The same number names a different call on a different architecture.
+        number = named if audit == self.architecture.audit else FOREIGN
         arguments = struct.unpack_from("=6Q", request, NOTIF_DATA + DATA_ARGUMENTS)
         error = 0
         try:
@@ -480,30 +496,68 @@ class Tracer:
         return True
 
     def keep(self, kind: str, path: str, pid: int) -> None:
-        """Record the first stop of a kind and a path, with the signature of the path before the call.
+        """Record the first stop of a kind and a path, and for an exec of a script also its interpreter.
 
-        A path in a runtime root gives its real path too, when a link leads the task `pid` out of the runtime roots.  A
+        Complexity: that of note(), and one read of the file for an exec.
+        """
+        real = self.note(kind, path, pid)
+        for _ in range(readset.SCRIPT_LIMIT if kind == readset.EXEC else 0):
+            named = readset.interpreter_of(real)
+            if named is None:
+                return
+            here = "" if named.startswith("/") else self.link(f"/proc/{pid}/cwd") or ""
+            real = self.note(kind, os.path.join(here, named), pid)
+
+    def note(self, kind: str, path: str, pid: int) -> str:
+        """Record the first stop of a kind and a path, with the state of the path before the call, and return its file.
+
+        A path in a runtime root gives its real path too, when a link leads the task `pid` out of the runtime roots.  It
+        also gives each link and each folder outside them on the way, because the real path does not tell them.  A
         removed file, and a file with no name, have no path.  Complexity: one signature of a new path, and one readlink
         of each part of a path in a runtime root.
         """
         real = path
         if readset.is_runtime(path, self.roots):
             self.events[kind, path] = readset.NOT_MEASURED
-            real = self.real_path(path, pid)
+            links, real, crossed = self.way(path, pid)
+            for each, parts in ((readset.LINK, links), (readset.PROBE, crossed)):
+                for part in parts:
+                    if (each, part) not in self.events and not readset.is_runtime(part, self.roots):
+                        self.events[each, part] = readset.state_of(each, part)
             if readset.is_runtime(real, self.roots) or real.endswith(REMOVED):
-                return
+                return real
         if (kind, real) not in self.events:
             self.events[kind, real] = readset.state_of(kind, real)
+        return real
 
-    def real_path(self, path: str, pid: int) -> str:
-        """Return the real path of a path of the task `pid`, whose /proc/self is not that of the launcher."""
-        return readset.follow(path, {link: f"{readset.LINK_SIGNATURE}{pid}" for link in OWN_LINKS})[1]
+    def way(self, path: str, pid: int) -> tuple[list[str], str, list[str]]:
+        """Return the readset.follow() of a path of the task `pid`, whose /proc/self is not that of the launcher."""
+        return readset.follow(path, {link: f"{readset.LINK_SIGNATURE}{pid}" for link in OWN_LINKS})
 
     def flags_of(self, pid: int, shape: Shape, arguments: Sequence[int]) -> int:
-        """Return the flags of one stopped call, or 0 for a call with none."""
+        """Return the flags of one stopped call, or 0 for a call with none.
+
+        Raises:
+            OSError: If the call takes a folder of the test as the root of its path (RESOLVE_IN_ROOT), so the path of
+                the launcher is a different one
+        """
         if shape.in_memory:
-            return int.from_bytes(self.memory(pid, arguments[shape.flags], 8) or bytes(8), "little")
+            how = self.memory(pid, arguments[shape.flags], OPEN_HOW.size) or b""
+            if len(how) < OPEN_HOW.size:
+                self.miss(arguments[shape.flags])
+                return 0
+            flags, _, resolve = OPEN_HOW.unpack(how)
+            if resolve & RESOLVE_IN_ROOT:
+                raise OSError(errno.ENOTSUP, "the root of the path is a folder of the test")
+            return int(flags)
         return arguments[shape.flags] if shape.flags >= 0 else 0
+
+    def miss(self, address: int) -> None:
+        """Do what a text or the flags at an address that the launcher cannot read ask for: here nothing.
+
+        The kernel refuses such a call too, as long as the memory is not secret (memfd_secret), so the call reads
+        nothing.
+        """
 
     def path_of(self, pid: int, shape: Shape, arguments: Sequence[int], flags: int) -> str | None:
         """Return the absolute path of one stopped call, or None for a call that names no path.
@@ -516,8 +570,13 @@ class Tracer:
             return self.link(f"/proc/{pid}/fd/{directory}")
         raw = self.text(pid, arguments[shape.path])
         if not raw:
-            is_descriptor = raw is not None and shape.kind == readset.EXEC and flags & AT_EMPTY_PATH
+            # The bit has a different meaning in the flags of an open.
+            is_descriptor = raw is not None and shape.kind != readset.READ and flags & AT_EMPTY_PATH
             return self.link(f"/proc/{pid}/fd/{directory}") if is_descriptor else None
+        return self.absolute(pid, directory, raw)
+
+    def absolute(self, pid: int, directory: int, raw: bytes) -> str | None:
+        """Return the absolute path of a path of a task, which starts at a descriptor or at AT_FDCWD, or None."""
         path = os.fsdecode(raw)
         if path.startswith("/"):
             return path
@@ -574,6 +633,7 @@ class Tracer:
         while size < PATH_LIMIT:
             chunk = self.memory(pid, address + size, PAGE - (address + size) % PAGE)
             if chunk is None:
+                self.miss(address)
                 return None
             end = chunk.find(b"\0")
             if end >= 0:
@@ -596,4 +656,5 @@ def make_tracer(roots: Sequence[str], is_far: bool = False) -> Tracer | None:
         return None if architecture is None else Tracer(architecture, roots)
     from assay.loop import far_guard
 
-    return far_guard.FarTracer(architecture, roots, far_guard.CALLS[os.uname().machine])
+    machine = os.uname().machine
+    return far_guard.FarTracer(architecture, roots, far_guard.CALLS[machine], far_guard.REFUSED[machine])

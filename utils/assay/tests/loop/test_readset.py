@@ -163,18 +163,29 @@ def link_cases(expect: testing.Expect) -> None:
         file.symlink_to(root / "folder" / "file.txt")
         gone.symlink_to("absent")
         turn.symlink_to("turn")
-        for label, path, links in (
-            ("a path with no link", target, []),
-            ("a link to a directory on the way", folder / "file.txt", [folder]),
-            ("a link to a path with a link", file, [file, folder]),
-            ("a link with a target that is not there", gone, [gone]),
-            ("a parent of a linked directory", folder / ".." / "folder" / "file.txt", [folder, folder]),
+        for label, path, links, folders in (
+            ("a path with no link", target, [], []),
+            ("a link to a directory on the way", folder / "file.txt", [folder], []),
+            ("a link to a path with a link", file, [file, folder], []),
+            ("a link with a target that is not there", gone, [gone], []),
+            ("a parent of a linked folder", folder / ".." / "folder" / "file.txt", [folder, folder], [root / "real"]),
         ):
-            found, real = readset.follow(str(path), {})
+            found, real, crossed = readset.follow(str(path), {})
             expect(
-                f"follow() follows {label}: {found} to {real}",
-                found == [str(link) for link in links] and real == os.path.realpath(path),
+                f"follow() follows {label}: {found} to {real} through {crossed}",
+                found == [str(link) for link in links]
+                and real == os.path.realpath(path)
+                and crossed == [str(each) for each in folders],
             )
+        for head, interpreter in (
+            (b"#!/bin/own -x\nexit\n", "/bin/own"),
+            (b"#! own", "own"),
+            (b"#!\n", None),
+            (b"one\n", None),
+        ):
+            target.write_bytes(head)
+            expect(f"interpreter_of() reads {head!r}", readset.interpreter_of(str(target)) == interpreter)
+        expect("a folder has no interpreter", readset.interpreter_of(str(root)) is None)
         expect("follow() ends for a link to itself", len(readset.follow(str(turn), {})[0]) == readset.LINK_LIMIT)
         events = {
             (readset.READ, str(file)): readset.signature(str(file)),

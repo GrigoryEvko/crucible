@@ -19,7 +19,7 @@ from assay.core import cache, meter, testing
 from assay.core import report as check_report
 from assay.loop import far_guard, farm, readset, tracer
 from assay.loop import teststep as test_launcher
-from assay.tests.loop.test_tracer import Planted
+from assay.tests.loop.test_tracer import Planted, run_filter
 
 # Each call that changes a path, as a line of Python.  The line has the names `there`, an existing file, `folder`, an
 # empty folder, `gone`, a path with no file, and `own`, a file of the TMPDIR.
@@ -44,7 +44,14 @@ CHANGES = (
     "os.utime(there, (1, 1))",
     "os.setxattr(there, 'user.name', b'value')",
     "os.chdir(folder) or open('../there', 'w')",
-    "os.symlink(there, own + '.way') or open(own + '.way', 'w')",
+    "open(way(there), 'w')",
+    "call('creat', way(there), 0o600)",
+    "os.truncate(way(there), 0)",
+    "os.chmod(way(there), 0o600)",
+    "os.utime(way(there), (1, 1))",
+    "os.setxattr(way(there), 'user.name', b'value')",
+    "call('linkat', -100, way(there), -100, own + '.hard', 0x400)",
+    "socket.socket(socket.AF_UNIX).bind(gone)",
 )
 # Calls that change nothing, each with its error on a host with no guard.
 HARMLESS = (
@@ -53,12 +60,38 @@ HARMLESS = (
     ("open(gone + '/below', 'w')", errno.ENOENT),
     ("os.open(there, os.O_WRONLY | os.O_CREAT | os.O_EXCL)", errno.EEXIST),
     ("os.symlink('any', there)", errno.EEXIST),
+    ("os.rename(gone, there)", errno.ENOENT),
+)
+# Calls that give a test a way to files that no path tells.
+REFUSED = (
+    "call('syscall', 425, 1, 0)",
+    "call('mount', '/', folder, '', 4096, 0)",
+    "call('chroot', folder)",
+)
+# Calls that ask for a path with no file, each one with no other call for it.
+ASKED = (
+    "os.stat(gone)",
+    "call('statfs', gone, space)",
+    "os.getxattr(gone, 'user.name')",
+    "os.listxattr(gone)",
+    "call('inotify_add_watch', call('inotify_init'), gone, 2)",
+    "call('name_to_handle_at', -100, gone, space, space, 0)",
+    "socket.socket(socket.AF_UNIX).connect(gone)",
 )
 # The program of the calls.  It prints the error of each line, or 0.
 PROGRAM = """
-import os, sys, tempfile
+import ctypes, os, socket, sys, tempfile
 base, lines = sys.argv[1], sys.argv[2:]
 there, folder, gone = (os.path.join(base, name) for name in ('there', 'folder', 'gone'))
+library, space = ctypes.CDLL(None, use_errno=True), ctypes.create_string_buffer(4096)
+def call(name, *words):
+    found = getattr(library, name)(*(os.fsencode(word) if isinstance(word, str) else word for word in words))
+    if found < 0:
+        raise OSError(ctypes.get_errno(), name)
+    return found
+def way(path):
+    os.symlink(path, own + '.way')
+    return own + '.way'
 for line in lines:
     own = tempfile.mkstemp()[1]
     os.chdir('/')
@@ -111,11 +144,34 @@ def table_cases(expect: testing.Expect) -> None:
     """Hold the names of the far host and the filter of each architecture."""
     expect("the launcher knows the variable of the far host", meter.FAR_TREE_ENV == farm.FAR_ENV)
     for machine, architecture in tracer.ARCHITECTURES.items():
-        calls = far_guard.CALLS[machine]
-        program = tracer.filter_program(architecture, calls)
+        calls, refused = far_guard.CALLS[machine], far_guard.REFUSED[machine]
+        program = tracer.filter_program(architecture, refused.union(calls))
         # A jump of the filter skips at most 255 instructions, and struct.pack() refuses a longer one.
-        is_apart = not calls.keys() & architecture.calls.keys()
+        is_apart = not calls.keys() & (architecture.calls.keys() | refused)
         expect(f"{machine}: the guard adds {len(calls)} calls to those of the trace", bool(program) and is_apart)
+        numbers = [*calls, *refused, *architecture.calls, tracer.X32_CALLS, tracer.X32_CALLS + 2]
+        is_stopped = all(run_filter(program, number, architecture.audit) == tracer.RETURN_NOTIFY for number in numbers)
+        is_foreign = run_filter(program, 1000, architecture.audit ^ 1) == tracer.RETURN_NOTIFY
+        is_free = run_filter(program, 1000, architecture.audit) == tracer.RETURN_ALLOW
+        expect(
+            f"{machine}: the filter stops each of these calls, and each call of x32 and of a different architecture",
+            is_stopped and is_foreign and is_free,
+        )
+        owner = far_guard.FarTracer(architecture, (), calls, refused)
+        errors = []
+        for number in (tracer.FOREIGN, tracer.X32_CALLS, *refused):
+            owner.is_complete = True
+            errors.append((owner.judge(0, 0, number, (0,) * 6), owner.is_complete))
+        expect(f"{machine}: the guard refuses the calls with no path", set(errors) == {(errno.EPERM, False)})
+        try:
+            is_missed = owner.text(os.getpid(), 1) is None
+        except OSError:
+            is_missed = False
+        plain = tracer.Tracer(architecture, ())
+        expect(
+            f"{machine}: the guard goes on with no text that it cannot read, and the trace of a run here does",
+            not is_missed and owner.text(os.getpid(), 0) is None and plain.text(os.getpid(), 1) is None,
+        )
     kinds = {
         os.O_RDONLY: "",
         os.O_WRONLY: far_guard.ALTER,
@@ -150,6 +206,15 @@ def change_cases(expect: testing.Expect, guarded: Guarded) -> None:
 
 def probe_cases(expect: testing.Expect, guarded: Guarded) -> None:
     """Hold the entry of each path that a test only asks for, and the refusal of a call with no readable path."""
+    for number, line in enumerate(ASKED):
+        errors, found = guarded.errors(f"test_asked_{number}", [line])
+        key = (readset.PROBE, str(guarded.base / "gone"), readset.ABSENT)
+        is_kept = found is not None and key in {(entry.kind, entry.path, entry.end) for entry in found.key_parts()}
+        expect(f"the list has the path of {line}: {errors}", errors == [errno.ENOENT] and is_kept)
+    for number, line in enumerate(REFUSED):
+        errors, found = guarded.errors(f"test_refused_{number}", [line])
+        is_refused = errors == [errno.EPERM] and found is not None and not found.is_settled
+        expect(f"the guard refuses {line}, and the list is not settled: {errors}", is_refused)
     (guarded.base / "way").symlink_to("there")
     lines = ["os.stat(there)", "os.access(gone, os.R_OK)", "os.stat(folder)", "os.readlink(base + '/way')"]
     errors, found = guarded.errors("test_probes", lines)

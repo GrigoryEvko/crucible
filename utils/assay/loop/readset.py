@@ -22,7 +22,8 @@ Classes of a read
         not stat such a path, because /proc/self of the launcher is not
         /proc/self of the test.  A path in a runtime root can lead out of it
         through a link, such as a link in the TMPDIR or /proc/self/fd/3.  The
-        real path then counts too, and the tracer finds it at the stop.
+        real path then counts too, with each link and each folder on the way
+        that stands in no runtime root.  The tracer finds them at the stop.
       * A path with a device, a socket or a pipe at the end of the run is a
         fact.  Such a file is not a regular file and not a directory.
       * A path with no file at its first stop and a file at the end of the run
@@ -48,6 +49,11 @@ Classes of a read
         would change no key part.  This holds also for a directory that the
         test opens or enters, and for a link with a target that is not there.
         A link in a runtime root is no key part.
+      * Each folder that a path leaves through ".." is a key part of the kind
+        probe.  The real path does not hold it, and the kernel does not find
+        the path without it.
+      * The exec of a script gives an entry for its interpreter too, because
+        the kernel opens that file itself (interpreter_of()).
 
 Signature
     signature() gives the state of a path in one word.  A regular file gives
@@ -67,7 +73,7 @@ Record
     The cost record of the test (assay.core.record) is in the same directory.
     The read set is text in UTF-8 with surrogate escapes.  Its lines are, in
     this sequence:
-        crucible-read-set 3
+        crucible-read-set 4
         version HEX
         status INTEGER
         settled yes|no
@@ -117,7 +123,7 @@ if TYPE_CHECKING:
 
 # The suffix and the first line of a read set (the record).
 SUFFIX = ".test.reads"
-FORMAT = "crucible-read-set 3"
+FORMAT = "crucible-read-set 4"
 # The kinds of an entry.
 READ = "read"
 EXEC = "exec"
@@ -145,6 +151,11 @@ OTHER_SIGNATURE = "o:"
 EXECUTABLE_SIGNATURE = ":x"
 # The most links on the way to one path, as in the kernel (follow()).
 LINK_LIMIT = 40
+# The first bytes of a script, the length of the part that the kernel reads, and the most interpreters that it opens for
+# one exec, because an interpreter can be a script too (interpreter_of()).
+SCRIPT_MARK = b"#!"
+SCRIPT_HEAD = 256
+SCRIPT_LIMIT = 5
 # The runtime roots of each host (the classes of a read).
 RUNTIME_ROOTS = ("/proc", "/sys", "/dev", "/run", "/tmp", "/var/tmp")
 TMPDIR = "TMPDIR"
@@ -267,11 +278,12 @@ def state_of(kind: str, path: str) -> str:
     return link_signature(path) if kind == LINK else signature(path, kind == PROBE)
 
 
-def follow(path: str, known: dict[str, str]) -> tuple[list[str], str]:
-    """Return each symbolic link that the kernel follows on the way to an absolute path, and the real path.
+def follow(path: str, known: dict[str, str]) -> tuple[list[str], str, list[str]]:
+    """Return each symbolic link that the kernel follows on the way to an absolute path, the real path and the folders.
 
     The path of a link holds no other link.  The function follows the links as the kernel does, also when the last
-    target is not there.
+    target is not there.  The folders are the ones that the way leaves through "..".  The real path does not hold such
+    a folder, and the kernel fails when it is not there.
 
     Args:
         path: The absolute path
@@ -280,6 +292,7 @@ def follow(path: str, known: dict[str, str]) -> tuple[list[str], str]:
     Complexity: one readlink of each part of the path that `known` does not hold.
     """
     links: list[str] = []
+    crossed: list[str] = []
     current = "/"
     pending = list(reversed(path.split("/")))
     while pending and len(links) < LINK_LIMIT:
@@ -287,6 +300,7 @@ def follow(path: str, known: dict[str, str]) -> tuple[list[str], str]:
         if name in ("", "."):
             continue
         if name == "..":
+            crossed.append(current)
             current = os.path.dirname(current)
             continue
         here = os.path.join(current, name)
@@ -300,7 +314,23 @@ def follow(path: str, known: dict[str, str]) -> tuple[list[str], str]:
         if target.startswith("/"):
             current = "/"
         pending += reversed(target.split("/"))
-    return links, os.path.join(current, *reversed(pending))
+    return links, os.path.join(current, *reversed(pending)), crossed
+
+
+def interpreter_of(path: str) -> str | None:
+    """Return the interpreter that the first line of a script names, or None for each other file.
+
+    The kernel opens the interpreter itself, in the exec of the script.  Complexity: one stat, and one read of a file.
+    """
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return None
+        with open(path, "rb") as handle:
+            head = handle.read(SCRIPT_HEAD)
+    except OSError, ValueError:
+        return None
+    words = head.partition(b"\n")[0].removeprefix(SCRIPT_MARK).split(None, 1) if head.startswith(SCRIPT_MARK) else []
+    return os.fsdecode(words[0]) if words else None
 
 
 def is_runtime(path: str, roots: Sequence[str]) -> bool:
@@ -346,11 +376,19 @@ def classify(events: Mapping[tuple[str, str], str], roots: Sequence[str]) -> tup
         kind = stopped
         if is_runtime(path, roots):
             entry = Entry(kind, FACT, first, NOT_MEASURED, path)
+        elif kind == LINK:
+            end = link_signature(path)
+            entry = Entry(LINK, FACT if (first == ABSENT) != (end == ABSENT) else KEY, first, end, path)
+            is_settled = is_settled and (entry.role == FACT or first == end)
         else:
-            links, resolved = follow(path, known)
+            links, resolved, crossed = follow(path, known)
             for link in links:
                 if not is_runtime(link, roots):
-                    found[LINK, link] = Entry(LINK, KEY, known[link], known[link], link)
+                    found.setdefault((LINK, link), Entry(LINK, KEY, known[link], known[link], link))
+            for folder in crossed:
+                if (PROBE, folder) not in found and not is_runtime(folder, roots):
+                    state = signature(folder, is_probe=True)
+                    found[PROBE, folder] = Entry(PROBE, KEY, state, state, folder)
             end = state_of(kind, resolved)
             is_directory = end.startswith(DIRECTORY_SIGNATURE)
             if kind == READ and is_directory:

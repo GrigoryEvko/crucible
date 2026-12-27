@@ -34,7 +34,7 @@ DATA = struct.Struct("=iIQ6Q")
 def run_filter(program: bytes, number: int, architecture: int, arguments: tuple[int, ...] = (0,) * 6) -> int:
     """Run a filter program on the seccomp data of one call, and return its result.
 
-    The interpreter knows the five codes of tracer.filter_program().  Complexity: linear in the length of the program.
+    The interpreter knows the six codes of tracer.filter_program().  Complexity: linear in the length of the program.
 
     Raises:
         ValueError: If the program holds a code that the interpreter does not know, or ends with no return
@@ -48,6 +48,8 @@ def run_filter(program: bytes, number: int, architecture: int, arguments: tuple[
             accumulator = int.from_bytes(data[constant : constant + 4], "little")
         elif code == tracer.BPF_JUMP_EQUAL:
             index += true if accumulator == constant else false
+        elif code == tracer.BPF_JUMP_NOT_LESS:
+            index += true if accumulator >= constant else false
         elif code == tracer.BPF_JUMP_SET:
             index += true if accumulator & constant else false
         elif code == tracer.BPF_AND:
@@ -164,6 +166,46 @@ def link_cases(expect: testing.Expect, planted: Planted) -> None:
     )
 
 
+def hidden_cases(expect: testing.Expect, planted: Planted) -> None:
+    """Hold the parts of a path that its real path does not tell, and the interpreter that the kernel opens itself."""
+    data = Path(os.path.realpath(planted.data))
+    current, part, script, own_sh = (data / name for name in ("current", "part", "run.sh", "own-sh"))
+    (data / "hidden.txt").write_text("hidden\n")
+    (data / "other.txt").write_text("other\n")
+    ways = (
+        ("a link of the build behind a link in a runtime root", readset.LINK, current, 'read -r line < "$own/way"'),
+        ("a folder before two dots", readset.PROBE, part, 'read -r line < "$PWD/part/../hidden.txt"'),
+        ("a folder before two dots in a link", readset.PROBE, part, 'read -r line < "$own/dots"'),
+        ("the interpreter of a script", readset.EXEC, own_sh, '"$PWD/run.sh"'),
+    )
+    for number, (label, kind, path, line) in enumerate(ways):
+        part.mkdir()
+        current.symlink_to("hidden.txt")
+        shutil.copyfile(planted.shell, own_sh)
+        script.write_text(f"#!{own_sh}\nexit 0\n")
+        for file in (own_sh, script):
+            file.chmod(0o755)
+        name = f"test_hidden_{number}"
+        status = planted.launch(
+            planted.program(name),
+            f"""
+            cd "${{0%/*}}/../data" && own=$(mktemp -d) || exit 1
+            ln -s "$PWD/current" "$own/way" && ln -s "$PWD/part/../hidden.txt" "$own/dots" || exit 2
+            {line} || exit 3
+            rm -r "$own"
+            """,
+        )
+        found = planted.read_set(name)
+        is_kept = (kind, str(path)) in keys_of(found) and found is not None and found.is_settled and found.is_current()
+        part.rmdir()
+        current.unlink()
+        current.symlink_to("other.txt")
+        own_sh.write_text("")
+        is_stale = found is not None and not found.is_current()
+        expect(f"{label} is a key part, and its change makes the test run again", not status and is_kept and is_stale)
+        current.unlink()
+
+
 def trace_cases(expect: testing.Expect) -> None:
     """Check the read sets of the planted programs (the trace, the calls).
 
@@ -254,6 +296,7 @@ def trace_cases(expect: testing.Expect) -> None:
         )
 
         link_cases(expect, planted)
+        hidden_cases(expect, planted)
         python = shlex.quote(sys.executable)
         closed = planted.program("test_no_dump")
         code = "import ctypes, sys; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0); open(sys.argv[1]).close()"
