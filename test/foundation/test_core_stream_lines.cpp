@@ -265,14 +265,16 @@ void expect_the_steps(Lines& lines, typename Lines::CountedSpan counted, typenam
             slot = 0;
         }
         // The number goes in by the cell of the counted span, and it comes back by the cell of the
-        // plain one.
+        // plain one.  A span that needs a look gives no cell and no line, also when its line is short.
+        bool const is_look_due = counted.is_done();
         std::uint64_t written = 0;
-        for (auto const cell : counted.take_cell()) {
-            CRUCIBLE_TEST_ASSERT(kTest, counted.line_of_the_last_cell() == line);
+        for (auto const [cell, line_of_cell] : counted.take_cell()) {
+            CRUCIBLE_TEST_ASSERT(kTest, line_of_cell == line);
             lines.store_item(cell, item_of<T>(100 + slot));
             ++written;
         }
-        if (written == 0) lines.store_item(counted.take_cell_after_a_look(free), item_of<T>(100 + slot));
+        CRUCIBLE_TEST_ASSERT(kTest, written == (is_look_due ? 0U : 1U));
+        if (is_look_due) lines.store_item(counted.take_cell_after_a_look(free), item_of<T>(100 + slot));
         room = Room::known;
         for (auto const cell : Lines::Span::over(line, slot, slot + 1).take_cell()) {
             CRUCIBLE_TEST_ASSERT(kTest, number_of(lines.load_item(cell)) == 100 + slot);

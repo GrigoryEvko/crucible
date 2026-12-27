@@ -129,12 +129,13 @@ using OnceMoreHandle = decltype(std::declval<TwiceHandle>().send(std::declval<It
 struct WireTag final {};
 struct WireScope final {};
 
+template <class Tag>
 [[nodiscard]] auto wire_root() noexcept {
     return ::foundation::permissions::mint_permission_root<
-        ::fixy::concurrent::channel_tag::Whole<::fixy::concurrent::ChannelForm::wire, WireTag>>();
+        ::fixy::concurrent::channel_tag::Whole<::fixy::concurrent::ChannelForm::wire, Tag>>();
 }
 
-using Wire = ::fixy::concurrent::channel_t<Item, 64, decltype(wire_root())>;
+using Wire = ::fixy::concurrent::channel_t<Item, 64, decltype(wire_root<WireTag>())>;
 
 using WireProducer = ::fixy::concurrent::ProducerHandle<Wire, WireScope>;
 using WireConsumer = ::fixy::concurrent::ConsumerHandle<Wire, WireScope>;
@@ -169,6 +170,18 @@ using ReceiveSeat = WireSeat<::fixy::channels::Direction::Consumer, WireConsumer
 // send before stored one of the two words of the position.  A core forwards no
 // store into a wider load, so the move must load the two words one by one.
 [[gnu::used]] WireProducer move_a_producer_end(WireProducer& end) noexcept { return std::move(end); }
+
+// The same move over a stream wire whose push steps its cursor alone.  The two
+// words of its position have two types, so that GCC does not join them in a
+// vector register (CountedSpan of foundation/core/StreamLines.h).  A push of one
+// item stores the item, the count of its line and the cursor, and no fourth word.
+struct[[= ::fixy::concurrent::item_stream{}]] StreamTag final {};
+
+using StreamWire = ::fixy::concurrent::channel_t<Item, 1024, decltype(wire_root<StreamTag>())>;
+using StreamProducer = ::fixy::concurrent::ProducerHandle<StreamWire, WireScope>;
+
+[[gnu::used]] StreamProducer move_a_stream_end(StreamProducer& end) noexcept { return std::move(end); }
+[[gnu::used]] bool push_to_a_stream(StreamProducer& end, Item item) noexcept { return end.try_push(item); }
 
 // The control of the vector load: a copy of two words with no such rule is one
 // load of the two, and the check must find that load.

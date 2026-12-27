@@ -94,6 +94,15 @@ Steps over a wire
     of both words would wait for that store.  The hot part must hold no load of a
     vector register.  The control copy_two_words copies two words with no such
     rule, and its hot part must hold one.
+    move_a_stream_end moves an end of a stream wire whose push steps its cursor
+    alone (CountedSpan of foundation/core/StreamLines.h), and the same rule holds.
+    Only at the level of the host does GCC join the two words of such a position
+    when they have one type, so a build for x86-64-v3 cannot see that defect.
+    push_to_a_stream pushes one item to that wire.  Its shortest path from its
+    start to a ret, which needs no look at the room, must hold three stores: the
+    item, the count of its line and the cursor.  A fourth store sets back the rate
+    of a stream of single pushes (the stores of a push of
+    fixy/concurrent/StreamRing.h).
 
 Verdict
     send_on_a_local_handle must have at least one steady loop, and no refusal
@@ -109,8 +118,8 @@ Verdict
     move_through_two_names holds one: the control shows that the check sees
     the guard.  The steady loop of send_in_caller_memory holds no more holder
     compares than the steady loop of send_on_a_local_handle, which holds at
-    least one.  The two loops over a wire and the move of a producer end keep
-    their rules (the steps over a wire).  Exit 0 when each rule holds.  Exit 1
+    least one.  The two loops over a wire, the two moves of a producer end and
+    the push keep their rules (the steps over a wire).  Exit 0 when each rule holds.  Exit 1
     when one does not hold, the probe does not compile or the build is one that
     the check refuses, and 2 on a usage error.  Complexity: one compile, one disassembly, and a walk linear
     in the edges of each loop and in the instructions of the functions of the
@@ -121,6 +130,7 @@ from __future__ import annotations
 
 import sys
 import tempfile
+from collections import deque
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -135,6 +145,10 @@ GUARD_CONTROL = "move_through_two_names"
 WIRE_SEND_FORM = "send_to_a_wire"
 WIRE_RECEIVE_FORM = "receive_from_a_wire"
 PRODUCER_MOVE_FORM = "move_a_producer_end"
+STREAM_MOVE_FORM = "move_a_stream_end"
+STREAM_PUSH_FORM = "push_to_a_stream"
+# The stores of a push that steps its cursor alone: the item, the count of its line and the cursor.
+STREAM_PUSH_STORES = 3
 VECTOR_CONTROL = "copy_two_words"
 # The first letters of the names of the vector registers (the steps over a wire).
 VECTOR_REGISTERS = ("xmm", "ymm", "zmm")
@@ -386,12 +400,40 @@ def hot_vector_loads(code) -> list[str]:
     ]
 
 
+def stores_of_the_shortest_path(code) -> list[str]:
+    """Return each store on the shortest path of the hot part from the start of a function to a ret.
+
+    A push of a register is no such store, because a build with a frame pointer has one in each function.
+    Complexity: linear in the edges of the hot part times the length of the path.
+    """
+    from assay.guard.engines.elf import codegen_shapes as shapes
+    from assay.readers import objdump
+
+    flow = shapes.flow_of(code)
+    successors = hot_successors(flow.successors)
+    paths, seen = deque([((0, 0),)]), {(0, 0)}
+    while paths:
+        path = paths.popleft()
+        if flow.parts[0][path[-1][1]].mnemonic == "ret":
+            items = [flow.parts[0][place[1]] for place in path]
+            return [item.shown for item in items if item.mnemonic not in ("cmp", "test")
+                    and item.operands and isinstance(item.operands[0], objdump.Memory)]
+        following = [target for target in successors[path[-1]] if target not in seen]
+        seen.update(following)
+        paths.extend((*path, target) for target in following)
+    return []
+
+
 def wire_problems(codes: Mapping[str, object]) -> list[str]:
-    """Return the problems of the two steps over a wire (the steps over a wire)."""
-    problems = [f"{PRODUCER_MOVE_FORM}: the move loads two words at one time: {item}"
-                for item in hot_vector_loads(codes[PRODUCER_MOVE_FORM])]
+    """Return the problems of the steps over a wire (the steps over a wire)."""
+    problems = [f"{name}: the move loads two words at one time: {item}"
+                for name in (PRODUCER_MOVE_FORM, STREAM_MOVE_FORM) for item in hot_vector_loads(codes[name])]
     if not hot_vector_loads(codes[VECTOR_CONTROL]):
         problems.append(f"{VECTOR_CONTROL} holds no vector load, so the check does not see one")
+    stores = stores_of_the_shortest_path(codes[STREAM_PUSH_FORM])
+    if len(stores) != STREAM_PUSH_STORES:
+        problems.append(f"{STREAM_PUSH_FORM}: the shortest path holds {len(stores)} stores and not "
+                        f"{STREAM_PUSH_STORES}: {', '.join(stores)}")
     sent, received = holder_compares(codes[WIRE_SEND_FORM]), holder_compares(codes[WIRE_RECEIVE_FORM])
     if sent == 0:
         problems.append(f"{WIRE_SEND_FORM} holds no holder compare, so the check does not see the holder check")
@@ -411,10 +453,11 @@ def hot_address_compares(code) -> list[str]:
 
 
 def verdict(codes: Mapping[str, object]) -> list[str]:
-    """Return the problems of the ten functions of the probe (the verdict)."""
+    """Return the problems of the functions of the probe (the verdict)."""
     problems: list[str] = []
     for name in (LOCAL_FORM, PIN_FORM, CALLER_MEMORY_FORM, OUTSIDE_A_LOOP_FORM, IN_A_LOOP_FORM, GUARD_CONTROL,
-                 WIRE_SEND_FORM, WIRE_RECEIVE_FORM, PRODUCER_MOVE_FORM, VECTOR_CONTROL):
+                 WIRE_SEND_FORM, WIRE_RECEIVE_FORM, PRODUCER_MOVE_FORM, STREAM_MOVE_FORM, STREAM_PUSH_FORM,
+                 VECTOR_CONTROL):
         if name not in codes:
             problems.append(f"the object of {PROBE_UNIT} holds no function {name}")
     if problems:
@@ -485,8 +528,9 @@ def main(arguments: Sequence[str]) -> int:
           f"{CALLER_MEMORY_FORM} holds {holder_compares(codes[CALLER_MEMORY_FORM])} holder compare(s), and the loop "
           f"of {LOCAL_FORM} holds {holder_compares(codes[LOCAL_FORM])}.  A steady loop of {WIRE_RECEIVE_FORM} holds "
           f"{holder_compares(codes[WIRE_RECEIVE_FORM])} holder compare(s), and the loop of {WIRE_SEND_FORM} holds "
-          f"{holder_compares(codes[WIRE_SEND_FORM])}.  {PRODUCER_MOVE_FORM} holds no vector load, and the control "
-          f"{VECTOR_CONTROL} holds {len(hot_vector_loads(codes[VECTOR_CONTROL]))}.")
+          f"{holder_compares(codes[WIRE_SEND_FORM])}.  {PRODUCER_MOVE_FORM} and {STREAM_MOVE_FORM} hold no vector "
+          f"load, and the control {VECTOR_CONTROL} holds {len(hot_vector_loads(codes[VECTOR_CONTROL]))}.  The "
+          f"shortest path of {STREAM_PUSH_FORM} holds {STREAM_PUSH_STORES} stores.")
     return 0
 
 

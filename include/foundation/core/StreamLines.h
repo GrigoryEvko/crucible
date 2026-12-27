@@ -66,6 +66,7 @@
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/FreshCopy.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/MemoryRuns.h>
@@ -239,6 +240,12 @@ public:
         }
     };
 
+    // The place of one item and the place of its line.
+    struct CellInLine final {
+        CellPlace cell;
+        LinePlace line;
+    };
+
     // The slots of one line that a side of the ring can use with no look at the
     // other side: the cell of its cursor, and the end of the slots.  It is one
     // word, so a step is one add and one store, and a move of a side loads the
@@ -349,7 +356,7 @@ public:
             CRUCIBLE_PRE(slot >= 1 && slot <= line_items);
             std::uint64_t const place = line.bytes_ / sizeof(T) + slot;
             std::uint64_t const cursor = slot + free < line_items ? place << 32 | line_items : place;
-            return CountedSpan{cursor, static_cast<std::int64_t>(count - cursor)};
+            return CountedSpan{cursor, wrapping_narrow<std::int64_t>(count - cursor)};
         }
         // The place of the next cell, also of a short line.  The lines take less than 4 GB, so a
         // place fits into 32 bits.
@@ -373,23 +380,21 @@ public:
 
         // The items before the next one.
         [[nodiscard, gnu::always_inline]] constexpr std::uint64_t count() const noexcept {
-            return static_cast<std::uint64_t>(base_) + cursor_;
+            return wrapping_narrow<std::uint64_t>(base_) + cursor_;
         }
         // True when the next step needs a look at the room.
         [[nodiscard, gnu::always_inline]] constexpr bool is_done() const noexcept {
             return cursor_ % pitch_ == line_items;
         }
-        // The cell of the next item, with the step to the one after it, or no cell for a span that
-        // is done.
-        [[nodiscard, gnu::always_inline]] constexpr Option<CellPlace> take_cell() noexcept {
+        // The cell of the next item and its line, with the step to the item after it, or nothing for
+        // a span that is done.  So the cursor of a short line, which is no place, never gives a
+        // line.  The line comes from the cursor behind the item.  With the line of the cell, the
+        // two addresses share a shift, and the store of the item waits for it.
+        [[nodiscard, gnu::always_inline]] constexpr Option<CellInLine> take_cell() noexcept {
             if (is_done()) return none;
             CellPlace const cell{cursor_ * sizeof(T)};
             ++cursor_;
-            return Option<CellPlace>::some(cell);
-        }
-        // The line of the cell that the last take_cell gave.
-        [[nodiscard, gnu::always_inline]] constexpr LinePlace line_of_the_last_cell() const noexcept {
-            return LinePlace{cursor_ / pitch_ * pitch_ * sizeof(T)};
+            return Option<CellInLine>::some(CellInLine{cell, LinePlace{cursor_ / pitch_ * pitch_ * sizeof(T)}});
         }
         // The same step for a span that is done, after a look that found free slots in the ring, at
         // least one: the first cell of the next line, or the next cell of a short line.

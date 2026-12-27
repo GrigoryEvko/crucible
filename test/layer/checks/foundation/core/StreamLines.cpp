@@ -65,6 +65,22 @@ static_assert(sizeof(Lines::CountedSpan) == 2 * sizeof(std::uint64_t)
 static_assert(!std::is_trivially_copyable_v<Lines::CountedSpan> && !std::is_default_constructible_v<Lines::CountedSpan>
               && !std::is_constructible_v<Lines::CountedSpan, std::uint64_t, std::int64_t>);
 
+// A counted span that opens has a short line, whose cursor is no place.  It gives no cell and no
+// line before a look at the room.  A step gives the two together, and both lie in the ring.
+constexpr bool gives_a_line_only_with_a_cell() {
+    for (std::size_t start = 0; start < Lines::line_count * Lines::line_items; ++start) {
+        Lines::LinePlace const line = Lines::line_of(start);
+        std::uint64_t const slot = start % Lines::line_items + 1;
+        Lines::CountedSpan span = Lines::CountedSpan::behind(line, slot, start);
+        if (span.take_cell().is_some() || span.line() != line) return false;
+        static_cast<void>(span.take_cell_after_a_look(2 * Lines::line_items));
+        for (Lines::CellInLine const& step : span.take_cell())
+            if (step.line != (slot == Lines::line_items ? line.next() : line)) return false;
+    }
+    return true;
+}
+static_assert(gives_a_line_only_with_a_cell());
+
 // The next line lies at the address before, and the walk returns to its first line.
 constexpr bool walks_each_line_once() {
     Lines::LinePlace const first = Lines::line_of(0);

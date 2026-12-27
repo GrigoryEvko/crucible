@@ -206,7 +206,7 @@
 //     - Function that pushes one item for each call: 1.19 to 1.20 times.
 //     - Typed session: 1.03 to 1.05 times in a loop, and 1.07 to 1.11 times when each send is a
 //       call.
-//     - Loop with the position in registers: 0.93 to 1.00 times.
+//     - Loop with the position in registers: 0.92 to 1.00 times.
 //     - Consumer with four multiplies for each item: level.
 //     - Pushes of 16 and of 64 items: level, but 0.95 to 0.98 times in some rows with 512 and with
 //       3584 cells.
@@ -215,7 +215,8 @@
 //   0.92 to 0.94 times it.
 //
 //   The mean trip of an item by single pops is level, as an average over twelve kinds of a trip.
-//   By visits with the positions in memory it is 0.7 to 1.4 % longer.
+//   By visits with the positions in memory it is 0.7 to 1.4 % longer.  By visits with the positions
+//   in registers it is 1.1 % longer in one kind of a trip with 512 cells.
 //
 //   Two things make the loop in registers slower.  It has 14 instructions for each item and not
 //   13, because the count is a sum of two numbers.  And a full ring of 2048 cells ends in a line
@@ -223,7 +224,9 @@
 //
 //   One thread that fills a ring by single pushes and drains it by single pops needs 0.11 to
 //   0.18 ns more for each item with the positions in registers, and at most 0.15 ns more in
-//   memory.  A session in a loop needs 0.4 to 0.5 ns more there, and no measure shows the cause.
+//   memory.  One that fills it by batches of 16 items and drains it by visits needs 0.03 to 0.07
+//   ns more with the positions in registers, which is 4 to 9 %, and at most 0.08 ns more in memory.
+//   A session in a loop needs 0.4 to 0.5 ns more there, and no measure shows the cause.
 //   A session with one call for each send needs 0.4 to 0.8 ns less, and a mix of batches and
 //   single pushes 0.1 to 0.3 ns less.
 //
@@ -556,28 +559,24 @@ public:
     // position are two places.
     [[nodiscard]] CRUCIBLE_HOT bool try_push_proven(producer_proof const& /*proof*/, ProducerPosition& own,
                                                     T const& item) noexcept {
-        if (own.span_.is_done()) {
-            if constexpr (is_cursor_stepped_alone) {
-                return push_after_a_look_(own, item);
-            } else {
-                if (!refill_producer_(own)) return false;
-            }
-        }
-        // A refill that gives true leaves a free slot in the span.
-        for (CellPlace const cell : own.span_.take_cell()) {
-            // The span counts this item already.
-            std::uint64_t const count = own.span_.count();
-            if constexpr (is_cursor_stepped_alone) {
-                // The line comes from the cursor behind the item.  With the line of the cell, the two
-                // addresses share a shift, and the store of the item waits for it.
-                LinePlace const line = own.span_.line_of_the_last_cell();
+        // The span counts the item of a step already.
+        if constexpr (is_cursor_stepped_alone) {
+            if (own.span_.is_done()) return push_after_a_look_(own, item);
+            for (auto const [cell, line] : own.span_.take_cell()) {
+                std::uint64_t const count = own.span_.count();
                 lines_.store_item(cell, item);
                 lines_.publish(line, count);
-            } else {
+                return true;
+            }
+        } else {
+            // A refill that gives true leaves a free slot in the span.
+            if (own.span_.is_done() && !refill_producer_(own)) return false;
+            for (CellPlace const cell : own.span_.take_cell()) {
+                std::uint64_t const count = own.span_.count();
                 lines_.store_item(cell, item);
                 lines_.publish(cell, count);
+                return true;
             }
-            return true;
         }
         return false;
     }
