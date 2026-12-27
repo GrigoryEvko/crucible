@@ -1,13 +1,10 @@
 // Negative compile test.  This file must fail to compile.
 //
-// With more than one shard, each worker thread gets its own copy of the
-// body, so the body must be copyable.  The body here is move-only.
-// Without the copy check on the door, the call passes the door and fails
-// later, where the fan-out copies the body.  The regexes below name the
-// door and its failed conjunct, so they tell the two apart.
+// With more than one shard, each shard calls its own copy of the body, so the
+// body must copy.  The body here only moves.  So the call binds to the deleted
+// twin of the loop (UncopiedBody of fixy/concurrent/Spawn.h).
 //
-// Expected diagnostic: mint_parallel_for has no viable candidate, and the
-// note names the copy conjunct of CtxFitsParallelFor.
+// Expected diagnostic: the deleted twin of mint_parallel_for with its reason.
 
 #include <fixy/concurrent/Spawn.h>
 #include <foundation/permissions/Permission.h>

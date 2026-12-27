@@ -2487,6 +2487,24 @@ void mint_parallel_for(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudg
                        ::fixy::OwnedRegion<T, Whole, Brand>&& region, Reads<Inputs...> inputs,
                        Body body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
+// A body that holds no linear value and does not copy, such as one that owns a
+// HeapArray by value.  A loop calls copies of its body, so such a body binds to a
+// deleted twin of the loop, and the refusal gives its reason.  The twins of the
+// other loops below do the same.
+template <class Body>
+concept UncopiedBody = ::foundation::linear::HoldsNoLinearValue<Body> && (!std::is_copy_constructible_v<Body>);
+
+#define CRUCIBLE_UNCOPIED_BODY_REFUSAL                                                                               \
+    "the loop calls copies of its body, so the body must copy.  A capture of it does not copy, such as a HeapArray " \
+    "or a Box by value.  Give a run to the loop in reads() or in windows(), or capture a value that copies"
+
+template <std::size_t N, typename Ctx, typename Parts, typename T, typename Whole, typename Brand, typename... Inputs,
+          typename Body>
+    requires(N > 1) && UncopiedBody<Body>
+void mint_parallel_for(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
+                       ::fixy::OwnedRegion<T, Whole, Brand>&& region, Reads<Inputs...> inputs,
+                       Body body) = delete(CRUCIBLE_UNCOPIED_BODY_REFUSAL);
+
 // The loop over a region cut into a count of shards at run time: shard s
 // holds the elements [shard_start(n, shards, s), shard_start(n, shards,
 // s + 1)), and its body gets the run of the shard and its ShardSpot, beside
@@ -2531,6 +2549,12 @@ void mint_parallel_for_n(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBu
                          ::fixy::OwnedRegion<T, Whole, Brand>&& region, ShardCount shards, Reads<Inputs...> inputs,
                          Body body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
+template <typename Ctx, typename Parts, typename T, typename Whole, typename Brand, typename... Inputs, typename Body>
+    requires UncopiedBody<Body>
+void mint_parallel_for_n(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
+                         ::fixy::OwnedRegion<T, Whole, Brand>&& region, ShardCount shards, Reads<Inputs...> inputs,
+                         Body body) = delete(CRUCIBLE_UNCOPIED_BODY_REFUSAL);
+
 // The loop over the grains of a plan (design note 7).  The call checks the
 // run, the slots and each cut output one time, on the calling thread, and
 // gives a GrainError with no write.  Then the parts and the budget give the
@@ -2565,6 +2589,15 @@ void for_each_grain_range(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkB
                           ::foundation::core::ViewMut<T, SlotBrand, SlotExtent> slots, Cuts<Outs...> outputs,
                           Body body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
+template <::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx, typename Parts, typename T,
+          typename SlotBrand, std::size_t SlotExtent, typename... Outs, typename Body>
+    requires UncopiedBody<Body>
+void for_each_grain_range(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
+                          ::foundation::core::GrainPlan<Grain> plan,
+                          std::type_identity_t<::foundation::core::View<T const>> run,
+                          ::foundation::core::ViewMut<T, SlotBrand, SlotExtent> slots, Cuts<Outs...> outputs,
+                          Body body) = delete(CRUCIBLE_UNCOPIED_BODY_REFUSAL);
+
 // The loop over the units of a plan (design note 8).  The call checks each cut
 // output and each window one time, on the calling thread, and gives a
 // GrainError with no write.  Then the parts and the budget give the count W
@@ -2590,5 +2623,11 @@ template <typename Ctx, typename Parts, typename... Outs, typename... Ins, typen
 void for_each_cut(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
                   ::foundation::core::GrainPlan<1> plan, Cuts<Outs...> outputs, Windows<Ins...> inputs,
                   Body body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+template <typename Ctx, typename Parts, typename... Outs, typename... Ins, typename Body>
+    requires UncopiedBody<Body>
+void for_each_cut(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
+                  ::foundation::core::GrainPlan<1> plan, Cuts<Outs...> outputs, Windows<Ins...> inputs,
+                  Body body) = delete(CRUCIBLE_UNCOPIED_BODY_REFUSAL);
 
 }  // namespace fixy::spawn

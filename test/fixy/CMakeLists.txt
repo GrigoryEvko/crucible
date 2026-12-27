@@ -11365,13 +11365,16 @@ fixy_neg_compile_test(neg_spawn_mint_parallel_for_ctx_refuses_row
   "no matching function for call to .mint_parallel_for<2>"
   "required for the satisfaction of .CtxAdmitsPermission<Whole, Ctx>. \\[with Whole = <unnamed>::IoRegion")
 fixy_neg_compile_test(neg_spawn_mint_parallel_for_body_not_copyable
-  "no matching function for call to .mint_parallel_for<2>\\(.*MoveOnlyBody\\)"
-  "required for the satisfaction of .CtxFitsParallelFor<N, Ctx, Parts, T, Whole, Brand, Body, Inputs \\.\\.\\.>. \\[with N = 2")
+  "use of deleted function .void fixy::spawn::mint_parallel_for\\(.*Body = .*MoveOnlyBody"
+  "the loop calls copies of its body, so the body must copy")
 # A body that holds a token by value: the linear twin of the door refuses it
 # at the call with its reason, also with one shard, where no copy refuses it.
 fixy_neg_compile_test(neg_spawn_mint_parallel_for_body_holds_a_linear_value
   "use of deleted function .void fixy::spawn::mint_parallel_for\\("
   "the body holds a linear value by value, and the door calls it with no consume")
+fixy_neg_compile_test(neg_spawn_parallel_for_n_body_does_not_copy
+  "use of deleted function .void fixy::spawn::mint_parallel_for_n\\("
+  "the loop calls copies of its body, so the body must copy")
 
 # The door of a test gives the threads of waiting parts options, so its
 # context must own Test.  Independent parts run on a host, and the caller
