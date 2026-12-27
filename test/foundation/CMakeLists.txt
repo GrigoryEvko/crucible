@@ -5048,6 +5048,18 @@ foundation_neg_compile_test(neg_core_store_pointer_member_of_a_const_object
 foundation_neg_compile_test(neg_core_store_mutable_member_of_a_const_part
   "use of deleted function .void foundation::core::SmallList<T, Inline, Place>::with_view\\(Body&&\\) const &"
   "a body of a frame door stores no borrow outside the frame")
+# The caller reads the members of a named body after the call: a mutable member
+# of a const body, and a member of a body whose class is a specialization.
+foundation_neg_compile_test(neg_core_store_mutable_member_of_a_const_body
+  "use of deleted function .void foundation::core::SmallList<T, Inline, Place>::with_view\\(Body&&\\) const &"
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_store_member_of_a_template_body
+  "use of deleted function .void foundation::core::SmallList<T, Inline, Place>::with_view\\(Body&&\\) const &"
+  "a body of a frame door stores no borrow outside the frame")
+# The next call of a named mutable lambda reads the captures that this call wrote.
+foundation_neg_compile_test(neg_core_store_capture_of_a_mutable_lambda
+  "use of deleted function .void foundation::core::with_mut\\("
+  "a body of a frame door stores no borrow outside the frame")
 # After the stop of the store check, the check reads as a hit, so the store
 # twin of the door binds and gives its reason as one more error.
 foundation_neg_compile_test(neg_core_store_capture_reaches_an_incomplete_class

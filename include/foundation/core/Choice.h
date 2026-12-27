@@ -1993,8 +1993,8 @@ consteval void push_capture_(StoreWalk& walk, std::meta::info declared) {
 // such slot, and the test of ReachesPart reads each target: void, a byte, an
 // incomplete class, a slot with no target that the walk reads, and a type of
 // a part of an end, at a depth, are hits.  The walk reads a class of a body
-// that the caller names in the writable region, and each capture of a
-// closure as stores_borrow_outside_ reads it.  A class that shows no state
+// that the caller names in the region of region_of_body_, and each capture of
+// a closure as stores_borrow_outside_ reads it.  A class that shows no state
 // and is not empty is a hit, because the walk cannot read its captures.
 // Complexity: one store walk of the captures with each slot listed, and one
 // walk of each end for each listed target, at compile time only.
@@ -2002,10 +2002,9 @@ consteval void push_capture_(StoreWalk& walk, std::meta::info declared) {
     std::meta::info const root = ::foundation::reflect::bare_type(body);
     if (!std::meta::is_class_type(root)) return false;
     StoreWalk walk;
-    bool const is_named_class = form == BodyForm::named && std::meta::has_identifier(root)
-                             && !std::meta::is_const_type(std::meta::dealias(body));
-    if (is_named_class) {
-        walk.push(indirect_node_(root, StoreRegion::writable));
+    StoreRegion const region = region_of_body_(body, form);
+    if (region != StoreRegion::owned) {
+        walk.push(indirect_node_(root, region));
     } else {
         std::meta::access_context const unchecked = std::meta::access_context::unchecked();
         std::vector<std::meta::info> const bases = std::meta::bases_of(root, unchecked);

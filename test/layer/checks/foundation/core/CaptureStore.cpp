@@ -209,15 +209,52 @@ static_assert(!stores_borrow_in_(^^Holder[3]) && stores_borrow_in_(^^Holder (*)[
 static_assert(!stores_borrow_in_(^^Tagged<int> const (*)[3]));
 
 // A named class of a body is a borrow slot of its own: the caller reads its
-// members after the call.  The same class with no name passes, and a const
-// named class writes nothing.
+// members after the call.  The same class with no name passes.  A const named
+// class writes only its mutable members.  A specialization has no identifier, and
+// it is a named class too.
 struct NamedBody {
     View<int> stored{};
+};
+template <class T>
+struct NamedTemplateBody {
+    View<T> stored{};
 };
 static_assert(stores_borrow_outside_(^^NamedBody, BodyForm::named));
 static_assert(!stores_borrow_outside_(^^NamedBody, BodyForm::unnamed));
 static_assert(!stores_borrow_outside_(^^NamedBody const, BodyForm::named));
 static_assert(!StoresNoBorrowOutside<NamedBody&> && StoresNoBorrowOutside<NamedBody&&>);
+static_assert(!StoresNoBorrowOutside<Cell const&> && StoresNoBorrowOutside<Cell const>);
+static_assert(!StoresNoBorrowOutside<NamedTemplateBody<int>&> && StoresNoBorrowOutside<NamedTemplateBody<int>>);
+static_assert(StoresNoBorrowOutside<NamedTemplateBody<int> const&>);
+// StoresNoBorrowOfPart reads the root in the same region.  The View of each of
+// these classes can name the int that the door lends.
+static_assert(!StoresNoBorrowOfPart<Cell const&, int> && !StoresNoBorrowOfPart<NamedTemplateBody<int>&, int>);
+static_assert(StoresNoBorrowOfPart<NamedBody const&, int> && StoresNoBorrowOfPart<NamedTemplateBody<int>, int>);
+
+// A named lambda that can write its captures is such a slot: its next call reads
+// what this call left there.  A lambda whose call is const writes none
+// (writes_captures_ below).  A const object and a lambda with no name take no such
+// question.
+template <class Closure>
+consteval bool is_kept_lambda_read_only(Closure const& /*lambda*/) {
+    return StoresNoBorrowOutside<Closure&>;
+}
+consteval bool does_the_gate_ask_for_the_call() {
+    // A capture by copy of a const object is const, and no body writes it.  So
+    // each lambda starts its capture from the object.
+    View<int> const start{};
+    auto const plain = [kept = start](int) { return kept.size(); };
+    auto const generic = [kept = start](auto const& run) { return kept.size() + run.size(); };
+    auto const with_a_head = [kept = start]<class Outer>(Outer& outer) { return kept.size() + outer.size(); };
+    auto const writes = [kept = start](auto run) mutable { kept = run; };
+    auto const writes_itself = [kept = start](this auto& self, auto run) { self.keep(kept, run); };
+    auto const unasked = [kept = start]<class T>(View<T> run) { return kept.size() + run.size(); };
+    return is_kept_lambda_read_only(plain) && is_kept_lambda_read_only(generic) && is_kept_lambda_read_only(with_a_head)
+        && !is_kept_lambda_read_only(writes) && !is_kept_lambda_read_only(writes_itself)
+        && !is_kept_lambda_read_only(unasked)
+        && StoresNoBorrowOutside<decltype(unasked)&> && StoresNoBorrowOutside<std::remove_const_t<decltype(unasked)>>;
+}
+static_assert(does_the_gate_ask_for_the_call());
 
 // A lambda whose call is const writes no capture, also a generic one.  The question
 // makes no instance of a generic body: each one here stops the build for the argument

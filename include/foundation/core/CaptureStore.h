@@ -40,9 +40,12 @@
 //   does a capture of an object whose method can store a View.
 //
 //   The regions move as follows:
-//     * the root is the class of the body, owned, or writable when the door
-//       takes a named body that is no closure.  The caller can read a member
-//       of a named class, and no member of a closure
+//     * the root is the class of the body.  It is owned for a body with no name,
+//       which ends with the call.  A named body stays with the caller, so its
+//       root is writable, and read_only for a const body and for a lambda whose
+//       call is const.  The caller can read a member of a named class, also of a
+//       specialization, and the next call of a mutable lambda reads the captures
+//       that this call wrote
 //     * a member by value and a base keep the region of their class.  A
 //       mutable member is writable.  A const member of a writable object is
 //       read_only: C++ writes no const member, and a class with one has no
@@ -121,6 +124,11 @@
 // holds a borrow, such as a capture of this in a class with a member Ref.
 // Such a body captures the parts that it writes.
 //
+// The walk reads the captures of a body and not the elements that a door lends
+// to it.  So the gate does not refuse a body that puts a borrow of its own local
+// into a lent element that can keep one.  A door that lends such elements asks
+// for their type itself, as the loops of fixy/concurrent/Spawn.h do.
+//
 // The walk is a function that is no template, so no unit can specialize what
 // it admits.  It reads each pair of a type and a region one time.  It follows
 // each pointer, borrow and borrow of a frame in its own visited list, so a
@@ -133,6 +141,7 @@
 
 #include <foundation/core/Frame.h>
 #include <foundation/core/TypeParts.h>
+#include <foundation/core/TypeWalk.h>
 #include <foundation/reflect/TypeComponents.h>
 
 #include <cstddef>
@@ -1142,18 +1151,31 @@ inline constexpr bool calls_as_const_v = calls_as_const_<Closure, TwinArgument>(
     return true;
 }
 
+// The region of the class of a body, the root of the walk.  body is the class of
+// the body with no reference.  The caller keeps a named body.  It reads the
+// members of a named class after the call, and the next call of the body reads
+// what this call left there, also in the captures of a lambda.  A const body, and
+// a lambda whose call is const, write only their mutable members.  A body with no
+// name ends with the call.
+[[nodiscard]] consteval StoreRegion region_of_body_(std::meta::info body, BodyForm form) {
+    if (form == BodyForm::unnamed) return StoreRegion::owned;
+    std::meta::info const type = ::foundation::reflect::bare_type(body);
+    bool const is_const =
+        std::meta::is_const_type(std::meta::dealias(body)) || (is_closure_class_(type) && !writes_captures_(type));
+    return is_const ? StoreRegion::read_only : StoreRegion::writable;
+}
+
 // True when the walk from the class of a body reaches a borrow slot in the
-// writable region.  body is the class of the body with no reference.  The
-// class of a closure is unique to its lambda, so the walk reads its captures
-// here and asks the memo for each of them.  A named class is the start of the
-// memo itself.
+// writable region.  body is the class of the body with no reference.  The class
+// of a body with no name is most often unique to its lambda, so the walk reads
+// its captures here and asks the memo for each of them.  The class of a named
+// body is the start of the memo itself.
 [[nodiscard]] consteval bool stores_borrow_outside_(std::meta::info body, BodyForm form,
                                                     StoreFacts facts = StoreFacts::each_borrow) {
     std::meta::info const root = ::foundation::reflect::bare_type(body);
     if (!std::meta::is_class_type(root)) return false;
-    bool const is_named_class = form == BodyForm::named && std::meta::has_identifier(root)
-                             && !std::meta::is_const_type(std::meta::dealias(body));
-    if (is_named_class) return reaches_slot_(root, StoreRegion::writable, facts);
+    StoreRegion const region = region_of_body_(body, form);
+    if (region != StoreRegion::owned) return reaches_slot_(root, region, facts);
     std::meta::access_context const unchecked = std::meta::access_context::unchecked();
     std::vector<std::meta::info> const bases = std::meta::bases_of(root, unchecked);
     std::vector<std::meta::info> const members = std::meta::nonstatic_data_members_of(root, unchecked);
