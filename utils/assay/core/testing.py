@@ -61,6 +61,9 @@ The environment of a case
     environment_variable() sets one variable of the environment of this
     process for a block, or removes it for the block.  After the block, also
     after an exception, the variable gets its earlier value again.
+    certain_fork() gives a block in which each fork of
+    assay.core.jobserver.Beside gets its child, also on a host with no free
+    slot.
 
 The compiler
     A test module with compile cases gets the patched compiler from
@@ -152,6 +155,24 @@ def planted_program(directory: Path, name: str, text: str) -> str:
     path.write_text(f"#!{sys.executable}\n{text}", encoding="utf-8")
     path.chmod(0o755)
     return str(path)
+
+
+@contextlib.contextmanager
+def certain_fork() -> Iterator[None]:
+    """Let each fork of the block get its child: with one thread, and with no jobserver whose slots can all be taken.
+
+    assay.core.jobserver.Beside does its work in the process when it has a second thread or no free slot.  A case that
+    asks for the child itself thus runs in this block.  A thread of an earlier read can still end, so the function
+    waits for each other thread.  Such a thread must end on its own.
+    """
+    for thread in threading.enumerate():
+        if thread is not threading.current_thread():
+            thread.join()
+    with (
+        environment_variable(cost_meter.MAKEFLAGS_ENV, None),
+        environment_variable(cost_meter.TEST_JOBSERVER_ENV, None),
+    ):
+        yield
 
 
 @contextlib.contextmanager

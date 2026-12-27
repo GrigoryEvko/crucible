@@ -8,7 +8,6 @@ Exit 0 when each case holds, else 1.
 
 import concurrent.futures
 import tempfile
-import threading
 from pathlib import Path
 from unittest import mock
 
@@ -182,14 +181,9 @@ def threads_of(context: plugin_fixtures.FixtureContext, build: Path) -> None:
 
 
 def child_of(context: plugin_fixtures.FixtureContext, _build: Path) -> None:
-    """Start the child of a check, after the end of each thread of an earlier read, because a fork needs one thread.
-
-    The child has the planted parts of the block of its start.
-    """
-    for thread in threading.enumerate():
-        if thread is not threading.current_thread():
-            thread.join()
-    context.start()
+    """Start the child of a check.  The child has the planted parts of the block of its start."""
+    with testing.certain_fork():
+        context.start()
 
 
 def refused_cases(expect: testing.Expect) -> None:

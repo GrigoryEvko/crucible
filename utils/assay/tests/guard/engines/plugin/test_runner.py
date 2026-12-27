@@ -1313,7 +1313,8 @@ def child_cases(expect: testing.Expect, scratch: Scratch) -> None:
     plain = fixtures.FixtureContext(scratch.root, scratch.build)
     wanted = plain.part(), plain.file_problems()
     forked = fixtures.FixtureContext(scratch.root, scratch.build)
-    forked.start()
+    with testing.certain_fork():
+        forked.start()
     with mock.patch.object(fixtures.FixtureContext, "early", side_effect=AssertionError("a read in the process")):
         found = forked.part(), forked.file_problems()
     expect(
@@ -1328,7 +1329,7 @@ def child_cases(expect: testing.Expect, scratch: Scratch) -> None:
         started.append(fixtures.context_of(context).has_child())
         raise runner.BuildError("a planted refusal")
 
-    with mock.patch.object(runner.PluginContext, "census", refuses):
+    with mock.patch.object(runner.PluginContext, "census", refuses), testing.certain_fork():
         refused = scratch.errors()
     try:
         os.waitpid(-1, os.WNOHANG)
