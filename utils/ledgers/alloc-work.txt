@@ -73,6 +73,8 @@ rule alloc-work
 - | work.faults | 6206 | fresh/96B/24MiB/1t | the measure of the landing gate
 - | work.faults | 16401 | fresh/96KiB/65472KiB/1t | the measure of the landing gate
 - | work.faults | 93330 | mix-rest/8MiB/256MiB/1t | the measure of the landing gate
+- | work.faults | 93348 | mix-work/8MiB/256MiB/1t | the measure of the landing gate
+- | work.faults | 156621 | mix-work/8MiB/256MiB/8t | the measure of the landing gate
 - | work.faults | 93333 | mix/8MiB/256MiB/1t | the measure of the landing gate
 - | work.faults | 133 | pair-aligned-2097152/512KiB/512KiB/1t | the measure of the landing gate
 - | work.faults | 2 | pair-aligned-4096/1KiB/1KiB/1t | the measure of the landing gate
@@ -91,6 +93,10 @@ rule alloc-work
 - | work.faults | 16386 | pair/64MiB/64MiB/1t | the measure of the landing gate
 - | work.faults | 65665 | phase-rest/256KiB/256MiB/1t | the measure of the landing gate
 - | work.faults | 65540 | phase-rest/4MiB/256MiB/1t | the measure of the landing gate
+- | work.faults | 66116 | phase-work/1KiB/256MiB/1t | the measure of the landing gate
+- | work.faults | 66130 | phase-work/1KiB/256MiB/8t | the measure of the landing gate
+- | work.faults | 65771 | phase-work/256KiB/256MiB/1t | the measure of the landing gate
+- | work.faults | 65809 | phase-work/256KiB/256MiB/8t | the measure of the landing gate
 - | work.faults | 65666 | phase/16KiB/256MiB/1t | the measure of the landing gate
 - | work.faults | 66114 | phase/1KiB/256MiB/1t | the measure of the landing gate
 - | work.faults | 65666 | phase/256KiB/256MiB/1t | the measure of the landing gate

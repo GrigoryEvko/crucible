@@ -289,6 +289,30 @@ void plant_gives_the_clock_before_it(Tally& tally) {
     tally.expect(unplanted.is_none());
 }
 
+// The time of a program that owns its clock.  Each read gives the next second.
+std::int64_t g_owned_seconds = 40;
+[[nodiscard]] KernelTimespec next_owned_time() noexcept { return KernelTimespec{++g_owned_seconds, 7}; }
+
+// The door of a program that owns its time.  Each clock then gives the time of the
+// program, and each read asks the program one time.
+void owned_time_is_the_time_of_each_clock(Tally& tally) {
+    const fixy::TestRunnerCtx ctx{eff::testing::test()};
+    const auto monotonic = fixy::time::mint_clock_reader<fixy::ClockSource_v::Monotonic>(ctx);
+    const auto realtime = fixy::time::mint_clock_reader<fixy::ClockSource_v::Realtime>(ctx);
+    const eff::cap::Nondet nondet = ctx.cap().nondet;
+
+    plant(::fixy::some(&::fixy::time::read_planted_clock<&next_owned_time>));
+    const auto first = realtime.read(nondet);
+    const auto second = realtime.read(nondet);
+    g_owned_seconds = 199;
+    const auto third = monotonic.read(nondet);
+    use_the_kernel_clock();
+
+    tally.expect(is_reading_of(first, 41000000007, "Realtime, the first time of the program"));
+    tally.expect(is_reading_of(second, 42000000007, "Realtime, the second time of the program"));
+    tally.expect(is_reading_of(third, 200000000007, "Monotonic, the time of the program at 200 s"));
+}
+
 // The owner proof of a log that this one thread operates.
 class SoloOwner {
 public:
@@ -498,6 +522,7 @@ int main() {
     sleeper_gives_the_error_of_a_failed_call(tally);
     read_of_a_clock_the_kernel_refuses_gives_its_error(tally);
     plant_gives_the_clock_before_it(tally);
+    owned_time_is_the_time_of_each_clock(tally);
     transaction_stamps_read_no_clock(tally);
     session_watch_traces_at_its_poll_count(tally);
     if (tally.failures != 0) {

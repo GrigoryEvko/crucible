@@ -413,6 +413,7 @@ add_custom_command(TARGET bench_alloc_objects POST_BUILD
 # than the written bytes of its live blocks.  setarch gives the program the same
 # addresses in each run, so its values are equal.
 crucible_bench(bench_alloc_cells)
+target_sources(bench_alloc_cells PRIVATE bench_alloc_cells_turns.cpp)
 crucible_script_test(NAME bench_alloc_cells_smoke
   COMMAND setarch -R $<TARGET_FILE:bench_alloc_cells> --cell mix/8MiB/256MiB/1t --counts)
 set_tests_properties(bench_alloc_cells_smoke PROPERTIES

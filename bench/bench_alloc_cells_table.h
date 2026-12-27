@@ -4,7 +4,7 @@
 // of the allocator.
 //
 // Name
-//   PATTERN/SIZE/TOTAL/1t, such as "phase/4MiB/256MiB/1t".  The name is the key
+//   PATTERN/SIZE/TOTAL/THREADSt, such as "phase/4MiB/256MiB/1t".  The name is the key
 //   of the cell in each ledger, so one name always means one work.  A change of
 //   the work of a pattern gives the pattern a new name.
 //   SIZE is the size of a block.  For a pattern with more sizes, the comment of
@@ -84,7 +84,17 @@ enum class Pattern : std::uint8_t {
     // allocator no more, and the purge of the host runs two periods.
     phase_rest,
     mix_rest,
+    // Each thread does four phases, or the work of mix, on its share of the total.
+    // Then each thread goes on with small blocks of its own, and the program
+    // measures the memory that stays (bench_alloc_cells_turns.cpp).
+    phase_work,
+    mix_work,
 };
+
+// True for the work of threads that take turns.
+[[nodiscard]] constexpr bool runs_in_turns(Pattern pattern) noexcept {
+    return pattern == Pattern::phase_work || pattern == Pattern::mix_work;
+}
 
 // The most blocks that a cell holds.
 inline constexpr std::size_t kMostHeld = 262144;
@@ -104,7 +114,9 @@ enum class Medians : std::uint8_t {
 struct Cell final {
     Pattern pattern = Pattern::phase;
     Medians medians = Medians::given;
-    ::fixy::FixedArray<std::uint8_t, 6> pad{};
+    // The count of the threads that do the work.
+    std::uint8_t threads = 1;
+    ::fixy::FixedArray<std::uint8_t, 5> pad{};
     ByteCount size{0};
     ByteCount total{0};
 };
@@ -197,12 +209,30 @@ consteval void add_sizes_that_change(CellTable& table) {
     add_standing(table, Pattern::mix_rest, 8 * kMebibyte);
 }
 
+// The cells of a free of all blocks by threads that go on with their work.
+consteval void add_working_threads(CellTable& table) {
+    auto const add = [&table](Pattern pattern, std::size_t size, std::uint8_t threads) {
+        static_cast<void>(table
+                              .append(Cell{.pattern = pattern,
+                                           .threads = threads,
+                                           .size = ByteCount{size},
+                                           .total = ByteCount{256 * kMebibyte}})
+                              .expect("the table holds each of its cells"));
+    };
+    for (std::uint8_t const threads : ::fixy::FixedArray<std::uint8_t, 2>{1, 8}) {
+        add(Pattern::phase_work, kKibibyte, threads);
+        add(Pattern::phase_work, 256 * kKibibyte, threads);
+        add(Pattern::mix_work, 8 * kMebibyte, threads);
+    }
+}
+
 [[nodiscard]] consteval CellTable make_cells() {
     CellTable table{};
     add_cell(table, Pattern::start_root, 16, 16);
     add_slot_sizes(table);
     add_pairs(table);
     add_sizes_that_change(table);
+    add_working_threads(table);
     return table;
 }
 
@@ -248,7 +278,9 @@ inline void add_bytes(CellName& name, ByteCount bytes) noexcept {
     CellName name = family_of(cell);
     detail::add_bytes(name, cell.size);
     detail::add_bytes(name, cell.total);
-    name.append(::fixy::TextView{"/1t"}).expect("the name of a cell fits its text");
+    ::fixy::FixedText<8> threads{};
+    name.append(::fixy::format(threads, "/{}t", cell.threads).expect("a count fits its text"))
+        .expect("the name of a cell fits its text");
     return name;
 }
 

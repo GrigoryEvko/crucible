@@ -9,6 +9,10 @@
 //                    that the door called before.  No value plants no
 //                    function, and each read then asks the kernel through the
 //                    system call
+//   read_planted_clock<Read>
+//                    the function of a clock whose time is Read().  It gives
+//                    each clock the same time and never fails, so a program
+//                    that owns its time writes no C function
 //
 // A working clock never fails, and it gives no reading that a stamp cannot
 // hold, so a test of the readers of fixy/os/Time.h plants a clock that does.
@@ -26,6 +30,8 @@
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Vdso.h>
+
+#include <cstdint>
 
 namespace fixy::time {
 
@@ -65,6 +71,13 @@ template <class Ctx>
                                ::foundation::core::Option<::foundation::os::VdsoClockFunction> function) noexcept
     -> ::foundation::core::Option<::foundation::os::VdsoClockFunction> {
     return ::foundation::os::plant_vdso_clock(::foundation::os::VdsoClockPlantDoor::make_(), function);
+}
+
+// A VdsoClockFunction, whose C form takes the address of the reading.
+template <::foundation::os::KernelTimespec (*Read)() noexcept>
+int read_planted_clock(std::int32_t /*clock*/, ::foundation::os::KernelTimespec* reading) noexcept {
+    *reading = Read();
+    return 0;
 }
 
 }  // namespace fixy::time
