@@ -521,7 +521,9 @@ def check_row(build: Path, row: Row, scratch: Path) -> list[str]:
     outcome, text = outcome_of(build, row.check, obj)
     if outcome is expected:
         return []
-    return [f"{row.label}: the check {row.check} {outcome.value}, and it must be the check that {expected.value}. {text}"]
+    return [
+        f"{row.label}: the check {row.check} {outcome.value}, and it must be the check that {expected.value}. {text}"
+    ]
 
 
 def group_of(check: str) -> str:
