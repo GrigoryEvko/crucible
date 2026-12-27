@@ -345,9 +345,10 @@ endfunction()
 # the module ExternalProject come here, before the call.
 enable_language(C)
 include(ExternalProject)
-# Each allocator has its own unit (the units of bench_alloc_scaling_rows.h).
+# Each allocator has its own unit, and the base has three (the units of bench_alloc_scaling_rows.h).
 crucible_bench(bench_alloc_scaling CORES 9)
-target_sources(bench_alloc_scaling PRIVATE bench_alloc_scaling_base.cpp bench_alloc_scaling_floor.cpp
+target_sources(bench_alloc_scaling PRIVATE bench_alloc_scaling_base.cpp bench_alloc_scaling_base_block.cpp
+                                           bench_alloc_scaling_base_mix.cpp bench_alloc_scaling_floor.cpp
                                            bench_alloc_scaling_glibc.cpp)
 crucible_alloc_references(bench_alloc_scaling)
 # The smoke run of the base alloc-test row with one and two threads.  Its

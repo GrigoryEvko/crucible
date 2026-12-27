@@ -8,6 +8,11 @@
 //   bench_alloc_scaling_ALLOCATOR.cpp, and the units compile in parallel.
 //   The rows of one allocator are a large body of code under the sanitizers,
 //   so no unit holds the rows of more than one allocator.
+//   The rows run in three groups: run_block_rows(), run_mix_rows() and
+//   run_round_and_span_rows().  Each change of the allocator compiles the
+//   rows of the base again, so the base has a unit for each group:
+//   bench_alloc_scaling_base_block.cpp, bench_alloc_scaling_base_mix.cpp and
+//   bench_alloc_scaling_base.cpp.
 //   bench_alloc_scaling.cpp reads the arguments, runs each unit, and prints
 //   the time ratios.
 //
@@ -3217,22 +3222,42 @@ struct Arguments {
     ::fixy::FixedList<ThreadCount, kMaxRows> counts{};
 };
 
-// Each row of one allocator that the selection holds.
+// The CPU of the main thread, on which the rows with one thread run.
+[[nodiscard]] inline ::fixy::CpuIndex main_cpu_of(bench::Spread const& spread) {
+    return spread.of_slot(bench::kMeasuringSlot).expect("a run has the slot of the main thread");
+}
+
+// The first group of the rows of one allocator that the selection holds: the
+// size classes, larson, xmalloc and cache-scratch (the units).
 template <AllocatorAdapter A>
-void run_allocator(bench::Spread const& spread, Arguments const& arguments, RunRecord& record) {
-    if (!arguments.selection.has(A::kind)) return;
+void run_block_rows(bench::Spread const& spread, Arguments const& arguments, RunRecord& record) {
     ::fixy::View<ThreadCount const> const counts = arguments.counts.view();
     Selection const& rows = arguments.selection;
-    ::fixy::CpuIndex const main_cpu =
-        spread.of_slot(bench::kMeasuringSlot).expect("a run has the slot of the main thread");
-    if (rows.has(RowKind::size_class)) run_class_rows<A>(main_cpu, record, std::make_index_sequence<kSizeClasses>{});
+    if (rows.has(RowKind::size_class))
+        run_class_rows<A>(main_cpu_of(spread), record, std::make_index_sequence<kSizeClasses>{});
     if (rows.has(RowKind::larson)) run_workload_rows<A, Larson<A>>(spread, counts, record);
     if (rows.has(RowKind::xmalloc)) run_workload_rows<A, Xmalloc<A>>(spread, counts, record);
     if (rows.has(RowKind::cache_scratch)) run_workload_rows<A, CacheScratch<A>>(spread, counts, record);
+}
+
+// The second group: sh6bench, alloc-test, rptest and the pair rows.
+template <AllocatorAdapter A>
+void run_mix_rows(bench::Spread const& spread, Arguments const& arguments, RunRecord& record) {
+    ::fixy::View<ThreadCount const> const counts = arguments.counts.view();
+    Selection const& rows = arguments.selection;
     if (rows.has(RowKind::sh6bench)) run_workload_rows<A, Sh6bench<A>>(spread, counts, record);
     if (rows.has(RowKind::alloc_test)) run_workload_rows<A, AllocTest<A>>(spread, counts, record);
     if (rows.has(RowKind::rptest)) run_workload_rows<A, Rptest<A>>(spread, counts, record);
     if (rows.has(RowKind::pair)) run_workload_rows<A, Pair<A>>(spread, counts, record);
+}
+
+// The last group: the rows of a round, the span rows, and the rows that only
+// the base has.
+template <AllocatorAdapter A>
+void run_round_and_span_rows(bench::Spread const& spread, Arguments const& arguments, RunRecord& record) {
+    ::fixy::View<ThreadCount const> const counts = arguments.counts.view();
+    Selection const& rows = arguments.selection;
+    ::fixy::CpuIndex const main_cpu = main_cpu_of(spread);
     if (rows.has(RowKind::mstress)) run_round_rows<A, RowKind::mstress>(spread, counts, record);
     if (rows.has(RowKind::mleak)) run_round_rows<A, RowKind::mleak>(spread, counts, record);
     if (rows.has(RowKind::span)) run_span_rows<A>(main_cpu, record);
@@ -3243,9 +3268,22 @@ void run_allocator(bench::Spread const& spread, Arguments const& arguments, RunR
     }
 }
 
+// Each row of one allocator that the selection holds, in the sequence of the
+// three groups.
+template <AllocatorAdapter A>
+void run_allocator(bench::Spread const& spread, Arguments const& arguments, RunRecord& record) {
+    if (!arguments.selection.has(A::kind)) return;
+    run_block_rows<A>(spread, arguments, record);
+    run_mix_rows<A>(spread, arguments, record);
+    run_round_and_span_rows<A>(spread, arguments, record);
+}
+
 // The rows of each allocator of the build, each in its own unit
 // bench_alloc_scaling_ALLOCATOR.cpp (the units).
 void run_base_rows(bench::Spread const& spread, Arguments const& arguments, RunRecord& record);
+// The first two groups of the base, each in a unit of its own.
+void run_base_block_rows(bench::Spread const& spread, Arguments const& arguments, RunRecord& record);
+void run_base_mix_rows(bench::Spread const& spread, Arguments const& arguments, RunRecord& record);
 void run_glibc_rows(bench::Spread const& spread, Arguments const& arguments, RunRecord& record);
 void run_floor_rows(bench::Spread const& spread, Arguments const& arguments, RunRecord& record);
 #if defined(CRUCIBLE_BENCH_JEMALLOC)

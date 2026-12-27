@@ -1,6 +1,7 @@
-// The rows of the base (the units of bench_alloc_scaling_rows.h), with the
-// box channel rows and the span rows of the node stacks, which only the base
-// has.
+// The last group of the rows of the base (the units of
+// bench_alloc_scaling_rows.h), with the box channel rows and the span rows of
+// the node stacks, which only the base has.  run_base_rows() runs the three
+// groups.
 
 #include <fixy/concurrent/PermissionedBoxChannel.h>
 #include <fixy/os/ThreadTasks.h>
@@ -395,7 +396,10 @@ void run_span_reuse_rows(::fixy::CpuIndex cpu, RunRecord& record) {
 }
 
 void run_base_rows(bench::Spread const& spread, Arguments const& arguments, RunRecord& record) {
-    run_allocator<BaseAdapter>(spread, arguments, record);
+    if (!arguments.selection.has(BaseAdapter::kind)) return;
+    run_base_block_rows(spread, arguments, record);
+    run_base_mix_rows(spread, arguments, record);
+    run_round_and_span_rows<BaseAdapter>(spread, arguments, record);
 }
 
 }  // namespace bench_alloc

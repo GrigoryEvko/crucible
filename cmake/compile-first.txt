@@ -12,12 +12,12 @@
 #   1  90 G to 150 G
 #
 # Add a target with a long compile, and remove a target when its compiles become short.
-4 bench_alloc_scaling
 4 bench_core_strided
 4 bench_merge_consumer
 4 bench_thread_scaling
 4 test_core_box_self_node
 4 test_mimic_cpu_kernels
+3 bench_alloc_scaling
 3 bench_concurrent_queues
 3 bench_core_containers
 3 bench_core_reduce
