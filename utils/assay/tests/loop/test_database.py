@@ -223,24 +223,28 @@ def machine_cases(expect: testing.Expect, work: Path) -> None:
 
 
 def limit_cases(expect: testing.Expect, work: Path) -> None:
-    """Hold the runs that lose their rows at each limit, and a landed run that keeps its jobs."""
-    newest = 1000
-    lost = newest - database.KEPT_JOB_RUNS
-    for run in (lost - 1, lost, lost + 1):
+    """Hold each measurement of an old run, and the state of the suite that goes at its limit."""
+    newest = 100_000
+    old = newest - database.KEPT_SUITE_RUNS
+    runs = (1, old, old + 1)
+    for run in runs:
         database.add_jobs(work / "logs" / f"run-{run:06d}", "default", [JOB])
-    old = newest - database.KEPT_SAMPLE_RUNS
     with database.writing(work) as connection:
         columns = ("run", *memory_use.COLUMNS)
-        rows = [(run, *(0,) * len(memory_use.COLUMNS)) for run in (old, old + 1)]
+        rows = [(run, *(0,) * len(memory_use.COLUMNS)) for run in runs]
         database.insert(connection, memory_use.TABLE, columns, rows)
-    database.add_rounds(work, [record_of(lost - 1), record_of(lost, landed=False), record_of(newest)])
+        connection.executemany("INSERT INTO suite_rounds VALUES (?, 1)", [(run,) for run in runs])
+    database.add_rounds(work, [record_of(1), record_of(old, landed=False), record_of(newest)])
+    kept = [(run,) for run in runs]
     expect(
-        "a round removes the jobs of an old run that did not land, and keeps those of a landed run and of a later run",
-        rows_of(work, "SELECT run FROM jobs ORDER BY run") == [(lost - 1,), (lost + 1,)],
+        "each run keeps its jobs and its memory samples, also an old run that did not land",
+        rows_of(work, "SELECT run FROM jobs ORDER BY run") == kept
+        and rows_of(work, "SELECT run FROM memory_samples ORDER BY run") == kept,
     )
+    left = rows_of(work, "SELECT run FROM suite_rounds")
     expect(
-        "a round removes the memory samples of an old run, and keeps those of a later one",
-        rows_of(work, "SELECT run FROM memory_samples") == [(old + 1,)],
+        "a round removes the state of the suite at its limit, and keeps that of a later run",
+        (old,) not in left and (old + 1,) in left,
     )
 
 

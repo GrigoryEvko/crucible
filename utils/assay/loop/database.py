@@ -36,8 +36,9 @@ Tables
                     the state of the full rounds (assay.loop.suite)
 
 Limits
-    The jobs of a run go after KEPT_JOB_RUNS later runs, and the memory samples after KEPT_SAMPLE_RUNS (prune()).  The
-    jobs of a landed round stay until the branch of assay.loop.metrics holds them.  The other rows of a round stay.  The
+    Each measurement stays: the rounds, the jobs and the memory samples of each run.  One run adds about 0.5 MB.  The
+    tree of main also has the measurements of each landed round (assay.loop.metrics).  Only two kinds of rows go, and
+    neither is a measurement (prune()).  The state of a round of the suite goes after KEPT_SUITE_RUNS later runs.  The
     cost of a job that did not run in KEPT_COST_RUNS runs goes, because the job can be gone.
 
 Damage
@@ -84,9 +85,8 @@ SIDE_SUFFIXES = ("-wal", "-shm")
 BUSY_S = 60.0
 # The version of SCHEMA, which the file holds as its user_version.
 VERSION = 1
-# The runs that keep the jobs of a round that did not land, and the runs that keep their memory samples (the limits).
-KEPT_JOB_RUNS = 200
-KEPT_SAMPLE_RUNS = 500
+# The runs that keep the state of a round of the suite, and the runs that keep the cost of a job (the limits).
+KEPT_SUITE_RUNS = 500
 KEPT_COST_RUNS = 2000
 # The runs below a limit that one prune looks at.  Each round prunes, so a run leaves the file in one of those looks.
 PRUNED_RUNS = 20
@@ -485,18 +485,13 @@ def newest_run(work: Path) -> int:
 
 
 def prune(connection: sqlite3.Connection, newest: int) -> None:
-    """Remove the jobs and the samples of the runs behind the limits of the newest run (the limits).
+    """Remove the state of the suite and the costs of the runs behind the limits of the newest run (the limits).
 
     A landing prunes when it writes its rounds, and each run when it tells its round (assay.loop.suite), because a
     preflight writes no round of a landing.  Complexity: linear in the rows of PRUNED_RUNS runs.
     """
-    last = newest - KEPT_JOB_RUNS
-    connection.execute(
-        "DELETE FROM jobs WHERE run BETWEEN ? AND ? AND run NOT IN (SELECT run FROM rounds WHERE landed)",
-        (last - PRUNED_RUNS, last),
-    )
-    last = newest - KEPT_SAMPLE_RUNS
-    for table in ("memory_samples", "suite_rounds", "suite_left_out"):
+    last = newest - KEPT_SUITE_RUNS
+    for table in ("suite_rounds", "suite_left_out"):
         connection.execute(f"DELETE FROM {table} WHERE run BETWEEN ? AND ?", (last - PRUNED_RUNS, last))
     connection.execute("DELETE FROM costs WHERE run <= ?", (newest - KEPT_COST_RUNS,))
 

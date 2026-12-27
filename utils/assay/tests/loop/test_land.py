@@ -5139,18 +5139,16 @@ def after_swap_cases(expect: testing.Expect, scratch: Path) -> None:
         f"a landed file whose name is not UTF-8 gives the verdict of a landing, and the state holds its name: {noted}",
         (status, is_moved) == (0, True) and noted == [("r\\udcff.txt",)],
     )
-    files = metrics.file_names(root, metrics.BRANCH)
-    expect(
-        f"a landing gives the branch of the metrics the file of its commit: {files}",
-        [name.endswith(f"-{git.head(root)[:12]}.sqlite") for name in files] == [True],
-    )
-    with mock.patch.object(metrics, "publish", side_effect=ValueError("a planted error of the branch")):
+    earlier = [git.head(root)]
+    expect("a landing has no file of its own round, whose time nobody knows yet", not metrics.file_names(root, "HEAD"))
+    with mock.patch.object(metrics, "missing_files", side_effect=ValueError("a planted error of the times")):
         status, printed, is_moved = land_file("middle.txt")
+    earlier.append(git.head(root))
     expect(
-        "an error of the branch of the metrics gives a line, and the landed request keeps its verdict",
+        "an error of the times gives a line, and the request lands with no such file",
         (status, is_moved) == (0, True)
-        and "a planted error of the branch" in printed
-        and metrics.file_names(root, metrics.BRANCH) == files,
+        and "a planted error of the times" in printed
+        and not metrics.file_names(root, "HEAD"),
     )
     with mock.patch.object(suite, "note_landing", side_effect=ValueError("a planted error")):
         status, printed, is_moved = land_file("later.txt")
@@ -5158,9 +5156,17 @@ def after_swap_cases(expect: testing.Expect, scratch: Path) -> None:
         "an error after the move of the branch gives a line, and the landed request keeps its verdict",
         (status, is_moved) == (0, True) and "a planted error" in printed,
     )
+    files = metrics.file_names(root, "HEAD")
     expect(
-        "the next landing adds the file that the branch lacks beside its own one",
-        len(metrics.file_names(root, metrics.BRANCH)) == len(files) + 2,
+        f"the next landing carries the file of each earlier one in its last commit: {files}",
+        sorted(name.removesuffix(metrics.SUFFIX)[-12:] for name in files) == sorted(name[:12] for name in earlier)
+        and "the times of 2 earlier landings" in printed
+        and set(git.tree_changes(root, "HEAD~1", "HEAD")) == {"later.txt", *files},
+    )
+    expect(
+        "the work tree of the request has these files",
+        all((root / name).read_bytes() == git.show(root, "HEAD", name) for name in files)
+        and not git.work_changes(root, "HEAD", [metrics.FOLDER]),
     )
     accepted = gate.Verdict(("default",), (), 1.0, (1.0,), final=git.head(root), logs=str(logs))
     session = mock.Mock(check_in_run=lambda _candidate, _is_retry: accepted)

@@ -65,7 +65,7 @@ def state_cases(expect: testing.Expect) -> None:
             "a second round of a run replaces each test that the first one left out", suite.read_round(logs) == fewer
         )
         suite.write_round(logs, changed)
-        later = work / "logs" / f"run-{1 + database.KEPT_SAMPLE_RUNS:06d}"
+        later = work / "logs" / f"run-{1 + database.KEPT_SUITE_RUNS:06d}"
         suite.write_round(later, changed)
         expect(
             "the round of a run goes when it is behind the limit of a later run",

@@ -2649,7 +2649,8 @@ def written_text(verdict: gate.Verdict) -> str:
     """Return the words of a landed line that name the ledgers and the built files that the gate wrote, or ""."""
     falls = f", with the falls of {' '.join(verdict.ledgers)} that the gate wrote" if verdict.ledgers else ""
     built = f", with {' '.join(verdict.built)} that the gate wrote from the build" if verdict.built else ""
-    return f"{falls}{built}"
+    times = f", with the times of {len(verdict.metrics)} earlier landings" if verdict.metrics else ""
+    return f"{falls}{built}{times}"
 
 
 def chain_budget_reason(chain: Sequence[Link]) -> str:
@@ -3552,6 +3553,28 @@ class BatchLanding:
             )
             self.decide(link.queued, Decision(ExitCode.OK, final, lines))
 
+    def with_metrics(self, final: str, verdict: gate.Verdict) -> tuple[str, gate.Verdict]:
+        """Add the times of each landed round that the last commit lacks to it (assay.loop.metrics).
+
+        No build and no test reads these files, so the verdict of the gate holds for the new commit too.  The verdict
+        names them, so the work tree of the last request gets them.  An error gives a line, and the commit then lands
+        with no such file, because the times decide no verdict.  The next landing adds them.
+        """
+        if not verdict.logs:
+            return final, verdict
+        try:
+            files = metrics.missing_files(self.repository, gate.work_of_run(Path(verdict.logs)), final)
+            if not files:
+                return final, verdict
+            commit = git.replaced_commit(self.repository, final, files)
+        except Exception as problem:  # noqa: BLE001
+            check_report.write_line(
+                f"loop land: the commit does not get the times of the earlier landings: {error_text(problem)}",
+                is_error=True,
+            )
+            return final, verdict
+        return commit, replace(verdict, metrics=tuple(sorted(files)))
+
     def landed_decisions(
         self, accepted: Sequence[Link], verdict: gate.Verdict, final: str
     ) -> list[tuple[Queued, Decision]]:
@@ -3561,7 +3584,7 @@ class BatchLanding:
         Complexity: linear in the paths of the links.
         """
         ledgers = verdict.ledgers
-        written = (*ledgers, *verdict.built)
+        written = (*ledgers, *verdict.built, *verdict.metrics)
         last = len(accepted) - 1
         last_of_root = {link.queued.root: index for index, link in enumerate(accepted)}
         folded = written_text(verdict)
@@ -3731,7 +3754,7 @@ class BatchLanding:
                 for link in accepted:
                     self.decide(link.queued, refusal)
                 return
-            final = verdict.final or accepted[-1].commit
+            final, verdict = self.with_metrics(verdict.final or accepted[-1].commit, verdict)
             decisions = self.landed_decisions(accepted, verdict, final)
             if stack is not None:
                 stack.publish(self.branch, self.base, final, True)
@@ -4058,19 +4081,6 @@ def note_records(work: Path, mode: str, records: Sequence[RunRecord], lane: int 
     except Exception as problem:  # noqa: BLE001
         check_report.write_line(
             f"loop land: the record of the runs cannot be written: {error_text(problem)}", is_error=True
-        )
-
-
-def note_metrics(root: Path, work: Path) -> None:
-    """Add the times of each new landed round to the branch of assay.loop.metrics.
-
-    An error gives a line, because the requests landed already.  The next landing then adds the times.
-    """
-    try:
-        metrics.publish(root, work)
-    except Exception as problem:  # noqa: BLE001
-        check_report.write_line(
-            f"loop land: the branch of the metrics did not get the times: {error_text(problem)}", is_error=True
         )
 
 
@@ -4840,8 +4850,6 @@ def held_batch(
         settle([*batch, *(landing.joined if landing is not None else [])], decide, landing, failure)
     finally:
         note_records(work, "land", landing.records() if landing is not None else [], lane)
-        if landing is not None and landing.landed:
-            note_metrics(landing.repository, work)
     return True
 
 

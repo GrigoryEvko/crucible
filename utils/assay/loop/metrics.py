@@ -1,27 +1,41 @@
-"""loop metrics — the branch that keeps the times of each landed commit, and the command that joins them.
+"""loop metrics — the times of each landed commit in the tree of main, and the command that joins them.
 
 usage: loop metrics OUTPUT [--revision REVISION]
 
-Branch
-    BRANCH is a branch of the repository with no commit of main.  It holds one small database of SQLite for each landed
-    round of the gate that ran a job.  Such a file has the tables of assay.loop.database with the rows of its round:
-    each test and each compile with its host, its wall time, its CPU time, its peak memory and its result, and the
-    CPUs, the memory and the kernel of each host.  So the history stays when a host goes away, and it moves with the
-    repository.
+Files
+    FOLDER in the tree holds one small database of SQLite for each landed round of the gate that ran a job:
 
-    git keeps each version of a file.  So a file never changes after its commit, and one database that grows would add
-    its whole size with each landing.  The files are not in the tree of main, because each work tree would then hold a
-    copy of all of them.
+        metrics/2026-12/27/2026-12-27T101840Z-196dd152e243.sqlite
+
+    The name gives the end of the round and the landed commit.  The file holds each measurement of the round, and no
+    row is left out or summed up:
+        class_jobs      each test and each compile with its wall time, its CPU time and its peak memory
+        classes         the configuration, the kind, the attempt, the host and the result of a set of jobs
+        names           the names of the tests, the outputs, the configurations and the hosts (the names of a day)
+        memory_samples  the memory of the host in each second
+        machines        the CPUs, the memory and the kernel of each host
+    The other tables are those of assay.loop.database: the round, its requests, its steps and its notes.  So the
+    history stays when a host goes away, and it moves with the repository.
+
+    A file never changes after its commit, because git keeps each version of a file.  No build and no test reads the
+    folder.
+
+Names of a day
+    The names are more than half of the bytes of a round, and two rounds have nearly the same names.  So a file holds
+    only the names that no earlier file of its folder holds, and the folder of one day has one set of numbers.  On
+    2026-12-27, the 28 landings of a day with 300,000 jobs took 6.9 MB.  With all names in each file they took 18 MB.
 
 Write
-    A landing adds the files that the branch lacks (publish()).  A landing that could not add its file thus leaves it
-    to the next one.  The branch moves by compare-and-swap, so two landings at the same time lose no file.
+    A landing adds the file of each landed round that its commit lacks (missing_files()).  The files go into the last
+    commit of the landing, beside the ledgers that the gate folds (assay.loop.land).  The time of a round is known
+    after its landing, so the next landing carries its file.  A landing that could not add a file leaves it to the
+    next one.  The database of the gate keeps the rows of every round too.
 
     The source is the record of a round in the database of the gate.  A gate that a signal ends after the move of main
     and before that record has no landed round, so its commit gets no file.
 
 Join
-    `loop metrics OUTPUT` joins the files of the branch into one new database, with the view job_times over each landed
+    `loop metrics OUTPUT` joins the files of a revision into one new database, with the view job_times over each landed
     commit:
 
         python3 utils/bin/loop metrics /tmp/metrics.sqlite
@@ -34,25 +48,38 @@ Join
 
 import argparse
 import contextlib
+import itertools
 import os
 import sqlite3
 import sys
-import tempfile
-from collections.abc import Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from assay.core import git, paths
-from assay.core import scratch as owned_scratch
 from assay.core.exit import ExitCode
 from assay.loop import database
 
-BRANCH = "refs/heads/metrics"
-FOLDER = "landings"
-# The tries to move the branch.  A different landing moves it at the same time only when two lanes end together.
-TRIES = 5
-# The tables whose first column is the number of a round.
+FOLDER = "metrics"
+SUFFIX = ".sqlite"
+# The bytes of one page.  A file has about 25 tables and indexes, and each one takes a page or more.
+PAGE_BYTES = 1024
+# The tables whose first column is the number of a round, and those whose first column is the number of a run.
 ROUND_TABLES = ("requests", "configurations", "steps", "notes", "focus", "memory_use", "host_use")
+RUN_TABLES = ("memory_samples",)
+# The kills of a round have a number of their own as the first column, and the number of the run as the second one.
+KILLS = "kills"
+# What a file takes from the schema of the gate.  The jobs and the names have a smaller form (SCHEMA).
+KEPT_TABLES = frozenset({"rounds", *ROUND_TABLES, *RUN_TABLES, KILLS, "machines", "run_machines"})
+SCHEMA = """
+CREATE TABLE names (id INTEGER PRIMARY KEY, name TEXT NOT NULL) STRICT;
+CREATE TABLE classes (
+    id INTEGER PRIMARY KEY, configuration INTEGER NOT NULL, kind TEXT NOT NULL, attempt INTEGER NOT NULL,
+    host INTEGER NOT NULL, result TEXT NOT NULL) STRICT;
+CREATE TABLE class_jobs (
+    class INTEGER NOT NULL, name INTEGER NOT NULL, wall_ms INTEGER NOT NULL, cpu_ms INTEGER, peak_kb INTEGER,
+    PRIMARY KEY (class, name)) STRICT, WITHOUT ROWID;
+"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,9 +92,14 @@ class Landed:
     commit: str
 
     @property
+    def folder(self) -> str:
+        """Return the folder of the day of the round (the names of a day)."""
+        return f"{FOLDER}/{self.time[:7]}/{self.time[8:10]}"
+
+    @property
     def path(self) -> str:
-        """Return the path of the file of the round on the branch.  The paths stand in the sequence of the landings."""
-        return f"{FOLDER}/{self.time[:7]}/{self.time.replace(':', '')}-{self.commit[:12]}.sqlite"
+        """Return the path of the file of the round.  The paths stand in the sequence of the landings."""
+        return f"{self.folder}/{self.time.replace(':', '')}-{self.commit[:12]}{SUFFIX}"
 
 
 def landed_rounds(work: Path) -> list[Landed]:
@@ -95,24 +127,116 @@ def held_rounds(root: Path, rounds: Sequence[Landed]) -> list[Landed]:
     return [item for item, kind in zip(rounds, kinds, strict=True) if kind == "commit"]
 
 
+def file_names(root: Path, revision: str) -> list[str]:
+    """Return the path of each file of a revision, in the sequence of the landings.
+
+    Raises:
+        git.GitError: If the revision names no commit, or git fails
+    """
+    listed = git.null_separated(git.run(root, "ls-tree", "-r", "-z", "--name-only", revision, "--", f"{FOLDER}/"))
+    return sorted(name for name in listed if name.endswith(SUFFIX))
+
+
+@contextlib.contextmanager
+def database_of(image: bytes) -> Iterator[sqlite3.Connection]:
+    """Give a connection to a copy of a database in memory for the block.
+
+    Raises:
+        sqlite3.Error: If the bytes are no database
+    """
+    with contextlib.closing(sqlite3.connect(":memory:", autocommit=True)) as connection:
+        connection.deserialize(image)
+        yield connection
+
+
+def names_of(images: Iterable[bytes]) -> dict[str, int]:
+    """Return the number of each name in the files of one day (the names of a day).
+
+    Raises:
+        sqlite3.Error: If a file is no database
+        ValueError: If two names have one number
+    """
+    numbers: dict[str, int] = {}
+    for image in images:
+        with database_of(image) as part:
+            numbers.update((name, number) for number, name in part.execute("SELECT id, name FROM names"))
+    if len(set(numbers.values())) != len(numbers):
+        raise ValueError(f"two names of one day in {FOLDER}/ have the same number")
+    return numbers
+
+
 def columns_of(connection: sqlite3.Connection, table: str) -> list[str]:
     """Return the names of the columns of a table of the main file of a connection."""
     return [row[1] for row in connection.execute(f"PRAGMA main.table_info({table})")]
 
 
-def copy_rows(connection: sqlite3.Connection, source: str, table: str, condition: str, number: int) -> None:
-    """Copy the rows of a table that match a condition with one number from an attached file."""
+def copy_rows(connection: sqlite3.Connection, table: str, condition: str, number: int) -> None:
+    """Copy the rows of a table of the attached database `gate` that match a condition with one number."""
     columns = ", ".join(columns_of(connection, table))
-    query = f"INSERT INTO main.{table} ({columns}) SELECT {columns} FROM {source}.{table} WHERE {condition}"
-    connection.execute(query, (number,) if "?" in condition else ())
+    connection.execute(
+        f"INSERT INTO main.{table} ({columns}) SELECT {columns} FROM gate.{table} WHERE {condition}", (number,)
+    )
 
 
-def image_of(work: Path, landed: Landed) -> bytes:
-    """Return the bytes of a database with the rows of one round.
+def write_part_schema(part: sqlite3.Connection) -> None:
+    """Give an empty database the tables of a file: KEPT_TABLES of the gate, and SCHEMA."""
+    database.write_schema(part)
+    query = "SELECT type, name FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type = 'table', name"
+    for kind, name in part.execute(query).fetchall():
+        if kind != "table" or name not in KEPT_TABLES:
+            part.execute(f"DROP {kind} IF EXISTS {name}")
+    part.executescript(SCHEMA)
 
-    A name keeps its number, so the names of two rounds have the same bytes and git packs them well.  The path of the
-    logs stays out, and the notes give the home directory as ~, because the repository names no path of a person.
-    Complexity: linear in the jobs of the round.
+
+def copy_jobs(part: sqlite3.Connection, run: int, numbers: dict[str, int]) -> None:
+    """Copy each job of a run and the hosts of the run from the attached database `gate`, with the names of the day.
+
+    `numbers` has the number of each name that an earlier file of the day holds.  The function adds the new names to it
+    and to the file.  Complexity: linear in the jobs of the run.
+    """
+    used = " UNION ".join(
+        f"SELECT {name} FROM gate.jobs WHERE run = :run" for name in ("configuration", "name", "host")
+    )
+    query = (
+        f"SELECT id, name FROM gate.names WHERE id IN ({used} UNION SELECT host FROM gate.run_machines WHERE run = :run) "
+        "ORDER BY name"
+    )
+    found = part.execute(query, {"run": run}).fetchall()
+    later = itertools.count(max(numbers.values(), default=0) + 1)
+    new = [(next(later), name) for _, name in found if name not in numbers]
+    numbers.update((name, number) for number, name in new)
+    part.executemany("INSERT INTO main.names (id, name) VALUES (?, ?)", new)
+    part.execute("CREATE TEMP TABLE number_of (old INTEGER PRIMARY KEY, new INTEGER NOT NULL)")
+    part.executemany("INSERT INTO number_of VALUES (?, ?)", [(old, numbers[name]) for old, name in found])
+    part.execute(
+        "INSERT INTO main.classes (configuration, kind, attempt, host, result) "
+        "SELECT DISTINCT configuration.new, kind, attempt, host.new, result FROM gate.jobs AS job "
+        "JOIN number_of AS configuration ON configuration.old = job.configuration "
+        "JOIN number_of AS host ON host.old = job.host WHERE run = ? ORDER BY 1, 2, 3, 4, 5",
+        (run,),
+    )
+    part.execute(
+        "INSERT INTO main.class_jobs (class, name, wall_ms, cpu_ms, peak_kb) "
+        "SELECT classes.id, name.new, wall_ms, cpu_ms, peak_kb FROM gate.jobs AS job "
+        "JOIN number_of AS configuration ON configuration.old = job.configuration "
+        "JOIN number_of AS host ON host.old = job.host JOIN number_of AS name ON name.old = job.name "
+        "JOIN main.classes AS classes ON (classes.configuration, classes.kind, classes.attempt, classes.host, "
+        "classes.result) = (configuration.new, job.kind, job.attempt, host.new, job.result) WHERE run = ?",
+        (run,),
+    )
+    part.execute(
+        "INSERT INTO main.run_machines (run, host, machine) SELECT run, host.new, machine FROM gate.run_machines AS used "
+        "JOIN number_of AS host ON host.old = used.host WHERE run = ?",
+        (run,),
+    )
+    part.execute("DROP TABLE number_of")
+
+
+def image_of(work: Path, landed: Landed, numbers: dict[str, int]) -> bytes:
+    """Return the bytes of the file of one round, and add its new names to the numbers of its day.
+
+    The path of the logs stays out, and the notes give the home directory as ~, because the repository names no path of
+    a person.  Complexity: linear in the jobs of the round.
 
     A different process can replace a damaged database after the caller read its rounds.  The function then refuses the
     copy, because a file with no job would take the path of the round for good.
@@ -121,135 +245,97 @@ def image_of(work: Path, landed: Landed) -> bytes:
         database.DatabaseError: As database.opened(), or if the database holds the round or its jobs no more
         sqlite3.Error: If a statement fails
     """
-    with owned_scratch.owned_directory("metrics") as scratch, database.opened(work):
-        path = Path(scratch, "landing.sqlite")
-        with contextlib.closing(sqlite3.connect(f"{path.as_uri()}?mode=rwc", uri=True, autocommit=True)) as part:
-            database.write_schema(part)
-            part.execute("ATTACH DATABASE ? AS gate", (f"{(work / database.FILE_NAME).absolute().as_uri()}?mode=ro",))
-            part.execute("BEGIN")
-            copy_rows(part, "gate", "rounds", "id = ?", landed.number)
-            part.execute("UPDATE main.rounds SET logs = ''")
-            for table in ROUND_TABLES:
-                copy_rows(part, "gate", table, "round = ?", landed.number)
-            part.execute("UPDATE main.notes SET text = replace(text, ?, '~')", (str(Path.home()),))
-            for table in ("jobs", "run_machines"):
-                copy_rows(part, "gate", table, "run = ?", landed.run)
-            commits = part.execute("SELECT final FROM main.rounds").fetchall()
-            if commits != [(landed.commit,)] or part.execute("SELECT 1 FROM main.jobs LIMIT 1").fetchone() is None:
-                raise database.DatabaseError(
-                    f"the database of {work} holds the round {landed.number} of the commit {landed.commit[:12]} no more"
-                )
-            used = " UNION ".join(f"SELECT {name} FROM main.jobs" for name in ("configuration", "name", "host"))
-            copy_rows(part, "gate", "names", f"id IN ({used} UNION SELECT host FROM main.run_machines)", 0)
-            copy_rows(part, "gate", "machines", "id IN (SELECT machine FROM main.run_machines)", 0)
-            part.execute("COMMIT")
-            part.execute("DETACH DATABASE gate")
-            part.execute("VACUUM")
-        return path.read_bytes()
-
-
-def file_names(root: Path, revision: str) -> list[str]:
-    """Return the path of each file of a revision of the branch, in the sequence of the landings.
-
-    Raises:
-        git.GitError: If the revision names no commit, or git fails
-    """
-    return sorted(git.null_separated(git.run(root, "ls-tree", "-r", "-z", "--name-only", revision, "--", f"{FOLDER}/")))
-
-
-def publish(root: Path, work: Path) -> int:
-    """Add a file for each landed round that the branch lacks, and return the count of the new files.
-
-    The jobs of an old round then leave the database of the gate, because the branch holds them (drop_published()).
-    Complexity: linear in the files of the branch and in the jobs of the new rounds.
-
-    Raises:
-        database.DatabaseError: As database.opened()
-        git.GitError: If git fails, or the branch moves at each of TRIES tries
-        sqlite3.Error: If a statement fails
-    """
-    rounds = held_rounds(root, landed_rounds(work))
-    count = add_files(root, work, rounds)
-    drop_published(root, work, rounds)
-    return count
-
-
-def drop_published(root: Path, work: Path, rounds: Sequence[Landed]) -> None:
-    """Remove the jobs of each round behind the limit of database.KEPT_JOB_RUNS whose file the branch holds.
-
-    Raises:
-        database.DatabaseError: As database.opened()
-        git.GitError: If git fails
-    """
-    last = database.newest_run(work) - database.KEPT_JOB_RUNS
-    old = [item for item in rounds if item.run <= last]
-    if not old:
-        return
-    held = set(file_names(root, BRANCH))
-    with database.writing(work) as connection:
-        connection.executemany("DELETE FROM jobs WHERE run = ?", [(item.run,) for item in old if item.path in held])
-
-
-def add_files(root: Path, work: Path, rounds: Sequence[Landed]) -> int:
-    """Move the branch to a commit with the file of each round that it lacks, and return their count.
-
-    Raises:
-        database.DatabaseError: As database.opened()
-        git.GitError: If git fails or refuses the move, or the branch moves at each of TRIES tries
-        sqlite3.Error: If a statement fails
-    """
-    images: dict[str, bytes] = {}
-    for _ in range(TRIES):
-        parent = git.resolve(root, BRANCH)
-        held = set(file_names(root, parent)) if parent is not None else set()
-        missing = [item for item in rounds if item.path not in held]
-        if not missing:
-            return 0
-        for item in missing:
-            if item.path not in images:
-                images[item.path] = image_of(work, item)
-        shown = missing[0].commit[:12] if len(missing) == 1 else f"{len(missing)} landed commits"
-        subject = f"Add the metrics of {shown}"
-        commit = git.added_commit(root, parent, {item.path: images[item.path] for item in missing}, f"{subject}\n")
-        if git.swap_ref(root, BRANCH, commit, parent or git.NULL_OBJECT, f"loop land: {subject}"):
-            return len(missing)
-        if git.resolve(root, BRANCH) == parent:
-            raise git.GitError(
-                f"git refuses to move the branch {BRANCH} of {root}, which no other process moved.  Look for the file "
-                f"{BRANCH}.lock in the git directory, and for a branch whose name starts with metrics/"
+    source = f"{(work / database.FILE_NAME).absolute().as_uri()}?mode=ro"
+    with (
+        database.opened(work),
+        contextlib.closing(sqlite3.connect("file::memory:", uri=True, autocommit=True)) as part,
+    ):
+        part.execute(f"PRAGMA page_size = {PAGE_BYTES}")
+        write_part_schema(part)
+        part.execute("ATTACH DATABASE ? AS gate", (source,))
+        part.execute("BEGIN")
+        copy_rows(part, "rounds", "id = ?", landed.number)
+        part.execute("UPDATE main.rounds SET logs = ''")
+        for table in ROUND_TABLES:
+            copy_rows(part, table, "round = ?", landed.number)
+        part.execute("UPDATE main.notes SET text = replace(text, ?, '~')", (str(Path.home()),))
+        for table in (*RUN_TABLES, KILLS):
+            copy_rows(part, table, "run = ?", landed.run)
+        part.execute(f"UPDATE main.{KILLS} SET problem = replace(problem, ?, '~')", (str(Path.home()),))
+        copy_rows(part, "machines", "id IN (SELECT machine FROM gate.run_machines WHERE run = ?)", landed.run)
+        copy_jobs(part, landed.run, numbers)
+        part.execute("COMMIT")
+        wanted = part.execute("SELECT count(*) FROM gate.jobs WHERE run = ?", (landed.run,)).fetchone()[0]
+        held = part.execute("SELECT count(*) FROM main.class_jobs").fetchone()[0]
+        if part.execute("SELECT final FROM main.rounds").fetchall() != [(landed.commit,)] or not held == wanted > 0:
+            raise database.DatabaseError(
+                f"the database of {work} holds the round {landed.number} of the commit {landed.commit[:12]} no more"
             )
-    raise git.GitError(f"the branch {BRANCH} of {root} moved at each of {TRIES} tries")
+        part.execute("DETACH DATABASE gate")
+        part.execute("VACUUM")
+        return part.serialize()
 
 
-def add_part(whole: sqlite3.Connection, part: Path, number: int) -> None:
-    """Add the rows of one file of the branch to a joined database, as the round and the run `number`.
+def missing_files(root: Path, work: Path, revision: str) -> dict[str, bytes]:
+    """Return the file of each landed round that a revision lacks, by its path (the write).
 
-    The names and the machines of two files can have different numbers, so the function joins them by their text.
+    Complexity: linear in the files of the days of these rounds, and in the jobs of the rounds.
+
+    Raises:
+        database.DatabaseError: As image_of()
+        git.GitError: If git fails, or the revision names no commit
+        sqlite3.Error: If a file of the revision is no database, or a statement fails
+        ValueError: As names_of()
+    """
+    held = file_names(root, revision)
+    known = frozenset(held)
+    missing = [item for item in held_rounds(root, landed_rounds(work)) if item.path not in known]
+    files: dict[str, bytes] = {}
+    for folder, rounds in itertools.groupby(sorted(missing, key=lambda item: item.path), lambda item: item.folder):
+        earlier = [f"{revision}:{name}" for name in held if name.startswith(f"{folder}/")]
+        numbers = names_of(image or b"" for image in git.blobs(root, earlier)) if earlier else {}
+        for item in rounds:
+            files[item.path] = image_of(work, item, numbers)
+    return files
+
+
+def add_part(whole: sqlite3.Connection, image: bytes, names: dict[int, str], number: int) -> None:
+    """Add the rows of one file to a joined database, as the round and the run `number`.
+
+    `names` has each name of the day of the file by its number.  The names and the machines of two files can have
+    different numbers, so the function joins them by their text.
 
     Raises:
         sqlite3.Error: If a statement fails, for example for a damaged file
     """
     facts = ", ".join(database.FACT_TYPES)
-    whole.execute("ATTACH DATABASE ? AS part", (f"{part.as_uri()}?mode=ro",))
+    whole.execute("ATTACH DATABASE ':memory:' AS part")
     try:
+        whole.deserialize(image, name="part")
         whole.execute("BEGIN")
         rest = ", ".join(name for name in columns_of(whole, "rounds") if name not in ("id", "run"))
         whole.execute(
             f"INSERT INTO main.rounds (id, run, {rest}) SELECT ?, ?, {rest} FROM part.rounds", (number, number)
         )
-        for table in ROUND_TABLES:
-            rest = ", ".join(columns_of(whole, table)[1:])
-            whole.execute(f"INSERT INTO main.{table} (round, {rest}) SELECT ?, {rest} FROM part.{table}", (number,))
-        whole.execute("INSERT OR IGNORE INTO main.names (name) SELECT name FROM part.names")
+        for table in (*ROUND_TABLES, *RUN_TABLES):
+            first, *others = columns_of(whole, table)
+            rest = ", ".join(others)
+            whole.execute(f"INSERT INTO main.{table} ({first}, {rest}) SELECT ?, {rest} FROM part.{table}", (number,))
+        rest = ", ".join(columns_of(whole, KILLS)[2:])
+        whole.execute(f"INSERT INTO main.{KILLS} (run, {rest}) SELECT ?, {rest} FROM part.{KILLS}", (number,))
         whole.execute(f"INSERT OR IGNORE INTO main.machines ({facts}) SELECT {facts} FROM part.machines")
-        whole.execute("CREATE TEMP TABLE number_of AS SELECT old.id AS old, new.id AS new "
-                      "FROM part.names AS old JOIN main.names AS new USING (name)")  # fmt: skip
-        whole.execute("CREATE UNIQUE INDEX temp.number_of_old ON number_of (old)")
+        used = "SELECT name FROM part.class_jobs UNION SELECT configuration FROM part.classes " \
+               "UNION SELECT host FROM part.classes UNION SELECT host FROM part.run_machines"  # fmt: skip
+        found = [(old, names[old]) for (old,) in whole.execute(used).fetchall()]
+        whole.executemany("INSERT OR IGNORE INTO main.names (name) VALUES (?)", [(name,) for _, name in found])
+        whole.execute("CREATE TEMP TABLE number_of (old INTEGER PRIMARY KEY, new INTEGER NOT NULL)")
+        whole.executemany("INSERT INTO number_of SELECT ?, id FROM main.names WHERE name = ?", found)
         whole.execute(
             "INSERT INTO main.jobs (run, configuration, kind, name, attempt, host, wall_ms, cpu_ms, peak_kb, result) "
             "SELECT ?, configuration.new, kind, name.new, attempt, host.new, wall_ms, cpu_ms, peak_kb, result "
-            "FROM part.jobs AS job JOIN number_of AS configuration ON configuration.old = job.configuration "
-            "JOIN number_of AS name ON name.old = job.name JOIN number_of AS host ON host.old = job.host",
+            "FROM part.class_jobs AS job JOIN part.classes AS classes ON classes.id = job.class "
+            "JOIN number_of AS configuration ON configuration.old = classes.configuration "
+            "JOIN number_of AS name ON name.old = job.name JOIN number_of AS host ON host.old = classes.host",
             (number,),
         )
         equal = " AND ".join(f"old.{name} = new.{name}" for name in database.FACT_TYPES)
@@ -270,29 +356,33 @@ def add_part(whole: sqlite3.Connection, part: Path, number: int) -> None:
 
 
 def join(root: Path, revision: str, output: Path) -> tuple[int, int]:
-    """Write one database with each file of a revision of the branch, and return its rounds and its jobs.
+    """Write one database with each file of a revision, and return its rounds and its jobs.
 
     The function writes a file beside `output` and renames it at the end, so a stop leaves an earlier output as it was.
-    Complexity: linear in the jobs of the files.
+    It holds the files of one day at a time.  Complexity: linear in the jobs of the files.
 
     Raises:
-        git.GitError: If the revision names no commit, or git fails
+        git.GitError: If the revision names no commit or holds no file, or git fails
+        KeyError: If a file names a number that no file of its day has
         OSError: If the output cannot be written
-        sqlite3.Error: If a file of the branch is no database, or a statement fails
+        sqlite3.Error: If a file is no database, or a statement fails
+        ValueError: As names_of()
     """
     if git.resolve(root, revision) is None:
-        raise git.GitError(f"the repository has no revision {revision}.  The next landing of the gate makes {BRANCH}")
+        raise git.GitError(f"the repository has no revision {revision}")
+    every = file_names(root, revision)
+    if not every:
+        raise git.GitError(f"the revision {revision} holds no file in {FOLDER}/")
     staging = output.absolute().with_name(f".{output.name}.{os.getpid()}")
+    numbers = itertools.count(1)
     try:
-        with (
-            tempfile.TemporaryDirectory(prefix="metrics-") as scratch,
-            contextlib.closing(sqlite3.connect(f"{staging.as_uri()}?mode=rwc", uri=True, autocommit=True)) as whole,
-        ):
+        with contextlib.closing(sqlite3.connect(f"{staging.as_uri()}?mode=rwc", uri=True, autocommit=True)) as whole:
             database.write_schema(whole)
-            part = Path(scratch, "part.sqlite")
-            for number, name in enumerate(file_names(root, revision), 1):
-                part.write_bytes(git.blobs(root, [f"{revision}:{name}"])[0] or b"")
-                add_part(whole, part, number)
+            for _, day in itertools.groupby(every, os.path.dirname):
+                images = [image or b"" for image in git.blobs(root, [f"{revision}:{name}" for name in day])]
+                names = {number: name for name, number in names_of(images).items()}
+                for image in images:
+                    add_part(whole, image, names, next(numbers))
             counts = whole.execute("SELECT (SELECT count(*) FROM rounds), (SELECT count(*) FROM jobs)").fetchone()
         os.replace(staging, output)
         return int(counts[0]), int(counts[1])
@@ -301,14 +391,14 @@ def join(root: Path, revision: str, output: Path) -> tuple[int, int]:
 
 
 def main(argv: list[str]) -> int:
-    """Join the files of the branch into one database, and print its counts."""
+    """Join the files of a revision into one database, and print its counts."""
     parser = argparse.ArgumentParser(prog="loop metrics", description="join the times of each landed commit")
     parser.add_argument("output", type=Path, metavar="OUTPUT", help="the database to write")
-    parser.add_argument("--revision", default=BRANCH, help=f"the revision that holds the files (preset: {BRANCH})")
+    parser.add_argument("--revision", default="HEAD", help="the revision that holds the files (preset: HEAD)")
     options = parser.parse_args(argv)
     try:
         rounds, jobs = join(paths.REPO_ROOT, options.revision, options.output)
-    except (git.GitError, OSError, sqlite3.Error) as problem:
+    except (git.GitError, KeyError, OSError, sqlite3.Error, ValueError) as problem:
         print(f"loop metrics: {problem}", file=sys.stderr)
         return ExitCode.TOOL_FAILED
     print(f"loop metrics: {options.output} holds {jobs} jobs of {rounds} landed commits")

@@ -1418,6 +1418,7 @@ class Verdict:
     CONFIGURATION: TEST (assay.loop.suite).  `memory` holds the memory of the run, which check_in_run() adds
     (assay.loop.memory_use), or None on a host with no control group with a limit.  `host_use` holds the idle time
     of each host of the farm and the time that one was idle while work of the other one waited (assay.loop.balance).
+    `metrics` names each file of assay.loop.metrics that the landing adds to `final` after the run.
     """
 
     configurations: tuple[str, ...]
@@ -1446,6 +1447,7 @@ class Verdict:
     holes: tuple[str, ...] = ()
     memory: memory_use.MemoryUse | None = None
     host_use: balance.Use | None = None
+    metrics: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         """Give each problem as its own item when the verdict has no items, so a problem always has an item."""

@@ -1,19 +1,19 @@
-"""The test of the branch that keeps the times of each landed commit (assay.loop.metrics), in a throwaway repository.
+"""The test of the files with the times of each landed commit (assay.loop.metrics), in a throwaway repository.
 
 `guard selftest tests.loop.test_metrics` runs the test.  Each case writes one line.  Exit 0 when each case holds, else 1.
 """
 
 import contextlib
+import functools
 import sqlite3
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
-from unittest import mock
 
 from assay.core import git, testing
-from assay.loop import database, machine, metrics
+from assay.loop import database, machine, memory_use, metrics
 
 NEAR, FAR, OLD = (
     replace(machine.read_machine(), host=name, kernel=kernel)
@@ -36,6 +36,7 @@ def add_round(
     jobs: Sequence[database.Job] = (),
     hosts: Sequence[machine.Machine] = (NEAR, FAR),
     landed: bool = True,
+    day: int = 26,
 ) -> str:
     """Write one round with a value of its run in each table, and return its commit, which the repository holds."""
     commit = git.added_commit(root, None, {"run.txt": f"{work} {run}\n".encode()}, f"Change {run}\n")
@@ -44,7 +45,7 @@ def add_round(
         database.add_jobs(logs, "default", jobs)
         database.add_machines(logs, hosts)
     record = {
-        "time": f"2026-12-26T20:{run // 60:02d}:{run % 60:02d}Z",
+        "time": f"2026-12-{day}T20:{run // 60:02d}:{run % 60:02d}Z",
         "mode": "land",
         "base": False,
         "head": "a" * 40,
@@ -105,41 +106,73 @@ def rows_of(path: Path, commits: Sequence[str]) -> dict[str, list[tuple[Any, ...
     }
 
 
-def refusal(root: Path, work: Path) -> str:
-    """Return the text of the error of git in a call of publish(), or "" with no error."""
+def files_of(work: Path, root: Path, revision: str = "HEAD") -> str:
+    """Return a commit on a revision with the file of each landed round that the revision lacks, as a landing does."""
+    commit = git.resolve(root, revision) or ""
+    return git.replaced_commit(root, commit, metrics.missing_files(root, work, commit))
+
+
+def refusal(action: Callable[[], object]) -> str:
+    """Return the text of the error of an action, or "" with no error."""
     try:
-        metrics.publish(root, work)
-    except git.GitError as problem:
+        action()
+    except (git.GitError, KeyError, sqlite3.Error, ValueError, database.DatabaseError) as problem:
         return str(problem)
     return ""
 
 
-def publish_cases(expect: testing.Expect, work: Path, root: Path) -> None:
-    """Hold the files of the branch: which rounds get one, what it holds, and a second call with nothing new."""
-    head = git.commit_all(root, "The first commit")
-    commit = add_round(work, root, 1, (job("test_a"), job("test_b", "far", database.COMPILE), job("test_a", attempt=1)))
+def changed_names(image: bytes | None) -> bytes:
+    """Return a file with a different text for each of its names."""
+    with metrics.database_of(image or b"") as part:
+        part.execute("UPDATE names SET name = 'other ' || name")
+        return part.serialize()
+
+
+def file_cases(expect: testing.Expect, work: Path, root: Path) -> None:
+    """Hold which rounds get a file, what the file holds, and a revision that has each file."""
+    jobs = (
+        job("test_a"),
+        job("test_b", "far", database.COMPILE),
+        job("test_a", attempt=1),
+        replace(job("test_c"), cpu_seconds=None, peak_kb=None),
+    )
+    commit = add_round(work, root, 1, jobs)
     red_host = replace(NEAR, host="red-host")
     add_round(work, root, 2, (job("test_red", "red-host"),), (red_host,), landed=False)
     add_round(work, root, 3)
-    expect("the first call gives a landed round with jobs a file", metrics.publish(root, work) == 1)
-    first = git.resolve(root, metrics.BRANCH)
-    names = metrics.file_names(root, metrics.BRANCH)
+    with database.writing(work) as connection:
+        columns = ("run", *memory_use.COLUMNS)
+        rows = [(run, second, *(2,) * (len(memory_use.COLUMNS) - 1)) for run in (1, 2) for second in (1, 2)]
+        database.insert(connection, memory_use.TABLE, columns, rows)
+        connection.execute(
+            "INSERT INTO kills (run, time, configuration, gb_per_job, problem) VALUES (1, 'now', 'tsan', 2.5, ?)",
+            (f"{Path.home()}/tree lost a job",),
+        )
+    files = metrics.missing_files(root, work, "HEAD")
     expect(
-        f"a red round and a round with no job get no file: {names}",
-        names == [f"landings/2026-12/2026-12-26T200001Z-{commit[:12]}.sqlite"],
+        f"a red round and a round with no job get no file: {list(files)}",
+        list(files) == [f"metrics/2026-12/26/2026-12-26T200001Z-{commit[:12]}.sqlite"],
     )
-    parents = git.run(root, "rev-list", "--parents", metrics.BRANCH).decode().split()
-    expect("the branch starts with no parent, and HEAD does not move", parents == [first] and git.head(root) == head)
-    path = work / "one.sqlite"
-    path.write_bytes(git.show(root, metrics.BRANCH, names[0]) or b"")
-    wanted, found = rows_of(work / database.FILE_NAME, [commit]), rows_of(path, [commit])
-    different = [table for table in wanted if wanted[table] != found[table] or not wanted[table]]
-    expect(f"the file holds each row of its round in each table: {different}", not different)
-    content = path.read_bytes()
-    strange = [text for text in (str(Path.home()), "test_red", "red-host") if text.encode() in content]
+    image = next(iter(files.values()))
+    strange = [text for text in (str(Path.home()), "test_red", "red-host") if text.encode() in image]
     expect(f"the file names no path of a home directory, and nothing of a different round: {strange}", not strange)
-    expect("a call with nothing new writes no commit", metrics.publish(root, work) == 0)
-    expect("the branch then stays", git.resolve(root, metrics.BRANCH) == first)
+    expect("two calls give the same bytes", metrics.missing_files(root, work, "HEAD") == files)
+    top = files_of(work, root)
+    expect("a revision with each file lacks none", metrics.missing_files(root, work, top) == {})
+    output = work / "all.sqlite"
+    counts = metrics.join(root, top, output)
+    wanted, found = rows_of(work / database.FILE_NAME, [commit]), rows_of(output, [commit])
+    different = [table for table in wanted if wanted[table] != found[table] or not wanted[table]]
+    expect(
+        f"the join gives each row of the round in each table: {counts}, {different}",
+        counts == (1, 4) and not different,
+    )
+    samples = read(output, "SELECT run, second, process_gb FROM memory_samples")
+    kills = read(output, "SELECT run, configuration, gb_per_job, problem FROM kills")
+    expect(f"the join gives the memory of each second: {samples}", samples == [(1, 1.0, 2.0), (1, 2.0, 2.0)])
+    expect(
+        f"the join gives the kills with no path of a person: {kills}", kills == [(1, "tsan", 2.5, "~/tree lost a job")]
+    )
 
 
 def join_cases(expect: testing.Expect, work: Path, root: Path) -> None:
@@ -149,11 +182,12 @@ def join_cases(expect: testing.Expect, work: Path, root: Path) -> None:
     jobs = (job("test_a"), job("test_b", "far", database.COMPILE), job("test_a", attempt=1))
     ours = [add_round(work, root, run, jobs, hosts) for run, hosts in ((4, (OLD, FAR)), (5, (NEAR, FAR)))]
     theirs = [add_round(other, root, 4, (job("test_z", "far"), job("test_b"), job("test_a", "far")), (FAR, NEAR))]
-    expect("the files of a second database stand beside the first ones",
-           (metrics.publish(root, work), metrics.publish(root, other)) == (2, 1))  # fmt: skip
+    top = files_of(other, root, files_of(work, root))
+    names = metrics.file_names(root, top)
+    expect(f"the files of a second database stand beside the first ones: {names}", len(names) == 3)
     output = work / "all.sqlite"
     output.write_bytes(b"an earlier output")
-    counts = metrics.join(root, metrics.BRANCH, output)
+    counts = metrics.join(root, top, output)
     expect(f"the join gives the counts of the rounds and the jobs: {counts}", counts == (3, 9))
     first, second = rows_of(work / database.FILE_NAME, ours), rows_of(other / database.FILE_NAME, theirs)
     joined = rows_of(output, [*ours, *theirs])
@@ -166,40 +200,44 @@ def join_cases(expect: testing.Expect, work: Path, root: Path) -> None:
     )
 
 
-def limit_cases(expect: testing.Expect, work: Path, root: Path) -> None:
-    """Hold the jobs of an old landed round: they stay until the branch holds them, and then they go."""
-    newest = database.KEPT_JOB_RUNS + 2
-    runs = "SELECT DISTINCT run FROM jobs ORDER BY run"
-    for run in (2, 3, newest):
-        add_round(work, root, run, (job("test_a"),))
-    kept = read(work / database.FILE_NAME, runs)
-    git.swap_ref(root, metrics.BRANCH, git.added_commit(root, None, {"a": b""}, "Start\n"), git.NULL_OBJECT, "start")
-    metrics.drop_published(root, work, metrics.landed_rounds(work))
-    expect("a branch with no file of a round removes no job", read(work / database.FILE_NAME, runs) == kept)
-    count = metrics.publish(root, work)
-    rest = read(work / database.FILE_NAME, runs)
+def day_cases(expect: testing.Expect, work: Path, root: Path) -> None:
+    """Hold the names of a day: one file for each name, a late file, a new day, and a database that starts again."""
+
+    def held_names(revision: str) -> list[list[str]]:
+        """Return the names of each file of a revision."""
+        images = git.blobs(root, [f"{revision}:{name}" for name in metrics.file_names(root, revision)])
+        return [sorted(metrics.names_of([image or b""])) for image in images]
+
+    add_round(work, root, 2, (job("test_a"), job("test_b")))
+    top = files_of(work, root)
+    before = {name: git.show(root, top, name) for name in metrics.file_names(root, top)}
+    add_round(work, root, 3, (job("test_b"), job("test_c")))
+    add_round(work, root, 1, (job("test_c"), job("test_d")))
+    add_round(work, root, 4, (job("test_a"),), day=27)
+    top = files_of(work, root, top)
+    found = held_names(top)
+    first = ["default", "far", "near", "test_a", "test_b"]
     expect(
-        f"the jobs behind the limit go when the branch holds them, and the later ones stay: {rest}",
-        count == 3 and rest == [(3,), (newest,)],
+        f"a name stands one time in a day, also for a late file, and a new day names it again: {found}",
+        found == [["test_c", "test_d"], first, [], ["default", "far", "near", "test_a"]],
     )
-    expect(
-        "the round itself stays, and a later call neither adds nor loses a file",
-        read(work / database.FILE_NAME, "SELECT run FROM rounds ORDER BY run") == kept
-        and metrics.publish(root, work) == 0
-        and len(metrics.file_names(root, metrics.BRANCH)) == 3,
-    )
+    expect("a later landing changes no file", all(git.show(root, top, name) == before[name] for name in before))
+    (work / database.FILE_NAME).rename(work / "earlier.sqlite")
+    add_round(work, root, 5, (job("test_e"), job("test_d")))
+    top = files_of(work, root, top)
+    output = work / "all.sqlite"
+    metrics.join(root, top, output)
+    rows = [name for (name,) in read(output, "SELECT name FROM job_times ORDER BY run, name")]
+    wanted = ["test_c", "test_d", "test_a", "test_b", "test_b", "test_c", "test_d", "test_e", "test_a"]
+    expect(f"the names stay right after the database of the gate starts again: {rows}", rows == wanted)
 
 
 def source_cases(expect: testing.Expect, work: Path, root: Path) -> None:
     """Hold a database that a different process replaces, and the rounds of a different repository."""
     add_round(work, root, 1, (job("test_a"),))
-    with git.scratch_repository() as stranger:
-        expect(
-            "the rounds of a different repository get no file and keep their jobs",
-            metrics.publish(stranger, work) == 0
-            and git.resolve(stranger, metrics.BRANCH) is None
-            and len(metrics.landed_rounds(work)) == 1,
-        )
+    with git.scratch_repository({"a.txt": b"a\n"}) as stranger:
+        git.commit_all(stranger, "The first commit")
+        expect("the rounds of a different repository get no file", metrics.missing_files(stranger, work, "HEAD") == {})
     rounds = metrics.landed_rounds(work)
     (work / database.FILE_NAME).rename(work / "earlier.sqlite")
     for title, jobs in (("with no round", ()), ("with a different round", (job("test_b"),))):
@@ -208,57 +246,34 @@ def source_cases(expect: testing.Expect, work: Path, root: Path) -> None:
         else:
             with database.writing(work):
                 pass
-        try:
-            metrics.add_files(root, work, rounds)
-            said = ""
-        except database.DatabaseError as problem:
-            said = str(problem)
+        said = refusal(lambda: metrics.image_of(work, rounds[0], {}))
         expect(f"a new database {title} gives no file for an earlier round: {said[-60:]}", "no more" in said)
-    expect("the branch then does not start", git.resolve(root, metrics.BRANCH) is None)
 
 
 def failure_cases(expect: testing.Expect, work: Path, root: Path) -> None:
-    """Hold a branch that is not there, that git refuses to move or that moves, and a damaged file of the branch."""
+    """Hold a revision with no file, a damaged file, a lost file of a day, and two names with one number."""
     output = work / "all.sqlite"
     output.write_bytes(b"an earlier output")
-    try:
-        metrics.join(root, metrics.BRANCH, output)
-        said = ""
-    except git.GitError as problem:
-        said = str(problem)
-    expect(f"a repository with no branch gives an error: {said}", "has no revision" in said)
-    expect("an error keeps the earlier output", output.read_bytes() == b"an earlier output")
+    for revision, text in (("no-branch", "has no revision"), ("HEAD", "holds no file")):
+        said = refusal(functools.partial(metrics.join, root, revision, output))
+        expect(f"the revision {revision} gives an error: {said}", text in said)
     add_round(work, root, 1, (job("test_a"),))
-    lock = root / ".git" / f"{metrics.BRANCH}.lock"
-    lock.touch()
-    said = refusal(root, work)
-    lock.unlink()
-    expect(f"a lock file that a stopped git left gives an error that names it: {said[-110:]}", f"{lock.name}" in said)
-    swap = git.swap_ref
-    late: list[str] = []
-
-    def busy(where: Path, ref: str, new: str, old: str, message: str) -> bool:
-        """Let a different landing add a file before each swap, up to the count of `most`."""
-        if len(late) < most:
-            late.append(f"{metrics.FOLDER}/2026-11/late-{len(late)}.sqlite")
-            parent = None if old == git.NULL_OBJECT else old
-            swap(where, ref, git.added_commit(where, parent, {late[-1]: b"no database"}, "Late\n"), old, "late")
-        return swap(where, ref, new, old, message)
-
-    with mock.patch.object(git, "swap_ref", busy):
-        most = metrics.TRIES
-        said = refusal(root, work)
-        most += 1
-        count = metrics.publish(root, work)
-    names = metrics.file_names(root, metrics.BRANCH)
-    expect(f"a branch that moves at each try gives an error: {said[-40:]}", "moved at each" in said)
-    expect("a branch that moved keeps the files of the other landings", count == 1 and set(late) < set(names))
-    try:
-        metrics.join(root, metrics.BRANCH, output)
-        said = ""
-    except sqlite3.Error as problem:
-        said = str(problem)
-    expect(f"a damaged file of the branch gives an error: {said}", bool(said))
+    first = files_of(work, root)
+    name = metrics.file_names(root, first)[0]
+    add_round(work, root, 2, (job("test_a"),))
+    both = files_of(work, root, first)
+    copy = {name.replace("200001", "200000"): changed_names(git.show(root, both, name))}
+    planted: dict[str, dict[str, bytes | None]] = {
+        "a lost file of a day": {name: None},
+        "a damaged file": {name: b"no database"},
+        "two names of one number": {**copy},
+    }
+    for title, change in planted.items():
+        said = refusal(functools.partial(metrics.join, root, git.replaced_commit(root, both, change), output))
+        expect(f"{title} gives an error: {said}", bool(said))
+    damaged = git.replaced_commit(root, first, {name: b"no database"})
+    said = refusal(functools.partial(metrics.missing_files, root, work, damaged))
+    expect(f"a landing on a damaged file of its day gets an error, and no file with a wrong name: {said}", bool(said))
     rest = [item.name for item in work.iterdir() if item.name.startswith(".all")]
     expect("the earlier output is still there", output.read_bytes() == b"an earlier output" and rest == [])
 
@@ -268,8 +283,9 @@ def main(argv: list[str]) -> int:
 
     def in_scratch(expect: testing.Expect) -> None:
         """Run the groups."""
-        for group in (publish_cases, join_cases, limit_cases, source_cases, failure_cases):
+        for group in (file_cases, join_cases, day_cases, source_cases, failure_cases):
             with git.scratch_repository({"a.txt": b"a\n"}) as root, tempfile.TemporaryDirectory(prefix="work-") as work:
+                git.commit_all(root, "The first commit")
                 group(expect, Path(work), root)
 
     return testing.run(__name__.removeprefix("assay."), argv, (in_scratch,))
