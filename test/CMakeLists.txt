@@ -717,10 +717,14 @@ endforeach()
 # Only the units that can use the row compile again, and each other unit hits,
 # also from a copy of the project at a different path.  The test takes a copy
 # of the plugin of this build.
-crucible_script_test(NAME assay_loop_test_stamp_cache
-  COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.loop.test_stamp_cache)
-set_tests_properties(assay_loop_test_stamp_cache PROPERTIES LABELS "ci_guard;meta"
-  ENVIRONMENT "ASSAY_TEST_CXX=${CRUCIBLE_REAL_CXX};ASSAY_TEST_BUILD_DIR=${CMAKE_BINARY_DIR};ASSAY_TEST_CMAKE=${CMAKE_COMMAND};ASSAY_TEST_NINJA=${CMAKE_MAKE_PROGRAM}")
+# Each of the four groups of cases is a test of its own (the parts of
+# assay.core.testing).
+foreach(_stamp_part RANGE 3)
+  crucible_script_test(NAME assay_loop_test_stamp_cache_${_stamp_part}
+    COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.loop.test_stamp_cache --part ${_stamp_part}/4)
+  set_tests_properties(assay_loop_test_stamp_cache_${_stamp_part} PROPERTIES LABELS "ci_guard;meta"
+    ENVIRONMENT "ASSAY_TEST_CXX=${CRUCIBLE_REAL_CXX};ASSAY_TEST_BUILD_DIR=${CMAKE_BINARY_DIR};ASSAY_TEST_CMAKE=${CMAKE_COMMAND};ASSAY_TEST_NINJA=${CMAKE_MAKE_PROGRAM}")
+endforeach()
 
 # The witness rows.  Each type that attests to a fact that it cannot see,
 # such as a pin, a mapping, a descriptor, a permission or a context, has a

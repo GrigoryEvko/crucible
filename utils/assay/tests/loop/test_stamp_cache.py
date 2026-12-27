@@ -19,6 +19,7 @@ The project
         plain   reads no such file, and it has a finding
 
 The cases
+    Each group of cases has a project and a cache of its own.
     The test builds each unit again after each change of a row, with no object
     on disk, and it reads which units the cache compiled.  These must be the
     units that can use the changed row, and each other unit must hit.  A unit
@@ -36,11 +37,13 @@ ccache on PATH, the test writes a skip line.
 `guard selftest tests.loop.test_stamp_cache` runs the test.
 """
 
+import functools
 import os
 import shutil
 import sys
 import tempfile
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from assay.core import proc, testing
@@ -218,55 +221,70 @@ def unit_results(log: Path) -> dict[str, bool]:
     return results
 
 
-def cache_cases(expect: testing.Expect) -> None:
-    """Build the project after each change, and compare the units that compiled with the units that can see it."""
-    program = shutil.which("ccache")
-    if program is None:
-        check_report.write_line("  skip the cache cases: ccache is not on PATH")
-        return
-    cxx, build_dir, cmake, ninja = (os.environ.get(name, "") for name in TOOLS)
-    expect(f"the environment gives {', '.join(TOOLS)}", all((cxx, build_dir, cmake, ninja)))
-    if not all((cxx, build_dir, cmake, ninja)):
-        return
-    with tempfile.TemporaryDirectory(prefix="stamp-cache-") as scratch:
-        work = Path(scratch).resolve()
-        (work / "ccache.conf").write_text("sloppiness = include_file_ctime, include_file_mtime\n", encoding="utf-8")
-        environment = proc.environment(
-            {"CCACHE_DIR": str(work / "cache"), "CCACHE_CONFIGPATH": str(work / "ccache.conf")}
-        )
-        project = Project(work / "first", environment, cmake, ninja, cxx)
-        project.plant(Path(build_dir) / "quarantine")
-        done = project.configure()
-        expect("the project configures", done.exit == 0)
-        if done.exit != 0:
-            check_report.write_line(done.out + done.err)
+def on_project(cases: Callable[[testing.Expect, Project], None]) -> testing.Group:
+    """Return the group of cases that runs `cases` on a planted project whose cache holds each unit.
+
+    Each group has a project and a cache of its own, so the groups can run at the same time.
+    """
+
+    @functools.wraps(cases)
+    def group(expect: testing.Expect) -> None:
+        """Plant, configure and build the project, and run the cases on it."""
+        if shutil.which("ccache") is None:
+            check_report.write_line("  skip the cache cases: ccache is not on PATH")
             return
-        expect("the first build compiles each unit", project.missed_units() == set(UNITS))
-        kinds = project.home_kinds("trait")
-        expect(
-            "a specialization outside the home of its template is a finding, also with a pasted name",
-            bool(kinds) and project.home_kinds("paste") == kinds,
-        )
+        cxx, build_dir, cmake, ninja = (os.environ.get(name, "") for name in TOOLS)
+        expect(f"the environment gives {', '.join(TOOLS)}", all((cxx, build_dir, cmake, ninja)))
+        if not all((cxx, build_dir, cmake, ninja)):
+            return
+        with tempfile.TemporaryDirectory(prefix="stamp-cache-") as scratch:
+            work = Path(scratch).resolve()
+            (work / "ccache.conf").write_text("sloppiness = include_file_ctime, include_file_mtime\n", encoding="utf-8")
+            environment = proc.environment(
+                {"CCACHE_DIR": str(work / "cache"), "CCACHE_CONFIGPATH": str(work / "ccache.conf")}
+            )
+            project = Project(work / "first", environment, cmake, ninja, cxx)
+            project.plant(Path(build_dir) / "quarantine")
+            done = project.configure()
+            expect("the project configures", done.exit == 0)
+            if done.exit != 0:
+                check_report.write_line(done.out + done.err)
+                return
+            expect("the first build compiles each unit", project.missed_units() == set(UNITS))
+            cases(expect, project)
 
-        # The plugin of the first project is current after its configure, also when that of the build was not.
-        other = Project(work / "a" / "deeper" / "second", environment, cmake, ninja, cxx)
-        other.plant(project.build_dir / "quarantine")
-        expect("the copy at a different path configures", other.configure().exit == 0)
-        expect("each unit of the copy at a different path hits", other.missed_units() == set())
+    return group
 
-        for name, before, after, units in LOCAL_CHANGES:
-            project.write_rules(RULES.replace(before, after))
-            missed = project.missed_units()
-            expect(f"a changed row of the kind {name} compiles {sorted(units)}: {sorted(missed)}", missed == units)
-        project.write_rules(RULES)
-        expect("the first rows again hit in each unit", project.missed_units() == set())
-        for row in GLOBAL_ROWS:
-            project.write_rules(f"{RULES}{row}\n")
-            expect(f"a new global row compiles each unit: {row}", project.missed_units() == set(UNITS))
-        project.write_rules(RULES)
-        project.missed_units()
 
-        fact_cases(expect, project)
+def copy_cases(expect: testing.Expect, project: Project) -> None:
+    """Read the findings of the first build, and build a copy of the project at a different path."""
+    kinds = project.home_kinds("trait")
+    expect(
+        "a specialization outside the home of its template is a finding, also with a pasted name",
+        bool(kinds) and project.home_kinds("paste") == kinds,
+    )
+    # The plugin of the first project is current after its configure, also when that of the build was not.
+    other = replace(project, root=project.root.parent / "a" / "deeper" / "second")
+    other.plant(project.build_dir / "quarantine")
+    expect("the copy at a different path configures", other.configure().exit == 0)
+    expect("each unit of the copy at a different path hits", other.missed_units() == set())
+
+
+def local_cases(expect: testing.Expect, project: Project) -> None:
+    """Build the project after each change of a local row, and compare the units that compiled with those that see it."""
+    for name, before, after, units in LOCAL_CHANGES:
+        project.write_rules(RULES.replace(before, after))
+        missed = project.missed_units()
+        expect(f"a changed row of the kind {name} compiles {sorted(units)}: {sorted(missed)}", missed == units)
+    project.write_rules(RULES)
+    expect("the first rows again hit in each unit", project.missed_units() == set())
+
+
+def global_cases(expect: testing.Expect, project: Project) -> None:
+    """Build the project with each new global row, which each unit reads."""
+    for row in GLOBAL_ROWS:
+        project.write_rules(f"{RULES}{row}\n")
+        expect(f"a new global row compiles each unit: {row}", project.missed_units() == set(UNITS))
 
 
 def fact_cases(expect: testing.Expect, project: Project) -> None:
@@ -274,6 +292,12 @@ def fact_cases(expect: testing.Expect, project: Project) -> None:
     plain, facts = project.root / "app" / "plain.cpp", project.build_dir / "quarantine" / stamps.FACTS_DIRECTORY / "app"
     local = f"quarantine/{stamps.LOCAL_FILE}"
     specialization = FILES["app/trait.cpp"]
+    # The cache holds each unit under the first rows and under a changed home row, before a file changes.
+    _, before, after, _ = LOCAL_CHANGES[0]
+    changed_rules = RULES.replace(before, after)
+    for rules in (changed_rules, RULES):
+        project.write_rules(rules)
+        project.missed_units()
 
     plain.write_text(specialization, encoding="utf-8")
     text = project.compile_alone("plain")
@@ -287,9 +311,7 @@ def fact_cases(expect: testing.Expect, project: Project) -> None:
         local not in text and "files/app/plain.cpp" in text,
     )
     expect("and it gets the finding of the home row again", project.home_kinds("plain") == project.home_kinds("trait"))
-    # The cache holds the other units under the changed row from the case of the home rows.
-    _, before, after, _ = LOCAL_CHANGES[0]
-    project.write_rules(RULES.replace(before, after))
+    project.write_rules(changed_rules)
     expect("a changed home row now compiles the edited unit", project.missed_units() == {"plain"})
     project.write_rules(RULES)
     project.missed_units()
@@ -314,8 +336,9 @@ def fact_cases(expect: testing.Expect, project: Project) -> None:
 
 
 def main(argv: list[str]) -> int:
-    """Run each case, and write one line for each."""
-    return testing.run(__name__.removeprefix("assay."), argv, (cache_cases,))
+    """Run each case, or those of one part, and write one line for each."""
+    groups = tuple(map(on_project, (copy_cases, local_cases, global_cases, fact_cases)))
+    return testing.run(__name__.removeprefix("assay."), argv, groups)
 
 
 if __name__ == "__main__":
