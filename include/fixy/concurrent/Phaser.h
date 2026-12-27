@@ -46,11 +46,20 @@
 //
 // End of a seat
 //   A seat is linear and owes a consume (foundation/Linear.h), and
-//   arrive_and_leave is its one consumer.  So a seat cannot end while the phaser
-//   still counts its party: the compiler refuses the drop door, a seat that ends
-//   inside its Option and a seat with no name that arrives one time.  The rule
-//   must-consume counts a named seat that a path leaves live.  No type sees a
-//   first slot that nobody claims.
+//   arrive_and_leave is its one consumer.  The compiler refuses the drop door, a
+//   seat that ends inside its Option and a seat with no name that arrives one
+//   time.  The rule must-consume counts a named seat that a path leaves live, and
+//   a seat with no name that the code discards.  Nothing sees a seat that ends in
+//   a holder whose own && member returns early, in a member function with an
+//   explicit object parameter by value, in a foundation::Locked or in a class with
+//   scope_end_door.  No type sees a first slot that nobody claims.
+//
+// Life of a phaser
+//   The party that completes the shards stores the release word of one shard after
+//   the other, and it notifies the waiters of a shard after its store.  So a waiter
+//   can return before the last store and the last notify.  The phaser must live
+//   until each party returned from its last call, such as until the join of their
+//   threads.
 //
 // Order
 //   Each step is a read-modify-write with acquire and release order, and the

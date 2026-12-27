@@ -96,11 +96,23 @@
 // End of a seat
 //   A seat is linear and owes a consume (foundation/Linear.h).  Its one consumer
 //   is arrive_and_end, which arrives in the last episode, waits for it and ends
-//   the seat.  So a seat cannot end with no arrival: the compiler refuses the
-//   drop door, a seat that ends inside its Option and a seat with no name that
-//   arrives one time.  The rule must-consume counts a named seat that a path
-//   leaves live.  Each participant ends its seat in the same episode.  No type
+//   the seat.  The compiler refuses the drop door, a seat that ends inside its
+//   Option and a seat with no name that arrives one time.  The rule must-consume
+//   counts a named seat that a path leaves live, and a seat with no name that the
+//   code discards.  Nothing sees a seat that ends in a holder whose own && member
+//   returns early, in a member function with an explicit object parameter by
+//   value, in a foundation::Locked or in a class with scope_end_door.  No type
 //   sees a seat that ends an episode too early, or a slot that nobody claims.
+//
+//   Each participant ends its seat in the same episode.  So a loop that learns
+//   only after an episode that it must stop goes through one episode more, and
+//   each participant ends its seat in that one.
+//
+// Life of a barrier
+//   A participant stores a release word and then notifies the waiters of it.  So
+//   a waiter can return before that notify.  The barrier must live until each
+//   participant returned from its last call, such as until the join of their
+//   threads.
 //
 // Cost
 //   An episode moves each arrival line one time to its parent and each

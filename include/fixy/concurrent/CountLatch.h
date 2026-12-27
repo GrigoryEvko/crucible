@@ -37,9 +37,18 @@
 //
 // End of an arrival
 //   An arrival is linear and owes a consume (foundation/Linear.h), and arrive is
-//   its one consumer.  So the compiler refuses the drop door and an arrival that
+//   its one consumer.  The compiler refuses the drop door and an arrival that
 //   ends inside its Option.  The rule must-consume counts a named arrival that a
-//   path leaves live.  No type sees a slot that nobody claims.
+//   path leaves live, and an arrival with no name that the code discards.  Nothing
+//   sees an arrival that ends in a holder whose own && member returns early, in a
+//   member function with an explicit object parameter by value, in a
+//   foundation::Locked or in a class with scope_end_door.  No type sees a slot
+//   that nobody claims.
+//
+// Life of a latch
+//   The last arrival opens the latch and then notifies the waiters.  So a waiter
+//   can return before that notify.  The latch must live until each arrive
+//   returned, such as until the join of the threads that arrive.
 //
 // Waits
 //   wait is wait_for of fixy/concurrent/EventCount.h with the Policy of the
