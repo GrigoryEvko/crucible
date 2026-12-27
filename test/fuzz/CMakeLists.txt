@@ -177,6 +177,15 @@ crucible_boundary_fuzzer(vessel_entries 4000)
 set_source_files_properties(boundary/harness_entry.cpp PROPERTIES COMPILE_OPTIONS
   "$<$<OR:$<STREQUAL:$<TARGET_PROPERTY:NAME>,fuzz_harness_fec>,$<STREQUAL:$<TARGET_PROPERTY:NAME>,fuzz_harness_fountain>>:-fconstexpr-ops-limit=67108864>")
 
+# The input in flight of the runner, which the death path writes to the crash
+# file (boundary/runner_main.h).  The test takes the place of the harness.
+add_executable(test_fuzz_runner_input boundary/test_fuzz_runner_input.cpp)
+target_link_libraries(test_fuzz_runner_input PRIVATE crucible)
+target_compile_options(test_fuzz_runner_input PRIVATE ${CRUCIBLE_FUZZ_SAN_COMPILE})
+target_link_options(test_fuzz_runner_input PRIVATE ${CRUCIBLE_FUZZ_SAN_LINK})
+add_test(NAME test_fuzz_runner_input COMMAND test_fuzz_runner_input)
+set_tests_properties(test_fuzz_runner_input PROPERTIES LABELS fuzz_boundary)
+
 # The probe of the AFL++ build: `loop fuzz --probe` compiles fuzz_main.cpp and
 # the unit of the harness region with the afl-g++-fast of the pin aflplusplus
 # (utils/pins.txt), from their commands in this build, and refuses a plugin of

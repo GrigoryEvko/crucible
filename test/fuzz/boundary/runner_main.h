@@ -63,11 +63,11 @@ void run_input(::fixy::View<std::byte const> input) noexcept;
 // a claim, a contract and a sanitizer writes the input in flight to path.
 void arm_crash_file(::fixy::TextView path) noexcept;
 
-// The input in flight, which the death path writes to the crash file.  The
-// runner sets it before each input, and its storage lives until the next one.
-// The death callback of the sanitizer takes no argument, so the input is a
-// global, and the rule view-escape refuses a borrow in a global.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[death-callback-sanitizer]: the death callback of the sanitizer reads the input in flight")
+// The input in flight, which the death path writes to the crash file, or no
+// byte between two inputs.  feed() sets it for the length of one input.  The
+// death callback of the sanitizer takes no argument, so the input is a global,
+// and the rule view-escape refuses a borrow in a global.
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[death-callback-sanitizer]: the death callback of the sanitizer takes no argument, and it reads the input in flight.  The caller of feed() holds the bytes for the length of the call, and feed() clears the global before it returns")
 inline ::fixy::View<std::byte const> current_input{};
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
@@ -195,9 +195,12 @@ template <class Left, class Right>
             });
 }
 
+// Feeds input to the harness.  The caller holds the bytes for the length of the
+// call, so the global of the death path names them for that length only.
 inline void feed(::fixy::View<std::byte const> input) noexcept {
     current_input = input;
     run_input(input);
+    current_input = ::fixy::View<std::byte const>{};
 }
 
 // Writes each seed to the directory dir, as the file seed-N.  The parent of
