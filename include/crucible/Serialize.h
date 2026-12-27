@@ -120,8 +120,19 @@ using LoadedRegionNode = ::fixy::Tagged<DagRef<RegionNode>, ::fixy::tags::source
 // region and records again.  A region with no such argument keeps its hash, and
 // the next store of it writes an image of this version over the old one.  The
 // tail of an op also counts its tensors that have no record (crucible/ScalarTail.h).
+// 26 (2026-12-24): each input holds its source (StorageSource of
+// crucible/Types.h) in the 4 bytes that held its producer op, and the content
+// hash folds the source.  In version 25, two outputs of one op were one
+// producer, and each external storage was no producer.  So a program that
+// swapped the two outputs of std_mean, and a program that read one buffer in
+// place of another, had one content hash with the first program.  Each output
+// holds the source of its storage before the op in 4 more bytes, and the hash
+// folds it too.  In version 25, resize_ of a tensor with a large storage and of
+// one with a small storage had one hash, and so did set_ of two storages.  A
+// region of version 25 holds a content hash that the current code no longer
+// computes, and the version refuses it.
 static constexpr CdagFormatVersion CDAG_VERSION =
-    ::fixy::mint_tagged<::fixy::tags::source::FormatVersion>(uint32_t{25});
+    ::fixy::mint_tagged<::fixy::tags::source::FormatVersion>(uint32_t{26});
 
 // The validator of the version word of an image: the version of this build.
 struct CdagVersionCheck {
@@ -652,8 +663,11 @@ CRUCIBLE_COLD [[nodiscard]] inline size_t write_region_image(const RegionNode& r
             w.w(slot.position);
             w.w(tail_kind_byte(slot.tag, slot.role));
         }
-        for (const OpIndex producer : te.input_trace_indices()) {
-            w.w(producer.raw());
+        for (const StorageSource source : te.input_sources()) {
+            w.w(source.bits());
+        }
+        for (const StorageSource source : te.output_sources()) {
+            w.w(source.bits());
         }
         for (const SlotId slot_id : te.input_slot_ids()) {
             w.w(slot_id.raw());
@@ -861,6 +875,8 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
     }
     DagFrameRun<TraceEntry, Fresh> ops_run = make_op_run(a, frame, num_ops);
     const ::fixy::View<TraceEntry> ops = ops_run.view();
+    // The external storages that the tensors before this one name.
+    uint32_t num_externals = 0;
 
     for (std::size_t position = 0; position < num_ops; ++position) {
         // The op, as the holder of the stores of its arrays.
@@ -978,19 +994,47 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
         }
         TraceEntry::set_scalar_tail(frame, op, tail_run);
 
-        // The producer of an input is an op of the region that runs before
-        // this op, or no op: the build gives each input the op that wrote its
-        // storage before this op, and a region numbers its ops from zero.  So
-        // the load refuses an index at or past the position of this op.  A
-        // reader that follows such an index reads an op that runs later, or
-        // an op past the region.
-        DagFrameRun<OpIndex, Fresh> producers_run = frame.template array<OpIndex>(a, num_inputs, OpIndex{});
-        for (OpIndex& producer : producers_run.view()) {
-            const OpIndex stored = OpIndex{r.r<uint32_t>()};
-            if (stored.is_valid() && stored.raw() >= position) [[unlikely]] {
-                return ::fixy::err(r.reason_or(LoadError::producer_out_of_order));
-            }
-            producer = stored;
+        // The source of a tensor is an output of an op that runs before this
+        // op, an external storage, or none.  A reader that follows an op at or
+        // past this position reads an op that runs later, or an op past the
+        // region, so the load refuses it, and a port past the outputs of the
+        // op.  An output can also name an earlier output of its own op, which
+        // has the same storage: own_ports is the count of these.  The build
+        // numbers the external storages in the order in which the inputs and
+        // the outputs name them first.  So a tensor names an earlier number or
+        // the next one, and the load refuses a number past the next one.
+        const auto read_source = [&r, &num_externals, ops,
+                                  position](uint16_t own_ports) noexcept -> ::fixy::Option<StorageSource> {
+            const StorageSource source = r.template read_parsed<uint32_t>(
+                [](uint32_t word) noexcept { return StorageSource::from_bits(word); }, StorageSource{});
+            const bool is_written_before =
+                source.output().is_none_or([ops, position, own_ports](OpOutput const& written) noexcept {
+                    if (written.op.raw() == position) return written.port < own_ports;
+                    return written.op.raw() < position
+                        && ops.get(written.op.raw()).is_some_and([&written](auto const& producer) noexcept {
+                               return written.port < producer->num_outputs();
+                           });
+                });
+            const bool is_in_order = source.external().is_none_or(
+                [num_externals](ExternalStorage const& storage) noexcept { return storage.raw() <= num_externals; });
+            if (!is_written_before || !is_in_order) [[unlikely]]
+                return ::fixy::none;
+            if (source.external() == ::fixy::some(ExternalStorage{num_externals})) ++num_externals;
+            return ::fixy::some(source);
+        };
+        DagFrameRun<StorageSource, Fresh> input_sources_run =
+            frame.template array<StorageSource>(a, num_inputs, StorageSource{});
+        for (StorageSource& source : input_sources_run.view()) {
+            CRUCIBLE_LET_ELSE(read, read_source(0), ::fixy::err(r.reason_or(LoadError::source_out_of_order)));
+            source = read;
+        }
+        DagFrameRun<StorageSource, Fresh> output_sources_run =
+            frame.template array<StorageSource>(a, num_outputs, StorageSource{});
+        uint16_t port = 0;
+        for (StorageSource& source : output_sources_run.view()) {
+            CRUCIBLE_LET_ELSE(read, read_source(port), ::fixy::err(r.reason_or(LoadError::source_out_of_order)));
+            source = read;
+            ++port;
         }
 
         DagFrameRun<SlotId, Fresh> input_slot_ids_run = frame.template array<SlotId>(a, num_inputs, SlotId{});
@@ -1000,7 +1044,7 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
                 return ::fixy::err(r.reason_or(fault));
             slot_id = sid;
         }
-        TraceEntry::set_inputs(frame, op, input_metas_run, producers_run, input_slot_ids_run);
+        TraceEntry::set_inputs(frame, op, input_metas_run, input_sources_run, input_slot_ids_run);
 
         DagFrameRun<SlotId, Fresh> output_slot_ids_run = frame.template array<SlotId>(a, num_outputs, SlotId{});
         for (SlotId& slot_id : output_slot_ids_run.view()) {
@@ -1009,7 +1053,7 @@ read_region_(::foundation::effects::Alloc a, ::fixy::View<const std::byte> image
                 return ::fixy::err(r.reason_or(fault));
             slot_id = sid;
         }
-        TraceEntry::set_outputs(frame, op, output_metas_run, output_slot_ids_run);
+        TraceEntry::set_outputs(frame, op, output_metas_run, output_sources_run, output_slot_ids_run);
     }
 
     for (const LoadError refusal : r.refusal)

@@ -445,13 +445,14 @@ private:
                     const auto holder = hold_op(ops_run, i);
                     if (i > 0) {
                         const auto input_metas_run = frame.array(alloc, 1, meta);
-                        const auto producers_run = frame.array(alloc, 1, OpIndex{});
+                        const auto sources_run = frame.array(alloc, 1, StorageSource{});
                         const auto input_slots_run = frame.array(alloc, 1, SlotId{i - 1});
-                        TraceEntry::set_inputs(frame, holder, input_metas_run, producers_run, input_slots_run);
+                        TraceEntry::set_inputs(frame, holder, input_metas_run, sources_run, input_slots_run);
                     }
                     const auto output_metas_run = frame.array(alloc, 1, meta);
                     const auto output_slots_run = frame.array(alloc, 1, SlotId{i});
-                    TraceEntry::set_outputs(frame, holder, output_metas_run, output_slots_run);
+                    TraceEntry::set_outputs(frame, holder, output_metas_run, frame.array(alloc, 1, StorageSource{}),
+                                            output_slots_run);
                 }
                 const auto made = make_region(alloc, frame, ops_run);
 

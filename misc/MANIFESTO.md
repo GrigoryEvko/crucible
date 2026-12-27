@@ -356,7 +356,8 @@ Each node (TraceEntry) carries:
 - scope_hash — module hierarchy position (which nn.Module)
 - callsite_hash — Python source location
 - input_metas[], output_metas[] — full TensorMeta arrays
-- input_trace_indices[] — direct pointers to producer ops (from DFG lookup)
+- input_sources[] — the output of an earlier op, or the number of the external storage, that each input reads (from DFG lookup)
+- output_sources[] — the same for the storage of each output before the op, or none for a new storage
 - num_inputs, num_outputs, num_scalar_args — counts
 - scalar_args — encoded values (inline or from ScalarLog)
 - grad_enabled, inference_mode — autograd state

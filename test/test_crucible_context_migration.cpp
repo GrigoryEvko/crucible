@@ -123,6 +123,7 @@ void make_ops(crucible::DagFrame<Fresh>& frame, crucible::DagFrameRun<TraceEntry
             frame, op,
             output_metas_run.window(::fixy::RunStart{::fixy::ElementCount{index}}, ::fixy::ElementCount{1})
                 .expect("a test region has one output for each op"),
+            frame.array(g_test.alloc, 1, crucible::StorageSource{}),
             outputs.window(::fixy::RunStart{::fixy::ElementCount{index}}, ::fixy::ElementCount{1})
                 .expect("a test region has one output for each op"));
     }

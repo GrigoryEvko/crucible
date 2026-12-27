@@ -226,11 +226,12 @@ private:
     static constexpr std::size_t kTailCount = 3;
     static constexpr std::size_t kOutputSlotIds = 0;
     static constexpr std::size_t kInputSlotIds = 1;
-    static constexpr std::size_t kInputTraceIndices = 2;
+    static constexpr std::size_t kInputSources = 2;
     static constexpr std::size_t kInputMetas = 3;
     static constexpr std::size_t kOutputMetas = 4;
     static constexpr std::size_t kScalarArgs = 5;
     static constexpr std::size_t kScalarTail = 6;
+    static constexpr std::size_t kOutputSources = 7;
 
     // The members after this one take the bytes of pad at its end.
     //
@@ -239,9 +240,9 @@ private:
     // family of the DAG arenas.
     [[no_unique_address]] ::foundation::core::FrameRunSetSlot<
         uint16_t, DagArena, ::fixy::RunOf<SlotId const, kOutputCount>, ::fixy::RunOf<SlotId const, kInputCount>,
-        ::fixy::RunOf<OpIndex const, kInputCount>, ::fixy::RunOf<TensorMeta const, kInputCount>,
+        ::fixy::RunOf<StorageSource const, kInputCount>, ::fixy::RunOf<TensorMeta const, kInputCount>,
         ::fixy::RunOf<TensorMeta const, kOutputCount>, ::fixy::RunOf<int64_t const, kScalarCount>,
-        ::fixy::RunOf<ScalarTailSlot const, kTailCount>> arrays_{};
+        ::fixy::RunOf<ScalarTailSlot const, kTailCount>, ::fixy::RunOf<StorageSource const, kOutputCount>> arrays_{};
 
 public:
     bool grad_enabled = false;
@@ -282,37 +283,46 @@ public:
     [[nodiscard]] ::fixy::View<const TensorMeta> input_metas() const noexcept { return arrays_.view<kInputMetas>(); }
     [[nodiscard]] ::fixy::View<const TensorMeta> output_metas() const noexcept { return arrays_.view<kOutputMetas>(); }
     [[nodiscard]] ::fixy::View<const int64_t> scalar_args() const noexcept { return arrays_.view<kScalarArgs>(); }
-    // The producer op of each input.
-    [[nodiscard]] ::fixy::View<const OpIndex> input_trace_indices() const noexcept {
-        return arrays_.view<kInputTraceIndices>();
+    // The source of each input: an output of an earlier op, or an external
+    // storage of the region.
+    [[nodiscard]] ::fixy::View<const StorageSource> input_sources() const noexcept {
+        return arrays_.view<kInputSources>();
     }
     [[nodiscard]] ::fixy::View<const SlotId> input_slot_ids() const noexcept { return arrays_.view<kInputSlotIds>(); }
     [[nodiscard]] ::fixy::View<const SlotId> output_slot_ids() const noexcept { return arrays_.view<kOutputSlotIds>(); }
+    // The source of the storage of each output before the op: none for a storage
+    // that the op made.  An op that writes in place or gives a view has the
+    // source of its input.  An output on the storage of an earlier output of the
+    // same op names that output.
+    [[nodiscard]] ::fixy::View<const StorageSource> output_sources() const noexcept {
+        return arrays_.view<kOutputSources>();
+    }
 
-    // The inputs of the op that op holds: the metadata, the producer op and
-    // the slot of each input.  The op and each run are of the frame.  The
-    // three runs hold one count of at most 65535, or the process ends.  A new
-    // op has no inputs.
+    // The inputs of the op that op holds: the metadata, the source and the
+    // slot of each input.  The op and each run are of the frame.  The three
+    // runs hold one count of at most 65535, or the process ends.  A new op has
+    // no inputs.
     template <class Fresh, class Holder>
         requires ::foundation::core::FrameHolder<Holder, DagArena, Fresh>
     static void set_inputs(DagFrame<Fresh>& frame, Holder const& op,
                            std::type_identity_t<DagFrameRun<TensorMeta const, Fresh>> metas,
-                           std::type_identity_t<DagFrameRun<OpIndex const, Fresh>> producers,
+                           std::type_identity_t<DagFrameRun<StorageSource const, Fresh>> sources,
                            std::type_identity_t<DagFrameRun<SlotId const, Fresh>> slot_ids) noexcept {
-        frame.template store_runs<kInputCount, kInputMetas, kInputTraceIndices, kInputSlotIds>(
-            op, &TraceEntry::arrays_, metas, producers, slot_ids);
+        frame.template store_runs<kInputCount, kInputMetas, kInputSources, kInputSlotIds>(op, &TraceEntry::arrays_,
+                                                                                          metas, sources, slot_ids);
     }
 
-    // The outputs of the op that op holds: the metadata and the slot of each
-    // output.  The op and each run are of the frame.  The two runs hold one
-    // count of at most 65535, or the process ends.
+    // The outputs of the op that op holds: the metadata, the source and the
+    // slot of each output.  The op and each run are of the frame.  The three
+    // runs hold one count of at most 65535, or the process ends.
     template <class Fresh, class Holder>
         requires ::foundation::core::FrameHolder<Holder, DagArena, Fresh>
     static void set_outputs(DagFrame<Fresh>& frame, Holder const& op,
                             std::type_identity_t<DagFrameRun<TensorMeta const, Fresh>> metas,
+                            std::type_identity_t<DagFrameRun<StorageSource const, Fresh>> sources,
                             std::type_identity_t<DagFrameRun<SlotId const, Fresh>> slot_ids) noexcept {
-        frame.template store_runs<kOutputCount, kOutputMetas, kOutputSlotIds>(op, &TraceEntry::arrays_, metas,
-                                                                              slot_ids);
+        frame.template store_runs<kOutputCount, kOutputMetas, kOutputSources, kOutputSlotIds>(op, &TraceEntry::arrays_,
+                                                                                              metas, sources, slot_ids);
     }
 
     // The scalar arguments of the op that op holds.  The op and the run are
@@ -1060,16 +1070,32 @@ private:
     // "B, then A" are one list, and the depth of B tells them apart.  The
     // counts keep the inputs and the outputs of an op apart.
     //
-    // Each input folds its metadata, and then its producer op.  So two regions
-    // that read the same tensors in a different order hash apart.  Each
-    // output folds its metadata, so the shape of an output that no later op
-    // reads is part of the hash too.
+    // Each input folds its metadata, and then its source (StorageSource of
+    // crucible/Types.h): the output of the op that wrote it, or the number of
+    // its external storage.  So two regions that read the same tensors in a
+    // different order hash apart.  Two outputs of one op and two external
+    // storages can have the same metadata, and their sources tell them apart.
+    // Each output folds its metadata, so the shape of an output that no later
+    // op reads is part of the hash too.
     //
-    // No slot id folds.  The producer of each input gives the wiring, and a
-    // slot id adds only the number that the build gave a storage.  The build
-    // keys a storage on the address of its first byte, which the allocator
-    // gives, so the hash keeps out each value that the build derives from an
-    // address.
+    // A region names no buffer of the program.  When mean and std are two
+    // buffers of a model, (x - mean) / std and (x - std) / mean are one function
+    // of the external storages 0, 1 and 2, so the two programs have one hash.
+    // The prepare of a replay binds each external storage to the tensor that
+    // the live forward reads there.  When mean and std are two outputs of one
+    // op, their ports tell the two programs apart.
+    //
+    // Each output then folds the source of its storage before the op.  The
+    // inputs and the schema give it for most ops.  An op with a storage as an
+    // argument, such as set_, takes a storage that no input names.  The kernel of
+    // resize_ reads the size of the storage: a storage that must grow is a new
+    // one, and another one keeps the elements past the end of the input.
+    //
+    // No slot id folds.  The source of each input gives the wiring, and a slot
+    // id adds only the number that the build gave a storage.  The build gives
+    // a new slot to an output at the address of a dead storage, so the number
+    // can depend on the allocator for a storage with no known generation.  The
+    // number of an external storage counts only the external storages.
     //
     // The guard word of the op (shape_hash, compute_shape_hash of
     // vessel/torch/entry_slots.h) folds after the schema.  The replay, the
@@ -1078,8 +1104,9 @@ private:
     // suffix merge and the store of the Cipher, which compare hashes, never
     // give a region the node of a region that the guard tells apart.
     //
-    // The arrays of the inputs hold one count (TraceEntry::set_inputs), so
-    // one index reads the two.
+    // The arrays of the inputs hold one count (TraceEntry::set_inputs), and so
+    // do the arrays of the outputs (TraceEntry::set_outputs), so one index
+    // reads the two of each side.
     [[gnu::always_inline]] static void fold_entry_(uint64_t& content_hash_state, const TraceEntry& op_record) noexcept {
         content_hash_state = ::foundation::reflect::combine_ids(content_hash_state, op_record.schema_hash.raw());
         content_hash_state = ::foundation::reflect::combine_ids(content_hash_state, op_record.shape_hash.raw());
@@ -1087,22 +1114,8 @@ private:
             content_hash_state, (uint64_t{op_record.depth.raw()} << 32) | (uint64_t{op_record.num_outputs()} << 16)
                                     | uint64_t{op_record.num_inputs()});
 
-        const ::fixy::View<const TensorMeta> input_metas = op_record.input_metas();
-        const ::fixy::View<const OpIndex> producers = op_record.input_trace_indices();
-        for (std::size_t input = 0; input < input_metas.size(); ++input) {
-            const TensorMeta& input_meta =
-                *input_metas.get(input).expect("the input arrays of an entry hold one count");
-            content_hash_state = ::foundation::reflect::combine_ids(
-                content_hash_state, pack_tensor_word(input_meta, detail::dim_hash_simd_det(input_meta)));
-            content_hash_state = ::foundation::reflect::combine_ids(
-                content_hash_state,
-                uint64_t{producers.get(input).expect("the input arrays of an entry hold one count")->raw()});
-        }
-
-        for (const TensorMeta& output_meta : op_record.output_metas()) {
-            content_hash_state = ::foundation::reflect::combine_ids(
-                content_hash_state, pack_tensor_word(output_meta, detail::dim_hash_simd_det(output_meta)));
-        }
+        fold_tensors_(content_hash_state, op_record.input_metas(), op_record.input_sources());
+        fold_tensors_(content_hash_state, op_record.output_metas(), op_record.output_sources());
 
         // A data slot folds zero for its value, because the computation reads
         // the value at run time (ScalarRole of Types.h).  A slot past the
@@ -1145,6 +1158,27 @@ private:
                     content_hash_state =
                         ::foundation::reflect::combine_ids(content_hash_state, ::fixy::bit_cast<uint64_t>(slot.value));
             }
+        }
+    }
+
+    // The contribution of one tensor of an op, an input or an output: its
+    // metadata, and then its source.  Each tensor of an entry folds through this
+    // function, so a tensor has one form in the hash on each path.
+    [[gnu::always_inline]] static void fold_tensor_(uint64_t& content_hash_state, const TensorMeta& meta,
+                                                    StorageSource source) noexcept {
+        content_hash_state = ::foundation::reflect::combine_ids(
+            content_hash_state, pack_tensor_word(meta, detail::dim_hash_simd_det(meta)));
+        content_hash_state = ::foundation::reflect::combine_ids(content_hash_state, uint64_t{source.bits()});
+    }
+
+    // The contribution of the tensors of one side of an op, in their order.  The
+    // two views hold one count.  Linear in the tensors.
+    [[gnu::always_inline]] static void fold_tensors_(uint64_t& content_hash_state, ::fixy::View<const TensorMeta> metas,
+                                                     ::fixy::View<const StorageSource> sources) noexcept {
+        for (std::size_t position = 0; position < metas.size(); ++position) {
+            fold_tensor_(content_hash_state,
+                         *metas.get(position).expect("the arrays of a side of an op hold one count"),
+                         *sources.get(position).expect("the arrays of a side of an op hold one count"));
         }
     }
 

@@ -27,23 +27,21 @@ namespace {
 // its entry holds, its inputs and its outputs, at positions 0, 1 and 2.
 using OpCounts = ::fixy::Record<::fixy::ElementCount, ::fixy::ElementCount, ::fixy::ElementCount>;
 
-// The shapes of the runs of a region.  The scalars take the scalar slots, the
-// metadata and the slot ids take the inputs and then the outputs, and the
-// producers take the inputs.
+// The shapes of the runs of a region.  The scalars take the scalar slots.  The
+// metadata, the sources and the slot ids take the inputs and then the outputs.
 using ScalarPartShape = ::foundation::core::PartShape<0>;
 using TensorPartShape = ::foundation::core::PartShape<1, 2>;
-using InputPartShape = ::foundation::core::PartShape<1>;
 
 // The shape of each run that the fill cuts, in the order of the runs of the
-// partition: the scalars, the metadata, the producers and the slot ids.
-using RegionRunShapes = ::foundation::core::RunShapes<0, 1, 2, 1>;
+// partition: the scalars, the metadata, the sources and the slot ids.
+using RegionRunShapes = ::foundation::core::RunShapes<0, 1, 1, 1>;
 
 // The plan of the partition of a work, as build_trace_columns_ mints it.  The
 // brand of the scope of the rows changes no word of a row, so the tag of the
 // scratch stands in for it, and build_trace_columns_ checks that its plan has
 // the words of a row of this one.
-using BuildPlan = ::foundation::core::PartitionPlan<TraceScratch::Arena, OpCounts::size(), ScalarPartShape,
-                                                    TensorPartShape, InputPartShape>;
+using BuildPlan =
+    ::foundation::core::PartitionPlan<TraceScratch::Arena, OpCounts::size(), ScalarPartShape, TensorPartShape>;
 
 // An op whose nest is open, for the rule of the same storage of the fill.
 struct NestMark {
@@ -134,12 +132,12 @@ CRUCIBLE_COLD void BackgroundThread::TraceBuildState::grow_map(::foundation::eff
 }
 
 CRUCIBLE_INLINE BackgroundThread::InsertResult
-BackgroundThread::TraceBuildState::insert_storage(::foundation::effects::Alloc a, PtrMapKey key, OpIndex op_index,
-                                                  uint8_t port, SlotId slot_id) noexcept {
+BackgroundThread::TraceBuildState::insert_storage(::foundation::effects::Alloc a, PtrMapKey key, StorageSource source,
+                                                  SlotId slot_id) noexcept {
     if (uint64_t{map_entries_} * 2 >= scratch_map_.size()) [[unlikely]]
         grow_map(a);
     ++map_entries_;
-    return ptr_map_insert(scratch_map_, map_gen_, key, op_index, port, slot_id);
+    return ptr_map_insert(scratch_map_, map_gen_, key, source, slot_id);
 }
 
 BackgroundThread::TraceBuild BackgroundThread::build_trace_(TraceBuildState& state, MetaLogConsumerView meta_log,
@@ -227,11 +225,11 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
         return OpCounts{::fixy::ElementCount{::fixy::min(uint32_t{re.num_scalar_args}, kScalarSlots)},
                         ::fixy::ElementCount{re.num_inputs}, ::fixy::ElementCount{re.num_outputs}};
     };
-    // The plan holds six words for each op, so it fits a View for each count
+    // The plan holds a few words for each op, so it fits a View for each count
     // of an op index, and the run of the plan can pass the budget of the
     // scratch.  Each refusal of the mint keeps its kind (build_refusal_of_).
-    auto planned = ::foundation::core::mint_partition_plan<ScalarPartShape, TensorPartShape, InputPartShape>(
-        trace_data, scan_op, a, scratch);
+    auto planned =
+        ::foundation::core::mint_partition_plan<ScalarPartShape, TensorPartShape>(trace_data, scan_op, a, scratch);
     if (planned.is_err()) [[unlikely]] {
         return ::fixy::err(build_refusal_of_(planned.err().expect("the test above found the refusal")));
     }
@@ -291,7 +289,7 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
     // not depend on the counts are a constant above zero, so the block is
     // too.  A larger run takes a block of its own.
     constexpr ::fixy::ArenaBlockSize kRegionFixedBytes{::fixy::Quantity<::fixy::unit::Byte, size_t>{
-        alignof(TraceEntry) + alignof(TensorMeta) + alignof(int64_t) + alignof(OpIndex) + alignof(SlotId)
+        alignof(TraceEntry) + alignof(TensorMeta) + alignof(int64_t) + alignof(StorageSource) + alignof(SlotId)
         + alignof(TensorSlot) + alignof(ScalarTailSlot) + sizeof(RegionNode) + alignof(RegionNode) + sizeof(MemoryPlan)
         + alignof(MemoryPlan)}};
     // Each count is a uint32_t and each element holds less than 2^32 bytes, so
@@ -306,7 +304,8 @@ BackgroundThread::TraceBuild BackgroundThread::build_trace_columns_(
     ::fixy::ByteCount run_bytes = run_of(count, sizeof(TraceEntry));
     run_bytes = plus_run(run_bytes, run_of(total_metas, sizeof(TensorMeta)));
     run_bytes = plus_run(run_bytes, run_of(total_scalars, sizeof(int64_t)));
-    run_bytes = plus_run(run_bytes, run_of(total_inputs, sizeof(OpIndex)));
+    run_bytes = plus_run(run_bytes, run_of(total_inputs, sizeof(StorageSource)));
+    run_bytes = plus_run(run_bytes, run_of(total_outputs, sizeof(StorageSource)));
     run_bytes = plus_run(run_bytes, run_of(total_inputs, sizeof(SlotId)));
     run_bytes = plus_run(run_bytes, run_of(total_outputs, sizeof(SlotId)));
     run_bytes = plus_run(run_bytes, run_of(slot_cap, sizeof(TensorSlot)));
@@ -396,10 +395,10 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
             meta_log->copy_run(records, lease);
         });
 
-    // The other runs of the ops: the scalars, the producer of each input,
-    // and the slot ids of the inputs and then the outputs of each op.
+    // The other runs of the ops: the scalars, and the sources and the slot ids
+    // of the inputs and then the outputs of each op.
     auto scalar_frame_run = frame.array(a, total_scalars, int64_t{0});
-    auto producer_frame_run = frame.array(a, total_inputs, OpIndex{});
+    auto source_frame_run = frame.array(a, total_inputs + total_outputs, StorageSource{});
     auto slot_frame_run = frame.array(a, total_inputs + total_outputs, SlotId{});
     // The tails of the ops, each op with a tail in its window of the run, in
     // the order of the ops.  The fill cuts the windows with one cursor.
@@ -407,24 +406,24 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
     uint32_t tail_cursor = 0;
 
     // Each op takes its windows of each run in the order of the ops: its
-    // scalars, its metadata and its slots of the inputs and then of the
-    // outputs, and its producers.  The plan of the scan holds the counts and
-    // the starts of each op, and the partition of the four runs by the plan
-    // gives the windows of an op by its index, with no check.  The scan proved
-    // the order of the metadata.  An op takes the scalar slots that its entry
+    // scalars, and its metadata, its sources and its slots, of the inputs and
+    // then of the outputs.  The plan of the scan holds the counts and the
+    // starts of each op, and the partition of the four runs by the plan gives
+    // the windows of an op by its index, with no check.  The scan proved the
+    // order of the metadata.  An op takes the scalar slots that its entry
     // holds, at most kScalarSlots, so a raw entry with more scalars than its
     // slots, or a total of the scan that wrapped, gives a run that does not
     // hold the total of its shape.  The fill then seals the runs at once and
     // refuses the region, and so does a run of the scratch past its budget.
-    const auto refuse_fill = [&fill, &frame, a, &op_frame_run, &meta_frame_run, &scalar_frame_run, &producer_frame_run,
+    const auto refuse_fill = [&fill, &frame, a, &op_frame_run, &meta_frame_run, &scalar_frame_run, &source_frame_run,
                               &slot_frame_run, &tail_frame_run](BuildRefusal refusal) noexcept {
         fill.refusal = ::fixy::Option<BuildRefusal>::some(refusal);
-        return frame.seal(op_frame_run, meta_frame_run, scalar_frame_run, producer_frame_run, slot_frame_run,
+        return frame.seal(op_frame_run, meta_frame_run, scalar_frame_run, source_frame_run, slot_frame_run,
                           frame.array(a, size_t{0}, TensorSlot{}), tail_frame_run);
     };
     CRUCIBLE_LET_ELSE(partition,
                       ::foundation::core::mint_frame_partition<RegionRunShapes>(plan, scalar_frame_run, meta_frame_run,
-                                                                                producer_frame_run, slot_frame_run),
+                                                                                source_frame_run, slot_frame_run),
                       refuse_fill(BuildRefusal::RunCountMismatch));
 
     state.start_map(a);
@@ -437,6 +436,9 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
     // A plain View of an arena run: the View carries no brand of its arena.
     const ::fixy::View<SlotInfo> local_slots = local_slots_run.view();
     uint32_t next_slot_raw = 0;
+    // The number of the next external storage (ExternalStorage of
+    // crucible/Types.h).
+    uint32_t next_external_raw = 0;
     uint32_t num_edges = 0;
 
     // Hoisted into a local because the compiler cannot prove the writes
@@ -533,19 +535,22 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
         // keeps the empty runs and the counts of zero, and its loops below run
         // no step.
         auto& metas = op_parts.at(::fixy::index<1>());
+        auto& sources = op_parts.at(::fixy::index<2>());
         auto& slots = op_parts.at(::fixy::index<3>());
         auto input_meta_run = metas.at(::fixy::index<0>());
         auto output_meta_run = metas.at(::fixy::index<1>());
-        auto producer_run = op_parts.at(::fixy::index<2>()).at(::fixy::index<0>());
+        auto input_source_run = sources.at(::fixy::index<0>());
+        auto output_source_run = sources.at(::fixy::index<1>());
         auto input_slot_run = slots.at(::fixy::index<0>());
         auto output_slot_run = slots.at(::fixy::index<1>());
         if (ms.is_valid()) {
-            TraceEntry::set_inputs(frame, op, input_meta_run, producer_run, input_slot_run);
-            TraceEntry::set_outputs(frame, op, output_meta_run, output_slot_run);
+            TraceEntry::set_inputs(frame, op, input_meta_run, input_source_run, input_slot_run);
+            TraceEntry::set_outputs(frame, op, output_meta_run, output_source_run, output_slot_run);
         }
         const ::fixy::View<TensorMeta> input_metas = input_meta_run.view();
         const ::fixy::View<TensorMeta> output_metas = output_meta_run.view();
-        const ::fixy::View<OpIndex> producers = producer_run.view();
+        const ::fixy::View<StorageSource> input_sources = input_source_run.view();
+        const ::fixy::View<StorageSource> output_sources = output_source_run.view();
         const ::fixy::View<SlotId> input_slot_ids = input_slot_run.view();
         const ::fixy::View<SlotId> output_slot_ids = output_slot_run.view();
 
@@ -599,9 +604,9 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
 
         for (uint16_t j = 0; j < te.num_inputs(); j++) {
             const TensorMeta& input_meta = *input_metas.get(j).expect("the window holds each input of the op");
-            OpIndex& producer = *producers.get(j).expect("the window holds each input of the op");
+            StorageSource& source = *input_sources.get(j).expect("the window holds each input of the op");
             SlotId& input_slot = *input_slot_ids.get(j).expect("the window holds each input of the op");
-            producer = OpIndex{};
+            source = StorageSource{};
             input_slot = SlotId{};
             if (input_meta.data_ptr.is_none()) continue;
             const PtrMapKey input_key = storage_key(input_meta);
@@ -616,9 +621,9 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
                     // of the map writes the reader in place.
                     const PtrSlot entry = state.scratch_map_.read_masked(position);
                     state.scratch_map_.with_masked(position, [i](PtrSlot& slot) noexcept { slot.reader = OpIndex{i}; });
-                    producer = entry.op_index;
+                    source = entry.source;
                     input_slot = entry.slot_id;
-                    if (entry.op_index.is_valid()) {
+                    for (const OpOutput written : entry.source.output()) {
                         // The edge scratch holds an edge for each input and each
                         // output, and the check of the element ends the process
                         // in each build when the count reaches its end.  The
@@ -628,9 +633,9 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
                         // so each port of j fits Edge::kMaxPort.
                         *local_edges.get(num_edges).expect(
                             "the edge scratch holds an edge for each input and each output") =
-                            Edge{.src = OpIndex{entry.op_index.raw()},
+                            Edge{.src = written.op,
                                  .dst = OpIndex{i},
-                                 .src_port = entry.port,
+                                 .src_port = written.port,
                                  .dst_port = static_cast<uint8_t>(j),
                                  .kind = EdgeKind::DATA_FLOW,
                                  .pad = 0};
@@ -655,6 +660,7 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
                     // storage that a nest makes below, and the region gives an
                     // external slot the birth zero.
                     SlotId new_slot{next_slot_raw++};
+                    source = StorageSource::of_external(ExternalStorage{next_external_raw++});
                     input_slot = new_slot;
                     slot_info->birth_op = OpIndex{i};
                     slot_info->death_op = OpIndex{i};
@@ -664,7 +670,7 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
                     slot_info->device_type = input_meta.device_type;
                     slot_info->device_idx = input_meta.device_idx;
                     slot_info->layout = input_meta.layout;
-                    const InsertResult inserted = state.insert_storage(a, input_key, OpIndex{}, 0, new_slot);
+                    const InsertResult inserted = state.insert_storage(a, input_key, source, new_slot);
                     state.scratch_map_.with_masked(inserted.slot,
                                                    [i](PtrSlot& slot) noexcept { slot.reader = OpIndex{i}; });
                 }
@@ -680,12 +686,23 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
         const bool hides_a_tensor = last_hidden_read == OpIndex{i};
         for (uint16_t j = 0; j < te.num_outputs(); j++) {
             const TensorMeta& output_meta = *output_metas.get(j).expect("the window holds each output of the op");
+            StorageSource& earlier = *output_sources.get(j).expect("the window holds each output of the op");
             SlotId& output_slot = *output_slot_ids.get(j).expect("the window holds each output of the op");
+            earlier = StorageSource{};
             output_slot = SlotId{};
             if (output_meta.data_ptr.is_none()) continue;
             const PtrMapKey output_key = storage_key(output_meta);
             const uint64_t output_span = span_bytes_of_(output_meta);
+            // The scan refused an op with more ports than an edge holds, so
+            // each position of an output fits a port.
+            const StorageSource written = StorageSource::of_output(OpIndex{i}, static_cast<uint8_t>(j));
             const PtrSlotPosition found = ptr_map_find(state.scratch_map_, local_gen, output_key);
+
+            // The source of an output is the source of its storage before the
+            // op.  A new storage has none, and so has a new storage at the
+            // address of a dead one, so no address moves the source.  A result
+            // at a key that is not in the map, of an op with a hidden tensor,
+            // has an external source.
 
             // A key with a known generation names one storage of the process,
             // so a key of the map with a known generation is the same storage.
@@ -713,7 +730,8 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
             // at the address of a dead one.
             const bool is_written_in_the_nest = found.is_some_and([&state, nest_start](uint64_t position) noexcept {
                 const PtrSlot entry = state.scratch_map_.read_masked(position);
-                return entry.op_index.is_valid() && entry.op_index.raw() >= nest_start;
+                return entry.source.output().is_some_and(
+                    [nest_start](OpOutput const& last) noexcept { return last.op.raw() >= nest_start; });
             });
             const PtrSlotPosition same_storage = PtrSlotPosition{found}.filter([&](uint64_t const& position) noexcept {
                 const PtrSlot entry = state.scratch_map_.read_masked(position);
@@ -724,8 +742,9 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
             bool const is_same_storage = same_storage.match(
                 [&](uint64_t position) noexcept {
                     // The build reads a copy of the entry, and the element door
-                    // writes the op and the port in place.
+                    // writes the source in place.
                     const PtrSlot entry = state.scratch_map_.read_masked(position);
+                    earlier = entry.source;
                     output_slot = entry.slot_id;
                     // A slot id at or past slot_cap names no slot of this call.
                     for (auto slot_info : local_slots.get(entry.slot_id.raw())) {
@@ -742,27 +761,31 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
                                                       && slot_info->birth_op.raw() >= nest_start;
                         if (is_made_in_the_nest && !hides_a_tensor) slot_info->is_external = false;
                     }
-                    if (entry.op_index.is_valid() && entry.op_index != OpIndex{i}) {
+                    for (const OpOutput last : entry.source.output()) {
+                        if (last.op == OpIndex{i}) continue;
                         // The same bound as the data-flow edge above, with the
                         // same check of the element.
                         *local_edges.get(num_edges).expect(
                             "the edge scratch holds an edge for each input and each output") =
-                            Edge{.src = OpIndex{entry.op_index.raw()},
+                            Edge{.src = last.op,
                                  .dst = OpIndex{i},
-                                 .src_port = entry.port,
+                                 .src_port = last.port,
                                  .dst_port = static_cast<uint8_t>(j),
                                  .kind = EdgeKind::ALIAS,
                                  .pad = 0};
                         ++num_edges;
                     }
-                    state.scratch_map_.with_masked(position, [i, j](PtrSlot& slot) noexcept {
-                        slot.op_index = OpIndex{i};
-                        slot.port = static_cast<uint8_t>(j);
-                    });
+                    state.scratch_map_.with_masked(position,
+                                                   [written](PtrSlot& slot) noexcept { slot.source = written; });
                     return true;
                 },
                 [] noexcept { return false; });
             if (is_same_storage) continue;
+
+            // A result that can be a storage from before the op is the first
+            // sight of an external storage, so it takes the next number, as an
+            // input does.
+            if (hides_a_tensor) earlier = StorageSource::of_external(ExternalStorage{next_external_raw++});
 
             // The slot of the count is the next free slot, as for an input.
             for (auto const slot_info : local_slots.get(next_slot_raw)) {
@@ -778,23 +801,19 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
                 output_slot = new_slot;
             }
             found.match(
-                [&state, i, j, new_output = output_slot](uint64_t position) noexcept {
-                    state.scratch_map_.with_masked(position, [i, j, new_output](PtrSlot& slot) noexcept {
-                        slot.op_index = OpIndex{i};
-                        slot.port = static_cast<uint8_t>(j);
+                [&state, written, new_output = output_slot](uint64_t position) noexcept {
+                    state.scratch_map_.with_masked(position, [written, new_output](PtrSlot& slot) noexcept {
+                        slot.source = written;
                         slot.slot_id = new_output;
                         slot.reader = OpIndex{};
                     });
                 },
-                [&] noexcept {
-                    static_cast<void>(
-                        state.insert_storage(a, output_key, OpIndex{i}, static_cast<uint8_t>(j), output_slot));
-                });
+                [&] noexcept { static_cast<void>(state.insert_storage(a, output_key, written, output_slot)); });
         }
 
-        // The entry holds each of its arrays now, with the producer and the
-        // slot of each input and the slot of each output, so one fold covers
-        // the tensor and no-tensor cases alike.  This is the same object the
+        // The entry holds each of its arrays now, with the source and the
+        // slot of each tensor, so one fold covers the tensor and no-tensor
+        // cases alike.  This is the same object the
         // canonical whole-region hash drives, so the streaming result is
         // bit-identical to that pass by construction and needs no second walk.
         content_fold.fold(te);
@@ -840,7 +859,7 @@ BuiltRegion::Seal<Fresh> BackgroundThread::fill_region_runs_(
     fill.num_edges = num_edges;
     fill.num_slots = num_slots;
     fill.content_hash = content_fold.finish();
-    return frame.seal(op_frame_run, meta_frame_run, scalar_frame_run, producer_frame_run, slot_frame_run,
+    return frame.seal(op_frame_run, meta_frame_run, scalar_frame_run, source_frame_run, slot_frame_run,
                       tensor_slots_frame_run, tail_frame_run);
 }
 

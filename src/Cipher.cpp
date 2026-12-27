@@ -413,7 +413,7 @@ struct IndexLine {
         sz += (n_in + n_out) * sizeof(TensorMeta);
         sz += n_sca * sizeof(int64_t);
         sz += size_t{te.num_tail_scalars()} * (sizeof(int64_t) + 2);  // the tail
-        sz += n_in * sizeof(uint32_t);  // input_trace_indices
+        sz += (n_in + n_out) * sizeof(StorageSource);
         sz += n_in * sizeof(uint32_t);  // input_slot_ids
         sz += n_out * sizeof(uint32_t);  // output_slot_ids
     }

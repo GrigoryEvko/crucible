@@ -496,7 +496,7 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
                 const auto tensor = crucible::hold_op(ops_run, 4);
                 tensor->schema_hash = tensor_schema;
                 crucible::TraceEntry::set_inputs(frame, tensor, frame.array(alloc, 1, meta),
-                                                 frame.array(alloc, 1, crucible::OpIndex{}),
+                                                 frame.array(alloc, 1, crucible::StorageSource{}),
                                                  frame.array(alloc, 1, crucible::SlotId{}));
                 const auto& built = ops_run;
                 return built.weaken();
@@ -577,15 +577,17 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
         // more step of the chain.  Moved again the same day when each op
         // folds its depth, its tensor counts, the producer of each input and
         // the metadata of each output, and no slot id.  Moved 2026-12-10 when
-        // each op folds its guard word after its schema.
+        // each op folds its guard word after its schema.  The vectors with a
+        // tensor moved 2026-12-24 when each input folds its source in place of
+        // its producer op, and the source none is zero.
         golden("empty region", crucible::compute_content_hash(empty_sp), 0x9CA066F1A4AB2EEAULL);
         golden("no-tensor op", hash_one_op(real_mix_sp, kEmpty), 0x80E6B26F4726BAADULL);
         golden("one scalar", hash_one_op(real_mix_sp, kOneScalar), 0x90DABEBFD1416ABFULL);
         golden("five scalars", hash_one_op(real_mix_sp, kFiveScalars), 0xD48091B5C17FE73AULL);
-        golden("one tensor", hash_one_op(real_mix_sp, kTensor), 0x59828006D6B64846ULL);
+        golden("one tensor", hash_one_op(real_mix_sp, kTensor), 0x38F209C113082B16ULL);
         // The region holds three present scalars as its second op.  An entry
         // holds each of its arrays, so the fold has no count-only op.
-        golden("mixed five-op region", crucible::compute_content_hash(real_mix_sp), 0xFFA4FAEBC75F518BULL);
+        golden("mixed five-op region", crucible::compute_content_hash(real_mix_sp), 0x0205105F31FB4335ULL);
 
         // The recipe fold is part of the same format, so it is frozen too.
         constexpr crucible::FoldableRecipeHash golden_recipe = crucible::compute_recipe_hash(crucible::NumericalRecipe{
@@ -600,7 +602,7 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
             .hash = {},
         });
         golden("mixed five-op region under a recipe", crucible::compute_content_hash(real_mix_sp, golden_recipe),
-               0xEA730F798C61FED1ULL);
+               0x0EAFADAE88E8A8C6ULL);
 
         // A tensor with each fact that the word of a tensor folds beside its
         // dims, its element type and its device: a rank of two, the sparse
@@ -616,7 +618,7 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
         fact_input.set_flags(static_cast<uint8_t>(crucible::meta_flags::IS_NEG | crucible::meta_flags::IS_CONJ));
         fact_input.storage_offset = 5;
         const auto fact_run = mixed_ops(SchemaHash{0x66}, fact_input);
-        golden("one tensor with each fact", hash_one_op(fact_run.view(), kTensor), 0x492D6723AC091E46ULL);
+        golden("one tensor with each fact", hash_one_op(fact_run.view(), kTensor), 0xC6AA588EFD8A8C3FULL);
 
         CRUCIBLE_TEST_ASSERT(kTest, moved_vectors == 0
                                         && "the region content-hash format changed: every persisted content hash and "
@@ -675,7 +677,7 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
                 const auto tensor = crucible::hold_op(ops_run, 1);
                 tensor->schema_hash = SchemaHash{0x5555};
                 crucible::TraceEntry::set_inputs(frame, tensor, frame.array(alloc, 1, meta),
-                                                 frame.array(alloc, 1, crucible::OpIndex{}),
+                                                 frame.array(alloc, 1, crucible::StorageSource{}),
                                                  frame.array(alloc, 1, crucible::SlotId{}));
                 const auto& built = ops_run;
                 return built.weaken();
@@ -981,9 +983,10 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
                     ::fixy::Quantity<::fixy::unit::Byte, std::size_t>{std::size_t{4096}});
                 ::foundation::core::with_arena_frame(entry_arena, [alloc, slot_count](auto& frame) noexcept -> void {
                     auto ops_run = crucible::make_op_run(alloc, frame, 1);
-                    crucible::TraceEntry::set_inputs(
-                        frame, crucible::hold_op(ops_run, 0), frame.array(alloc, 2, crucible::TensorMeta{}),
-                        frame.array(alloc, 2, crucible::OpIndex{}), frame.array(alloc, slot_count, crucible::SlotId{}));
+                    crucible::TraceEntry::set_inputs(frame, crucible::hold_op(ops_run, 0),
+                                                     frame.array(alloc, 2, crucible::TensorMeta{}),
+                                                     frame.array(alloc, 2, crucible::StorageSource{}),
+                                                     frame.array(alloc, slot_count, crucible::SlotId{}));
                 });
             };
         };
@@ -995,6 +998,7 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
                     auto ops_run = crucible::make_op_run(alloc, frame, 1);
                     crucible::TraceEntry::set_outputs(frame, crucible::hold_op(ops_run, 0),
                                                       frame.array(alloc, 2, crucible::TensorMeta{}),
+                                                      frame.array(alloc, 2, crucible::StorageSource{}),
                                                       frame.array(alloc, slot_count, crucible::SlotId{}));
                 });
             };

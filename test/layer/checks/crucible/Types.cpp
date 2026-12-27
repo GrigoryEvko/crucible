@@ -124,6 +124,30 @@ static_assert(strong_word_walk::strong_word_fault_().empty(), strong_word_walk::
 
 CRUCIBLE_ASSERT_TRIVIALLY_RELOCATABLE(KernelCacheKey);
 
+// The source of a storage takes the size of an op index.  Each case keeps its
+// parts, the three cases differ, and the word of each one reads back.
+static_assert(sizeof(StorageSource) == sizeof(OpIndex));
+static_assert(StorageSource{}.bits() == 0 && StorageSource{}.output().is_none()
+              && StorageSource{}.external().is_none());
+static_assert(StorageSource::of_output(OpIndex{7}, 63).output()
+              == ::fixy::some(OpOutput{.op = OpIndex{7}, .port = 63, .pad = {}}));
+static_assert(StorageSource::of_output(OpIndex{7}, 63).external().is_none());
+static_assert(StorageSource::of_external(ExternalStorage{7}).external() == ::fixy::some(ExternalStorage{7}));
+static_assert(StorageSource::of_external(ExternalStorage{7}).output().is_none());
+static_assert(!(StorageSource::of_output(OpIndex{0}, 0) == StorageSource::of_external(ExternalStorage{0})));
+static_assert(!(StorageSource::of_output(OpIndex{0}, 0) == StorageSource{}));
+static_assert(!(StorageSource::of_output(OpIndex{0}, 0) == StorageSource::of_output(OpIndex{0}, 1)));
+static_assert(StorageSource::from_bits(StorageSource::of_output(OpIndex{7}, 63).bits())
+              == ::fixy::some(StorageSource::of_output(OpIndex{7}, 63)));
+static_assert(StorageSource::from_bits(StorageSource::of_external(ExternalStorage{7}).bits())
+              == ::fixy::some(StorageSource::of_external(ExternalStorage{7})));
+static_assert(StorageSource::from_bits(0) == ::fixy::some(StorageSource{}));
+// No source has an index with no case, the case 3, or an external storage with
+// a port.
+static_assert(StorageSource::from_bits(7).is_none());
+static_assert(StorageSource::from_bits(uint32_t{3} << 30).is_none());
+static_assert(StorageSource::from_bits((uint32_t{2} << 30) | (uint32_t{1} << 24)).is_none());
+
 // A new hash type with no family specialisation fails to instantiate these,
 // and a hash that changes family fails the one that names it.
 static_assert(IsFamilyA<SchemaHash>, "SchemaHash must be persistent: an operation's identity is compared "

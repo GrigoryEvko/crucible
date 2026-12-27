@@ -80,6 +80,7 @@ using crucible::CallsiteHash;
 using crucible::DeviceType;
 using crucible::Layout;
 using crucible::MemoryPlan;
+using crucible::StorageSource;
 using crucible::OpIndex;
 using crucible::ScalarType;
 using crucible::SchemaHash;
@@ -153,12 +154,13 @@ void build_ops(::foundation::effects::Test ctx, crucible::DagFrame<Fresh>& frame
             const std::uintptr_t address = data_ptr_base + (uint64_t{op_index} * 64 + input_index) * 4096;
             meta.data_ptr = crucible::external_data_ptr(std::bit_cast<void*>(address));
         }
-        const auto producers_run = frame.template array<OpIndex>(ctx.alloc, num_inputs, OpIndex{});
+        const auto sources_run = frame.template array<StorageSource>(ctx.alloc, num_inputs, StorageSource{});
         const auto input_slots_run = frame.template array<SlotId>(ctx.alloc, num_inputs, SlotId{});
-        TraceEntry::set_inputs(frame, op, metas_run, producers_run, input_slots_run);
+        TraceEntry::set_inputs(frame, op, metas_run, sources_run, input_slots_run);
         const auto output_metas_run = frame.template array<TensorMeta>(ctx.alloc, 1, TensorMeta{});
         const auto output_slots_run = frame.template array<SlotId>(ctx.alloc, 1, SlotId{});
-        TraceEntry::set_outputs(frame, op, output_metas_run, output_slots_run);
+        TraceEntry::set_outputs(frame, op, output_metas_run,
+                                frame.template array<StorageSource>(ctx.alloc, 1, StorageSource{}), output_slots_run);
 
         auto scalars_run = frame.template array<int64_t>(ctx.alloc, num_scalars, int64_t{0});
         // A plain View of an arena run: the View carries no brand of its arena.
@@ -291,10 +293,13 @@ struct Built {
 // (version 22 of the image), with the pool bytes at 12544 before and after.
 // The pool moved from 12544 to 11008 bytes with the packing that sorts the
 // slots by their size, and no hash moved, because no hash reads an offset.
+// The hashes moved again when each input folds its source in place of its producer
+// op, and each output folds its source (version 26 of the image), with the same
+// pool bytes.
 // The two builds agreed before and after, so no hidden state moved them.
-constexpr uint64_t kReferenceHeadContentHash = 0xa53f889a23b34246ULL;
-constexpr uint64_t kReferenceTailContentHash = 0x4eaa31006a571994ULL;
-constexpr uint64_t kReferenceMerkleHash = 0xe422fe301d0e875cULL;
+constexpr uint64_t kReferenceHeadContentHash = 0x233118f11c89c3ecULL;
+constexpr uint64_t kReferenceTailContentHash = 0x74be12ac51125fcaULL;
+constexpr uint64_t kReferenceMerkleHash = 0x4e45a29c6ff297dbULL;
 constexpr uint64_t kReferencePoolBytes = 11008;
 
 }  // namespace

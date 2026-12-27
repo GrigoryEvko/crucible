@@ -258,13 +258,25 @@ using Rig = RigOf<WorkOf<8, 4>>;
                 .expect("the op holds the output");
 }
 
-[[nodiscard]] crucible::OpIndex producer(const BuiltRegion& region, uint32_t op, uint32_t input) {
+[[nodiscard]] crucible::StorageSource source_of(const BuiltRegion& region, uint32_t op, uint32_t input) {
     return *region.ops()
                 .get(op)
                 .expect("the region holds the op")
-                ->input_trace_indices()
+                ->input_sources()
                 .get(input)
                 .expect("the op holds the input");
+}
+
+// The op whose output the input reads, or the none index for another source.
+[[nodiscard]] crucible::OpIndex producer(const BuiltRegion& region, uint32_t op, uint32_t input) {
+    return source_of(region, op, input)
+        .output()
+        .match([](crucible::OpOutput written) noexcept { return written.op; },
+               []() noexcept { return crucible::OpIndex::none(); });
+}
+
+[[nodiscard]] constexpr crucible::StorageSource external(uint32_t number) noexcept {
+    return crucible::StorageSource::of_external(crucible::ExternalStorage{number});
 }
 
 [[nodiscard]] const crucible::TensorSlot& slot_of(const BuiltRegion& region, crucible::SlotId slot) {
@@ -285,7 +297,7 @@ using Rig = RigOf<WorkOf<8, 4>>;
 // default region does.
 [[nodiscard]] bool has_no_run(const BuiltRegion& region) {
     return region.ops().size() == 0 && region.metas().size() == 0 && region.scalars().size() == 0
-        && region.producers().size() == 0 && region.slot_ids().size() == 0 && region.slots().size() == 0;
+        && region.sources().size() == 0 && region.slot_ids().size() == 0 && region.slots().size() == 0;
 }
 
 // A move takes the parcel of a region, and a move assignment does the same,
@@ -473,6 +485,131 @@ void test_numerics_policy_moves_the_hash() {
     check_under(flushed);
     CRUCIBLE_TEST_ASSERT(kTest, strict != flushed);
     ::fixy::check::pass(kTest, "  test_numerics_policy_moves_the_hash: PASSED\n");
+}
+
+// The region of an op that writes two outputs of one shape at X and Y, as
+// std_mean does, and of an op that reads them: in the order of the outputs, or
+// in the other order.
+[[nodiscard]] BuiltRegion build_two_outputs(Rig& rig, bool is_swapped) {
+    const ::fixy::FixedArray<TensorMeta, 2> outputs{vector_at(kX), vector_at(kY)};
+    const ::fixy::FixedArray<TensorMeta, 2> swapped{vector_at(kY), vector_at(kX)};
+    const ::fixy::FixedArray<TensorMeta, 1> result{vector_at(kZ)};
+    rig.work.push_op(rig.log, 0, {}, outputs.view());
+    rig.work.push_op(rig.log, 1, is_swapped ? swapped.view() : outputs.view(), result.view());
+    return rig.build();
+}
+
+// Each input names the output that it reads.  Two programs that read the two
+// outputs of one op in two orders have the same ops, the same metadata and the
+// same producers, and they compute two results.  So their hashes differ.
+void test_swapped_outputs_give_two_hashes() {
+    Rig forward_rig;
+    Rig swapped_rig;
+    const BuiltRegion forward = build_two_outputs(forward_rig, false);
+    const BuiltRegion swapped = build_two_outputs(swapped_rig, true);
+    const auto first = crucible::StorageSource::of_output(crucible::OpIndex{0}, 0);
+    const auto second = crucible::StorageSource::of_output(crucible::OpIndex{0}, 1);
+    CRUCIBLE_TEST_ASSERT(kTest, source_of(forward, 1, 0) == first && source_of(forward, 1, 1) == second);
+    CRUCIBLE_TEST_ASSERT(kTest, source_of(swapped, 1, 0) == second && source_of(swapped, 1, 1) == first);
+    CRUCIBLE_TEST_ASSERT(kTest, forward.content_hash() != swapped.content_hash()
+                                    && "the order of the reads of two outputs is a part of the hash");
+    ::fixy::check::pass(kTest, "  test_swapped_outputs_give_two_hashes: PASSED\n");
+}
+
+// The region of two ops, which read external storages at two offsets and write
+// two others.
+[[nodiscard]] BuiltRegion build_two_reads(Rig& rig, uint32_t first_read, uint32_t second_read) {
+    constexpr uint32_t kFirstResult = 4096;
+    constexpr uint32_t kSecondResult = 5120;
+    rig.work.push_unary(rig.log, 0, vector_at(first_read), vector_at(kFirstResult));
+    rig.work.push_unary(rig.log, 1, vector_at(second_read), vector_at(kSecondResult));
+    return rig.build();
+}
+
+// The external storages have the numbers of their first reads.  Two reads of one
+// storage and reads of two storages have two hashes, as a program that reads
+// one buffer two times and a program that reads two buffers.  The addresses of
+// the storages do not move the hash.
+void test_external_storages_have_numbers() {
+    Rig one_rig;
+    Rig two_rig;
+    Rig moved_rig;
+    const BuiltRegion one_storage = build_two_reads(one_rig, kX, kX);
+    const BuiltRegion two_storages = build_two_reads(two_rig, kX, kY);
+    const BuiltRegion moved = build_two_reads(moved_rig, kZ, kX);
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         source_of(one_storage, 0, 0) == external(0) && source_of(one_storage, 1, 0) == external(0));
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         source_of(two_storages, 0, 0) == external(0) && source_of(two_storages, 1, 0) == external(1));
+    CRUCIBLE_TEST_ASSERT(kTest, one_storage.content_hash() != two_storages.content_hash()
+                                    && "a read of another external storage is a part of the hash");
+    CRUCIBLE_TEST_ASSERT(kTest, moved.content_hash() == two_storages.content_hash()
+                                    && "the address of an external storage is no part of the hash");
+    ::fixy::check::pass(kTest, "  test_external_storages_have_numbers: PASSED\n");
+}
+
+[[nodiscard]] crucible::StorageSource output_source(const BuiltRegion& region, uint32_t op, uint32_t output) {
+    return *region.ops()
+                .get(op)
+                .expect("the region holds the op")
+                ->output_sources()
+                .get(output)
+                .expect("the op holds the output");
+}
+
+// The region of an op that reads two external storages, and of an op that reads
+// its result Z and gives a tensor on the storage at the offset target.  Each
+// tensor has the shape and the generation of the other ones, but for the
+// address.
+[[nodiscard]] BuiltRegion build_result_at(Rig& rig, uint32_t target, crucible::StorageGeneration generation) {
+    const ::fixy::FixedArray<TensorMeta, 2> reads{vector_at(kX, 0, 64, kKnownFirst), vector_at(kY, 0, 64, kKnownFirst)};
+    const ::fixy::FixedArray<TensorMeta, 1> result{vector_at(kZ, 0, 64, kKnownFirst)};
+    rig.work.push_op(rig.log, 0, reads.view(), result.view());
+    rig.work.push_unary(rig.log, 1, vector_at(kZ, 0, 64, kKnownFirst), vector_at(target, 0, 64, generation));
+    return rig.build();
+}
+
+// Each output names its storage before the op.  resize_ writes in place when its
+// storage is large enough, and takes a new storage when it is not.  set_ of a
+// storage gives a tensor on a storage that no input names.  The schema, the
+// shapes and the inputs are the same in each of these programs, so only the
+// source of the output separates their hashes.
+void test_outputs_name_their_storage() {
+    constexpr uint32_t kNew = 4096;
+    Rig in_place_rig;
+    Rig fresh_rig;
+    Rig first_rig;
+    Rig second_rig;
+    const BuiltRegion in_place = build_result_at(in_place_rig, kZ, kKnownFirst);
+    const BuiltRegion fresh = build_result_at(fresh_rig, kNew, kKnownFirst);
+    const BuiltRegion on_first = build_result_at(first_rig, kX, kKnownFirst);
+    const BuiltRegion on_second = build_result_at(second_rig, kY, kKnownFirst);
+    CRUCIBLE_TEST_ASSERT(kTest, output_source(in_place, 0, 0) == crucible::StorageSource{}
+                                    && output_source(in_place, 1, 0)
+                                           == crucible::StorageSource::of_output(crucible::OpIndex{0}, 0));
+    CRUCIBLE_TEST_ASSERT(kTest, output_source(fresh, 1, 0) == crucible::StorageSource{});
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         output_source(on_first, 1, 0) == external(0) && output_source(on_second, 1, 0) == external(1));
+    CRUCIBLE_TEST_ASSERT(kTest, in_place.content_hash() != fresh.content_hash()
+                                    && "a write in place and a new storage are two programs");
+    CRUCIBLE_TEST_ASSERT(kTest, on_first.content_hash() != on_second.content_hash()
+                                    && "a result on another storage is another program");
+
+    // A new storage at the address of a dead one has no source, so the address
+    // that the allocator gives does not move the hash.
+    Rig reused_rig;
+    const BuiltRegion reused = build_result_at(reused_rig, kZ, kKnownSecond);
+    CRUCIBLE_TEST_ASSERT(kTest, output_source(reused, 1, 0) == crucible::StorageSource{}
+                                    && reused.content_hash() == fresh.content_hash());
+
+    // Two outputs of one op on one storage: the second one names the first.
+    Rig pair_rig;
+    const ::fixy::FixedArray<TensorMeta, 2> pair{vector_at(kX, 0, 64, kKnownFirst), vector_at(kX, 32, 32, kKnownFirst)};
+    pair_rig.work.push_op(pair_rig.log, 0, {}, pair.view());
+    const BuiltRegion one_storage = pair_rig.build();
+    CRUCIBLE_TEST_ASSERT(kTest, output_source(one_storage, 0, 1)
+                                    == crucible::StorageSource::of_output(crucible::OpIndex{0}, 0));
+    ::fixy::check::pass(kTest, "  test_outputs_name_their_storage: PASSED\n");
 }
 
 // Two ops read the external storage X, the first one at the first element
@@ -693,6 +830,14 @@ void test_result_on_a_hidden_storage_keeps_the_storage() {
                                     && "a result that can be an older storage takes no bytes of the pool");
     CRUCIBLE_TEST_ASSERT(kTest, output_slot(plain, 1, 0) != output_slot(plain, 0, 0));
     CRUCIBLE_TEST_ASSERT(kTest, !slot_of(plain, output_slot(plain, 1, 1)).is_external);
+
+    // The read of Y takes the number zero.  So the result at Z, which names its
+    // storage first, takes the number one.
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         output_source(hidden, 1, 0) == crucible::StorageSource::of_output(crucible::OpIndex{0}, 0)
+                             && output_source(hidden, 1, 1) == external(1));
+    CRUCIBLE_TEST_ASSERT(kTest, output_source(plain, 1, 0) == crucible::StorageSource{}
+                                    && output_source(plain, 1, 1) == crucible::StorageSource{});
     ::fixy::check::pass(kTest, "  test_result_on_a_hidden_storage_keeps_the_storage: PASSED\n");
 }
 
@@ -769,6 +914,9 @@ int main() {
     test_view_at_an_offset_reads_its_base();
     test_return_of_the_nest_keeps_the_slot();
     test_result_of_a_nest_is_internal();
+    test_swapped_outputs_give_two_hashes();
+    test_external_storages_have_numbers();
+    test_outputs_name_their_storage();
     test_reads_of_an_external_take_one_slot();
     test_numerics_policy_moves_the_hash();
     test_new_storage_at_a_dead_address_is_a_new_input();

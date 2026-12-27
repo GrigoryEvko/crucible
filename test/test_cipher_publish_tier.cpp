@@ -58,7 +58,7 @@ using crucible::ContentHash;
 using crucible::RegionNode;
 using crucible::TraceEntry;
 using crucible::SchemaHash;
-using crucible::OpIndex;
+using crucible::StorageSource;
 using crucible::SlotId;
 using crucible::TensorMeta;
 using crucible::ScalarType;
@@ -87,9 +87,10 @@ static crucible::DagRef<RegionNode> make_test_region(::fixy::BumpArena<DagArena>
         meta.dtype = ScalarType::Float;
         const auto holder = crucible::hold_op(ops_run, 0);
         TraceEntry::set_inputs(frame, holder, ::fixy::check::run_of(kTest, g_test.alloc, frame, meta),
-                               ::fixy::check::run_of(kTest, g_test.alloc, frame, OpIndex{}),
+                               ::fixy::check::run_of(kTest, g_test.alloc, frame, StorageSource{}),
                                ::fixy::check::run_of(kTest, g_test.alloc, frame, SlotId{}));
         TraceEntry::set_outputs(frame, holder, ::fixy::check::run_of(kTest, g_test.alloc, frame, meta),
+                                ::fixy::check::run_of(kTest, g_test.alloc, frame, StorageSource{}),
                                 ::fixy::check::run_of(kTest, g_test.alloc, frame, SlotId{seed}));
         return crucible::make_region(g_test.alloc, frame, ops_run).weaken();
     });

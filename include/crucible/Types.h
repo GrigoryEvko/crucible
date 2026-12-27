@@ -372,6 +372,11 @@ struct DataSlotsField final {};
 struct GenerationCountField final {};
 struct GenerationUnknownField final {};
 
+// The three fields of the word of StorageSource.
+struct SourceIndexField final {};
+struct SourcePortField final {};
+struct SourceKindField final {};
+
 }  // namespace side
 
 // The index of one inline scalar slot of an op, in its role.
@@ -607,6 +612,131 @@ public:
 
 private:
     constexpr explicit StorageGeneration(Word word) noexcept : word_{word} {}
+
+    Word word_{};
+};
+
+struct ExternalStorageTag {};
+
+// The number of an external storage of a region: a storage that an op of the
+// region reads before any op of the region writes it, such as a parameter, a
+// buffer or an argument.  A result of an op with a hidden tensor can be on such
+// a storage too, with no read before it.  The build numbers them from zero, in
+// the order in which the ops name them first.
+using ExternalStorage = ::fixy::Id<ExternalStorageTag, uint32_t>;
+
+// One output of an op of a region: the op, and the position of the output
+// among the outputs of the op.
+struct OpOutput {
+    OpIndex op{};
+    uint8_t port = 0;
+    ::fixy::FixedArray<uint8_t, 3> pad{};  // zero
+
+    [[nodiscard]] friend constexpr bool operator==(OpOutput const&, OpOutput const&) noexcept = default;
+};
+
+// The source of the storage of one tensor of an op of a region: what the
+// storage was before the op.  One word holds one of three cases:
+//
+//   none     zero.  An input has no memory, as an undefined tensor has none.
+//            An output is on a storage that the op made, or has no memory.
+//            A result of an op with a hidden tensor has none only with no
+//            memory, because no record tells who made its storage.
+//   output   the last output that wrote the storage before (OpOutput).
+//   external the external storage of the region that the tensor is on
+//            (ExternalStorage).
+//
+// Two regions with the same ops differ when an input reads another output of
+// one op, or another external storage.  std_mean gives a deviation and a mean,
+// and a region that swaps the two has the same ops, the same metadata and the
+// same producers.  So the content hash folds the word of each input and of each
+// output (ContentHashFold of crucible/MerkleDag.h).
+//
+// No address is in the word, and the number of an external storage comes from
+// the order in which the ops name them.  Two inputs have one number when their
+// storages have one key (storage_key of crucible/TensorMeta.h).  For a storage
+// with a known generation, that is a fact of the program and not of the
+// allocator.
+//
+// The word is a PackedWord of 32 bits with three fields: the op or the number
+// in bits 0 to 23, the port in bits 24 to 29, and the case in bits 30 and 31.
+// An iteration holds less than 2^18 ops (IterationDetector::MAX_PERIOD) of at
+// most 64 inputs and 64 outputs each (crucible/ValidatedOp.h).  Its tensors are
+// at most the records of the largest log, 2^24 (MetaLog::MAX_CAPACITY).  So each
+// op, each number and each port of a build fits its field.
+class StorageSource {
+    enum class Kind : uint8_t {
+        none = 0,
+        output = 1,
+        external = 2,
+    };
+
+    using Word =
+        ::fixy::PackedWord<uint32_t, ::fixy::BitField<side::SourceIndexField, 24>,
+                           ::fixy::BitField<side::SourcePortField, 6>, ::fixy::BitField<side::SourceKindField, 2>>;
+
+public:
+    // The source of a tensor with no storage before the op.
+    constexpr StorageSource() noexcept = default;
+
+    // The process ends when the op or the port does not fit its field.
+    [[nodiscard]] static constexpr StorageSource of_output(OpIndex op, uint8_t port) noexcept {
+        const Word indexed =
+            Word{}.with<side::SourceIndexField>(op.raw()).expect("an op of a region has an index below 2^24");
+        return StorageSource{
+            of_kind_(indexed.with<side::SourcePortField>(port).expect("an op has at most 64 outputs"), Kind::output)};
+    }
+
+    // The process ends when the number does not fit its field.
+    [[nodiscard]] static constexpr StorageSource of_external(ExternalStorage storage) noexcept {
+        return StorageSource{of_kind_(Word{}
+                                          .with<side::SourceIndexField>(storage.raw())
+                                          .expect("a region reads less than 2^24 external storages"),
+                                      Kind::external)};
+    }
+
+    // The door from the word of an image, or no value when no source has the
+    // word: a case that no enumerator names, an index or a port with no
+    // memory, or a port of an external storage.  The result is an
+    // Option<StorageSource>.  The return type is deduced, so the Option is named
+    // only where this class is complete.
+    [[nodiscard]] static constexpr auto from_bits(uint32_t bits) noexcept {
+        using Result = ::fixy::Option<StorageSource>;
+        for (const Word word : Word::from_bits(bits)) {
+            const StorageSource read{word};
+            if (bits == 0 || read.output().is_some()) return Result::some(read);
+            if (read.external().is_some() && word.get<side::SourcePortField>() == 0) return Result::some(read);
+        }
+        return Result{::fixy::none};
+    }
+
+    // The output that the input reads, or no value for another case.
+    [[nodiscard]] constexpr ::fixy::Option<OpOutput> output() const noexcept {
+        if (!is_(Kind::output)) return ::fixy::none;
+        return ::fixy::some(OpOutput{
+            .op = OpIndex{word_.get<side::SourceIndexField>()}, .port = word_.get<side::SourcePortField>(), .pad = {}});
+    }
+
+    // The external storage that the input reads, or no value for another case.
+    [[nodiscard]] constexpr ::fixy::Option<ExternalStorage> external() const noexcept {
+        if (!is_(Kind::external)) return ::fixy::none;
+        return ::fixy::some(ExternalStorage{word_.get<side::SourceIndexField>()});
+    }
+
+    [[nodiscard]] constexpr uint32_t bits() const noexcept { return word_.bits(); }
+
+    [[nodiscard]] friend constexpr bool operator==(StorageSource, StorageSource) noexcept = default;
+
+private:
+    constexpr explicit StorageSource(Word word) noexcept : word_{word} {}
+
+    [[nodiscard]] static constexpr Word of_kind_(Word word, Kind kind) noexcept {
+        return word.with<side::SourceKindField>(static_cast<uint8_t>(kind)).expect("a case fits two bits");
+    }
+
+    [[nodiscard]] constexpr bool is_(Kind kind) const noexcept {
+        return word_.get<side::SourceKindField>() == static_cast<uint8_t>(kind);
+    }
 
     Word word_{};
 };

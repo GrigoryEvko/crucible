@@ -332,12 +332,13 @@ private:
 class[[= ::foundation::transfer::sendable{}]] BuiltRegion {
 public:
     // The arena of the region and its runs: the ops, the tensor metadata, the
-    // scalars, the producers, the slot ids and the slots, in this order.
-    using Parcel = ::foundation::core::ArenaParcel<DagArena, TraceEntry, TensorMeta, int64_t, OpIndex, SlotId,
+    // scalars, the sources, the slot ids, the slots and the scalar tails, in
+    // this order.
+    using Parcel = ::foundation::core::ArenaParcel<DagArena, TraceEntry, TensorMeta, int64_t, StorageSource, SlotId,
                                                    TensorSlot, ScalarTailSlot>;
     // The seal of the runs of a parcel, which a frame of the brand Fresh gives.
     template <class Fresh>
-    using Seal = ::foundation::core::ArenaSeal<DagArena, Fresh, TraceEntry, TensorMeta, int64_t, OpIndex, SlotId,
+    using Seal = ::foundation::core::ArenaSeal<DagArena, Fresh, TraceEntry, TensorMeta, int64_t, StorageSource, SlotId,
                                                TensorSlot, ScalarTailSlot>;
 
     BuiltRegion() noexcept = default;
@@ -356,7 +357,9 @@ public:
     [[nodiscard]] ::fixy::View<TraceEntry const> ops() const noexcept { return run_view_<kOps, TraceEntry>(); }
     [[nodiscard]] ::fixy::View<TensorMeta const> metas() const noexcept { return run_view_<kMetas, TensorMeta>(); }
     [[nodiscard]] ::fixy::View<int64_t const> scalars() const noexcept { return run_view_<kScalars, int64_t>(); }
-    [[nodiscard]] ::fixy::View<OpIndex const> producers() const noexcept { return run_view_<kProducers, OpIndex>(); }
+    [[nodiscard]] ::fixy::View<StorageSource const> sources() const noexcept {
+        return run_view_<kSources, StorageSource>();
+    }
     [[nodiscard]] ::fixy::View<SlotId const> slot_ids() const noexcept { return run_view_<kSlotIds, SlotId>(); }
     [[nodiscard]] ::fixy::View<TensorSlot const> slots() const noexcept { return run_view_<kSlots, TensorSlot>(); }
     [[nodiscard]] ContentHash content_hash() const noexcept { return content_hash_; }
@@ -398,7 +401,7 @@ private:
     static constexpr size_t kOps = 0;
     static constexpr size_t kMetas = 1;
     static constexpr size_t kScalars = 2;
-    static constexpr size_t kProducers = 3;
+    static constexpr size_t kSources = 3;
     static constexpr size_t kSlotIds = 4;
     static constexpr size_t kSlots = 5;
 
@@ -2468,13 +2471,14 @@ public:
 
     struct PtrSlot {
         PtrMapKey key{};
-        OpIndex op_index;
+        // The source of a tensor that is on the storage next: the last output
+        // that wrote it, or its number when no op wrote it.
+        StorageSource source{};
         SlotId slot_id;
         // The last op that read the storage as an input.
         OpIndex reader;
-        uint8_t port = 0;
         uint8_t gen = 0;
-        ::fixy::FixedArray<uint8_t, 2> pad{};
+        ::fixy::FixedArray<uint8_t, 3> pad{};
     };
 
     // Two slots on each cache line of 64 bytes.
@@ -2503,13 +2507,12 @@ public:
     // it in place.
     using PtrSlotPosition = ::fixy::Option<uint64_t>;
 
-    // slot is the probe key of the entry.  old_op, old_port and old_slot carry
-    // the displaced entry and are meaningful only when was_alias is true.
+    // slot is the probe key of the entry.  old_source and old_slot carry the
+    // displaced entry and are meaningful only when was_alias is true.
     struct InsertResult {
         uint64_t slot = 0;
         bool was_alias = false;
-        OpIndex old_op;
-        uint8_t old_port = 0;
+        StorageSource old_source{};
         SlotId old_slot;
     };
 
@@ -2545,8 +2548,8 @@ public:
         // (ptr_map_insert), and doubles the map first when half of its slots
         // hold an entry.  A probe key of an entry holds until the next call.
         // O(1) amortized.
-        [[nodiscard]] InsertResult insert_storage(::foundation::effects::Alloc a, PtrMapKey key, OpIndex op_index,
-                                                  uint8_t port, SlotId slot_id) noexcept;
+        [[nodiscard]] InsertResult insert_storage(::foundation::effects::Alloc a, PtrMapKey key, StorageSource source,
+                                                  SlotId slot_id) noexcept;
 
         // Doubles the slots of the map, or gives it its first ones, and puts
         // each entry of the running build into the new slots.  The map never
@@ -2636,8 +2639,8 @@ public:
     // process: a lost entry gives a wrong graph and a wrong memory plan.  The
     // build inserts through insert_storage, which keeps half of the slots
     // empty.
-    [[nodiscard]] static InsertResult ptr_map_insert(ScratchMap& map, uint8_t gen, PtrMapKey key, OpIndex op_index,
-                                                     uint8_t port, SlotId slot_id) {
+    [[nodiscard]] static InsertResult ptr_map_insert(ScratchMap& map, uint8_t gen, PtrMapKey key, StorageSource source,
+                                                     SlotId slot_id) {
         // The probe that places the key writes the result, and the walk
         // stops there.
         InsertResult result{};
@@ -2649,8 +2652,7 @@ public:
                 if (slot.gen != gen) {
                     // A stale generation means the slot is empty.  Claim it.
                     slot.key = key;
-                    slot.op_index = op_index;
-                    slot.port = port;
+                    slot.source = source;
                     slot.slot_id = slot_id;
                     slot.reader = OpIndex{};
                     slot.gen = gen;
@@ -2659,12 +2661,10 @@ public:
                 }
                 if (slot.key != key) return false;
                 result = InsertResult{.slot = position,
-                                      .was_alias = (slot.op_index != op_index),
-                                      .old_op = slot.op_index,
-                                      .old_port = slot.port,
+                                      .was_alias = !(slot.source == source),
+                                      .old_source = slot.source,
                                       .old_slot = slot.slot_id};
-                slot.op_index = op_index;
-                slot.port = port;
+                slot.source = source;
                 // slot_id is deliberately left alone: an alias shares the
                 // storage, so it shares the slot.
                 return true;
@@ -2674,23 +2674,21 @@ public:
         return result;
     }
 
+    // A miss gives the source none and no slot.
     struct PtrLookup {
-        OpIndex op_index;
+        StorageSource source{};
         SlotId slot_id;
-        uint8_t port = 0;
     };
 
     [[nodiscard]] static PtrLookup ptr_map_lookup(ScratchMap const& map, uint8_t gen, PtrMapKey key) {
-        if (key.address == ::fixy::mint_address_key(static_cast<void const*>(nullptr)))
-            return {.op_index = OpIndex{}, .slot_id = SlotId{}, .port = 0};
+        if (key.address == ::fixy::mint_address_key(static_cast<void const*>(nullptr))) return {};
         const uint64_t bucket_idx = hash_ptr(key);
         for (uint64_t probe = 0; probe < map.size(); probe++) {
             const PtrSlot slot = map.read_masked(bucket_idx + probe);
-            if (slot.gen == gen && slot.key == key)
-                return {.op_index = slot.op_index, .slot_id = slot.slot_id, .port = slot.port};
-            if (slot.gen != gen) return {.op_index = OpIndex{}, .slot_id = SlotId{}, .port = 0};  // empty → miss
+            if (slot.gen == gen && slot.key == key) return {.source = slot.source, .slot_id = slot.slot_id};
+            if (slot.gen != gen) return {};  // empty → miss
         }
-        return {.op_index = OpIndex{}, .slot_id = SlotId{}, .port = 0};
+        return {};
     }
 
 public:

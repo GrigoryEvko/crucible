@@ -26,12 +26,12 @@ template <class Marker, class Fresh>
 }
 
 // The inputs of the op that op holds: slot_ids, with the zero metadata and no
-// producer for each input, in the arena of the frame.  Complexity: O(count).
+// source for each input, in the arena of the frame.  Complexity: O(count).
 template <class Marker, class Fresh, class Holder>
 void set_input_slots(Marker alloc, DagFrame<Fresh>& frame, Holder const& op,
                      std::type_identity_t<DagFrameRun<SlotId const, Fresh>> slot_ids) noexcept {
     TraceEntry::set_inputs(frame, op, frame.array(alloc, slot_ids.size(), TensorMeta{}),
-                           frame.array(alloc, slot_ids.size(), OpIndex{}), slot_ids);
+                           frame.array(alloc, slot_ids.size(), StorageSource{}), slot_ids);
 }
 
 // The outputs of the op that op holds: slot_ids, with the zero metadata for
@@ -39,7 +39,8 @@ void set_input_slots(Marker alloc, DagFrame<Fresh>& frame, Holder const& op,
 template <class Marker, class Fresh, class Holder>
 void set_output_slots(Marker alloc, DagFrame<Fresh>& frame, Holder const& op,
                       std::type_identity_t<DagFrameRun<SlotId const, Fresh>> slot_ids) noexcept {
-    TraceEntry::set_outputs(frame, op, frame.array(alloc, slot_ids.size(), TensorMeta{}), slot_ids);
+    TraceEntry::set_outputs(frame, op, frame.array(alloc, slot_ids.size(), TensorMeta{}),
+                            frame.array(alloc, slot_ids.size(), StorageSource{}), slot_ids);
 }
 
 }  // namespace crucible::test

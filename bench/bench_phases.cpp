@@ -174,11 +174,12 @@ CopiedOps copy_ops_in_frame_(DagFrame<Fresh>& frame, crucible::test::OpenLog con
     auto meta_frame_run = frame.array(A, counts.metas, TensorMeta{});
     meta_log.copy_run(first_meta, meta_frame_run.view());
     auto scalar_frame_run = frame.array(A, counts.scalars, int64_t{0});
-    auto producer_frame_run = frame.array(A, counts.inputs, OpIndex{});
+    auto source_frame_run = frame.array(A, counts.inputs + counts.outputs, StorageSource{});
     auto slot_frame_run = frame.array(A, counts.inputs + counts.outputs, SlotId{});
     size_t scalar_cursor = 0;
-    size_t producer_cursor = 0;
-    size_t slot_cursor = 0;
+    // The first tensor of the op in the run of the sources and in the run of
+    // the slots.
+    size_t tensor_cursor = 0;
 
     started = bench::rdtsc_start();
 
@@ -225,22 +226,22 @@ CopiedOps copy_ops_in_frame_(DagFrame<Fresh>& frame, crucible::test::OpenLog con
             frame, op,
             meta_frame_run.window(::fixy::RunStart{::fixy::ElementCount{meta_offset}}, ::fixy::ElementCount{n_in})
                 .expect("the copied run holds each op"),
-            producer_frame_run
-                .window(::fixy::RunStart{::fixy::ElementCount{producer_cursor}}, ::fixy::ElementCount{n_in})
+            source_frame_run.window(::fixy::RunStart{::fixy::ElementCount{tensor_cursor}}, ::fixy::ElementCount{n_in})
                 .expect("the scan counted the inputs"),
-            slot_frame_run.window(::fixy::RunStart{::fixy::ElementCount{slot_cursor}}, ::fixy::ElementCount{n_in})
+            slot_frame_run.window(::fixy::RunStart{::fixy::ElementCount{tensor_cursor}}, ::fixy::ElementCount{n_in})
                 .expect("the scan counted the inputs"));
-        producer_cursor += n_in;
-        slot_cursor += n_in;
+        tensor_cursor += n_in;
         TraceEntry::set_outputs(
             frame, op,
             meta_frame_run
                 .window(::fixy::RunStart{::fixy::ElementCount{::fixy::strict_add(meta_offset, uint64_t{n_in})}},
                         ::fixy::ElementCount{n_out})
                 .expect("the copied run holds each op"),
-            slot_frame_run.window(::fixy::RunStart{::fixy::ElementCount{slot_cursor}}, ::fixy::ElementCount{n_out})
+            source_frame_run.window(::fixy::RunStart{::fixy::ElementCount{tensor_cursor}}, ::fixy::ElementCount{n_out})
+                .expect("the scan counted the outputs"),
+            slot_frame_run.window(::fixy::RunStart{::fixy::ElementCount{tensor_cursor}}, ::fixy::ElementCount{n_out})
                 .expect("the scan counted the outputs"));
-        slot_cursor += n_out;
+        tensor_cursor += n_out;
     }
     return CopiedOps{.ops = ops_run.weaken(), .copied = copied_ops};
 }
@@ -273,7 +274,7 @@ void check_ops_without_metas(::fixy::View<const TraceEntry> ops, ::fixy::View<co
         if (meta_start->is_valid()) continue;
         const TraceEntry& op_record = *op;
         CRUCIBLE_BENCH_CHECK(op_record.input_metas().size() == 0 && op_record.output_metas().size() == 0);
-        CRUCIBLE_BENCH_CHECK(op_record.scalar_args().size() == 0 && op_record.input_trace_indices().size() == 0);
+        CRUCIBLE_BENCH_CHECK(op_record.scalar_args().size() == 0 && op_record.input_sources().size() == 0);
         CRUCIBLE_BENCH_CHECK(op_record.input_slot_ids().size() == 0 && op_record.output_slot_ids().size() == 0);
         CRUCIBLE_BENCH_CHECK(op_record.num_inputs() == 0 && op_record.num_outputs() == 0);
     }
@@ -545,12 +546,12 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
         // them.  The block holds the sum of the alignments, a constant, plus
         // the bytes of the runs.
         constexpr ::fixy::ArenaBlockSize kRunAlignments{
-            Bytes{alignof(TraceEntry) + alignof(int64_t) + alignof(OpIndex) + alignof(SlotId)}};
+            Bytes{alignof(TraceEntry) + alignof(int64_t) + alignof(StorageSource) + alignof(SlotId)}};
         using Size = ::fixy::Strict<size_t>;
         const size_t run_bytes =
             (Size{size_t{count}} * Size{sizeof(TraceEntry)} + Size{size_t{total_scalars}} * Size{sizeof(int64_t)}
-             + Size{size_t{total_inputs}} * Size{sizeof(OpIndex)}
-             + (Size{size_t{total_inputs}} + Size{size_t{total_outputs}}) * Size{sizeof(SlotId)})
+             + (Size{size_t{total_inputs}} + Size{size_t{total_outputs}})
+                   * Size{sizeof(StorageSource) + sizeof(SlotId)})
                 .raw();
         ::fixy::Box<::fixy::BumpArena<DagArena>> region_arena =
             ::fixy::mint_box<::fixy::BumpArena<DagArena>>(A, kRunAlignments.plus(Bytes{run_bytes}));
@@ -564,14 +565,14 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
             const auto op_arena_run = arena.build_array<TraceEntry>(
                 A, ::fixy::ElementCount{count}, [](::fixy::RunStart) noexcept { return TraceEntry{}; });
             const auto scalar_arena_run = arena.array(A, total_scalars, int64_t{0});
-            const auto producer_arena_run = arena.array(A, total_inputs, OpIndex{});
+            const auto source_arena_run = arena.array(A, total_inputs + total_outputs, StorageSource{});
             const auto slot_arena_run = arena.array(A, total_inputs + total_outputs, SlotId{});
             // A plain View of an arena run: the View carries no brand of its arena.
             const ::fixy::View<TraceEntry const> op_run = op_arena_run.view();
             // A plain View of an arena run: the View carries no brand of its arena.
             const ::fixy::View<int64_t const> scalar_run = scalar_arena_run.view();
             // A plain View of an arena run: the View carries no brand of its arena.
-            const ::fixy::View<OpIndex const> producer_run = producer_arena_run.view();
+            const ::fixy::View<StorageSource const> source_run = source_arena_run.view();
             // A plain View of an arena run: the View carries no brand of its arena.
             const ::fixy::View<SlotId const> slot_run = slot_arena_run.view();
             BuildScratchOfBench::start_map(state, A);
@@ -586,7 +587,7 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
 
             bench::do_not_optimize(op_run);
             bench::do_not_optimize(scalar_run);
-            bench::do_not_optimize(producer_run);
+            bench::do_not_optimize(source_run);
             bench::do_not_optimize(slot_run);
         });
         ns_p1 += static_cast<double>(t1 - t0) * nspc;
@@ -664,13 +665,14 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
         // a constant, plus the bytes of the runs.
         const uint32_t total_metas =
             first_meta.is_valid() ? static_cast<uint32_t>(max_meta_end - first_meta.raw()) : uint32_t{0};
-        constexpr ::fixy::ArenaBlockSize kRunAlignments{
-            Bytes{alignof(TraceEntry) + alignof(TensorMeta) + alignof(int64_t) + alignof(OpIndex) + alignof(SlotId)}};
+        constexpr ::fixy::ArenaBlockSize kRunAlignments{Bytes{
+            alignof(TraceEntry) + alignof(TensorMeta) + alignof(int64_t) + alignof(StorageSource) + alignof(SlotId)}};
         using Size = ::fixy::Strict<size_t>;
         const size_t run_bytes =
             (Size{size_t{count}} * Size{sizeof(TraceEntry)} + Size{size_t{total_metas}} * Size{sizeof(TensorMeta)}
-             + Size{size_t{total_scalars}} * Size{sizeof(int64_t)} + Size{size_t{total_inputs}} * Size{sizeof(OpIndex)}
-             + (Size{size_t{total_inputs}} + Size{size_t{total_outputs}}) * Size{sizeof(SlotId)})
+             + Size{size_t{total_scalars}} * Size{sizeof(int64_t)}
+             + (Size{size_t{total_inputs}} + Size{size_t{total_outputs}})
+                   * Size{sizeof(StorageSource) + sizeof(SlotId)})
                 .raw();
         ::fixy::Box<::fixy::BumpArena<DagArena>> region_arena =
             ::fixy::mint_box<::fixy::BumpArena<DagArena>>(A, kRunAlignments.plus(Bytes{run_bytes}));
@@ -781,7 +783,8 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
                 for (const TensorMeta& m : te.output_metas()) {
                     if (m.data_ptr.is_some())
                         (void)BackgroundThread::ptr_map_insert(BuildScratchOfBench::map(state), local_gen,
-                                                               crucible::storage_key(m), OpIndex{i}, port, SlotId{0});
+                                                               crucible::storage_key(m),
+                                                               StorageSource::of_output(OpIndex{i}, port), SlotId{0});
                     ++port;
                 }
                 ++i;
@@ -794,7 +797,7 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
                 for (const TensorMeta& m : te.input_metas()) {
                     auto lookup = BackgroundThread::ptr_map_lookup(BuildScratchOfBench::map(state), local_gen,
                                                                    crucible::storage_key(m));
-                    if (lookup.op_index.is_valid()) dummy_edges++;
+                    if (lookup.source.output().is_some()) dummy_edges++;
                 }
             }
 
@@ -836,9 +839,9 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
                 for (const TensorMeta& m : te.output_metas()) {
                     const uint8_t this_port = port++;
                     if (m.data_ptr.is_none()) continue;
-                    auto result =
-                        BackgroundThread::ptr_map_insert(BuildScratchOfBench::map(state), local_gen,
-                                                         crucible::storage_key(m), OpIndex{i}, this_port, SlotId{0});
+                    auto result = BackgroundThread::ptr_map_insert(
+                        BuildScratchOfBench::map(state), local_gen, crucible::storage_key(m),
+                        StorageSource::of_output(OpIndex{i}, this_port), SlotId{0});
                     if (result.was_alias) aliases++;
                 }
                 ++i;

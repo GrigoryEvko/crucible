@@ -24,7 +24,9 @@ list of ops:
                 give two content hashes.  The native session records them through
                 its unboxed kernels: gelu with none and tanh, div with floor and
                 trunc, clamp with a tensor min and with a tensor max, and one
-                operator for each other rule
+                operator for each other rule.  Two calls that differ only in a
+                fact of a storage do so too: resize_ of a tensor whose storage
+                has room or not, and set_ with one of two storages
 
 Usage:
     python test_argument_slots.py
@@ -152,7 +154,30 @@ def aten_calls() -> dict[str, tuple[Callable[[], Any], ...]]:
         return lambda: aten.convolution_backward.default(torch.ones(1, 1, 3), signal, kernel, [1], [1], [0], [1], False,
                                                          [0], 1, mask)
 
+    def grow_of(heads: list[torch.Tensor]) -> Callable[[], Any]:
+        """Grow the next head, whose storage has room or not, to six elements."""
+        rest = iter(heads)
+        return lambda: aten.resize_.default(next(rest), [6])
+
+    def take_of(owner: int) -> Callable[[], Any]:
+        """Read the next two tensors, and give their sum the storage of the one at owner.
+
+        No later step reads the two again, so only the result names the storage.
+        """
+        rest = iter([(torch.ones(3), torch.ones(3)) for _ in range(MAX_ITERATIONS)])
+
+        def take() -> Any:
+            """Run one step."""
+            pair = next(rest)
+            return aten.set_.source_Storage_storage_offset(aten.add.Tensor(*pair), pair[owner].untyped_storage(), 0,
+                                                           [3], [1])
+
+        return take
+
     return {
+        "resize_": (grow_of([torch.ones(2) for _ in range(MAX_ITERATIONS)]),
+                    grow_of([torch.ones(8)[:2] for _ in range(MAX_ITERATIONS)])),
+        "set_": (take_of(0), take_of(1)),
         "gelu": (lambda: aten.gelu.default(source, approximate="none"),
                  lambda: aten.gelu.default(source, approximate="tanh")),
         "div": (lambda: aten.div.Tensor_mode(source, other, rounding_mode="floor"),

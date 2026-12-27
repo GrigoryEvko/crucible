@@ -1132,12 +1132,12 @@ public:
         const auto each_read = [&region, plan_slots](auto&& on_read) {
             for (uint32_t i = 0; i < region.num_ops(); i++) {
                 const TraceEntry& te = region.op_at(i);
-                const ::fixy::View<const OpIndex> producers = te.input_trace_indices();
+                const ::fixy::View<const StorageSource> sources = te.input_sources();
                 const ::fixy::View<const SlotId> slots = te.input_slot_ids();
                 for (uint16_t input = 0; input < te.num_inputs(); input++) {
                     const SlotId slot = *slots.get(input).expect("the input arrays of an entry hold one count");
                     const bool has_producer =
-                        producers.get(input).expect("the input arrays of an entry hold one count")->is_valid();
+                        sources.get(input).expect("the input arrays of an entry hold one count")->output().is_some();
                     for (const CrucibleContext::ExternalSlotId external :
                          CrucibleContext::external_slot_(plan_slots, slot)) {
                         if (!has_producer) on_read(ExternalRead{OpIndex{i}, external, InputPosition{input}});

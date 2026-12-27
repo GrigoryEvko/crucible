@@ -72,11 +72,14 @@ static crucible::DagRef<crucible::RegionNode> make_test_region(::fixy::BumpArena
             meta.set_shape(::crucible::vector_tensor_shape(::crucible::tensor_dim(16)));
             meta.dtype = crucible::ScalarType::Float;
             const auto holder = crucible::hold_op(ops_run, i);
-            crucible::TraceEntry::set_inputs(frame, holder, ::fixy::check::run_of(kTest, g_test.alloc, frame, meta),
-                                             ::fixy::check::run_of(kTest, g_test.alloc, frame, crucible::OpIndex{}),
-                                             ::fixy::check::run_of(kTest, g_test.alloc, frame, crucible::SlotId{}));
-            crucible::TraceEntry::set_outputs(frame, holder, ::fixy::check::run_of(kTest, g_test.alloc, frame, meta),
-                                              ::fixy::check::run_of(kTest, g_test.alloc, frame, crucible::SlotId{i}));
+            crucible::TraceEntry::set_inputs(
+                frame, holder, ::fixy::check::run_of(kTest, g_test.alloc, frame, meta),
+                ::fixy::check::run_of(kTest, g_test.alloc, frame, crucible::StorageSource{}),
+                ::fixy::check::run_of(kTest, g_test.alloc, frame, crucible::SlotId{}));
+            crucible::TraceEntry::set_outputs(
+                frame, holder, ::fixy::check::run_of(kTest, g_test.alloc, frame, meta),
+                ::fixy::check::run_of(kTest, g_test.alloc, frame, crucible::StorageSource{}),
+                ::fixy::check::run_of(kTest, g_test.alloc, frame, crucible::SlotId{i}));
         }
 
         return crucible::make_region(g_test.alloc, frame, ops_run).weaken();

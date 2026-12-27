@@ -145,13 +145,14 @@ inline constexpr ::fixy::Quantity<::fixy::unit::Byte, std::size_t> kRegionArenaB
             meta.set_shape(vector_tensor_shape(tensor_dim(16)));
             meta.dtype = ScalarType::Float;
             const auto input_metas_run = frame.array(alloc, 1, meta);
-            const auto producers_run = frame.array(alloc, 1, OpIndex{});
+            const auto sources_run = frame.array(alloc, 1, StorageSource{});
             const auto input_slots_run = frame.array(alloc, 1, has_plan ? SlotId{0} : SlotId{});
             const auto holder = hold_op(ops_run, i);
-            TraceEntry::set_inputs(frame, holder, input_metas_run, producers_run, input_slots_run);
+            TraceEntry::set_inputs(frame, holder, input_metas_run, sources_run, input_slots_run);
             const auto output_metas_run = frame.array(alloc, 1, meta);
             const auto output_slots_run = frame.array(alloc, 1, SlotId{i});
-            TraceEntry::set_outputs(frame, holder, output_metas_run, output_slots_run);
+            TraceEntry::set_outputs(frame, holder, output_metas_run, frame.array(alloc, 1, StorageSource{}),
+                                    output_slots_run);
         }
         const auto region = make_region(alloc, frame, ops_run);
         if (has_plan) {

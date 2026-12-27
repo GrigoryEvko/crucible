@@ -55,7 +55,8 @@ private:
             auto in_slots_run = frame.array(alloc, n, SlotId{});
             auto out_metas_run = frame.array(alloc, n, TensorMeta{});
             auto in_metas_run = frame.array(alloc, n, TensorMeta{});
-            auto in_producers_run = frame.array(alloc, n, OpIndex{});
+            auto in_sources_run = frame.array(alloc, n, StorageSource{});
+            auto out_sources_run = frame.array(alloc, n, StorageSource{});
             auto ops_run = make_op_run(alloc, frame, n);
 
             for (uint32_t i = 0; i < n; i++) {
@@ -69,9 +70,10 @@ private:
                 const auto op = hold_op(ops_run, i);
                 op->schema_hash = SchemaHash{1000 + i};
                 op->shape_hash = ShapeHash{2000 + i};
-                TraceEntry::set_outputs(frame, op, out_metas_run.window(at_op, one).expect("i is below n"), out_slot);
+                TraceEntry::set_outputs(frame, op, out_metas_run.window(at_op, one).expect("i is below n"),
+                                        out_sources_run.window(at_op, one).expect("i is below n"), out_slot);
                 TraceEntry::set_inputs(frame, op, in_metas_run.window(at_op, one).expect("i is below n"),
-                                       in_producers_run.window(at_op, one).expect("i is below n"), in_slot);
+                                       in_sources_run.window(at_op, one).expect("i is below n"), in_slot);
             }
 
             auto slots_run = frame.array(alloc, n, TensorSlot{});

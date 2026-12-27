@@ -50,25 +50,27 @@ static DagRef<RegionNode> synth_region(::fixy::BumpArena<DagArena>& dag_arena, u
             te.schema_hash = SchemaHash{salt ^ (0xAAAAULL + i)};
             te.shape_hash = ShapeHash{salt ^ (0xBBBBULL + i)};
             const auto input_metas_run = frame.array(A, 1, meta);
-            const auto producers_run = frame.array(A, 1, OpIndex{});
+            const auto sources_run = frame.array(A, 1, StorageSource{});
             const auto input_slots_run = frame.array(A, 1, SlotId{});
             const auto op = hold_op(ops_run, i);
-            TraceEntry::set_inputs(frame, op, input_metas_run, producers_run, input_slots_run);
+            TraceEntry::set_inputs(frame, op, input_metas_run, sources_run, input_slots_run);
             const auto output_metas_run = frame.array(A, 1, meta);
             const auto output_slots_run = frame.array(A, 1, SlotId{});
-            TraceEntry::set_outputs(frame, op, output_metas_run, output_slots_run);
+            TraceEntry::set_outputs(frame, op, output_metas_run, frame.array(A, 1, StorageSource{}), output_slots_run);
         }
         return make_region(A, frame, ops_run).weaken();
     });
 }
 
-// The store serializes the producer index and the slot ids of each op, and
-// the bench does not set them.  Each one keeps the none() of its default
+// The store serializes the sources and the slot ids of the tensors of each op,
+// and the bench does not set them.  Each one keeps the none of its default
 // constructor, so the stored bytes do not depend on the arena.
 static void check_unset_ids(const RegionNode& region) {
     for (const TraceEntry& op_record : region.ops.view()) {
-        for (const OpIndex producer : op_record.input_trace_indices())
-            CRUCIBLE_BENCH_CHECK(!producer.is_valid());
+        for (const StorageSource source : op_record.input_sources())
+            CRUCIBLE_BENCH_CHECK(source == StorageSource{});
+        for (const StorageSource source : op_record.output_sources())
+            CRUCIBLE_BENCH_CHECK(source == StorageSource{});
         for (const SlotId slot_id : op_record.input_slot_ids())
             CRUCIBLE_BENCH_CHECK(!slot_id.is_valid());
         for (const SlotId slot_id : op_record.output_slot_ids())

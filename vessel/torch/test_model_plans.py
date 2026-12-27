@@ -11,8 +11,8 @@ replay_module.cpp).
                A model whose region left the cache replays, because its plan
                holds copies.  A write to one model stops no replay of another
     programs   two programs with the same ops in the same order, which read
-               their tensors in two ways, give each result right, in one model
-               that switches between them and in two models
+               their tensors in two ways, give each result right and each
+               replay, in one model that switches between them and in two models
     dropped    a model that the program drops goes at the next collection, with
                its weights and its plan: with a plan and with none, refused,
                attached, and in a cycle of the program
@@ -53,6 +53,8 @@ from crucible_native import MOST_WRAPPED_MODELS, CrucibleNative, ReplayOutcome, 
 WIDTH = 8
 WARM_CALLS = 24
 CALLS = 48
+# The calls of one turn of a program of judge_programs, whose inputs are INPUTS two times.
+TURN_CALLS = 12
 # The most plans of a process (kPlanPlaces of replay_api.h).
 PLACES = 256
 # The models that a session wraps one after the other, and the calls of each one.
@@ -309,26 +311,38 @@ def judge_programs(first: Callable[..., torch.Tensor], second: Callable[..., tor
     """Run two programs with the same ops, in one model that switches between them and in two models, and compare each
     result with the one of a twin.
 
-    A plan of the wrong program can come from the region of the other one.  No
-    call may return its result.
+    The guards of the two programs are equal, and their content hashes differ.
+    So each program gets a region of its own, and each one replays in its last
+    turn.  No replay of a program comes from the region of the other one, so no
+    follow differs.  Two models have a region each, so no forward diverges.
     """
     problems = []
     for is_one_model in (True, False):
+        kind = "one model" if is_one_model else "two models"
         models = [SwitchNet((first, second), which) for which in (0, 1)]
         twins = [SwitchNet((first, second), which) for which in (0, 1)]
+        replays = [0, 0]
         with CrucibleNative() as ctx, torch.no_grad():
             for model in models[:1] if is_one_model else models:
                 ctx.enable_region_replay(model)
             for call, source in enumerate(INPUTS + INPUTS):
-                which = call // 12 % 2
+                which = call // TURN_CALLS % 2
+                if call % TURN_CALLS == 0:
+                    replays[which] = -ctx.replay_outcomes[ReplayOutcome.DONE]
                 model = models[0] if is_one_model else models[which]
                 if model.which != which:
                     model.which = which
                 if not torch.equal(model(source), twins[which](source)):
-                    problems.append(f"call {call} gives a wrong result with {'one model' if is_one_model else 'two'}")
+                    problems.append(f"call {call} gives a wrong result with {kind}")
                 ctx.flush()
-            if ctx.replay_outcomes[ReplayOutcome.DONE] == 0:
-                problems.append("no call replays")
+                if call % TURN_CALLS == TURN_CALLS - 1:
+                    replays[which] += ctx.replay_outcomes[ReplayOutcome.DONE]
+            if 0 in replays:
+                problems.append(f"the programs replay {replays} calls of their last turn with {kind}")
+            if ctx.follow_counts["follow_divergences"] != 0:
+                problems.append(f"{ctx.follow_counts['follow_divergences']} follows differ with {kind}")
+            if not is_one_model and ctx.diverged_count() != 0:
+                problems.append(f"{ctx.diverged_count()} forwards diverge with {kind}")
     return problems
 
 

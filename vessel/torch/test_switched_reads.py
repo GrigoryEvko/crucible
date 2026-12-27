@@ -9,7 +9,8 @@ Vigil compares the storages that a forward reads (Vigil::start_output_watch).
 
     switch     a model replays one way to read, and a flag changes the way.
                Then the program gives the tensors different values.  Each later
-               call has the bits of a twin that no session knows
+               call has the bits of a twin that no session knows, and the second
+               way replays too
     alone      a model that has one way from its first call on keeps its
                replays, and no follow of it differs
     shared     two wrapped models share one buffer, and one of them writes into
@@ -147,19 +148,30 @@ def count_wrong(model: nn.Module, twin: nn.Module, calls: int = CALLS) -> int:
 
 
 def judge_switch(reads: Reads) -> list[str]:
-    """Change the way after some replays, write into low, and compare each later call."""
+    """Change the way after some replays, write into low, compare each later call, and count its replays.
+
+    The two ways have two content hashes, so the second way gets a region of
+    its own and replays too.
+    """
     model, twin = Reader(reads), Reader(reads)
     with CrucibleNative() as ctx, torch.no_grad():
         ctx.enable_region_replay(model)
         call_early(ctx, model, WARM_CALLS)
-        replays = ctx.replay_outcomes[ReplayOutcome.DONE]
+        early = ctx.replay_outcomes[ReplayOutcome.DONE]
         model.is_second = twin.is_second = True
         call_early(ctx, model, SWITCHED_CALLS)
         for changed in (model, twin):
             changed.low.mul_(3.0)
+        replays = ctx.replay_outcomes[ReplayOutcome.DONE]
         wrong = count_wrong(model, twin)
+        replays = ctx.replay_outcomes[ReplayOutcome.DONE] - replays
     problems = [] if wrong == 0 else [f"{wrong} of {CALLS} calls give a wrong result"]
-    return problems if replays != 0 else [*problems, "no call before the switch replays"]
+    if early == 0:
+        problems.append("no call before the switch replays")
+    # The first other input and the sampled follow are eager.
+    if replays < CALLS - 3:
+        problems.append(f"only {replays} of {CALLS} calls after the switch replay")
+    return problems
 
 
 def judge_alone(reads: Reads, is_second: bool) -> list[str]:

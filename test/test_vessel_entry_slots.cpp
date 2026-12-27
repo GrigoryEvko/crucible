@@ -413,7 +413,7 @@ void test_input_past_the_limit_reaches_the_digest() {
         const auto op = crucible::hold_op(ops_run, 0);
         op->schema_hash = crucible::SchemaHash{42};
         crucible::TraceEntry::set_inputs(frame, op, ::fixy::check::run_of(kTest, alloc, frame, meta),
-                                         ::fixy::check::run_of(kTest, alloc, frame, crucible::OpIndex{}),
+                                         ::fixy::check::run_of(kTest, alloc, frame, crucible::StorageSource{}),
                                          ::fixy::check::run_of(kTest, alloc, frame, crucible::SlotId{}));
         return crucible::compute_content_hash(ops_run.view());
     });

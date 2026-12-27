@@ -119,14 +119,24 @@ build_round_trip_region(::foundation::effects::Alloc alloc, crucible::DagFrame<F
         crucible::TensorMeta large_input = make_meta(4, 8);
         large_input.storage_nbytes = kLargeStorageBytes;
         const auto holder = crucible::hold_op(ops_run, i);
+        // The first input reads the output of the op before, and op 0 has no
+        // memory there.  The second one reads an external storage of its own.
         crucible::TraceEntry::set_inputs(
             frame, holder, ::fixy::check::run_of(kTest, alloc, frame, large_input, make_meta(4, 8)),
-            ::fixy::check::run_of(kTest, alloc, frame, (i > 0) ? crucible::OpIndex{i - 1} : crucible::OpIndex{},
-                                  crucible::OpIndex{}),
+            ::fixy::check::run_of(kTest, alloc, frame,
+                                  (i > 0) ? crucible::StorageSource::of_output(crucible::OpIndex{i - 1}, 0)
+                                          : crucible::StorageSource{},
+                                  crucible::StorageSource::of_external(crucible::ExternalStorage{i})),
             ::fixy::check::run_of(kTest, alloc, frame, (i > 0) ? crucible::SlotId{(i - 1) * 10} : crucible::SlotId{},
                                   crucible::SlotId{}));
-        crucible::TraceEntry::set_outputs(frame, holder, ::fixy::check::run_of(kTest, alloc, frame, make_meta(4, 8)),
-                                          ::fixy::check::run_of(kTest, alloc, frame, crucible::SlotId{i * 10}));
+        // The first op makes the storage of its output.  Each other op writes
+        // the storage of the op before it.
+        crucible::TraceEntry::set_outputs(
+            frame, holder, ::fixy::check::run_of(kTest, alloc, frame, make_meta(4, 8)),
+            ::fixy::check::run_of(kTest, alloc, frame,
+                                  i == 0 ? crucible::StorageSource{}
+                                         : crucible::StorageSource::of_output(crucible::OpIndex{i - 1}, 0)),
+            ::fixy::check::run_of(kTest, alloc, frame, crucible::SlotId{i * 10}));
         crucible::TraceEntry::set_scalar_args(frame, holder,
                                               ::fixy::check::run_of(kTest, alloc, frame, static_cast<int64_t>(i * 42)));
         // The last op has a tail of two data scalars, the lengths of two lists,
@@ -170,7 +180,7 @@ template <class MakePlan>
 }
 
 // The load of the image of the region that reader names.  The writer writes
-// each hash, each count and each producer as the ops hold them, and the
+// each hash, each count and each source as the ops hold them, and the
 // content hash of a region folds its ops.  So the image holds the hash and the
 // checksum of its ops, as the image of a hostile writer does.  The load gives
 // the region, or the reason of its refusal.
@@ -202,33 +212,39 @@ load_one_op(::foundation::effects::Alloc alloc, crucible::SchemaHash schema, ::f
             op->schema_hash = schema;
             crucible::TraceEntry::set_inputs(
                 frame, op, frame.template array<crucible::TensorMeta>(alloc, inputs.raw(), make_meta(4, 8)),
-                frame.template array<crucible::OpIndex>(alloc, inputs.raw(), crucible::OpIndex{}),
+                frame.template array<crucible::StorageSource>(alloc, inputs.raw(), crucible::StorageSource{}),
                 frame.template array<crucible::SlotId>(alloc, inputs.raw(), crucible::SlotId{}));
             crucible::TraceEntry::set_outputs(frame, op, ::fixy::check::run_of(kTest, alloc, frame, make_meta(4, 8)),
+                                              ::fixy::check::run_of(kTest, alloc, frame, crucible::StorageSource{}),
                                               ::fixy::check::run_of(kTest, alloc, frame, crucible::SlotId{}));
             return crucible::make_region(alloc, frame, ops_run).weaken();
         });
     return reload_region(alloc, reader);
 }
 
-// The load of the image of a region of two ops, each with one input.  The
-// producer of the input of each op is the element of producers at the
-// position of the op.
+// The sources of one tensor of each of the two ops of load_two_ops.
+using TwoSources = ::fixy::FixedArray<crucible::StorageSource, 2>;
+
+// The load of the image of a region of two ops, each with one input and one
+// output.  The source of the input of each op is the element of sources at
+// the position of the op, and the source of its output is the element of
+// output_sources there.
 [[nodiscard]] static ::fixy::Result<::fixy::Unit, crucible::LoadError>
-load_two_ops(::foundation::effects::Alloc alloc, ::fixy::FixedArray<crucible::OpIndex, 2> const& producers) {
+load_two_ops(::foundation::effects::Alloc alloc, TwoSources const& sources, TwoSources const& output_sources = {}) {
     ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 20});
     const crucible::DagRef<crucible::RegionNode const> reader =
-        ::foundation::core::with_arena_frame(arena, [alloc, &producers](auto& frame) noexcept {
+        ::foundation::core::with_arena_frame(arena, [alloc, &sources, &output_sources](auto& frame) noexcept {
             auto ops_run = crucible::make_op_run(alloc, frame, 2);
-            for (const ::fixy::Index<2> position : producers.indices()) {
+            for (const ::fixy::Index<2> position : sources.indices()) {
                 const auto op = crucible::hold_op(ops_run, position.raw());
                 op->schema_hash = crucible::SchemaHash{0x5C4E3A + position.raw()};
                 crucible::TraceEntry::set_inputs(frame, op, ::fixy::check::run_of(kTest, alloc, frame, make_meta(4, 8)),
-                                                 ::fixy::check::run_of(kTest, alloc, frame, producers.at(position)),
+                                                 ::fixy::check::run_of(kTest, alloc, frame, sources.at(position)),
                                                  ::fixy::check::run_of(kTest, alloc, frame, crucible::SlotId{}));
-                crucible::TraceEntry::set_outputs(frame, op,
-                                                  ::fixy::check::run_of(kTest, alloc, frame, make_meta(4, 8)),
-                                                  ::fixy::check::run_of(kTest, alloc, frame, crucible::SlotId{}));
+                crucible::TraceEntry::set_outputs(
+                    frame, op, ::fixy::check::run_of(kTest, alloc, frame, make_meta(4, 8)),
+                    ::fixy::check::run_of(kTest, alloc, frame, output_sources.at(position)),
+                    ::fixy::check::run_of(kTest, alloc, frame, crucible::SlotId{}));
             }
             return crucible::make_region(alloc, frame, ops_run).weaken();
         });
@@ -251,25 +267,66 @@ static void check_op_past_the_ring_is_refused() {
                                     == ::fixy::some(crucible::LoadError::count_above_limit));
 }
 
-// The producer of an input is an op of the region that runs before its op,
-// or no op.  The load refuses a producer that is a later op, the op itself,
-// or an op past the region, also when the image holds the hash and the
-// checksum of its ops.  The old load took each of the three images.  An input
-// of the second op that the first op produced loads.
-static void check_producer_out_of_order_is_refused() {
+// The source of an input is an output of an op that runs before its op, an
+// external storage, or none.  The load refuses an output of a later op, of the
+// op itself and of an op past the region, and an output that the earlier op
+// does not have.  The external storages have their numbers in the order in which
+// the inputs and the outputs name them first, so the load refuses a number that
+// skips one.  It refuses each of these images although it holds the hash and the
+// checksum of its ops.
+static void check_source_out_of_order_is_refused() {
+    using crucible::StorageSource;
+    using crucible::OpIndex;
+    using crucible::ExternalStorage;
     const ::foundation::effects::Alloc alloc = ::foundation::effects::testing::test().alloc;
-    const crucible::OpIndex none{};
-    const ::fixy::FixedArray<crucible::OpIndex, 2> in_order{none, crucible::OpIndex{0}};
-    const ::fixy::FixedArray<crucible::OpIndex, 2> later_op{crucible::OpIndex{1}, none};
-    const ::fixy::FixedArray<crucible::OpIndex, 2> same_op{none, crucible::OpIndex{1}};
-    const ::fixy::FixedArray<crucible::OpIndex, 2> past_region{none, crucible::OpIndex{7}};
-    CRUCIBLE_TEST_ASSERT(kTest, load_two_ops(alloc, in_order).is_ok());
-    CRUCIBLE_TEST_ASSERT(kTest, load_two_ops(alloc, later_op).err()
-                                    == ::fixy::some(crucible::LoadError::producer_out_of_order));
-    CRUCIBLE_TEST_ASSERT(kTest, load_two_ops(alloc, same_op).err()
-                                    == ::fixy::some(crucible::LoadError::producer_out_of_order));
-    CRUCIBLE_TEST_ASSERT(kTest, load_two_ops(alloc, past_region).err()
-                                    == ::fixy::some(crucible::LoadError::producer_out_of_order));
+    const StorageSource none{};
+    const StorageSource first = StorageSource::of_external(ExternalStorage{0});
+    const StorageSource second = StorageSource::of_external(ExternalStorage{1});
+    const TwoSources earlier_op{none, StorageSource::of_output(OpIndex{0}, 0)};
+    const TwoSources one_storage{first, first};
+    const TwoSources two_storages{first, second};
+    CRUCIBLE_TEST_ASSERT(kTest, load_two_ops(alloc, earlier_op).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, load_two_ops(alloc, one_storage).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, load_two_ops(alloc, two_storages).is_ok());
+
+    const auto is_refused = [alloc](TwoSources const& sources) noexcept {
+        return load_two_ops(alloc, sources).err() == ::fixy::some(crucible::LoadError::source_out_of_order);
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, is_refused(TwoSources{StorageSource::of_output(OpIndex{1}, 0), none}) && "a later op");
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         is_refused(TwoSources{none, StorageSource::of_output(OpIndex{1}, 0)}) && "the op itself");
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         is_refused(TwoSources{none, StorageSource::of_output(OpIndex{7}, 0)}) && "past the region");
+    CRUCIBLE_TEST_ASSERT(kTest, is_refused(TwoSources{none, StorageSource::of_output(OpIndex{0}, 1)})
+                                    && "an output past the outputs of the op");
+    CRUCIBLE_TEST_ASSERT(kTest, is_refused(TwoSources{second, first}) && "the first storage has the number zero");
+    CRUCIBLE_TEST_ASSERT(kTest, is_refused(TwoSources{first, StorageSource::of_external(ExternalStorage{2})})
+                                    && "a number skips the storage 1");
+
+    // The source of an output follows the same rules.  The second op writes the
+    // output of the first op in place, or a storage that an input read.  A
+    // result of an op with a hidden tensor can also be the first to name an
+    // external storage, and then a later input names the next one.
+    const TwoSources no_reads{none, none};
+    CRUCIBLE_TEST_ASSERT(kTest, load_two_ops(alloc, no_reads, earlier_op).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, load_two_ops(alloc, two_storages, TwoSources{first, first}).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, load_two_ops(alloc, no_reads, TwoSources{first, second}).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, load_two_ops(alloc, TwoSources{none, second}, TwoSources{first, none}).is_ok());
+    const auto is_output_refused = [alloc](TwoSources const& sources, TwoSources const& output_sources) noexcept {
+        return load_two_ops(alloc, sources, output_sources).err()
+            == ::fixy::some(crucible::LoadError::source_out_of_order);
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, is_output_refused(no_reads, TwoSources{StorageSource::of_output(OpIndex{1}, 0), none})
+                                    && "a later op");
+    CRUCIBLE_TEST_ASSERT(kTest, is_output_refused(no_reads, TwoSources{none, StorageSource::of_output(OpIndex{1}, 0)})
+                                    && "the output itself");
+    CRUCIBLE_TEST_ASSERT(kTest, is_output_refused(no_reads, TwoSources{none, StorageSource::of_output(OpIndex{0}, 1)})
+                                    && "an output past the outputs of the op");
+    CRUCIBLE_TEST_ASSERT(kTest, is_output_refused(no_reads, TwoSources{second, none})
+                                    && "the first storage of an output has the number zero");
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_output_refused(two_storages, TwoSources{StorageSource::of_external(ExternalStorage{2}), none})
+                   && "a number of an output skips the storage 1");
 }
 
 // A copy of image in new storage, with the byte at at set to value.
@@ -441,7 +498,7 @@ static void check_descriptor_images_agree() {
     ::fixy::BumpArena<DagArena> dag_arena = ::fixy::mint_bump_arena<DagArena>(Bytes{size_t{1} << 16});
     check_descriptor_images_agree();
     check_op_past_the_ring_is_refused();
-    check_producer_out_of_order_is_refused();
+    check_source_out_of_order_is_refused();
 
     // One frame on the arena builds the ops, their arrays and the region.
     const crucible::DagRef<crucible::RegionNode> region =
@@ -543,10 +600,8 @@ static void check_descriptor_images_agree() {
         CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(loaded_op.scalar_tail(), source_op.scalar_tail()));
         CRUCIBLE_TEST_ASSERT(kTest, loaded_op.num_tail_scalars() == (i == NUM_OPS - 1 ? 5 : 0));
 
-        CRUCIBLE_TEST_ASSERT(kTest, *loaded_op.input_trace_indices().get(0).expect(
-                                        "a test reads an element at or past the count of its View")
-                                        == *source_op.input_trace_indices().get(0).expect(
-                                            "a test reads an element at or past the count of its View"));
+        CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(loaded_op.input_sources(), source_op.input_sources()));
+        CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(loaded_op.output_sources(), source_op.output_sources()));
         CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(loaded_op.input_slot_ids(), source_op.input_slot_ids()));
         CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(loaded_op.output_slot_ids(), source_op.output_slot_ids()));
     }
@@ -580,7 +635,7 @@ static void check_descriptor_images_agree() {
     // The byte length catches size drift, the hash catches content
     // drift at a stable size.
     {
-        static constexpr uint32_t EXPECTED_CDAG_VERSION = 25;
+        static constexpr uint32_t EXPECTED_CDAG_VERSION = 26;
         static_assert(crucible::CDAG_VERSION.value() == EXPECTED_CDAG_VERSION,
                       "CDAG_VERSION bump detected — update wire-byte golden below "
                       "after confirming the new bytes hash to the expected value.");
@@ -625,9 +680,12 @@ static void check_descriptor_images_agree() {
         // header folds them.  CDAG_VERSION 25 gives the slots of an argument
         // with no plain value a meaning, and this region has no such slot.  The
         // tail of the last op also holds the count of its tensors with no
-        // record, so the image is 10 bytes longer.
-        constexpr size_t EXPECTED_WIRE_BYTES = 1769;
-        constexpr uint64_t EXPECTED_WIRE_HASH = 0xd849bcbbc259fe95ULL;
+        // record, so the image is 10 bytes longer.  CDAG_VERSION 26 writes the
+        // source of each input in the 4 bytes of its producer op, and the
+        // source of each output in 4 more bytes.  The content hash folds both.
+        // The region has three outputs, so the image is 12 bytes longer.
+        constexpr size_t EXPECTED_WIRE_BYTES = 1781;
+        constexpr uint64_t EXPECTED_WIRE_HASH = 0x58b5eff11d45686fULL;
 
         if (n != EXPECTED_WIRE_BYTES || wire_hash != EXPECTED_WIRE_HASH) {
             ::fixy::report(::fixy::Sink::Err,

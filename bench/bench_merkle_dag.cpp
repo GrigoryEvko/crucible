@@ -180,11 +180,13 @@ void fill_synthetic_entry(::foundation::effects::Alloc a, DagFrame<Fresh>& frame
     auto input_metas_run = frame.array(a, n_in, TensorMeta{});
     for (TensorMeta& m : input_metas_run.view())
         m = make_synthetic_meta(ndim);
-    TraceEntry::set_inputs(frame, op, input_metas_run, frame.array(a, n_in, OpIndex{}), frame.array(a, n_in, SlotId{}));
+    TraceEntry::set_inputs(frame, op, input_metas_run, frame.array(a, n_in, StorageSource{}),
+                           frame.array(a, n_in, SlotId{}));
     auto output_metas_run = frame.array(a, n_out, TensorMeta{});
     for (TensorMeta& m : output_metas_run.view())
         m = make_synthetic_meta(ndim);
-    TraceEntry::set_outputs(frame, op, output_metas_run, frame.array(a, n_out, SlotId{}));
+    TraceEntry::set_outputs(frame, op, output_metas_run, frame.array(a, n_out, StorageSource{}),
+                            frame.array(a, n_out, SlotId{}));
     auto scalars_run = frame.array(a, n_scalar, int64_t{0});
     for (int64_t& value : scalars_run.view())
         value = static_cast<int64_t>(bench_rand());

@@ -71,10 +71,10 @@ enum class LoadError : std::uint8_t {
     // slots.  The ops name a slot by its position, and the build of a region
     // gives each slot its position as its id.
     slot_out_of_place,
-    // An op names a producer of an input that is the op itself or a later op.
-    // The build of a region gives each input an op that runs before its op, or
-    // no op.
-    producer_out_of_order,
+    // An op names a source of a tensor (StorageSource) that no build gives: an
+    // output of a later op, an output that the op does not have or that comes
+    // after the tensor, or an external storage that skips a number.
+    source_out_of_order,
     // The host gives no storage for a size that an image or a file names, such
     // as the bytes of a file of the store.  The fallible doors of
     // foundation/alloc/Layout.h give the refusal, and the process goes on.
@@ -148,8 +148,9 @@ enum class LoadError : std::uint8_t {
             return ::fixy::TextView{"the region image does not end with the checksum of the bytes before it"};
         case LoadError::slot_out_of_place:
             return ::fixy::TextView{"a slot of the memory plan has an id that is not its position in the slots"};
-        case LoadError::producer_out_of_order:
-            return ::fixy::TextView{"an op names the producer of an input at or after its own position"};
+        case LoadError::source_out_of_order:
+            return ::fixy::TextView{
+                "an op names a source of a tensor that is no earlier output and no next external storage"};
         case LoadError::storage_refused:
             return ::fixy::TextView{"the host gives no storage for a size that the image or the file names"};
         case LoadError::batch_format_unread:

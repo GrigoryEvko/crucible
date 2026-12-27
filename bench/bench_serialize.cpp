@@ -43,20 +43,22 @@ static DagRef<RegionNode> synth_region(::fixy::BumpArena<DagArena>& dag_arena, u
             te.callsite_hash = CallsiteHash{0xDDDD000000000000ULL + i};
             te.kernel_id = CKernelId::GEMM_MM;
 
-            auto producers_run = frame.array(A, 2, OpIndex::none());
+            auto sources_run = frame.array(A, 2, StorageSource{});
             // A plain View of an arena run: the View carries no brand of its arena.
-            const ::fixy::View<OpIndex> producers = producers_run.view();
-            if (i >= 1) *producers.get(0).expect("the op has two inputs") = OpIndex{i - 1};
+            const ::fixy::View<StorageSource> sources = sources_run.view();
+            if (i >= 1) {
+                *sources.get(0).expect("the op has two inputs") = StorageSource::of_output(OpIndex{i - 1}, 0);
+            }
             auto input_slots_run = frame.array(A, 2, SlotId{i});
             // A plain View of an arena run: the View carries no brand of its arena.
             const ::fixy::View<SlotId> input_slots = input_slots_run.view();
             *input_slots.get(1).expect("the op has two inputs") = SlotId{100 + i};
             const auto input_metas_run = frame.array(A, 2, meta);
             const auto op = hold_op(ops_run, i);
-            TraceEntry::set_inputs(frame, op, input_metas_run, producers_run, input_slots_run);
+            TraceEntry::set_inputs(frame, op, input_metas_run, sources_run, input_slots_run);
             const auto output_metas_run = frame.array(A, 1, meta);
             const auto output_slots_run = frame.array(A, 1, SlotId{200 + i});
-            TraceEntry::set_outputs(frame, op, output_metas_run, output_slots_run);
+            TraceEntry::set_outputs(frame, op, output_metas_run, frame.array(A, 1, StorageSource{}), output_slots_run);
         }
 
         return make_region(A, frame, ops_run).weaken();
