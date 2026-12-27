@@ -1,6 +1,8 @@
 // The merge form of the parked channel (fixy/concurrent/ParkedChannel.h over a
 // merge of fixy/concurrent/PermissionedChannel.h) at the scale of 64
-// producers with 10^6 items each, under ThreadSanitizer.
+// producers with 10^6 items each, under ThreadSanitizer.  The items divide into
+// kParts races of their own, and CTest runs each one as a test.  So the open and
+// the close of the channel race once in each part too.
 //
 //   - Each producer opens the frame of its handle on a thread of its own: the
 //     pool lends a share, and the handle claims a lane.  Each producer waits
@@ -24,6 +26,7 @@
 #include <fixy/concurrent/EventCount.h>
 #include <fixy/concurrent/ParkedChannel.h>
 #include <fixy/concurrent/PermissionedChannel.h>
+#include <fixy/os/Args.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Platform.h>
 #include <foundation/effects/Ctx.h>
@@ -44,7 +47,10 @@ using Item = std::uint64_t;
 struct RaceTag {};
 
 inline constexpr std::size_t kProducers = 64;
-inline constexpr std::uint64_t kItemsEach = 1000000;
+// The count of the parts, which test/fixy/CMakeLists.txt gives as the second argument.
+inline constexpr std::uint32_t kParts = 4;
+// The items of each producer in one part.
+inline constexpr std::uint64_t kItemsEach = 1000000 / kParts;
 inline constexpr std::size_t kLaneCells = 256;
 
 // A side that finds its lane full or the channel empty spins for 2 us, and
@@ -163,9 +169,17 @@ template <class Value>
     });
 }
 
+// The decimal argument at a position of the command PART PARTS.
+[[nodiscard]] std::uint32_t argument_at(std::size_t position) noexcept {
+    return ::fixy::parse<std::uint32_t>(::fixy::os::args().get(position).expect("the command is: PART PARTS").view())
+        .expect("PART and PARTS are decimal integers");
+}
+
 }  // namespace
 
 int main() {
+    CRUCIBLE_FATAL_INVARIANT(argument_at(2) == kParts);
+    CRUCIBLE_FATAL_INVARIANT(argument_at(1) < kParts);
     RaceCount const count = run_the_race();
     CRUCIBLE_FATAL_INVARIANT(count.received == kProducers * kItemsEach);
     CRUCIBLE_FATAL_INVARIANT(count.out_of_order == 0);

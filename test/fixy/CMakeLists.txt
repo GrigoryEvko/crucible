@@ -5770,13 +5770,14 @@ fixy_test(test_merge_ring)
 set_tests_properties(test_merge_ring PROPERTIES PROCESSORS 64)
 
 # The parked merge channel with 64 producers of 10^6 items each, and the
-# consumer.  Only the tsan preset builds it: there, a missing order of a lane,
-# a claim, a wake or the roster is a race that ThreadSanitizer reports.  The
-# other presets run the smaller races of test_merge_ring and
-# test_parked_merge_channel.
+# consumer, in four races of a quarter of the items.  Only the tsan preset
+# builds it: there, a missing order of a lane, a claim, a wake or the roster is
+# a race that ThreadSanitizer reports.  The other presets run the smaller races
+# of test_merge_ring and test_parked_merge_channel.
 if(CRUCIBLE_TSAN)
-  fixy_test(test_merge_channel_race)
-  set_tests_properties(test_merge_channel_race PROPERTIES PROCESSORS 65)
+  fixy_parted_test(test_merge_channel_race 4)
+  set_tests_properties(test_merge_channel_race_0 test_merge_channel_race_1 test_merge_channel_race_2
+    test_merge_channel_race_3 PROPERTIES PROCESSORS 65)
 endif()
 
 # A pop of the MPMC ring is a merge, so it takes the tag of Nondet.  The ring
