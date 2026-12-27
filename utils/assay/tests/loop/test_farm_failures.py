@@ -10,6 +10,7 @@ old input, a wait with no end, or more compiles on this host than it can hold.
 import asyncio
 import contextlib
 import fcntl
+import itertools
 import marshal
 import os
 import subprocess
@@ -124,6 +125,38 @@ def rest_cases(expect: testing.Expect) -> None:
                 process.communicate()
 
 
+def store_cases(expect: testing.Expect, far: Path) -> None:
+    """Hold the store of a message with many files: its threads, the bytes of each file, and an error of one file."""
+    texts = {f"include/{number % 7}/{number}.h": b"%d" % number * (number % 5) for number in range(300)}
+    entries: list[tuple[str, int, int, str | None]] = [(name, 0o640, len(text), None) for name, text in texts.items()]
+    entries.insert(100, ("include/link.h", 0o777, 0, "0/0.h"))
+    stored: dict[str, farm.State] = {}
+    # Two files must be on their way at one time to open the gate.
+    gate, real, calls = threading.Barrier(2), os.replace, itertools.count()
+
+    def gated(source: str, target: str) -> None:
+        """Move a file to its path, and let the first two wait for each other."""
+        if next(calls) < 2:
+            gate.wait(WAIT_S)
+        real(source, target)
+
+    with mock.patch.object(os, "replace", gated), contextlib.suppress(threading.BrokenBarrierError):
+        farm.store_files(str(far), entries, b"".join(texts.values()), stored)
+    expect("the far process writes some files of a message at one time", not gate.broken)
+    found = {name: (far / name).read_bytes() for name in texts if (far / name).is_file()}
+    is_link = (far / "include" / "link.h").is_symlink() and os.readlink(far / "include" / "link.h") == "0/0.h"
+    expect("each file of a message has its own bytes, and a link its target", found == texts and is_link)
+    now = {name: farm.signature(os.lstat(far / name)) for name, *_ in entries if os.path.lexists(far / name)}
+    expect("the far process holds the state of each file of a large message", stored == now and len(now) == 301)
+    far.mkdir(exist_ok=True)
+    (far / "file").write_text("no folder\n", encoding="utf-8")
+    kept = dict(stored)
+    with contextlib.suppress(OSError):
+        farm.store_files(str(far), [("a.h", 0o644, 0, None), ("file/b.h", 0o644, 0, None)], b"", stored)
+        stored["no error"] = (0, 0, 0, 0)
+    expect("a file that cannot be written gives an error, and no state of its message", stored == kept)
+
+
 def stored_cases(expect: testing.Expect) -> None:
     """Hold the token of a far tree and the state of each file that a session stored there."""
     with tempfile.TemporaryDirectory(prefix="farm-token-") as far_text:
@@ -133,6 +166,7 @@ def stored_cases(expect: testing.Expect) -> None:
         stored: dict[str, farm.State] = {}
         farm.store_files(far_text, [(name, 0o644, 4, None) for name in names], b"part" * len(names), stored)
         expect("the far process holds the state of each file that it stored", list(stored) == names)
+        store_cases(expect, far / "many")
         token_file.mkdir()
         farm.keep_token(far_text, "a token", ["build"], stored)
         token_file.rmdir()
