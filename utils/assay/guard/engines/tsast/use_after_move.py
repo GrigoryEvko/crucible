@@ -2153,6 +2153,6 @@ def bound_findings(context: TsastContext) -> list[check_report.Finding]:
 def findings(context: TsastContext) -> list[check_report.Finding]:
     """Give each use after move and each macro that moves in the scope (the scope), and a known miss too many."""
     paths = [path for path in context.scope_files() if not is_out_of_scope(path)]
-    found = [finding for tree in context.trees(paths) for finding in Walk(tree).run()]
+    found = [finding for each in context.from_trees(paths, lambda tree: Walk(tree).run()) for finding in each]
     found += bound_findings(context)
     return found

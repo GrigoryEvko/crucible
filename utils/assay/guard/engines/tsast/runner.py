@@ -18,6 +18,15 @@ Shared trees
     reads it, so the memory of the call is the memory of the facts of the
     rule.
 
+Workers
+    Some rules read each tree on its own.  from_trees() does the work of such
+    a rule in forked children on free job slots (assay.core.jobserver).  Each
+    child loads the trees of one batch of files and gives back the results.
+    A batch has files of each size, so the batches take about the same time.
+    With no free slot, the children run one after another on the slot of the
+    process.  The results come in the sequence of the files, so the findings
+    do not change with the slots.
+
 Scope
     files() gives the C++ files of a scope, sorted.  The files are the files
     that git tracks and the new files that .gitignore does not match.  A path
@@ -53,10 +62,10 @@ Complexity: one load of each tree that a rule of the call reads, and one parse o
 cache does not hold.
 """
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path, PurePosixPath
 
-from assay.core import git
+from assay.core import git, jobserver
 from assay.core import ledger as rule_ledger
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
@@ -73,6 +82,32 @@ SCOPE_TRACKED = "tracked"
 SCOPE_BASE = "base"
 # The scope words of the engine (assay.core.registry.SCOPE_WORDS): the other words name no C++ of a tree.
 SCOPE_WORDS = (SCOPE_TRACKED, SCOPE_BASE)
+
+
+# The batches of the files of one rule (the workers).
+BATCHES = 16
+
+
+def in_batches[Item, Result](
+    items: Sequence[Item], size: Callable[[Item], int], work: Callable[[list[Item]], list[Result]]
+) -> list[Result]:
+    """Do the work of the items in forked children, one for each batch, and return the results in sequence (the workers).
+
+    Args:
+        items: The items
+        size: The size of an item, which balances the batches
+        work: The work of one batch, which returns one result for each of its items
+
+    Raises:
+        ChildFailed: If a child gives no result, for example after an exception of the work
+    """
+    order = sorted(range(len(items)), key=lambda index: size(items[index]), reverse=True)
+    batches = [order[start::BATCHES] for start in range(min(BATCHES, len(order)))]
+    done = jobserver.each_forked(lambda batch: work([items[index] for index in batch]), batches)
+    results: dict[int, Result] = {}
+    for batch, found in zip(batches, done, strict=True):
+        results.update(zip(batch, found, strict=True))
+    return [results[index] for index in range(len(items))]
 
 
 def has_directory(path: str, names: frozenset[str]) -> bool:
@@ -96,7 +131,7 @@ class TsastContext:
     bodies (the shared trees).
     """
 
-    __slots__ = ("root", "build_dir", "part", "rule", "_keep", "_listed", "_table", "_trees", "_bodies", "_broken",
+    __slots__ = ("root", "build_dir", "part", "rule", "_keep", "_listed", "_table", "_trees", "_bodies", "broken",
                  "_covered")
 
     def __init__(self, root: Path, build_dir: Path | None = None, part: tuple[int, int] | None = None,
@@ -119,7 +154,8 @@ class TsastContext:
         self._table: ruletable.RuleTable | None = None
         self._trees: dict[str, tsast.Tree] = {}
         self._bodies: dict[str, list[tsast.MacroBody]] = {}
-        self._broken: dict[str, tuple[int, str]] = {}
+        # The line and the node of the first parse error of each file that the rule cannot read.
+        self.broken: dict[str, tuple[int, str]] = {}
         self._covered: frozenset[str] | None = None
 
     def listed(self) -> tuple[str, ...]:
@@ -211,18 +247,57 @@ class TsastContext:
             KitMissing: If the pinned kit is not installed
         """
         if self._keep:
-            missing = [path for path in dict.fromkeys(paths) if path not in self._trees]
-            for tree in tsast.parse_files(self.root, missing):
-                self._trees[PurePosixPath(tree.path).as_posix()] = tree
+            self._load(paths)
             source: Iterator[tsast.Tree] = (self._trees[path] for path in paths)
         else:
             source = tsast.parse_files(self.root, list(paths))
         for tree in source:
             error = tsast.first_error(tree)
             if error is not None and not with_broken:
-                self._broken[PurePosixPath(tree.path).as_posix()] = error
+                self.broken[PurePosixPath(tree.path).as_posix()] = error
                 continue
             yield tree
+
+    def _load(self, paths: Sequence[str]) -> None:
+        """Keep the tree of each file that the context does not hold yet."""
+        missing = [path for path in dict.fromkeys(paths) if path not in self._trees]
+        for tree in tsast.parse_files(self.root, missing):
+            self._trees[PurePosixPath(tree.path).as_posix()] = tree
+
+    def from_trees[Result](self, paths: Sequence[str], work: Callable[[tsast.Tree], Result]) -> list[Result]:
+        """Do the work of the tree of each file, and return the results in the sequence of the paths (the workers).
+
+        A file that does not parse gives no result, as in trees().  The result goes from a child to this process, so
+        it holds no tree.  A context that keeps its trees loads them here first, for the other rules of the call.
+
+        Args:
+            paths: The files, relative to the root
+            work: The work of one tree, which changes nothing that a later work reads
+
+        Raises:
+            KitMissing: If the pinned kit is not installed
+            ChildFailed: If a child gives no result, for example after an exception of the work
+        """
+        tsast.kit_dir()
+        if self._keep:
+            self._load(paths)
+
+        def of_batch(chosen: list[str]) -> list[tuple[tuple[int, str] | None, list[Result]]]:
+            """Return the parse error of each file, or its result."""
+            found: list[tuple[tuple[int, str] | None, list[Result]]] = []
+            for tree in self.trees(chosen, with_broken=True):
+                error = tsast.first_error(tree)
+                found.append((error, [work(tree)] if error is None else []))
+            return found
+
+        results: list[Result] = []
+        for path, (error, result) in zip(
+            paths, in_batches(paths, lambda path: (self.root / path).stat().st_size, of_batch), strict=True
+        ):
+            if error is not None:
+                self.broken[path] = error
+            results += result
+        return results
 
     def macro_bodies(self, trees: Sequence[tsast.Tree]) -> list[tsast.MacroBody]:
         """Return the macro bodies of the trees, in the order of the trees and of their definitions.
@@ -244,7 +319,7 @@ class TsastContext:
         Raises:
             NotApplicable: If the rule does not apply to the tree
         """
-        self._broken = {}
+        self.broken = {}
         self._covered = None
         self.rule = rule
         try:
@@ -252,7 +327,7 @@ class TsastContext:
         except tsast.KitMissing as problem:
             raise meta_runner.NotApplicable(f"the parse kit is not installed: {problem}") from None
         reported = {item.path for item in found if item.kind == PARSE_KIND}
-        for path, (line, node) in sorted(self._broken.items()):
+        for path, (line, node) in sorted(self.broken.items()):
             if path not in reported:
                 found.append(check_report.Finding(
                     "error", path, line, rule.id, f"the parse kit cannot read the file at {node}, so the rule reads "

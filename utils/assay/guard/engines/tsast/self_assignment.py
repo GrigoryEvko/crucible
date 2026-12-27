@@ -123,7 +123,7 @@ def tree_findings(path: str, tree: tsast.Tree) -> list[check_report.Finding]:
 
 def findings(context: TsastContext) -> list[check_report.Finding]:
     """Give an error for each assignment of an access path to itself, in each file of the scope."""
-    found: list[check_report.Finding] = []
-    for tree in context.trees(context.scope_files()):
-        found += tree_findings(PurePosixPath(tree.path).as_posix(), tree)
-    return found
+    each = context.from_trees(
+        context.scope_files(), lambda tree: tree_findings(PurePosixPath(tree.path).as_posix(), tree)
+    )
+    return [finding for found in each for finding in found]

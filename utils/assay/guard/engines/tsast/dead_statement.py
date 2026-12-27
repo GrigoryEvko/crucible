@@ -60,7 +60,7 @@ Complexity: linear in the number of nodes of the files, plus the tokens of the m
 the pragma macros.
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import PurePosixPath
 
 from assay.core import report as check_report
@@ -178,21 +178,30 @@ def is_pragma_list(tokens: Sequence[str], pragmas: set[str]) -> bool:
     return True
 
 
-def pragma_macros(trees: Sequence[tsast.Tree]) -> frozenset[str]:
-    """Return each macro of the trees whose definitions hold only _Pragma operators and pragma macros, or nothing.
+def macros_of(tree: tsast.Tree) -> list[tuple[str, list[str]]]:
+    """Return the name and the tokens of each macro definition of a tree.  Complexity: linear in the tree."""
+    found: list[tuple[str, list[str]]] = []
+    for define in tree.find("preproc_def", "preproc_function_def"):
+        name = define.child_by_field("name")
+        if name is not None:
+            value = define.child_by_field("value")
+            tokens = [] if value is None else [token.text for token in tsast.pp_tokens(value.text)]
+            found.append((tsast.lexeme(name), tokens))
+    return found
+
+
+def pragma_macros(defined: Iterable[tuple[str, list[str]]]) -> frozenset[str]:
+    """Return each macro whose definitions hold only _Pragma operators and pragma macros, or nothing.
 
     A definition can use a different pragma macro, so the set grows until a round adds no macro.  Complexity: linear
     in the tokens of the definitions, times the number of rounds.
+
+    Args:
+        defined: The macros_of() of each tree
     """
     definitions: dict[str, list[list[str]]] = {}
-    for tree in trees:
-        for define in tree.find("preproc_def", "preproc_function_def"):
-            name = define.child_by_field("name")
-            if name is None:
-                continue
-            value = define.child_by_field("value")
-            tokens = [] if value is None else [token.text for token in tsast.pp_tokens(value.text)]
-            definitions.setdefault(tsast.lexeme(name), []).append(tokens)
+    for name, tokens in defined:
+        definitions.setdefault(name, []).append(tokens)
     found = {PRAGMA_OPERATOR}
     is_growing = True
     while is_growing:
@@ -302,9 +311,7 @@ def tree_findings(path: str, tree: tsast.Tree, pragmas: frozenset[str]) -> list[
 
 def findings(context: TsastContext) -> list[check_report.Finding]:
     """Give an error for the first statement after each jump in the same container, in each file of the scope."""
-    trees = list(context.trees(context.scope_files()))
-    pragmas = pragma_macros(trees)
-    found: list[check_report.Finding] = []
-    for tree in trees:
-        found += tree_findings(PurePosixPath(tree.path).as_posix(), tree, pragmas)
-    return sorted(found, key=lambda item: (item.path, item.line))
+    paths = context.scope_files()
+    pragmas = pragma_macros(macro for each in context.from_trees(paths, macros_of) for macro in each)
+    each = context.from_trees(paths, lambda tree: tree_findings(PurePosixPath(tree.path).as_posix(), tree, pragmas))
+    return sorted((finding for found in each for finding in found), key=lambda item: (item.path, item.line))

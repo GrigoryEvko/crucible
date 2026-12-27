@@ -255,7 +255,7 @@ from pathlib import PurePosixPath
 from typing import Self
 
 from assay.core import report as check_report
-from assay.guard.engines.tsast.runner import TsastContext, has_directory
+from assay.guard.engines.tsast.runner import TsastContext, has_directory, in_batches
 from assay.readers import tsast
 
 RULE = "banned"
@@ -518,6 +518,11 @@ class TypeIndex:
         self._usings: dict[str, list[tsast.UsingDecl]] = {}
         # The shape of each class head and alias that the kind cast-from-void read (head_pointee).
         self.pointees: dict[tsast.Node, Pointee] = {} if shared is None else shared.pointees
+
+    def prepare(self) -> None:
+        """Make the tables of the index now, so the forked children of this process share them."""
+        self.classes("")
+        self.functions("")
 
     @staticmethod
     def place(node: tsast.Node) -> str:
@@ -1798,52 +1803,75 @@ def body_findings(
             yield finding(CAST_KINDS[tsast.lexeme(token)], path, token.row + 1, entity)
 
 
-def findings(context: TsastContext) -> list[check_report.Finding]:
-    """Give an error for each line directive and each pragma that stops a warning of the scope, and for each site of
-    each other kind in the files of its directories (the eight kinds, the scope)."""
-    found: list[check_report.Finding] = []
-    kept: list[tsast.Tree] = []
-    header_trees: list[tsast.Tree] = []
-    headers: TypeIndex | None = None
-    # The headers come first, so the index of the headers is whole before the kind cast-from-void reads a source.
-    paths = sorted(context.scope_files(), key=lambda path: PurePosixPath(path).suffix not in HEADER_SUFFIXES)
-    for tree in context.trees(paths):
-        path = tree.path.as_posix()
-        found += [
+def line_findings(tree: tsast.Tree) -> list[check_report.Finding]:
+    """Return the error of each line directive of a file, and of each pragma that stops a warning."""
+    path = tree.path.as_posix()
+    return [
+        *(
             finding(LINE_KIND, path, node.line, f"{holder_of(node)}: {spelling}")
             for node, spelling in line_directives(tree.root)
-        ]
-        found += [
+        ),
+        *(
             finding(WARNING_KIND, path, row + 1, f"{row_holder(tree.root, row)}: {spelling}", why)
             for row, spelling, why in warning_offs(tree)
-        ]
-        kinds = Kinds.of(path)
-        is_header = tree.path.suffix in HEADER_SUFFIXES
-        if is_header and kinds.void_cast:
-            header_trees.append(tree)
-        if not is_header and headers is None:
-            headers = TypeIndex(header_trees)
-        if kinds == ONLY_VOID_CAST and not is_header:
-            # A source that only cast-from-void reads goes after its read, so the run keeps few trees.  Its macro
-            # bodies hold no site when its bytes hold no static_cast.
+        ),
+    ]
+
+
+def is_header(path: str) -> bool:
+    """Return True for a header."""
+    return PurePosixPath(path).suffix in HEADER_SUFFIXES
+
+
+def findings(context: TsastContext) -> list[check_report.Finding]:
+    """Give an error for each line directive and each pragma that stops a warning of the scope, and for each site of
+    each other kind in the files of its directories (the eight kinds, the scope).
+
+    The index of the headers comes first, because the kind cast-from-void reads it in each source.  The workers of
+    the engine then share it (assay.guard.engines.tsast.runner).
+    """
+    paths = context.scope_files()
+    header_trees = list(context.trees([path for path in paths if is_header(path) and Kinds.of(path).void_cast]))
+    headers = TypeIndex(header_trees)
+    headers.prepare()
+
+    def of_file(tree: tsast.Tree) -> list[check_report.Finding]:
+        """Return the errors of the lines of a file, and those of a source that only cast-from-void reads."""
+        found = line_findings(tree)
+        kinds = Kinds.of(tree.path.as_posix())
+        if kinds == ONLY_VOID_CAST and not is_header(tree.path.as_posix()):
             casts = TypeIndex([tree], headers)
             found += file_findings(tree, kinds, casts, casts)
-            bodies = context.macro_bodies([tree]) if VOID_CAST_KEYWORD.encode() in tree.source else []
-            for body in bodies:
+            # The macro bodies of a source hold no site when its bytes hold no static_cast.
+            for body in context.macro_bodies([tree]) if VOID_CAST_KEYWORD.encode() in tree.source else []:
                 found += body_findings(body, kinds, casts, casts)
-        elif kinds.reads_sites:
-            kept.append(tree)
-    headers = TypeIndex(header_trees) if headers is None else headers
-    kinds_of = {tree.path.as_posix(): Kinds.of(tree.path.as_posix()) for tree in kept}
+        return found
+
+    found = [each for errors in context.from_trees(paths, of_file) for each in errors]
+    # The other files need the index of all files of the kind vector-reserve, so this process holds their trees.
+    held = {tree.path.as_posix(): tree for tree in header_trees}
+    kinds_of = {path: Kinds.of(path) for path in paths}
+    wanted = [path for path in paths if kinds_of[path].reads_sites]
+    wanted = [path for path in wanted if is_header(path) or kinds_of[path] != ONLY_VOID_CAST]
+    held.update((tree.path.as_posix(), tree) for tree in context.trees([path for path in wanted if path not in held]))
+    kept = [held[path] for path in wanted if path in held]
     types = TypeIndex([tree for tree in kept if kinds_of[tree.path.as_posix()].reserve])
-    # A source file sees its own declarations and the declarations of the headers.
-    casts_of = {
-        tree.path.as_posix(): headers if tree.path.suffix in HEADER_SUFFIXES else TypeIndex([tree], headers)
-        for tree in kept
-    }
-    for tree in kept:
-        found += file_findings(tree, kinds_of[tree.path.as_posix()], types, casts_of[tree.path.as_posix()])
-    for body in context.macro_bodies(kept):
-        path = PurePosixPath(body.define.tree.path).as_posix()
-        found += body_findings(body, kinds_of[path], types, casts_of[path])
-    return found
+    types.prepare()
+
+    def of_kept(trees: list[tsast.Tree]) -> list[list[check_report.Finding]]:
+        """Return the errors of the sites of each file, and then those of its macro bodies."""
+        # A source file sees its own declarations and the declarations of the headers.
+        casts_of = {
+            tree.path.as_posix(): headers if is_header(tree.path.as_posix()) else TypeIndex([tree], headers)
+            for tree in trees
+        }
+        errors = {
+            path: list(file_findings(tree, kinds_of[path], types, casts_of[path]))
+            for path, tree in ((tree.path.as_posix(), tree) for tree in trees)
+        }
+        for body in context.macro_bodies(trees):
+            path = PurePosixPath(body.define.tree.path).as_posix()
+            errors[path] += body_findings(body, kinds_of[path], types, casts_of[path])
+        return [errors[tree.path.as_posix()] for tree in trees]
+
+    return found + [each for errors in in_batches(kept, lambda tree: len(tree.source), of_kept) for each in errors]

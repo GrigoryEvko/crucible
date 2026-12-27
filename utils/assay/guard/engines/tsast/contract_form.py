@@ -251,23 +251,26 @@ def assumption_findings(path: str, tree: tsast.Tree) -> list[check_report.Findin
     return sorted(found, key=lambda item: item.line)
 
 
+def tree_findings(tree: tsast.Tree) -> list[check_report.Finding]:
+    """Return the errors of one file: each assumption that says again what a contract checks, and each specifier."""
+    path = tree.path.as_posix()
+    found = assumption_findings(path, tree)
+    for node in tree.find(SPECIFIER):
+        kind = node.tokens()[0]
+        found.append(
+            check_report.Finding(
+                "error",
+                path,
+                node.line,
+                RULE,
+                f"a P2900 `{kind}` specifier is not permitted in this tree: "
+                f"{REPLACEMENT.get(kind, REPLACEMENT['pre'])} (misc/GUIDE.md section XII, the contract rule)",
+                SPECIFIER_KIND,
+            )
+        )
+    return found
+
+
 def findings(context: TsastContext) -> list[check_report.Finding]:
     """Give an error for each contract specifier, and for each assumption that says again what a contract checks."""
-    found: list[check_report.Finding] = []
-    for tree in context.trees(context.scope_files()):
-        path = tree.path.as_posix()
-        found += assumption_findings(path, tree)
-        for node in tree.find(SPECIFIER):
-            kind = node.tokens()[0]
-            found.append(
-                check_report.Finding(
-                    "error",
-                    path,
-                    node.line,
-                    RULE,
-                    f"a P2900 `{kind}` specifier is not permitted in this tree: "
-                    f"{REPLACEMENT.get(kind, REPLACEMENT['pre'])} (misc/GUIDE.md section XII, the contract rule)",
-                    SPECIFIER_KIND,
-                )
-            )
-    return found
+    return [finding for found in context.from_trees(context.scope_files(), tree_findings) for finding in found]
