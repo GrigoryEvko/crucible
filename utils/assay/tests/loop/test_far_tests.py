@@ -10,9 +10,11 @@ import json
 import os
 import resource
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
@@ -472,6 +474,24 @@ def near_cases(expect: testing.Expect) -> None:
         with farm_near.session("", tree, work, lines.append) as handed:
             expect("with no far host, a test runs here", test.run(handed) is None)
         expect("the last line counts the test", '"tests_here": 1, "tests_again": 0' in lines[-1])
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+            server.bind(str(work / "earlier.socket"))
+            server.listen()
+
+            def answer() -> None:
+                """Answer one test as a near process that knows no test: with the nice value of a compile."""
+                line, _ = server.accept()
+                with line, line.makefile("rb") as stream:
+                    farm.read_message(stream)
+                    line.sendall(farm.encoded({"place": "here", "nice": 7}))
+
+            before = os.getpriority(os.PRIO_PROCESS, 0)
+            answering = threading.Thread(target=answer)
+            answering.start()
+            is_here = test.run({farm.SOCKET_ENV: str(work / "earlier.socket")}) is None
+            answering.join()
+        after = os.getpriority(os.PRIO_PROCESS, 0)
+        expect(f"a test keeps its priority for each answer: {before} and {after}", is_here and before == after)
 
 
 def lean_cases(expect: testing.Expect) -> None:

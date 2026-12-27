@@ -116,6 +116,8 @@ Places
 Priority
     The desk gives each compile its nice value (assay.loop.desk), and the compile runs with it on each host.  The value
     belongs to the calling thread and its children, and it stays.  A caller that has a larger value keeps its own.
+    A test keeps its priority for each answer, because a test can read it.  A near process with an earlier text of this
+    module takes a test for a compile, and it gives a nice value.
 
 Load
     The slot pool of the near host gives a build more slots only while few tasks of the host can run (assay.loop.heavy).
@@ -815,7 +817,7 @@ def placed(
             with alone_place(path) if test is None else contextlib.nullcontext():
                 yield place
             return
-        if place.reply is None:
+        if place.reply is None and test is None:
             lower_priority(int(head.get("nice", 0)))
         yield place
         if place.reply is None and place.cost:
