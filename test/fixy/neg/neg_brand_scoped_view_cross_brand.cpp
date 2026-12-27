@@ -22,8 +22,8 @@ constexpr void same_minting(::fixy::ScopedView<Carrier, Ready, Brand>,
 
 int main() {
     Carrier carrier{};
-    auto first = ::fixy::mint_view<Ready>(carrier);
-    auto second = ::fixy::mint_view<Ready>(carrier);
+    auto first = ::fixy::mint_view<Ready>(carrier).expect("the carrier is ready");
+    auto second = ::fixy::mint_view<Ready>(carrier).expect("the carrier is ready");
     same_minting(first, second);
     return 0;
 }

@@ -1579,9 +1579,9 @@ void test_each_growth_gives_each_ring_the_capacity() {
 }
 
 void test_typestate_witness_minting() {
-    // Minting a view in the state that matches the detector's phase must
-    // succeed.  The mismatched cases are pinned by negative-compile
-    // fixtures, and the two halves together bracket the mint's gate.
+    // A mint gives a view in the state of the detector's phase, and no view in
+    // the other state.  A negative-compile fixture pins the mismatched case in
+    // a constant evaluation.
     using crucible::iter_det_state::Building;
     using crucible::iter_det_state::Steady;
     using ::fixy::mint_view;
@@ -1589,7 +1589,8 @@ void test_typestate_witness_minting() {
     IterationDetector d;
     CRUCIBLE_TEST_ASSERT(kTest, d.signature_len.get() == 0);
     {
-        auto building_view = mint_view<Building>(d);
+        CRUCIBLE_TEST_ASSERT(kTest, mint_view<Steady>(d).is_none());
+        auto building_view = mint_view<Building>(d).expect("a new detector builds its signature");
         CRUCIBLE_TEST_ASSERT(kTest, &building_view.carrier() == &d);
         CRUCIBLE_TEST_ASSERT(kTest, building_view->signature_len.get() == 0);
     }
@@ -1599,7 +1600,8 @@ void test_typestate_witness_minting() {
         (void)d.check(kAlloc, h);
     CRUCIBLE_TEST_ASSERT(kTest, d.signature_len.get() == K);
     {
-        auto steady_view = mint_view<Steady>(d);
+        CRUCIBLE_TEST_ASSERT(kTest, mint_view<Building>(d).is_none());
+        auto steady_view = mint_view<Steady>(d).expect("K ops complete the signature");
         CRUCIBLE_TEST_ASSERT(kTest, &steady_view.carrier() == &d);
         CRUCIBLE_TEST_ASSERT(kTest, steady_view->signature_len.get() == K);
     }
@@ -1607,7 +1609,7 @@ void test_typestate_witness_minting() {
     d.reset();
     CRUCIBLE_TEST_ASSERT(kTest, d.signature_len.get() == 0);
     {
-        auto rebuilt_view = mint_view<Building>(d);
+        auto rebuilt_view = mint_view<Building>(d).expect("a reset detector builds its signature");
         CRUCIBLE_TEST_ASSERT(kTest, &rebuilt_view.carrier() == &d);
         CRUCIBLE_TEST_ASSERT(kTest, rebuilt_view->signature_len.get() == 0);
     }

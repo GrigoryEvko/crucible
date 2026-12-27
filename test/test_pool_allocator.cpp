@@ -914,6 +914,38 @@ static void test_pool_on_a_written_block_reads_zero() {
     ::fixy::check::pass(kTest, "  test_pool_on_a_written_block_reads_zero: PASSED\n");
 }
 
+// A pool with no init gives no proof that it is initialized: the mint of the
+// view ends the process.  Such a pool has no slot, so a registration with the
+// view of another pool ends the process at its one test of the slot id.
+static void test_pool_with_no_init_ends_the_process(::fixy::TestRunnerCtx const& test) {
+    ::fixy::check::expect_dies(
+        test,
+        [] noexcept {
+            PoolAllocator pool;
+            auto const pv = pool.mint_initialized_view(kVigilForeground);
+            static_cast<void>(pool.slot_ptr(SlotId{0}, pv).is_some());
+        },
+        ::fixy::TextView{"an init gives the pool the slots of a plan"});
+    ::fixy::check::expect_dies(
+        test,
+        [] noexcept {
+            auto const alloc = ::foundation::effects::testing::test().alloc;
+            ::fixy::BumpArena<DagArena> arena = ::fixy::mint_bump_arena<DagArena>(Bytes{4096});
+            auto const slots_run = arena.array(alloc, 1, kFirstSlot);
+            const crucible::DagRef<MemoryPlan const> small = make_manual_plan(arena, slots_run.view(), 256, 0);
+            PoolAllocator live;
+            require_small_init(live, *small);
+            auto const pv_of_live = live.mint_initialized_view(kVigilForeground);
+            crucible::TensorData const data{
+                live.slot_ptr(SlotId{0}, pv_of_live).expect("the pool holds the slot of the small plan"),
+                crucible::kHostDevice};
+            PoolAllocator pool;
+            pool.register_external(SlotId{0}, data, pv_of_live);
+        },
+        ::fixy::TextView{"a row write at the position 0 of columns of 0 rows"});
+    ::fixy::check::pass(test, "  test_pool_with_no_init_ends_the_process: PASSED\n");
+}
+
 int main() {
     ::fixy::report(::fixy::Sink::Out, "test_pool_allocator:\n");
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
@@ -921,6 +953,7 @@ int main() {
     // runs them first.
     test_pool_past_the_room_refuses_the_init(test);
     test_columns_past_the_room_refuse_the_init(test);
+    test_pool_with_no_init_ends_the_process(test);
     test_basic_init();
     test_external_registration();
     test_write_read_isolation();

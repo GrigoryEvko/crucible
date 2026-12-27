@@ -22,7 +22,7 @@ constexpr bool view_ok(Carrier const& c, std::type_identity<Ready>) noexcept { r
 
 int main() {
     Carrier carrier{};
-    auto const view = ::fixy::mint_view<Ready>(carrier);
+    auto const view = ::fixy::mint_view<Ready>(carrier).expect("the carrier is ready");
     using Erased = decltype(::fixy::erase_brand(view));
     Erased const erased = view;
     return erased->ready ? 0 : 1;

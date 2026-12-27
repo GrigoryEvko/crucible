@@ -23,6 +23,6 @@ constexpr bool view_ok(Carrier const& carrier, std::type_identity<Ready> /*state
 
 int main() {
     Carrier const carrier{};
-    auto const view = ::fixy::mint_view<Ready>(carrier);
+    auto const view = ::fixy::mint_view<Ready>(carrier).expect("the carrier is ready");
     return view.carrier().ready ? 0 : 1;
 }

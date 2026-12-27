@@ -43,13 +43,13 @@ that the axis does not apply to the row.
 
 | mint | site | nd | cx | ne | rq | cb | fit | HS14 |
 |---|---|---|---|---|---|---|---|---|
-| `CKernelTable::mint_mutable_view` | `include/crucible/CKernel.h` | Y | - | Y | · | member | · | HS14: 5 |
-| `CKernelTable::mint_sealed_view` | `include/crucible/CKernel.h` | Y | - | Y | · | member | · | HS14: 2 |
+| `CKernelTable::mint_mutable_view` | `include/crucible/CKernel.h` | Y | · | Y | · | member | · | HS14: 5 |
+| `CKernelTable::mint_sealed_view` | `include/crucible/CKernel.h` | Y | · | Y | · | member | · | HS14: 2 |
 | `Cipher::mint_open_view` | `include/crucible/Cipher.h` | Y | · | Y | Y | member | · | HS14: 18 |
 | `PoolAllocator::mint_initialized_view` | `include/crucible/PoolAllocator.h` | Y | Y | Y | · | member | · | HS14: 4 |
 | `ReplayEngine::mint_active_view` | `include/crucible/ReplayEngine.h` | Y | Y | Y | · | member | · | HS14: 4 |
-| `SchemaTableOf::mint_mutable_view` | `include/crucible/SchemaTable.h` | Y | - | Y | · | member | · | HS14: 9 |
-| `SchemaTableOf::mint_sealed_view` | `include/crucible/SchemaTable.h` | Y | - | Y | · | member | · | HS14: 2 |
+| `SchemaTableOf::mint_mutable_view` | `include/crucible/SchemaTable.h` | Y | · | Y | · | member | · | HS14: 9 |
+| `SchemaTableOf::mint_sealed_view` | `include/crucible/SchemaTable.h` | Y | · | Y | · | member | · | HS14: 2 |
 | `VigilRecorder::mint_producer_context` | `include/crucible/VigilRecorder.h` | Y | - | Y | · | member | · | HS14: 3 |
 | `mint_checked_meta_run` | `include/crucible/MetaLog.h` | Y | Y | Y | Y | token | · | HS14: 5 |
 | `mint_dag_node` | `include/crucible/MerkleDag.h` | Y | - | Y | Y | token | · | HS14: 11 |
@@ -191,7 +191,7 @@ that the axis does not apply to the row.
 | `mint_fn_for` | `include/fixy/Fn.h` | Y | Y | Y | Y | token | · | HS14: 3 |
 | `mint_foreign_owned_region` | `include/fixy/OwnedRegion.h` | Y | Y | Y | Y | token | · | HS14: 2 |
 | `mint_linear` | `include/fixy/Qtt.h` | Y | Y | Y | Y | token | · | HS14: 21 |
-| `mint_linear_view` | `include/fixy/ScopedView.h` | Y | Y | Y | Y | token | · | HS14: 3 |
+| `mint_linear_view` | `include/fixy/ScopedView.h` | Y | Y | Y | Y | token | · | HS14: 4 |
 | `mint_machine` | `include/fixy/Machine.h` | Y | Y | Y | Y | token | · | HS14: 2 |
 | `mint_monotonic` | `include/fixy/Mutation.h` | Y | Y | Y | Y | token | · | HS14: 8 |
 | `mint_opaque_lifetime_key` | `include/fixy/Bands.h` | Y | Y | Y | Y | ctx | Y | HS14: 3 |
@@ -212,7 +212,7 @@ that the axis does not apply to the row.
 | `mint_tagged(std::remove_reference_t<T0_1>&)` | `include/fixy/Tagged.h` | Y | Y | Y | Y | token | · | HS14: 26 |
 | `mint_trusted_refinement_key` | `include/fixy/Refined.h` | Y | Y | Y | Y | ctx | Y | HS14: 12 |
 | `mint_version_source` | `include/fixy/EpochVersioned.h` | Y | Y | Y | Y | ctx | Y | HS14: 2 |
-| `mint_view` | `include/fixy/ScopedView.h` | Y | Y | Y | Y | token | · | HS14: 10 |
+| `mint_view` | `include/fixy/ScopedView.h` | Y | Y | Y | Y | token | · | HS14: 11 |
 | `mint_wait_key` | `include/fixy/Bands.h` | Y | Y | Y | Y | ctx | Y | HS14: 3 |
 | `mint_wide_monotonic` | `include/fixy/Mutation.h` | Y | Y | Y | Y | token | · | HS14: 4 |
 | `mint_write_once` | `include/fixy/Mutation.h` | Y | Y | Y | Y | token | · | HS14: 5 |

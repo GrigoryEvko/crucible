@@ -3348,9 +3348,9 @@ constexpr auto HandleFactory::dispatch_(LabelWord word, Resource res, HoldSlots<
 //
 //   - A tag that does not name the handle's position is refused when the
 //     program compiles, because view_ok then does not exist for it.
-//   - A view of a handle that is not live fails the precondition of
-//     mint_view when the program runs, because a consumed handle holds no
-//     position to look at.
+//   - A handle that is not live gives no view when the program runs, because
+//     a consumed handle holds no position to look at: mint_view answers with
+//     an empty Option.
 //
 // A view is a borrow.  It does not survive a step of the handle it looks
 // at, and fixy/ScopedView.h says what that costs.

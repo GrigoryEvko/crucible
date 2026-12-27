@@ -12,7 +12,7 @@ namespace fd = ::fixy::detail;
 int main() {
     fd::sv_test_carrier first_carrier{};
     fd::sv_test_carrier second_carrier{};
-    auto first = ::fixy::mint_linear_view<fd::sv_test_tag>(first_carrier);
+    auto first = ::fixy::mint_linear_view<fd::sv_test_tag>(first_carrier).expect("the carrier is in the state");
     using HeldBrand = decltype(first)::value_type::brand_type;
     auto second = ::fixy::mint_linear_view<fd::sv_test_tag, fd::sv_test_carrier, HeldBrand>(second_carrier);
     (void)std::move(first).consume();

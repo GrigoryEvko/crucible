@@ -548,15 +548,13 @@ public:
     // is cold, so the view also checks the calling thread at run time.
     [[nodiscard]] ::fixy::Option<MutableView> mint_mutable_view(VigilFgCtx const& fg) const noexcept {
         ::foundation::effects::host::require_brand_thread(fg);
-        if (is_sealed()) return ::fixy::none;
-        return ::fixy::Option<MutableView>::some(::fixy::erase_brand(::fixy::mint_view<schema_state::Mutable>(*this)));
+        return ::fixy::erase_brand(::fixy::mint_view<schema_state::Mutable>(*this));
     }
 
     // The sealed view for a reader that did not seal the table, or no value
     // while the table is open.
     [[nodiscard]] ::fixy::Option<SealedView> mint_sealed_view() const noexcept {
-        if (!is_sealed()) return ::fixy::none;
-        return ::fixy::Option<SealedView>::some(::fixy::erase_brand(::fixy::mint_view<schema_state::Sealed>(*this)));
+        return ::fixy::erase_brand(::fixy::mint_view<schema_state::Sealed>(*this));
     }
 
     // Takes the write section of this table, or gives no value when the

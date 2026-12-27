@@ -38,7 +38,7 @@ int main() {
         int sum = 0;
         for (auto [index, element] : scope.enumerate()) {
             ScopeCarrier<decltype(brand_of(index))> const carrier{};
-            auto const view = ::fixy::mint_view<Ready>(carrier);
+            auto const view = ::fixy::mint_view<Ready>(carrier).expect("the carrier is ready");
             auto const escaped = ::fixy::erase_brand(view);
             sum += (escaped->ready ? *element : 0) + static_cast<int>(index.raw());
         }

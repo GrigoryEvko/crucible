@@ -442,12 +442,13 @@ struct Holder {
 }
 
 // A view of a moved-from handle would look at a position that nothing
-// holds.  The view gate's precondition reads the handle's liveness.
+// holds.  The mint of a view reads the handle's liveness and gives no view, so
+// a caller that states that the handle is live ends the process.
 [[noreturn]] void view_a_moved_from_handle() {
     auto handle = fresh();
     auto taken = std::move(handle);
     std::move(taken).detach(s::detach_reason::TestInstrumentation{});
-    const auto view = ::fixy::mint_view<s::position::AtSend>(handle);
+    const auto view = ::fixy::mint_view<s::position::AtSend>(handle).expect("the handle is live");
     (void)view;
     std::_Exit(kSilentExit);
 }

@@ -2367,8 +2367,8 @@ crucible_neg_compile_test(neg_iter_det_ops_since_boundary_overflow
 # The iter_det_state::{Building, Steady} tags and their view_ok overloads
 # give the detector's phase a type, so a caller can carry a witness of it.
 # Two fixtures, distinct mismatch classes:
-#   * _view_steady_on_building — the value-level precondition of
-#     ::fixy::mint_view on a Building detector at constant evaluation.
+#   * _view_steady_on_building — the empty answer of ::fixy::mint_view
+#     on a Building detector at constant evaluation.
 #     Catches a Steady overload that admits a signature shorter than K,
 #     or a caller that mints the view before the detector left Building.
 #   * _view_in_field — the structural audit no_scoped_view_field_check
@@ -2376,9 +2376,8 @@ crucible_neg_compile_test(neg_iter_det_ops_since_boundary_overflow
 #     member.  Catches a container shape the recursive unwrap misses, or
 #     a refactor that adds a cached view field.
 crucible_neg_compile_test(neg_iter_det_view_steady_on_building
-  "__builtin_trap.*is not a constant expression"
-  "fixy::mint_view<crucible::iter_det_state::Steady, crucible::IterationDetector>\\(detector\\)"
-  "fixy/ScopedView.h:[0-9]+:[0-9]+: note: in expansion of macro .CRUCIBLE_PRE.")
+  "call to non-.constexpr. function .void foundation::core::fatal\\("
+  "expansion of .fixy::mint_view<crucible::iter_det_state::Steady, crucible::IterationDetector>\\(detector\\).*expect\\(")
 crucible_neg_compile_test(neg_iter_det_view_in_field
   "static assertion failed: Type contains a fixy::ScopedView<> in some field"
   "contains_scoped_view<OffendingContainer>\\(\\)")
@@ -5388,7 +5387,7 @@ crucible_neg_compile_test(neg_pool_allocator_mint_initialized_view_cross_carrier
 crucible_neg_compile_test(neg_pool_allocator_mint_initialized_view_in_field
   "static assertion failed: Type contains a fixy::ScopedView<> in some field"
   "! fixy::contains_scoped_view<OffendingPoolContainer>\\(\\). evaluates to false"
-  "neg_pool_allocator_mint_initialized_view_in_field\\.cpp:34:[0-9]+: error: this function gives back a borrow of the local pool")
+  "neg_pool_allocator_mint_initialized_view_in_field\\.cpp:32:[0-9]+: error: this function gives back a borrow of the local pool")
 # The roster test of the product borrows stops at a planted class that holds a
 # View with no row, and at a planted class that the unit cannot read.  The
 # fixture includes the test, so it needs the list of the product headers.
@@ -5448,6 +5447,11 @@ crucible_neg_compile_test(neg_replay_matched_op_leaves_compiled_scope
 crucible_neg_compile_test(neg_crucible_context_scope_copied
   "use of deleted function .crucible::CompiledScope::CompiledScope\\(const crucible::CompiledScope&\\)."
   "a compiled scope lives for the call of the body of with_compiled")
+# The plan that a scope holds is the proof of the compiled mode, so only
+# with_compiled makes a scope, from the plan of its own context.
+crucible_neg_compile_test(neg_crucible_context_scope_built_outside
+  "is private within this context"
+  "crucible::CompiledScope::CompiledScope\\(crucible::CrucibleContext&, crucible::DagRef<const crucible::MemoryPlan>\\)")
 
 # A context binds its table of leases at its construction, and the guard of
 # each activation holds its lease in that table.

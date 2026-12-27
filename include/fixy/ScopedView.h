@@ -4,8 +4,11 @@
 // the state denoted by Tag.  The Carrier never moves, so it stays
 // non-movable; only the view travels.
 //
-// A view is checked once, where it is minted.  Every method that takes
-// one as proof of state performs no further check.
+// The mint is the one test of the state: it gives a view, or no value for
+// a carrier in a different state.  So a caller tests nothing before it,
+// and a caller that states the state itself calls expect on the answer.
+// Every method that takes a view as proof of state performs no further
+// check.
 //
 // Copy construction is allowed, so several read-only views of one
 // carrier may coexist.  Assignment is not, because reassigning a view
@@ -30,7 +33,7 @@
 #include <foundation/Lifetime.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
-#include <foundation/contracts/Pre.h>
+#include <foundation/core/Choice.h>
 #include <foundation/core/Ref.h>
 #include <foundation/reflect/ConstevalList.h>
 #include <foundation/reflect/Instance.h>
@@ -62,7 +65,7 @@ namespace foundation::core {
 // The door of a ScopedView to the door of a Ref (the doors of the owners above
 // foundation/core/Ref.h).  Its one member is private, and ScopedView of
 // fixy/ScopedView.h is its one friend.  The invariant: only a mint builds a
-// view from a carrier, after the check of the state of the carrier, and the
+// view from a carrier, after its test of the state of the carrier, and the
 // twin of each mint refuses a temporary carrier.  The brand is the brand of
 // the carrier or the fresh brand of the mint.  A home owner row of
 // utils/rule-table.txt keeps this definition in this header.
@@ -96,8 +99,8 @@ using view_brand_t = ::foundation::core::carrier_brand_t<Carrier, Fresh>;
 // lookup on the carrier, so this asks whether the carrier declares a
 // state predicate for this tag at all, which is a question about types
 // and a concept can answer it.  Whether the carrier is presently in
-// that state is the other half, and it stays the precondition below,
-// because it reads the carrier's run-time state.
+// that state is the other half.  It reads the run-time state of the
+// carrier, so the factory tests it and answers with an Option.
 //
 // The two halves are two gates.  One gate for both would make the
 // factory look callable everywhere: `requires { mint_view<Tag>(c) }`
@@ -116,7 +119,8 @@ concept CarrierDeclaresViewState = requires(Carrier const& c) {
     { view_ok(c, std::type_identity<Tag>{}) } noexcept -> std::same_as<bool>;
 };
 
-// The single point at which a state is asserted.
+// The single point at which a state is tested: a view of the carrier in
+// the state of Tag, or no value.
 //
 // `mint_view<Ready>(carrier)` is the whole spelling.  The pack Refused
 // takes each explicit template argument after the tag and the constraint
@@ -124,7 +128,7 @@ concept CarrierDeclaresViewState = requires(Carrier const& c) {
 // choosing (foundation/Brand.h).
 template <typename Tag, typename... Refused, typename Carrier, typename Fresh = CRUCIBLE_FRESH_BRAND>
     requires(sizeof...(Refused) == 0 && CarrierDeclaresViewState<Carrier, Tag>)
-[[nodiscard]] constexpr ScopedView<Carrier, Tag, view_brand_t<Carrier, Fresh>>
+[[nodiscard]] constexpr ::foundation::core::Option<ScopedView<Carrier, Tag, view_brand_t<Carrier, Fresh>>>
 mint_view(Carrier const& c CRUCIBLE_LIFETIMEBOUND) noexcept;
 
 // Without this twin, mint_view<Ready>(Carrier{}) compiles and hands back
@@ -160,7 +164,7 @@ using LinearScopedView = Linear<ScopedView<Carrier, Tag, Brand>>;
 // the inner call, so the refusal lands on this factory's name.
 template <typename Tag, typename... Refused, typename Carrier, typename Fresh = CRUCIBLE_FRESH_BRAND>
     requires(sizeof...(Refused) == 0 && CarrierDeclaresViewState<Carrier, Tag>)
-[[nodiscard]] constexpr LinearScopedView<Carrier, Tag, view_brand_t<Carrier, Fresh>>
+[[nodiscard]] constexpr ::foundation::core::Option<LinearScopedView<Carrier, Tag, view_brand_t<Carrier, Fresh>>>
 mint_linear_view(Carrier const& c CRUCIBLE_LIFETIMEBOUND) noexcept;
 
 // The linear form carries its view further than the scoped one does, so
@@ -208,11 +212,12 @@ class [[nodiscard]] ScopedView {
     // of the two factories at namespace scope.
     template <typename Tag_, typename... Refused_, typename Carrier_, typename Fresh_>
         requires(sizeof...(Refused_) == 0 && CarrierDeclaresViewState<Carrier_, Tag_>)
-    friend constexpr ScopedView<Carrier_, Tag_, view_brand_t<Carrier_, Fresh_>> mint_view(Carrier_ const& c) noexcept;
+    friend constexpr ::foundation::core::Option<ScopedView<Carrier_, Tag_, view_brand_t<Carrier_, Fresh_>>>
+    mint_view(Carrier_ const& c) noexcept;
 
     template <typename Tag_, typename... Refused_, typename Carrier_, typename Fresh_>
         requires(sizeof...(Refused_) == 0 && CarrierDeclaresViewState<Carrier_, Tag_>)
-    friend constexpr LinearScopedView<Carrier_, Tag_, view_brand_t<Carrier_, Fresh_>>
+    friend constexpr ::foundation::core::Option<LinearScopedView<Carrier_, Tag_, view_brand_t<Carrier_, Fresh_>>>
     mint_linear_view(Carrier_ const& c) noexcept;
 
 public:
@@ -260,19 +265,24 @@ public:
 
 template <typename Tag, typename... Refused, typename Carrier, typename Fresh>
     requires(sizeof...(Refused) == 0 && CarrierDeclaresViewState<Carrier, Tag>)
-[[nodiscard]] constexpr ScopedView<Carrier, Tag, view_brand_t<Carrier, Fresh>>
+[[nodiscard]] constexpr ::foundation::core::Option<ScopedView<Carrier, Tag, view_brand_t<Carrier, Fresh>>>
 mint_view(Carrier const& c CRUCIBLE_LIFETIMEBOUND) noexcept {
-    CRUCIBLE_PRE(view_ok(c, std::type_identity<Tag>{}));
-    return ScopedView<Carrier, Tag, view_brand_t<Carrier, Fresh>>{c};
+    using View = ScopedView<Carrier, Tag, view_brand_t<Carrier, Fresh>>;
+    if (!view_ok(c, std::type_identity<Tag>{})) [[unlikely]] {
+        return ::foundation::core::none;
+    }
+    return ::foundation::core::Option<View>::some(View{c});
 }
 
 template <typename Tag, typename... Refused, typename Carrier, typename Fresh>
     requires(sizeof...(Refused) == 0 && CarrierDeclaresViewState<Carrier, Tag>)
-[[nodiscard]] constexpr LinearScopedView<Carrier, Tag, view_brand_t<Carrier, Fresh>>
+[[nodiscard]] constexpr ::foundation::core::Option<LinearScopedView<Carrier, Tag, view_brand_t<Carrier, Fresh>>>
 mint_linear_view(Carrier const& c CRUCIBLE_LIFETIMEBOUND) noexcept {
-    CRUCIBLE_PRE(view_ok(c, std::type_identity<Tag>{}));
-    return mint_linear<ScopedView<Carrier, Tag, view_brand_t<Carrier, Fresh>>>(
-        ScopedView<Carrier, Tag, view_brand_t<Carrier, Fresh>>{c});
+    using View = ScopedView<Carrier, Tag, view_brand_t<Carrier, Fresh>>;
+    if (!view_ok(c, std::type_identity<Tag>{})) [[unlikely]] {
+        return ::foundation::core::none;
+    }
+    return ::foundation::core::Option<Linear<View>>::some(mint_linear<View>(View{c}));
 }
 
 // The one door that drops the brand of a view: a view of one instance
@@ -284,6 +294,15 @@ mint_linear_view(Carrier const& c CRUCIBLE_LIFETIMEBOUND) noexcept {
 template <typename Carrier, typename Tag, ::foundation::core::ErasableBrand Brand>
 [[nodiscard]] constexpr auto erase_brand(ScopedView<Carrier, Tag, Brand> const& view) noexcept {
     return ScopedView<Carrier, Tag, ::foundation::brand::DefaultBrand>{::foundation::core::erase_brand(view.ref_)};
+}
+
+// The same for the answer of a mint, for a door that hands the view of its
+// own object out: erase_brand(mint_view<Tag>(*this)).
+template <typename Carrier, typename Tag, ::foundation::core::ErasableBrand Brand>
+[[nodiscard]] constexpr auto erase_brand(::foundation::core::Option<ScopedView<Carrier, Tag, Brand>> minted) noexcept
+    -> ::foundation::core::Option<decltype(erase_brand(std::declval<ScopedView<Carrier, Tag, Brand> const&>()))> {
+    CRUCIBLE_TRY(view, std::move(minted));
+    return ::foundation::core::some(erase_brand(view));
 }
 
 template <typename T>

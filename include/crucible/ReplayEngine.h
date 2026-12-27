@@ -299,8 +299,7 @@ struct ReplayEngine {
     // It gives no view for an engine that no region binds.
     [[nodiscard]] CRUCIBLE_INLINE constexpr ::fixy::Option<ActiveView>
     mint_active_view(VigilFgCtx const&) const noexcept {
-        if (!is_initialized()) return ::fixy::none;
-        return ::fixy::Option<ActiveView>::some(::fixy::erase_brand(::fixy::mint_view<engine_state::Active>(*this)));
+        return ::fixy::erase_brand(::fixy::mint_view<engine_state::Active>(*this));
     }
 
     // These overloads take a proof that the engine is initialised and then
@@ -450,17 +449,17 @@ private:
         load_guard_();
     }
 
-    // The check runs in each build and under each contract semantic, and its
-    // failure path does not return.  So the precondition of mint_view folds
-    // into it, and an address read of the context tests the count one time.
+    // The mint tests the count one time, in each build, and its failure path
+    // ends the process.  No type ties the engine to the plan of its context, so
+    // the test stays: a read of an address after the end of the replay fails it.
     // The door gives the view on the erased identity through erase_brand.  The
     // brand of mint_view names the door and not the caller, so each engine
     // gets the same brand, and the rule brand-escape refuses a fresh brand that
     // leaves the door.  A brand for each engine waits for the brand of an arena
     // or a store.
     [[nodiscard]] CRUCIBLE_INLINE constexpr ActiveView active_view_() const noexcept {
-        CRUCIBLE_FATAL_INVARIANT(is_initialized());
-        return ::fixy::erase_brand(::fixy::mint_view<engine_state::Active>(*this));
+        return ::fixy::erase_brand(
+            ::fixy::mint_view<engine_state::Active>(*this).expect("a region binds the engine that a replay reads"));
     }
 
     // The cursor at the first op, and the guard values of that op.  The

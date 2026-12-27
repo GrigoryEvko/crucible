@@ -25,12 +25,10 @@
 // tested — the static_assert below is the actual neg-compile gate.
 [[maybe_unused]] static auto anchor_initialized_view_mint() {
     crucible::PoolAllocator pool;
-    // mint_initialized_view's pre `is_initialized()` would fire on the
-    // default-constructed (ptr_table_ == nullptr) pool at runtime —
-    // but this fixture is a compile-time test and runtime is never
-    // reached.  The function-body-execution would also be suppressed
-    // by the file's static_assert failure below.  The anchor exists
-    // solely for grep-discoverability of the bare-name token.
+    // mint_initialized_view ends the process for a pool with no init, but
+    // this fixture is a compile-time test and runtime is never reached.
+    // The anchor exists solely for grep-discoverability of the bare-name
+    // token.
     return pool.mint_initialized_view(::foundation::effects::testing::foreground<crucible::Vigil>());
 }
 

@@ -658,7 +658,7 @@ static_assert(!::fixy::CarrierDeclaresViewState<AtSend, int>, "a tag outside the
     auto handle = s::mint_session<s::Send<Ping, s::End>>(ctx, ValueWire{});
     bool is_view_of_handle = false;
     {
-        const auto view = ::fixy::mint_view<s::position::AtSend>(handle);
+        const auto view = ::fixy::mint_view<s::position::AtSend>(handle).expect("a new handle is live");
         is_view_of_handle = view.carrier().protocol_name() == AtSend::protocol_name();
     }
     auto at_end = std::move(handle).send(Ping{9}, [](ValueWire& w, Ping& p) noexcept {

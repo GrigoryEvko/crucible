@@ -11596,6 +11596,15 @@ fixy_neg_compile_test(neg_brand_scoped_view_from_temporary_carrier
   "mint_view\\(const Carrier&&\\)"
   "a view over a temporary carrier outlives it")
 
+# A mint answers with an Option, because it is the one test of the state.  The
+# answer is no view, so a caller that tests nothing passes no proof on.
+fixy_neg_compile_test(neg_scoped_view_answer_is_no_view
+  "no matching function for call to .read_ready\\(foundation::core::Option<fixy::ScopedView<"
+  "is not derived from .fixy::ScopedView<")
+fixy_neg_compile_test(neg_linear_view_answer_is_no_view
+  "no matching function for call to .consume_ready\\(foundation::core::Option<fixy::Qtt<"
+  "is not derived from .fixy::LinearScopedView<")
+
 # ── The view mints' state gate ───────────────────────────────────────
 #
 # A carrier declares one view_ok per state it witnesses, and the pair of

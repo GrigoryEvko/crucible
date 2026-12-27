@@ -10,7 +10,6 @@
 #include <fixy/Core.h>
 #include <fixy/Mutation.h>
 #include <fixy/Refined.h>
-#include <fixy/ScopedView.h>
 #include <foundation/Platform.h>
 #include <foundation/contracts/Post.h>
 #include <foundation/contracts/Pre.h>
@@ -29,13 +28,6 @@ enum class ContextMode : uint8_t {
     RECORD,  // record the operation and execute it eagerly
     COMPILED,  // replay the operation into preallocated outputs
 };
-
-// The compiled mode is the only one worth a tag: every mode-gated method
-// requires it, and recording has no method of its own. A divergence is a
-// status an advance returns, not a state to hold a proof of.
-namespace ctx_mode {
-struct Compiled {};
-}  // namespace ctx_mode
 
 // What the Vigil did with one op: it recorded the op, or it replayed the op of
 // a region.  The fields are private, and the doors below read them.  The
@@ -506,11 +498,6 @@ public:
     [[nodiscard]] bool is_compiled() const { return plan_.is_some(); }
     [[nodiscard]] bool is_recording() const { return plan_.is_none(); }
 
-    [[nodiscard]] friend constexpr bool view_ok(CrucibleContext const& c,
-                                                std::type_identity<ctx_mode::Compiled>) noexcept {
-        return c.plan_.is_some();
-    }
-
     [[nodiscard]] uint64_t compiled_iterations() const { return compiled_iterations_.get(); }
     [[nodiscard]] uint64_t diverged_count() const { return diverged_count_.get(); }
     // The count of the activations and switches that gave storage_refused.
@@ -554,12 +541,6 @@ private:
     // context replays a region (the compiled scope).  The scope is the proof
     // of the compiled mode, so no door of the scope tests the mode.
     friend class CompiledScope;
-
-    // The proof of the compiled mode that the scope holds.  The door gives the
-    // view on the erased identity through erase_brand.  The brand of mint_view
-    // names the door and not the caller, so each context gets the same brand,
-    // and the rule brand-escape refuses a fresh brand that leaves the door.
-    using CompiledView = ::fixy::ScopedView<CrucibleContext, ctx_mode::Compiled>;
 
     // The address of a slot of the matched op in the pool of this context
     // (ReplayEngine::resolve_slot_address), for the scope and for the door of
@@ -626,16 +607,9 @@ private:
         [[maybe_unused]] ::fixy::FixedArray<uint8_t, 2> pad{};
     };
 
+    // Writes the storage of an external slot into its row of the pool.
     CRUCIBLE_INLINE void register_external_(ExternalSlotId external, TensorData data) {
-        auto pv = pool_.initialized_view_();
-        register_external_with_(external, data, pv);
-    }
-
-    // The same, with the proof of the initialized pool of the caller.  The
-    // bind of the reads of one op mints the proof one time, for all its reads.
-    CRUCIBLE_INLINE void register_external_with_(ExternalSlotId external, TensorData data,
-                                                 PoolAllocator::InitializedView const& pv) {
-        pool_.register_external(external.slot(), data, pv);
+        pool_.register_external_data_(external.slot(), data);
     }
 
     // Registers the bytes from offset as the external slot sid of the active plan,
@@ -750,21 +724,19 @@ private:
     // the reads of the earlier ops.  The cursor stops at the first read of a
     // later op, and at the end of the list.  The window of one read at the
     // cursor is the test of the end, and its View is never the empty value of
-    // its Option, so the read has no second test.  The pool of a replay is
-    // initialized, and the proof of it serves each read of the op.
+    // its Option, so the read has no second test.
     [[gnu::noinline]] void bind_reads_up_to_(OpIndex matched, const ValidatedOp& live) {
         enum class ReadStep : uint8_t {
             Stop,
             Next,
         };
-        const auto pv = pool_.initialized_view_();
         const ::fixy::View<const ExternalRead> reads = external_reads_.view();
         while (reads.window<1>(next_external_read_)
                    .match(
-                       [this, matched, &live, &pv](::fixy::View<const ExternalRead, 1> at) noexcept {
+                       [this, matched, &live](::fixy::View<const ExternalRead, 1> at) noexcept {
                            const ExternalRead& read = at.at(::fixy::index<0>());
                            if (read.op.raw() > matched.raw()) return ReadStep::Stop;
-                           if (read.op.raw() == matched.raw()) bind_external_read_(live, read, pv);
+                           if (read.op.raw() == matched.raw()) bind_external_read_(live, read);
                            ++next_external_read_;
                            return ReadStep::Next;
                        },
@@ -780,15 +752,13 @@ private:
     // front end, and a collision of the hash can name an input past its
     // inputs, so the window of the input keeps each read in bounds.  It is the
     // one compare of the position against the input count of the live op.
-    void bind_external_read_(const ValidatedOp& live, const ExternalRead& read,
-                             PoolAllocator::InitializedView const& pv) {
+    void bind_external_read_(const ValidatedOp& live, const ExternalRead& read) {
         live.input_records()
             .window<1>(read.input.raw())
             .match(
-                [this, &read, &pv](::fixy::View<const TensorMeta, 1> input) noexcept {
+                [this, &read](::fixy::View<const TensorMeta, 1> input) noexcept {
                     storage_address(input.at(::fixy::index<0>()))
-                        .match([this, &read,
-                                &pv](TensorData data) noexcept { register_external_with_(read.slot, data, pv); },
+                        .match([this, &read](TensorData data) noexcept { register_external_(read.slot, data); },
                                []() noexcept {});
                 },
                 [] noexcept {});
@@ -1050,8 +1020,8 @@ private:
 //   no body opens a second scope.  The scope does not copy or move, and the
 //   result of a body holds no borrow, so the scope ends with the call of its
 //   body.  So no proof of the compiled mode outlives the mode, and no door of
-//   the scope tests the mode.  The scope holds its context and the private
-//   proof of the mode of the context.
+//   the scope tests the mode.  The scope holds its context and the plan that
+//   the context replays, and the plan is the proof of the mode.
 class [[nodiscard]] CompiledScope final {
 public:
     CompiledScope(CompiledScope const&) = delete("a compiled scope lives for the call of the body of with_compiled");
@@ -1392,17 +1362,15 @@ private:
         }
     }
 
-    CompiledScope(CrucibleContext& context, CrucibleContext::CompiledView const& view,
-                  DagRef<MemoryPlan const> plan) noexcept
-        : context_{::fixy::erase_brand(::fixy::to(context))}, view_{view}, plan_{plan} {}
+    CompiledScope(CrucibleContext& context, DagRef<MemoryPlan const> plan) noexcept
+        : context_{::fixy::erase_brand(::fixy::to(context))}, plan_{plan} {}
 
     ::fixy::Ref<CrucibleContext> context_;
-    // The proof that the context replays a region.  The scope ends before the
-    // mode can change, so the proof is never stale.
-    [[maybe_unused]] CrucibleContext::CompiledView view_;
-    // The plan of the region that the context replays.  The scope ends before
-    // the plan of the context can change, so each door of the scope reads the
-    // plan with no test.
+    // The plan of the region that the context replays.  A context holds a plan
+    // exactly while it replays a region, and a DagRef has no null value, so the
+    // plan is the proof of the compiled mode.  The scope ends before the plan of
+    // the context can change, so the proof is never stale, and each door of the
+    // scope reads the plan with no test.
     DagRef<MemoryPlan const> plan_;
 };
 
@@ -1411,7 +1379,7 @@ template <class Body>
 CRUCIBLE_INLINE CompiledAnswer<Body> CrucibleContext::with_compiled(Body&& body) & noexcept {
     using Answer = CompiledAnswer<Body>;
     CRUCIBLE_LET_ELSE(plan, ::fixy::Option<DagRef<MemoryPlan const>>{plan_}, Answer{::fixy::none});
-    CompiledScope scope{*this, ::fixy::erase_brand(::fixy::mint_view<ctx_mode::Compiled>(*this)), plan};
+    CompiledScope scope{*this, plan};
     if constexpr (std::is_void_v<std::invoke_result_t<Body&&, CompiledScope&>>) {
         static_cast<Body&&>(body)(scope);
         return Answer::some(::fixy::Unit{});

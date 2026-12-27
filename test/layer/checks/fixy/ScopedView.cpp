@@ -37,12 +37,18 @@ namespace detail::scoped_view_self_test {
 // the same brand as the scoped one minted beside it.
 [[nodiscard]] consteval bool mints_brand() noexcept {
     sv_test_carrier plain{};
-    auto first = mint_view<sv_test_tag>(plain);
-    auto second = mint_view<sv_test_tag>(plain);
+    auto first = mint_view<sv_test_tag>(plain).expect("each test carrier is in the state");
+    auto second = mint_view<sv_test_tag>(plain).expect("each test carrier is in the state");
     static_assert(!std::is_same_v<decltype(first), decltype(second)>, "two mint sites are two brands");
     static_assert(::foundation::brand::IsBranded<decltype(first)>);
     sv_branded_carrier branded{};
-    auto of_branded = mint_view<sv_test_tag>(branded);
+    // Each mint answers with an Option, and no Option converts to a view.
+    using BrandedView = ScopedView<sv_branded_carrier, sv_test_tag, sv_brand_a>;
+    static_assert(std::is_same_v<decltype(mint_view<sv_test_tag>(branded)), ::foundation::core::Option<BrandedView>>);
+    static_assert(std::is_same_v<decltype(mint_linear_view<sv_test_tag>(branded)),
+                                 ::foundation::core::Option<Linear<BrandedView>>>);
+    static_assert(!std::is_convertible_v<::foundation::core::Option<BrandedView>, BrandedView>);
+    auto of_branded = mint_view<sv_test_tag>(branded).expect("each test carrier is in the state");
     static_assert(std::is_same_v<::foundation::brand::brand_of_t<decltype(of_branded)>, sv_brand_a>,
                   "a view of a branded carrier takes the carrier's brand");
     ScopedView<sv_test_carrier, sv_test_tag> const erased = erase_brand(first);
@@ -61,7 +67,7 @@ static_assert(std::is_same_v<view_brand_t<sv_static_carrier, sv_brand_a>, sv_bra
 //
 // Without CarrierDeclaresViewState, each refused pair below would
 // answer `true` for both factories, and each would then fail on the
-// contract predicate inside mint_view rather than at the call.  The
+// test of the state inside mint_view rather than at the call.  The
 // four refusals hold that a caller can ask if a view of this state is
 // mintable and get an answer.
 template <typename Tag, typename Carrier>

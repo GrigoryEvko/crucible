@@ -347,7 +347,7 @@ public:
     template <typename CtxT>
         requires ::crucible::CtxFitsCipherPersistence<CtxT>
     [[nodiscard]] OpenView mint_open_view(CtxT const&) const noexcept {
-        return ::fixy::erase_brand(::fixy::mint_view<cipher_state::Open>(*this));
+        return ::fixy::erase_brand(::fixy::mint_view<cipher_state::Open>(*this).expect("each Cipher is open"));
     }
 
     // Each Cipher is open: open gives a store only when its root opens, and

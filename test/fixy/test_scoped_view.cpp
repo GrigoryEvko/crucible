@@ -151,15 +151,29 @@ static_assert(every_shape_answers<clean, false>(), "a shape in the clean roster 
 static void test_construct_via_mint(::fixy::TestRunnerCtx const& test) {
     DummyCarrier c{};
     c.active = true;
-    auto view = mint_view<dummy_state::Active>(c);
+    auto view = mint_view<dummy_state::Active>(c).expect("the carrier is active");
     CRUCIBLE_TEST_ASSERT(test, view->value == 42);
     CRUCIBLE_TEST_ASSERT(test, &view.carrier() == &c);
+}
+
+// The mint is the one test of the state: a carrier in a different state gives
+// no view, no linear view and no erased view.
+static void test_other_state_gives_no_view(::fixy::TestRunnerCtx const& test) {
+    DummyCarrier c{};
+    CRUCIBLE_TEST_ASSERT(test, mint_view<dummy_state::Active>(c).is_none());
+    CRUCIBLE_TEST_ASSERT(test, erase_brand(mint_view<dummy_state::Active>(c)).is_none());
+    mint_linear_view<dummy_state::Active>(c).expect_none("the carrier is inactive");
+    CRUCIBLE_TEST_ASSERT(test, mint_view<dummy_state::Inactive>(c).is_some());
+    c.active = true;
+    CRUCIBLE_TEST_ASSERT(test, mint_view<dummy_state::Inactive>(c).is_none());
+    ActiveView const erased = erase_brand(mint_view<dummy_state::Active>(c)).expect("the carrier is active");
+    CRUCIBLE_TEST_ASSERT(test, &erased.carrier() == &c);
 }
 
 static void test_copy_construct_multi_borrow(::fixy::TestRunnerCtx const& test) {
     DummyCarrier c{};
     c.active = true;
-    auto v1 = mint_view<dummy_state::Active>(c);
+    auto v1 = mint_view<dummy_state::Active>(c).expect("the carrier is active");
     auto v2 = v1;
     auto v3 = v1;
     CRUCIBLE_TEST_ASSERT(test, v1->value == 42);
@@ -174,7 +188,7 @@ static void use_active(::fixy::TestRunnerCtx const& test, ActiveView const& v) {
 static void test_pass_to_callee(::fixy::TestRunnerCtx const& test) {
     DummyCarrier c{};
     c.active = true;
-    use_active(test, erase_brand(mint_view<dummy_state::Active>(c)));
+    use_active(test, erase_brand(mint_view<dummy_state::Active>(c)).expect("the carrier is active"));
 }
 
 static void test_optional_storage_via_emplace(::fixy::TestRunnerCtx const& test) {
@@ -185,7 +199,7 @@ static void test_optional_storage_via_emplace(::fixy::TestRunnerCtx const& test)
 
     // Assigning into the optional does not compile: the deleted assignment
     // operator propagates through it.  Emplacement constructs instead.
-    opt.emplace(erase_brand(mint_view<dummy_state::Active>(c)));
+    opt.emplace(erase_brand(mint_view<dummy_state::Active>(c).expect("the carrier is active")));
     CRUCIBLE_TEST_ASSERT(test, opt.has_value());
     CRUCIBLE_TEST_ASSERT(test, (*opt)->value == 42);
 
@@ -196,7 +210,7 @@ static void test_optional_storage_via_emplace(::fixy::TestRunnerCtx const& test)
 static void test_state_transition_remints(::fixy::TestRunnerCtx const& test) {
     DummyCarrier c{};
     {
-        auto v = mint_view<dummy_state::Inactive>(c);
+        auto v = mint_view<dummy_state::Inactive>(c).expect("a new carrier is inactive");
         CRUCIBLE_TEST_ASSERT(test, &v.carrier() == &c);
     }
 
@@ -204,7 +218,7 @@ static void test_state_transition_remints(::fixy::TestRunnerCtx const& test) {
     c.transitions++;
 
     {
-        auto v = mint_view<dummy_state::Active>(c);
+        auto v = mint_view<dummy_state::Active>(c).expect("the carrier is active");
         CRUCIBLE_TEST_ASSERT(test, v->value == 42);
     }
 }
@@ -236,8 +250,8 @@ static void test_linear_view_mint_and_consume(::fixy::TestRunnerCtx const& test)
     DummyCarrier c{};
     c.active = true;
 
-    // The factory checks the same view_ok predicate as the plain mint.
-    auto token = mint_linear_view<dummy_state::Active>(c);
+    // The factory tests the same view_ok predicate as the plain mint.
+    auto token = mint_linear_view<dummy_state::Active>(c).expect("the carrier is active");
 
     CRUCIBLE_TEST_ASSERT(test, token.peek()->value == 42);
     CRUCIBLE_TEST_ASSERT(test, &token.peek().carrier() == &c);
@@ -261,7 +275,7 @@ static void transition_consume(LinearScopedView<DummyCarrier, dummy_state::Activ
 static void test_linear_view_transition_pattern() {
     DummyCarrier c{};
     c.active = true;
-    auto token = mint_linear_view<dummy_state::Active>(c);
+    auto token = mint_linear_view<dummy_state::Active>(c).expect("the carrier is active");
     transition_consume(std::move(token));
     // The token is moved from.  Any use here trips -Werror=use-after-move.
 }
@@ -271,6 +285,8 @@ int main() {
     pass(test, "test_scoped_view:\n");
     test_construct_via_mint(test);
     pass(test, "  construct_via_mint: PASSED\n");
+    test_other_state_gives_no_view(test);
+    pass(test, "  other_state_gives_no_view: PASSED\n");
     test_copy_construct_multi_borrow(test);
     pass(test, "  copy_construct_multi_borrow: PASSED\n");
     test_pass_to_callee(test);

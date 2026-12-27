@@ -7,7 +7,7 @@
 // declares none therefore fits no tag, and CarrierDeclaresViewState is
 // the clause that says so.
 //
-// The contract predicate inside mint_view also names view_ok.  Without
+// The test of the state inside mint_view also names view_ok.  Without
 // the clause, the carrier would be rejected on that call, inside the
 // header, after the call site had already chosen this factory.  Then
 // `requires { mint_view<Tag>(c) }` would answer true for this carrier,

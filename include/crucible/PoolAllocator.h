@@ -246,7 +246,6 @@ struct CRUCIBLE_OWNER PoolAllocator {
     // The pool is foreground state, so the proof that it is live is minted
     // only on the thread that holds the producer claim of its Vigil.
     [[nodiscard]] CRUCIBLE_INLINE constexpr InitializedView mint_initialized_view(VigilFgCtx const&) const noexcept {
-        CRUCIBLE_PRE(is_initialized());
         return initialized_view_();
     }
 
@@ -324,12 +323,7 @@ public:
     // so the column of bytes takes the empty View, and slot_view gives no
     // value for the slot.
     CRUCIBLE_INLINE void register_external(SlotId sid, TensorData data, InitializedView const&) noexcept {
-        write_slot_(sid, ::fixy::some(data.address()), data.device(), ::fixy::View<uint8_t>{});
-        // write_slot_ above writes the address, so the check is an oracle of
-        // the test builds.
-        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write,
-                        find_address_(sid).expect("a slot id of the plan is below the count of its slots")
-                            == ::fixy::some(data.address()));
+        register_external_data_(sid, data);
     }
 
     // The bytes of a slot as a read-only View of T, for a reader of an input:
@@ -508,16 +502,17 @@ private:
             report_lent_change_();
     }
 
-    // The precondition runs in the body, so it also fires when the compiler
-    // folds a call at compile time, which a clause reading a member through
-    // `this` would skip.  The door gives the view on the erased identity
-    // through erase_brand.  The brand of mint_view names the door and not the
-    // caller, so each pool gets the same brand, and the rule brand-escape
-    // refuses a fresh brand that leaves the door.  A brand for each pool
-    // waits for the brand of an arena or a store.
+    // The mint tests the pool one time, in each build, and its failure path ends
+    // the process.  No type ties the pool to the plan of its context, so the
+    // test stays: a read of the pool after its detach fails it.
+    // The door gives the view on the erased identity through erase_brand.  The
+    // brand of mint_view names the door and not the caller, so each pool gets
+    // the same brand, and the rule brand-escape refuses a fresh brand that
+    // leaves the door.  A brand for each pool waits for the brand of an arena or
+    // a store.
     [[nodiscard]] CRUCIBLE_INLINE constexpr InitializedView initialized_view_() const noexcept {
-        CRUCIBLE_PRE(is_initialized());
-        return ::fixy::erase_brand(::fixy::mint_view<pool_state::Initialized>(*this));
+        return ::fixy::erase_brand(
+            ::fixy::mint_view<pool_state::Initialized>(*this).expect("an init gives the pool the slots of a plan"));
     }
 
     // The place of a slot of the plan: the numbers that the build of the columns
@@ -709,6 +704,19 @@ private:
         slots_.update_dependent([sid, address, device, bytes](PoolSlots& slots) noexcept {
             slots.columns.set_row(sid.raw(), address, device, bytes);
         });
+    }
+
+    // Writes the data of an external slot, for register_external and for the
+    // binds of a replay.  An id at or past the count of slots ends the process.
+    // A pool with no init has no slot, so that one test refuses it too, and the
+    // door takes no view.  Complexity: O(1).
+    CRUCIBLE_INLINE void register_external_data_(SlotId sid, TensorData data) noexcept {
+        write_slot_(sid, ::fixy::some(data.address()), data.device(), ::fixy::View<uint8_t>{});
+        // write_slot_ above writes the address, so the check is an oracle of
+        // the test builds.
+        CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write,
+                        find_address_(sid).expect("a slot id of the plan is below the count of its slots")
+                            == ::fixy::some(data.address()));
     }
 
     // Registers the bytes of an external slot of the plan, for the scope of
