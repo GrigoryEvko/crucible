@@ -2505,9 +2505,10 @@ void mint_parallel_for(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudg
 //   a body pays for a large object that it holds by value one time for each shard.
 //   Write each parameter of the lambda as auto, auto const& or auto&&, and at most
 //   eight of them.  A lambda with a parameter of a stated type, such as
-//   View<float const> const&, or with a pack, such as auto const&..., also pays for a
-//   copy for each shard: no question tells that its call writes no capture.  Give a
-//   large run to the door in reads(), which lends each body a View of it.
+//   View<float const> const&, with a constraint, such as std::integral auto, or with a
+//   pack, such as auto const&..., also pays for a copy for each shard: no question
+//   tells that its call writes no capture.  Give a large run to the door in reads(),
+//   which lends each body a View of it.
 //
 // Complexity: O(shards) on the members, one copy of the body for each member or for
 // each shard, and the cost of each body.
