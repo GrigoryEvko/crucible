@@ -3,8 +3,9 @@
 usage: check_session_send.py BUILD_DIR SOURCE_ROOT
 
 Probe
-    test/shape/session_send.cpp holds five functions: three of the steady
-    loops, and two of the count of the iterations.  send_on_a_local_handle
+    test/shape/session_send.cpp holds the functions of the steady loops, of the
+    count of the iterations, of the guard of a move, of the steps over a wire
+    and of the section of a body.  send_on_a_local_handle
     moves a handle into a local, sends each item through it, and moves it
     back.  send_through_a_pin pins the handle of the caller and sends each
     item through the pinned handle (HandleFactory::pin of
@@ -104,6 +105,17 @@ Steps over a wire
     of a stream of single pushes (the stores of a push of
     fixy/concurrent/StreamRing.h).
 
+Section of a body
+    GCC takes a function that always calls a cold function for a cold function
+    too.  It puts that function into a section with the start COLD_SECTION and
+    compiles it for size, with each of its loops.  A side of a forked channel
+    opens its session and then runs its body, in one function.  So a cold
+    function on the path of each opening makes each body cold.
+    fork_two_bodies forks a channel with the tags of BODY_SIDES.  The function
+    of each side has the name of its tag and SIDE_FUNCTION in its symbol, and
+    it must stand in a hot section.  The control start_and_add always calls a
+    cold function, so it must stand in the cold section.
+
 Verdict
     send_on_a_local_handle must have at least one steady loop, and no refusal
     in it.  Its hot part must read the slot of the thread at least one time:
@@ -119,11 +131,13 @@ Verdict
     the guard.  The steady loop of send_in_caller_memory holds no more holder
     compares than the steady loop of send_on_a_local_handle, which holds at
     least one.  The two loops over a wire, the two moves of a producer end and
-    the push keep their rules (the steps over a wire).  Exit 0 when each rule holds.  Exit 1
-    when one does not hold, the probe does not compile or the build is one that
-    the check refuses, and 2 on a usage error.  Complexity: one compile, one disassembly, and a walk linear
-    in the edges of each loop and in the instructions of the functions of the
-    count and the guard.
+    the push keep their rules (the steps over a wire).  The function of each side
+    of fork_two_bodies stands in a hot section, and start_and_add in the cold one.
+    Exit 0 when each rule holds.  Exit 1 when one does not hold, the probe does
+    not compile or the build is one that the check refuses, and 2 on a usage
+    error.  Complexity: one compile, one disassembly, and a walk linear in the
+    edges of each loop and in the instructions of the functions of the count
+    and the guard.
 """
 
 from __future__ import annotations
@@ -152,6 +166,16 @@ STREAM_PUSH_STORES = 3
 VECTOR_CONTROL = "copy_two_words"
 # The first letters of the names of the vector registers (the steps over a wire).
 VECTOR_REGISTERS = ("xmm", "ymm", "zmm")
+BODY_FORM = "fork_two_bodies"
+# The tags of the two sides of BODY_FORM, and the class of the fork that runs a side on its thread
+# (fixy/concurrent/PermissionFork.h).  The symbol of the function of a side holds the two.
+BODY_SIDES = ("SendingSide", "ReceivingSide")
+SIDE_FUNCTION = "child_frame_"
+COLD_CONTROL = "start_and_add"
+# The start of the name of each section of the functions that GCC takes for cold, and the end of the symbol of the
+# cold part of a hot function.
+COLD_SECTION = ".text.unlikely"
+COLD_PART = ".cold"
 # The 64-bit general registers, whose compare can be a compare of two addresses.
 ADDRESS_REGISTERS = frozenset(
     {"rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"}
@@ -452,8 +476,35 @@ def hot_address_compares(code) -> list[str]:
     return address_compares(list(shapes.flow_of(code).parts[0]))
 
 
+def section_of(functions: Sequence, *words: str) -> str | None:
+    """Return the section of the one function whose symbol holds each word, or None (the section of a body).
+
+    The hot part of a function counts, and its cold part does not.  The raw symbol of a cold part ends with
+    COLD_PART, also for a name that c++filt cannot read.  Complexity: linear in the functions.
+    """
+    found = [function.section for function in functions
+             if all(word in function.symbol for word in words) and not function.symbol.endswith(COLD_PART)]
+    return found[0] if len(found) == 1 else None
+
+
+def section_problems(functions: Sequence) -> list[str]:
+    """Return the problems of the sections of the two sides and of their control (the section of a body)."""
+    problems: list[str] = []
+    for side in BODY_SIDES:
+        section = section_of(functions, SIDE_FUNCTION, side)
+        if section is None:
+            problems.append(f"the object of {PROBE_UNIT} holds no single function of the side {side} of {BODY_FORM}")
+        elif section.startswith(COLD_SECTION):
+            problems.append(f"the side {side} of {BODY_FORM} stands in {section}: the opening of its session always "
+                            f"calls a cold function, so GCC compiles each body of a forked channel for size")
+    control = section_of(functions, COLD_CONTROL)
+    if control is None or not control.startswith(COLD_SECTION):
+        problems.append(f"{COLD_CONTROL} stands in {control}, so the check does not see a cold body")
+    return problems
+
+
 def verdict(codes: Mapping[str, object]) -> list[str]:
-    """Return the problems of the functions of the probe (the verdict)."""
+    """Return the problems of the functions of the loops, the count, the guard and the wire (the verdict)."""
     problems: list[str] = []
     for name in (LOCAL_FORM, PIN_FORM, CALLER_MEMORY_FORM, OUTSIDE_A_LOOP_FORM, IN_A_LOOP_FORM, GUARD_CONTROL,
                  WIRE_SEND_FORM, WIRE_RECEIVE_FORM, PRODUCER_MOVE_FORM, STREAM_MOVE_FORM, STREAM_PUSH_FORM,
@@ -509,8 +560,9 @@ def main(arguments: Sequence[str]) -> int:
         except RuntimeError as problem:
             print(f"check_session_send: {problem}")
             return 1
-        codes = shapes.codes_of(shapes.disassembled(obj))
-    problems = verdict(codes)
+        functions = shapes.disassembled(obj)
+        codes = shapes.codes_of(functions)
+    problems = verdict(codes) + section_problems(functions)
     for problem in problems:
         print(f"check_session_send: {problem}")
     if problems:
@@ -530,7 +582,8 @@ def main(arguments: Sequence[str]) -> int:
           f"{holder_compares(codes[WIRE_RECEIVE_FORM])} holder compare(s), and the loop of {WIRE_SEND_FORM} holds "
           f"{holder_compares(codes[WIRE_SEND_FORM])}.  {PRODUCER_MOVE_FORM} and {STREAM_MOVE_FORM} hold no vector "
           f"load, and the control {VECTOR_CONTROL} holds {len(hot_vector_loads(codes[VECTOR_CONTROL]))}.  The "
-          f"shortest path of {STREAM_PUSH_FORM} holds {STREAM_PUSH_STORES} stores.")
+          f"shortest path of {STREAM_PUSH_FORM} holds {STREAM_PUSH_STORES} stores.  The {len(BODY_SIDES)} sides of "
+          f"{BODY_FORM} stand in a hot section, and the control {COLD_CONTROL} in the cold one.")
     return 0
 
 

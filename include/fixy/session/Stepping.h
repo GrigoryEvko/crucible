@@ -167,7 +167,7 @@ class policy_record {
                 if (!watch::names_a_record(endpoint_)) return;
                 const watch::thread_slot current = watch::current_thread_slot();
                 if (current != holder_ || current == watch::thread_slot::none) [[unlikely]] {
-                    holder_ = watch::note_holder(endpoint_);
+                    holder_ = watch::note_holder_change(endpoint_);
                 }
             }
         }

@@ -18,7 +18,9 @@
 #include <fixy/session/Entry.h>
 #include <fixy/session/Handle.h>
 #include <fixy/session/Mint.h>
+#include <fixy/session/ProtocolChannel.h>
 
+#include <foundation/Linear.h>
 #include <foundation/core/Seat.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/permissions/Permission.h>
@@ -108,6 +110,78 @@ using OnceMoreHandle = decltype(std::declval<TwiceHandle>().send(std::declval<It
 // the check must find it.
 [[gnu::used]] void move_through_two_names(LoopHandle& target, LoopHandle& source) noexcept {
     target = std::move(source);
+}
+
+// The place of a body.  Each side of a forked channel opens its session on the
+// thread of the side, and then it runs its body, in one function.  GCC takes a
+// function that always calls a cold function for a cold function too: it puts
+// the function into the section .text.unlikely and compiles its loops for
+// size.  So the opening of a side calls no cold function, and the body stays
+// in the hot section.  The control always calls a cold function, so the check
+// must find it in the cold section.
+struct SendingSide;
+struct ReceivingSide;
+struct ProbeSides {
+    using permission_row = ::foundation::effects::Row<>;
+    using permission_split = ::foundation::permissions::split_into<SendingSide, ReceivingSide>;
+};
+struct SendingSide {
+    using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = ProbeSides;
+};
+struct ReceivingSide {
+    using permission_row = ::foundation::effects::Row<>;
+    using permission_parent = ProbeSides;
+};
+using SidesCtx = ::foundation::effects::Ctx<
+    ::foundation::effects::Bg,
+    ::foundation::effects::Row<::foundation::effects::Effect::Bg, ::foundation::effects::Effect::Alloc>>;
+
+// Each body has a loop of its own beside its one step.  The probe never runs,
+// so the loops take their terms from a volatile object.
+Item volatile g_source = 0;
+
+struct SendingBody {
+    std::uint32_t count = 0;
+
+    template <class Head, class View, class Ctx>
+    [[nodiscard]] auto operator()(Head head, View const& /*view*/, Ctx const& ctx) noexcept {
+        Item item = 0;
+        for (std::uint32_t added = 0; added < count; ++added) {
+            item = item * 3 + g_source;
+        }
+        return std::move(head).send(ctx, item);
+    }
+};
+struct ReceivingBody {
+    std::uint32_t count = 0;
+
+    template <class Head, class View, class Ctx>
+    [[nodiscard]] auto operator()(Head head, View const& /*view*/, Ctx const& ctx) noexcept {
+        auto [item, at_end] = std::move(head).recv(ctx);
+        for (std::uint32_t added = 0; added < count; ++added) {
+            item = item * 3 + g_source;
+        }
+        g_source = item;
+        return std::move(at_end);
+    }
+};
+
+[[gnu::used]] void fork_two_bodies(std::uint32_t count) noexcept {
+    SidesCtx const ctx{::foundation::effects::testing::bg()};
+    auto back = s::mint_forked_channel<s::Send<Item, s::End>, SendingSide, ReceivingSide>(
+        ctx, ::foundation::permissions::mint_permission_root<ProbeSides>(), SendingBody{count}, ReceivingBody{count});
+    ::foundation::linear::drop(std::move(back).expect("the fork starts a thread for each side"));
+}
+
+[[gnu::cold, gnu::noinline]] void note_a_start(Item volatile& start) noexcept { start = 1; }
+
+[[gnu::used]] Item start_and_add(Item volatile& start, Item item, std::uint32_t count) noexcept {
+    note_a_start(start);
+    for (std::uint32_t added = 0; added < count; ++added) {
+        item = item * 3 + start;
+    }
+    return item;
 }
 
 // The control of the check: the loop steps the handle and the item of the

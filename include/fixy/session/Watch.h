@@ -1050,16 +1050,27 @@ struct session_ref {
 };
 
 /// Records that the calling thread holds the handle of `endpoint` now,
-/// and returns the slot of the thread.  A handle calls it when it finds
-/// itself on a thread other than the one it last saw.  A key whose record
-/// holds no session of it changes no record.
-[[gnu::cold, gnu::noinline]] inline thread_slot note_holder(endpoint_id endpoint) noexcept {
+/// and returns the slot of the thread.  A key whose record holds no session
+/// of it changes no record.  Each side of a forked channel calls it one time,
+/// when it opens its session.
+///
+/// The function has no cold mark.  GCC takes a function that always calls a
+/// cold function for a cold function too.  With the mark, GCC would compile
+/// the body of each side of a forked channel for size, with all its loops.
+[[gnu::noinline]] inline thread_slot note_holder(endpoint_id endpoint) noexcept {
     const std::uint64_t token = detail::owner_token();
     if (detail::is_current(endpoint)) {
         detail::store_owner_(record_index(endpoint), token);
         detail::remember_held(token, endpoint);
     }
     return current_thread_slot();
+}
+
+/// The cold note of a holder change: the same for a handle that finds itself
+/// on a thread other than the one it last saw.  Each step tests for that, and
+/// it is rare.  The cold mark keeps the call out of the loop of the steps.
+[[gnu::cold, gnu::noinline]] inline thread_slot note_holder_change(endpoint_id endpoint) noexcept {
+    return note_holder(endpoint);
 }
 
 /// True while the record of `endpoint` holds the session of the key.
