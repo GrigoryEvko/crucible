@@ -3570,6 +3570,14 @@ foundation_neg_compile_test(neg_core_segment_ref_door_private
 foundation_neg_compile_test(neg_core_ref_of_static_local
   "the address of .local. is not a valid template argument because it does not have static storage duration"
   "no matching function for call to .ref_of_static<local>\\(\\).")
+# GCC takes an object of one thread as a template argument, and the constant in the
+# door refuses its address.
+foundation_neg_compile_test(neg_core_ref_of_static_thread_local
+  "each_thread. is not a constant expression"
+  "foundation::core::ref_of_static\\(\\) \\[with auto& Object = [^;]*each_thread;")
+foundation_neg_compile_test(neg_core_ref_of_static_thread_local_member
+  "Counter::own. is not a constant expression"
+  "foundation::core::ref_of_static\\(\\) \\[with auto& Object = Counter::own;")
 # The door of the key of the frame doors is private to the door classes of the
 # owners above Frame.h: a unit that is no friend and a class with the name of a
 # friend in another namespace do not reach it.  The member of the door class

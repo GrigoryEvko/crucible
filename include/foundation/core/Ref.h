@@ -881,14 +881,18 @@ template <RefTarget T, ErasableBrand Brand>
 
 // The Ref of Object with the brand of static storage.  A template argument
 // of a reference type names an object of static storage, so the object lives
-// for the whole process, and the Ref never dangles.  A local object, a
-// temporary and a thread_local object are no template argument, so their
-// call does not compile.  The constraint refuses a function, which a
-// reference argument also names.  An object of static or thread storage
-// can hold such a Ref (the statics of the rule view-escape).
+// for the whole process, and the Ref never dangles.  A local object and a
+// temporary are no template argument, so their call does not compile.  GCC
+// takes a thread_local object as an argument, against the standard, but its
+// address is no constant.  So the constant in the body refuses it: each thread
+// has an object of its own, which ends with the thread.  The constraint
+// refuses a function, which a reference argument also names.  An object of
+// static or thread storage can hold such a Ref (the statics of the rule
+// view-escape).
 template <auto& Object>
     requires RefTarget<std::remove_reference_t<decltype(Object)>>
 [[nodiscard]] constexpr Ref<std::remove_reference_t<decltype(Object)>, StaticStorageBrand> ref_of_static() noexcept {
+    [[maybe_unused]] static constexpr auto* address = __builtin_addressof(Object);
     return detail::RefDoor::lend<StaticStorageBrand>(Object);
 }
 

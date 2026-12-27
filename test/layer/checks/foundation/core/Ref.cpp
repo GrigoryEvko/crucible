@@ -409,6 +409,19 @@ static_assert(requires(int& object) { to(object); });
 inline constexpr int static_target = 7;
 static_assert(*ref_of_static<static_target>() == 7);
 static_assert(std::is_same_v<decltype(ref_of_static<static_target>()), Ref<int const, StaticStorageBrand>>);
+// A member of a static object, a static member and a static local are objects of static
+// storage too.
+struct StaticParts {
+    int part = 8;
+    static constexpr int shared = 9;
+};
+inline constexpr StaticParts static_object{};
+static_assert(*ref_of_static<static_object.part>() == 8 && *ref_of_static<StaticParts::shared>() == 9);
+consteval int read_static_local() {
+    static constexpr int local = 12;
+    return *ref_of_static<local>();
+}
+static_assert(read_static_local() == 12);
 static_assert(!std::is_default_constructible_v<detail::RefDoor>);
 static_assert(!std::is_trivially_copyable_v<detail::RefDoor>);
 
