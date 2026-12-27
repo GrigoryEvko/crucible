@@ -5814,7 +5814,7 @@ if(CRUCIBLE_TSAN)
   set_tests_properties(test_os_memory_race test_os_memory_cold_race PROPERTIES PASS_REGULAR_EXPRESSION
                        "ThreadSanitizer: data race[^\n]*\n[^\n]*\n *#0 [^\n]*(MemoryForms[.]h|Memory[.]cpp)")
   fixy_test(test_os_memory_stream_race)
-  add_test(NAME test_os_memory_stream_race_lines COMMAND test_os_memory_stream_race lines)
+  crucible_part_test(test_os_memory_stream_race_lines test_os_memory_stream_race lines)
   set_tests_properties(test_os_memory_stream_race_lines PROPERTIES
                        LABELS "fixy" ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1")
   set_tests_properties(test_os_memory_stream_race test_os_memory_stream_race_lines PROPERTIES PASS_REGULAR_EXPRESSION
@@ -7909,12 +7909,13 @@ fixy_neg_compile_test(neg_check_property_plan_dropped
 # argument, with three arguments, one of them empty, with an argument and two
 # reserved arguments, and with a reserved form before an ordinary argument.
 # The run with no argument also starts the test as a child with no reserved
-# argument, and the child reads the defaults of the absent arguments.
+# argument, and the child reads the defaults of the absent arguments.  A CMake
+# function drops an empty argument, so the test with one uses add_test().
 fixy_test(test_os_args)
 add_test(NAME test_os_args_given COMMAND test_os_args one "" "three four")
-add_test(NAME test_os_args_reserved
-  COMMAND test_os_args one --crucible-heap-pad=64 --crucible-temporary-directory=/tmp/crucible-reserved)
-add_test(NAME test_os_args_inner COMMAND test_os_args --crucible-heap-pad=64 two)
+crucible_part_test(test_os_args_reserved
+  test_os_args one --crucible-heap-pad=64 --crucible-temporary-directory=/tmp/crucible-reserved)
+crucible_part_test(test_os_args_inner test_os_args --crucible-heap-pad=64 two)
 set_tests_properties(test_os_args_given test_os_args_reserved test_os_args_inner PROPERTIES LABELS "fixy")
 
 # ── The publication handles ───────────────────────────────────────────

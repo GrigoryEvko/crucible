@@ -130,7 +130,7 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND CRUCIBLE_SANITIZE AND CMAKE_SYSTEM_PROC
   target_compile_options(test_builtin_access_overrun PRIVATE -march=x86-64-v4)
   foreach(_access IN ITEMS "load;READ of size 48" "store;WRITE of size 48" "line;WRITE of size 64")
     list(POP_FRONT _access _word)
-    add_test(NAME test_builtin_access_overrun_${_word} COMMAND test_builtin_access_overrun ${_word})
+    crucible_part_test(test_builtin_access_overrun_${_word} test_builtin_access_overrun ${_word})
     set_tests_properties(test_builtin_access_overrun_${_word} PROPERTIES LABELS "foundation"
                          PASS_REGULAR_EXPRESSION "AddressSanitizer: heap-buffer-overflow[^\n]*\n${_access}")
   endforeach()

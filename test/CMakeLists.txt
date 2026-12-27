@@ -495,8 +495,8 @@ set_tests_properties(test_bit_exact_replay_invariant PROPERTIES
 # of slots (src/fixy/check/Digest.cpp), and the test holds the same committed
 # hashes.  So an address of the heap in an output fails one of the runs.
 foreach(_heap_pad IN ITEMS 656 1312 1968)
-  add_test(NAME test_bit_exact_replay_invariant_pad_${_heap_pad}
-    COMMAND test_bit_exact_replay_invariant --crucible-heap-pad=${_heap_pad})
+  crucible_part_test(test_bit_exact_replay_invariant_pad_${_heap_pad}
+    test_bit_exact_replay_invariant --crucible-heap-pad=${_heap_pad})
   set_tests_properties(test_bit_exact_replay_invariant_pad_${_heap_pad} PROPERTIES
     LABELS "determinism;axiom-detsafe")
 endforeach()
@@ -1103,7 +1103,7 @@ if(CRUCIBLE_HAVE_BPF)
   crucible_test(test_bpf_load)
   set(_bpf_load_tests test_bpf_load)
   foreach(_bpf_rights network steal_time)
-    add_test(NAME test_bpf_load_${_bpf_rights} COMMAND test_bpf_load ${_bpf_rights})
+    crucible_part_test(test_bpf_load_${_bpf_rights} test_bpf_load ${_bpf_rights})
     list(APPEND _bpf_load_tests test_bpf_load_${_bpf_rights})
   endforeach()
   set_property(TEST ${_bpf_load_tests} APPEND PROPERTY LABELS bpf)
