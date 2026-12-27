@@ -1542,6 +1542,11 @@
       "constructor": "(?<!~)\\bCellPlace\\("
     },
     {
+      "name": "neg_witness_core_streamlines_countedspan_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bCountedSpan\\("
+    },
+    {
       "name": "neg_witness_core_streamlines_lineplace_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bLinePlace\\("
@@ -4717,6 +4722,10 @@
     },
     {
       "type": "foundation::core::StreamLines<int, 2, foundation::core::CountPlace::in_the_line>::Span",
+      "header": "foundation/core/StreamLines.h"
+    },
+    {
+      "type": "foundation::core::StreamLines<int, 2, foundation::core::CountPlace::in_the_line>::CountedSpan",
       "header": "foundation/core/StreamLines.h"
     },
     {

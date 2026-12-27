@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::concurrent::StreamRing<int, 8, fixy::row_discipline::stream_ring>::ProducerPosition{forge::rvalue<foundation::core::StreamLines<int, 2, foundation::core::CountPlace::in_the_line>::Span>(), std::uint64_t{0}};
+    [[maybe_unused]] auto forged = fixy::concurrent::StreamRing<int, 8, fixy::row_discipline::stream_ring>::ProducerPosition{forge::rvalue<foundation::core::StreamLines<int, 2, foundation::core::CountPlace::in_the_line>::LinePlace>(), std::uint64_t{0}, std::uint64_t{0}};
     return 0;
 }

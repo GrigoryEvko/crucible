@@ -2,10 +2,12 @@
 
 #include <fixy/concurrent/StreamRing.h>
 
+#include <fixy/Mutation.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Equatable.h>
 #include <foundation/core/LendTable.h>
 #include <foundation/core/LoanKeyTrait.h>
+#include <foundation/core/StreamLines.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -61,6 +63,16 @@ static_assert(Ring<Wide<3>, 32768>::is_visited_line_taken && !Ring<Wide<3>, 3276
 static_assert(!Ring<Wide<2>, 65536>::is_visited_line_taken && !Ring<Wide<4>, 65536>::is_visited_line_taken);
 static_assert(!Ring<std::uint32_t, 65536>::is_visited_line_taken);
 
+// A push steps the cursor alone for items of 8 bytes, from 512 cells on and up to 32 KB of lines.
+static_assert(!Ring<std::uint64_t, 511>::is_cursor_stepped_alone && Ring<std::uint64_t, 512>::is_cursor_stepped_alone);
+static_assert(Ring<std::uint64_t, 3584>::is_cursor_stepped_alone
+              && !Ring<std::uint64_t, 3585>::is_cursor_stepped_alone);
+static_assert(!Ring<std::uint32_t, 1024>::is_cursor_stepped_alone && !Ring<Wide<2>, 1024>::is_cursor_stepped_alone);
+static_assert(!Ring<Wide<3>, 1024>::is_cursor_stepped_alone);
+// Each of the two kinds of a push starts its count below the same limit.
+static_assert(::foundation::core::StreamLines<std::uint64_t, 2, CountPlace::in_the_line>::CountedSpan::start_limit
+              == ::fixy::wide_start_limit);
+
 // A pair of lines for the tail, a pair for the copy of the producer, and the lines of the
 // items with one line more than the capacity asks for.
 template <class R, std::size_t ItemLines>
@@ -74,7 +86,9 @@ static_assert(takes_the_lines<Ring<Wide<3>, 64>, 2 + 3 * 9>);
 // that holds a copy of a count in its own line.
 using Small = Ring<std::uint64_t, 64>;
 using Large = Ring<Wide<2>, 64>;
+using Counted = Ring<std::uint64_t, 1024>;
 static_assert(sizeof(Small::ProducerPosition) == 16 && sizeof(Small::ConsumerPosition) == 16);
+static_assert(sizeof(Counted::ProducerPosition) == 16 && sizeof(Counted::ConsumerPosition) == 16);
 static_assert(sizeof(Large::ProducerPosition) == 16 && sizeof(Large::ConsumerPosition) == 24);
 
 // A position moves with its holder.  It does not copy, and it goes into no second ring.
@@ -84,6 +98,7 @@ inline constexpr bool only_moves =
     && !std::is_move_assignable_v<Position> && !std::is_default_constructible_v<Position>;
 static_assert(only_moves<Small::ProducerPosition> && only_moves<Small::ConsumerPosition>);
 static_assert(only_moves<Large::ProducerPosition> && only_moves<Large::ConsumerPosition>);
+static_assert(only_moves<Counted::ProducerPosition> && only_moves<Counted::ConsumerPosition>);
 static_assert(!std::is_move_constructible_v<Small> && !std::is_copy_constructible_v<Small>);
 
 // No static object holds the position with which a consumer pops, so no body of a visit

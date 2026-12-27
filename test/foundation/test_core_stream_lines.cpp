@@ -240,6 +240,111 @@ void test_an_item_and_its_line_meet_in_the_same_cells() {
     }
 }
 
+// Whether a counted span knows the room of the ring, or its first step looks at it.
+enum class Room : std::uint8_t {
+    unknown,
+    known,
+};
+
+// Takes each of free slots by the steps of a counted span, which stands behind count items and
+// before slot of line.  It meets the cells that a plain span over the same slots meets, and it
+// tells its line, its slot and its count before each step and after the last one.  It asks for a
+// look at the room at the end of a line, and before each slot of a line that is short.
+template <class T, class Lines>
+void expect_the_steps(Lines& lines, typename Lines::CountedSpan counted, typename Lines::LinePlace line,
+                      std::uint64_t slot, std::uint64_t free, std::uint64_t count, Room room) {
+    for (;; --free, ++slot, ++count) {
+        CRUCIBLE_TEST_ASSERT(kTest, counted.count() == count);
+        CRUCIBLE_TEST_ASSERT(kTest, counted.line() == line && counted.slot() == slot);
+        bool const is_short = slot + free < Lines::line_items;
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             counted.is_done() == (slot == Lines::line_items || is_short || room == Room::unknown));
+        if (free == 0) return;
+        if (slot == Lines::line_items) {
+            line = line.next();
+            slot = 0;
+        }
+        // The number goes in by the cell of the counted span, and it comes back by the cell of the
+        // plain one.
+        std::uint64_t written = 0;
+        for (auto const cell : counted.take_cell()) {
+            CRUCIBLE_TEST_ASSERT(kTest, counted.line_of_the_last_cell() == line);
+            lines.store_item(cell, item_of<T>(100 + slot));
+            ++written;
+        }
+        if (written == 0) lines.store_item(counted.take_cell_after_a_look(free), item_of<T>(100 + slot));
+        room = Room::known;
+        for (auto const cell : Lines::Span::over(line, slot, slot + 1).take_cell()) {
+            CRUCIBLE_TEST_ASSERT(kTest, number_of(lines.load_item(cell)) == 100 + slot);
+            lines.store_item(cell, item_of<T>(0));
+        }
+    }
+}
+
+// A counted span that opens before each slot of each line, behind start items, goes on into the
+// room that the ring has: through the rest of its line, and into the next two lines.
+template <class T, class Lines>
+void test_a_counted_span_goes_on_into_the_room(std::uint64_t start) {
+    Lines lines{};
+    for (std::size_t steps = 0; steps < kLines; ++steps) {
+        typename Lines::LinePlace const line = Lines::line_of(steps * Lines::line_items);
+        for (std::uint64_t slot = 1; slot <= Lines::line_items; ++slot) {
+            for (std::uint64_t free = 0; free <= 2 * Lines::line_items + 1; ++free) {
+                expect_the_steps<T>(lines, Lines::CountedSpan::behind(line, slot, start), line, slot, free, start,
+                                    Room::unknown);
+            }
+        }
+    }
+}
+
+// A batch wrote items with no step.  The span goes behind them, and it takes the rest of the line
+// when the ring has room for it.  The copy that it came from stays where it was.
+template <class T, class Lines>
+void test_a_counted_span_goes_behind_a_batch(std::uint64_t start) {
+    Lines lines{};
+    typename Lines::LinePlace const from = Lines::line_of(0);
+    for (std::size_t steps = 0; steps < kLines; ++steps) {
+        typename Lines::LinePlace const line = Lines::line_of(steps * Lines::line_items);
+        for (std::uint64_t slot = 1; slot <= Lines::line_items; ++slot) {
+            for (std::uint64_t free = 0; free <= Lines::line_items + 1; ++free) {
+                std::uint64_t const items = 1 + steps * Lines::line_items + slot;
+                typename Lines::CountedSpan const own = Lines::CountedSpan::behind(from, 1, start);
+                typename Lines::CountedSpan working = own;
+                working.go_behind(line, slot, items, free);
+                expect_the_steps<T>(lines, working, line, slot, free, start + items, Room::known);
+                expect_the_steps<T>(lines, own, from, 1, 0, start, Room::unknown);
+            }
+        }
+    }
+}
+
+// A slot outside a line, a start at the limit of the count, and a step after a look that a span does
+// not need or that found no room each end the process.
+void test_a_counted_span_refuses_wrong_numbers() {
+    using Lines = core::StreamLines<std::uint64_t, kLines, CountPlace::in_the_line>;
+    using Counted = Lines::CountedSpan;
+    ::fixy::check::expect_dies(
+        kTest, [] noexcept { static_cast<void>(Counted::behind(Lines::line_of(0), Lines::line_items + 1, 40)); },
+        ::fixy::TextView{"slot <= line_items"});
+    ::fixy::check::expect_dies(
+        kTest, [] noexcept { static_cast<void>(Counted::behind(Lines::line_of(0), 0, 40)); },
+        ::fixy::TextView{"slot >= 1"});
+    ::fixy::check::expect_dies(
+        kTest, [] noexcept { static_cast<void>(Counted::behind(Lines::line_of(0), 1, Counted::start_limit)); },
+        ::fixy::TextView{"count < start_limit"});
+    ::fixy::check::expect_dies(
+        kTest,
+        [] noexcept {
+            Counted span = Counted::behind(Lines::line_of(0), 1, 40);
+            static_cast<void>(span.take_cell_after_a_look(Lines::line_items));
+            static_cast<void>(span.take_cell_after_a_look(Lines::line_items));
+        },
+        ::fixy::TextView{"is_done()"});
+    ::fixy::check::expect_dies(
+        kTest, [] noexcept { static_cast<void>(Counted::behind(Lines::line_of(0), 1, 40).take_cell_after_a_look(0)); },
+        ::fixy::TextView{"free >= 1"});
+}
+
 // The doors that take the cache lines of a line change no item and no count.
 template <class T, class Lines, CountPlace Where>
 void test_the_takes_change_no_item() {
@@ -297,6 +402,17 @@ void test_lines() {
     using Lines = core::StreamLines<T, kLines, Where>;
     test_a_walk_meets_each_line_one_time<Lines>();
     test_a_span_tells_its_line_and_its_slot<Lines>();
+    if constexpr (Where == CountPlace::in_the_line) {
+        auto const test_from = [](std::uint64_t start) {
+            test_a_counted_span_goes_on_into_the_room<T, Lines>(start);
+            test_a_counted_span_goes_behind_a_batch<T, Lines>(start);
+        };
+        // The count of the first items is less than the place of a cell, so the base wraps there.
+        test_from(0);
+        test_from(Lines::line_items);
+        test_from((std::uint64_t{1} << 32) - 2);
+        test_from(Lines::CountedSpan::start_limit - 1);
+    }
     test_each_door_reads_what_a_store_wrote<T, Lines>();
     test_an_item_and_its_line_meet_in_the_same_cells<T, Lines, Where>();
     test_a_line_shows_the_published_count<Lines, Where>();
@@ -312,5 +428,6 @@ int main() {
     test_lines<Pair, CountPlace::in_its_own_line>();
     test_lines<Triple, CountPlace::in_its_own_line>();
     test_lines<Five, CountPlace::in_its_own_line>();
+    test_a_counted_span_refuses_wrong_numbers();
     return 0;
 }

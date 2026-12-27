@@ -306,6 +306,121 @@ public:
         }
     };
 
+    // The slots of one line that a producer can use, with the count of its items, in two numbers.
+    // A step changes the cursor alone, so a position in memory takes one store for each item and
+    // not two.  The places are counts of items and not of bytes, so the count of the items is one
+    // add away: base_ + cursor_.  The store of an item asks the other core for the line, and the
+    // count goes into that line after it.  So the place is ready first, and the count follows.
+    //
+    // End of the span
+    //   A span reaches to the end of its line, so a cursor behind the last slot tells alone that
+    //   the span is done.  A line for which the ring has less room is short.  It gives its slots
+    //   one at a time, and the side looks at the room before each of them.  The cursor of a short
+    //   line holds its place in the high half and the slot behind a line in the low half.  So one
+    //   test with a constant sends each step to that look when it needs one.
+    class CountedSpan final {
+        // The bytes of the count lie behind the items.  So the cursor stays inside its line, also
+        // behind the last slot, and it tells the line alone.
+        static_assert(Where == CountPlace::in_the_line, "CountedSpan: only a line with its count in it has a byte "
+                                                        "behind its last item");
+        static_assert(line_bytes_ % sizeof(T) == 0, "CountedSpan: the bytes of a line are those of whole items");
+        // The items that fill the bytes of a line, with the bytes of its count.
+        static constexpr std::uint64_t pitch_ = line_bytes_ / sizeof(T);
+
+        // The place of the next cell, in items from the first line in memory, or the cursor of a
+        // short line (the end of the span).
+        std::uint64_t cursor_ = line_items;
+        // The count of the items before the next one, less the cursor.  It is less than zero while
+        // the ring has few items behind it.
+        //
+        // GCC joins the two stores of a move into one vector store when both numbers have one type.
+        // The base then goes through a vector register at each step of a session, and a loop of
+        // steps on one thread takes 1.7 times as long.  So the signed type of the base is a part of
+        // the speed.
+        std::int64_t base_ = 0;
+        [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+        constexpr CountedSpan(std::uint64_t cursor, std::int64_t base) noexcept : cursor_{cursor}, base_{base} {}
+        friend class StreamLines;
+
+        // The span behind count items, whose last one lies before slot of line.  The ring has free
+        // slots after it.  slot is at least one, so the place of a short line is never zero.
+        [[nodiscard, gnu::always_inline]] static constexpr CountedSpan
+        behind_(LinePlace line, std::uint64_t slot, std::uint64_t free, std::uint64_t count) noexcept {
+            CRUCIBLE_PRE(slot >= 1 && slot <= line_items);
+            std::uint64_t const place = line.bytes_ / sizeof(T) + slot;
+            std::uint64_t const cursor = slot + free < line_items ? place << 32 | line_items : place;
+            return CountedSpan{cursor, static_cast<std::int64_t>(count - cursor)};
+        }
+        // The place of the next cell, also of a short line.  The lines take less than 4 GB, so a
+        // place fits into 32 bits.
+        [[nodiscard, gnu::always_inline]] constexpr std::uint64_t place_() const noexcept {
+            std::uint64_t const waiting = cursor_ >> 32;
+            return waiting != 0 ? waiting : cursor_;
+        }
+
+    public:
+        // The count of the items at which a span can start is below this limit.  So no
+        // sequence of steps wraps the count.
+        static constexpr std::uint64_t start_limit = std::uint64_t{1} << 62;
+
+        // The span of a producer that opens behind count items.  The last one lies before slot of
+        // line.  The span is done, so the first step looks at the room.
+        [[nodiscard, gnu::always_inline]] static constexpr CountedSpan behind(LinePlace line, std::uint64_t slot,
+                                                                              std::uint64_t count) noexcept {
+            CRUCIBLE_FATAL_INVARIANT(count < start_limit);
+            return behind_(line, slot, 0, count);
+        }
+
+        // The items before the next one.
+        [[nodiscard, gnu::always_inline]] constexpr std::uint64_t count() const noexcept {
+            return static_cast<std::uint64_t>(base_) + cursor_;
+        }
+        // True when the next step needs a look at the room.
+        [[nodiscard, gnu::always_inline]] constexpr bool is_done() const noexcept {
+            return cursor_ % pitch_ == line_items;
+        }
+        // The cell of the next item, with the step to the one after it, or no cell for a span that
+        // is done.
+        [[nodiscard, gnu::always_inline]] constexpr Option<CellPlace> take_cell() noexcept {
+            if (is_done()) return none;
+            CellPlace const cell{cursor_ * sizeof(T)};
+            ++cursor_;
+            return Option<CellPlace>::some(cell);
+        }
+        // The line of the cell that the last take_cell gave.
+        [[nodiscard, gnu::always_inline]] constexpr LinePlace line_of_the_last_cell() const noexcept {
+            return LinePlace{cursor_ / pitch_ * pitch_ * sizeof(T)};
+        }
+        // The same step for a span that is done, after a look that found free slots in the ring, at
+        // least one: the first cell of the next line, or the next cell of a short line.
+        [[nodiscard, gnu::always_inline]] constexpr CellPlace take_cell_after_a_look(std::uint64_t free) noexcept {
+            CRUCIBLE_PRE(is_done() && free >= 1);
+            bool const is_at_line_end = slot() == line_items;
+            LinePlace const at = is_at_line_end ? line().next() : line();
+            std::uint64_t const first = is_at_line_end ? 0 : slot();
+            *this = behind_(at, first + 1, free - 1, count() + 1);
+            return CellPlace{at.bytes_ + first * sizeof(T)};
+        }
+        // Goes behind items more, which the producer wrote with no step.  The last one of them
+        // lies before slot of line, and the ring has free slots after it.
+        [[gnu::always_inline]] constexpr void go_behind(LinePlace line, std::uint64_t slot, std::uint64_t items,
+                                                        std::uint64_t free) noexcept {
+            *this = behind_(line, slot, free, count() + items);
+        }
+        // The same span, for a move of a side that must load the cursor by itself
+        // (take_word_alone of foundation/core/RingCells.h).
+        [[nodiscard, gnu::always_inline]] constexpr CountedSpan loaded_alone() const noexcept {
+            return CountedSpan{detail::take_word_alone(cursor_), base_};
+        }
+
+        // The line of the span.
+        [[nodiscard, gnu::always_inline]] constexpr LinePlace line() const noexcept {
+            return LinePlace{place_() / pitch_ * pitch_ * sizeof(T)};
+        }
+        // The slot of the next item in that line, from one to line_items.
+        [[nodiscard, gnu::always_inline]] constexpr std::uint64_t slot() const noexcept { return place_() % pitch_; }
+    };
+
     StreamLines() noexcept = default;
 
     // The line of the item that comes after count items of the ring.  The count

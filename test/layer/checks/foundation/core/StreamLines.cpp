@@ -58,6 +58,12 @@ static_assert(!std::is_constructible_v<Lines::CellPlace, std::uint32_t>
               && !std::is_constructible_v<Lines::Span, std::uint64_t>);
 static_assert(!std::is_default_constructible_v<Lines::CellPlace> && !std::is_default_constructible_v<Lines::LinePlace>
               && !std::is_default_constructible_v<Lines::Span>);
+// A counted span has the same doors in two words.
+static_assert(sizeof(Lines::CountedSpan) == 2 * sizeof(std::uint64_t)
+              && std::is_trivially_copy_constructible_v<Lines::CountedSpan>
+              && std::is_trivially_destructible_v<Lines::CountedSpan>);
+static_assert(!std::is_trivially_copyable_v<Lines::CountedSpan> && !std::is_default_constructible_v<Lines::CountedSpan>
+              && !std::is_constructible_v<Lines::CountedSpan, std::uint64_t, std::int64_t>);
 
 // The next line lies at the address before, and the walk returns to its first line.
 constexpr bool walks_each_line_once() {

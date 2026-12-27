@@ -26,8 +26,8 @@
 //
 // Positions
 //   The position of a side lives in the end that holds the side, as in SpscRing.
-//   A session moves it at each step, so it is small.  The producer holds the span
-//   of its cursor and the count of its items.  The consumer holds its span, and
+//   A session moves it at each step, so it is small.  The producer holds its span
+//   and the count of its items (the stores of a push).  The consumer holds its span, and
 //   the count of the items before its line with its flags in one word.  With a
 //   count in its own line, the consumer also holds a copy of that count.  The line
 //   of a side follows from its span.  So a side that finished a line stays at the
@@ -67,18 +67,19 @@
 //   stream.
 //
 // Rate
-//   Single pushes of 8 bytes go at 650 M items/s with single pops and at 610 with visits,
+//   Single pushes of 8 bytes go at 630 M items/s with single pops and at 615 with visits,
 //   between two cores of one L3 group of an EPYC 9754 with 1024 cells.  That is the rate at each
 //   place of the ring in memory.  The SpscRing gives about 215 with pops and 120 to 150 with
 //   visits there.  Pushes of 16 items with single pops go at 752 against 453, and batches of 16
 //   items at 965 against 590 to 750.  Pushes of 64 items with visits go at 1880 to 1920.
 //
-//   The 650 of the single pushes is the best case, and 324 is the honest number for ordinary
-//   code.  The best case needs two things, which each cost about half of it or more:
+//   The 630 of the single pushes is the best case, and 430 is the honest number for ordinary
+//   code.  The best case needs two things:
 //     - The position of the producer stays in registers.  Ordinary code reaches the end of a
 //       channel through a reference.  When the compiler does not see through it, each push
-//       loads and stores the position, and bench_thread_scaling gives 324 that way.  The place
-//       of the position of the consumer changes 1 % or less there.
+//       loads and stores the position (the stores of a push).  Single pushes then go at 430 with
+//       single pops and at 415 to 420 with visits.  A function that pushes one item for each call
+//       gives 247.  The place of the position of the consumer changes 1 % or less there.
 //     - The cells take at most 16 KB or little more.  With 4096 cells a single push gives 240,
 //       and 120 with its position in memory.
 //
@@ -186,6 +187,50 @@
 //   cells and the positions in memory, batches of 16 go at 1.4 times the rate when the consumer
 //   throws its items away, and at 0.86 of it when it does one multiply for each item.
 //
+// Stores of a push
+//   On x86-64 the stores of a core leave it in their order.  The store of an item waits for its
+//   line, and each later store waits behind it in a queue of fixed size.  So the count of the
+//   stores of one push sets the rate of a stream of single pushes there.  No row measures it on
+//   aarch64, where one store can pass another.  A position in the frame of a loop stays in
+//   registers and stores nothing.  A position in memory takes two stores for each item: the
+//   cursor of its span and the count of the items.
+//
+//   For items of 8 bytes in 512 cells or more, and up to 32 KB of lines, a push steps the cursor
+//   alone, and the count follows from its place (CountedSpan of foundation/core/StreamLines.h).
+//   The store of an item asks the other core for the line, and the count goes into the same line
+//   after it.  So a push needs the place first, and the count can follow from it.
+//
+//   Rate against a push that steps both, between two cores of one L3 group of an EPYC 9754:
+//     - Loop with the position in memory: 1.14 to 1.28 times with 512 and 1024 cells, and 1.08
+//       to 1.17 times with 2048 and 3584.
+//     - Function that pushes one item for each call: 1.19 to 1.20 times.
+//     - Typed session: 1.03 to 1.05 times in a loop, and 1.07 to 1.11 times when each send is a
+//       call.
+//     - Loop with the position in registers: 0.93 to 1.00 times.
+//     - Consumer with four multiplies for each item: level.
+//     - Pushes of 16 and of 64 items: level, but 0.95 to 0.98 times in some rows with 512 and with
+//       3584 cells.
+//   Between two L3 groups, the loop with the position in memory goes at 1.05 to 1.10 times the
+//   rate with 512 and 1024 cells.  The loop in registers with 2048 cells and single pops goes at
+//   0.92 to 0.94 times it.
+//
+//   The mean trip of an item by single pops is level, as an average over twelve kinds of a trip.
+//   By visits with the positions in memory it is 0.7 to 1.4 % longer.
+//
+//   Two things make the loop in registers slower.  It has 14 instructions for each item and not
+//   13, because the count is a sum of two numbers.  And a full ring of 2048 cells ends in a line
+//   with 4 free slots.  Such a short line takes a look at the room for each slot.
+//
+//   One thread that fills a ring by single pushes and drains it by single pops needs 0.11 to
+//   0.18 ns more for each item with the positions in registers, and at most 0.15 ns more in
+//   memory.  A session in a loop needs 0.4 to 0.5 ns more there, and no measure shows the cause.
+//   A session with one call for each send needs 0.4 to 0.8 ns less, and a mix of batches and
+//   single pushes 0.1 to 0.3 ns less.
+//
+//   Each other ring steps both words.  With 64 to 384 cells a push with one store less gives up to
+//   1.39 times the rate with the positions in memory.  But visits of single pushes with the
+//   positions in registers lose 4 to 10 % when the consumer only adds its items up.
+//
 // Visit in place
 //   A visit lends the oldest items to a body in their cells, with no copy, and
 //   publishes the tail after the last body.  It calls the body one time for each
@@ -263,14 +308,17 @@ inline constexpr std::size_t first_cache_bytes = 32 * 1024;
 // The bytes of the second one, 1 MB there.
 inline constexpr std::size_t second_cache_bytes = 1024 * 1024;
 // The least and the most bytes of lines of a ring whose consumer takes them: an eighth more than
-// the first cache, and three quarters of the second one.  The model checker holds at most 64
-// atomic locations, and each byte that a take stores is one.  So the least bytes are 1 KB there
-// (CRUCIBLE_SPIN_PAUSE of foundation/Platform.h names the tests that define
+// the first cache, and three quarters of the second one.  And the least cells of a ring whose push
+// steps its cursor alone (the stores of a push).  The model checker holds at most 64 atomic
+// locations, and each byte that a take stores is one.  So its rings are small, and both limits
+// are low there (CRUCIBLE_SPIN_PAUSE of foundation/Platform.h names the tests that define
 // CRUCIBLE_MODEL_CHECK).
 #if defined(CRUCIBLE_MODEL_CHECK)
 inline constexpr std::size_t least_taken_bytes = 1024;
+inline constexpr std::size_t least_counted_cells = 1;
 #else
 inline constexpr std::size_t least_taken_bytes = first_cache_bytes + first_cache_bytes / 8;
+inline constexpr std::size_t least_counted_cells = 512;
 #endif
 inline constexpr std::size_t most_taken_bytes = second_cache_bytes / 4 * 3;
 
@@ -333,6 +381,12 @@ public:
     static constexpr bool is_visited_line_taken =
         is_popped_line_taken && (sizeof(T) == 24 || lap_bytes_ <= 4 * detail::first_cache_bytes);
 
+    // Whether a push steps the cursor of its span alone, and the count of the items follows from
+    // it (the stores of a push).
+    static constexpr bool is_cursor_stepped_alone = sizeof(T) == 8 && is_count_in_line_
+                                                 && Capacity >= detail::least_counted_cells
+                                                 && lap_bytes_ <= detail::first_cache_bytes;
+
 private:
     // Whether a visit takes its lines by one call after its last body.  Another visit that takes
     // its lines takes each one behind the body that ends it (take_visited_line_).
@@ -343,14 +397,61 @@ private:
     // line, and a store into its last item takes it.  No earlier tail gave that item back.
     static constexpr bool is_tail_flagged_ = is_popped_line_taken && !is_count_in_line_;
 
+    // The slots of a producer whose push steps the cursor and the count, each in a word of its
+    // own.  It has the doors of a CountedSpan (foundation/core/StreamLines.h) that a batch needs.
+    struct SteppedSpan final {
+        Span span = Span::over(Lines::line_of(0), 0, 1);
+        Head head = ::fixy::mint_wide_monotonic<Capacity>();
+
+        [[nodiscard]] static SteppedSpan behind(LinePlace line, std::uint64_t slot, std::uint64_t count) noexcept {
+            auto const start = ::fixy::WideStart::check_below_limit(count);
+            return SteppedSpan{.span = Span::over(line, slot, slot),
+                               .head = ::fixy::mint_wide_monotonic<Capacity>(start)};
+        }
+        [[nodiscard, gnu::always_inline]] std::uint64_t count() const noexcept { return head.get(); }
+        [[nodiscard, gnu::always_inline]] bool is_done() const noexcept { return span.is_done(); }
+        [[nodiscard, gnu::always_inline]] LinePlace line() const noexcept { return span.line(); }
+        [[nodiscard, gnu::always_inline]] std::uint64_t slot() const noexcept { return span.slot(); }
+        [[nodiscard, gnu::always_inline]] ::foundation::core::Option<CellPlace> take_cell() noexcept {
+            ::foundation::core::Option<CellPlace> const cell = span.take_cell();
+            if (cell.is_some()) head.bump();
+            return cell;
+        }
+        [[gnu::always_inline]] void go_on(std::uint64_t free) noexcept {
+            LinePlace line = span.line();
+            std::uint64_t slot = span.slot();
+            if (slot == line_items_) [[likely]] {
+                line = line.next();
+                slot = 0;
+            }
+            // Room for the whole line: the end of the span is a constant (the overlap).
+            if (free >= line_items_ - slot) [[likely]] {
+                span = Span::over(line, slot, line_items_);
+            } else {
+                span = Span::over(line, slot, slot + free);
+            }
+        }
+        // This span takes no slot after the items.  The next push looks at the room.
+        [[gnu::always_inline]] void go_behind(LinePlace line, std::uint64_t slot, std::uint64_t items,
+                                              std::uint64_t /*free*/) noexcept {
+            head.advance(::fixy::WideStep<Capacity>::check_within_bound(items));
+            span = Span::over(line, slot, slot);
+        }
+        [[nodiscard, gnu::always_inline]] SteppedSpan loaded_alone() const noexcept {
+            return SteppedSpan{.span = span.loaded_alone(), .head = head};
+        }
+    };
+    using ProducerSpan = std::conditional_t<is_cursor_stepped_alone, typename Lines::CountedSpan, SteppedSpan>;
+
 public:
     // The position of the one producer (the positions).
     class [[nodiscard]][[= ::foundation::transfer::not_shareable{}]] ProducerPosition final {
-        Span span_ = Span::over(Lines::line_of(0), 0, 1);
-        Head head_ = ::fixy::mint_wide_monotonic<Capacity>();
+        ProducerSpan span_ = ProducerSpan::behind(Lines::line_of(0), line_items_, line_items_);
 
-        ProducerPosition(Span span, std::uint64_t head) noexcept
-            : span_{span}, head_{::fixy::mint_wide_monotonic<Capacity>(::fixy::WideStart::check_below_limit(head))} {}
+        // The position behind count items.  The last one lies before slot of line, and the first
+        // push looks at the room.
+        ProducerPosition(LinePlace line, std::uint64_t slot, std::uint64_t count) noexcept
+            : span_{ProducerSpan::behind(line, slot, count)} {}
         friend class StreamRing;
 
     public:
@@ -359,9 +460,9 @@ public:
         ProducerPosition&
         operator=(ProducerPosition const&) = delete("a ring has one producer, and a copy of its position is a second");
         // A send of a session moves the position before it pushes, and the send
-        // before stored each of the two words by itself.  So the move loads them
-        // one by one (take_word_alone of foundation/core/RingCells.h).
-        ProducerPosition(ProducerPosition&& from) noexcept : span_{from.span_.loaded_alone()}, head_{from.head_} {}
+        // before stored each word that it changed by itself.  So the move loads the
+        // words one by one (take_word_alone of foundation/core/RingCells.h).
+        ProducerPosition(ProducerPosition&& from) noexcept : span_{from.span_.loaded_alone()} {}
         ProducerPosition& operator=(ProducerPosition&&) = delete("a position belongs to one ring for its life");
         ~ProducerPosition() = default;
     };
@@ -432,7 +533,7 @@ public:
         cached_tail_.store(tail);
         std::uint64_t const head = count_from_(tail);
         Spot const spot = spot_of_(head);
-        return ProducerPosition{Span::over(spot.line, spot.slot, spot.slot), head};
+        return ProducerPosition{spot.line, spot.slot, head};
     }
 
     // The position of a consumer that opens.  The consumer before it published its
@@ -456,14 +557,26 @@ public:
     [[nodiscard]] CRUCIBLE_HOT bool try_push_proven(producer_proof const& /*proof*/, ProducerPosition& own,
                                                     T const& item) noexcept {
         if (own.span_.is_done()) {
-            if (!refill_producer_(own)) return false;
+            if constexpr (is_cursor_stepped_alone) {
+                return push_after_a_look_(own, item);
+            } else {
+                if (!refill_producer_(own)) return false;
+            }
         }
         // A refill that gives true leaves a free slot in the span.
         for (CellPlace const cell : own.span_.take_cell()) {
-            std::uint64_t const count = own.head_.get() + 1;
-            own.head_.bump();
-            lines_.store_item(cell, item);
-            lines_.publish(cell, count);
+            // The span counts this item already.
+            std::uint64_t const count = own.span_.count();
+            if constexpr (is_cursor_stepped_alone) {
+                // The line comes from the cursor behind the item.  With the line of the cell, the two
+                // addresses share a shift, and the store of the item waits for it.
+                LinePlace const line = own.span_.line_of_the_last_cell();
+                lines_.store_item(cell, item);
+                lines_.publish(line, count);
+            } else {
+                lines_.store_item(cell, item);
+                lines_.publish(cell, count);
+            }
             return true;
         }
         return false;
@@ -737,28 +850,45 @@ private:
         }
     }
 
+    // The free slots of the ring behind head items, for the producer.  It reads the tail again
+    // only when its copy shows no free slot.
+    [[nodiscard, gnu::always_inline]] std::uint64_t free_slots_(std::uint64_t head) noexcept {
+        std::uint64_t const free = room_ - (head - cached_tail_.load());
+        if (free == 0) [[unlikely]]
+            return room_ - (head - load_tail_());
+        return free;
+    }
+
     // A new span for the producer whose span is done, or false when the ring is full.
-    [[nodiscard, gnu::always_inline]] bool refill_producer_(ProducerPosition& own) noexcept {
-        std::uint64_t const head = own.head_.get();
-        std::uint64_t free = room_ - (head - cached_tail_.load());
-        if (free == 0) [[unlikely]] {
-            free = room_ - (head - load_tail_());
-            if (free == 0) return false;
-        }
-        LinePlace line = own.span_.line();
-        std::uint64_t slot = own.span_.slot();
-        if (slot == line_items_) [[likely]] {
-            line = line.next();
-            slot = 0;
-        }
-        // Room for the whole line: the end of the span is a constant (the overlap).
-        if (free >= line_items_ - slot) [[likely]] {
-            own.span_ = Span::over(line, slot, line_items_);
-        } else {
-            own.span_ = Span::over(line, slot, slot + free);
-        }
+    [[nodiscard, gnu::always_inline]] bool refill_producer_(ProducerPosition& own) noexcept
+        requires(!is_cursor_stepped_alone)
+    {
+        std::uint64_t const free = free_slots_(own.span_.count());
+        if (free == 0) return false;
+        own.span_.go_on(free);
         return true;
     }
+
+    // The push of a producer whose span is done, with a look at the room.  It has the stores of a
+    // push in its own code.  So no register that lives across its call comes back into the short
+    // path of a push, and a function that pushes one item saves none there.
+    [[nodiscard, gnu::always_inline]] bool push_after_a_look_(ProducerPosition& own, T const& item) noexcept
+        requires is_cursor_stepped_alone
+    {
+        ProducerSpan span = own.span_;
+        std::uint64_t const free = free_slots_(span.count());
+        if (free == 0) return false;
+        CellPlace const cell = span.take_cell_after_a_look(free);
+        own.span_ = span;
+        lines_.store_item(cell, item);
+        lines_.publish(cell, span.count());
+        return true;
+    }
+
+    // The span on which a batch of the producer works.  A span that steps its cursor alone is a
+    // copy: it stays in registers across the look at the tail and the stores of the items, so the
+    // batch does not load the position again.
+    using WorkingSpan = std::conditional_t<is_cursor_stepped_alone, ProducerSpan, ProducerSpan&>;
 
     // A new span for the consumer whose span is done, or false when the ring is empty.
     [[nodiscard, gnu::always_inline]] bool refill_consumer_(ConsumerPosition& own) noexcept {
@@ -978,7 +1108,8 @@ private:
     // The body of the batch push.
     [[nodiscard, gnu::always_inline]] std::size_t push_batch_(ProducerPosition& own,
                                                               ::foundation::core::View<T const> items) noexcept {
-        std::uint64_t const head = own.head_.get();
+        WorkingSpan span = own.span_;
+        std::uint64_t const head = span.count();
         std::uint64_t free = room_ - (head - cached_tail_.load());
         if (free < items.size()) [[unlikely]] {
             free = room_ - (head - load_tail_());
@@ -988,8 +1119,8 @@ private:
         if (count == 0) [[unlikely]]
             return 0;
 
-        LinePlace line = own.span_.line();
-        std::uint64_t slot = own.span_.slot();
+        LinePlace line = span.line();
+        std::uint64_t slot = span.slot();
         std::size_t done = 0;
         auto const publish_line = [&] [[gnu::always_inline]] () noexcept {
             if constexpr (is_count_in_line_) lines_.publish(line, head + done);
@@ -1019,8 +1150,8 @@ private:
             publish_line();
         }
         if constexpr (!is_count_in_line_) lines_.publish(line, head + count);
-        own.head_.advance(::fixy::WideStep<Capacity>::check_within_bound(count));
-        own.span_ = Span::over(line, slot, slot);
+        span.go_behind(line, slot, count, free - count);
+        if constexpr (is_cursor_stepped_alone) own.span_ = span;
         return count;
     }
 

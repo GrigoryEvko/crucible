@@ -104,6 +104,9 @@ static_assert(TakesCountedLines::is_popped_line_taken && TakesCountedLines::is_v
 using OneWord = Ring<1, 1, CountPlace::in_the_line>;
 using SevenWords = Ring<1, 7, CountPlace::in_the_line>;
 static_assert(OneWord::line_items == 7 && OneWord::most_items == 8 && SevenWords::most_items == 14);
+// Outside a model check no push of so small a ring steps its cursor alone (least_counted_cells of
+// fixy/concurrent/StreamRing.h).
+static_assert(OneWord::is_cursor_stepped_alone && SevenWords::is_cursor_stepped_alone);
 using ManyLines = Ring<7, 8, CountPlace::in_the_line>;
 using ManyLinesCountApart = Ring<8, 8, CountPlace::in_its_own_line>;
 static_assert(ManyLines::line_items == 1 && ManyLinesCountApart::line_items == 1 && ManyLines::visit_bound == 2);
