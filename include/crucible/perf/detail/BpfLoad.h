@@ -38,7 +38,9 @@
 //
 // A LoadedObject owns the maps and the programs, and its end closes them.  It
 // keeps the type records of its maps beside them, so typed_map compares each
-// map with the records of its own object.
+// map with the records of its own object.  It keeps no model: the Views of a
+// model borrow the bytes of the object, and each part of a LoadedObject holds
+// the name and the numbers that a reader needs after the load.
 
 #include <crucible/perf/detail/BpfModel.h>
 
@@ -180,16 +182,25 @@ enum class MapLookupRefusal : std::uint8_t {
     type_differs,
 };
 
-// A program of a loaded object: its place in the model and its handle.
+// A map of a loaded object: its name and its handle.
+struct LoadedMap final {
+    ModelName name{};
+    ::fixy::bpf::UntypedMap handle;
+};
+
+// A program of a loaded object: its place in the model, its name, its type and
+// its handle.
 struct LoadedProgram final {
     ProgramPlace place{0};
+    ModelName name{};
+    ::fixy::bpf::ProgramType type = ::fixy::bpf::ProgramType::syscall;
     ::fixy::bpf::ProgramHandle handle{};
 };
 
 // The maps of a model in the kernel, in the order of the model, and the programs
 // that a load made.
 struct LoadedParts final {
-    ::fixy::SegmentList<::fixy::bpf::UntypedMap> maps{};
+    ::fixy::SegmentList<LoadedMap> maps{};
     ::fixy::SegmentList<LoadedProgram> programs{};
 };
 
@@ -203,8 +214,9 @@ public:
     LoadedObject& operator=(LoadedObject const&) = delete("one owner closes the maps and the programs of an object");
     ~LoadedObject() = default;
 
-    [[nodiscard]] ObjectModel const& model() const& noexcept { return model_; }
-    void model() const&& = delete("the model of a temporary object ends at the end of the full expression");
+    // The maps, in the order of the model.
+    [[nodiscard]] ::fixy::SegmentList<LoadedMap> const& maps() const& noexcept { return parts_.maps; }
+    void maps() const&& = delete("the maps of a temporary object end at the end of the full expression");
 
     // The programs that the load made, in the order of the model.
     [[nodiscard]] ::fixy::SegmentList<LoadedProgram> const& programs() const& noexcept { return parts_.programs; }
@@ -224,8 +236,8 @@ public:
     [[nodiscard]] ::fixy::Result<::fixy::bpf::MapRef<Key, Value, ::fixy::bpf::map_rights>, MapLookupRefusal>
     typed_map(::fixy::TextView name) const& noexcept {
         CRUCIBLE_LET_ELSE(place, place_of_map_(name), ::fixy::err(MapLookupRefusal::absent));
-        ::fixy::bpf::UntypedMap const& found = *parts_.maps.get(place.raw()).expect("each map of the model is loaded");
-        return ::fixy::bpf::mint_typed_bpf_map_ref<Key, Value>(found, model_.types)
+        LoadedMap const& found = *parts_.maps.get(place.raw()).expect("the place names a loaded map");
+        return ::fixy::bpf::mint_typed_bpf_map_ref<Key, Value>(found.handle, types_)
             .map_err([](::fixy::bpf::MapTypeRefusal) noexcept { return MapLookupRefusal::type_differs; });
     }
     template <class Key, class Value>
@@ -235,12 +247,13 @@ public:
 private:
     friend class LoadedObjectDoor;
 
-    LoadedObject(ObjectModel model, LoadedParts parts) noexcept : model_{std::move(model)}, parts_{std::move(parts)} {}
+    LoadedObject(::fixy::btf::TypeRecords types, LoadedParts parts) noexcept
+        : types_{std::move(types)}, parts_{std::move(parts)} {}
 
-    // The place of the map of name in the model.
+    // The place of the map of name in the maps.
     [[nodiscard]] ::fixy::Option<MapPlace> place_of_map_(::fixy::TextView name) const noexcept;
 
-    ObjectModel model_;
+    ::fixy::btf::TypeRecords types_;
     LoadedParts parts_{};
 };
 
@@ -328,7 +341,8 @@ load_program(Ctx const& ctx, ::foundation::effects::Alloc alloc, ObjectModel con
                                  .error = refusal.error,
                                  .place = place.raw()};
     }));
-    return LoadedProgram{.place = place, .handle = std::move(held).consume()};
+    return LoadedProgram{
+        .place = place, .name = program.name, .type = program.type, .handle = std::move(held).consume()};
 }
 
 // The door to the constructor of a LoadedObject.  No object of it exists.  Its
@@ -340,8 +354,8 @@ class LoadedObjectDoor final : ::foundation::NoObject<LoadedObjectDoor> {
                             KernelRecords const& kernel, ObjectLoadOptions const& options, Wants wants,
                             LoadText<Capacity>& text) noexcept -> ::fixy::Result<LoadedObject, ObjectLoadRefusal>;
 
-    [[nodiscard]] static LoadedObject make_(ObjectModel model, LoadedParts parts) noexcept {
-        return LoadedObject{std::move(model), std::move(parts)};
+    [[nodiscard]] static LoadedObject make_(::fixy::btf::TypeRecords types, LoadedParts parts) noexcept {
+        return LoadedObject{std::move(types), std::move(parts)};
     }
 };
 
@@ -373,7 +387,7 @@ load_parts(Ctx const& ctx, ::foundation::effects::Alloc alloc, ObjectModel const
         if (borrows.append(made.ref()).is_err()) {
             return ::fixy::err(ObjectLoadRefusal{.step = LoadStep::map, .error = Errno::e2big, .place = place});
         }
-        parts.maps.append(alloc, std::move(made));
+        parts.maps.append(alloc, LoadedMap{.name = map.name, .handle = std::move(made)});
         ++place;
     }
 
@@ -399,13 +413,13 @@ load_parts(Ctx const& ctx, ::foundation::effects::Alloc alloc, ObjectModel const
 }
 
 // Loads model into the kernel with load_parts, and gives the object that owns
-// the model and the parts.  A refused load writes the name of the place that
+// the type records of the model and the parts.  A refused load writes the name of the place that
 // failed and the log into text.  Records that did not read give the step
 // kernel_records before the first call of the kernel.
 //
-// The object holds no borrow of the kernel records.  The match of the records
-// gives only the parts, whose handles and numbers can hold no borrow, and the
-// model with its Views of the bytecode joins them outside the match.
+// The object holds no borrow of the kernel records and none of the bytes of
+// the model.  The match of the records gives only the parts, whose names,
+// handles and numbers can hold no borrow, and the model ends with the load.
 template <::foundation::effects::IsCtx Ctx, std::size_t Capacity, class Wants>
     requires ::fixy::bpf::CtxFitsBpfLoad<Ctx, Capacity>
 [[nodiscard]] auto load_object(Ctx const& ctx, ::foundation::effects::Alloc alloc, ObjectModel model,
@@ -426,7 +440,7 @@ template <::foundation::effects::IsCtx Ctx, std::size_t Capacity, class Wants>
         text.place = name_refused_place(model, refusal);
         return refusal;
     }));
-    return LoadedObjectDoor::make_(std::move(model), std::move(parts));
+    return LoadedObjectDoor::make_(std::move(model.types), std::move(parts));
 }
 
 }  // namespace crucible::perf::detail

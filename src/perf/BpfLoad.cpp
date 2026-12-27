@@ -305,7 +305,7 @@ void report_refusal_(::fixy::TextView name, ObjectLoadRefusal refusal, ::fixy::T
 
 ::fixy::Option<MapPlace> LoadedObject::place_of_map_(::fixy::TextView name) const noexcept {
     std::uint32_t place = 0;
-    for (ObjectMap const& map : model_.maps) {
+    for (LoadedMap const& map : parts_.maps) {
         if (map.name.view() == name) return ::fixy::some(MapPlace{place});
         ++place;
     }
@@ -314,7 +314,7 @@ void report_refusal_(::fixy::TextView name, ObjectLoadRefusal refusal, ::fixy::T
 
 ::fixy::Option<bpf::UntypedMapRef<bpf::map_rights>> LoadedObject::map(::fixy::TextView name) const& noexcept {
     CRUCIBLE_LET_ELSE(place, place_of_map_(name), ::fixy::none);
-    return ::fixy::some((*parts_.maps.get(place.raw()).expect("each map of the model is loaded")).ref());
+    return ::fixy::some((*parts_.maps.get(place.raw()).expect("the place names a loaded map")).handle.ref());
 }
 
 }  // namespace crucible::perf::detail

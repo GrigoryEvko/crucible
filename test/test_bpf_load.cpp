@@ -177,7 +177,7 @@ void test_reads_typed_maps(perf::KernelRecords const& kernel) noexcept {
         load("sched_switch", crucible::test::model_of("sched_switch", perf::sched_switch_bpf_object()), kernel,
              Programs::none, text)
             .expect("the kernel took the maps");
-    CRUCIBLE_TEST_ASSERT(kTest, object.programs().size() == 0 && object.model().maps.size() == 8);
+    CRUCIBLE_TEST_ASSERT(kTest, object.programs().size() == 0 && object.maps().size() == 8);
 
     auto const threads = object.typed_map<std::uint32_t, std::uint8_t>("our_tids").expect("the types agree");
     CRUCIBLE_TEST_ASSERT(kTest, bpf::lookup_bpf_map(ctx, threads, std::uint32_t{77}).expect("the lookup").is_none());

@@ -258,7 +258,7 @@ public:
         return object_.match(
             [name](LoadedObject const& object) noexcept {
                 for (LoadedProgram const& program : object.programs()) {
-                    if (program_of_(object, program).name.view() == name) return ::fixy::some(program.handle.ref());
+                    if (program.name.view() == name) return ::fixy::some(program.handle.ref());
                 }
                 return Found{};
             },
@@ -378,21 +378,13 @@ private:
                    []() noexcept { return ::fixy::Option<::fixy::perf::TracepointId>{}; });
     }
 
-    // The program of the model that loaded is.
-    [[nodiscard]] static ObjectProgram const& program_of_(LoadedObject const& object CRUCIBLE_LIFETIMEBOUND,
-                                                          LoadedProgram const& loaded) noexcept {
-        return *object.model().programs.get(loaded.place.raw()).expect("a loaded program is a program of its model");
-    }
-    static void program_of_(LoadedObject const&&, LoadedProgram const&) = delete("the object holds the program, and a "
-                                                                                 "temporary object ends before it");
-
-    // The attach of loaded to the target that its model names.
+    // The attach of loaded to the target that its type names.
     template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsFacadeLoad<Ctx>
     [[nodiscard]] ::fixy::Result<AttachedProgram, ::foundation::os::Errno>
-    attach_(Ctx const& ctx, LoadedObject const& object, LoadedProgram const& loaded) const noexcept {
+    attach_(Ctx const& ctx, LoadedProgram const& loaded) const noexcept {
         using ::foundation::os::Errno;
-        switch (program_of_(object, loaded).type) {
+        switch (loaded.type) {
             case ::fixy::bpf::ProgramType::tracepoint: {
                 CRUCIBLE_LET_ELSE(tracepoint, tracepoint_in_(tracepoints_, loaded.place), ::fixy::err(Errno::enoent));
                 CRUCIBLE_TRY(opened, ::fixy::perf::mint_tracepoint_event(ctx, tracepoint));
@@ -446,12 +438,11 @@ private:
             [this, &ctx, &spec, position](LoadedObject const& object) noexcept -> Outcome {
                 LoadedProgram const& loaded =
                     *object.programs().get(position).expect("the position is below the count");
-                Outcome outcome = attach_(ctx, object, loaded);
+                Outcome outcome = attach_(ctx, loaded);
                 if (!reports_each_step(spec.reports)) return outcome;
                 for (::foundation::os::Errno const error : outcome.err()) {
                     ::fixy::report(::fixy::Sink::Err, "[crucible::perf] {} attach failed for {} (error {})\n",
-                                   spec.facade, program_of_(object, loaded).name.view(),
-                                   ::foundation::os::error_number(error));
+                                   spec.facade, loaded.name.view(), ::foundation::os::error_number(error));
                 }
                 return outcome;
             },
@@ -696,12 +687,15 @@ template <class State, class Value, class Read>
 // foundation/core/Ref.h) reads the state, and the view stays a borrow of the
 // facade.  The view door of the facade is bound to the facade.
 template <class Owner, class State, class Value, class Read>
-[[nodiscard]] Value view_held(::foundation::core::box_owner_key<Owner> const& key, HeldState<State> const& held,
-                              Value fallback, Read read) noexcept {
+[[nodiscard]] Value view_held(::foundation::core::box_owner_key<Owner> const& key,
+                              HeldState<State> const& held CRUCIBLE_LIFETIMEBOUND, Value fallback, Read read) noexcept {
     return held.match(
         [&key, &read](::fixy::Box<State> const& state) noexcept -> Value { return read(borrow_owned(key, state)); },
         [&fallback] noexcept -> Value { return fallback; });
 }
+template <class Owner, class State, class Value, class Read>
+void view_held(::foundation::core::box_owner_key<Owner> const& key, HeldState<State> const&& held, Value fallback,
+               Read read) = delete("a view of a temporary state dangles at the end of the full expression");
 
 // Maps the timeline and the counter of a ring facade whose object loaded.
 // False means that the facade is unavailable, and the reason is already
@@ -783,10 +777,14 @@ template <class State>
 // The view of the events of the ring, with the key of the facade.
 template <class Owner, class State>
 [[nodiscard]] ::fixy::mmap::SharedView<const typename State::event_type>
-ring_events(::foundation::core::box_owner_key<Owner> const& key, HeldState<State> const& held) noexcept {
+ring_events(::foundation::core::box_owner_key<Owner> const& key,
+            HeldState<State> const& held CRUCIBLE_LIFETIMEBOUND) noexcept {
     return view_held(key, held, ::fixy::mmap::SharedView<const typename State::event_type>{},
                      [](State const& state) noexcept { return state.events(); });
 }
+template <class Owner, class State>
+void ring_events(::foundation::core::box_owner_key<Owner> const& key, HeldState<State> const&& held) =
+    delete("a view of a temporary state dangles at the end of the full expression");
 
 // A moved-from facade reports zero for both attach counts.
 template <class State>
