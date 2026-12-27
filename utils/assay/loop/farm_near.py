@@ -67,7 +67,7 @@ SSH_OPTIONS = ("BatchMode=yes", "ConnectTimeout=10", "ServerAliveInterval=15", "
 OWN_HOST = "-"
 OWN_SUFFIX = "-far"
 # The system headers that the two processes of one host compare.  Both read the same files, so a small folder is enough
-# to run the comparison, and the whole one has 60,000 files.
+# to run the comparison, and the whole one has 21,000 files.
 OWN_HEADERS = os.path.join(farm.HEADERS, "asm-generic")
 # The suffix of the file of the near host that holds the token of the last session and the state of each sent file (the
 # inputs between two sessions).
@@ -224,6 +224,8 @@ class Near:
         self.checks = Rounds(self.check, CHECK_S)
         # The paths of each compiler, and each compared path (is_equal()).
         self.compilers: dict[str, asyncio.Task[list[str]]] = {}
+        # The compilers whose code this host puts into huge pages (the code pages of assay.loop.farm).
+        self.held_code: dict[str, asyncio.Task[int]] = {}
         self.compared: dict[tuple[str, str, str], asyncio.Task[bool]] = {}
         self.counts = {"there": 0, "here": 0, "again": 0, "tests_there": 0, "tests_here": 0, "tests_again": 0}
         self.reasons: dict[str, int] = {}
@@ -885,6 +887,9 @@ class Near:
             name = farm.job_name(job)
             job["nice"] = self.desk.costs.nice_of(name)
             build = desk.FIXTURES if job["expects_error"] else self.build_of(str(job["directory"]))
+            driver = str(job["command"][0])
+            if driver not in self.held_code:
+                self.held_code[driver] = asyncio.create_task(asyncio.to_thread(farm.hold_compiler, driver))
             async with self.desk.seated(name, build, can_go, lend) as is_far:
                 if is_far:
                     writer.write(farm.encoded({"place": farm.FAR}))

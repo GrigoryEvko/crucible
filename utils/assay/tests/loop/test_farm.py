@@ -10,8 +10,10 @@ result from an old input must not come back, and a compile that the far host can
 
 import asyncio
 import contextlib
+import errno
 import io
 import math
+import mmap
 import os
 import socket
 import tempfile
@@ -20,6 +22,7 @@ from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
+from typing import Self
 from unittest import mock
 
 from assay.core import jobserver, meter, paths, testing
@@ -535,6 +538,72 @@ class ProbeGate(gate.Gate):
         return gate.Verdict(tuple(handed), (), 0.0)
 
 
+def code_cases(expect: testing.Expect) -> None:
+    """Hold the huge pages of the code of a compiler: one advice for each whole page, and no error for another file."""
+    advices: list[tuple[int, int, int]] = []
+
+    class Mapped:
+        """A mapping of a file that notes each advice, and that refuses the third one."""
+
+        def __init__(self, _descriptor: int, _length: int, flags: int, prot: int) -> None:
+            """Take the words of a mapping of code."""
+            self.is_code = flags == mmap.MAP_PRIVATE and prot == mmap.PROT_READ | mmap.PROT_EXEC
+
+        def __enter__(self) -> Self:
+            """Return the mapping."""
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            """End the mapping."""
+
+        def __len__(self) -> int:
+            """Return the size of the file."""
+            return size
+
+        def madvise(self, advice: int, start: int, length: int) -> None:
+            """Note an advice."""
+            advices.append((advice, start, length))
+            if not self.is_code or len(advices) == refused_at:
+                raise OSError(errno.EINVAL, "the kernel has no huge page for the file")
+
+    page = farm.HUGE_PAGE_BYTES
+    with tempfile.TemporaryDirectory(prefix="farm-code-") as folder:
+        program = Path(folder) / "cc1plus"
+        program.write_bytes(b"code")
+        counts = []
+        for size, refused_at in ((3 * page + 5, 0), (3 * page, 2), (page - 1, 0)):
+            advices.clear()
+            with mock.patch.object(mmap, "mmap", Mapped):
+                counts.append((farm.hold_code(str(program)), list(advices)))
+        whole = [(farm.MADV_COLLAPSE, at * page, page) for at in range(3)]
+        expect(
+            f"each whole huge page of a program gets one advice, up to the first one that the kernel refuses: {counts}",
+            counts == [(3, whole), (1, whole[:2]), (0, [])],
+        )
+        (Path(folder) / "empty").touch()
+        expect(
+            "a small file, an empty file and an absent one keep their pages, with no error",
+            [farm.hold_code(str(Path(folder) / name)) for name in ("cc1plus", "empty", "absent")] == [0, 0, 0],
+        )
+        driver = Path(folder) / "driver"
+        driver.write_text(f"#!/bin/sh\necho run >> {folder}/runs\necho {program}\n", encoding="utf-8")
+        driver.chmod(0o755)
+        held: list[str] = []
+
+        def hold(path: str) -> int:
+            """Note a program, and count one page."""
+            held.append(Path(path).name)
+            return 1
+
+        with mock.patch.object(farm, "hold_code", hold):
+            counted = [farm.hold_compiler(str(driver)) for _ in range(2)]
+        expect(
+            f"each program of a compiler gets huge pages, one time in a process: {held}",
+            counted == [4, 4] and held == ["driver", "cc1plus", "cc1plus", "cc1plus"],
+        )
+        expect("a compiler that does not start changes nothing", farm.hold_compiler(f"{folder}/none") == 0)
+
+
 def gate_cases(expect: testing.Expect) -> None:
     """Hold the farm of a check, with and without a far host, and the memory that the leases of its steps reserve."""
     candidate = gate.Candidate("", "", ())
@@ -569,5 +638,6 @@ def main(argv: list[str]) -> int:
     replies = (reply_cases, record_cases)
     inputs = (*replies, input_cases, start_cases, error_cases, report_cases, plugin_cases, round_cases, order_cases)
     # The other cases change the priority of this process, so its case comes first.
-    groups = (priority_cases, load_cases, *inputs, preload_cases, known_cost_cases, place_cases, wait_cases, gate_cases)
+    places = (priority_cases, load_cases, place_cases, wait_cases)
+    groups = (*places, *inputs, preload_cases, known_cost_cases, code_cases, gate_cases)
     return testing.run(__name__.removeprefix("assay."), argv, groups)

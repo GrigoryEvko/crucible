@@ -18,6 +18,12 @@ Equal hosts
     environment of a compile preloads, such as its allocator.  When a digest is different, the far host gets no
     compile.
 
+Code pages
+    Before its first compile with a compiler, each host puts the cached pages of the programs of that compiler into
+    huge pages (hold_compiler()).  All compiles share these pages.  cc1plus has 30 MB of code, and with small pages it
+    fills the TLB of its core many times.  On 2026-12-27, 290 compiles at a time then took 2 % less time, and one
+    compile alone took 2 to 3.5 % less CPU time.
+
 Equal inputs
     The near process holds the size and the change times of each file that it sent (Inputs.sent), and the number of
     the message that held it (Inputs.sent_at).  These rules keep a result of the far host from an old input:
@@ -158,6 +164,7 @@ Imports
 """
 
 import contextlib
+import functools
 import json
 import marshal
 import os
@@ -196,6 +203,9 @@ ALONE_SUFFIX = ".alone"
 COST_NAMES = ("user_s", "system_s", "wall_s", "peak_rss_kb", "load", "end", "cpu_limit_s", "instructions")
 # The directory of the system headers that the two hosts compare.
 HEADERS = "/usr/include"
+# The bytes of a huge page, and the advice of madvise(2) that puts the cached pages of a file into huge pages (Linux 6.1).
+HUGE_PAGE_BYTES = 2 << 20
+MADV_COLLAPSE = 25
 # The directories of a tree that hold sources, and the files at its top.
 SOURCES = ("include", "src", "test", "bench", "fuzz", "examples", "vessel", "cmake", "utils")
 # A build directory of a tree starts with this name.  Of its files, the inputs are those below INPUT_FOLDERS and those
@@ -389,6 +399,35 @@ def compiler_programs(driver: str) -> list[str]:
             raise FarmError(f"{driver} does not name its program {name}: it exits {done.returncode}")
         found.append(os.path.realpath(shutil.which(path) or path))
     return found
+
+
+def hold_code(path: str) -> int:
+    """Put the cached pages of a program into huge pages, and return the count of these pages.
+
+    The pages stay until the kernel drops the file from its cache.  A kernel or a file system with no huge pages for
+    files, a file that a process writes, and a file that does not read keep their small pages.  Complexity: one call
+    of the kernel for each huge page, 5 ms for a cc1plus that is in the cache.
+    """
+    import mmap
+
+    held = 0
+    with contextlib.suppress(OSError, ValueError), open(path, "rb") as handle:
+        # The kernel takes only a mapping of code.  It gives a large mapping an address that fits huge pages.
+        code = mmap.PROT_READ | mmap.PROT_EXEC
+        with mmap.mmap(handle.fileno(), 0, flags=mmap.MAP_PRIVATE, prot=code) as mapped:
+            for start in range(0, len(mapped) - HUGE_PAGE_BYTES + 1, HUGE_PAGE_BYTES):
+                mapped.madvise(MADV_COLLAPSE, start, HUGE_PAGE_BYTES)
+                held += 1
+    return held
+
+
+@functools.cache
+def hold_compiler(driver: str) -> int:
+    """Put the code of each program of a compiler into huge pages one time in this process (the code pages)."""
+    try:
+        return sum(map(hold_code, compiler_programs(driver)))
+    except FarmError:
+        return 0
 
 
 def processor() -> str:
@@ -1223,6 +1262,7 @@ def far_job(tree: str, head: Head, lock: int, tests: FarTests, stored: Mapping[s
         limited = ["prlimit", f"--nofile={int(head['open_files'])}:", *command]
         texts, err, status = tests.run(int(head["id"]), lambda: subprocess.Popen(limited, **held))
     else:
+        hold_compiler(command[0])
         helper = [sys.executable, "-S", os.path.abspath(__file__), "one", tree]
         job = json.dumps({name: head[name] for name in ("command", "cpu_limit_s", "nice")}).encode()
         one = subprocess.run(helper, input=job, capture_output=True, check=False, **held)
