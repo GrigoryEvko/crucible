@@ -604,8 +604,11 @@ def suite_cases(expect: testing.Expect) -> None:
     text = f"import sys\nprint({json.dumps(cell)!r} if sys.argv[1] == '--list' else {json.dumps(line)!r})\n"
     with planted_build(program_of("steady")) as build:
         words = [str(build), "--suite", door.name]
-        code, _ = testing.captured(lambda: usage_code(words))
-        expect("a build with no program of the suite is a usage error", code == ExitCode.USAGE)
+        code, said = testing.captured(lambda: usage_code(words))
+        expect(
+            "a build with no program of the suite is a usage error that names this program",
+            code == ExitCode.USAGE and f"has no program {(build / door.program).resolve()}" in said,
+        )
         testing.planted_program(build / "bench", door.program.name, text)
         status, _ = testing.captured(lambda: cells.main(words))
         found = cell_record.read_record(build, door)
