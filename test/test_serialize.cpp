@@ -635,7 +635,7 @@ static void check_descriptor_images_agree() {
     // The byte length catches size drift, the hash catches content
     // drift at a stable size.
     {
-        static constexpr uint32_t EXPECTED_CDAG_VERSION = 26;
+        static constexpr uint32_t EXPECTED_CDAG_VERSION = 27;
         static_assert(crucible::CDAG_VERSION.value() == EXPECTED_CDAG_VERSION,
                       "CDAG_VERSION bump detected — update wire-byte golden below "
                       "after confirming the new bytes hash to the expected value.");
@@ -684,8 +684,11 @@ static void check_descriptor_images_agree() {
         // source of each input in the 4 bytes of its producer op, and the
         // source of each output in 4 more bytes.  The content hash folds both.
         // The region has three outputs, so the image is 12 bytes longer.
+        // CDAG_VERSION 27 gives the word of a tensor other constants.  So the
+        // version word, the content hash of the header and the checksum move the
+        // bytes, and the length stays.
         constexpr size_t EXPECTED_WIRE_BYTES = 1781;
-        constexpr uint64_t EXPECTED_WIRE_HASH = 0x58b5eff11d45686fULL;
+        constexpr uint64_t EXPECTED_WIRE_HASH = 0x91a835734c27804aULL;
 
         if (n != EXPECTED_WIRE_BYTES || wire_hash != EXPECTED_WIRE_HASH) {
             ::fixy::report(::fixy::Sink::Err,

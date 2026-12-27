@@ -1,13 +1,14 @@
 #pragma once
 
-// A per-tensor hash of the extents and strides, folded with xor.
+// A per-tensor hash of the extents and strides: the sum modulo 2^64 of each
+// extent and each stride times the constant of its lane.
 //
 // The vector routine and the scalar one must agree bit for bit on every
-// instruction set. What licenses that is xor being associative and
-// commutative over integers: the two routines combine the same terms in
+// instruction set. What licenses that is the wrapping sum being associative
+// and commutative over integers: the two routines combine the same terms in
 // different orders and still land on the same value. The lane count is fixed
 // rather than derived from the target, so lane d is dimension d everywhere,
-// and each term is an exact integer product.
+// and each term is a product modulo 2^64.
 
 #include <crucible/TensorMeta.h>
 #include <fixy/Bands.h>
@@ -15,6 +16,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/Simd.h>
+#include <foundation/reflect/Mix.h>
 
 #include <cstdint>
 #include <type_traits>
@@ -67,30 +69,47 @@ private:
 
 namespace crucible::detail {
 
-// A distinct constant per lane, so an extent and a stride at the same index
-// cannot cancel when the fold xors them together. One table is for the
-// extents and one for the strides. Lane d of the extents holds the seed times
-// d + 1, and lane d of the strides holds the seed times d + 9. The seed is
-// odd, so a multiplication by it is a bijection of the 64-bit words, and the
-// sixteen constants are distinct.
+// The constant of a number: an odd word that fmix64 makes of it.  No constant is
+// a small multiple of another one.  With constants that are multiples of one
+// seed, the extents [2, 1] and [4, 2] gave one word, because 2 * 1 and 1 * 2 are
+// equal, and so did [17] at the offset 1 and [34] at the offset 2.
+[[nodiscard]] consteval uint64_t dim_mix_of(uint64_t number) noexcept {
+    return ::foundation::reflect::fmix64(number * 0x9E3779B97F4A7C15ULL) | 1;
+}
+
+// A constant for each lane: one table for the extents and one for the strides.
 //
-// Folding with xor rather than mixing each term keeps the sixteen products
-// independent of one another, leaving a single mix at the end instead of a
-// chain of them.
-inline constexpr uint64_t kDimMixSeed = 0x9E3779B97F4A7C15ULL;
+// Two descriptors have one sum exactly when the sum of (difference of a lane)
+// times (constant of the lane) is 0 modulo 2^64.  So the lanes with one value
+// in both take no part, and these rules hold for each value of them:
+//
+//   one lane     An odd constant times a difference is 0 only for the
+//                difference 0, so the two sums differ.
+//   two lanes    The two sums differ when each difference is less than
+//                kDimMixProvenBound.  The check file of this header proves it
+//                for each pair of constants, with the constant of the storage
+//                offset.
+//   more lanes   No proof: the two sums differ but for one chance in 2^64.
+//                test_tensor_words compares each pair of the descriptors of
+//                many small views.
+//
+// A sum of products needs no mix of each term, and the fold that takes the word
+// mixes it one time.
 inline constexpr ::fixy::FixedArray<uint64_t, kMaxTensorNDim> kDimMixExtents{
-    kDimMixSeed * 1, kDimMixSeed * 2, kDimMixSeed * 3, kDimMixSeed * 4,
-    kDimMixSeed * 5, kDimMixSeed * 6, kDimMixSeed * 7, kDimMixSeed * 8,
+    dim_mix_of(1), dim_mix_of(2), dim_mix_of(3), dim_mix_of(4),
+    dim_mix_of(5), dim_mix_of(6), dim_mix_of(7), dim_mix_of(8),
 };
 inline constexpr ::fixy::FixedArray<uint64_t, kMaxTensorNDim> kDimMixStrides{
-    kDimMixSeed * 9,  kDimMixSeed * 10, kDimMixSeed * 11, kDimMixSeed * 12,
-    kDimMixSeed * 13, kDimMixSeed * 14, kDimMixSeed * 15, kDimMixSeed * 16,
+    dim_mix_of(9),  dim_mix_of(10), dim_mix_of(11), dim_mix_of(12),
+    dim_mix_of(13), dim_mix_of(14), dim_mix_of(15), dim_mix_of(16),
 };
 
 // The constant of the storage offset of a tensor (pack_tensor_word of
-// crucible/MerkleDag.h): the seed times 17, distinct from the sixteen
-// constants of the lanes.  An offset of zero adds nothing to a fold.
-inline constexpr uint64_t kStorageOffsetMix = kDimMixSeed * 17;
+// crucible/MerkleDag.h).  An offset of zero adds nothing to a sum.
+inline constexpr uint64_t kStorageOffsetMix = dim_mix_of(17);
+
+// The bound of the proof for two lanes: 2^28.
+inline constexpr uint64_t kDimMixProvenBound = uint64_t{1} << 28;
 
 // The descriptor's dimension count must not exceed the lane count, which its
 // own layout already guarantees.
@@ -120,13 +139,13 @@ inline constexpr uint64_t kStorageOffsetMix = kDimMixSeed * 17;
     u64x8 sizes_u(sizes);
     u64x8 strides_u(strides);
 
-    u64x8 combined = (sizes_u * mix_lo) ^ (strides_u * mix_hi);
+    u64x8 combined = (sizes_u * mix_lo) + (strides_u * mix_hi);
 
-    // Only the live lanes are folded. Zero is xor's identity, so the mask
-    // and a select over zero would be equivalent, but the masked reduction
+    // Only the live lanes are folded. Zero is the identity of the sum, so the
+    // mask and a select over zero would be equivalent, but the masked reduction
     // avoids materializing the intermediate.
     auto valid_mask = ::foundation::simd::prefix_mask<u64x8>(static_cast<int>(meta.ndim));
-    return ::foundation::simd::reduce_xor(combined, valid_mask);
+    return ::foundation::simd::reduce_add(combined, valid_mask);
 }
 
 [[nodiscard, gnu::pure]] CRUCIBLE_INLINE DimHashDet dim_hash_simd_det(const TensorMeta& meta) noexcept {
@@ -140,8 +159,8 @@ inline constexpr uint64_t kStorageOffsetMix = kDimMixSeed * 17;
     uint64_t result = 0;
     for (::fixy::Index<kMaxTensorNDim> d : kDimMixExtents.indices()) {
         if (d.raw() >= meta.ndim) break;
-        result ^= static_cast<uint64_t>(raw_tensor_dim(meta.sizes[d.raw()])) * kDimMixExtents.at(d);
-        result ^= static_cast<uint64_t>(raw_tensor_dim(meta.strides[d.raw()])) * kDimMixStrides.at(d);
+        result += static_cast<uint64_t>(raw_tensor_dim(meta.sizes[d.raw()])) * kDimMixExtents.at(d);
+        result += static_cast<uint64_t>(raw_tensor_dim(meta.strides[d.raw()])) * kDimMixStrides.at(d);
     }
     return result;
 }

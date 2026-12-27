@@ -938,7 +938,8 @@ using TensorFields =
 // The word of one tensor in the content hash of a region.  It folds each fact
 // of the tensor that changes the elements that an op reads:
 //
-//   - The XOR fold of its extents and strides (dims, DimHash.h).
+//   - The sum of its extents and strides times their constants (dims,
+//     DimHash.h).
 //   - Its element type and its device, in the bits 0 to 23 (TensorFields).  The device comes
 //     through device_of, so the word agrees with the equality of a device:
 //     one index for the host.  Each field is the byte of its value, so the
@@ -964,7 +965,7 @@ using TensorFields =
 [[nodiscard, gnu::always_inline]] inline uint64_t pack_tensor_word(const TensorMeta& meta,
                                                                    const DimHashDet& dims) noexcept {
     const uint64_t offset_word = static_cast<uint64_t>(meta.storage_offset) * detail::kStorageOffsetMix;
-    return raw_dim_hash(dims) ^ tensor_fields_of(meta).bits() ^ offset_word;
+    return (raw_dim_hash(dims) + offset_word) ^ tensor_fields_of(meta).bits();
 }
 
 // The whole region content-hash format, and the only place it is written.

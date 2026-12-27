@@ -26,7 +26,8 @@ list of ops:
                 trunc, clamp with a tensor min and with a tensor max, and one
                 operator for each other rule.  Two calls that differ only in a
                 fact of a storage do so too: resize_ of a tensor whose storage
-                has room or not, and set_ with one of two storages
+                has room or not, and set_ with one of two storages.  So do two
+                calls of sum on two views of one matrix
 
 Usage:
     python test_argument_slots.py
@@ -174,7 +175,15 @@ def aten_calls() -> dict[str, tuple[Callable[[], Any], ...]]:
 
         return take
 
+    # Heads of a matrix, vectors with an offset or a step, and an expanded number, whose extents, strides and offsets have
+    # equal products with small numbers.
+    table = torch.arange(1.0, 129.0).reshape(8, 16)
+    row = table.reshape(-1)
+    views = (table[:2, :1], table[:4, :2], table[:6, :3], row[1:18], row[2:36], row[:9], row[:36:2],
+             torch.ones(()).expand(2, 1), torch.ones(()).expand(4, 2))
+
     return {
+        "sum": tuple(lambda view=view: aten.sum.default(view) for view in views),
         "resize_": (grow_of([torch.ones(2) for _ in range(MAX_ITERATIONS)]),
                     grow_of([torch.ones(8)[:2] for _ in range(MAX_ITERATIONS)])),
         "set_": (take_of(0), take_of(1)),

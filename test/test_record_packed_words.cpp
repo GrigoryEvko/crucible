@@ -196,7 +196,7 @@ void test_numerics_policy_word() {
 [[nodiscard]] uint64_t packed_fields_of(crucible::TensorMeta const& meta) {
     const crucible::DimHashDet dims = crucible::detail::dim_hash_scalar_det(meta);
     const uint64_t offset_word = static_cast<uint64_t>(meta.storage_offset) * crucible::detail::kStorageOffsetMix;
-    return crucible::pack_tensor_word(meta, dims) ^ crucible::raw_dim_hash(dims) ^ offset_word;
+    return crucible::pack_tensor_word(meta, dims) ^ (crucible::raw_dim_hash(dims) + offset_word);
 }
 
 // The word of a tensor: the dtype, the device type, the device index, the

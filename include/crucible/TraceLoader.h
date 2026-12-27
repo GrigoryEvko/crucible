@@ -240,10 +240,12 @@ inline constexpr uint64_t TRACE_HEADER_BYTES = 16;
 // word that folds the length of each list argument of an op (ListShape of
 // vessel/torch/entry_slots.h).  The kind byte of each scalar of a tail holds
 // the role of the scalar, and the tail of an op with two or more lists holds
-// their lengths.  The writer writes this version.  The loader
+// their lengths.  Version 11 has a guard word whose word of an input takes an
+// independent constant for each lane (crucible/DimHash.h), so two shapes with
+// equal products have two words.  The writer writes this version.  The loader
 // reads it and the first version (the first format), and it refuses each
 // other version.
-inline constexpr uint32_t TRACE_FORMAT_VERSION = 10;
+inline constexpr uint32_t TRACE_FORMAT_VERSION = 11;
 
 // The bytes of one tail record, and of the count of the tails.
 inline constexpr uint64_t TRACE_TAIL_BYTES = sizeof(ScalarTail);

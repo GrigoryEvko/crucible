@@ -336,11 +336,11 @@ static void test_masked_reduce_for_dim_hash_pattern() {
     auto mix_v = simd::load<simd::i64x8>(mix_lo.view());
     simd::i64x8 product = sizes_v * mix_v;
 
-    int64_t simd_result = simd::reduce_xor(product, simd::prefix_mask<simd::i64x8>(ndim));
+    int64_t simd_result = simd::reduce_add(product, simd::prefix_mask<simd::i64x8>(ndim));
 
     int64_t scalar_result = 0;
     for (auto const index : sizes.indices()) {
-        if (index.raw() < static_cast<std::size_t>(ndim)) scalar_result ^= sizes.at(index) * mix_lo.at(index);
+        if (index.raw() < static_cast<std::size_t>(ndim)) scalar_result += sizes.at(index) * mix_lo.at(index);
     }
 
     CRUCIBLE_TEST_ASSERT(kTest, simd_result == scalar_result);

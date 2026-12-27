@@ -932,6 +932,9 @@ crucible_test(test_vessel_session_steps)
 # tensor, the placement word of the overflow digest, the header of the guard
 # word and the flags of a ring entry, each against a literal.
 crucible_test(test_record_packed_words)
+# The words of the descriptors of many small views: two views with different
+# lanes have two words.
+crucible_test(test_tensor_words)
 # The table of the handles of the Vigils of the vessel: each status of a
 # handle, on a table of two slots, and the end of a Vigil against the claims
 # and the reads of a second thread.

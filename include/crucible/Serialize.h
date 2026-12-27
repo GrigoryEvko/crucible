@@ -131,8 +131,15 @@ using LoadedRegionNode = ::fixy::Tagged<DagRef<RegionNode>, ::fixy::tags::source
 // one with a small storage had one hash, and so did set_ of two storages.  A
 // region of version 25 holds a content hash that the current code no longer
 // computes, and the version refuses it.
+// 27 (2026-12-24): the word of a tensor, which the content hash and the guard
+// word fold, takes independent constants for its lanes and joins their products
+// by a sum (crucible/DimHash.h).  In version 26, each constant was a multiple of
+// one seed, and the products joined by XOR.  So two equal products cancelled, and
+// the head of a matrix with 2 rows and 1 column had the word of the head with 4
+// rows and 2 columns.  One content hash then named two programs.  The bytes of
+// an image keep their places.
 static constexpr CdagFormatVersion CDAG_VERSION =
-    ::fixy::mint_tagged<::fixy::tags::source::FormatVersion>(uint32_t{26});
+    ::fixy::mint_tagged<::fixy::tags::source::FormatVersion>(uint32_t{27});
 
 // The validator of the version word of an image: the version of this build.
 struct CdagVersionCheck {

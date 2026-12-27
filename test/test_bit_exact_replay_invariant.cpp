@@ -296,10 +296,12 @@ struct Built {
 // The hashes moved again when each input folds its source in place of its producer
 // op, and each output folds its source (version 26 of the image), with the same
 // pool bytes.
+// They moved again when the word of a tensor takes an independent constant for
+// each lane (version 27 of the image), with the same pool bytes.
 // The two builds agreed before and after, so no hidden state moved them.
-constexpr uint64_t kReferenceHeadContentHash = 0x233118f11c89c3ecULL;
-constexpr uint64_t kReferenceTailContentHash = 0x74be12ac51125fcaULL;
-constexpr uint64_t kReferenceMerkleHash = 0x4e45a29c6ff297dbULL;
+constexpr uint64_t kReferenceHeadContentHash = 0xbb644c81e5abff87ULL;
+constexpr uint64_t kReferenceTailContentHash = 0x4262e6e667a432f5ULL;
+constexpr uint64_t kReferenceMerkleHash = 0xf52d8fc5d2988157ULL;
 constexpr uint64_t kReferencePoolBytes = 11008;
 
 }  // namespace

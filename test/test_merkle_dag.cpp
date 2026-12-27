@@ -579,7 +579,9 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
         // the metadata of each output, and no slot id.  Moved 2026-12-10 when
         // each op folds its guard word after its schema.  The vectors with a
         // tensor moved 2026-12-24 when each input folds its source in place of
-        // its producer op, and the source none is zero.
+        // its producer op, and the source none is zero.  The vector with each
+        // fact, the one with a storage offset, moved again the same day when
+        // each lane of a tensor takes an independent constant.
         golden("empty region", crucible::compute_content_hash(empty_sp), 0x9CA066F1A4AB2EEAULL);
         golden("no-tensor op", hash_one_op(real_mix_sp, kEmpty), 0x80E6B26F4726BAADULL);
         golden("one scalar", hash_one_op(real_mix_sp, kOneScalar), 0x90DABEBFD1416ABFULL);
@@ -618,7 +620,7 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
         fact_input.set_flags(static_cast<uint8_t>(crucible::meta_flags::IS_NEG | crucible::meta_flags::IS_CONJ));
         fact_input.storage_offset = 5;
         const auto fact_run = mixed_ops(SchemaHash{0x66}, fact_input);
-        golden("one tensor with each fact", hash_one_op(fact_run.view(), kTensor), 0xC6AA588EFD8A8C3FULL);
+        golden("one tensor with each fact", hash_one_op(fact_run.view(), kTensor), 0x47D15B5DCECF6183ULL);
 
         CRUCIBLE_TEST_ASSERT(kTest, moved_vectors == 0
                                         && "the region content-hash format changed: every persisted content hash and "
