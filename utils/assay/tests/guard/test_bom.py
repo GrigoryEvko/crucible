@@ -14,7 +14,9 @@ Cases
     made.
 """
 
+import functools
 import os
+from collections.abc import Callable
 from pathlib import Path
 
 from assay.core import configuration as build_config
@@ -50,52 +52,85 @@ def text_cases(expect: testing.Expect) -> None:
     expect("a list in the limit shows each line", bom.limited(["a"], 2) == [f"{bom.INDENT}a"])
 
 
-def build_cases(expect: testing.Expect) -> None:
-    """Hold the targets, the layers and the exits on the build of the test."""
-    build = build_directory()
-    if build is None:
-        expect(f"{BUILD_VARIABLE} names a build, or the build only parses its units", BUILD_VARIABLE in os.environ)
-        return
-    context = runner.ElfContext(REPO_ROOT, build)
+def on_build(cases: Callable[[testing.Expect, runner.ElfContext], None]) -> testing.Group:
+    """Return the group of cases that runs `cases` on the build of the test, and runs none without such a build.
+
+    Each group reads the build on its own, so the groups can run at the same time.
+    """
+
+    @functools.wraps(cases)
+    def group(expect: testing.Expect) -> None:
+        """Run the cases on a context of their own."""
+        build = build_directory()
+        if build is None:
+            expect(f"{BUILD_VARIABLE} names a build, or the build only parses its units", BUILD_VARIABLE in os.environ)
+            return
+        cases(expect, runner.ElfContext(REPO_ROOT, build))
+
+    return group
+
+
+def has_each_layer(lines: list[str]) -> bool:
+    """Return True for a bill with the five layers, of which each one can be read."""
+    return headings_of(lines) == list(HEADINGS) and not any("cannot be read" in line for line in lines)
+
+
+def library_cases(expect: testing.Expect, context: runner.ElfContext) -> None:
+    """Hold the target and the layers of a static library."""
     library = bom.resolve(context, "foundation")
     expect(
         "the name of a static library of the root gives its target, with no directory",
         library is not None and library.is_library and library.path.name == "libfoundation.a" and not library.directory,
     )
-    by_path = bom.resolve(context, str(library.path)) if library is not None else None
-    expect("the path of the file of a target gives the same target", by_path == library)
+    if library is None:
+        return
+    expect("the path of the file of a target gives the same target", bom.resolve(context, str(library.path)) == library)
     expect("a name of no target gives no target", bom.resolve(context, "no_such_target_of_the_build") is None)
-    if library is not None:
-        lines = bom.bill(context, library, 3)
-        expect(
-            "a static library gives the five layers, and each layer can be read",
-            headings_of(lines) == list(HEADINGS) and not any("cannot be read" in line for line in lines),
-        )
-    # A build of only some targets holds only some linked files.
+    expect(
+        "a static library gives the five layers, and each layer can be read",
+        has_each_layer(bom.bill(context, library, 3)),
+    )
+
+
+def linked_cases(expect: testing.Expect, context: runner.ElfContext) -> None:
+    """Hold the layers of a linked file.  A build of only some targets holds only some linked files."""
     made = next((item.path for item in context.linked_artifacts() if item.path.is_file()), None)
     program = bom.resolve(context, str(made)) if made is not None else None
     if program is not None:
-        lines = bom.bill(context, program, 3)
         expect(
             "a linked file gives the five layers, and each layer can be read",
-            not program.is_library
-            and headings_of(lines) == list(HEADINGS)
-            and not any("cannot be read" in line for line in lines),
+            not program.is_library and has_each_layer(bom.bill(context, program, 3)),
         )
-    ghost = bom.Artifact("ghost", runner.STATIC_LIBRARY, build / "libplanted_ghost.a", "")
+
+
+def absent_cases(expect: testing.Expect, context: runner.ElfContext) -> None:
+    """Hold the bill of an artifact with no file."""
+    ghost = bom.Artifact("ghost", runner.STATIC_LIBRARY, context.directory() / "libplanted_ghost.a", "")
     lines = bom.bill(context, ghost, 3)
     expect(
         "an artifact with no file gives one line for each layer that cannot be read, and no exception",
         sum("cannot be read" in line for line in lines) >= 4 and headings_of(lines) == list(HEADINGS),
     )
-    status, text = quiet(lambda: bom.main(["--build-dir", str(build), "--limit", "2", "foundation"]))
+
+
+def command_cases(expect: testing.Expect, context: runner.ElfContext) -> None:
+    """Hold the output and the exits of the command."""
+    build = str(context.directory())
+    status, text = quiet(lambda: bom.main(["--build-dir", build, "--limit", "2", "foundation"]))
     expect("the command prints the layers of a target and exits 0", status == 0 and "5. source facts" in text)
-    status, _ = quiet(lambda: bom.main(["--build-dir", str(build), "no_such_target_of_the_build"]))
+    status, _ = quiet(lambda: bom.main(["--build-dir", build, "no_such_target_of_the_build"]))
     expect("a name of no target exits 1", status == 1)
-    status, _ = quiet(lambda: bom.main(["--build-dir", str(build), "--limit", "0", "foundation"]))
+    status, _ = quiet(lambda: bom.main(["--build-dir", build, "--limit", "0", "foundation"]))
     expect("a limit of 0 is a usage error", status == 2)
 
 
 def main(argv: list[str]) -> int:
-    """Run each case, and write one line for each."""
-    return testing.run(__name__.removeprefix("assay."), argv, (text_cases, build_cases))
+    """Run each case, or those of one part, and write one line for each."""
+    groups = (
+        text_cases,
+        on_build(library_cases),
+        on_build(linked_cases),
+        on_build(absent_cases),
+        on_build(command_cases),
+    )
+    return testing.run(__name__.removeprefix("assay."), argv, groups)

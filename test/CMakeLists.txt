@@ -6474,7 +6474,7 @@ foreach(_assay_test guard.engines.elf.test_runner guard.engines.elf.test_artifac
         guard.engines.elf.test_one_set
         guard.engines.elf.test_codegen_shapes guard.engines.elf.test_static_tls
         guard.engines.elf.test_artifacts
-        guard.test_bom guard.test_asm_compare guard.test_admit guard.test_counts_file)
+        guard.test_asm_compare guard.test_admit guard.test_counts_file)
   string(REPLACE "." "_" _assay_test_name "assay_${_assay_test}")
   crucible_script_test(NAME ${_assay_test_name}
     COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.${_assay_test})
@@ -6523,6 +6523,14 @@ foreach(_assay_test core.test_rows core.test_registry core.test_ledger core.test
   crucible_script_test(NAME ${_assay_test_name}
     COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.${_assay_test})
   set_tests_properties(${_assay_test_name} PROPERTIES LABELS "ci_guard;meta")
+endforeach()
+# The test of the artifact command reads the largest libraries of the build in each of its groups, so each group is a
+# test of its own (the parts of assay.core.testing).
+foreach(_assay_part RANGE 4)
+  crucible_script_test(NAME assay_guard_test_bom_${_assay_part}
+    COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.guard.test_bom --part ${_assay_part}/5)
+  set_tests_properties(assay_guard_test_bom_${_assay_part} PROPERTIES LABELS "ci_guard;elf"
+    ENVIRONMENT "ASSAY_TEST_CXX=${CRUCIBLE_REAL_CXX};ASSAY_TEST_BUILD_DIR=${CMAKE_BINARY_DIR}")
 endforeach()
 # The longest of these tests run in parts, so that ctest can run the parts at the same time (the parts of
 # assay.core.testing).  Part K runs each group of cases whose position modulo the count of parts is K.
