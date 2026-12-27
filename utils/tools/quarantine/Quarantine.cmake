@@ -51,6 +51,15 @@
 #   not part of the stamp, so a rebuild for the same key compiles no object
 #   again.
 #
+# Cache of the plugin
+#   The compile of a unit of the plugin goes through ccache, when the build
+#   uses ccache.  A change of the plugin then compiles each unit one time for
+#   all the build directories of a work tree.  CRUCIBLE_QUARANTINE_CCACHE names
+#   a ccache for the plugin alone, in a build with CRUCIBLE_USE_CCACHE=OFF.  An
+#   entry holds the directory of the sources, so a work tree gets no object of
+#   the headers of another one.  The link does not go through ccache.  A plugin
+#   of a cross compiler has no cache, because a different compiler builds it.
+#
 # Inputs of a compile
 #   `loop stamps` (utils/assay/loop/stamps.py) runs at each configure.  It
 #   divides the rule table into the global rows (table.txt), the local rows and
@@ -244,6 +253,16 @@ endif()
 # CRUCIBLE_COMPILE_POOL_DEPTH units in one batch: execute_process runs the
 # commands of one batch as one pipeline, and no compiler reads its input or
 # writes its output.
+set(_crucible_quarantine_launcher "")
+if(NOT DEFINED CRUCIBLE_QUARANTINE_CCACHE AND DEFINED CRUCIBLE_CCACHE)
+  set(CRUCIBLE_QUARANTINE_CCACHE "${CRUCIBLE_CCACHE}")
+endif()
+if(CRUCIBLE_QUARANTINE_CCACHE AND DEFINED _crucible_quarantine_cc1plus_hash
+   AND CRUCIBLE_PLUGIN_BUILD_CXX STREQUAL CRUCIBLE_PLUGIN_CXX)
+  set(_crucible_quarantine_launcher "${CRUCIBLE_QUARANTINE_CCACHE}"
+      "compiler_check=string:${_crucible_quarantine_driver_hash}-${_crucible_quarantine_cc1plus_hash}"
+      "base_dir=${CMAKE_CURRENT_LIST_DIR}" "namespace=quarantine-plugin")
+endif()
 set(_crucible_quarantine_key "")
 foreach(_crucible_quarantine_source IN LISTS CRUCIBLE_QUARANTINE_SOURCES)
   file(SHA256 "${_crucible_quarantine_source}" _crucible_quarantine_source_hash)
@@ -273,9 +292,9 @@ if(NOT _crucible_quarantine_is_current)
       set(_crucible_quarantine_object "${_crucible_quarantine_objects_dir}/${_crucible_quarantine_unit}.o")
       list(APPEND _crucible_quarantine_objects "${_crucible_quarantine_object}")
       list(APPEND _crucible_quarantine_compiles
-        COMMAND "${CRUCIBLE_PLUGIN_BUILD_CXX}" ${CRUCIBLE_QUARANTINE_COMPILE_FLAGS}
+        COMMAND ${_crucible_quarantine_launcher} "${CRUCIBLE_PLUGIN_BUILD_CXX}" ${CRUCIBLE_QUARANTINE_COMPILE_FLAGS}
                 "-ffile-prefix-map=${CMAKE_CURRENT_LIST_DIR}=." -c -o "${_crucible_quarantine_object}"
-                "${CMAKE_CURRENT_LIST_DIR}/${_crucible_quarantine_unit}.cpp")
+                "${_crucible_quarantine_unit}.cpp")
     endwhile()
     execute_process(${_crucible_quarantine_compiles}
       WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}"

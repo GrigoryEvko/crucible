@@ -50,6 +50,8 @@
 # afl-g++-fast.  The wrapper links a reference to a symbol that no library
 # defines into each shared library, as an instrumenting wrapper does.  The
 # configure builds the plugin with no copy, and the build of the probe loads it.
+# The units of the plugin come from ccache when PATH has one, because the
+# wrapper changes only a link, and the link never goes through ccache.
 # The two steps pass only when the plugin is built with the compiler of the
 # toolchain file and not with the wrapper (the compiler of the plugin in
 # utils/tools/quarantine/Quarantine.cmake).
@@ -290,10 +292,14 @@ elseif(CASE STREQUAL "wrapper")
   file(CHMOD "${WORK}/bin/g++-wrapper" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
   set(directory "${WORK}/project/build_wrapper")
   set(ENV{CRUCIBLE_CXX} "${CXX}")
+  set(plugin_cache "")
+  if(path_ccache)
+    set(plugin_cache "-DCRUCIBLE_QUARANTINE_CCACHE=${path_ccache}")
+  endif()
   execute_process(
     COMMAND "${CMAKE_COMMAND}" -S "${WORK}/project" -B "${directory}" -G Ninja "-DCMAKE_TOOLCHAIN_FILE=${toolchain}"
             "-DCMAKE_CXX_COMPILER=${WORK}/bin/g++-wrapper" -DCMAKE_BUILD_TYPE=Debug -DCRUCIBLE_USE_CCACHE=OFF
-            -DWITH_TREE_PLUGIN=ON
+            -DWITH_TREE_PLUGIN=ON ${plugin_cache}
     RESULT_VARIABLE code
     OUTPUT_VARIABLE output
     ERROR_VARIABLE output)
