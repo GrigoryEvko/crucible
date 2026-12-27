@@ -53,6 +53,10 @@
 //   rewind of the first one then gives these bytes too.  So a caller ends the
 //   first snapshot before it takes the second one.
 //
+//   The object of a range must outlive each rewind.  The snapshot keeps the
+//   address as a number, so no type tells that the object ended, and a rewind
+//   then changes what lies there.
+//
 // Refusal
 //   A refused range, file or copy leaves the range as it was, and the mint
 //   gives the step and the error.  A refused map ends the process.  The
