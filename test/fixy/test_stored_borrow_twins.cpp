@@ -1,5 +1,6 @@
-// The right twins of the fixtures of stored_borrow_rig.h: bodies that hold a
-// borrow and keep none of their own frame (rule 11 of foundation/Closure.h).
+// The right twins of the fixtures of stored_borrow_rig.h and of marked_link_rig.h:
+// bodies that hold a borrow and keep none of their own frame (rule 11 of
+// foundation/Closure.h).
 //
 //   A grain reads a cell of its caller through a reference to const.
 //   A named body with a View runs on a host, because its call is const.
@@ -7,6 +8,7 @@
 //   Each shard calls a copy of its own of a mutable lambda, so it reads nothing that
 //   a shard before it left there.
 //   The one shard of a loop can have a body that does not copy.
+//   The door of the post makes the link of an object, and a reader goes through it.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -16,10 +18,12 @@
 
 #include <cstddef>
 
+#include "marked_link_rig.h"
 #include "stored_borrow_rig.h"
 
 namespace {
 
+namespace links = marked_link_rig;
 namespace rig = stored_borrow_rig;
 namespace cc = ::fixy::concurrent;
 namespace spawn = ::fixy::spawn;
@@ -132,6 +136,19 @@ void test_one_shard_calls_a_body_that_does_not_copy() {
     ::fixy::check::pass(kTestRunner, "  the one shard of a loop calls a body that does not copy\n");
 }
 
+void test_a_posted_link_names_its_object() {
+    rig::SharedNumber const number{};
+    rig::core::Atomic<links::Link> slot{links::Link{}};
+    int read = 0;
+    auto const read_the_slot = [&slot, &read] noexcept {
+        read = links::number_of(slot.load_acquire());
+        slot.store_release(links::Link{});
+    };
+    CRUCIBLE_FATAL_INVARIANT(rig::core::post_and_wait(slot, links::Link{}, number, read_the_slot).is_ok());
+    CRUCIBLE_FATAL_INVARIANT(read == 7 && links::number_of(slot.load_acquire()) == 0);
+    ::fixy::check::pass(kTestRunner, "  the door of the post makes the link of an object\n");
+}
+
 }  // namespace
 
 int main() {
@@ -140,6 +157,7 @@ int main() {
     test_a_named_body_with_a_view_runs_on_a_host();
     test_each_shard_calls_a_copy_of_its_own();
     test_one_shard_calls_a_body_that_does_not_copy();
+    test_a_posted_link_names_its_object();
     ::fixy::check::pass(kTestRunner, "test_stored_borrow_twins: ALL PASSED\n");
     return 0;
 }
