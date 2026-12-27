@@ -15,15 +15,19 @@ forked children of a list of items.
 """
 
 import contextlib
+import errno
 import os
 import select
+import signal
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from unittest import mock
 
-from assay.core import jobserver, lending, paths, proc, testing
+from assay.core import jobserver, lending, paths, proc, scratch, testing
 from assay.core import meter as cost_meter
 
 # The jobs of the server of the cases, the workers that share them, and the time of one job, in seconds.
@@ -388,6 +392,7 @@ def beside_cases(expect: testing.Expect) -> None:
         endless.stop()
         endless.stop()
         expect("stop() ends a child whose result nobody takes, and the token comes back", opened.idle() == 1)
+        beside_end_cases(expect, opened)
         ended = threading.Event()
         waiting = threading.Thread(target=ended.wait)
         waiting.start()
@@ -403,6 +408,77 @@ def beside_cases(expect: testing.Expect) -> None:
         "with no jobserver the work also gets a child, and its output comes with its result",
         (status, text) == (7, "a line\n"),
     )
+
+
+def beside_folders() -> list[Path]:
+    """Return each folder of a child of this process that is on the disk."""
+    return sorted(Path(tempfile.gettempdir()).glob(f"{scratch.owned_prefix(jobserver.BESIDE_LABEL)}*"))
+
+
+def beside_end_cases(expect: testing.Expect, opened: jobserver.Valve) -> None:
+    """Hold each end of a child of Beside: its commands, its temporary files, its token and its descriptors."""
+    with tempfile.TemporaryDirectory(prefix="beside-cases-") as folder:
+        named = Path(folder) / "pid"
+
+        def leaves() -> None:
+            """Make a temporary folder, and run a command in a group of its own that writes its pid and sleeps."""
+            tempfile.mkdtemp(prefix="left-")
+            script = 'echo $$ > "$0.part"; mv "$0.part" "$0"; exec sleep 600'
+            proc.run(proc.Command(["sh", "-c", script, str(named)], timeout_s=600))
+
+        left = jobserver.Beside(leaves)
+        is_started = testing.wait_until(named.exists)
+        held = [len(list(folder.iterdir())) for folder in beside_folders()]
+        left.stop()
+        expect(
+            f"stop() ends the command of the child and removes the files of the child: {held}",
+            is_started and held == [1] and testing.is_gone(int(named.read_text())) and beside_folders() == [],
+        )
+        named.unlink()
+        before = len(os.listdir("/proc/self/fd"))
+        with mock.patch.object(os, "fork", side_effect=BlockingIOError(errno.EAGAIN, "a planted refusal")):
+            refused = jobserver.Beside(os.getpid)
+        expect(
+            "a refused fork leaves the work to the process, and it keeps no token, no descriptor and no folder",
+            refused.result() == os.getpid()
+            and (opened.idle(), len(os.listdir("/proc/self/fd")), beside_folders()) == (1, before, []),
+        )
+        waiting = jobserver.Beside(leaves)
+        is_started = testing.wait_until(named.exists)
+        is_interrupted = False
+        with mock.patch.object(proc, "_reaped", side_effect=KeyboardInterrupt), contextlib.suppress(KeyboardInterrupt):
+            is_interrupted = True
+            waiting.result()
+            is_interrupted = False
+        waiting.stop()
+        expect(
+            "an interrupt during the wait leaves the child to stop(), which gives the token back",
+            is_started
+            and is_interrupted
+            and testing.is_gone(int(named.read_text()))
+            and (opened.idle(), len(os.listdir("/proc/self/fd")), beside_folders()) == (1, before, []),
+        )
+        named.unlink()
+        code = (
+            "import os, sys, time\n"
+            "from pathlib import Path\n"
+            "from assay.core import jobserver\n"
+            "def work():\n"
+            "    Path(sys.argv[1] + '.part').write_text(str(os.getpid()))\n"
+            "    os.replace(sys.argv[1] + '.part', sys.argv[1])\n"
+            "    time.sleep(600)\n"
+            "child = jobserver.Beside(work)\n"
+            "time.sleep(600)\n"
+        )
+        with testing.environment_variable("PYTHONPATH", str(Path(jobserver.__file__).parents[2])):
+            owner = proc.start(proc.Command([sys.executable, "-c", code, str(named)], timeout_s=600))
+        is_started = testing.wait_until(named.exists)
+        os.kill(owner.pid, signal.SIGKILL)
+        owner.wait()
+        expect(
+            "a child ends when a signal ends its owner",
+            is_started and testing.wait_until(lambda: testing.is_gone(int(named.read_text()))),
+        )
 
 
 def main(argv: list[str]) -> int:

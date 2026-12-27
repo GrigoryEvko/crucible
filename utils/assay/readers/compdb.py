@@ -356,14 +356,14 @@ def entries(build_dir: Path) -> tuple[CompileEntry, ...]:
         MissingDatabase: As read_entries()
         CompdbError: As read_entries()
     """
-    if _KEPT.depth == 0:
-        return read_entries(build_dir)
     with _KEPT.lock:
-        # The key comes before the read, so a change during the read gives a new read at the next call.
-        key = read_key(build_dir)
-        if _KEPT.last is None or _KEPT.last[0] != key:
-            _KEPT.last = (key, read_entries(build_dir))
-        return _KEPT.last[1]
+        if _KEPT.depth > 0:
+            # The key comes before the read, so a change during the read gives a new read at the next call.
+            key = read_key(build_dir)
+            if _KEPT.last is None or _KEPT.last[0] != key:
+                _KEPT.last = (key, read_entries(build_dir))
+            return _KEPT.last[1]
+    return read_entries(build_dir)
 
 
 def sources(build_dir: Path) -> frozenset[str]:

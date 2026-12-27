@@ -1340,6 +1340,56 @@ def child_cases(expect: testing.Expect, scratch: Scratch) -> None:
         "a check that refuses the build before the rule takes the answer ends the child",
         started[:1] == [True] and refused == ["a planted refusal"] and not has_child,
     )
+    stopped: list[bool] = []
+
+    def notes_stop(context: fixtures.FixtureContext) -> None:
+        """Note if the context has a child at its end, and end it."""
+        stopped.append(context.has_child())
+        end_child(context)
+
+    end_child = fixtures.FixtureContext.stop
+    with (
+        mock.patch.object(runner, "run_rules", side_effect=RuntimeError("a planted defect")),
+        mock.patch.object(fixtures.FixtureContext, "stop", notes_stop),
+        contextlib.suppress(RuntimeError),
+        testing.certain_fork(),
+    ):
+        scratch.run()
+    expect("a check that raises an exception ends the child", stopped == [True])
+    waiting = fixtures.FixtureContext(scratch.root, scratch.build)
+    with testing.certain_fork():
+        waiting.start()
+    is_interrupted = False
+    with (
+        mock.patch.object(jobserver.Beside, "result", side_effect=KeyboardInterrupt),
+        contextlib.suppress(KeyboardInterrupt),
+    ):
+        is_interrupted = True
+        waiting.part()
+        is_interrupted = False
+    is_left = waiting.has_child()
+    waiting.stop()
+    expect("an interrupt during the wait leaves the child to stop()", is_interrupted and is_left)
+    failed = fixtures.FixtureContext(scratch.root, scratch.build)
+    with mock.patch.object(fixtures.FixtureContext, "read_all", side_effect=ValueError("a planted defect")):
+        with testing.certain_fork():
+            failed.start()
+        try:
+            failed.part()
+            said = ""
+        except runner.BuildError as problem:
+            said = str(problem)
+    expect("a child that gives no answer is an error of the build", "a planted defect" in said)
+    broken = Path(cost_record.fixture_record_file(scratch.build, "neg_removed"))
+    broken.parent.mkdir(parents=True, exist_ok=True)
+    broken.write_text("[" * 200_000, encoding="utf-8")
+    with_broken = fixtures.FixtureContext(scratch.root, scratch.build)
+    found = with_broken.part(), with_broken.file_problems()
+    broken.unlink()
+    expect("a damaged record of a removed fixture changes nothing", found == wanted)
+    with mock.patch.object(compdb, "read_entries", side_effect=compdb.read_entries) as reads, testing.certain_fork():
+        scratch.errors()
+    expect(f"a check reads the compile database one time in its process: {reads.call_count}", reads.call_count == 1)
 
 
 def stale_record_cases(expect: testing.Expect) -> None:

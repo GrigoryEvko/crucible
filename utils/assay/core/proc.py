@@ -166,7 +166,8 @@ A forked group
 
     ForkedChild(action) is one such child beside its caller, with the same
     rules and no slot.  The caller goes on, and end() waits for the child.
-    stop() ends a child whose end nobody needs.
+    stop() ends a child whose end nobody needs, with each descendant of it.
+    The kernel ends the child when its caller ends (PR_SET_PDEATHSIG).
 
 The three starts outside this module
     loop step, loop test-step and loop meter-compiler put a meter in front of
@@ -266,6 +267,8 @@ REPOSITORY_VARIABLES = (
 RUNNING, TERMINATED, KILLED = 0, 1, 2
 # The option of prctl(2) that makes a process the reaper of each orphan of its descendants (Linux 3.4, the sweep).
 PR_SET_CHILD_SUBREAPER = 36
+# The option of prctl(2) that gives a process a signal when its parent ends (a forked group).
+PR_SET_PDEATHSIG = 1
 # The longest wait for the end of each process of the session of a stopped command, and the pause between two looks,
 # in seconds (the sweep).
 SWEEP_S = 5.0
@@ -909,15 +912,32 @@ class ForkedChild:
 
         if threading.active_count() > 1:
             raise ValueError(f"a fork needs a process of one thread, and this process has {threading.active_count()}")
-        self._pid, self._pidfd, self._output = _fork_action(action, sys.stdout, sys.stderr)
+        parent = os.getpid()
+
+        def attached() -> int:
+            """Tie the life of the child to its caller, and run the action."""
+            end_with_parent(parent)
+            return action()
+
+        self._pid, self._pidfd, self._output = _fork_action(attached, sys.stdout, sys.stderr)
 
     def end(self) -> Forked:
         """Wait for the end of the child, and return its status and its output."""
         return _reaped(self._pid, self._pidfd, self._output)
 
     def stop(self) -> None:
-        """End the child with SIGKILL, and reap it."""
-        os.kill(self._pid, 9)
+        """End the child and each of its descendants with SIGKILL, and reap the child.
+
+        A command of the child has a group of its own, so it would go on without the child.  The child gets SIGSTOP
+        first, so it starts no command after the look at its descendants.
+        """
+        import contextlib
+        import signal
+
+        os.kill(self._pid, signal.SIGSTOP)
+        for pid in (self._pid, *descendant_pids(self._pid)):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
         _reaped(self._pid, self._pidfd, self._output)
 
 
@@ -984,7 +1004,11 @@ def _fork_action(action: Callable[[], int], *streams: object) -> tuple[int, int,
             flush()
     output = os.memfd_create("forked-action", os.MFD_CLOEXEC)
     with _live_lock:
-        pid = os.fork()
+        try:
+            pid = os.fork()
+        except OSError:
+            os.close(output)
+            raise
         if pid == 0:
             # The child holds a copy of the held lock and of the table of its parent, so it takes new ones.
             _live_lock = _thread.allocate_lock()
@@ -1078,6 +1102,27 @@ def become_subreaper() -> None:
     _is_subreaper = True
 
 
+def end_with_parent(parent: int) -> None:
+    """In a forked child: let the kernel send SIGKILL to this process when `parent`, its caller, ends.
+
+    A caller that ended before the call sent no signal, so the child then ends at once.
+
+    Raises:
+        OSError: If the kernel refuses the option
+    """
+    import ctypes
+
+    from assay.core.exit import ExitCode
+
+    library = ctypes.CDLL(None, use_errno=True)
+    if library.prctl(ctypes.c_int(PR_SET_PDEATHSIG), ctypes.c_ulong(9), ctypes.c_ulong(0), ctypes.c_ulong(0),
+                     ctypes.c_ulong(0)) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, f"prctl(PR_SET_PDEATHSIG) fails: {os.strerror(error)}")
+    if os.getppid() != parent:
+        os._exit(ExitCode.TOOL_FAILED)
+
+
 def child_pids(pid: int | None = None) -> list[int]:
     """Return the pid of each child of a process, or of this process, from the children of each of its threads in /proc.
 
@@ -1099,14 +1144,14 @@ def child_pids(pid: int | None = None) -> list[int]:
     return found
 
 
-def descendant_pids() -> list[int]:
-    """Return the pid of each descendant of this process, from the children in /proc, depth first (the sweep).
+def descendant_pids(ancestor: int | None = None) -> list[int]:
+    """Return the pid of each descendant of a process, or of this process, from the children in /proc, depth first.
 
     Complexity: one read for each thread of each descendant.  The read touches no other process of the host, so a
     traced test, whose tracer stops each open, pays only for its own tree.
     """
     found: list[int] = []
-    waiting = child_pids()
+    waiting = child_pids(ancestor)
     while waiting:
         pid = waiting.pop()
         found.append(pid)

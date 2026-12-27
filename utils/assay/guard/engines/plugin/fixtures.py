@@ -343,23 +343,37 @@ class FixtureContext(runner.PluginContext):
             self._child = None
 
     def read_all(self) -> FixtureReads:
-        """Return the census of the fixtures and their files, read in this process (the child of a check)."""
+        """Return the census of the fixtures and their files, read in this process (the child of a check).
+
+        The function waits for each read of early(), also after an error, because the end of a forked child waits for
+        no thread.
+        """
         try:
             self._part = self.read_part()
+            return FixtureReads(self._part, self.read_files(self._part))
         except runner.BuildError as problem:
             return FixtureReads(error=str(problem))
-        return FixtureReads(self._part, self.read_files(self._part))
+        finally:
+            if self._early is not None:
+                # exception() waits for the end of a read, and raises nothing.
+                self._early.tests.exception()
+                self._early.dependencies.exception()
 
     def take_child(self) -> None:
         """Wait for the child, and keep its answer.  Without a child, do nothing.
 
+        An interrupt during the wait leaves the child to stop().
+
         Raises:
-            BuildError: If the child could not read the census
+            BuildError: If the child could not read the census, or it gave no answer
         """
         if self._child is None:
             return
-        child, self._child = self._child, None
-        reads = child.result()
+        try:
+            reads = self._child.result()
+        except jobserver.ChildFailed as problem:
+            reads = FixtureReads(error=f"the fixtures of the build cannot be read: {problem}")
+        self._child = None
         if reads.error:
             raise runner.BuildError(reads.error)
         self._part, self._files = reads.part, reads.files
@@ -428,10 +442,11 @@ class FixtureContext(runner.PluginContext):
         """Read each record of the build, while ctest gives the test list to a thread of early().
 
         The context keeps the records.  A record that does not read gives its problem later, to the reader that asks
-        for its fixture.  Complexity: linear in the length of the records.
+        for its fixture.  No reader asks for the record of a removed fixture, so each error here is silent.
+        Complexity: linear in the length of the records.
         """
         for path in record_files(build_dir):
-            with contextlib.suppress(cost_record.RecordError):
+            with contextlib.suppress(Exception):
                 self._read_record(path)
 
     def file_problems(self) -> tuple[check_report.Finding, ...]:

@@ -338,6 +338,12 @@ def object_cases(expect: testing.Expect) -> None:
         plain = scratch / "plain.o"
         plain.write_bytes(planted_object([(".text", b"\x90"), (sections.SECTION_NAME, TEXT)]))
         expect("read finds the section", sections.read(plain) == sections.Section("00ab", FINDINGS))
+        twice = sections.read(plain), sections.read(plain)
+        expect(
+            "two objects with one finding line share its finding",
+            all(item is not None for item in twice)
+            and all(one is two for one, two in zip(*(item.findings for item in twice if item), strict=True)),
+        )
         extended = scratch / "extended.o"
         extended.write_bytes(planted_object([(".text", b"\x90"), (sections.SECTION_NAME, TEXT)], extended=True))
         expect("read follows the extended numbering", sections.read(extended) == sections.Section("00ab", FINDINGS))

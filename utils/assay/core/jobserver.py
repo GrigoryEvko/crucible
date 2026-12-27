@@ -112,6 +112,8 @@ VARIABLE = cost_meter.MAKEFLAGS_ENV
 # server sweeps the directories of the ended processes of the label (assay.core.scratch).  A write of at most PIPE_BUF
 # bytes to a pipe is atomic.  A server then holds at most that many tokens.
 DIRECTORY_LABEL = "crucible-jobserver"
+# The label of the folder that holds the temporary files of the child of Beside.
+BESIDE_LABEL = "crucible-beside"
 FIFO_NAME = "jobs.fifo"
 MAX_JOBS = 4096
 # The longest wait of select(2) for a token, in seconds.  A stop event and a free implicit slot get a look after it.
@@ -422,44 +424,65 @@ class ChildFailed(RuntimeError):
 class Beside[Result]:
     """One work in Python that runs beside this process in a forked child on a slot (the slots of a process).
 
-    The owner calls result() one time, or stop() when it needs no result.
+    The owner calls result() one time, or stop() when it needs no result.  Each temporary file of the child stands in
+    a folder of this object, because a child that a signal ends removes none.  The end of the object removes the
+    folder.
     """
 
-    __slots__ = ("_child", "_client", "_file", "_slot", "_work")
+    __slots__ = ("_child", "_file", "_folder", "_held", "_work")
 
     def __init__(self, work: Callable[[], Result]) -> None:
-        """Start the child, or keep the work for result() when the process has a second thread or no slot is free.
+        """Start the child, or keep the work for result().
 
-        Raises:
-            OSError: If the memory file or the child cannot be made
+        The work stays in the process when the process has a second thread, when no slot is free, or when the kernel
+        refuses the child or its files.
         """
         from assay.core import proc
 
         self._work = work
         self._child: proc.ForkedChild | None = None
-        self._client = own_client()
-        self._slot: Slot | None = None
         self._file = -1
+        self._folder = ""
+        # The slot, the memory file and the folder of the child.
+        self._held = contextlib.ExitStack()
         if threading.active_count() > 1:
             return
-        if self._client is not None:
-            # The process works on beside the child, so the implicit slot stays with the process.
-            own, self._slot = self._client.try_take(), self._client.try_take()
-            if own is not None:
-                self._client.give(own)
-            if self._slot is None:
-                return
-        self._file = os.memfd_create("beside-result", os.MFD_CLOEXEC)
-        self._child = proc.ForkedChild(self._keep)
+        try:
+            if self._has_slot():
+                self._file = os.memfd_create("beside-result", os.MFD_CLOEXEC)
+                self._held.callback(os.close, self._file)
+                self._folder = os.fspath(self._held.enter_context(scratch.owned_directory(BESIDE_LABEL)))
+                self._child = proc.ForkedChild(self._keep)
+        except OSError:
+            self._held.close()
+        except BaseException:
+            self._held.close()
+            raise
+
+    def _has_slot(self) -> bool:
+        """Take a slot for the child, and tell if the child can start.  With no jobserver, it needs none."""
+        client = own_client()
+        if client is None:
+            return True
+        # The process works on beside the child, so the implicit slot stays with the process.
+        own, slot = client.try_take(), client.try_take()
+        if own is not None:
+            client.give(own)
+        if slot is not None:
+            self._held.callback(client.give, slot)
+        return slot is not None
 
     def _keep(self) -> int:
         """Do the work in the child, and write its result into the memory file."""
+        tempfile.tempdir = self._folder
         with open(self._file, "wb", closefd=False) as file:
             pickle.dump(self._work(), file)
         return 0
 
     def result(self) -> Result:
         """Wait for the child, and return its result.  Without a child, do the work here.
+
+        An exception during the wait, such as a KeyboardInterrupt, leaves the child to stop().
 
         Raises:
             ChildFailed: If the child gives no result, for example after an exception of the work
@@ -470,7 +493,7 @@ class Beside[Result]:
             return self._work()
         end = self._child.end()
         self._child = None
-        try:
+        with self._held:
             text = proc.decoded(end.output)
             if end.status != 0:
                 raise ChildFailed(f"the child beside this process ended with the status {end.status}:\n{text}")
@@ -479,21 +502,13 @@ class Beside[Result]:
                 file.seek(0)
                 kept: Result = pickle.load(file)
                 return kept
-        finally:
-            self._release()
 
     def stop(self) -> None:
         """End the child when result() did not take its result.  A second call does nothing."""
         if self._child is not None:
-            self._child.stop()
-            self._child = None
-            self._release()
-
-    def _release(self) -> None:
-        """Close the memory file, and give the slot of the child back."""
-        os.close(self._file)
-        if self._client is not None and self._slot is not None:
-            self._client.give(self._slot)
+            child, self._child = self._child, None
+            with self._held:
+                child.stop()
 
 
 def each_forked[Item, Result](work: Callable[[Item], Result], items: Sequence[Item]) -> list[Result]:
