@@ -27,6 +27,8 @@
 #include <fixy/Core.h>
 #include <fixy/Tagged.h>
 #include <foundation/Quarantine.h>
+#include <foundation/SlotCell.h>
+#include <foundation/ThreadSlot.h>
 #include <foundation/core/WindowStack.h>
 
 #include <c10/core/CPUAllocator.h>
@@ -1432,9 +1434,9 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // of an exception and the catch stand in the region of the class ABI.
 namespace crucible::vessel {
 
-// The most bytes of the text of the slot.  The slot lives in the static TLS
-// of the library, whose limit is 256 bytes (the rule static-tls).  The cells of
-// the base in this library take 21 of them, one of them the heap of the thread.
+// The most bytes of the text of the slot.  The slot is a cell of the thread
+// slots (StaticSlotCell of foundation/SlotCell.h), so it takes none of the
+// static TLS of the library, whose limit is 256 bytes (the rule static-tls).
 inline constexpr std::size_t kForeignErrorBytes = 208;
 
 // The most characters of the text of an exception that a catch arm reads
@@ -1443,25 +1445,39 @@ inline constexpr std::size_t kForeignErrorBytes = 208;
 inline constexpr ::fixy::ElementCount kForeignErrorTextBound{65536};
 
 // The last error of PyTorch on one thread: the first kForeignErrorBytes bytes
-// of its text, and the full length of the text that PyTorch gave.  Only the
-// catch arms of run_foreign_call write it, so no hot path writes it.
+// of its text, their count, the full length of the text that PyTorch gave, and
+// the live generation of the slot of the thread that wrote it.  Only the catch
+// arms of run_foreign_call write it, so no hot path writes it.
 struct ForeignErrorSlot {
-    ::fixy::FixedText<kForeignErrorBytes> text{};
+    ::fixy::FixedArray<char, kForeignErrorBytes> text{};
+    uint32_t size = 0;
     uint32_t full_length = 0;
+    uint32_t writer_generation = 0;
+    uint32_t pad = 0;
 };
 
-// One slot for each thread of the process (CRUCIBLE_PROCESS_WIDE): only this
-// library writes and reads it.  The initial-exec model of CRUCIBLE_THREAD_CELL
-// makes each access one load relative to the thread pointer, with no call of
-// __tls_get_addr.
-CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local ForeignErrorSlot foreign_error{};
+// One slot for each thread slot of the process (CRUCIBLE_PROCESS_WIDE): only
+// this library writes and reads it.  The next owner of a slot finds the
+// generation of a thread that ended, so it reads no error.  The first write of
+// a thread claims its slot, which registers a hook of the end of the thread
+// with the lock of the loader and a block of malloc.  A catch arm of a C entry
+// writes, and no start function of a library calls such an entry.
+CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::StaticSlotCell<ForeignErrorSlot> const foreign_errors{};
+
+// The live generation of the slot of the calling thread, which claims the slot
+// at its first call.
+[[nodiscard]] inline uint32_t generation_of_calling_thread() noexcept {
+    return ::foundation::current_thread_slot_key().generation().raw();
+}
 
 }  // namespace crucible::vessel
 
 namespace {
 
-using crucible::vessel::foreign_error;
+using crucible::vessel::foreign_errors;
 using crucible::vessel::ForeignErrorSlot;
+using crucible::vessel::generation_of_calling_thread;
+using crucible::vessel::kForeignErrorBytes;
 using crucible::vessel::kForeignErrorTextBound;
 
 // The text of an error, and the full length of the text that PyTorch gave.
@@ -1480,12 +1496,40 @@ struct ForeignErrorText {
 // kForeignErrorBytes bytes, with the full length of the text.  Linear in the
 // bytes that the slot keeps.
 void remember_foreign_error(ForeignErrorText error) noexcept {
-    ForeignErrorSlot& slot = foreign_error;
-    slot.text.clear();
+    const uint32_t generation = generation_of_calling_thread();
+    ForeignErrorSlot& slot = foreign_errors.own();
+    uint32_t kept = 0;
     for (const char character : error.text) {
-        if (slot.text.append(character).is_err()) break;
+        if (kept == kForeignErrorBytes) break;
+        slot.text.set(::fixy::Index<kForeignErrorBytes>::check(kept).expect("the loop ends at the capacity"),
+                      character);
+        ++kept;
     }
+    slot.size = kept;
     slot.full_length = ::fixy::saturating_narrow<uint32_t>(error.full_length);
+    slot.writer_generation = generation;
+}
+
+// The last error of PyTorch on one thread, by value: the kept bytes of its text,
+// and the full length of the text that PyTorch gave.
+struct LastForeignError {
+    ::fixy::FixedText<kForeignErrorBytes> text{};
+    uint32_t full_length = 0;
+};
+
+// The last error of the calling thread, or an empty one.  A text of a thread that
+// ended before the calling thread took its slot is no error of this thread.  Linear
+// in the bytes that the slot keeps.
+[[nodiscard]] LastForeignError last_error_of_calling_thread() noexcept {
+    const uint32_t generation = generation_of_calling_thread();
+    const ForeignErrorSlot& slot = foreign_errors.own();
+    LastForeignError last{};
+    if (slot.writer_generation != generation) return last;
+    for (const char character : slot.text.view()) {
+        if (last.text.size() == slot.size || last.text.append(character).is_err()) break;
+    }
+    last.full_length = slot.full_length;
+    return last;
 }
 
 }  // namespace
@@ -4348,14 +4392,14 @@ CRUCIBLE_API uint32_t crucible_dispatch_eager_numerics(uint32_t* out_bits) noexc
 // (dispatch_api.h).
 CRUCIBLE_API uint32_t crucible_dispatch_last_error(char* out, uint32_t capacity, uint32_t* out_length) noexcept {
     if (out == nullptr || out_length == nullptr || capacity == 0) return CRUCIBLE_HANDLE_REFUSED;
-    const ForeignErrorSlot& slot = foreign_error;
+    const LastForeignError last = last_error_of_calling_thread();
     std::size_t written = 0;
-    for (const char character : slot.text.view()) {
+    for (const char character : last.text.view()) {
         if (written + 1 == capacity) break;
         out[written++] = character;
     }
     out[written] = '\0';
-    *out_length = slot.full_length;
+    *out_length = last.full_length;
     return CRUCIBLE_HANDLE_LIVE;
 }
 
