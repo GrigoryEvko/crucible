@@ -13,10 +13,10 @@ from pathlib import Path
 from assay.readers import compdb
 
 
-def refused(build_dir: Path, error: type[compdb.CompdbError]) -> str:
+def refused(build_dir: Path, error: type[compdb.CompdbError], read: Callable[[Path], object] = compdb.entries) -> str:
     """Return the message of the error that a read raises, or an empty text when the read raises no such error."""
     try:
-        compdb.entries(build_dir)
+        read(build_dir)
     except error as problem:
         return str(problem)
     return ""
@@ -124,6 +124,8 @@ def fixture_cases(expect: Callable[[str, bool], None], build: Path) -> None:
            and tuple(shlex.split(first.command)) == first.argv())
     expect("the reader splits the command of no fixture before a caller asks for its words",
            all(entry.arguments is None for entry in found[2:]))
+    expect("sources() gives the file of each entry, of the compiles and of the fixtures",
+           compdb.sources(build) == {entry.file for entry in found} and len(found) == 4)
     listed.write_text(f"{template}\t/r/neg/neg one's.cpp\n", encoding="utf-8")
     quoted = compdb.entries(build)[2]
     expect("a fixture whose name needs quotes stays one word of its command, and so does its object",
@@ -134,7 +136,8 @@ def fixture_cases(expect: Callable[[str, bool], None], build: Path) -> None:
                         (f"{template}\t\n", "a line with no fixture")):
         listed.write_text(text, encoding="utf-8")
         message = refused(build, compdb.CompdbError)
-        expect(f"the reader refuses {label}, and names the line", f"{listed}:1:" in message)
+        expect(f"the reader refuses {label}, and names the line, also when it reads only the sources",
+               f"{listed}:1:" in message and message == refused(build, compdb.CompdbError, compdb.sources))
     compdb.plant(build, [{"directory": "/b", "file": template, "output": output,
                           "command": f"g++ -include{template} -o {output} -c {template}"}])
     listed.write_text(f"{template}\t/r/neg/neg_one.cpp\n", encoding="utf-8")

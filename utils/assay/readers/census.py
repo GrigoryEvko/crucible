@@ -214,14 +214,12 @@ def listed_objects(build_dir: Path, root: Path, targets: Sequence[str]) -> dict[
             input of the targets
     """
     shown_targets = " and ".join(targets)
-    inputs: set[str] = set()
-    for target in targets:
-        try:
-            inputs |= {os.path.normpath(os.path.join(build_dir, name)) for name in ninja.inputs(build_dir, target)}
-        except ninja.NotNinja as problem:
-            raise NotApplicable(str(problem)) from None
-        except ninja.NinjaError as problem:
-            raise CensusError(f"the inputs of the target {target} cannot be read: {problem}") from None
+    try:
+        inputs = {os.path.normpath(os.path.join(build_dir, name)) for name in ninja.inputs(build_dir, *targets)}
+    except ninja.NotNinja as problem:
+        raise NotApplicable(str(problem)) from None
+    except ninja.NinjaError as problem:
+        raise CensusError(f"the inputs of the target {shown_targets} cannot be read: {problem}") from None
     database = compdb.database_file(build_dir)
     try:
         compiles = compdb.entries(build_dir)

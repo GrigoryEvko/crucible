@@ -531,14 +531,16 @@ def _run_tool(build_dir: Path, words: Sequence[str]) -> str:
         raise NinjaError(str(problem)) from None
 
 
-def inputs(build_dir: Path, target: str) -> tuple[str, ...]:
-    """Return each input of a target and of its inputs, as `ninja -t inputs` gives it, one path for each line.
+def inputs(build_dir: Path, *targets: str) -> tuple[str, ...]:
+    """Return each input of the targets and of their inputs, as `ninja -t inputs` gives it, one path for each line.
+
+    One run of ninja reads the graph for all the targets, and a common input comes one time.
 
     Raises:
         NotNinja: If the generator of the build is not Ninja
         NinjaError: If the tool fails, for example for a target that the graph does not hold
     """
-    return tuple(line for line in _run_tool(build_dir, ("inputs", target)).splitlines() if line)
+    return tuple(line for line in _run_tool(build_dir, ("inputs", *targets)).splitlines() if line)
 
 
 def _parse_deps(text: str) -> list[tuple[str, DepsState, tuple[str, ...]]]:

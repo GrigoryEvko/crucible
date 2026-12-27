@@ -440,6 +440,13 @@ def built_cases(expect: testing.Expect) -> None:
             "inputs gives the inputs of a target and of its inputs",
             {"valid.o", "valid.c", "never.c"} <= set(ninja.inputs(build, "all")),
         )
+        both = ninja.inputs(build, "valid.o", "never.o")
+        expect(
+            f"inputs of two targets gives the inputs of each, and each path one time: {both}",
+            set(both) == {*ninja.inputs(build, "valid.o"), *ninja.inputs(build, "never.o")}
+            and len(set(both)) == len(both)
+            and "unknown target" in refused(lambda: ninja.inputs(build, "valid.o", "nope.o"), ninja.NinjaError),
+        )
         expect(
             "the build log of Ninja reads, with a record of each output that ran",
             {str(build / name) for name in ("valid.o", "stale.o", "gone.o", "plain.o")} <= set(ninja.log(build)),

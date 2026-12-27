@@ -55,7 +55,7 @@ import os
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Container, Iterable, Mapping
     from pathlib import Path
 
 DATABASE_NAME = "compile_commands.json"
@@ -223,10 +223,10 @@ class FixtureTemplate:
         return CompileEntry(source, self.directory, output, text)
 
 
-def fixture_entries(build_dir: Path, compiles: Iterable[CompileEntry]) -> list[CompileEntry]:
-    """Return the compile of each fixture of the fixture list, in the order of the list (the compiles of the fixtures).
+def listed_fixtures(build_dir: Path, files: Container[str]) -> list[tuple[str, str]]:
+    """Return the template and the source of each line of the fixture list, in the order of the list.
 
-    Complexity: linear in the compiles and in the lines of the list.
+    `files` holds the source of each compile of the database.  Complexity: linear in the lines of the list.
 
     Raises:
         CompdbError: If the list cannot be read, or a line has no template with a compile
@@ -238,13 +238,27 @@ def fixture_entries(build_dir: Path, compiles: Iterable[CompileEntry]) -> list[C
         return []
     except OSError as problem:
         raise CompdbError(f"{path} cannot be read: {problem}") from None
-    by_file = {entry.file: entry for entry in compiles} if lines else {}
-    templates: dict[str, FixtureTemplate] = {}
-    found: list[CompileEntry] = []
+    found: list[tuple[str, str]] = []
     for number, line in enumerate(lines, 1):
         template, separator, source = line.partition("\t")
-        if not separator or not source or template not in by_file:
+        if not separator or not source or template not in files:
             raise CompdbError(f"{path}:{number}: the line names no compile template with a compile.  Configure again")
+        found.append((template, source))
+    return found
+
+
+def fixture_entries(build_dir: Path, compiles: Iterable[CompileEntry]) -> list[CompileEntry]:
+    """Return the compile of each fixture of the fixture list, in the order of the list (the compiles of the fixtures).
+
+    Complexity: linear in the compiles and in the lines of the list.
+
+    Raises:
+        CompdbError: As listed_fixtures()
+    """
+    by_file = {entry.file: entry for entry in compiles}
+    templates: dict[str, FixtureTemplate] = {}
+    found: list[CompileEntry] = []
+    for template, source in listed_fixtures(build_dir, by_file):
         if template not in templates:
             templates[template] = FixtureTemplate(by_file[template])
         found.append(templates[template].entry(source))
@@ -352,15 +366,41 @@ def entries(build_dir: Path) -> tuple[CompileEntry, ...]:
         return _KEPT.last[1]
 
 
+def sources(build_dir: Path) -> frozenset[str]:
+    """Return the source of each compile and of each fixture of a build directory: the `file` of each entry.
+
+    The function makes no command for a fixture, which is most of the cost of entries() for a build of this tree.
+    Complexity: linear in the size of the file and of the fixture list.
+
+    Raises:
+        MissingDatabase: As read_entries()
+        CompdbError: As read_entries()
+    """
+    files = {entry.file for entry in read_compiles(build_dir)}
+    return frozenset(files.union(source for _, source in listed_fixtures(build_dir, files)))
+
+
 def read_entries(build_dir: Path) -> tuple[CompileEntry, ...]:
     """Read each compile of the database of a build directory in the order of the file, and then of each fixture.
 
     Complexity: linear in the size of the file and of the fixture list.
 
     Raises:
+        MissingDatabase: As read_compiles()
+        CompdbError: As read_compiles() and listed_fixtures()
+    """
+    compiles = read_compiles(build_dir)
+    return (*compiles, *fixture_entries(build_dir, compiles))
+
+
+def read_compiles(build_dir: Path) -> list[CompileEntry]:
+    """Read each compile of the database of a build directory in the order of the file, with no fixture.
+
+    Complexity: linear in the size of the file.
+
+    Raises:
         MissingDatabase: If the build directory holds no compile database
-        CompdbError: If the database cannot be read, is not a JSON array, or holds an object that is not a compile, or
-            the fixture list names a template with no compile
+        CompdbError: If the database cannot be read, is not a JSON array, or holds an object that is not a compile
     """
     path = database_file(build_dir)
     try:
@@ -375,8 +415,7 @@ def read_entries(build_dir: Path) -> tuple[CompileEntry, ...]:
         raise CompdbError(f"{path} cannot be read: it is not JSON ({problem}).  {WRITER}") from None
     if not isinstance(rows, list):
         raise CompdbError(f"{path} cannot be read: the top level is not an array of compiles.  {WRITER}")
-    compiles = [entry_of(row, index, str(path)) for index, row in enumerate(rows)]
-    return (*compiles, *fixture_entries(build_dir, compiles))
+    return [entry_of(row, index, str(path)) for index, row in enumerate(rows)]
 
 
 def root_archives(build_dir: Path, compiles: Iterable[CompileEntry]) -> list[Path]:

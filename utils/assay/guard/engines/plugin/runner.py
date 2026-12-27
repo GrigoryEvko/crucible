@@ -183,7 +183,7 @@ import os
 import tempfile
 import threading
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
@@ -1040,19 +1040,30 @@ def written_refusal(rule_id: str, request: WriteRequest, found: Sequence[Mapping
     )
 
 
-def listed_units(build: Path, root: Path) -> frozenset[str]:
-    """Return the source of each compile of the compile database of a build, as a message shows it (the unread units).
+# The units of a build are the source of each compile and each fixture of its compile database, as a message shows it.
+type UnitsOfBuilds = Mapping[Path, frozenset[str]]
 
-    Complexity: linear in the rows of the compile database.
+
+def listed_units(builds: Iterable[Path], root: Path) -> UnitsOfBuilds:
+    """Return the units of each build (the unread units).
+
+    The builds of a tree list almost the same sources, so the function shows each different source one time.
+    Complexity: linear in the rows of the compile databases and of the fixture lists.
 
     Raises:
-        BuildError: If the compile database cannot be read
+        BuildError: If the compile database of a build cannot be read
     """
-    try:
-        rows = compdb.entries(build)
-    except compdb.CompdbError as problem:
-        raise BuildError(f"the compile database of {build} cannot be read: {problem}") from None
-    return frozenset(build_census.shown(os.path.normpath(row.file), root) for row in rows)
+    shown: dict[str, str] = {}
+    listed: dict[Path, frozenset[str]] = {}
+    for build in builds:
+        try:
+            files = compdb.sources(build)
+        except compdb.CompdbError as problem:
+            raise BuildError(f"the compile database of {build} cannot be read: {problem}") from None
+        for file in sorted(files.difference(shown)):
+            shown[file] = build_census.shown(os.path.normpath(file), root)
+        listed[build] = frozenset(map(shown.__getitem__, files))
+    return listed
 
 
 def full_builds(request: WriteRequest) -> list[Path]:
@@ -1060,15 +1071,12 @@ def full_builds(request: WriteRequest) -> list[Path]:
     return [build for build in request.builds if request.targets_of(build) == ALL_TARGETS]
 
 
-def read_units(request: WriteRequest) -> frozenset[str]:
+def read_units(request: WriteRequest, listed: UnitsOfBuilds) -> frozenset[str]:
     """Return each unit that a build of the target all of a write lists, so the write reads all its findings.
 
-    Complexity: linear in the rows of the compile database of each such build.
-
-    Raises:
-        BuildError: If the compile database of a build cannot be read
+    `listed` gives the units of each build of the write.  Complexity: linear in these units.
     """
-    return frozenset().union(*(listed_units(build, request.root) for build in full_builds(request)))
+    return frozenset().union(*(listed[build] for build in full_builds(request)))
 
 
 def targeted_units(request: WriteRequest) -> frozenset[str]:
@@ -1100,7 +1108,7 @@ def targeted_units(request: WriteRequest) -> frozenset[str]:
     return frozenset(found)
 
 
-def unread_units(request: WriteRequest) -> frozenset[str]:
+def unread_units(request: WriteRequest, listed: UnitsOfBuilds) -> frozenset[str]:
     """Return each unit that a build lists and that no build of a write reads in full (the unread units).
 
     A reduce reads in full the units of a build of the target all.  A unit of vessel/torch that only the vessel build
@@ -1110,20 +1118,16 @@ def unread_units(request: WriteRequest) -> frozenset[str]:
     the vessel targets give two more findings.  So each unit that a build of named targets lists, and that no build of
     the target all lists, is unread too.  The known builds are the configured builds of the presets of the tree
     (WriteRequest.known_builds), so a source that no build compiles, such as a program of BPF, is no unread unit.
-    Complexity: linear in the rows of the compile database of each build.
-
-    Raises:
-        BuildError: If the compile database of a build cannot be read
+    `listed` gives the units of each of these builds.  Complexity: linear in the units of each build.
     """
     full = full_builds(request)
-    unknown = [build for build in dict.fromkeys((*request.known_builds, *request.builds)) if build not in full]
-    if not unknown:
-        return frozenset()
-    listed = read_units(request)
-    found: set[str] = set()
-    for build in unknown:
-        found |= listed_units(build, request.root) - listed
-    return frozenset(found)
+    unknown = [listed[build] for build in named_builds(request) if build not in full]
+    return frozenset().union(*unknown) - read_units(request, listed)
+
+
+def named_builds(request: WriteRequest) -> tuple[Path, ...]:
+    """Return each known build and each build of a write, one time (the unread units)."""
+    return tuple(dict.fromkeys((*request.known_builds, *request.builds)))
 
 
 def kept_test(request: WriteRequest) -> Callable[[str], bool] | None:
@@ -1143,14 +1147,16 @@ def kept_test(request: WriteRequest) -> Callable[[str], bool] | None:
     Raises:
         BuildError: If the compile database of a build cannot be read
     """
-    if request.is_partial:
+    if request.is_partial or set(named_builds(request)) == set(full_builds(request)):
         return None
-    unread = unread_units(request)
+    listed = listed_units(named_builds(request), request.root)
+    unread = unread_units(request, listed)
     if not unread:
         return None
 
     directories = frozenset(unit.rsplit("/", 1)[0] for unit in unread)
-    read = read_units(request) | targeted_units(request)
+    with compdb.kept_read():
+        read = read_units(request, listed) | targeted_units(request)
 
     def is_kept(path: str) -> bool:
         """Tell if the row of a path can count the findings of an unread unit."""
