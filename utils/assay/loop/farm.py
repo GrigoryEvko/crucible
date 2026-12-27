@@ -94,6 +94,10 @@ Tests
         run gave no pass or no list (far_words() of assay.loop.teststep), and a test whose registration says so with
         --far never, such as a test with a limit of some seconds.
       * When the launcher of a test here ends, for example at the limit of ctest, the far process ends the test there.
+    A build makes many programs again, and a test waits only a short time for its files (PREPARE_S of farm_near).  So
+    `loop test` tells the end of its build to the near process before it plans the tests (announce_build()).  The near
+    process then sends the inputs of that build, and each changed file that a test there read before.
+
     The first run of a test is here, because nobody knows its files yet.  The far host lacks a file that a new version
     of the test reads for the first time.  The list then has that file as missing, and the test runs again here.
 
@@ -224,8 +228,11 @@ PENDING = sys.maxsize
 # The answers to a compile that lends its slot: it waits for a place, or the far host runs it (the slots).
 WAIT, FAR = "wait", "far"
 LENDING = (WAIT, FAR)
-# The kinds of a job, and the first bytes of a program.
+# The kinds of a job, the message that a build ended (announce_build()), and the first bytes of a program.
 COMPILE, TEST = "compile", "test"
+BUILT = "built"
+# The most seconds that announce_build() waits for the near process to take the message.
+ANNOUNCE_S = 1.0
 ELF_MAGIC = b"\x7fELF"
 # The most seconds that a far process waits for the end of its children (end_children()).
 CHILDREN_S = 30.0
@@ -451,7 +458,8 @@ class Inputs:
     def changes(self, builds: Sequence[str]) -> tuple[list[str], list[str]]:
         """Return the files that changed since the last scan, and the files that are gone, and hold the new states.
 
-        A changed file of `extra` goes over only before the next test that reads it.  The event loop can add a file to
+        No scan sends a changed file of `extra`: it goes over after the next build (Near.send_ahead()) or before the next
+        test that reads it.  The event loop can add a file to
         the states while a thread runs this function, so the function reads a copy of them.  The copy of `sent` comes
         first, because hold() adds a file to `extra` first.  So each such file of the one copy is also in the other.
 
@@ -710,6 +718,21 @@ def job_name(job: Head) -> str:
     named = job["outputs"] or [word for word in job["command"] if str(word).endswith(INPUT_SUFFIXES)] or [""]
     # The first output of a compile of a build is its dependency file, such as a.cpp.o.d.
     return os.path.join(str(job["directory"]), str(named[0])).removesuffix(".d")
+
+
+def announce_build(directory: str) -> None:
+    """Tell the near process that a build directory has its new files, so they go over before its tests start (Tests).
+
+    The message has no answer, and the caller does not wait for the files.  With no farm, and after an error, each test
+    sends its own files.
+    """
+    path = os.environ.get(SOCKET_ENV, "")
+    if not path:
+        return
+    with contextlib.suppress(OSError), socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as line:
+        line.settimeout(ANNOUNCE_S)
+        line.connect(path)
+        line.sendall(encoded({"kind": BUILT, "directory": os.path.abspath(directory), "version": version()}))
 
 
 def lent_slot() -> contextlib.AbstractContextManager[None]:

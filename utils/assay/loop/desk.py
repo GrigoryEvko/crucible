@@ -317,13 +317,17 @@ class Desk:
         # The tests that run on the near host (the tests).
         self.tests_here = 0
 
+    def is_far_asked(self) -> bool:
+        """Tell if a compile that can go to the far host waits for a place."""
+        return any(self.queues[is_large, True] for is_large in (False, True))
+
     def takes_test(self, name: str) -> bool:
         """Tell if the far host takes a test now: it has less work than the near one, and no compile waits for it.
 
         Complexity: constant.
         """
         far, near = self.far, self.near
-        if not far.count or any(self.queues[is_large, True] for is_large in (False, True)):
+        if not far.count or self.is_far_asked():
             return False
         # The tests of the near host are also a part of its other work, but the desk reads that count only each READ_S.
         here = near.running + max(near.other_tasks(), self.tests_here)

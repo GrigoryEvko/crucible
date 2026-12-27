@@ -74,6 +74,13 @@ REASONS = 40
 # The most seconds that a test waits for its files on the far host (Near.far_test()).  Some tests have a limit of 10 s
 # and need 6 s of it.
 PREPARE_S = 1.0
+# The most files that send_ahead() reads and sends at one time.  A test that waits for its own file has at most these
+# files before it.
+AHEAD_FILES = 32
+# The most seconds of send_ahead(), about the time of the plan of the tests, and the seconds between two looks at the
+# compiles that wait.
+AHEAD_S = 10.0
+LOOK_S = 0.1
 # The most seconds that the far process can need for one answer other than a compile.  It answers in sequence, so the
 # first answer also waits for the first inputs.  Without an answer in this time, each compile runs on the near host.
 ANSWER_S = 60.0
@@ -628,6 +635,44 @@ class Near:
         await self.scans.ask(build)
         self.builds.add(build)
 
+    async def send_ahead(self, build: str) -> None:
+        """Send the inputs of a build that just ended, and each changed file that a test there read before.
+
+        The tests of the build wait for this scan (scan_for_test()).  A file that does not go over in AHEAD_S, or that
+        is gone, stays for the test that needs it.
+
+        While a compile waits for the far host, the function sends no file of a test.  No test goes there at that time
+        (Desk.takes_test()).  And the far process writes each file before it reads the next message, so each compile
+        would wait for the files before it.  On 2026-12-27, the programs of four builds stopped the compiles of the far
+        host for 50 s.
+
+        Complexity: one stat of each input of the build and of each file of `extra` below it.
+        """
+        self.scanning[build] = asyncio.create_task(self.scanned(build))
+        turn = asyncio.Semaphore(AHEAD_FILES)
+
+        async def send(path: str, is_lean: bool) -> None:
+            """Send one file when fewer than AHEAD_FILES are on their way and no compile waits."""
+            async with turn:
+                while self.desk.is_far_asked():
+                    await asyncio.sleep(LOOK_S)
+                with contextlib.suppress(FarmError, OSError):
+                    await self.send_file(path, is_lean)
+
+        top = os.path.join(self.tree, build) + os.sep
+        held = [(path, is_lean) for path, is_lean in self.inputs.extra.items() if path.startswith(top)]
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(AHEAD_S):
+                await asyncio.gather(*(send(path, is_lean) for path, is_lean in held))
+
+    async def scan_for_test(self, build: str) -> None:
+        """Wait for the last scan of a build, or for a new one when no scan of it counts."""
+        scan = self.scanning.get(build)
+        if build not in self.builds and (scan is None or scan.done()):
+            scan = self.scanning[build] = asyncio.create_task(self.scanned(build))
+        if scan is not None:
+            await asyncio.shield(scan)
+
     async def far_test(self, job: Head) -> tuple[Head, bytes] | None:
         """Run a test on the far host and give its answer, or None for a test that must run here.
 
@@ -641,10 +686,7 @@ class Near:
             return None
         try:
             async with asyncio.timeout(PREPARE_S):
-                if build not in self.builds:
-                    if build not in self.scanning or self.scanning[build].done():
-                        self.scanning[build] = asyncio.create_task(self.scanned(build))
-                    await asyncio.shield(self.scanning[build])
+                await self.scan_for_test(build)
                 await self.send_file(str(job["program"]), True)
                 await asyncio.gather(*(self.send_file(str(path), False) for path in job["needs"]))
         except TimeoutError:
@@ -830,6 +872,11 @@ class Near:
                 await self.serve_test(job, can_go and self.opened.is_set(), reader, writer)
                 return
             await self.opened.wait()
+            if job.get("kind") == farm.BUILT:
+                build = self.build_of(str(job["directory"]))
+                if can_go and self.is_open and build:
+                    await self.send_ahead(build)
+                return
             answer = None
             name = farm.job_name(job)
             job["nice"] = self.desk.costs.nice_of(name)

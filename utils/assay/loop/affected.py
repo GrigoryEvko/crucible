@@ -608,7 +608,7 @@ from assay.core import record as cost_record
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
 from assay.core.paths import LOOP
-from assay.loop import heavy, readset
+from assay.loop import farm, heavy, readset
 from assay.loop import history as loop_history
 from assay.loop import inputs as guard_inputs
 from assay.loop import teststep as test_launcher
@@ -2559,6 +2559,8 @@ def run(build_dir: Path, jobs: int, should_build: bool, run_all: bool, plan_only
             print("loop test: --no-build: the script does not make sure that each executable is current.")
         if note:
             print(f"loop test: {note}")
+        if not plan_only:
+            farm.announce_build(str(build_dir))
         tests = list_tests(build_dir)
         warmer.join()
         if is_build_only:

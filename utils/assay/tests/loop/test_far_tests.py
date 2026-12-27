@@ -313,6 +313,68 @@ def made_cases(expect: testing.Expect) -> None:
         expect("a build of the far host makes a program of a test again, because each input is newer", is_older)
 
 
+def ahead_cases(expect: testing.Expect) -> None:
+    """Hold the files that go over at the end of a build, before a test asks for them."""
+    with planted_tree() as (tree, work), open_session(tree, work, lambda _: None) as handed:
+        test = PlantedTest(tree, "test_ahead")
+        gone = PlantedTest(tree, "test_gone")
+        is_there = test.run(handed) is not None and gone.run(handed) is not None
+        gone.program.unlink()
+        test.program.write_text("a program of the next build\n", encoding="utf-8")
+        test.data.write_text("the next data\n", encoding="utf-8")
+        source = tree / "build" / "made.h"
+        source.write_text("int made;\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, handed):
+            farm.announce_build(str(tree / "build-other"))
+            with mock.patch.object(farm, "version", lambda: "a different text"):
+                farm.announce_build(str(tree / "build"))
+            # A compile on the far host gives a wrong send the time to arrive.
+            compiled(tree, handed, compile_words(tree, "a.cpp", "a.o"))
+            is_kept = test.far(test.program).read_bytes() == b"a program\n"
+            farm.announce_build(str(tree / "build"))
+        paths_ahead = (test.program, test.data, source)
+        is_ahead = wait_until(
+            lambda: all(
+                test.far(path).exists() and test.far(path).read_bytes() == path.read_bytes() for path in paths_ahead
+            )
+        )
+        expect("a message of another build or of another text of the farm sends no program", is_there and is_kept)
+        expect("the end of a build sends its inputs and each changed file of its tests, with no test", is_ahead)
+        inode = test.far(test.program).stat().st_ino
+        is_far = test.run(handed) is not None
+        expect("the next test takes the file that went ahead", is_far and test.far(test.program).stat().st_ino == inode)
+    problems: list[str] = []
+    for path in (None, str(work / "no.socket")):
+        with testing.environment_variable(farm.SOCKET_ENV, path):
+            try:
+                farm.announce_build(str(tree))
+            except OSError as problem:
+                problems.append(str(problem))
+    expect(f"the message gives no error with no farm and with a farm that ended: {problems}", not problems)
+
+
+async def files_ahead(tree: Path, work: Path, is_far_asked: bool) -> list[str]:
+    """Tell a near process the end of a build, and return the files that it sends for the tests of the build."""
+    near = farm_near.Near("", str(tree), str(work / "near.socket"), lambda: 1000.0, f"{tree}.lock")
+    near.inputs.extra = {str(tree / "build" / "test_one"): True, str(tree / "build-other" / "test_two"): True}
+    sent = mock.AsyncMock()
+    with (
+        mock.patch.object(near, "send_file", sent),
+        mock.patch.object(near.scans, "ask", mock.AsyncMock()),
+        mock.patch.object(near.desk, "is_far_asked", return_value=is_far_asked),
+        mock.patch.multiple(farm_near, AHEAD_S=SLOW_S, LOOK_S=SLOW_S / 10),
+    ):
+        await near.send_ahead("build")
+    return [os.path.basename(call.args[0]) for call in sent.await_args_list]
+
+
+def pause_cases(expect: testing.Expect) -> None:
+    """Hold the files of the tests while a compile waits for the far host."""
+    with planted_tree() as (tree, work):
+        found = [asyncio.run(files_ahead(tree, work, is_far_asked)) for is_far_asked in (True, False)]
+    expect(f"no file of a test goes ahead while a compile waits: {found}", found == [[], ["test_one"]])
+
+
 def process_cases(expect: testing.Expect) -> None:
     """Hold the limit of open files of a far test, and the end of a process that leaves its session and environment."""
     with planted_tree() as (tree, work):
@@ -627,6 +689,8 @@ def main(argv: Sequence[str]) -> int:
         pass_cases,
         refused_cases,
         made_cases,
+        ahead_cases,
+        pause_cases,
         process_cases,
         end_cases,
         state_cases,
