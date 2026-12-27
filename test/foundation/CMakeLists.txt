@@ -5374,6 +5374,15 @@ foundation_neg_compile_test(neg_core_bump_arena_scope_gives_a_loan_by_reflection
 foundation_neg_compile_test(neg_core_bump_arena_scope_gives_a_loan_by_callable
   "use of deleted function .void foundation::core::with_bump_arena\\(Marker, ArenaBlockSize, Body&&\\)"
   "it names no brand of the arena: give a plain value, or a Ref of the arena of an outer scope")
+# A class takes the type of its member from an argument that shows no loan: one
+# fixture for each kind of argument that hides a type (hidden types of
+# foundation/core/ScopeMint.h).
+foreach(_hiding_argument local_names wrapped_names signature wrapped_signature function_pointer member_pointer
+        closure_type local_enumeration wrapped_enumeration enumerator enumeration_of_a_table)
+  foundation_neg_compile_test(neg_core_bump_arena_scope_gives_a_loan_by_${_hiding_argument}
+    "use of deleted function .void foundation::core::with_bump_arena\\(Marker, ArenaBlockSize, Body&&\\)"
+    "it names no brand of the arena: give a plain value, or a Ref of the arena of an outer scope")
+endforeach()
 # A loan of an outer call leaves the scope of an arena and the frame of an owner.  A
 # loan of the inner call, a Ref of a local object and a Ref of an element of a local
 # array do not, also when they name the outer call in a brand_type or in an argument.

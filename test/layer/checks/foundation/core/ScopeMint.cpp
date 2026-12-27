@@ -142,6 +142,96 @@ consteval bool reads_each_place_of_two_scopes() {
 }
 static_assert(reads_each_place_of_two_scopes());
 
+// Classes that take the type of a member from an argument that does not show it.
+template <class Inner>
+struct Wrapped {};
+struct Plain {
+    enum class Mark : unsigned char {
+        first
+    };
+};
+template <class Names>
+struct Taken {
+    typename Names::Held value{};
+};
+template <class Names>
+struct Taken<Wrapped<Names>> {
+    typename Names::Held value{};
+};
+template <class Value>
+struct Taken<Value()> {
+    Value value{};
+};
+template <class Value>
+struct Taken<Value (*)() noexcept> {
+    Value value{};
+};
+template <class Value>
+struct Taken<Value Plain::*> {
+    Value value{};
+};
+template <class Mark>
+struct TakenOfMark {
+    typename[:std::meta::template_arguments_of(std::meta::parent_of(^^Mark))[0]:] value{};
+};
+
+// The gate finds a value of the scope in each of these members (hidden types), and a
+// value of a different scope leaves the scope.  The fixtures
+// neg_core_bump_arena_scope_gives_a_loan_by_* hold one loan for each kind of argument.
+template <class Scope, class Other>
+consteval bool reads_behind_hidden_types() {
+    using Held = Holder<Scope>;
+    using Clear = Holder<Other>;
+    struct Names {
+        using Held [[maybe_unused]] = Holder<Scope>;
+    };
+    struct ClearNames {
+        using Held [[maybe_unused]] = Holder<Other>;
+    };
+    static_assert(is_refused_v<Taken<Names>, Taken<ClearNames>, Scope>);
+    static_assert(is_refused_v<Taken<Wrapped<Names>>, Taken<Wrapped<ClearNames>>, Scope>);
+    static_assert(is_refused_v<Taken<Held()>, Taken<Clear()>, Scope>);
+    static_assert(is_refused_v<Taken<Held (*)() noexcept>, Taken<Clear (*)() noexcept>, Scope>);
+    static_assert(is_refused_v<Taken<Held Plain::*>, Taken<Clear Plain::*>, Scope>);
+    static_assert(
+        is_refused_v<TakenOfMark<typename Table<Held>::Mark>, TakenOfMark<typename Table<Clear>::Mark>, Scope>);
+    // An argument that hides a type refuses no class by itself: these hold no value of the scope.
+    static_assert(LeavesScope<Holder<Names>, Scope>);
+    static_assert(LeavesScope<Holder<Held()>, Scope>);
+    static_assert(LeavesScope<Holder<typename Table<Held>::Mark>, Scope>);
+    return true;
+}
+consteval bool reads_behind_hidden_types_of_two_scopes() {
+    using FirstScope = CRUCIBLE_SCOPE_BRAND;
+    using SecondScope = CRUCIBLE_SCOPE_BRAND;
+    return reads_behind_hidden_types<FirstScope, SecondScope>();
+}
+static_assert(reads_behind_hidden_types_of_two_scopes());
+
+// The closed list of the arguments that hide no type, and the kinds that hide one.
+static_assert(!can_hide_type_(^^int) && !can_hide_type_(^^double const&) && !can_hide_type_(^^void));
+static_assert(!can_hide_type_(^^decltype(nullptr)));
+static_assert(!can_hide_type_(^^Plain) && !can_hide_type_(^^Plain::Mark) && !can_hide_type_(^^Plain const* [2]));
+static_assert(!can_hide_type_(^^Holder<Holder<Plain>>) && !can_hide_type_(^^Table<int>::Row));
+static_assert(!can_hide_type_(^^Counted<4, int>) && !can_hide_type_(^^Counted<Plain::Mark::first, int>));
+static_assert(!can_hide_type_(^^Applied<Holder>));
+static_assert(can_hide_type_(^^int()) && can_hide_type_(^^int (*)()) && can_hide_type_(^^int Plain::*));
+static_assert(can_hide_type_(^^std::meta::info) && can_hide_type_(^^Position<^^int>));
+static_assert(can_hide_type_(^^Table<int>::Mark) && can_hide_type_(^^Counted<Table<int>::Mark::first, int>));
+static_assert(can_hide_type_(^^Holder<Holder<int()>>) && can_hide_type_(^^Table<int()>::Row));
+static_assert(can_hide_type_(^^Applied<Table<int()>::template Cell>));
+consteval bool reads_local_types() {
+    struct Local {};
+    enum class LocalMark : unsigned char {
+        first
+    };
+    auto const closure = [] noexcept {};
+    static_assert(can_hide_type_(^^Local) && can_hide_type_(^^LocalMark) && can_hide_type_(^^decltype(closure)));
+    static_assert(can_hide_type_(^^Holder<Local>) && can_hide_type_(^^Counted<LocalMark::first, int>));
+    return true;
+}
+static_assert(reads_local_types());
+
 // A class whose name shows no type leaves each scope with no walk.
 static_assert(shows_no_type_(^^NamedBrand) && !shows_no_type_(^^Holder<int>) && !shows_no_type_(^^Table<int>::Row));
 
