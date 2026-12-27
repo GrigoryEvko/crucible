@@ -27,9 +27,10 @@
 //     once.  The two kinds of mint follow from this fact.
 //
 //     A scope mint gives its brand to a body and to no result.  Its brand
-//     is CRUCIBLE_SCOPE_BRAND, and its return type scope_result_t of
-//     foundation/core/ScopeMint.h refuses a result that holds the brand.  The
-//     rule brand-escape refuses each object of static or thread storage
+//     is CRUCIBLE_SCOPE_BRAND, or the life of its call, which
+//     CRUCIBLE_CALL_LIFE names from that brand and the body.  Its return type
+//     scope_result_t of foundation/core/ScopeMint.h refuses a result that holds
+//     the brand.  The rule brand-escape refuses each object of static or thread storage
 //     duration that holds the brand.  So no value of the brand outlives the
 //     call, two runs of one site never hold two values of the brand at one
 //     time, and the brand is fresh for each scope instance.  A fact that the brand proves
@@ -199,6 +200,19 @@ struct scope_brand {};
 // fresh brand.  A scope brand carries scope_brand in its place.
 struct fresh_brand {};
 
+// The life of one call of a scope door that names its bodies, such as
+// with_bump_arena of foundation/core/BumpArena.h.  Name is the scope brand of the
+// call site.  Bodies are the callables that the call runs, and what they capture
+// names the calls that enclose this one.
+template <class Name, class... Bodies>
+struct CallLife final {};
+
+// The life of the call of a door with the name and the bodies, and no other class.
+// The head of the door states it (CRUCIBLE_CALL_LIFE below), so a life that a caller
+// names for the door is that life or a refusal.
+template <class Life, class Name, class... Bodies>
+concept LifeOfCall = std::is_same_v<Life, CallLife<Name, Bodies...>>;
+
 // The mark of a member arena tag.  A member arena tag is the brand of the one
 // arena that a class holds as a member, such as the scratch arena of a stage
 // (foundation/core/BumpArena.h).  The tag is a class that the owner nests
@@ -260,3 +274,17 @@ struct epoch_brand {};
 // The fresh brand of a scope mint, with the mark foundation::brand::scope_brand
 // on the call operator of its lambda.  It obeys each rule of a fresh brand.
 #define CRUCIBLE_SCOPE_BRAND decltype([][[= ::foundation::brand::scope_brand{}]] {})
+
+// The two last template parameters of a scope door whose brand names its bodies: the
+// scope brand of the call site, with the name Life and the ending Name, and the life of
+// the call with the name Life.  The arguments after Life are the types of the callables
+// that the door runs, as the template parameters of the door name them.  Their captures
+// name the calls that enclose this one (foundation/core/Life.h).  The door gives Life as
+// the brand of each value of the call.  A caller names neither parameter, as for a fresh
+// brand.  A door takes this head only when a check asks which lives last longer than
+// its call.  Each other door takes CRUCIBLE_SCOPE_BRAND, because the names of the bodies
+// make each type of the call longer.
+#define CRUCIBLE_CALL_LIFE(Life, ...)                                                            \
+    ::foundation::brand::IsBrand Life##Name = CRUCIBLE_SCOPE_BRAND,                              \
+                                 ::foundation::brand::LifeOfCall<Life##Name, __VA_ARGS__> Life = \
+                                     ::foundation::brand::CallLife<Life##Name, __VA_ARGS__>

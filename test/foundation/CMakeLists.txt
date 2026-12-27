@@ -5242,7 +5242,7 @@ foundation_neg_compile_test(neg_core_bump_arena_build_array_linear_make
   "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::build_array\\(this Arena&, Marker, foundation::core::ElementCount, Make&&\\) \\[with T = int. .*Arena = foundation::core::BumpArena<Family>; Brand = Family.*\\]."
   "the body holds a linear value by value, and the door calls it with no consume")
 foundation_neg_compile_test(neg_alloc_epoch_slot_make_ref_of_a_scope
-  "use of deleted function .void foundation::alloc::EpochSlot<T, Brand>::make\\(this foundation::alloc::EpochSlot<T, Brand>&&, Marker, Args&& ...\\) \\[with .*T = foundation::core::Ref<int, foundation::core::<lambda\\(\\)> >; Brand = foundation::alloc::EpochOf<Owner::Scratch>\\]."
+  "use of deleted function .void foundation::alloc::EpochSlot<T, Brand>::make\\(this foundation::alloc::EpochSlot<T, Brand>&&, Marker, Args&& ...\\) \\[with .*T = foundation::core::Ref<int, foundation::brand::CallLife<foundation::core::<lambda\\(\\)>, .*>; Brand = foundation::alloc::EpochOf<Owner::Scratch>\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
 # A slot builds one object: its make takes the slot as an rvalue, and a plan
 # takes at most the budget of the tag.
@@ -5323,7 +5323,7 @@ foundation_neg_compile_test(neg_core_bump_arena_keeps_a_ref_of_an_arena
 # A class can state the scope brand of an arena, and a local object of it stands in
 # no arena.  So a Ref of the local is no loan of the arena.
 foundation_neg_compile_test(neg_core_bump_arena_keeps_a_ref_of_a_local
-  "no matching function for call to .foundation::core::BumpArena<foundation::core::<lambda\\(\\)> >::make<Loan>\\("
+  "no matching function for call to .foundation::core::BumpArena<foundation::brand::CallLife<foundation::core::<lambda\\(\\)>, main\\(\\)::<lambda\\(Arena&\\)> > >::make<Loan>\\("
   "neg_core_bump_arena_keeps_a_ref_of_a_local\\.cpp:[0-9]+:[0-9]+: error:")
 # The brands of an arena: the two mints take a named tag of one kind, a Ref
 # of one family does not fit a different family, an arena has no public
@@ -5415,7 +5415,7 @@ foundation_neg_compile_test(neg_core_arena_block_size_run_time
   "call to consteval function .foundation::core::ArenaBlockSize\\(foundation::core::Quantity<foundation::core::unit::Byte, long unsigned int>\\(counted\\)\\). is not a constant expression"
   "the value of .counted. is not usable in a constant expression")
 foundation_neg_compile_test(neg_core_bump_arena_scope_erase
-  "no matching function for call to .erase_brand\\(foundation::core::Ref<int, foundation::core::<lambda\\(\\)> >\\)."
+  "no matching function for call to .erase_brand\\(foundation::core::Ref<int, foundation::brand::CallLife<foundation::core::<lambda\\(\\)>, main\\(\\)::<lambda\\(auto:[0-9]+&\\)> > >\\)."
   "required for the satisfaction of .ErasableBrand<Brand>.")
 foundation_neg_compile_test(neg_core_bump_arena_family_erase
   "no matching function for call to .erase_brand\\(foundation::core::Ref<int, .anonymous.::Family>\\)."

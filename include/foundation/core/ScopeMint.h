@@ -26,6 +26,11 @@
 //         [[nodiscard]] constexpr scope_result_t<Fresh, Given<Body, Fresh>>
 //         mint_scope(Body&& body) noexcept;
 //
+//     A mint whose brand shows the calls that enclose its call takes
+//     CRUCIBLE_CALL_LIFE of that header in place of the last parameter.  Its brand is
+//     then the life of the call, which names the scope brand and the body
+//     (foundation/core/Life.h).
+//
 //     A function template cannot state a fact about its own return type in a
 //     constraint, and no census of a unit reads a function template.  So the
 //     class of the return type holds the gate, and each instance of the mint
@@ -190,24 +195,46 @@ namespace detail {
     return can_hide_type;
 }
 
-// The predicate "a value of the type holds a scope brand" (scope brand), on
-// the walk engine of foundation/core/TypeWalk.h.  With no brand, a hit is a
-// class with no name that is a scope brand or names one (is_scope_brand_ of
-// foundation/core/TypeParts.h).  With a brand, a hit is that brand alone.  A
+// The step of each walk that looks for a scope brand in a class: the walk of
+// HoldsScopeBrand below and the walk of NamesCalls of foundation/core/Life.h.  A
 // class lists each type that its name shows (list_shown_cores_).  A complete
 // local class, and a complete class with an argument that can hide a type, list
 // the core of each base and each member, from the one step of
 // foundation/reflect/TypeComponents.h.  The walk names each type, and it asks a
 // class whether it is complete only when it reads the class.  A local class
 // whose state reflection does not show stops the build at the door of the
-// engine.  Complexity: the template arguments of each class, and the members and
-// bases of each class that the walk reads.
+// engine.  The life of a call lists nothing, because it holds no value.
+// Complexity: the template arguments of each class, and the members and bases of
+// each class that the walk reads.
+consteval void list_cores_(TypeWalk& walk, std::meta::info type, WalkRegion region) {
+    if (::foundation::reflect::is_call_life(type)) return;
+    bool const reads_members = list_shown_cores_(walk, type, region) || is_local_class_(type);
+    if (!reads_members || !std::meta::is_complete_type(type)) return;
+    for (::foundation::reflect::TypeNode const& part :
+         walk.direct_parts(WalkNode{type, std::meta::info{}, region, true})) {
+        walk.push_named(scope_brand_core_(part.type), region);
+    }
+}
+
+// The scope brand of the call site of a life, and each other type as it is.  The
+// name tells the call: the head of a scope door makes one name for each call site and
+// one life of that name.  So a gate on the name finds each value of the life.
+[[nodiscard]] consteval std::meta::info name_of_call_(std::meta::info type) {
+    if (!::foundation::reflect::is_call_life(type)) return type;
+    return std::meta::dealias(::foundation::reflect::template_argument_at(std::meta::remove_cv(type), 0));
+}
+
+// The predicate "a value of the type holds a scope brand" (scope brand), on
+// the walk engine of foundation/core/TypeWalk.h.  With no brand, a hit is a
+// class with no name that is a scope brand or names one (is_scope_brand_ of
+// foundation/core/TypeParts.h).  With a brand, which is the name of a call
+// (name_of_call_), a hit is that name or the life of it.  The step is list_cores_.
 struct HoldsScopeBrand {
     std::meta::info brand{};
 
     // True when the class is a hit of this predicate.
     [[nodiscard]] consteval bool is_hit_(std::meta::info type) const {
-        if (brand != std::meta::info{}) return type == brand;
+        if (brand != std::meta::info{}) return name_of_call_(type) == brand;
         return !std::meta::has_identifier(type) && is_scope_brand_(type);
     }
 
@@ -215,12 +242,7 @@ struct HoldsScopeBrand {
         std::meta::info const type = scope_brand_core_(node.type);
         if (!is_class_or_union_(type)) return false;
         if (is_hit_(type)) return true;
-        bool const reads_members = list_shown_cores_(walk, type, node.region) || is_local_class_(type);
-        if (!reads_members || !std::meta::is_complete_type(type)) return false;
-        for (::foundation::reflect::TypeNode const& part :
-             walk.direct_parts(WalkNode{type, std::meta::info{}, node.region, true})) {
-            walk.push_named(scope_brand_core_(part.type), node.region);
-        }
+        list_cores_(walk, type, node.region);
         return false;
     }
 };
@@ -244,11 +266,11 @@ struct HoldsScopeBrand {
 // Complexity: linear in the distinct types that the walk reaches, at compile
 // time only.
 [[nodiscard]] consteval bool leaves_scope_(std::meta::info type, std::meta::info brand) {
-    std::meta::info const bare_brand = scope_brand_core_(brand);
+    std::meta::info const bare_brand = name_of_call_(scope_brand_core_(brand));
     std::meta::info const core = scope_brand_core_(type);
     // The root step of HoldsScopeBrand, with no walk: these types list no part.
     if (!is_class_or_union_(core)) return true;
-    if (core == bare_brand) return false;
+    if (name_of_call_(core) == bare_brand) return false;
     if (shows_no_type_(core)) return true;
     WalkNode const root{::foundation::reflect::bare_type(type), std::meta::info{}, WalkRegion::first, false};
     return !::foundation::core::detail::run_walk_from_(HoldsScopeBrand{bare_brand}, root);
@@ -282,8 +304,10 @@ struct ScopeResult {
 
 }  // namespace detail
 
-// The return type of a scope mint: Given, when it holds no value of the brand.
+// The return type of a scope mint: Given, when it holds no value of the brand.  The
+// class takes the name of the call (name_of_call_), because the rule brand-escape
+// compares it with the scope brand that the head of the mint makes.
 template <class Brand, class Given>
-using scope_result_t = typename detail::ScopeResult<Given, Brand>::type;
+using scope_result_t = typename detail::ScopeResult<Given, typename[:detail::name_of_call_(^^Brand):]>::type;
 
 }  // namespace foundation::core

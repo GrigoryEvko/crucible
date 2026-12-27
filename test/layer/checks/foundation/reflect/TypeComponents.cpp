@@ -192,6 +192,18 @@ static_assert(first_component_satisfying<is_unreadable_class, kInstantiating>(^^
                   == ^^OnlyDeclared<int>,
               "a template with no definition stays unreadable, so a gate can refuse it");
 
+// The life of a call names its bodies, and it has no component.  So a walk of a class
+// with the brand of the call does not reach what a body holds, in each read.  A walk
+// of a different class with the same arguments does.
+template <class Name, class Body>
+struct NamesABody {};
+using NeedleLife = ::foundation::brand::CallLife<Unrelated, HoldsNeedle, Needle>;
+static_assert(is_call_life(^^NeedleLife) && is_call_life(^^NeedleLife const) && !is_call_life(^^Wrap<NeedleLife>));
+static_assert(argument_components_of(TypeNode{^^NeedleLife, true}).empty());
+static_assert(!any_component_satisfies<is_needle>(^^Wrap<NeedleLife>)
+              && !any_component_satisfies<is_needle, kInstantiating>(^^Wrap<NeedleLife>*));
+static_assert(any_component_satisfies<is_needle>(^^Wrap<NamesABody<Unrelated, Needle>>));
+
 }  // namespace detail::type_components_self_test
 
 }  // namespace foundation::reflect

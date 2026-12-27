@@ -83,6 +83,8 @@
 // field, and holds_unreadable_state then names the closure, so a gate that
 // refuses an unreadable class fails closed.
 
+#include <foundation/Brand.h>
+
 #include <cstddef>
 #include <meta>
 #include <vector>
@@ -261,13 +263,23 @@ enum class SpecializationRead : unsigned char {
     return TypeNode{bare, members_readable_without_instantiation(bare), false, was_reference, was_const};
 }
 
+// True for the life of one call: a specialization of CallLife of
+// foundation/Brand.h.  Its arguments name the call and the bodies that the call
+// runs, and the empty life holds no value of them.
+[[nodiscard]] consteval bool is_call_life(std::meta::info type) {
+    const std::meta::info bare = std::meta::remove_cv(type);
+    return std::meta::has_template_arguments(bare) && std::meta::template_of(bare) == ^^::foundation::brand::CallLife;
+}
+
 // The components one step below `type` that need no read of its
 // members: the element of a pointer, a reference or an array, the return
 // and parameter types of a function type, the class and the member type
 // of a pointer to member, and each template argument.  An array element
 // inherits `may_read_members`, because the element of a complete array is
-// complete.  Complexity: linear in the number of parameters or template
-// arguments.
+// complete.  The life of a call has no component (is_call_life).  A walk that
+// read its arguments would reach the captures of a body through each brand of
+// the call, such as the brand of a view that a different body captures.
+// Complexity: linear in the number of parameters or template arguments.
 [[nodiscard]] consteval TypeNodeList
 argument_components_of(TypeNode node, SpecializationRead read = SpecializationRead::ArgumentsOnly) {
     TypeNodeList components;
@@ -293,7 +305,7 @@ argument_components_of(TypeNode node, SpecializationRead read = SpecializationRe
         components.push_back(node_reached_indirectly(member_pointer_member_of(type), read));
         return components;
     }
-    if (!std::meta::has_template_arguments(type)) return components;
+    if (!std::meta::has_template_arguments(type) || is_call_life(type)) return components;
 
     for (const std::meta::info argument : std::meta::template_arguments_of(type)) {
         if (std::meta::is_type(argument)) {

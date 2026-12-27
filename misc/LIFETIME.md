@@ -22,7 +22,7 @@ A life is a type, so it holds no byte and runs no code. Brands name the lives, a
 
 | Life | When it ends | Brand | What shows the enclosing life |
 |---|---|---|---|
-| Call | The body of a scope door returns | The scope brand | The captures of the body |
+| Call | The body of a scope door returns | The scope brand, or `CallLife<Name, Body>` for a door that names its body | The captures of a body that the brand names |
 | Epoch | One round of an arena ends | `EpochOf<Tag>` | The tag of the arena |
 | Joined thread | The thread joins its parent | `child_thread<Parent, ...>` | The brand of the parent |
 | Object | The holder ends | The tag of the member | The order of the members |
@@ -306,8 +306,8 @@ The design has two limits. The memory of PyTorch is foreign, so a descriptor giv
 The work goes from the shortest life to the longest. Each step lands alone.
 
 1. **Call.** A borrow of a local object gets the brand of its own call. A borrow of an open outer call can leave an inner one.
-2. **Epoch.** Add `foundation/core/Life.h` with `Outlives` and the row of lives. The scope doors name their body in the brand. `ArenaKeeps` asks `Outlives`. The end of an epoch gives the empty arena.
-3. **Joined thread.** The thread doors and `SendableBeside` also ask `Outlives`.
+2. **Epoch.** Add `foundation/core/Life.h` with `Outlives` and the row of lives. `with_bump_arena` names its body in the brand, because `ArenaKeeps` asks `Outlives` about that call. The end of an epoch gives the empty arena.
+3. **Joined thread.** The thread doors and `SendableBeside` also ask `Outlives`. The thread doors name their bodies in the brand in this step, because a door names its bodies only together with the first check that asks for them.
 4. **Object.** This step has four parts:
    - A check of the member order for `Vigil`, `BackgroundThread` and `CrucibleContext`. It depends on no other step.
    - `Option` and the other containers hold an owner that stays in its place.

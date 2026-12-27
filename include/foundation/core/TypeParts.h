@@ -461,12 +461,15 @@ struct MarkedBrandTest final {
     return is_marked_brand_(type, ^^::foundation::brand::scope_brand);
 }
 
-// True for the scope brand of a call itself: the closure of CRUCIBLE_SCOPE_BRAND.
-// A specialization that names one in an argument, such as RowViewBrand or
-// BrandedElement, is a scope brand and not the brand of a call.  It tells a fact
-// that the call proved, and it tells no life of an object.
+// True for the scope brand of a call itself: the closure of CRUCIBLE_SCOPE_BRAND, or
+// the life of a call that names its bodies (is_call_life of
+// foundation/reflect/TypeComponents.h).  Each other specialization that names one in an
+// argument, such as RowViewBrand or BrandedElement, is a scope brand and not the brand
+// of a call.  It tells a fact that the call proved, and it tells no life of an object.
 [[nodiscard]] consteval bool is_call_brand_(std::meta::info type) {
-    return is_scope_brand_(type) && !std::meta::has_template_arguments(std::meta::remove_cv(type));
+    return is_scope_brand_(type)
+        && (::foundation::reflect::is_call_life(type)
+            || !std::meta::has_template_arguments(std::meta::remove_cv(type)));
 }
 
 // True for a fresh brand (is_marked_brand_).
@@ -1754,14 +1757,16 @@ consteval void check_member_brands_(std::meta::info type, std::vector<std::meta:
 // reads no member of one, and a read of the members of a specialization makes
 // the compiler instantiate each member function with a deduced result.  For the
 // read of the held parts, each class gives its bases and its members, and no
-// argument.  Complexity: linear in the template arguments, the bases and the
-// members of the class.
+// argument.  The life of a call gives no argument in each read, as it has no component
+// (argument_components_of of foundation/reflect/TypeComponents.h).  Complexity: linear
+// in the template arguments, the bases and the members of the class.
 template <std::size_t Room, PartRead Read>
 consteval void list_parts_(TypeParts& parts, PartList<Room>& list, std::meta::info type) {
     std::meta::access_context const unchecked = std::meta::access_context::unchecked();
     bool const is_specialization = std::meta::has_template_arguments(type);
     constexpr bool lists_held_alone = Read == PartRead::held;
-    if (is_specialization && !lists_held_alone) list_arguments_(parts, list, type);
+    bool const lists_arguments = is_specialization && !lists_held_alone && !::foundation::reflect::is_call_life(type);
+    if (lists_arguments) list_arguments_(parts, list, type);
     parts.member_start = list.size();
     parts.size = list.size();
     read_marks_(parts, type);

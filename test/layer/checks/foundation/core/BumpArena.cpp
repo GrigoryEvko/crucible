@@ -427,6 +427,24 @@ template <class Value>
 struct Stated {
     Value value{};
 };
+
+// The brand of a call names its body and holds nothing of it.  So a borrow of the call
+// is not linear when the body holds a linear value, and it moves between threads as a
+// borrow of a call with an empty body does, also when the body holds a pointer.
+[[nodiscard]] consteval bool holds_nothing_of_a_body() {
+    using Name = CRUCIBLE_SCOPE_BRAND;
+    using Empty = ::foundation::brand::CallLife<Name, MakesPlain>;
+    using Linear = ::foundation::brand::CallLife<Name, HoldsEnd>;
+    using Pointing = ::foundation::brand::CallLife<Name, Stated<int*>>;
+    return !::foundation::linear::HoldsNoLinearValue<HoldsEnd>
+        && ::foundation::linear::HoldsNoLinearValue<Ref<int, Linear>>
+        && ::foundation::linear::HoldsNoLinearValue<BumpArena<Linear>>
+        && ::foundation::transfer::Sendable<Ref<int, Pointing>> == ::foundation::transfer::Sendable<Ref<int, Empty>>
+        && ::foundation::transfer::SendableBeside<Ref<int, Pointing>>
+               == ::foundation::transfer::SendableBeside<Ref<int, Empty>>;
+}
+static_assert(holds_nothing_of_a_body());
+
 static_assert(!ArenaKeeps<HoldsReference, Family> && !ArenaKeeps<Declared, Family>);
 // A reference to a scalar or to a byte borrows its target too, at each depth.
 struct HoldsScalarReference {

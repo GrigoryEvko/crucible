@@ -118,10 +118,12 @@
 //       arenas of one family share the brand: a Ref of one fits a variable or a
 //       parameter that names the other.  An object of an arena keeps no such
 //       Ref (objects of an arena), so no link goes from one arena to the other.
-//     - The scope brand of with_bump_arena.  The arena lives in the frame of
-//       the door, the result of the body holds no borrow but a loan of an
-//       outer call and names no brand of the scope, and the body stores no
-//       borrow outside the scope.
+//     - The life of a call of with_bump_arena (CallLife of foundation/Brand.h).
+//       It names the scope brand of the call site and the body, so the captures of
+//       the body show which other calls are open around the arena.  The arena
+//       lives in the frame of the door, the result of the body holds no borrow
+//       but a loan of an outer call and names no brand of the scope, and the
+//       body stores no borrow outside the scope.
 //   make, array and build_array take the arena by a parameter that
 //   CRUCIBLE_LIFETIMEBOUND marks.  So the rule view-escape refuses a return of a Ref or a run of a
 //   local arena.  erase_brand of foundation/core/Ref.h refuses the scope
@@ -1147,7 +1149,7 @@ concept RefusedBumpScopeBody =
 // after the body.  The capability is the authority to allocate the blocks of
 // the arena.  The pack refuses each explicit argument, so no caller names
 // the brand.
-template <class... Refused, class Marker, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+template <class... Refused, class Marker, class Body, CRUCIBLE_CALL_LIFE(Fresh, Body)>
     requires NamesNoArgument<Refused...> && AllocationCapability<Marker> && BumpScopeBody<Body, Fresh>
 scope_result_t<Fresh, detail::bump_scope_result_t<Body, Fresh>>
 with_bump_arena(Marker /*allocation*/, ArenaBlockSize block_size, Body&& body) noexcept {
@@ -1162,7 +1164,7 @@ with_bump_arena(Marker /*allocation*/, ArenaBlockSize block_size, Body&& body) n
 // the overload bind, and the compiler takes the door, because its constraints
 // contain those of the overload.  So a call of the door instantiates its body
 // one time (FrameBody of foundation/core/Region.h).
-template <class... Refused, class Marker, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+template <class... Refused, class Marker, class Body, CRUCIBLE_CALL_LIFE(Fresh, Body)>
     requires NamesNoArgument<Refused...> && AllocationCapability<Marker>
               && ::foundation::linear::HoldsNoLinearValue<Body>
 void with_bump_arena(Marker allocation, ArenaBlockSize block_size, Body&& body) =
@@ -1173,7 +1175,7 @@ void with_bump_arena(Marker allocation, ArenaBlockSize block_size, Body&& body) 
 // A body that holds a linear value by value binds to this overload, so the
 // refusal gives its reason.  The overload tests no call, as the twin of
 // call_lent does, so it reads no call of a correct body.
-template <class... Refused, class Marker, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+template <class... Refused, class Marker, class Body, CRUCIBLE_CALL_LIFE(Fresh, Body)>
     requires NamesNoArgument<Refused...> && AllocationCapability<Marker>
               && (!::foundation::linear::HoldsNoLinearValue<Body>)
 void with_bump_arena(Marker allocation, ArenaBlockSize block_size, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
@@ -1183,7 +1185,7 @@ void with_bump_arena(Marker allocation, ArenaBlockSize block_size, Body&& body) 
 // overload reads no call of a correct body.  Its constraints contain those of
 // the overload of the result, so a body that stores and gives a result that
 // leaves binds to this one.
-template <class... Refused, class Marker, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+template <class... Refused, class Marker, class Body, CRUCIBLE_CALL_LIFE(Fresh, Body)>
     requires NamesNoArgument<Refused...> && AllocationCapability<Marker> && (!StoresNoBorrowOutside<Body>)
               && ::foundation::linear::HoldsNoLinearValue<Body>
               && ::foundation::linear::LentNothrowCall<Body&&, BumpArena<Fresh>&>
