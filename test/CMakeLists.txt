@@ -6482,7 +6482,7 @@ foreach(_assay_test guard.engines.elf.test_runner guard.engines.elf.test_artifac
 endforeach()
 # The test of codegen-shapes runs six compilers at the same time, so ctest -j counts each one.
 set_tests_properties(assay_guard_engines_elf_test_codegen_shapes PROPERTIES PROCESSORS 6)
-foreach(_assay_test core.test_rows core.test_registry core.test_ledger core.test_proc core.test_git
+foreach(_assay_test core.test_rows core.test_registry core.test_ledger core.test_git
         core.test_paths core.test_testing core.test_record core.test_cost_store core.test_value core.test_budget
         core.test_configuration core.test_cache_root
         core.test_jobserver core.test_digests core.test_scratch core.test_meter core.test_cells
@@ -6527,7 +6527,8 @@ endforeach()
 # assay.core.testing).  Part K runs each group of cases whose position modulo the count of parts is K.
 set(ASSAY_LONG_TEST_PARTS 6)
 math(EXPR _assay_last_part "${ASSAY_LONG_TEST_PARTS} - 1")
-foreach(_assay_test loop.test_land loop.test_gate loop.test_farm loop.test_farm_failures loop.test_far_tests)
+foreach(_assay_test loop.test_land loop.test_gate loop.test_farm loop.test_farm_failures loop.test_far_tests
+        core.test_proc)
   string(REPLACE "." "_" _assay_test_name "assay_${_assay_test}")
   foreach(_assay_part RANGE ${_assay_last_part})
     crucible_script_test(NAME ${_assay_test_name}_${_assay_part}

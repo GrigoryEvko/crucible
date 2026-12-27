@@ -30,6 +30,7 @@ Start of a child
 """
 
 import contextlib
+import functools
 import os
 import selectors
 import signal
@@ -207,7 +208,6 @@ def limit_cases(expect: Callable[[str, bool], None], scratch: Path) -> None:
     )
     stopped = proc.start(proc.Command(["sh", "-c", "sleep 60"], timeout_s=SAFE_S)).stop()
     expect("stop() ends the group with SIGTERM and gives the result", stopped.exit == -signal.SIGTERM)
-    poll_cases(expect)
 
 
 def poll_cases(expect: Callable[[str, bool], None]) -> None:
@@ -791,6 +791,8 @@ ORPHAN_CODE = "import subprocess\nsubprocess.Popen(['sleep', '0.1'], start_new_s
 # The count of commands of the case of the reap, and the wait for the end of their orphans, in seconds.
 ORPHAN_COMMANDS = 8
 ORPHAN_WAIT_S = 0.5
+# The drain of a case whose grandchild stays alive after the stop, in seconds.
+SHORT_DRAIN_S = 0.2
 
 
 def zombie_children() -> list[int]:
@@ -838,9 +840,11 @@ def is_named(names: tuple[str, ...], pid: int) -> bool:
 def sweep_cases(expect: Callable[[str, bool], None], scratch: Path) -> None:
     """Hold the sweep and the reap: the end of a command of its own session leaves no process and no zombie."""
     proc.become_subreaper()
-    plain = proc.start(deep_command(scratch / "plain.pid", is_session=False))
-    grandchild = deep_grandchild(scratch / "plain.pid")
-    plain.stop()
+    # The grandchild keeps the output pipes open, so a stop that leaves it alive waits for DRAIN_S.
+    with mock.patch.object(proc, "DRAIN_S", SHORT_DRAIN_S):
+        plain = proc.start(deep_command(scratch / "plain.pid", is_session=False))
+        grandchild = deep_grandchild(scratch / "plain.pid")
+        plain.stop()
     is_left = grandchild > 0 and not testing.is_gone(grandchild, 1.0)
     ended_grandchild(grandchild)
     expect(
@@ -885,7 +889,11 @@ def sweep_cases(expect: Callable[[str, bool], None], scratch: Path) -> None:
         f"({len(kept_zombies)}), and with the reap, no zombie stays: {zombies}",
         len(kept_zombies) == ORPHAN_COMMANDS and zombies == [],
     )
-    with mock.patch.object(proc, "SWEEP_S", 0.2), mock.patch.object(os, "kill"):
+    with (
+        mock.patch.object(proc, "SWEEP_S", 0.2),
+        mock.patch.object(proc, "DRAIN_S", SHORT_DRAIN_S),
+        mock.patch.object(os, "kill"),
+    ):
         kept = proc.start(deep_command(scratch / "kept.pid", is_session=True))
         grandchild = deep_grandchild(scratch / "kept.pid")
         kept.stop()
@@ -926,37 +934,33 @@ def job_count_cases(expect: Callable[[str, bool], None]) -> None:
     expect("main() refuses an argument with the status 2", status == 2 and "usage: loop jobs" in said)
 
 
+def in_scratch(cases: Callable[[testing.Expect, Path], None]) -> testing.Group:
+    """Return the group of cases that gives `cases` a temporary directory of its own."""
+
+    @functools.wraps(cases)
+    def group(expect: testing.Expect) -> None:
+        """Run the cases in the directory."""
+        with tempfile.TemporaryDirectory(prefix="assay-proc-") as scratch:
+            cases(expect, Path(scratch))
+
+    return group
+
+
 def main(argv: list[str]) -> int:
-    """Run each case, and print one line for each.
-
-    Returns:
-        0 when each case holds, 1 when a case fails, 2 for a usage error
-    """
-    if argv:
-        print("usage: guard selftest tests.core.test_proc", file=sys.stderr)
-        return 2
-    failures: list[str] = []
-
-    def expect(name: str, holds: bool) -> None:
-        print(f"  {'ok  ' if holds else 'FAIL'} {name}")
-        if not holds:
-            failures.append(name)
-
-    run_cases(expect)
-    start_failure_cases(expect)
-    with tempfile.TemporaryDirectory(prefix="assay-proc-") as scratch:
-        limit_cases(expect, Path(scratch))
-        stream_cases(expect, Path(scratch))
-        interrupt_cases(expect, Path(scratch))
-        group_cases(expect, Path(scratch))
-        forked_cases(expect, Path(scratch))
-        sweep_cases(expect, Path(scratch))
-    environment_cases(expect)
-    pidfd_failure_cases(expect)
-    import_cases(expect)
-    job_count_cases(expect)
-    if failures:
-        print(f"tests.core.test_proc: FAILED, {len(failures)} case(s) did not hold")
-        return 1
-    print("tests.core.test_proc: every case holds.")
-    return 0
+    """Run each case, or those of one part, and print one line for each (testing.run())."""
+    groups = (
+        run_cases,
+        start_failure_cases,
+        poll_cases,
+        in_scratch(limit_cases),
+        in_scratch(stream_cases),
+        in_scratch(interrupt_cases),
+        in_scratch(sweep_cases),
+        in_scratch(group_cases),
+        in_scratch(forked_cases),
+        environment_cases,
+        pidfd_failure_cases,
+        import_cases,
+        job_count_cases,
+    )
+    return testing.run(__name__.removeprefix("assay."), argv, groups)
