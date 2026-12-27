@@ -744,7 +744,7 @@ static_assert(SendableBeside<::foundation::core::Box<int>>);
 // An object that two threads can write can hold a borrow of a plain object: a
 // Ref in a cell, or a View in a const member.  Beside its sender it refuses, and
 // so does a Ref of it.
-using RefInCell = ::foundation::core::Atomic<::foundation::core::Option<::foundation::core::Ref<int const>>>;
+using RefInCell = ::foundation::core::Atomic<::foundation::core::Option<::foundation::core::Ref<int const, ViewBrand>>>;
 struct ViewInConstMember {
     IntReads const reads;
 };
@@ -752,15 +752,15 @@ static_assert(Synchronized<RefInCell> && !SynchronizedBeside<RefInCell>);
 static_assert(Synchronized<ViewInConstMember> && !SynchronizedBeside<ViewInConstMember>);
 static_assert(SynchronizedBeside<::foundation::core::Atomic<int>> && SynchronizedBeside<CountWithLimit>);
 static_assert(SynchronizedBeside<OrdersItsCount> && !SynchronizedBeside<int>);
-static_assert(Sendable<::foundation::core::Ref<RefInCell const>>
-              && !SendableBeside<::foundation::core::Ref<RefInCell const>>);
+static_assert(Sendable<::foundation::core::Ref<RefInCell const, ViewBrand>>
+              && !SendableBeside<::foundation::core::Ref<RefInCell const, ViewBrand>>);
 static_assert(first_synchronized_beside_refusal(^^RefInCell) == std::meta::dealias(^^RefInCell));
 
 // A cell of a node holds a Ref of a node of the same class, to const or not, and
 // two classes hold a Ref of each other.  The walk of a class asks for the class
 // again there, and it ends.  A plain int in the class still refuses.
 template <class Target>
-using LinkCell = ::foundation::core::Atomic<::foundation::core::Option<::foundation::core::Ref<Target>>>;
+using LinkCell = ::foundation::core::Atomic<::foundation::core::Option<::foundation::core::Ref<Target, ViewBrand>>>;
 struct ReadsNextNode {
     LinkCell<ReadsNextNode const> next{::foundation::core::none};
     ::foundation::core::Atomic<int> value{0};
@@ -789,9 +789,9 @@ struct PlainRightNode {
     int value = 0;
 };
 static_assert(SynchronizedBeside<ReadsNextNode> && SynchronizedBeside<WritesNextNode>);
-static_assert(SendableBeside<::foundation::core::Ref<ReadsNextNode const>>);
+static_assert(SendableBeside<::foundation::core::Ref<ReadsNextNode const, ViewBrand>>);
 static_assert(SynchronizedBeside<LeftNode> && SynchronizedBeside<RightNode>);
-static_assert(!Synchronized<PlainNode> && !SendableBeside<::foundation::core::Ref<PlainNode const>>);
+static_assert(!Synchronized<PlainNode> && !SendableBeside<::foundation::core::Ref<PlainNode const, ViewBrand>>);
 static_assert(!Synchronized<LeftOfPlainNode> && !Synchronized<PlainRightNode>);
 
 consteval bool are_refs_checked_beside() {

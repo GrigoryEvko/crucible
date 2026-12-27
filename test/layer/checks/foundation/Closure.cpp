@@ -46,8 +46,9 @@ struct ReadsLimit {
     int const& limit;
     [[nodiscard]] int operator()() const noexcept { return limit; }
 };
+struct CellBrand {};
 struct ReadsRefInCell {
-    Atomic<::foundation::core::Option<::foundation::core::Ref<int const>>> const& cell;
+    Atomic<::foundation::core::Option<::foundation::core::Ref<int const, CellBrand>>> const& cell;
     void operator()() const noexcept {}
 };
 struct OwnsCount {
