@@ -11,6 +11,7 @@
 #include <fixy/concurrent/WorkerPlan.h>
 #include <fixy/concurrent/WorkerPool.h>
 #include <fixy/os/ThreadTasks.h>
+#include <foundation/Transfer.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Reduce.h>
@@ -73,6 +74,22 @@ using Element = core::Option<core::Ref<SharedNumber const, NumberBrand>>;
     }
     return sum;
 }
+
+// An element of an input that keeps a Ref behind a const door.  It states that two
+// threads can share it, which its cell makes true.
+class[[= ::foundation::transfer::synchronized{}]][[= ::foundation::transfer::sendable{}]] KeepsARef final {
+    mutable core::Atomic<Element> kept_{Element{core::none}};
+
+public:
+    void keep(SharedNumber const& number) const noexcept { kept_.store_release(core::some(core::to(number))); }
+
+    // The number that the kept Ref names, or 0 when the cell is empty.
+    [[nodiscard]] int read() const noexcept {
+        Element const kept = kept_.load_acquire();
+        return kept.match([](auto const& number) noexcept { return number->value.load_acquire(); },
+                          []() noexcept { return 0; });
+    }
+};
 
 // The number that the Ref in the cell names, or 0 for an empty cell.
 [[nodiscard]] inline int read_number(Cell const& cell) noexcept {

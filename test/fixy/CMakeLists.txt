@@ -10412,6 +10412,14 @@ fixy_neg_compile_test(neg_spawn_reads_class_of_two_owners
 fixy_neg_compile_test(neg_spawn_reads_run_of_views
   "use of deleted function .void fixy::spawn::reads\\(const Inputs& \\.\\.\\.\\)"
   "it names no object past its own bytes")
+# An element of an input that keeps a Ref behind a const door takes a borrow of the
+# frame of a body.
+fixy_neg_compile_test(neg_spawn_reads_element_keeps_a_ref
+  "use of deleted function .void fixy::spawn::reads\\(const Inputs& \\.\\.\\.\\)"
+  "no const door of it keeps a borrow, because a body could store a borrow of its own frame there")
+fixy_neg_compile_test(neg_spawn_windows_element_keeps_a_ref
+  "use of deleted function .void fixy::spawn::windows\\(const Ins& \\.\\.\\.\\)"
+  "no const door of it keeps a borrow, because a body could store a borrow of its own frame there")
 # A temporary input, first or after a named one, ends before the loop reads it.
 fixy_neg_compile_test(neg_spawn_reads_temporary_input
   "use of deleted function .void fixy::spawn::reads\\(First&&, Rest&& \\.\\.\\.\\)"

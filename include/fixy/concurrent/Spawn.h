@@ -166,7 +166,8 @@
 //     type does not tell a Ref of an object that outlives the loop from a Ref
 //     of a local of the body.  A body fills the elements with an index or a
 //     number, or the caller writes the borrows after the loop.  A door for such
-//     elements comes with the lives of the objects (misc/LIFETIME.md).
+//     elements comes with the lives of the objects (misc/LIFETIME.md).  The
+//     element of an input keeps no borrow behind a const door either (ReadInput).
 //
 //     Reads holds a reference to each input, and the runner reads the inputs
 //     when the loop starts.  So an owner or a region that a door consumed in
@@ -877,15 +878,24 @@ namespace detail {
     return is_stated || !::foundation::core::detail::holds_address_(bare);
 }
 
+// True for an element that can keep a borrow of the frame of a body: the walk of
+// foundation/core/CaptureStore.h reaches a borrow slot from the element.  The body
+// writes an element when its type is not const, and it writes a mutable member of
+// each element.  Complexity: the walk.
+[[nodiscard]] consteval bool can_keep_borrow_(std::meta::info element) {
+    return ::foundation::core::detail::stores_borrow_in_(std::meta::add_lvalue_reference(element));
+}
+
 // True for an input that reads() admits: a class of a family of the inputs
-// whose element two threads can read at the same time, and whose element
-// holds its objects.
+// whose element two threads can read at the same time, whose element holds its
+// objects, and whose const element keeps no borrow of the frame of a body, such as
+// in a cell behind a const door.
 [[nodiscard]] consteval bool is_read_input_(std::meta::info input) {
     std::meta::info const type = ::foundation::reflect::bare_type(input);
     if (!is_read_family_(type)) return false;
     std::meta::info const element = ::foundation::core::detail::template_argument_at(type, 0);
     return ::foundation::transfer::holds(element, ::foundation::transfer::Property::Share)
-        && holds_its_objects_(element);
+        && holds_its_objects_(element) && !can_keep_borrow_(std::meta::add_const(element));
 }
 
 // True for an element whose shards can run on threads of their own (design
@@ -894,13 +904,6 @@ namespace detail {
     using ::foundation::transfer::Property;
     return ::foundation::transfer::holds(std::meta::remove_cv(element),
                                          std::meta::is_const_type(element) ? Property::Share : Property::SendBeside);
-}
-
-// True for an element that can keep a borrow of the frame of a body: the walk of
-// foundation/core/CaptureStore.h reaches a borrow slot from the element, which
-// the body writes when its type is not const.  Complexity: the walk.
-[[nodiscard]] consteval bool can_keep_borrow_(std::meta::info element) {
-    return ::foundation::core::detail::stores_borrow_in_(std::meta::add_lvalue_reference(element));
 }
 
 // Refuses an element that can keep a borrow of the frame of a body (design note
@@ -1056,8 +1059,9 @@ template <class... Inputs>
     requires(!(ReadInput<Inputs> && ...))
 void reads(Inputs const&... inputs) = delete(
     "reads() admits a View, a StridedView, a ViewMut, a StridedViewMut, a HeapArray, a MaskedArray, a FixedArray and an "
-    "OwnedRegion of another tag.  The element of an input is Shareable, and it names no object past its own bytes.  "
-    "Give the View of each run of a class of another kind");
+    "OwnedRegion of another tag.  The element of an input is Shareable, it names no object past its own bytes, and no "
+    "const door of it keeps a borrow, because a body could store a borrow of its own frame there.  Give the View of "
+    "each run of a class of another kind");
 
 // The place of one shard in the region that the split of mint_parallel_for
 // cut: the index of the shard among the N shards, and the position of the
@@ -1326,7 +1330,8 @@ template <class... Ins>
     requires(!(WindowInput<Ins> && ...))
 void windows(Ins const&... ins) =
     delete("windows() admits a StridedView of const elements of a static rank, which the loop cuts on axis 0 as its "
-           "outputs.  Its element is Shareable, and it names no object past its own bytes.  Give the view() of a "
+           "outputs.  Its element is Shareable, it names no object past its own bytes, and no const door of it keeps a "
+           "borrow, because a body could store a borrow of its own frame there.  Give the view() of a "
            "StridedViewMut");
 
 namespace detail {

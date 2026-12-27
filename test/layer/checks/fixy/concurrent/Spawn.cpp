@@ -97,6 +97,12 @@ static_assert(is_refused_for_a_borrow<KeyedRef> && is_refused_for_a_borrow<::fou
 static_assert(is_refused_for_a_borrow<::foundation::core::View<SharedNumber const>>);
 static_assert(is_refused_for_a_borrow<::foundation::core::HeapArray<SharedRef>>);
 
+// A const door writes a mutable cell, so a const element with one can keep a borrow.
+struct HoldsACell {
+    mutable ::foundation::core::Atomic<MaybeRef> kept{MaybeRef{::foundation::core::none}};
+};
+static_assert(can_keep_borrow_(^^HoldsACell const));
+
 // No body writes a const element, so a region of const elements can hold Refs.
 // A plain value, an owner of plain values and a text of static storage keep no
 // borrow of a frame.
