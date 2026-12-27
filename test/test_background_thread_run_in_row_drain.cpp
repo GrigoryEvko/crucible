@@ -29,9 +29,10 @@ void append_op(crucible::test::TraceRig& rig, uint64_t schema, uint64_t shape) n
     crucible::TraceRing::Entry entry{};
     entry.schema_hash = crucible::SchemaHash{schema};
     entry.shape_hash = crucible::ShapeHash{shape};
-    while (!rig.append_entry(entry, crucible::MetaIndex::none(), crucible::ScopeHash{0}, crucible::CallsiteHash{0})) {
+    while (!rig.has_room())
         CRUCIBLE_SPIN_PAUSE;
-    }
+    CRUCIBLE_TEST_ASSERT(
+        kTest, rig.append_entry(entry, crucible::MetaIndex::none(), crucible::ScopeHash{0}, crucible::CallsiteHash{0}));
 }
 
 // Waits until the pipeline processed the count of ops.  The processed counter

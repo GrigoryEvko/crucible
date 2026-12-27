@@ -1834,25 +1834,20 @@ public:
     //
     // No other exit can give a region, so it asks for nothing and pays no
     // wake: a forward with no recorded op is one that a compiled region
-    // replayed, and a forward that is not whole raised an error or left its
-    // replay in the middle.
+    // replayed, and a forward that is not whole raised an error, left its
+    // replay in the middle, or lost an op.
     void note_exit(IterationDetector::ForwardEnd end, uint64_t ops_before) const noexcept {
         reset_.note_exit(end, ops_before);
         if (end.is_whole && end.length != 0) ask_drain_();
     }
 
-    // The exit of a forward whose recording refused an op.  It gives no region, but
-    // the detect stage holds the ops of the forward until it takes the exit, and
-    // their records and tails keep the full log or the full tail ring full.  Such a
-    // ring can refuse each op after the exit too, and then no op brings the exit to
-    // the stage.  So this exit asks the drain stage in each case, also after a
-    // forward whose ops were all refused.  The ask costs one futex wake when the
-    // stage parks.
-    void note_refused_exit(IterationDetector::ForwardEnd end, uint64_t ops_before) const noexcept {
-        CRUCIBLE_PRE(!end.is_whole);
-        reset_.note_exit(end, ops_before);
-        ask_drain_();
-    }
+    // Asks the drain stage after an op that a full tail ring refused, when the trace
+    // ring holds no op.  The detect stage holds the ops before the gap, and their tails
+    // keep the tail ring full until the stage reads the gap (IterationDetector::note_gap).
+    // With no op in the trace ring, no batch brings the gap there, and the full tail ring
+    // can refuse each later op too.  The ask costs one futex wake when the drain stage
+    // parks.
+    void ask_drain_at_gap() const noexcept { ask_drain_(); }
 
     [[nodiscard]] StreamPoint requested_reset() const noexcept { return reset_.requested(); }
 

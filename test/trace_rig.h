@@ -391,6 +391,9 @@ public:
     [[nodiscard]] uint64_t drops() const noexcept {
         return local_.with_owner([](TraceRing const& ring) noexcept { return ring.drops(); });
     }
+    [[nodiscard]] bool has_gap_from(TracePosition position) const noexcept {
+        return local_.with_owner([position](TraceRing const& ring) noexcept { return ring.has_gap_from(position); });
+    }
 
 private:
     // The run on the erased identity with a dynamic extent.
@@ -624,6 +627,11 @@ public:
 
     [[nodiscard]] uint64_t ring_total_produced() const noexcept { return ring_.total_produced(); }
     [[nodiscard]] ::fixy::Stale<uint32_t> ring_size() const noexcept { return ring_.size(); }
+    // True when the ring takes the next op of the producer.  Only the producer fills the
+    // ring, so the answer stays true until its append.  A producer that loses no op waits
+    // for it, because each refused append leaves a gap in the stream, also when the
+    // producer gives the op again (TraceRing::has_gap_from).
+    [[nodiscard]] bool has_room() const noexcept { return ring_size().peek() < TraceRing::CAPACITY; }
     [[nodiscard]] uint32_t ring_consumer_sleeps() const noexcept { return ring_.consumer_sleeps(); }
     [[nodiscard]] uint32_t ring_consumer_wakes() const noexcept { return ring_.consumer_wakes(); }
     [[nodiscard]] MetaIndex log_total_produced() const noexcept { return log_.total_produced(); }

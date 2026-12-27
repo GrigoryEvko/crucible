@@ -1253,11 +1253,23 @@ private:
                                                                           ScalarTail const& tail) noexcept {
         if (tail.empty()) return record_proven_(fg, op, scope_hash, callsite_hash, depth);
         const RecordProof proof = producer_claim_.prove_sole_writer<RecordProducerRole>(fg);
-        return ::fixy::concurrent::with_held_ends(
+        const bool is_recorded = ::fixy::concurrent::with_held_ends(
             ring_.producer_side(), proof, meta_log_.producer_side(), proof,
             [&op, &tail, scope_hash, callsite_hash, depth](TraceRing::Producer& ring, MetaLog::Producer& log) noexcept {
                 return try_record_tailed(ring, log, op, scope_hash, callsite_hash, depth, tail);
             });
+        if (!is_recorded) ask_drain_at_gap_();
+        return is_recorded;
+    }
+
+    // Asks the drain stage after a refused op, when no op of the ring brings the gap to
+    // the detect stage (BackgroundThread::ask_drain_at_gap).  The refused ops of one
+    // gap ask one time, so the asks are at most as many as the recorded ops.
+    void ask_drain_at_gap_() noexcept {
+        const uint64_t gap = ring_total_produced();
+        if (gap == asked_gap_ || ring_size().peek() != 0) return;
+        asked_gap_ = gap;
+        bg_.shared().ask_drain_at_gap();
     }
 
     // The take of the live tail of record_op: the op records with its tail.
@@ -2537,6 +2549,9 @@ private:
     // The refusals of the recording at the entry of the last forward
     // (count_refusals_).
     uint64_t refusals_at_entry_ = 0;
+    // The gap of the last ask (ask_drain_at_gap_), as the count of the ops before it.
+    // A gap needs a full tail ring, so no gap has the count zero.
+    uint64_t asked_gap_ = 0;
     // The eager word of the front end that the regions record under.  The
     // constructor sets the word of the Config, and only the producer thread
     // changes it (observe_eager_numerics).

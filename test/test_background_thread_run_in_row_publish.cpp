@@ -102,9 +102,10 @@ static void push(crucible::test::TraceRig& rig, uint64_t family, uint32_t op) {
     crucible::TraceRing::Entry e{};
     e.schema_hash = crucible::SchemaHash{family | op};
     e.shape_hash = crucible::ShapeHash{0x5000ULL + op};
-    while (!rig.append_entry(e, crucible::MetaIndex::none(), crucible::ScopeHash{0}, crucible::CallsiteHash{0})) {
+    while (!rig.has_room())
         CRUCIBLE_SPIN_PAUSE;
-    }
+    CRUCIBLE_TEST_ASSERT(
+        kTest, rig.append_entry(e, crucible::MetaIndex::none(), crucible::ScopeHash{0}, crucible::CallsiteHash{0}));
 }
 
 // Enough repeats of one signature for the detector to confirm it and then

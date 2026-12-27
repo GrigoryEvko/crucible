@@ -10,15 +10,19 @@
 // iteration of the loop, each op in the order of the loop.
 
 #include <crucible/BackgroundThread.h>
+#include <crucible/IterationDetector.h>
 #include <crucible/MerkleDag.h>
 #include <crucible/MetaLog.h>
+#include <crucible/ScalarTail.h>
 #include <crucible/TraceRing.h>
+#include <crucible/ValidatedOp.h>
 #include <fixy/Ctx.h>
 #include <fixy/os/Time.h>
 
 #include <fixy/Core.h>
 #include <fixy/check/Check.h>
 #include <foundation/effects/Effect.h>
+#include "test_harness.h"
 #include "trace_rig.h"
 #include <cstdint>
 
@@ -124,6 +128,113 @@ void check_refused_ops(TraceRig& rig, BackgroundThread const& bt, Stopped stoppe
     CRUCIBLE_TEST_ASSERT(kTest, foreign_regions == 0 && "a region holds ops that are not one iteration of the loop");
 }
 
+// The ops of one iteration that the ring cannot hold, each with a key of its own.
+constexpr uint64_t kLongPeriod = TraceRing::CAPACITY + kRefused;
+
+// Records one iteration of kLongPeriod ops while no pipeline runs, so the full ring
+// refuses the last kRefused ops, and then runs the pipeline over the ring.
+template <class Stopped>
+[[nodiscard]] Stopped run_a_torn_iteration(TraceRig& rig, BackgroundThread const& bt, Stopped stopped) noexcept {
+    uint64_t refused = 0;
+    for (uint64_t index = 0; index < kLongPeriod; ++index) {
+        TraceRing::Entry entry{};
+        entry.schema_hash = crucible::SchemaHash{kSchemaBase + index};
+        if (!rig.append_entry(entry, MetaIndex::none())) ++refused;
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, refused == kRefused);
+    auto running = std::move(stopped).start(::fixy::InitLoadCtx{::foundation::effects::testing::init()});
+    wait_for_pipeline(bt, rig);
+    return std::move(running).stop();
+}
+
+// The iterations that miss the same ops record equal streams, so nothing but the gap
+// between them tells that a region of one of them misses those ops.
+template <class Stopped>
+void check_equal_torn_iterations(TraceRig& rig, BackgroundThread const& bt, Stopped stopped) noexcept {
+    auto after_one = run_a_torn_iteration(rig, bt, std::move(stopped));
+    auto after_two = run_a_torn_iteration(rig, bt, std::move(after_one));
+    auto after_three = run_a_torn_iteration(rig, bt, std::move(after_two));
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         bt.uncompiled_regions().total() == 0 && "a region misses the ops that the ring refused");
+
+    // The loop after the last gap gives regions again.
+    auto running = std::move(after_three).start(::fixy::InitLoadCtx{::foundation::effects::testing::init()});
+    for (uint64_t index = 0; index < kIterationsAfterGap * kPeriod; ++index)
+        CRUCIBLE_TEST_ASSERT(kTest, record(rig, index));
+    wait_for_pipeline(bt, rig);
+    auto stopped_again = std::move(running).stop();
+    CRUCIBLE_TEST_ASSERT(kTest, bt.uncompiled_regions().total() > 0 && "the loop after the gap published no region");
+}
+
+void test_iterations_that_miss_the_same_ops_give_no_region() {
+    TraceRig rig{};
+    crucible::with_background_thread(::foundation::effects::testing::test().alloc, rig.ring_side(), rig.log_side(), {},
+                                     [&rig](BackgroundThread const& bt, auto stopped) noexcept {
+                                         check_equal_torn_iterations(rig, bt, std::move(stopped));
+                                     });
+}
+
+// Records an op with a tail of one scalar.  Returns false when the tail ring refused it.
+[[nodiscard]] bool record_tailed(TraceRig& rig, uint64_t schema) {
+    TraceRing::Entry entry{};
+    entry.schema_hash = crucible::SchemaHash{schema};
+    crucible::ScalarTail tail{};
+    CRUCIBLE_TEST_ASSERT(kTest, tail.try_append(17, 5, crucible::ScalarType2::INT));
+    const ::fixy::FixedArray<crucible::TensorMeta, 1> no_records{};
+    return crucible::test::with_synthetic_op(
+        entry, no_records, 0,
+        [&rig, &tail](crucible::ValidatedOp const& op) noexcept { return rig.record_tailed(op, tail); });
+}
+
+// Records four steps of an optimizer, each with a mark, one op with a tail and kPlainOps
+// ops with no tail.  Checks that the ring takes each tailed op, or that it takes none.
+constexpr uint64_t kPlainOps = 10;
+void record_steps(TraceRig& rig, BackgroundThread const& bt, bool takes_tails) {
+    for (uint32_t step = 0; step < 4; ++step) {
+        bt.note_mark(crucible::IterationDetector::MarkKind::iteration_entry, rig.ring_total_produced());
+        CRUCIBLE_TEST_ASSERT(kTest, record_tailed(rig, kSchemaBase) == takes_tails);
+        for (uint64_t op = 1; op <= kPlainOps; ++op) {
+            TraceRing::Entry entry{};
+            entry.schema_hash = crucible::SchemaHash{kSchemaBase + op};
+            CRUCIBLE_TEST_ASSERT(kTest, rig.append_entry(entry, MetaIndex::none()));
+        }
+    }
+}
+
+// One long step fills the tail ring, and the detect stage holds its tails.  The full tail
+// ring then refuses the one tailed op of each later step, and the ring takes the plain
+// ops after it.  No pipeline runs in that time, so the stage reads the four gaps inside
+// one batch.
+template <class Stopped>
+void check_gaps_inside_a_batch(TraceRig& rig, BackgroundThread const& bt, Stopped stopped) noexcept {
+    bt.note_mark(crucible::IterationDetector::MarkKind::iteration_entry, 0);
+    auto running = std::move(stopped).start(::fixy::InitLoadCtx{::foundation::effects::testing::init()});
+    for (uint64_t op = 0; op < crucible::MetaLog::TAIL_CAPACITY; ++op) {
+        CRUCIBLE_TEST_ASSERT(kTest, record_tailed(rig, kSchemaBase + 0x1000 + op));
+        if (op % 4096 == 4095) wait_for_pipeline(bt, rig);
+    }
+    auto full = std::move(running).stop();
+
+    record_steps(rig, bt, false);
+    auto running_again = std::move(full).start(::fixy::InitLoadCtx{::foundation::effects::testing::init()});
+    wait_for_pipeline(bt, rig);
+    CRUCIBLE_TEST_ASSERT(kTest, bt.uncompiled_regions().total() == 0 && "a region misses the op of each step");
+
+    // The gaps gave the tails back, so the next steps are whole.
+    record_steps(rig, bt, true);
+    wait_for_pipeline(bt, rig);
+    static_cast<void>(std::move(running_again).stop());
+    CRUCIBLE_TEST_ASSERT(kTest, bt.uncompiled_regions().total() > 0 && "whole steps gave no region");
+}
+
+void test_gaps_inside_a_batch_give_no_region() {
+    TraceRig rig{};
+    crucible::with_background_thread(::foundation::effects::testing::test().alloc, rig.ring_side(), rig.log_side(), {},
+                                     [&rig](BackgroundThread const& bt, auto stopped) noexcept {
+                                         check_gaps_inside_a_batch(rig, bt, std::move(stopped));
+                                     });
+}
+
 void test_refused_ops_give_no_wrong_region() {
     TraceRig rig{};
     crucible::with_background_thread(
@@ -135,5 +246,7 @@ void test_refused_ops_give_no_wrong_region() {
 
 int main() {
     test_refused_ops_give_no_wrong_region();
+    test_iterations_that_miss_the_same_ops_give_no_region();
+    test_gaps_inside_a_batch_give_no_region();
     return 0;
 }

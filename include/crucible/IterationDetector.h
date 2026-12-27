@@ -469,6 +469,10 @@ struct IterationDetector {
     // the op before it, whose prefix fingerprints start the history.
     uint64_t base_ = 0;
 
+    // Absolute index of the first op after the newest gap (note_gap), or zero with no
+    // gap since the last restart.
+    uint64_t newest_gap_ = 0;
+
     // A ring of periods that broke at least once, a lifted one included. It
     // survives restart_after_divergence(), and only reset() clears it.
     ::fixy::FixedArray<RefutedPeriod, REFUTED_CAPACITY> refuted_{};
@@ -546,6 +550,34 @@ struct IterationDetector {
         }
         if (source != source_ || mark + K <= pos_ || cuts_forwards_) return;
         if (next_boundary_ == kNoBoundary) next_boundary_ = mark;
+    }
+
+    // Notes a gap before the next op: the recording refused an op there, and the
+    // stream does not hold it.  No iteration can reach over the gap, because two
+    // iterations that miss the same ops are equal, and a region of one of them would
+    // miss those ops too.  So the history starts again at the next op.
+    //
+    // The refused op can also be the first one after a mark at the next op.  A boundary
+    // needs two equal iterations in the history, and it reports the second one, so the
+    // iteration at the start of the history is never the reported one.  The exit of a
+    // forward tells whether that forward is whole.
+    //
+    // A gap is no fact of the program.  It breaks no period, and the marks and the
+    // refuted periods stay.  The caller gives the exits at the point of the gap first,
+    // because a forward that ended there holds its ops in the history.
+    //
+    // Complexity: O(1) for each op of the history that goes.  A gap in an accepted
+    // period of the search also makes a new window table, in O(the slots of the
+    // history), because the history can have grown while the period held.
+    CRUCIBLE_COLD void note_gap(::foundation::effects::Alloc alloc) {
+        const bool needs_table = period_ != 0 && source_ == BoundarySource::periodicity;
+        trim_(pos_);
+        drop_period_();
+        if (needs_table) rebuild_table_(alloc, history_.capacity() * 2, pos_);
+        next_boundary_ = kNoBoundary;
+        signature_len.reset_under_quiescence(0u);
+        ops_since_boundary.reset_under_quiescence(0u);
+        newest_gap_ = pos_;
     }
 
     // The exit of a forward, after the last op of it and before the next op of
@@ -642,7 +674,8 @@ struct IterationDetector {
     // period must change this function too.  O(MARKS_HELD).
     //
     // While the exits cut the iterations, only the forward that runs now can
-    // become an iteration, so its entry is the oldest op.
+    // become an iteration, so its entry is the oldest op.  A forward with a gap
+    // after its entry (note_gap) can become none.
     //
     // An iteration has at most MAX_PERIOD ops, and its report comes at most K
     // ops after it.  So in each mode the result is at most MAX_HELD_OPS behind
@@ -652,7 +685,8 @@ struct IterationDetector {
     [[nodiscard]] uint64_t oldest_claimable() const noexcept {
         const uint64_t oldest_in_reach = pos_ > MAX_HELD_OPS ? pos_ - MAX_HELD_OPS : 0;
         if (cuts_forwards_) {
-            if (is_between_forwards_ || forward_marks_.count() == 0) return pos_;
+            if (is_between_forwards_ || forward_marks_.count() == 0 || forward_marks_.at_age(0) < newest_gap_)
+                return pos_;
             return ::fixy::max(forward_marks_.at_age(0), oldest_in_reach);
         }
         const uint64_t newest_start = pos_ > K ? pos_ - K : 0;
@@ -1200,6 +1234,7 @@ private:
         last_real_op_end_ = 0;
         next_boundary_ = kNoBoundary;
         base_ = 0;
+        newest_gap_ = 0;
         // The ring keeps its slots, and the empty history makes each one
         // dead.  The table keeps its slots, and each slot becomes empty.
         table_.clear();
@@ -1345,7 +1380,8 @@ private:
     // front end folds the mark into the key of the op (the guard word of the
     // vessel), so the window of the mark occurs once in each body, and the
     // foreground aligns at one place.  A mark whose window repeats names no
-    // phase, and the rule of the rarest window holds.
+    // phase, and the rule of the rarest window holds.  A mark before the newest
+    // gap names none either, because the refused ops are no part of its distance.
     //
     // Complexity: O(P), once per accepted period.  The body is out of line,
     // so the loop of the search holds no loop of the phase.
@@ -1355,7 +1391,7 @@ private:
         const uint32_t root = history_.root_length(start, period);
         const uint64_t no_phase = length;
         uint64_t marked_phase = no_phase;
-        if (forward_marks_.count() != 0) {
+        if (forward_marks_.count() != 0 && forward_marks_.at_age(0) >= newest_gap_) {
             const uint64_t entry = forward_marks_.at_age(0);
             marked_phase = entry >= body_begin ? (entry - body_begin) % length
                                                : (length - 1) - ((body_begin - entry - 1) % length);

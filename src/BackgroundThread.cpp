@@ -1270,6 +1270,9 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
     DetectState& detect = owner.detect_state_(stage);
     // The view of the log, from which the stage reads the tail of each op.
     const MetaLogConsumerView log = owner.meta_log_->owner_view();
+    // The view of the trace ring, from which the stage reads the gaps that a refused
+    // op leaves in the stream.
+    const auto ring = owner.ring_->owner_view();
     // One receive and its batch.  The two ends of the stage are parameters, so
     // the body captures no linear end.  The receive waits for a batch or for
     // the end of the stream, and it wakes the drain stage when that stage
@@ -1283,8 +1286,8 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
     // is no argument: it holds erased callables, which no gate of a frame
     // reads through.
     const bool can_spin = owner.can_stages_spin_.load_acquire();
-    const auto detect_next = [&owner, &stage, &detect, &ctx, alloc, log, can_spin](Input& input,
-                                                                                   Output& sink) noexcept {
+    const auto detect_next = [&owner, &stage, &detect, &ctx, alloc, log, ring, can_spin](Input& input,
+                                                                                         Output& sink) noexcept {
         // A waiting receive gives an error only at the end of the stream, so the drop of the error loses nothing.
         CRUCIBLE_LET_ELSE(batch, detail::bg_pipeline::receive_for_stage(ctx, input, can_spin), StageStep::End);
         // The iteration that the detector reports, with ops_past held ops after
@@ -1300,15 +1303,18 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
                 state.prepare_iteration_build_work(stage, alloc, log, reset.applied_by_detect_stage(stage), ops_past),
                 can_spin);
         };
-        const auto detect_rows = [&stage, &push_iteration, alloc,
-                                  log](auto rows, ResetCells& reset, ::fixy::AtomicMonotonic<uint32_t>& iterations,
-                                       BoundarySources& sources, DetectState& state, Output& output) noexcept {
+        const auto detect_rows = [&stage, &push_iteration, alloc, log,
+                                  ring](auto rows, ResetCells& reset, ::fixy::AtomicMonotonic<uint32_t>& iterations,
+                                        BoundarySources& sources, DetectState& state, Output& output) noexcept {
             for (const auto row : rows.rows()) {
                 TraceRing::Entry const& entry = rows.at(::fixy::index<0>(), row);
                 MetaIndex const meta_start = rows.at(::fixy::index<1>(), row);
                 reset.apply_due(stage, state);
                 if (reset.give_due_marks(state.marks_read, state.stream_ops, state.detector, DueMarks::all))
                     push_iteration(reset, iterations, sources, state, output, 0);
+                // The exits at the point of a gap go first (IterationDetector::note_gap).
+                if (ring->has_gap_from(state.trace_cursor)) [[unlikely]]
+                    state.detector.note_gap(alloc);
                 ++state.stream_ops;
                 if (state.detector.is_between_forwards()) {
                     state.skip_op(stage, log, entry, meta_start);
@@ -1341,14 +1347,20 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
         // A reset at the end of the batch applies now, so the detector holds
         // no ops of the trace that diverged while it waits for the next op.  The
         // exit of a forward at the end of the batch applies too, so its region
-        // waits for no op after the forward.
+        // waits for no op after the forward.  A gap at the end of the batch applies too.
+        // The stage reads the gap before the marks, so it reads each exit that the
+        // program gave before the refused op.  The next op applies the gap again, after
+        // the marks at its point that this read did not take.
+        const bool has_gap = ring->has_gap_from(detect.trace_cursor);
         owner.reset_.apply_due(stage, detect);
         if (owner.reset_.give_due_marks(detect.marks_read, detect.stream_ops, detect.detector, DueMarks::exits))
             push_iteration(owner.reset_, owner.iterations_completed, owner.boundary_sources, detect, sink, 0);
-        // No later iteration can hold the ops of a forward that ended.  The stage
-        // drops them here and not at its next op, so the commit marker of this batch
-        // releases their records and their tails.  A full log or a full tail ring can
-        // refuse the next op, so a wait for that op could have no end.
+        if (has_gap) [[unlikely]]
+            detect.detector.note_gap(alloc);
+        // No later iteration can hold the ops of a forward that ended, or an op before a
+        // gap.  The stage drops them here and not at its next op, so the commit marker of
+        // this batch releases their records and their tails.  A full log or a full tail
+        // ring can refuse the next op, so a wait for that op could have no end.
         detect.drop_unclaimable_ops(stage);
 
         // The snapshot goes out before the commit marker, so a flush that

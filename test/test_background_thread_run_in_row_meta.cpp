@@ -712,9 +712,9 @@ static void check_pipeline_releases_after_overflow(crucible::test::TraceRig& rig
         entry.schema_hash = crucible::SchemaHash{0x9000ULL + op};
         entry.shape_hash = crucible::ShapeHash{0xA000ULL + op};
         entry.num_outputs = num_outputs;
-        while (!rig.append_entry(entry, index, crucible::ScopeHash{0}, crucible::CallsiteHash{0})) {
+        while (!rig.has_room())
             CRUCIBLE_SPIN_PAUSE;
-        }
+        CRUCIBLE_TEST_ASSERT(kTest, rig.append_entry(entry, index, crucible::ScopeHash{0}, crucible::CallsiteHash{0}));
     };
 
     uint64_t overflow_end = 0;
@@ -1035,9 +1035,10 @@ static void check_scratch_bytes_beside_a_publish(crucible::test::TraceRig& rig, 
             entry.schema_hash = crucible::SchemaHash{0x9000ULL + op};
             entry.shape_hash = crucible::ShapeHash{0xA000ULL + op};
             entry.num_outputs = 1;
-            while (!rig.append_entry(entry, index, crucible::ScopeHash{0}, crucible::CallsiteHash{0})) {
+            while (!rig.has_room())
                 CRUCIBLE_SPIN_PAUSE;
-            }
+            CRUCIBLE_TEST_ASSERT(kTest,
+                                 rig.append_entry(entry, index, crucible::ScopeHash{0}, crucible::CallsiteHash{0}));
         }
         const Bytes bytes = publish_scratch_bytes(running);
         CRUCIBLE_TEST_ASSERT(kTest, bytes >= last && "the publish scratch keeps its first block");

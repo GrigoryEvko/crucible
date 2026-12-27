@@ -184,8 +184,9 @@ void check_bounded_trace(crucible::test::TraceRig& rig, BackgroundThread const& 
         TraceRing::Entry entry{};
         entry.schema_hash = crucible::SchemaHash{0x3000000 + i};
         entry.shape_hash = crucible::ShapeHash{0x4000000 + i};
-        while (!rig.append_entry(entry, MetaIndex::none()))
+        while (!rig.has_room())
             (void)pause.sleep_for(kPollNanos);
+        CRUCIBLE_TEST_ASSERT(kTest, rig.append_entry(entry, MetaIndex::none()));
     }
     const uint64_t target = rig.ring_total_produced();
     while (bt.total_processed.load_acquire() < target)

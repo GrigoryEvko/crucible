@@ -140,14 +140,11 @@ void Vigil::mark_forward_exit(VigilFgCtx const& fg, IterationDetector::ModelNumb
     // they would give a region that misses those ops.
     has_refused_ops_ = is_forward_recorded_ && count_refusals_() != refusals_at_entry_;
     const bool is_whole = is_forward_recorded_ && !has_refused_ops_ && exit == ForwardExit::returned;
-    const IterationDetector::ForwardEnd forward{.length = ::fixy::saturating_narrow<uint32_t>(length),
-                                                .model = model,
-                                                .is_whole = is_whole,
-                                                .use = uses_of_models_.at(place_of_model_(model))};
-    if (has_refused_ops_)
-        bg_.shared().note_refused_exit(forward, end);
-    else
-        bg_.shared().note_exit(forward, end);
+    bg_.shared().note_exit({.length = ::fixy::saturating_narrow<uint32_t>(length),
+                            .model = model,
+                            .is_whole = is_whole,
+                            .use = uses_of_models_.at(place_of_model_(model))},
+                           end);
 }
 
 void Vigil::mark_iteration_entry(VigilFgCtx const& /*fg*/) noexcept {

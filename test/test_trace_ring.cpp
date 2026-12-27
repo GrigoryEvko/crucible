@@ -504,6 +504,9 @@ void pure_edge_cases() {
             }
             CRUCIBLE_TEST_ASSERT(kTest, ring.size().peek() == CAP);
             const uint64_t drops_before = ring.drops();
+            const uint64_t gap = ring.total_produced();
+            for (uint64_t position = 0; position <= gap + CAP; ++position)
+                CRUCIBLE_TEST_ASSERT(kTest, !ring.has_gap_from(crucible::TracePosition{position}));
 
             crucible::TraceRing::Entry overflow_e{};
             overflow_e.schema_hash = SchemaHash{0xDEADBEEF};
@@ -512,6 +515,17 @@ void pure_edge_cases() {
             CRUCIBLE_TEST_ASSERT(kTest, ring.size().peek() == CAP);
             // The ring counts the entry that it refused.
             CRUCIBLE_TEST_ASSERT(kTest, ring.drops() == drops_before + 1);
+            // The refused entry leaves a gap before the next entry.  An earlier entry of
+            // its block can answer true too, and no later entry does.  A second refusal
+            // at the same position is the same gap.
+            CRUCIBLE_TEST_ASSERT(kTest, !ring.try_append_pure(kPure, overflow_e));
+            CRUCIBLE_TEST_ASSERT(kTest, ring.has_gap_from(crucible::TracePosition{gap}));
+            for (uint64_t position = 0; position < CAP; ++position)
+                CRUCIBLE_TEST_ASSERT(kTest, !ring.has_gap_from(crucible::TracePosition{gap + 1 + position}));
+            uint64_t earlier = 0;
+            while (!ring.has_gap_from(crucible::TracePosition{earlier}))
+                ++earlier;
+            CRUCIBLE_TEST_ASSERT(kTest, gap - earlier < 1024);
 
             // A buffer of the whole ring is too large for the stack.
             auto full_drain =
@@ -527,6 +541,11 @@ void pure_edge_cases() {
                         == SchemaHash{0xB0000000u | i});
             }
             CRUCIBLE_TEST_ASSERT(kTest, ring.size().peek() == 0);
+
+            // A reset starts the positions again, and it takes each gap with them.
+            ring.reset();
+            for (uint64_t position = 0; position <= gap + 1; ++position)
+                CRUCIBLE_TEST_ASSERT(kTest, !ring.has_gap_from(crucible::TracePosition{position}));
         }
 
         {

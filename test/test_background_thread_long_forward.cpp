@@ -52,8 +52,9 @@ void append_op(TraceRig& rig, std::uint64_t schema) noexcept {
     TraceRing::Entry entry{};
     entry.schema_hash = crucible::SchemaHash{schema};
     entry.shape_hash = crucible::ShapeHash{0x470};
-    while (!rig.append_entry(entry, MetaIndex::none()))
+    while (!rig.has_room())
         pause_once();
+    CRUCIBLE_TEST_ASSERT(kTest, rig.append_entry(entry, MetaIndex::none()));
 }
 
 // The producer of forwards of one wrapped module.  Two forwards of one count

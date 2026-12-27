@@ -543,6 +543,24 @@ private:
     // the region.  The constructor writes it and the destructor reads it.
     alignas(64)::fixy::Option<crucible::warden::HotRegionKey> hot_region_{};
 
+    // The gaps of the stream.  A refused op leaves no entry, so the position of its
+    // gap is the position of the next entry.  The positions fall into blocks of
+    // GAP_BLOCK_OPS entries, and the cell of a block holds its newest gap, as the
+    // position plus one, or zero.  The producer writes a cell, on the cold path of a
+    // refusal only.
+    //
+    // Two blocks at a distance of GAP_BLOCKS blocks share a cell.  A gap of the later
+    // block replaces the one of the earlier block, and has_gap_from then answers true
+    // for the earlier one too.  So a reader far behind the producer misses no gap.
+    static constexpr uint32_t GAP_BLOCK_OPS = 1024;
+    static constexpr uint32_t GAP_BLOCKS = 2 * CAPACITY / GAP_BLOCK_OPS;
+    using GapBlock = ::fixy::Index<GAP_BLOCKS>;
+    [[nodiscard]] static GapBlock gap_block_of_(uint64_t position) noexcept {
+        return GapBlock::check(position / GAP_BLOCK_OPS % GAP_BLOCKS)
+            .expect("a block modulo GAP_BLOCKS is below GAP_BLOCKS");
+    }
+    alignas(64)::fixy::FixedArray<::fixy::Atomic<uint64_t>, GAP_BLOCKS> gap_ends_{};
+
     // The slot of a counter of the ring: its low bits.  The mask keeps the
     // slot below CAPACITY, so the optimizer removes the check.
     using RingSlot = ::fixy::Index<CAPACITY>;
@@ -858,6 +876,10 @@ public:
         consumer.state_.own_tail.reset_under_quiescence(::fixy::WideStart::zero());
         producer.state_.cached_tail.reset_under_quiescence();
         producer.state_.own_head.reset_under_quiescence(::fixy::WideStart::zero());
+        // The positions start again at zero, so each gap of the old ones goes.
+        for (const GapBlock block : ring.gap_ends_.indices())
+            ring.gap_ends_.with_element(block,
+                                        [](::fixy::Atomic<uint64_t>& gap_end) noexcept { gap_end.store_release(0); });
         // The resets above state each counter, so the check is an oracle of
         // the test builds.
         CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write,
@@ -888,14 +910,37 @@ public:
     // the ring.  A reset keeps it.
     [[nodiscard]] uint64_t drops() const noexcept { return drops_.get(); }
 
+    // True when the recording refused an op just before the entry at the position.  The
+    // answer is also true when the cell of the block of the position holds a later gap
+    // (the gaps of the stream).  So it can name an entry with no gap before it, and it
+    // misses no gap.
+    //
+    // The producer stores a gap before it publishes the entry after it.  So a reader
+    // that got the entry at the position sees each gap before that entry.  O(1).
+    [[nodiscard]] bool has_gap_from(TracePosition position) const noexcept {
+        const uint64_t raw = ::fixy::bit_cast<uint64_t>(position);
+        return gap_ends_.at(gap_block_of_(raw)).load_acquire() > raw;
+    }
+
 private:
-    // Counts one entry that a full ring refused.  Cold: only a full ring
-    // reaches it.  Only try_reserve_ of the producer end calls it, so the
+    // Counts one entry that a full ring refused, and notes its gap.  Cold: only a
+    // full ring reaches it.  Only try_reserve_ of the producer end calls it, so the
     // producer is the one writer, and the count steps from its own value with
     // a release store.
-    CRUCIBLE_COLD static void count_drop_(TraceRing& ring) noexcept {
+    CRUCIBLE_COLD static void count_drop_(Producer& producer, uint64_t position) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        TraceRing& ring = *producer.owner_;
         uint64_t const drops = ring.drops_.peek_relaxed(prove_drop_writer_());
         ring.drops_.advance_sole_writer_by_proof_from(prove_drop_writer_(), drops, drops + 1);
+        note_gap_(producer, position);
+    }
+
+    // Notes the gap of an op that the recording refused.  The next entry takes the
+    // position.  Only the producer calls it: count_drop_ for a full ring, and
+    // try_record_tailed for a full tail ring.
+    CRUCIBLE_COLD static void note_gap_(Producer& producer, uint64_t position) noexcept CRUCIBLE_NO_THREAD_SAFETY {
+        producer.owner_->gap_ends_.with_element(
+            gap_block_of_(position),
+            [position](::fixy::Atomic<uint64_t>& gap_end) noexcept { gap_end.store_release(position + 1); });
     }
 
     // A free slot of the ring, which try_reserve_ found.  The token holds the
@@ -945,7 +990,7 @@ private:
         if (h - state.cached_tail.get() >= CAPACITY) [[unlikely]] {
             state.cached_tail.advance(ring.tail_.get());
             if (h - state.cached_tail.get() >= CAPACITY) [[unlikely]] {
-                count_drop_(ring);
+                count_drop_(producer, h);
                 return ::fixy::none;
             }
         }

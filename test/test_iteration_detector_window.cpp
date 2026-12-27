@@ -158,6 +158,179 @@ void test_oldest_claimable_holds_each_iteration() {
     CRUCIBLE_TEST_ASSERT(kTest, boundaries > 60);
 }
 
+uint64_t next_random(uint64_t& state) {
+    state += 0x9E3779B97F4A7C15ULL;
+    uint64_t mixed = state;
+    mixed = (mixed ^ (mixed >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    mixed = (mixed ^ (mixed >> 27)) * 0x94D049BB133111EBULL;
+    return mixed ^ (mixed >> 31);
+}
+
+// Notes a gap in the detector, and feeds the same periodic streams of random bodies to
+// it and to a detector with no history.  Checks that each op gives one answer from the
+// two.  Gives the count of the boundaries.
+uint32_t expect_a_fresh_history(IterationDetector& detector, uint64_t seed) {
+    detector.note_gap(kAlloc);
+    CRUCIBLE_TEST_ASSERT(kTest, detector.oldest_claimable() == detector.pos_);
+    IterationDetector fresh;
+    uint32_t boundaries = 0;
+    for (uint32_t body = 0; body < 6; ++body) {
+        // The keys come from three letters, so windows and squares repeat inside a body.
+        const uint64_t length = 3 + next_random(seed) % 40;
+        const uint64_t letters = next_random(seed);
+        for (uint64_t n = 0; n < length * 12; ++n) {
+            uint64_t state = letters + n % length;
+            const SchemaHash schema{1 + next_random(state) % 3};
+            const bool is_boundary = fresh.check(kAlloc, schema);
+            CRUCIBLE_TEST_ASSERT(kTest, detector.check(kAlloc, schema) == is_boundary);
+            CRUCIBLE_TEST_ASSERT(kTest,
+                                 detector.pos_ - detector.oldest_claimable() == fresh.pos_ - fresh.oldest_claimable());
+            if (!is_boundary) continue;
+            CRUCIBLE_TEST_ASSERT(kTest, detector.last_completed_len == fresh.last_completed_len);
+            ++boundaries;
+        }
+    }
+    return boundaries;
+}
+
+void test_a_gap_starts_the_history_again() {
+    // After a gap the detector gives the same answers as one with no history, whatever
+    // the history held: no op, ops that never recur, an accepted period, and each of
+    // them in a history that grew.  No history of the test refutes a period.
+    uint32_t boundaries = 0;
+    for (const uint64_t prefix_ops : ::fixy::FixedArray<uint64_t, 7>{0, 1, 4, 5, 4093, 5000, 20000}) {
+        IterationDetector searching;
+        CRUCIBLE_TEST_ASSERT(kTest, feed_prefix_then_body(searching, prefix_ops, 0) == 0);
+        boundaries += expect_a_fresh_history(searching, prefix_ops);
+
+        IterationDetector accepted;
+        CRUCIBLE_TEST_ASSERT(kTest, feed_prefix_then_body(accepted, prefix_ops, 40) > 30 && accepted.confirmed);
+        CRUCIBLE_TEST_ASSERT(kTest, accepted.refuted_count_ == 0);
+        boundaries += expect_a_fresh_history(accepted, prefix_ops + 1);
+    }
+    // A gap before each op leaves a history of one op, and no window.
+    IterationDetector torn;
+    for (uint64_t n = 0; n < 10000; ++n) {
+        torn.note_gap(kAlloc);
+        CRUCIBLE_TEST_ASSERT(kTest, !torn.check(kAlloc, SchemaHash{0xA000000 + n}));
+        CRUCIBLE_TEST_ASSERT(kTest, torn.pos_ - torn.base_ == 1 && torn.signature_len.get() == 1);
+    }
+    boundaries += expect_a_fresh_history(torn, 78);
+    // A forward mark whose window repeats names no phase.  The search then runs with
+    // the marks, and a mark before the gap names no phase of a period after it.
+    IterationDetector marked;
+    for (uint64_t n = 0; n < uint64_t{12} * 20; ++n) {
+        const uint64_t place = n % 12;
+        if (place == 0) marked.note_mark(IterationDetector::MarkKind::forward_entry, marked.pos_, marked.pos_);
+        static_cast<void>(marked.check(kAlloc, SchemaHash{place % 6 == 5 ? 0x600 + place : 0x500 + place % 6}));
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, marked.forward_marks_.names_no_phase() && marked.refuted_count_ == 0);
+    boundaries += expect_a_fresh_history(marked, 79);
+    CRUCIBLE_TEST_ASSERT(kTest, boundaries > 200);
+}
+
+// The letter at n of the differences of the Thue-Morse sequence.  No block of this
+// sequence repeats at once, so a body of it holds no square, and each window of five
+// letters comes again soon.
+uint64_t square_free_letter(uint64_t n) {
+    const auto parity = [](uint64_t value) { return ::fixy::popcount(value) % 2 == 0 ? uint64_t{0} : uint64_t{1}; };
+    return 1 + parity(n + 1) - parity(n);
+}
+
+void test_a_gap_after_a_growth_fits_the_table() {
+    // The windows of the body repeat up to its last ops, so the first iteration starts
+    // there, and the detector holds nearly three copies of the body.  The history then
+    // grows while the period holds, and the window table does not grow with it.  The
+    // table after the gap has room for each window of the larger history.  A table with
+    // no empty slot would give the search of a slot no end.
+    constexpr uint64_t kBody = 2800;
+    IterationDetector d;
+    uint64_t capacity_at_period = 0;
+    for (uint64_t n = 0; n < 3 * kBody && d.history_capacity() <= 8192; ++n) {
+        const uint64_t place = n % kBody;
+        const uint64_t key = place < kBody - 10 ? 1 + square_free_letter(place) : 0x700 + place;
+        static_cast<void>(d.check(kAlloc, SchemaHash{key}));
+        if (d.confirmed && capacity_at_period == 0) capacity_at_period = d.history_capacity();
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, d.confirmed && capacity_at_period == 8192 && d.history_capacity() == 16384);
+    d.note_gap(kAlloc);
+    for (uint64_t n = 0; n < d.history_capacity(); ++n)
+        CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, SchemaHash{0xB000000 + n}));
+    CRUCIBLE_TEST_ASSERT(kTest, feed_prefix_then_body(d, 0, 40) > 30);
+}
+
+void test_a_gap_in_a_forward_gives_its_ops_back() {
+    // A forward with a gap gives no iteration, so no later report claims its ops.  A
+    // forward whose entry is at the gap keeps them, and its exit tells if it is whole.
+    IterationDetector d;
+    CRUCIBLE_TEST_ASSERT(kTest, iterations_of_forwards(d, 8, 3) == 2);
+    d.note_mark(IterationDetector::MarkKind::forward_entry, d.pos_, d.pos_);
+    const uint64_t entry = d.pos_;
+    for (uint64_t op = 0; op < 4; ++op)
+        static_cast<void>(d.check(kAlloc, SchemaHash{0x9000000 + op}));
+    CRUCIBLE_TEST_ASSERT(kTest, d.oldest_claimable() == entry);
+    d.note_gap(kAlloc);
+    static_cast<void>(d.check(kAlloc, SchemaHash{0x9000000 + 5}));
+    CRUCIBLE_TEST_ASSERT(kTest, d.oldest_claimable() == d.pos_);
+    IterationDetector::ForwardEnd end{};
+    end.length = 5;
+    end.is_whole = true;
+    CRUCIBLE_TEST_ASSERT(kTest, !d.end_forward(end));
+    // The print of the forwards before the gap stays, so the next equal one is an
+    // iteration, also with a gap at its entry.
+    d.note_gap(kAlloc);
+    CRUCIBLE_TEST_ASSERT(kTest, iterations_of_forwards(d, 8, 1) == 1);
+}
+
+// Where the recording refuses the op of each iteration of the marks.
+enum class RefusedOp : uint8_t {
+    none,
+    first,
+    middle,
+};
+
+// Runs equal iterations of 20 ops, each with a step mark before its first op.  The
+// recording refuses one op of each, and the detector gets its gap or not.  Gives the
+// count of the boundaries, and checks the length of each.
+uint32_t boundaries_of_steps(IterationDetector& detector, RefusedOp refused, bool gives_gap, uint32_t steps) {
+    constexpr uint64_t kStepOps = 20;
+    constexpr uint64_t kMiddle = 7;
+    uint32_t boundaries = 0;
+    for (uint32_t step = 0; step < steps; ++step) {
+        detector.note_mark(IterationDetector::MarkKind::iteration_entry, detector.pos_, detector.pos_);
+        for (uint64_t op = 0; op < kStepOps; ++op) {
+            const bool is_refused =
+                (refused == RefusedOp::first && op == 0) || (refused == RefusedOp::middle && op == kMiddle);
+            if (is_refused) {
+                if (gives_gap) detector.note_gap(kAlloc);
+                continue;
+            }
+            if (!detector.check(kAlloc, SchemaHash{0x300 + op})) continue;
+            ++boundaries;
+            CRUCIBLE_TEST_ASSERT(kTest,
+                                 detector.last_completed_len == (refused == RefusedOp::none ? kStepOps : kStepOps - 1));
+        }
+    }
+    return boundaries;
+}
+
+void test_steps_that_miss_the_same_op_give_no_boundary() {
+    // Two steps that miss the same op are equal streams, so the marks alone prove an
+    // iteration of 19 ops.  With the gap in the detector no such iteration comes, also
+    // when the refused op is the first one after the mark.  The marks stay the source,
+    // and the steps after the last gap give boundaries again: the first of them comes
+    // at the third whole step.
+    for (const RefusedOp refused : ::fixy::FixedArray<RefusedOp, 2>{RefusedOp::first, RefusedOp::middle}) {
+        IterationDetector blind;
+        CRUCIBLE_TEST_ASSERT(kTest, boundaries_of_steps(blind, refused, false, 8) > 0);
+        IterationDetector d;
+        CRUCIBLE_TEST_ASSERT(kTest, boundaries_of_steps(d, refused, true, 8) == 0);
+        CRUCIBLE_TEST_ASSERT(kTest, d.source() == IterationDetector::BoundarySource::iteration_mark);
+        CRUCIBLE_TEST_ASSERT(kTest, boundaries_of_steps(d, RefusedOp::none, true, 8) == 6);
+        CRUCIBLE_TEST_ASSERT(kTest, d.boundary_source() == IterationDetector::BoundarySource::iteration_mark);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -166,5 +339,9 @@ int main() {
     test_period_past_the_bound_gives_no_boundary();
     test_a_forward_past_the_bound_gives_no_iteration();
     test_oldest_claimable_holds_each_iteration();
+    test_a_gap_starts_the_history_again();
+    test_a_gap_after_a_growth_fits_the_table();
+    test_a_gap_in_a_forward_gives_its_ops_back();
+    test_steps_that_miss_the_same_op_give_no_boundary();
     return 0;
 }

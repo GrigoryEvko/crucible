@@ -212,9 +212,9 @@ void CopyCheck::on_region_ready(crucible::MakeRegionCtx const&, BackgroundThread
 // Appends the entry of an op, and waits while the ring is full.
 void append_op(crucible::test::TraceRig& rig, OpNumber op, OpTensors tensors, MetaIndex start) noexcept {
     const TraceRing::Entry entry = entry_of(op, tensors);
-    while (!rig.append_entry(entry, start, crucible::ScopeHash{0}, callsite_of(op))) {
+    while (!rig.has_room())
         CRUCIBLE_SPIN_PAUSE;
-    }
+    CRUCIBLE_TEST_ASSERT(kTest, rig.append_entry(entry, start, crucible::ScopeHash{0}, callsite_of(op)));
 }
 
 // Records each op of the run.  The records of an op wait for room in the log,

@@ -767,7 +767,8 @@ try_record(TraceRing::Producer& ring, MetaLog::Producer& log, const ValidatedOp&
 // The order of the drops: the slot of the trace ring is reserved first, and a
 // full trace ring drops the op before any write.  The tail goes next, with the
 // position of the reserved slot, and a full tail ring drops the op before any
-// write too, so the slot of the trace ring stays free.  From there on nothing
+// write too, so the slot of the trace ring stays free.  The trace ring notes the
+// gap of each op that one of the two rings drops.  From there on nothing
 // drops the op: the records go into the log (a full log gives the op no index,
 // as try_record does), and the entry commits.  The tail is published before
 // the entry, so a stage that sees the entry sees its tail.  Cold: only an op
@@ -780,7 +781,11 @@ try_record_tailed(TraceRing::Producer& ring, MetaLog::Producer& log, const Valid
     CRUCIBLE_NO_THREAD_SAFETY {
     return TraceRing::try_reserve_(ring).match(
         [&](TraceRing::Reservation reserved) noexcept {
-            if (!MetaLog::try_put_tail(log, tail, TracePosition{TraceRing::reserved_position_(reserved)})) return false;
+            const uint64_t position = TraceRing::reserved_position_(reserved);
+            if (!MetaLog::try_put_tail(log, tail, TracePosition{position})) {
+                TraceRing::note_gap_(ring, position);
+                return false;
+            }
             const MetaIndex meta_start = MetaLog::try_append(log, op.records());
             TraceRing::commit_(ring, std::move(reserved), op.entry(), meta_start, scope_hash, callsite_hash, depth);
             return true;
