@@ -64,12 +64,15 @@
 //   type of the arena names no object of it, so the store check of a frame
 //   body (foundation/core/CaptureStore.h) reads no object of an arena that the
 //   body captures.  So an object of an arena holds no borrow of a different
-//   owner, and make, array and build_array refuse a type that can hold one
-//   (ArenaKeeps).  The walk reads each base, each member and each element by
-//   value, at each depth:
-//     - A Ref, a Link, an ArenaRun and a run of an ArenaRunSet pass when they
-//       name a named tag that the tag of the arena states as outlived_by
-//       (foundation/Brand.h).  They do not pass with the tag of the arena
+//   owner that can end first, and make, array and build_array refuse a type that
+//   can hold one (ArenaKeeps).  The walk reads each base, each member and each
+//   element by value, at each depth:
+//     - A Ref, a Link, an ArenaRun and a run of an ArenaRunSet pass when the
+//       life of their owner outlives the life of the arena (Outlives of
+//       foundation/core/Life.h): a loan of static storage, a loan of a named tag
+//       that the tag of the arena states as outlived_by (foundation/Brand.h),
+//       and, in the arena of a scope, a loan of an outer call that the body of
+//       the scope names in a capture.  They do not pass with the tag of the arena
 //       itself, because two arenas can have one tag, and the other one can end
 //       first.  The walk reads the brand of a borrow as owner_brand of
 //       foundation/core/TypeParts.h
@@ -78,13 +81,15 @@
 //       fills it, with a holder and a target in one arena
 //     - An epoch and the arena of a scope have no tag of their own, and the
 //       brand of each names one run.  So an object of an epoch keeps the borrows
-//       of that epoch alone, and an object of a scope the borrows of that scope
-//       alone
+//       of that epoch, and an object of a scope the borrows of that scope
 //     - Each other class that states refers{}, refers_unique{} or
 //       refers_deep{} is a refusal, such as a View, a Ref of the erased brand
 //       and a class outside the base that states the mark.  So is a class
 //       with a scope brand in its type arguments, which proves a fact of a
-//       frame
+//       frame.  The known limit of that rule is an Option or a Record of a loan
+//       of a call: it proves no fact, and it is a refusal too.  Use a
+//       Link<T, Brand>, which can name no object, for an Option of a Ref.  Make
+//       each part of the Record as an object or as a run of its own
 //     - A reference member, a pointer to an object and an incomplete class are
 //       refusals.  A class whose state reflection does not show stops the
 //       build, because the walk cannot tell what it holds
@@ -104,7 +109,8 @@
 //   constructor takes the build key that make gives (ArenaBuildKey).
 //   The walk trusts an outlived_by too: no mint proves that an arena of the
 //   stated tag outlives an arena of the tag that states it.  So each statement
-//   tells who keeps the two arenas in that order.
+//   tells who keeps the two arenas in that order.  It is the one statement that the
+//   walk trusts: no mark tells how long a life is (foundation/core/Life.h).
 //
 // Brands of an arena
 //   The brand of an arena is its first template argument, and each Ref and
@@ -412,7 +418,7 @@ namespace detail {
 // HoldsBorrow of foundation/core/Choice.h in its region in_arena, on the walk
 // engine.  brand is the brand of the arena that keeps the object.  A borrow of
 // the base passes when the brand of its owner outlives each object of the
-// arena (outlives_objects_), and a slot of a frame when it names the brand.
+// arena (foundation/core/Life.h), and a slot of a frame when it names the brand.
 // That owner is owner_brand of
 // foundation/core/TypeParts.h: the second type argument of a borrow of the base
 // that states names_owner_second, such as a Ref, a Link and an ArenaRun.  The
@@ -444,13 +450,14 @@ template <class T, class Brand>
 concept ArenaKeeps = !detail::holds_loose_borrow_(^^T, ^^Brand);
 
 // The reason of each deleted door of an arena for a type that it cannot keep.
-#define CRUCIBLE_ARENA_KEEPS_REFUSAL                                                                                \
-    "an object of an arena lives until the arena ends, so it holds no borrow of a different owner, and two arenas " \
-    "can have one named tag: link through a slot of a frame, which fills the holder and the target from one arena " \
-    "(FrameLink of foundation/core/ArenaFrame.h).  An object of a scope or of an epoch holds a Ref, a Link or an "  \
-    "ArenaRun of that scope or epoch.  Hold a copy of the value, and not a View, a Ref of the erased brand or a "   \
-    "pointer.  A named tag states each other arena tag that its objects keep a borrow of (outlived_by of "          \
-    "foundation/Brand.h)"
+#define CRUCIBLE_ARENA_KEEPS_REFUSAL                                                                               \
+    "an object of an arena lives until the arena ends, so it holds no borrow of a different owner that can end "   \
+    "first, and two arenas can have one named tag: link through a slot of a frame, which fills the holder and "    \
+    "the target from one arena (FrameLink of foundation/core/ArenaFrame.h).  An object of a scope or of an epoch " \
+    "holds a Ref, a Link or an ArenaRun of that scope or epoch.  An object of a scope also holds one of an outer " \
+    "call that the body of the scope names in a capture, and an object of each arena holds one of static "         \
+    "storage.  Hold a copy of the value, and not a View, a Ref of the erased brand or a pointer.  A named tag "    \
+    "states each other arena tag that its objects keep a borrow of (outlived_by of foundation/Brand.h)"
 
 namespace detail {
 

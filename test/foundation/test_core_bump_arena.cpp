@@ -232,6 +232,37 @@ void test_loan_of_an_outer_scope_leaves_an_inner_call() {
     });
 }
 
+// An object of the arena of an inner call keeps a loan of an outer call, because the
+// body of the inner call captures a loan of that call: the object is the loan, and an
+// array holds three of them.  Each arena keeps a loan of static storage too.
+inline constexpr std::uint32_t kStaticNumber = 100;
+void test_object_of_an_inner_scope_keeps_a_loan_of_an_outer_one() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    std::uint32_t const total =
+        ::foundation::core::with_bump_arena(alloc, Bytes{4096}, [alloc](auto& outer) noexcept -> std::uint32_t {
+            auto const loan = outer.template make<std::uint32_t>(alloc, 7U);
+            using Loan = std::remove_const_t<decltype(loan)>;
+            return ::foundation::core::with_bump_arena(
+                alloc, Bytes{4096}, [loan, alloc](auto& inner) noexcept -> std::uint32_t {
+                    auto const kept = inner.template make<Loan>(alloc, loan);
+                    auto const loans = inner.template array<Loan>(alloc, 3, loan);
+                    *loan = 8;
+                    std::uint32_t sum = **kept;
+                    for (Loan const& each : loans.view()) {
+                        sum += *each;
+                    }
+                    return sum;
+                });
+        });
+    CRUCIBLE_FATAL_INVARIANT(total == 32);
+
+    BumpArena<TestFamily> arena = ::foundation::core::mint_bump_arena<TestFamily>(Bytes{4096});
+    using StaticLoan = Ref<std::uint32_t const, ::foundation::core::StaticStorageBrand>;
+    Ref<StaticLoan, TestFamily> const constant =
+        arena.make<StaticLoan>(alloc, ::foundation::core::ref_of_static<kStaticNumber>());
+    CRUCIBLE_FATAL_INVARIANT(**constant == 100);
+}
+
 // A window of a run names the elements of its part, with the brand of the
 // run, and a window past the end gives no run.  A run of const reads the same
 // elements.
@@ -897,6 +928,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPl
     test_ref_of_an_object_of_a_scope_has_the_brand_of_its_arena();
     test_array_fills_each_element();
     test_loan_of_an_outer_scope_leaves_an_inner_call();
+    test_object_of_an_inner_scope_keeps_a_loan_of_an_outer_one();
     test_window_keeps_the_run();
     test_empty_array_takes_no_bytes();
     test_build_array_builds_each_element();

@@ -5427,6 +5427,27 @@ foundation_neg_compile_test(neg_core_bump_arena_family_erase
 foundation_neg_compile_test(neg_core_bump_arena_scope_linear_body
   "use of deleted function .void foundation::core::with_bump_arena\\(Marker, ArenaBlockSize, Body&&\\)"
   "the body holds a linear value by value, and the door calls it with no consume")
+# An arena keeps a loan only when the life of its owner outlives the life of the
+# arena.  The arena of an inner call ends before the arena of the outer call and
+# before an arena of a family, so neither one keeps a loan of it.
+foundation_neg_compile_test(neg_core_bump_arena_outer_scope_keeps_an_inner_loan
+  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = foundation::core::Ref<int, foundation::brand::CallLife<.*Arena = foundation::core::BumpArena<foundation::brand::CallLife<.*\\]."
+  "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
+foundation_neg_compile_test(neg_core_bump_arena_family_keeps_a_loan_of_a_call
+  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = foundation::core::Ref<int, foundation::brand::CallLife<.*Arena = foundation::core::BumpArena<Family>; Brand = Family\\]."
+  "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
+# Three false statements of a life.  A chain of outlived_by proves nothing about its
+# ends, the mark of an epoch does not make a tag name one arena, and the mark of a life
+# does not make a local object live longer.
+foundation_neg_compile_test(neg_core_bump_arena_keeps_a_loan_by_a_chain
+  "static assertion failed: outlived_by: this tag of an arena states a tag that states a third one, and it does not state the third one itself"
+  "refuse_missing_statement_\\(\\) \\[with Tag = Node; Stated = Region; Missing = Kernel\\].")
+foundation_neg_compile_test(neg_core_bump_arena_tag_with_the_mark_of_an_epoch
+  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = foundation::core::Ref<int, MarkedTwice>. .*Arena = foundation::core::BumpArena<MarkedTwice>; Brand = MarkedTwice\\]."
+  "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
+foundation_neg_compile_test(neg_core_bump_arena_keeps_a_loan_of_a_stated_life
+  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = foundation::core::Ref<const Settings, StatedLife>. .*Arena = foundation::core::BumpArena<Family>; Brand = Family\\]."
+  "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
 # The arena of the scope ends with the scope, so a body that keeps the View of a
 # run in an Option that it captures by reference would give the caller a View
 # of freed bytes.  The store twin refuses it.

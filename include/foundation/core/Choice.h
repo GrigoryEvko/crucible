@@ -118,6 +118,7 @@
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/LendCount.h>
+#include <foundation/core/Life.h>
 #include <foundation/core/Oracle.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Record.h>
@@ -1420,20 +1421,6 @@ template <class Arm, class Payload>
     }
 }
 
-// True when a borrow with the brand owner outlives each object of an arena of
-// the brand.  The brand of a scope or of an epoch names one run, so a borrow of
-// it outlives the objects of that run.  A named tag can name many arenas at one
-// time, and one of them can end before a different one.  So a borrow of a named
-// tag outlives only the objects of an arena whose tag states it as outlived_by
-// (foundation/Brand.h), and not the objects of its own tag.
-[[nodiscard]] consteval bool outlives_objects_(std::meta::info owner, std::meta::info brand) {
-    if (owner == brand) return !is_arena_tag_(owner);
-    if (!is_arena_tag_(owner)) return false;
-    std::meta::info const arguments[] = {owner};
-    std::meta::info const statement = std::meta::substitute(^^::foundation::brand::outlived_by, arguments);
-    return ::foundation::reflect::carries_annotation(brand, statement);
-}
-
 // The predicate "a value of the type holds a borrow" on the walk engine of
 // foundation/core/TypeWalk.h.  Four gates of the base ask it, each with a
 // rule of its own for what a borrow is.  The region of a node is the rule, and
@@ -1501,14 +1488,16 @@ template <class Arm, class Payload>
 //
 // keeper is the brand of the arena in in_arena, or a null reflection.  A borrow
 // of the base passes there when the brand of its owner (owner_brand of
-// foundation/core/TypeParts.h) outlives each object of the arena of keeper
-// (outlives_objects_).  A slot of a frame (is_frame_slot of that header) of the
-// brand keeper passes too, whatever the brand is, and the walk reads no part of
-// a slot.  With no keeper no borrow and no slot passes, so a clear answer
-// holds for each arena.  A brand of with_bump_arena is new at each call, so the
-// kept answer is the answer with no keeper, and only a type that is not clear
-// there walks with its keeper (holds_loose_borrow_ of
-// foundation/core/BumpArena.h).
+// foundation/core/TypeParts.h) outlives keeper (the order of
+// foundation/core/Life.h): the brand of the same call or the same epoch, the brand of
+// a call that encloses the call of the arena, a named tag that the tag of the arena
+// states as outlived_by, and the brand of static storage.  A slot of a frame
+// (is_frame_slot of foundation/core/TypeParts.h) of the brand keeper passes too,
+// whatever the brand is, and the walk reads no part of a slot.  With no keeper no
+// borrow and no slot passes, so a clear answer holds for each arena.  A brand of
+// with_bump_arena is new at each call, so the kept answer is the answer with no
+// keeper, and only a type that is not clear there walks with its keeper
+// (holds_loose_borrow_ of foundation/core/BumpArena.h).
 //
 // cut is the element type of an owner, or a null reflection.  The walk reads
 // each node of that type as clear, so it judges the owner outside its
@@ -1597,7 +1586,7 @@ struct HoldsBorrow {
     [[nodiscard]] consteval bool keeps_borrow_(TypeParts const& parts) const {
         if (keeper == std::meta::info{} || parts.owner_brand == std::meta::info{}) return false;
         if (parts.is_frame_slot && parts.owner_brand == keeper) return true;
-        return outlives_objects_(parts.owner_brand, keeper);
+        return life_outlives_(parts.owner_brand, keeper);
     }
 
     // The rule of in_arena.

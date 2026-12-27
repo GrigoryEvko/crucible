@@ -146,9 +146,9 @@ static_assert(std::is_same_v<decltype(std::declval<MemberEpoch&>().build_array<P
                                  std::declval<core::Alloc>(), core::ElementCount{2}, std::declval<MakesPlain>())),
                              EpochSpend<Plain, EpochOf<Member>>>);
 
-// An object of an epoch keeps only borrows of that epoch, also when the member
-// tag of its arena states a tag.  An arena of a family keeps no borrow of an
-// epoch.
+// An object of an epoch keeps only borrows of that epoch and of static storage, also
+// when the member tag of its arena states a tag.  An arena of a family keeps no borrow
+// of an epoch.
 using EpochRef = core::Ref<int, EpochOf<Member>>;
 struct StatingOwner {
     struct[[= ::foundation::brand::arena_member_brand{}]][[= ::foundation::brand::outlived_by<Family>{}]] Tag final {
@@ -160,13 +160,18 @@ static_assert(core::ArenaKeeps<EpochRef, EpochOf<Member>> && !core::ArenaKeeps<E
 static_assert(!core::ArenaKeeps<EpochRef, Member> && !core::ArenaKeeps<EpochRef, EpochOf<StatingOwner::Tag>>);
 static_assert(!core::ArenaKeeps<core::Ref<int, Family>, EpochOf<Member>>);
 static_assert(!core::ArenaKeeps<core::ArenaRun<int, Member>, EpochOf<Member>>);
+static_assert(core::ArenaKeeps<core::Ref<int, core::StaticStorageBrand>, EpochOf<Member>>);
 static_assert(core::ArenaKeeps<core::Ref<int, Family>, StatingOwner::Tag>
               && !core::ArenaKeeps<core::Ref<int, Family>, EpochOf<StatingOwner::Tag>>);
 
-// An epoch keeps no borrow of the arena of a scope.
+// An epoch keeps no borrow of the arena of a scope, and the arena of a scope keeps no
+// borrow of an epoch, also when its body names one.
 [[nodiscard]] consteval bool keeps_no_scope_brand_in_an_epoch() {
     using Scope = CRUCIBLE_SCOPE_BRAND;
-    return !core::ArenaKeeps<core::Ref<int, Scope>, EpochOf<Member>>;
+    using NamesAnEpoch = ::foundation::brand::CallLife<Scope, EpochRef>;
+    return !core::ArenaKeeps<core::Ref<int, Scope>, EpochOf<Member>>
+        && !core::ArenaKeeps<core::Ref<int, NamesAnEpoch>, EpochOf<Member>>
+        && !core::ArenaKeeps<EpochRef, NamesAnEpoch>;
 }
 static_assert(keeps_no_scope_brand_in_an_epoch());
 

@@ -343,7 +343,8 @@ static_assert(!keeps_one_form_of_its_own_v<StatesItself>);
 
 // A borrow of a different named tag passes only when the tag of the arena
 // states that tag, also at a depth.  A statement has one direction and names one
-// tag.
+// tag, and a tag states each tag that a stated tag states
+// (neg_core_bump_arena_keeps_a_loan_by_a_chain).
 struct[[= ::foundation::brand::arena_family_brand{}]][[= ::foundation::brand::outlived_by<OtherFamily>{}]]
       [[= ::foundation::brand::outlived_by<Owner::Member>{}]] Outlived final {};
 struct HoldsOutliving {
@@ -371,8 +372,61 @@ struct StatingOwner {
 };
 static_assert(ArenaKeeps<Ref<int, Family>, StatingOwner::Tag> && !ArenaKeeps<Ref<int, Family>, Owner::Member>);
 
-// An object of the arena of a scope keeps only borrows of that scope, and a
-// class that names a scope brand proves a fact of a frame.
+// One row for each edge of the order (foundation/core/Life.h) that an arena asks: the
+// owner of the loan, and then the arena that keeps it.  The rows of the statements of
+// tags stand above, and the check file of foundation/alloc/EpochArena.h holds the rows
+// of an epoch.  ViewBrand is the call of a door that names no body.  Outer, Middle and
+// Inner are arenas of calls, each inside the one before it.
+template <class Named>
+struct[[= ::foundation::brand::arena_family_brand{}]] ShelfOf final {};
+[[nodiscard]] consteval bool keeps_the_loans_that_last_longer() {
+    using ViewBrand = CRUCIBLE_SCOPE_BRAND;
+    using OuterName = CRUCIBLE_SCOPE_BRAND;
+    using MiddleName = CRUCIBLE_SCOPE_BRAND;
+    using InnerName = CRUCIBLE_SCOPE_BRAND;
+    using SiblingName = CRUCIBLE_SCOPE_BRAND;
+    using Outer = ::foundation::brand::CallLife<OuterName, int>;
+    using Middle = ::foundation::brand::CallLife<MiddleName, Record<Ref<int, Outer>, Ref<int, ViewBrand>>>;
+    using Inner = ::foundation::brand::CallLife<InnerName, Link<int, Middle>>;
+    using Sibling = ::foundation::brand::CallLife<SiblingName, Ref<int, Outer>>;
+    using Static = Ref<int, StaticStorageBrand>;
+    // The process outlives a family arena, the arena of a member and the arena of a call.
+    static_assert(ArenaKeeps<Static, Family>);
+    static_assert(ArenaKeeps<Static, Owner::Member>);
+    static_assert(ArenaKeeps<Static, Inner> && ArenaKeeps<Option<Static>, Inner>);
+    // A call outlives itself, each call whose body names it, and a call inside that one.
+    static_assert(ArenaKeeps<Ref<int, Inner>, Inner>);
+    static_assert(ArenaKeeps<Ref<int, Middle>, Inner>);
+    static_assert(ArenaKeeps<Link<Plain, Outer>, Inner>);
+    // The call of a door that names no body outlives each call that names it.
+    static_assert(ArenaKeeps<Ref<int, ViewBrand>, Middle> && ArenaKeeps<Ref<int, ViewBrand>, Inner>);
+    // A call outlives each arena whose tag names it in an argument.
+    static_assert(ArenaKeeps<Ref<int, Outer>, ShelfOf<Outer>>);
+    // No call outlives a call around it, a call beside it, or an arena of a tag.
+    static_assert(!ArenaKeeps<Ref<int, Inner>, Middle> && !ArenaKeeps<Ref<int, Inner>, Outer>);
+    static_assert(!ArenaKeeps<Ref<int, Middle>, Sibling> && !ArenaKeeps<Ref<int, Middle>, ViewBrand>);
+    static_assert(!ArenaKeeps<Ref<int, Outer>, Family> && !ArenaKeeps<Ref<int, Outer>, Owner::Member>);
+    // No arena of a tag outlives a call.
+    static_assert(!ArenaKeeps<Ref<int, Family>, Inner> && !ArenaKeeps<Ref<int, Owner::Member>, Inner>);
+    static_assert(!ArenaKeeps<Ref<int, ShelfOf<Outer>>, Outer>);
+    return true;
+}
+static_assert(keeps_the_loans_that_last_longer());
+
+// The known limit of the gate: an Option and a Record of a loan of a call name the
+// brand of the call in an argument, so the gate reads them as a proof of a frame.  A
+// Link that can name no object and an array of loans pass.
+[[nodiscard]] consteval bool refuses_a_loan_in_an_option() {
+    using Name = CRUCIBLE_SCOPE_BRAND;
+    using Call = ::foundation::brand::CallLife<Name, int>;
+    using Loan = Ref<int, Call>;
+    return !ArenaKeeps<Option<Loan>, Call> && !ArenaKeeps<Record<Loan, int>, Call> && ArenaKeeps<Link<int, Call>, Call>
+        && ArenaKeeps<Loan[2], Call>;
+}
+static_assert(refuses_a_loan_in_an_option());
+
+// An object of the arena of a scope that names no body keeps only borrows of that scope
+// and of static storage, and a class that names a scope brand proves a fact of a frame.
 template <class Brand>
 struct Proof {};
 [[nodiscard]] consteval bool keeps_a_scope_brand_in_its_arena() {
