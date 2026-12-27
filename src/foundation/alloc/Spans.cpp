@@ -7,6 +7,7 @@
 
 #include <foundation/Platform.h>
 #include <foundation/alloc/ChunkMap.h>
+#include <foundation/alloc/HeldMemory.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Purge.h>
 #include <foundation/alloc/RecordLease.h>
@@ -507,6 +508,7 @@ core::Option<os::BookedSpan> SpanSource::feed_(os::BookedSpan&& span, os::SpanCe
     filled->mapped_bytes_ = range.size();
     filled->huge_units_ = first_units(units);
     filled->reservation_.fill(os::BookedSpanDoor::take_reservation_(std::move(span)));
+    process_held_memory.note_mapped(filled->mapped_bytes_);
     // The entry comes before the push, which lends the span to each thread.
     units_.enter_(word_of(filled->first_), record);
     os::poison_bytes(bytes_at(filled->first_), filled->mapped_bytes_.raw());
@@ -550,8 +552,12 @@ core::Result<UnwrittenSpan, AllocError> SpanSource::take_fresh_(SpanRequest cons
     core::Option<SpanStack> const stack = stack_of(span_class_of(units), node);
     SpanRequest const placed{request.bytes, fresh_placement_of(request.placement, node)};
     core::ByteCount const mapped_bytes = mapped_bytes_of(stack, units.raw());
+    // The bytes count before the map, because after it they would cost a saved register.  A span of
+    // no class does not count (the held memory of foundation/alloc/HeldMemory.h).
+    if (stack.is_some()) process_held_memory.note_mapped(mapped_bytes);
     core::Result<SpanBuilt, AllocError> fresh = map_fresh_(placed.placement, mapped_bytes, stack);
     if (fresh.is_err()) [[unlikely]] {
+        if (stack.is_some()) process_held_memory.note_returned(mapped_bytes);
         return serve_refused_(placed, mapped_bytes, stack, kRefusalTurnWait);
     }
     return span_of_(std::move(fresh).expect("the test above found a record"), request.bytes, SpanOrigin::fresh);
@@ -687,8 +693,10 @@ core::Result<UnwrittenSpan, AllocError> SpanSource::serve_refused_(SpanRequest c
         for (FreeSpan const free : pop_from_each_node_(stack))
             return reused_span_of_(free, request.bytes);
         core::Result<SpanBuilt, AllocError> fresh = map_fresh_(request.placement, mapped_bytes, stack);
-        if (fresh.is_ok())
+        if (fresh.is_ok()) {
+            if (stack.is_some()) process_held_memory.note_mapped(mapped_bytes);
             return span_of_(std::move(fresh).expect("the test above found a record"), request.bytes, SpanOrigin::fresh);
+        }
         if (!has_asked && can_unmaps_help_(mapped_bytes)) left = next_record_.load_acquire();
         has_asked = true;
         if (left == 0 || !unmap_one_free_span_())
@@ -817,8 +825,10 @@ UnwrittenSpan SpanSource::reused_span_of_(FreeSpan const& free, core::ByteCount 
 core::Option<SpanSource::FreeSpan> SpanSource::pop_aged_(core::Atomic<StackHead>& head) noexcept {
     for (SpanBuilt const record : pop_(head)) {
         auto popped = records_.view().at(record);
-        core::ByteCount const written{popped->mapped_bytes_.raw() - popped->purged_bytes_.raw()};
+        core::ByteCount const purged = popped->purged_bytes_;
+        core::ByteCount const written{popped->mapped_bytes_.raw() - purged.raw()};
         popped->purged_bytes_ = core::ByteCount{std::size_t{0}};
+        if (purged.raw() != 0) process_held_memory.note_mapped(purged);
         return core::some(FreeSpan{record, written});
     }
     return core::none;
@@ -905,11 +915,13 @@ core::ByteCount SpanSource::purge_part_(SpanBuilt record, core::ByteCount most, 
     std::size_t const kept = written - part.raw();
     if (!decommit_part_(record, core::ByteCount{kept}, part)) [[unlikely]] {
         // The kernel keeps the pages, so each byte of the span counts as old again.
+        process_held_memory.note_mapped(held->purged_bytes_);
         held->purged_bytes_ = core::ByteCount{std::size_t{0}};
         census.refused_spans = core::ElementCount{census.refused_spans.raw() + 1};
         push_(nodes_[own.node.raw()].heads[own.span_class.raw()], record);
         return part;
     }
+    process_held_memory.note_returned(part);
     // The next fault in the span maps a base page.
     held->huge_units_ = os::SpanUnitSet{};
     held->purged_bytes_ = core::ByteCount{held->mapped_bytes_.raw() - kept};
@@ -1030,7 +1042,7 @@ void SpanSource::return_to_stack_(SpanBuilt record, SpanStack stack) noexcept {
 
 void SpanSource::unmap_span_(SpanBuilt record) noexcept {
     // The end of the reservation unmaps the span, before the record goes to
-    // the stack of free records.
+    // the stack of free records.  A span of no class does not count as held.
     end_range_(record, [](core::Option<os::Reservation>& range) noexcept {
         core::Option<os::Reservation> const ended = range.take();
         static_cast<void>(ended);
@@ -1053,8 +1065,14 @@ bool SpanSource::try_unmap_span_(SpanBuilt record) noexcept {
         return_to_stack_(record, std::move(own).expect("a span of a stack holds the name of its stack"));
         return false;
     }
+    process_held_memory.note_returned(held_bytes_of_(record));
     free_record_(record);
     return true;
+}
+
+core::ByteCount SpanSource::held_bytes_of_(SpanBuilt record) const noexcept {
+    auto const held = records_.view().at(record);
+    return core::ByteCount{held->mapped_bytes_.raw() - held->purged_bytes_.raw()};
 }
 
 void SpanSource::free_record_(SpanBuilt record) noexcept {

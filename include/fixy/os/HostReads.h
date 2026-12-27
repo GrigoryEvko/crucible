@@ -13,6 +13,8 @@
 //   read_idle_states(alloc, io, block, cpu)
 //                  the idle states of one CPU, each with its name, its exit
 //                  latency, its target residency and its switch
+//   read_l3_group(io, block, cpu)
+//                  the CPUs that share the L3 cache of one CPU
 //
 // Counters, with the tags IO, Block and Nondet, because a sample changes
 // from read to read
@@ -30,6 +32,9 @@
 //   read_task_schedstat(io, block, nondet, thread)
 //                  the run time, the run delay and the timeslices of the
 //                  calling thread or of a thread of the process
+//   read_process_threads(io, block, nondet)
+//                  the count of the threads of the process, and if its first
+//                  thread ended
 //
 // Unknowns
 //   A name that no enumerator names gives none, never a guess, and a list of
@@ -44,7 +49,8 @@
 //   Each parse is a pure function of a text, so a test feeds it crafted
 //   text: kernel_clock_of_name, timekeeping_of_texts, idle_driver_of_name,
 //   idle_governor_of_name, cpu_times_of_line, cpu_steal_of_line,
-//   interrupt_columns_of_line, timer_counts_of_line and schedstat_of_text.
+//   interrupt_columns_of_line, timer_counts_of_line, schedstat_of_text and
+//   threads_of_stat.
 //   cpu_times_of_line is the one parse of a line of /proc/stat: the steal of
 //   each CPU here and the steal share of the start-up hook of
 //   fixy/os/SpinBudget.h read their counts through it.
@@ -375,6 +381,28 @@ struct ThreadSchedStat {
 // The schedstat of the text "run delay timeslices" of a schedstat file, or
 // none when the text holds fewer than three numbers.
 [[nodiscard]] ::foundation::core::Option<ThreadSchedStat> schedstat_of_text(::foundation::core::TextView text) noexcept;
+
+// The threads of a process, as the stat line of its first thread gives them.
+struct ProcessThreads {
+    // The threads that the kernel did not free.  A first thread that ended counts until the
+    // end of the process.
+    std::uint64_t count = 0;
+    bool has_first_ended = false;
+};
+
+// The threads of the text of /proc/self/stat, or none when the text is no such line.  The
+// name of the process can hold blanks and parentheses, so the fields start after the last ")".
+[[nodiscard]] ::foundation::core::Option<ProcessThreads> threads_of_stat(::foundation::core::TextView text) noexcept;
+
+[[nodiscard]] ::foundation::core::Result<ProcessThreads, HostReadError>
+read_process_threads(::foundation::core::IO io, ::foundation::core::Block block,
+                     ::foundation::core::Nondet nondet) noexcept;
+
+// The CPUs that share the L3 cache of cpu, or none on a host that gives no such list.
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Option<::foundation::algebra::lattices::AffinityMask>,
+                                         HostReadError>
+read_l3_group(::foundation::core::IO io, ::foundation::core::Block block,
+              ::foundation::algebra::lattices::CpuIndex cpu) noexcept;
 
 // The schedstat of the calling thread, or none on a kernel with no
 // CONFIG_SCHED_INFO, which gives no file (the unknowns).

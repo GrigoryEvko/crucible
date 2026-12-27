@@ -1597,6 +1597,7 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::os::Timeslice,
      "the domain of a count of the runs of a thread on a CPU: an empty tag of a count, and no value of it exists"},
     {^^::fixy::os::ThreadSchedStat, kPayload},
+    {^^::fixy::os::ProcessThreads, kPayload},
     {^^::fixy::ReleasedMapping,
      "the address and the length of the pages of a mapping that its owner released: it owns nothing and makes no "
      "claim about the bytes"},

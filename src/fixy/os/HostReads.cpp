@@ -3,6 +3,7 @@
 
 #include <fixy/os/HostReads.h>
 
+#include <fixy/os/CpuList.h>
 #include <fixy/os/FileLines.h>
 #include <foundation/core/Algorithms.h>
 #include <foundation/core/Arithmetic.h>
@@ -26,6 +27,7 @@ namespace {
 
 namespace core = ::foundation::core;
 namespace os_door = ::foundation::os;
+using ::foundation::algebra::lattices::AffinityMask;
 using core::TextView;
 
 // The error of a file that does not hold the grammar of its kind.
@@ -578,6 +580,49 @@ read_schedstat_at(core::IO io, core::Block block, os_door::AbsoluteCText path) n
 }
 
 }  // namespace
+
+core::Option<ProcessThreads> threads_of_stat(TextView text) noexcept {
+    // The fields after the name, from the state on, and the count of the threads as the 18th of them
+    // (proc_pid_stat(5)).
+    constexpr std::size_t kThreadsAfterState = 17;
+    std::size_t position = 0;
+    std::size_t after_name = 0;
+    for (char const character : text) {
+        ++position;
+        if (character == ')') after_name = position;
+    }
+    if (after_name == 0) return core::Option<ProcessThreads>{};
+    core::WordCursor words{line_of(text).suffix_after(after_name)};
+    CRUCIBLE_LET_ELSE(state, words.next(), core::Option<ProcessThreads>{});
+    for (std::size_t field = 1; field < kThreadsAfterState; ++field)
+        if (words.next().is_none()) return core::Option<ProcessThreads>{};
+    CRUCIBLE_LET_ELSE(count, next_number<std::uint64_t>(words), core::Option<ProcessThreads>{});
+    return core::Option<ProcessThreads>::some(
+        ProcessThreads{.count = count, .has_first_ended = state == TextView{"Z"}});
+}
+
+core::Result<ProcessThreads, HostReadError> read_process_threads(core::IO io, core::Block block,
+                                                                 core::Nondet) noexcept {
+    core::FixedText<1024> text{};
+    CRUCIBLE_TRY(found, read_host_text(io, block, os_door::AbsoluteCText{"/proc/self/stat"}, text));
+    if (found == FileFound::absent) return core::err(kParseBreak);
+    CRUCIBLE_LET_ELSE(threads, threads_of_stat(text.view()), core::err(kParseBreak));
+    return threads;
+}
+
+core::Result<core::Option<AffinityMask>, HostReadError> read_l3_group(core::IO io, core::Block block,
+                                                                      CpuIndex cpu) noexcept {
+    using Group = core::Result<core::Option<AffinityMask>, HostReadError>;
+    auto const path =
+        os_door::join_absolute_path<128>(core::TextLiteral{"sys/devices/system/cpu/cpu"}, core::DecimalText{cpu.raw()},
+                                         core::TextLiteral{"/cache/index3/shared_cpu_list"});
+    core::FixedText<4096> text{};
+    CRUCIBLE_TRY(found, read_host_text(io, block, path.c_text(), text));
+    if (found == FileFound::absent) return Group{core::Option<AffinityMask>{}};
+    return ::fixy::topology::parse_cpu_list(line_of(text.view()))
+        .match([](AffinityMask group) noexcept { return Group{core::Option<AffinityMask>::some(group)}; },
+               [](::fixy::topology::CpuPastCapacity) noexcept { return Group{core::err(kCapacityBreak)}; });
+}
 
 core::Result<core::Option<ThreadSchedStat>, HostReadError> read_thread_schedstat(core::IO io, core::Block block,
                                                                                  core::Nondet) noexcept {

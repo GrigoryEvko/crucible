@@ -226,6 +226,22 @@ void test_parses_the_schedstat_and_the_ticks() {
     ::fixy::check::pass(kTest, "the schedstat and the ticks of procfs parse with no wrap\n");
 }
 
+// The stat line of a process gives the count of its threads and the end of its first thread, also with
+// a name that holds a blank and a parenthesis.  A short line gives none.
+void test_parses_the_threads_of_a_process() {
+    TextView const running{"7 (a b) c) S 1 7 7 0 -1 4194304 1 2 3 4 5 6 7 8 20 0 3 0 99 1024 2\n"};
+    CRUCIBLE_TEST_ASSERT(kTest, host::threads_of_stat(running).is_some_and([](host::ProcessThreads const& threads) {
+        return threads.count == 3 && !threads.has_first_ended;
+    }));
+    TextView const ended{"7 (name) Z 1 7 7 0 -1 4194304 1 2 3 4 5 6 7 8 20 0 2 0 99 1024 2\n"};
+    CRUCIBLE_TEST_ASSERT(kTest, host::threads_of_stat(ended).is_some_and([](host::ProcessThreads const& threads) {
+        return threads.count == 2 && threads.has_first_ended;
+    }));
+    CRUCIBLE_TEST_ASSERT(kTest, host::threads_of_stat(TextView{"7 (name) S 1 7 7 0\n"}).is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, host::threads_of_stat(TextView{"7 name S"}).is_none());
+    ::fixy::check::pass(kTest, "the stat line of a process gives its threads\n");
+}
+
 // The live reads give a result on this host, and the facts agree with each
 // other.
 void test_reads_this_host() {
@@ -272,6 +288,16 @@ void test_reads_the_counters_of_this_host() {
             CRUCIBLE_TEST_ASSERT(kTest, counts.counts.size() == steals.size());
         },
         []() noexcept {});
+    CRUCIBLE_TEST_ASSERT(kTest, host::read_process_threads(kTest.cap().io, kTest.cap().block, kTest.cap().nondet)
+                                    .is_ok_and([](host::ProcessThreads const& threads) {
+                                        return threads.count >= 1 && !threads.has_first_ended;
+                                    }));
+    // The group of a CPU holds that CPU.
+    using Group = ::foundation::algebra::lattices::AffinityMask;
+    CRUCIBLE_TEST_ASSERT(kTest, host::read_l3_group(kTest.cap().io, kTest.cap().block, cpu_of(0))
+                                    .is_ok_and([](::fixy::Option<Group> const& given) {
+                                        return given.is_none_or([](Group const& cpus) { return cpus.contains(0); });
+                                    }));
     auto stat = host::read_thread_schedstat(kTest.cap().io, kTest.cap().block, kTest.cap().nondet);
     CRUCIBLE_TEST_ASSERT(kTest, stat.is_ok_and([](::fixy::Option<host::ThreadSchedStat> const& given) {
         return given.is_none_or([](host::ThreadSchedStat const& thread) { return thread.timeslices.raw() > 0; });
@@ -293,6 +319,7 @@ int main() {
     test_parses_the_interrupt_columns();
     test_parses_the_timer_lines();
     test_parses_the_schedstat_and_the_ticks();
+    test_parses_the_threads_of_a_process();
     test_reads_this_host();
     test_reads_the_counters_of_this_host();
     return 0;

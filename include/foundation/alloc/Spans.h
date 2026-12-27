@@ -1047,6 +1047,8 @@ private:
     // the record onto the stack of free records.  False when the kernel refused
     // it: the span is then on its stack again, with its entry of the unit table.
     [[nodiscard]] bool try_unmap_span_(SpanBuilt record) noexcept;
+    // The bytes of the span that the kernel did not get back.
+    [[nodiscard]] ::foundation::core::ByteCount held_bytes_of_(SpanBuilt record) const noexcept;
     // Empties the entry of the unit table of the span of the record, and then lets end unmap the
     // range of the record.  It gives what end gives.  The kernel can give an unmapped range to
     // another thread at once, and that thread must find the entry empty.  So no other code ends the

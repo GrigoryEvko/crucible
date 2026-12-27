@@ -4182,6 +4182,11 @@ target_link_libraries(test_alloc_dirty_chunks PRIVATE fixy)
 # suppression.
 foundation_test(test_alloc_chunk_purge)
 target_link_libraries(test_alloc_chunk_purge PRIVATE fixy)
+# The count of the held memory: a span from its take to the purge, a purged span
+# that a take counts again, a span past the largest class, and four threads
+# whose takes and returns leave no rest.
+foundation_test(test_alloc_held_memory)
+target_link_libraries(test_alloc_held_memory PRIVATE fixy)
 # The ring of foundation/alloc/ReservedRing.h: a run and a wrap, a window, the
 # populate of each segment, and a populate thread beside a writer thread that
 # wraps the ring.  The tsan preset runs it with no suppression.

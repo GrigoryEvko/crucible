@@ -8,6 +8,7 @@
 #include <foundation/Platform.h>
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/FreePages.h>
+#include <foundation/alloc/HeldMemory.h>
 #include <foundation/alloc/Metadata.h>
 #include <foundation/alloc/RecordLease.h>
 #include <foundation/alloc/RecordTable.h>
@@ -383,6 +384,7 @@ OwnedChunk ChunkSource::start_chunk(ClaimedChunk claimed, ChunkOwner owner) noex
     // states of foundation/alloc/Metadata.h).
     mint_record_lease<ChunkOwned>(detail::RecordLeaseKey{}, view, chunk_built).park(detail::RecordLeaseKey{});
     window_.write_owner_(chunk, owner);
+    process_held_memory.note_mapped(core::ByteCount{kChunkBytes});
     return mint_owned_(chunk);
 }
 
@@ -483,6 +485,7 @@ OwnedChunk ChunkSource::restart_chunk_(ChunkBuilt chunk, StackKind kind, ChunkOw
     ChunkIndex const index{chunk.index().raw()};
     os::unpoison_bytes(first_byte_of_chunk(window_.record(), index), kChunkBytes);
     window_.write_owner_(index, owner);
+    if (kind == StackKind::purged) process_held_memory.note_mapped(core::ByteCount{kChunkBytes});
     return mint_owned_(index);
 }
 
@@ -613,6 +616,7 @@ ChunkSource::BatchEnd ChunkSource::purge_batch_(NodeStacks<ChunkMeta, ChunkRecor
         bool const is_returned =
             decommit_range_(ChunkIndex{first}, core::ByteCount{0}, core::ByteCount{length * kChunkBytes});
         if (is_returned) {
+            process_held_memory.note_returned(core::ByteCount{length * kChunkBytes});
             census.runs = core::ElementCount{census.runs.raw() + 1};
             census.purged_chunks = core::ElementCount{census.purged_chunks.raw() + length};
         } else {
