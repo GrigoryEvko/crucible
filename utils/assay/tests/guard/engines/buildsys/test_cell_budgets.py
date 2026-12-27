@@ -218,6 +218,13 @@ def state_cases(expect: testing.Expect) -> None:
         [item.kind for item in worse] == ["worse"]
         and f"loop cells build-release-v3 --suite door --cell {CELL}" in worse[0].message,
     )
+    pop = ("work.call-instructions", "channel-pop")
+    silent = Plant(values={"channel-pop": {cell_record.COMPACTED: (0, 0, 0)}}, rows={pop: "9"})
+    status, kept, _ = written(silent, DOOR, "--row", " | ".join(pop), "--reason", OWNER)
+    expect(
+        "the row of a cell with no value in any run is absent, and the owner can remove it",
+        kinds_of(silent, DOOR) == ["absent"] and status == 0 and kept == {pop: ("9", f"removed by {OWNER}")},
+    )
     good = {
         "a kind that one of three runs gives": Plant(values=with_kind("memory.peak", 8192), rows=rows),
         "a value with no row": Plant(),

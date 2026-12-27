@@ -42,7 +42,9 @@ An absent kind
     when the host takes the counter away.  The list of the kind is then
     shorter than the others, and a kind that no run gave has no list.  `notes`
     holds the lines that the program wrote to its standard error in these
-    runs, and they give the reason.
+    runs, and they give the reason.  A cell with one kind can leave its only
+    kind out.  Such a run counts as a run when it gives a reason, and the cell
+    stays measured.  A run with no value and no reason is a failure.
 
 The page faults
     The kernel moves pages of a process when it compacts the memory of the
@@ -322,6 +324,11 @@ def unsettled(cells: Cells, rows: Mapping[str, float]) -> dict[str, str]:
     return found
 
 
+def is_empty(kinds: Kinds) -> bool:
+    """Tell if no run of a measured cell gave a value, so the cell holds only the fact of the host (an absent kind)."""
+    return kinds.keys() <= {COMPACTED}
+
+
 def is_cell_name(name: str) -> bool:
     """Tell if a text can be the name of a cell: at least one character, and each one in CELL_CHARACTERS."""
     return bool(name) and CELL_CHARACTERS.issuperset(name)
@@ -352,7 +359,8 @@ def object_of(where: str, name: str, held: object) -> dict[str, object]:
 def parse_line(text: str, name: str, suite: Suite) -> dict[str, float]:
     """Read the line of JSON that the program gives for one cell, and return each value by its kind.
 
-    Complexity: linear in the line.
+    A line can hold no value, because a run can leave each kind of its cell out (an absent kind).  Complexity: linear in
+    the line.
 
     Args:
         text: The standard output of the program
@@ -375,8 +383,6 @@ def parse_line(text: str, name: str, suite: Suite) -> dict[str, float]:
         for kind, value in object_of(where, group, held.get(group)).items():
             full = f"{group}.{kind.replace('_', '-')}"
             values[full] = number_of(where, full, value)
-    if not values:
-        raise CellError(f"{where}: the output holds no value")
     return values
 
 

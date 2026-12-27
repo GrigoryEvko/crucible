@@ -55,8 +55,9 @@ The kept record
     changed comment gives the same key.  A moved line can give another one,
     because a contract holds its line in the code.
 
-    A cell whose page faults do not stand is not in the kept record.  The line
-    of keep_record() names each such cell, or the reason to keep nothing.
+    A cell whose page faults do not stand is not in the kept record, and a cell
+    with no value in any run is not there either.  The line of keep_record()
+    names each such cell, or the reason to keep nothing.
 
     A program with a kept record needs no run of the cells that it holds, and
     the rules judge that record against the rows of the tree.  Else each cell
@@ -380,10 +381,12 @@ def run_cell(program: Path, cell: Cell, suite: cell_record.Suite) -> Outcome:
     if done.exit != 0:
         return Outcome(cell.name, failure=f"the program ends with {done.exit}: {' / '.join(lines) or 'no reason'}")
     try:
-        values = {**cell_record.parse_line(done.out, cell.name, suite), cell_record.COMPACTED: pages}
-        return Outcome(cell.name, values, tuple(lines))
+        values = cell_record.parse_line(done.out, cell.name, suite)
     except cell_record.CellError as problem:
         return Outcome(cell.name, failure=str(problem))
+    if not values and not lines:
+        return Outcome(cell.name, failure="the program gives no value and no reason")
+    return Outcome(cell.name, {**values, cell_record.COMPACTED: pages}, tuple(lines))
 
 
 def merged(program: str, runs: int, outcomes: Sequence[Outcome]) -> cell_record.Cells:
@@ -519,8 +522,8 @@ def keep_record(build: Path, root: Path, suite: cell_record.Suite) -> str:
     record).
 
     Only the gate calls this function, after a green round.  The kept record leaves out each cell whose page faults do
-    not stand, so a later program gives that cell all its runs.  A record with a failed cell or a skipped cell is not
-    kept.
+    not stand, and each cell with no value in any run, so a later program gives that cell all its runs.  A record with a
+    failed cell or a skipped cell is not kept.
 
     Returns:
         "" when the kept record holds each cell, else a line with the reason
@@ -539,15 +542,22 @@ def keep_record(build: Path, root: Path, suite: cell_record.Suite) -> str:
     if record.failed or record.skipped:
         states = f"{len(record.failed)} cells failed and {len(record.skipped)} cells skipped"
         return f"no record of the cells is kept, because {states}"
-    moved = cell_record.unsettled(record, read_fault_rows(root, suite))
-    if moved.keys() == record.values.keys():
-        return "no record of the cells is kept, because the page faults of no cell stand"
+    left_out = {
+        "their page faults do not stand": list(cell_record.unsettled(record, read_fault_rows(root, suite))),
+        "no run gives a value": [name for name in sorted(record.values) if cell_record.is_empty(record.values[name])],
+    }
+    names = {name for held in left_out.values() for name in held}
+    if names == record.values.keys():
+        return "no record of the cells is kept, because no cell has values that stand"
     for directory in builds:
         directory.mkdir(parents=True, exist_ok=True)
-        cell_record.write_record(directory, cell_record.without(record, moved), suite)
+        cell_record.write_record(directory, cell_record.without(record, names), suite)
     cache.hold_bound(builds[0].parent, cache.LIMITS[suite.store])
-    left = f"{len(moved)} of {len(record.values)} cells, because their page faults do not stand: {' '.join(moved)}"
-    return f"the kept record leaves out {left}" if moved else ""
+    return ".  ".join(
+        f"the kept record leaves out {len(held)} of {len(record.values)} cells, because {reason}: {' '.join(held)}"
+        for reason, held in left_out.items()
+        if held
+    )
 
 
 def run_each(pool: futures.Executor, job: Callable[[Cell], Outcome], each_run: Sequence[Cell]) -> list[Outcome]:

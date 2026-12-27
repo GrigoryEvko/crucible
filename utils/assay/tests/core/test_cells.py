@@ -52,6 +52,12 @@ def line_cases(expect: testing.Expect) -> None:
             "work.round-instructions": 86855.81,
         },
     )
+    empty = json.dumps({**LINE, "memory": {}, "work": {}})
+    expect("a line with no value reads, and it gives no kind", cells.parse_line(empty, CELL, SUITE) == {})
+    expect(
+        "a cell that holds only the fact of the host is empty",
+        cells.is_empty({cells.COMPACTED: (0, 0)}) and not cells.is_empty(RECORD.values[CELL]),
+    )
     wrong: dict[str, tuple[str, str]] = {
         "a text that is no JSON": ("{", "not one line of JSON"),
         "no output": ("", "not one line of JSON"),
@@ -59,7 +65,6 @@ def line_cases(expect: testing.Expect) -> None:
         "a line of a different cell": (json.dumps({**LINE, "cell": "mix/8MiB/256MiB/1t"}), "names the cell"),
         "a line that is no object": ("[]", "is no object"),
         "a line without the group work": (json.dumps({**LINE, "work": None}), "the part work is no object"),
-        "a line with no value": (json.dumps({**LINE, "memory": {}, "work": {}}), "holds no value"),
         "a negative value": (json.dumps({**LINE, "work": {"faults": -1}}), "finite number of 0 or more"),
         "a value that is no number": (json.dumps({**LINE, "work": {"faults": "3"}}), "finite number of 0 or more"),
         "a value that is a truth value": (json.dumps({**LINE, "work": {"faults": True}}), "finite number of 0 or more"),

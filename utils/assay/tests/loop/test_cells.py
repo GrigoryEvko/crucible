@@ -385,7 +385,7 @@ def left_out_cases(expect: testing.Expect) -> None:
     reasons = {
         "steady skipped": "no record of the cells is kept, because 0 cells failed and 1 cells skipped",
         "steady failed": "no record of the cells is kept, because 1 cells failed and 0 cells skipped",
-        "restless": "no record of the cells is kept, because the page faults of no cell stand",
+        "restless": "no record of the cells is kept, because no cell has values that stand",
     }
     for named, reason in reasons.items():
         with planted_build(program_of(*named.split())) as build:
@@ -633,6 +633,60 @@ def suite_cases(expect: testing.Expect) -> None:
         )
 
 
+def empty_run_cases(expect: testing.Expect) -> None:
+    """Check the runs of a cell with one kind when the host takes the counter away (an absent kind)."""
+    door, reason = cell_record.DOOR, "the host took the counter away"
+    # Each name of a cell gives the runs that hold no value.  Only the cell silent gives no reason for them.
+    empty = {"steady": (), "once": (2,), "always": (1, 2, 3), "silent": (2,)}
+    text = f"""
+import itertools
+import json
+import sys
+from pathlib import Path
+
+EMPTY = {empty!r}
+if sys.argv[1] == "--list":
+    for name in EMPTY:
+        print(json.dumps({{"cell": name, "family": "door", "host": "plain", "seconds": 1, "bytes": 1, "threads": 1}}))
+    sys.exit(0)
+name = sys.argv[2]
+for run in itertools.count(1):
+    try:
+        Path(__file__).with_name(f"{{name}}.{{run}}").touch(exist_ok=False)
+        break
+    except FileExistsError:
+        continue
+is_empty = run in EMPTY[name]
+if is_empty and name != "silent":
+    print({reason!r}, file=sys.stderr)
+print(json.dumps({{"cell": name, "work": {{}} if is_empty else {{"call_instructions": 9.5}}, "code": {{}}}}))
+"""
+    kind = "work.call-instructions"
+    with planted_build(program_of("steady")) as build:
+        testing.planted_program(build / "bench", door.program.name, text)
+        status, _ = testing.captured(lambda: cells.main([str(build), "--suite", door.name, "-j", "1"]))
+        found = cell_record.read_record(build, door)
+        assert found is not None
+        expect(
+            "one empty run of three keeps the two other values and its reason, and the cell does not fail",
+            found.values["once"][kind] == (9.5, 9.5) and found.notes["once"] == (reason,),
+        )
+        expect(
+            "a cell with three empty runs is measured with no value, so its row is absent and the owner can remove it",
+            cell_record.is_empty(found.values["always"]) and found.notes["always"] == (reason,),
+        )
+        expect(
+            "an empty run with no reason is a failure",
+            status == ExitCode.FINDINGS and found.failed == {"silent": "the program gives no value and no reason"},
+        )
+        cell_record.write_record(build, replace(found, failed={}), door)
+        line = cells.keep_record(build, paths.REPO_ROOT, door)
+        expect(
+            f"the kept record leaves out the cell with no value, so a later call runs it: {line}",
+            line == "the kept record leaves out 1 of 3 cells, because no run gives a value: always",
+        )
+
+
 def usage_code(words: list[str]) -> int:
     """Return the exit code of a call of the command that ends in its parser of the arguments."""
     try:
@@ -798,6 +852,7 @@ def main(argv: list[str]) -> int:
         stop_cases,
         call_cases,
         suite_cases,
+        empty_run_cases,
         limit_cases,
         room_cases,
         order_cases,
