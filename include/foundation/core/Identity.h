@@ -17,7 +17,7 @@
 // integer.
 //
 // The ids come from detail::take_identity_word of foundation/core/Atomic.h:
-// one domain of the process, in a batch for each thread slot
+// one domain of the process, in a batch for each thread
 // (foundation/IdBatch.h).  mint_sole_writer() of the same header takes its ids
 // from that domain too, so no Identity is equal to the id of a writer.  The
 // ids start at 1 and do not wrap, so no mint gives the value 0.
@@ -57,7 +57,7 @@ public:
 
 // A fresh identity, which is equal to no identity that a different call gave.
 // The cost is the take of one run-time id: one call, and one atomic add for
-// each batch of the ids of a thread slot.
+// each batch of the ids of a thread.
 [[nodiscard]] inline Identity mint_identity() noexcept { return Identity{detail::take_identity_word()}; }
 
 // The Identity of a right that one holder has.  A move gives the Identity to

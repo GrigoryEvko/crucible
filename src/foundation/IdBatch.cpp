@@ -10,6 +10,8 @@
 
 namespace foundation::core::detail {
 
-std::uint64_t take_identity_word() noexcept { return ::foundation::detail::identity_ids.take(); }
+std::uint64_t take_identity_word() noexcept {
+    return ::foundation::detail::identity_ids.take_from(::foundation::detail::identity_range);
+}
 
 }  // namespace foundation::core::detail

@@ -1,6 +1,9 @@
 // The ids in batches of foundation/IdBatch.h, and the static cell of
 // foundation/SlotCell.h that holds their ranges.
 //
+//   - A thread with no slot mints identities and stays with no slot.
+//   - Two threads mint more identities than one batch holds, and each identity
+//     is equal to itself alone.
 //   - 64 threads take 10000 ids each from one domain, in two rounds, and the
 //     threads of the second round reuse the slots of the first.  Each id is
 //     taken one time, and no id is past the bound of the batches.
@@ -19,6 +22,8 @@
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/ThreadSlot.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/Identity.h>
+#include <foundation/core/List.h>
 #include <foundation/effects/Effect.h>
 
 #include <cstdint>
@@ -77,6 +82,41 @@ auto on_other_thread(Body body) {
     auto [result] = ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, std::move(body))
                         .expect("the host starts the thread of the test");
     return result;
+}
+
+// The first case of the program, because no thread has a slot before it.
+void thread_with_no_slot_claims_none(TestRunnerCtx const& test) {
+    CRUCIBLE_TEST_ASSERT(test, ::foundation::live_thread_slots() == 0);
+    core::Identity const first = core::mint_identity();
+    CRUCIBLE_TEST_ASSERT(test, !(first == core::mint_identity()));
+    CRUCIBLE_TEST_ASSERT(test, ::foundation::live_thread_slots() == 0);
+    pass(test, "  thread_with_no_slot_claims_none: PASSED\n");
+}
+
+// The count of the identities of a thread, which take more than one batch.
+inline constexpr std::size_t kIdentities = ::foundation::kIdBatchIds + 100;
+
+// The second thread starts with an empty range, so it takes no identity of the first one.
+void identities_of_two_threads_differ(TestRunnerCtx const& test) {
+    using Identities = core::FixedList<core::Identity, kIdentities>;
+    auto const mint_past_a_batch = [] noexcept {
+        Identities minted{};
+        while (minted.size() < kIdentities)
+            static_cast<void>(minted.append(core::mint_identity()).expect("the list has room for each identity"));
+        return minted;
+    };
+    Identities const first = on_other_thread(mint_past_a_batch);
+    Identities const second = on_other_thread(mint_past_a_batch);
+    std::size_t equal_pairs = 0;
+    for (core::Identity const& left : first) {
+        for (core::Identity const& right : first)
+            if (left == right) ++equal_pairs;
+        for (core::Identity const& right : second)
+            if (left == right) ++equal_pairs;
+    }
+    // Each identity is equal to itself alone.
+    CRUCIBLE_TEST_ASSERT(test, equal_pairs == kIdentities);
+    pass(test, "  identities_of_two_threads_differ: PASSED\n");
 }
 
 void each_id_is_taken_one_time(TestRunnerCtx const& test) {
@@ -167,6 +207,8 @@ void a_static_cell_is_a_cell_of_each_thread(TestRunnerCtx const& test) {
 
 int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
+    thread_with_no_slot_claims_none(test);
+    identities_of_two_threads_differ(test);
     each_id_is_taken_one_time(test);
     the_ids_of_one_thread_follow_each_other(test);
     a_reused_slot_takes_the_rest_of_its_range(test);

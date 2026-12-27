@@ -1054,11 +1054,12 @@ inline constexpr std::uint64_t first_identity_word = 1;
 // The next run-time id of the process.  mint_sole_writer() and mint_identity()
 // of foundation/core/Identity.h take it, so no two mints give one id.  The ids
 // come from the domain identity_ids of foundation/IdBatch.h, in a batch for
-// each thread slot.  This header is below the thread slots, so the take is
-// out of line, in src/foundation/IdBatch.cpp.  The ids of two threads do not
-// keep the order of their mints, so a reader compares an id only for
-// equality.  Complexity: one call, and one fetch_add of the domain for each
-// batch of the ids of a slot.
+// each thread.  The take claims no thread slot, so a mint registers no hook of
+// the end of its thread.  This header is below that one, so the take is out of
+// line, in src/foundation/IdBatch.cpp.  The ids of two threads do not keep the
+// order of their mints, so a reader compares an id only for equality.
+// Complexity: one call, and one fetch_add of the domain for each batch of the
+// ids of a thread.
 [[nodiscard]] std::uint64_t take_identity_word() noexcept;
 
 }  // namespace detail
