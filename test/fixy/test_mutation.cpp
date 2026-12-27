@@ -533,6 +533,12 @@ int check_wide_monotonic() {
     stepped.advance(::fixy::WideStep<8>::one());
     if (stepped.get() != 19) return 228;
     static_assert(::fixy::WideStep<8>::check_within_bound(5).value() == 5);
+
+    // A count whose type is inside the bounds of the step takes no check, also
+    // at its two ends.
+    stepped.advance(::fixy::WideStep<8>::of(::fixy::Ranged<1, 8>::constant<8>()));
+    stepped.advance(::fixy::WideStep<8>::of(::fixy::Ranged<1, 4>::constant<1>()));
+    if (stepped.get() != 28) return 233;
     return 0;
 }
 

@@ -220,6 +220,13 @@ void test_bounds_of_a_run_and_of_a_ring() {
     CRUCIBLE_TEST_ASSERT(kTest, Pair::check(records.prefix_up_to(2)).expect("two records").view().size() == 2);
     CRUCIBLE_TEST_ASSERT(kTest, RingOwner::Run::prefix_of(run.view(), 1).view().size() == 1);
     CRUCIBLE_TEST_ASSERT(kTest, RingOwner::Run::prefix_of(run.view(), 9).view().size() == 3);
+    // The count of a run is a number in the bounds of the type, and an empty run
+    // has none.
+    CRUCIBLE_TEST_ASSERT(kTest, Pair::check(records.prefix_up_to(0)).expect("no record").count().is_none());
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         Pair::check(records.prefix_up_to(1)).expect("one record").count().expect("one").raw() == 1);
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         Pair::check(records.prefix_up_to(2)).expect("two records").count().expect("two").raw() == 2);
     ::fixy::check::expect_dies(
         kTest,
         [] noexcept {

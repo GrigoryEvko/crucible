@@ -53,4 +53,7 @@ static_assert(!std::is_convertible_v<core::View<PlainRecord const>, Run>);
 static_assert(sizeof(Run) == sizeof(core::View<PlainRecord const>));
 static_assert(std::is_trivially_copy_constructible_v<Run> && !std::is_trivially_copyable_v<Run>);
 
+// The type of the count of a run states the bound of the run.
+static_assert(std::is_same_v<decltype(std::declval<Run const&>().count()), core::Option<core::Ranged<1, 4>>>);
+
 }  // namespace foundation::alloc::reserved_ring_checks

@@ -21,6 +21,7 @@
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
+#include <foundation/core/Index.h>
 #include <foundation/core/Number.h>
 #include <foundation/core/Oracle.h>
 #include <foundation/core/Order.h>
@@ -692,9 +693,10 @@ mint_bounded_monotonic(T initial) noexcept(std::is_nothrow_move_constructible_v<
 //       WideStart, and its one door from a value checks the limit, one time
 //       for each mint or reset.
 //     - A step adds at least one and at most MaxStep (WideStepBound).  bump
-//       adds one, and advance adds a WideStep, whose one door from a value
-//       checks the two bounds.  A step of a plain integer does not compile,
-//       because its size has no bound.
+//       adds one, and advance adds a WideStep.  Its door from a Ranged reads
+//       the two bounds from the type, and its door from a value checks them.
+//       A step of a plain integer does not compile, because its size has no
+//       bound.
 //   Each unit of the count stands for one item of work of the caller, such as
 //   an iteration of a region or a slot of a ring.  Each item takes at least
 //   one store, and a core does at most a few stores each nanosecond.  From a
@@ -727,11 +729,9 @@ public:
 };
 
 // A step of a WideMonotonic<MaxStep>: at least one and at most MaxStep.  The
-// count adds it with no compare (the wide counter).  The one door from a
-// value checks the two bounds, in each build and under each contract
-// semantic.  A caller whose value the optimizer already bounds, such as a
-// count that a test of zero and a precondition bound, pays no check, because
-// the check folds away.
+// count adds it with no compare (the wide counter).  A count whose type holds
+// the two bounds, a Ranged, takes the door of() with no check.  The door from a
+// value checks the two bounds, in each build and under each contract semantic.
 template <std::uint64_t MaxStep>
     requires WideStepBound<MaxStep>
 class [[nodiscard]] WideStep {
@@ -743,6 +743,13 @@ class [[nodiscard]] WideStep {
 public:
     // The step of one item.
     [[nodiscard]] static constexpr WideStep one() noexcept { return WideStep{1}; }
+
+    // The step of count items, whose type bounds it by 1 and MaxStep.  No check.
+    template <std::int64_t Lo, std::int64_t Hi>
+        requires(Lo >= 1 && static_cast<std::uint64_t>(Hi) <= MaxStep)
+    [[nodiscard]] static constexpr WideStep of(::foundation::core::Ranged<Lo, Hi> count) noexcept {
+        return WideStep{count.raw()};
+    }
 
     // The step of value items, from 1 to MaxStep.
     [[nodiscard]] CRUCIBLE_INLINE static constexpr WideStep check_within_bound(std::uint64_t value) noexcept {

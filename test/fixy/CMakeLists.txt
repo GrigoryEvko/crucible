@@ -381,6 +381,14 @@ fixy_neg_compile_test(neg_mutation_wide_monotonic_zero_step_bound
 fixy_neg_compile_test(neg_mutation_wide_step_past_its_bound
   "in .constexpr. expansion of .fixy::WideStep<4>::check_within_bound\\(5\\)."
   "call to non-.constexpr. function .void foundation::detail::fail_invariant")
+# The door of a Ranged has no check, so its type must hold no value outside the
+# bounds of the step.
+fixy_neg_compile_test(neg_mutation_wide_step_of_a_count_from_zero
+  "no matching function for call to .fixy::WideStep<4>::of\\(const foundation::core::Ranged<0, 4>&\\)"
+  "the expression .Lo >= 1 \\[with Lo = 0\\]. evaluated to .false.")
+fixy_neg_compile_test(neg_mutation_wide_step_of_a_count_past_its_bound
+  "no matching function for call to .fixy::WideStep<4>::of\\(const foundation::core::Ranged<1, 5>&\\)"
+  "<= MaxStep \\[with Hi = 5; MaxStep = 4\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_mutation_wide_step_of_another_bound
   "neg_mutation_wide_step_of_another_bound\\.cpp:9:[0-9]+: error: cannot convert .WideStep<2>. to .WideStep<1>."
   "initializing argument 1 of .constexpr void fixy::WideMonotonic<MaxStep>::advance\\(fixy::WideStep<MaxStep>\\).")

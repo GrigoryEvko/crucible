@@ -997,9 +997,9 @@ private:
     }
 
     // A run that fill_run_ wrote: the index of its first record, and its
-    // count as the step of the wide copy of the head.  fill_run_ is the one
-    // place that makes such a step, from a count that its test of zero and
-    // the type of its run (MetaRun) bound to 1 thru kMostMetaRunRecords.
+    // count as the step of the wide copy of the head.  fill_run_ makes the
+    // step from the count of a MetaRun, whose type bounds it to 1 thru
+    // kMostMetaRunRecords.
     struct FilledRun {
         MetaIndex start{};
         ::fixy::WideStep<MAX_CAPACITY> step = ::fixy::WideStep<MAX_CAPACITY>::one();
@@ -1012,13 +1012,10 @@ private:
     // run.
     [[nodiscard]] CRUCIBLE_INLINE ::fixy::Option<FilledRun> fill_run_(producer_state& state, MetaRun const& run)
         CRUCIBLE_NO_THREAD_SAFETY {
-        // The run holds at most kMostMetaRunRecords records by its type.  The
-        // step below takes a number, which carries no bound of a type, so the
-        // assume states that bound to the optimizer, which folds its check.
-        const uint64_t n = run.view().size();
-        [[assume(n <= MetaRun::kMostRecords)]];
-        if (n == 0) [[unlikely]]
-            return ::fixy::none;
+        // The count of a run of at least one record holds its bounds in its type,
+        // so the step below takes it with no check.
+        CRUCIBLE_LET_ELSE(records, run.count(), ::fixy::none);
+        const uint64_t n = records.raw();
 
         // A private view that says there is room is always right, because the
         // real counter only ever frees more.  Only the other answer needs the
@@ -1049,11 +1046,8 @@ private:
         // would skip the block.  The construction states it, so the check is
         // an oracle of the test builds.
         CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, result.raw() == h);
-        // n is at least one after the test of zero and at most
-        // kMostMetaRunRecords by the type of the run, so the check of the step
-        // folds away.
         return ::fixy::Option<FilledRun>::some(
-            FilledRun{.start = result, .step = ::fixy::WideStep<MAX_CAPACITY>::check_within_bound(n)});
+            FilledRun{.start = result, .step = ::fixy::WideStep<MAX_CAPACITY>::of(records)});
     }
 
     // The record in the slot of index, which a published run holds.

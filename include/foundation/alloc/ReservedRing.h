@@ -13,6 +13,8 @@
 //   RingRun::prefix_of(view, count)
 //                          the run of the first count records of such a View
 //   RingRun::check(view)   the run of a View, or none past Most records
+//   run.count()            the count of the records as a Ranged<1, Most>, or
+//                          none for a run of no record
 //   ring.capacity()        the count of slots of the ring
 //   ring.segment_count()   the count of segments of the ring
 //   ring.populate_segment(segment)
@@ -87,6 +89,7 @@
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/AllocTag.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Index.h>
 #include <foundation/core/PowerOfTwo.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Record.h>
@@ -149,6 +152,21 @@ public:
     [[nodiscard]] static constexpr auto check(core::View<T const> records) noexcept;
 
     [[nodiscard]] constexpr core::View<T const> view() const noexcept { return records_; }
+
+    // The count of the records, or no value for a run of no record: an
+    // Option<core::Ranged<1, Most>>.  A caller that must handle an empty run
+    // gets the bound of the run with its test of zero.  Each door above proves
+    // the bound Most, and the assume states it, so the check of the range folds
+    // away after the test of zero.  Complexity: one compare.
+    [[nodiscard]] constexpr auto count() const noexcept {
+        using Count = core::Ranged<1, static_cast<std::int64_t>(Most)>;
+        std::size_t const records = records_.size();
+        [[assume(records <= Most)]];
+        if (records == 0) [[unlikely]] {
+            return core::Option<Count>{core::none};
+        }
+        return Count::check(records);
+    }
 };
 
 template <class T, std::uint64_t Most>
