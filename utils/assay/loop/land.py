@@ -818,9 +818,9 @@ Admitted rows
     chain in the field admitted.
 
 Rows of the owner
-    Only the owner raises or removes a row of the rules alloc-memory and
-    alloc-work (assay.guard.engines.buildsys.cell_budgets, the words of the
-    owner).  The composition of a request compares each of the two ledgers
+    Only the owner raises or removes a row of the rules of the cells, such as
+    alloc-memory (assay.guard.engines.buildsys.cell_budgets, the words of the
+    owner).  The composition of a request compares each of their ledgers
     with the one of the commit before the request (owner_rows()).  A row that
     is gone, and a row that is higher or removed with no new words of the
     owner, refuses the request before the gate builds anything.  A request on

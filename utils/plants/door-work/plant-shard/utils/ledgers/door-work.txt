@@ -1,0 +1,4 @@
+# The ledger of a plant of the rule door-work.
+format 1
+rule door-work
+- | work.shard-instructions | 159 | shard-table/64KiB | the measure of the landing gate

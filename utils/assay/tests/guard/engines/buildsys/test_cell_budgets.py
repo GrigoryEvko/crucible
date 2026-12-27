@@ -1,4 +1,4 @@
-"""The test of the rules alloc-memory and alloc-work (assay.guard.engines.buildsys.cell_budgets).
+"""The test of the rules alloc-memory, alloc-work and door-work (assay.guard.engines.buildsys.cell_budgets).
 
 `guard selftest tests.guard.engines.buildsys.test_cell_budgets` runs the test.
 Each case plants a build with a program, a record of its cells and a ledger.
@@ -28,12 +28,11 @@ from assay.guard import write as guard_write
 from assay.guard.engines.buildsys import cell_budgets, planted
 from assay.guard.engines.buildsys.runner import BuildContext
 from assay.guard.engines.meta import runner as meta_runner
-from assay.loop import cells as cell_command
 
 CELL = "pair/64B/64B/1t"
 MEASURED = cell_budgets.MEASURED_REASON
 OWNER = "the owner, 2026-12-24: the new table is worth one page"
-MEMORY, WORK = cell_budgets.MEMORY_RULE, cell_budgets.WORK_RULE
+MEMORY, WORK, DOOR = cell_budgets.MEMORY_RULE, cell_budgets.WORK_RULE, cell_budgets.DOOR_RULE
 KINDS: cell_record.Kinds = {
     "memory.peak": (8192, 8192, 8192),
     "memory.mapped-peak": (0, 0, 0),
@@ -46,6 +45,12 @@ KINDS: cell_record.Kinds = {
     "work.take-instructions": (1000, 1001, 1002),
     "work.give-instructions": (100, 100, 100),
     "work.round-instructions": (1200.25, 1200.5, 1201.75),
+}
+DOOR_KINDS: cell_record.Kinds = {
+    "work.shard-instructions": (149.5, 149.5, 150),
+    "work.call-instructions": (9, 9, 9),
+    "code.instructions": (300, 300, 300),
+    cell_record.COMPACTED: (0, 32, 0),
 }
 
 
@@ -67,8 +72,12 @@ class Plant:
 
 
 def with_kind(kind: str, *runs: float) -> dict[str, cell_record.Kinds]:
-    """Return the values of CELL with other runs of one kind, or with no run of it."""
-    kinds = {name: held for name, held in KINDS.items() if name != kind}
+    """Return the values of CELL with other runs of one kind, or with no run of it.
+
+    The other kinds are the ones of the suite of the kind.
+    """
+    suite_kinds = DOOR_KINDS if kind in DOOR_KINDS else KINDS
+    kinds = {name: held for name, held in suite_kinds.items() if name != kind}
     return {CELL: {**kinds, kind: runs} if runs else kinds}
 
 
@@ -79,7 +88,8 @@ def built(plant: Plant, rule_id: str) -> Iterator[BuildContext]:
         root = Path(scratch)
         build = root / "build-release-v3"
         planted.write_build(planted.Planted(kinds=[plant.configuration]), root, build)
-        program = build / cell_command.PROGRAM
+        suite = cell_budgets.SUITES[rule_id]
+        program = build / suite.program
         program.parent.mkdir(parents=True)
         program.write_text("the program of the build", encoding="utf-8")
         digest = "0" * 64 if plant.is_other_program else cell_record.digest_of(program)
@@ -87,7 +97,7 @@ def built(plant: Plant, rule_id: str) -> Iterator[BuildContext]:
             program.unlink()
         if plant.has_record:
             record = cell_record.Cells(digest, plant.runs, plant.values, plant.notes, plant.skipped, plant.failed)
-            cell_record.write_record(build, record)
+            cell_record.write_record(build, record, suite)
         ledger = rule_ledger.ledger_path(rule_id, root)
         ledger.parent.mkdir(parents=True)
         if plant.rows:
@@ -134,6 +144,7 @@ def limit_cases(expect: testing.Expect) -> None:
         "memory.held-0s": MEMORY,
         "work.mappings": MEMORY,
         "work.system-calls": WORK,
+        "code.instructions": DOOR,
     }
     for kind, rule_id in exact.items():
         plant = Plant(rows={(kind, CELL): "7"})
@@ -146,11 +157,23 @@ def limit_cases(expect: testing.Expect) -> None:
     fails = replace(plant, values=with_kind("work.faults", 105, 190, 191))
     expect("the smallest run of the page faults can be 4 above the row", not kinds_of(passes, WORK))
     expect("five page faults more in each run are worse", kinds_of(fails, WORK) == ["worse"])
-    for kind in ("work.take-instructions", "work.give-instructions", "work.round-instructions"):
+    # The rule of each kind with noise, and the largest value that its row of 1,000 lets pass.
+    noisy = {
+        "work.take-instructions": (WORK, 1003),
+        "work.give-instructions": (WORK, 1003),
+        "work.round-instructions": (WORK, 1003),
+        "work.shard-instructions": (DOOR, 1002),
+        "work.call-instructions": (DOOR, 1002),
+    }
+    for kind, (rule_id, limit) in noisy.items():
         plant = Plant(rows={(kind, CELL): "1000"})
-        passes, fails = (replace(plant, values=with_kind(kind, 2000, best, 2000)) for best in (1003, 1003.25))
-        expect(f"{kind} can be 0.2 % and one instruction above the row", not kinds_of(passes, WORK))
-        expect(f"{kind} above that is worse", kinds_of(fails, WORK) == ["worse"])
+        passes, fails = (replace(plant, values=with_kind(kind, 2000, best, 2000)) for best in (limit, limit + 0.25))
+        expect(f"{kind} can be {limit:,} with a row of 1,000", not kinds_of(passes, rule_id))
+        expect(f"{kind} above that is worse", kinds_of(fails, rule_id) == ["worse"])
+    pop = Plant(values=with_kind("work.call-instructions", 10, 10, 10), rows={("work.call-instructions", CELL): "9"})
+    expect("one instruction more in a call of 9 instructions is worse", kinds_of(pop, DOOR) == ["worse"])
+    judged = {kind for kinds in cell_budgets.KINDS.values() for kind in kinds}
+    expect("a case holds the limit of each kind", judged == {*exact, *noisy, cell_record.FAULTS})
 
 
 def state_cases(expect: testing.Expect) -> None:
@@ -183,6 +206,12 @@ def state_cases(expect: testing.Expect) -> None:
             f"the finding {kind} names the cell, its values and the next command",
             all(word in item.message for item in found for word in (CELL, *words)),
         )
+    worse, _ = findings_of(Plant(values={CELL: DOOR_KINDS}, rows={("code.instructions", CELL): "299"}), DOOR)
+    expect(
+        "a finding of door-work names the command of its suite",
+        [item.kind for item in worse] == ["worse"]
+        and f"loop cells build-release-v3 --suite door --cell {CELL}" in worse[0].message,
+    )
     good = {
         "a kind that one of three runs gives": Plant(values=with_kind("memory.peak", 8192), rows=rows),
         "a value with no row": Plant(),
@@ -248,9 +277,15 @@ def confirmed_cases(expect: testing.Expect) -> None:
 
 def record_cases(expect: testing.Expect) -> None:
     """Check that each record that proves nothing about the program of the build is a finding (the findings)."""
-    for rule_id, kind, value in ((MEMORY, "memory.peak", "8192"), (WORK, "work.faults", "10")):
-        good = Plant(rows={(kind, CELL): value})
-        two_runs = {CELL: {name: held[:2] for name, held in KINDS.items()}}
+    for rule_id, kind, value, kinds in (
+        (MEMORY, "memory.peak", "8192", KINDS),
+        (WORK, "work.faults", "10", KINDS),
+        (DOOR, "code.instructions", "300", DOOR_KINDS),
+    ):
+        good = Plant(values={CELL: kinds}, rows={(kind, CELL): value})
+        two_runs = {CELL: {name: held[:2] for name, held in kinds.items()}}
+        unknown = {CELL: {**kinds, "work.waits": (1.0,)}}
+        other_kinds = {CELL: KINDS if kinds is DOOR_KINDS else DOOR_KINDS}
         gone = replace(good, has_program=False)
         expect(f"{rule_id} passes the record of the present program", not kinds_of(good, rule_id))
         for finding, name, plant in (
@@ -258,7 +293,8 @@ def record_cases(expect: testing.Expect) -> None:
             ("no-record", "a program with no record and no row", replace(good, has_record=False, rows={})),
             ("few-runs", "a record with two runs", replace(good, runs=2, values=two_runs)),
             ("no-cell", "a record with only a skip", replace(good, values={}, rows={}, skipped={CELL: "no page"})),
-            ("input", "a record with an unknown kind", replace(good, values=with_kind("work.waits", 1))),
+            ("input", "a record with an unknown kind", replace(good, values=unknown)),
+            ("input", "a record with the kinds of a different suite", replace(good, values=other_kinds)),
             ("no-program", "a record beside no program", replace(gone, rows={})),
             ("no-program", "a row beside no program", replace(gone, has_record=False)),
         ):
@@ -311,6 +347,17 @@ def write_cases(expect: testing.Expect) -> None:
             "work.give-instructions": "100",
             "work.round-instructions": "1200.25",
         },
+    )
+    _, rows, _ = written(Plant(values={CELL: DOOR_KINDS}), DOOR)
+    door = {"work.shard-instructions": "149.5", "work.call-instructions": "9", "code.instructions": "300"}
+    expect(
+        "a write of door-work gives each value of its own record a row",
+        rows == {(kind, CELL): (value, MEASURED) for kind, value in door.items()},
+    )
+    heads = {rule_id: cell_budgets.ledger_comment(rule_id).splitlines()[0] for rule_id in (MEMORY, DOOR)}
+    expect(
+        "the head of a ledger names the cells of its suite",
+        "each cell of the allocator," in heads[MEMORY] and "of the loops and the channels," in heads[DOOR],
     )
     peak = ("memory.peak", CELL)
     _, rows, _ = written(Plant(rows={peak: "9000"}, reason=OWNER), MEMORY)

@@ -1,8 +1,18 @@
-"""cells — the record of the measured cells of the allocator in one build.
+"""cells — the record of the measured cells of a program in one build.
 
-The program bench_alloc_cells measures one cell in each call, and it gives
-one line of JSON.  `loop cells BUILD_DIR` (assay.loop.cells) runs each cell
-some times, and it writes one file, BUILD_DIR/alloc-cells.json.
+A program of cells measures one cell in each call, and it gives one line of
+JSON.  `loop cells BUILD_DIR` (assay.loop.cells) runs each cell some times,
+and it writes one file for the program, such as BUILD_DIR/alloc-cells.json.
+
+Suites
+    A Suite names one program of cells, with its record, the cache of its kept
+    records, and the rules that judge it:
+      alloc  bench_alloc_cells, the cells of the allocator
+      door   bench_door_cells, the cells of the parallel loops and of the
+             channels
+    So a change of a loop measures no cell of the allocator again.  The gate,
+    `loop cells` and the rules treat each suite alike.  A build with no program
+    of a suite has no record of it.
 
 Record
     {"format": 1,
@@ -96,9 +106,33 @@ from pathlib import Path
 from assay.core import cache
 
 FORMAT = 1
-RECORD_FILE = "alloc-cells.json"
-# The groups of the line of a cell.
-GROUPS = ("memory", "work")
+
+
+@dataclass(frozen=True, slots=True)
+class Suite:
+    """One program of cells (the suites): its name, its file in a build, the file of its record in the build, the cache
+    of its kept records, the groups of the line of a cell, and the rules that judge its record."""
+
+    name: str
+    program: Path
+    record: str
+    store: str
+    groups: tuple[str, ...]
+    rules: tuple[str, ...]
+
+
+ALLOC = Suite(
+    "alloc",
+    Path("bench") / "bench_alloc_cells",
+    "alloc-cells.json",
+    "alloc-cells",
+    ("memory", "work"),
+    ("alloc-memory", "alloc-work"),
+)
+DOOR = Suite(
+    "door", Path("bench") / "bench_door_cells", "door-cells.json", "door-cells", ("work", "code"), ("door-work",)
+)
+SUITES = (ALLOC, DOOR)
 # The kind of the page faults, and the kind of the pages that the kernel took for a compaction (the page faults).
 FAULTS = "work.faults"
 COMPACTED = "host.compacted-pages"
@@ -166,6 +200,9 @@ class Cost:
 
 # The noise of the counter of the processor: two runs of one program differ by less, also on a crowded host.
 INSTRUCTIONS = Cost("instructions", share=0.002, amount=1, many=20)
+# The same noise with no whole instruction, for a cell that divides by so many calls that the counter adds less than
+# that.  A pop of a channel has about 9 instructions, so one more in each pop is a loss.
+CALLS = Cost("instructions", share=0.002)
 # The cost of each kind that a rule judges.  A kind of the record with no cost is a fact.
 COSTS: Mapping[str, Cost] = {
     "memory.peak": Cost("bytes"),
@@ -177,6 +214,9 @@ COSTS: Mapping[str, Cost] = {
     "work.take-instructions": INSTRUCTIONS,
     "work.give-instructions": INSTRUCTIONS,
     "work.round-instructions": INSTRUCTIONS,
+    "work.shard-instructions": CALLS,
+    "work.call-instructions": CALLS,
+    "code.instructions": Cost("instructions"),
 }
 
 
@@ -303,7 +343,7 @@ def object_of(where: str, name: str, held: object) -> dict[str, object]:
     return held
 
 
-def parse_line(text: str, name: str) -> dict[str, float]:
+def parse_line(text: str, name: str, suite: Suite) -> dict[str, float]:
     """Read the line of JSON that the program gives for one cell, and return each value by its kind.
 
     Complexity: linear in the line.
@@ -311,6 +351,7 @@ def parse_line(text: str, name: str) -> dict[str, float]:
     Args:
         text: The standard output of the program
         name: The cell that the caller asked for
+        suite: The suite of the program, whose groups the line holds
 
     Raises:
         CellError: If the text is not one line of the program, or it names a different cell
@@ -324,7 +365,7 @@ def parse_line(text: str, name: str) -> dict[str, float]:
     if held.get("cell") != name:
         raise CellError(f"{where}: the output names the cell {held.get('cell')!r}")
     values: dict[str, float] = {}
-    for group in GROUPS:
+    for group in suite.groups:
         for kind, value in object_of(where, group, held.get(group)).items():
             full = f"{group}.{kind.replace('_', '-')}"
             values[full] = number_of(where, full, value)
@@ -343,13 +384,13 @@ def digest_of(program: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def record_path(build: Path) -> Path:
-    """Return the file of the record of a build."""
-    return build / RECORD_FILE
+def record_path(build: Path, suite: Suite) -> Path:
+    """Return the file of the record of a suite in a build."""
+    return build / suite.record
 
 
-def write_record(build: Path, cells: Cells) -> None:
-    """Replace the record of a build in one step, so no reader sees a part of it.
+def write_record(build: Path, cells: Cells, suite: Suite) -> None:
+    """Replace the record of a suite in a build in one step, so no reader sees a part of it.
 
     Raises:
         CellError: If two states hold one cell, or a name is no name of a cell
@@ -371,7 +412,7 @@ def write_record(build: Path, cells: Cells) -> None:
         "failed": dict(cells.failed),
     }
     text = json.dumps(held, indent=1, sort_keys=True)
-    cache.write_atomic(record_path(build), f"{text}\n".encode())
+    cache.write_atomic(record_path(build, suite), f"{text}\n".encode())
 
 
 def kinds_of(where: str, held: object) -> Kinds:
@@ -404,15 +445,15 @@ def texts_of(where: str, name: str, held: object) -> dict[str, str]:
     return found
 
 
-def read_record(build: Path) -> Cells | None:
-    """Read the record of a build, or return None when the build has none.
+def read_record(build: Path, suite: Suite) -> Cells | None:
+    """Read the record of a suite in a build, or return None when the build has none.
 
     Complexity: linear in the values.
 
     Raises:
         CellError: If the record cannot be read or does not have its shape
     """
-    path = record_path(build)
+    path = record_path(build, suite)
     where = str(path)
     try:
         read = json.loads(path.read_text(encoding="utf-8"))

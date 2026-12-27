@@ -1,4 +1,4 @@
-"""The test of the command that measures the cells of the allocator (assay.loop.cells).
+"""The test of the command that measures the cells of a program (assay.loop.cells).
 
 `guard selftest tests.loop.test_cells` runs the test.  Each case writes one
 line.  Exit 0 when each case holds, else 1.
@@ -34,6 +34,9 @@ from assay.core.exit import ExitCode
 from assay.loop import cells, heavy
 from assay.readers import elf
 
+# The suite of the planted program, and the rule whose ledger holds the page faults.
+SUITE = cell_record.ALLOC
+FAULT_RULE = "alloc-work"
 # The word of /proc/self/personality of a process with fixed addresses (ADDR_NO_RANDOMIZE of <linux/personality.h>).
 FIXED_ADDRESSES = 0x0040000
 # The families of the cells of the planted program that end by themselves, each in its own state.
@@ -129,7 +132,7 @@ def planted_build(text: str = program_of(*FAMILIES), jobs: int = 3) -> Iterator[
     with tempfile.TemporaryDirectory() as scratch, jobserver.serving(jobs) as server:
         build = Path(scratch)
         (build / "bench").mkdir()
-        testing.planted_program(build / "bench", cells.PROGRAM.name, text)
+        testing.planted_program(build / "bench", SUITE.program.name, text)
         (build / "vmstat").write_text("nr_free_pages 9\ncompact_isolated 64\n", encoding="ascii")
         with (
             testing.environment_variable(jobserver.VARIABLE, server.makeflags),
@@ -169,7 +172,7 @@ def list_cases(expect: testing.Expect) -> None:
     }
     for name, (text, message) in programs.items():
         with planted_build(text) as build:
-            found = refusal_of(partial(cells.read_list, build / cells.PROGRAM))
+            found = refusal_of(partial(cells.read_list, build / SUITE.program))
             expect(f"read_list() refuses {name}", message in found)
 
 
@@ -177,8 +180,8 @@ def state_cases(expect: testing.Expect) -> None:
     """Check that the record tells the three states of a cell and an absent kind from each other (a run)."""
     with planted_build() as build:
         status, text = testing.captured(lambda: cells.main([str(build), "-j", "3"]))
-        found = cell_record.read_record(build)
-        program = cell_record.digest_of(build / cells.PROGRAM)
+        found = cell_record.read_record(build, SUITE)
+        program = cell_record.digest_of(build / SUITE.program)
     expect("a failed cell gives the exit code 1", status == ExitCode.FINDINGS)
     expect("a call with a failed cell still writes the record", found is not None)
     if found is None:
@@ -226,7 +229,7 @@ def state_cases(expect: testing.Expect) -> None:
     expect("the last line counts each state", "3 cells measured with 3 runs each, 2 skipped, 3 failed" in text)
     with planted_build(program_of("steady", "skipped")) as build:
         status, _ = testing.captured(lambda: cells.main([str(build)]))
-        found = cell_record.read_record(build)
+        found = cell_record.read_record(build, SUITE)
     expect(
         "a skipped cell with no failed cell gives the exit code 0 and stays in the record",
         status == ExitCode.OK and found is not None and len(found.values) == len(found.skipped) == 1,
@@ -240,7 +243,7 @@ def fault_cases(expect: testing.Expect) -> None:
     """
     with planted_build(program_of("steady", "beside", "late", "crowded", "restless")) as build:
         status, text = testing.captured(lambda: cells.main([str(build), "-j", "1"]))
-        found = cell_record.read_record(build)
+        found = cell_record.read_record(build, SUITE)
     if status != ExitCode.OK or found is None:
         expect(f"cells beside a compaction are measured, and the command says: {text}", False)
         return
@@ -278,7 +281,7 @@ def fault_cases(expect: testing.Expect) -> None:
         mock.patch.object(cells, "read_rows", return_value=rows),
     ):
         _, text = testing.captured(lambda: cells.main([str(build), "-j", "1"]))
-        found = cell_record.read_record(build)
+        found = cell_record.read_record(build, SUITE)
     expect(
         "a cell whose smallest count is in the noise of its row runs no more, and one above it does",
         found is not None
@@ -287,14 +290,16 @@ def fault_cases(expect: testing.Expect) -> None:
         and "0 failed, 1 with page faults that do not stand, in " in text,
     )
     with tempfile.TemporaryDirectory() as scratch:
-        ledger = rule_ledger.ledger_path(cells.FAULT_RULE, Path(scratch))
+        root = Path(scratch)
+        ledger = rule_ledger.ledger_path(FAULT_RULE, root)
         ledger.parent.mkdir(parents=True)
-        head, reason = f"format 1\nrule {cells.FAULT_RULE}\n", "the measure of the landing gate"
-        expect("a tree with no ledger gives no row", cells.read_fault_rows(Path(scratch)) == {})
+        head, reason = f"format 1\nrule {FAULT_RULE}\n", "the measure of the landing gate"
+        expect("a tree with no ledger gives no row", cells.read_fault_rows(root, SUITE) == {})
         ledger.write_text(f"{head}- | work.faults | 9 | a | {reason}\n- | work.system-calls | 3 | b | {reason}\n")
-        expect("a ledger gives the row of the page faults of a cell", cells.read_fault_rows(Path(scratch)) == {"a": 9})
+        expect("a ledger gives the row of the page faults of a cell", cells.read_fault_rows(root, SUITE) == {"a": 9})
+        expect("the rows of one suite are no rows of another", cells.read_rows(root, cell_record.DOOR) == {})
         ledger.write_text("no ledger")
-        expect("a damaged ledger gives no row", cells.read_fault_rows(Path(scratch)) == {})
+        expect("a damaged ledger gives no row", cells.read_fault_rows(root, SUITE) == {})
     counts = iter((1, 2, 3, 3, 4))
     with mock.patch.object(cells, "compacted_pages", lambda: next(counts)), mock.patch.object(cells, "CALM_S", 0.0):
         cells.wait_for_calm()
@@ -318,19 +323,20 @@ def kept_cases(expect: testing.Expect) -> None:
     values = {"memory.peak": 4096.0, cell_record.FAULTS: 7.0, "work.take-instructions": 28.5}
     rows = {kind: dict.fromkeys(("steady/1KiB/1KiB/1t", "other/1KiB/1KiB/1t"), row) for kind, row in values.items()}
     with planted_build(text) as build, mock.patch.object(cells, "read_rows", return_value=rows):
-        program = build / cells.PROGRAM
+        program = build / SUITE.program
 
         def measured(*words: str) -> tuple[cell_record.Cells | None, str, list[int]]:
             """Measure the build with no earlier record, and return the record, the output and the runs of each cell."""
-            cell_record.record_path(build).unlink(missing_ok=True)
+            cell_record.record_path(build, SUITE).unlink(missing_ok=True)
             before = [len(list((build / "bench").glob(f"{family}.*"))) for family in ("steady", "other")]
             _, said = testing.captured(lambda: cells.main([str(build), *words]))
             after = [len(list((build / "bench").glob(f"{family}.*"))) for family in ("steady", "other")]
-            return cell_record.read_record(build), said, [new - old for old, new in zip(before, after, strict=True)]
+            started = [new - old for old, new in zip(before, after, strict=True)]
+            return cell_record.read_record(build, SUITE), said, started
 
         first, _, runs = measured()
         expect("a program with no kept record gets three runs of each cell", runs == [3, 3] and first is not None)
-        expect("a whole record is kept, with no line", not cells.keep_record(build, paths.REPO_ROOT))
+        expect("a whole record is kept, with no line", not cells.keep_record(build, paths.REPO_ROOT, SUITE))
         again, said, runs = measured()
         expect("a known program runs no cell, and its record is the same", runs == [0, 0] and again == first)
         expect("one line tells that the program is known", "the program is known" in said)
@@ -362,15 +368,15 @@ def kept_cases(expect: testing.Expect) -> None:
             and found.values["steady/1KiB/1KiB/1t"][TAKE] == (28.5, 28.5, 28.5)
             and found.values["other/1KiB/1KiB/1t"][TAKE] == (40, 40, 40),
         )
-        builds = cells.kept_builds(program, paths.REPO_ROOT)
+        builds = cells.kept_builds(program, paths.REPO_ROOT, SUITE)
         assert builds is not None
-        cell_record.record_path(builds[1]).write_text("damaged", encoding="utf-8")
+        cell_record.record_path(builds[1], SUITE).write_text("damaged", encoding="utf-8")
         _, _, runs = measured()
         expect("a damaged kept record is no kept record", runs == [3, 3])
         with testing.environment_variable(cache_root.ROOT_VARIABLE, "off"):
             _, _, runs = measured()
             expect("with the caches off, each cell gets three runs", runs == [3, 3])
-            line = cells.keep_record(build, paths.REPO_ROOT)
+            line = cells.keep_record(build, paths.REPO_ROOT, SUITE)
             expect("with the caches off, no record is kept", "is kept, because the caches are off" in line)
 
 
@@ -384,12 +390,12 @@ def left_out_cases(expect: testing.Expect) -> None:
     for named, reason in reasons.items():
         with planted_build(program_of(*named.split())) as build:
             testing.captured(partial(cells.main, [str(build), "-j", "1"]))
-            line = cells.keep_record(build, paths.REPO_ROOT)
-            kept = cells.kept_builds(build / cells.PROGRAM, paths.REPO_ROOT)
+            line = cells.keep_record(build, paths.REPO_ROOT, SUITE)
+            kept = cells.kept_builds(build / SUITE.program, paths.REPO_ROOT, SUITE)
             expect(f"a build with the cells {named} keeps no record: {line}", line == reason)
             expect("the store then holds no record", kept is not None and not any(path.exists() for path in kept))
-            cell_record.record_path(build).unlink()
-            line = cells.keep_record(build, paths.REPO_ROOT)
+            cell_record.record_path(build, SUITE).unlink()
+            line = cells.keep_record(build, paths.REPO_ROOT, SUITE)
             expect("a build with no record gives a line", line.endswith("is kept, because the build has none"))
     families = ("steady", "restless")
     text = program_of(*families)
@@ -398,24 +404,24 @@ def left_out_cases(expect: testing.Expect) -> None:
     rows = {kind: dict.fromkeys(names, row) for kind, row in values.items()}
     with planted_build(text) as build, mock.patch.object(cells, "read_rows", return_value=rows):
         testing.captured(lambda: cells.main([str(build), "-j", "1"]))
-        line = cells.keep_record(build, paths.REPO_ROOT)
+        line = cells.keep_record(build, paths.REPO_ROOT, SUITE)
         expect(
             f"a cell whose page faults do not stand is left out of the kept record, and a line names it: {line}",
             line == f"the kept record leaves out 1 of 2 cells, because their page faults do not stand: {names[1]}",
         )
         for program, runs in (("the known program", [0, 3]), ("a later program", [1, 3])):
             if program == "a later program":
-                testing.planted_program(build / "bench", cells.PROGRAM.name, f"{text}# a later build\n")
+                testing.planted_program(build / "bench", SUITE.program.name, f"{text}# a later build\n")
             before = [len(list((build / "bench").glob(f"{family}.*"))) for family in families]
-            cell_record.record_path(build).unlink()
+            cell_record.record_path(build, SUITE).unlink()
             testing.captured(lambda: cells.main([str(build), "-j", "1"]))
             after = [len(list((build / "bench").glob(f"{family}.*"))) for family in families]
-            found = cell_record.read_record(build)
+            found = cell_record.read_record(build, SUITE)
             expect(
                 f"{program} then runs its cells {runs} times, and its record holds three runs of each cell",
                 [new - old for old, new in zip(before, after, strict=True)] == runs
                 and found is not None
-                and found.program == cell_record.digest_of(build / cells.PROGRAM)
+                and found.program == cell_record.digest_of(build / SUITE.program)
                 and [len(found.values[name][TAKE]) for name in names] == [3, 3],
             )
 
@@ -457,19 +463,19 @@ def two_noise_cases(expect: testing.Expect) -> None:
                 for cell, take, fault in zip(names, takes, faults, strict=True)
             ]
             needs = [json.dumps({"cell": cell, "seconds": 1, "bytes": 4096, "threads": 1}) for cell in names]
-            program = build / cells.PROGRAM
+            program = build / SUITE.program
             program.with_name("list").write_text("\n".join(needs) + "\n", encoding="ascii")
             for number, line in enumerate(lines):
                 program.with_name(f"cell-{number}").write_text(line + "\n", encoding="ascii")
             program.write_text(SHELL_PROGRAM, encoding="ascii")
-            builds = cells.kept_builds(program, paths.REPO_ROOT)
+            builds = cells.kept_builds(program, paths.REPO_ROOT, SUITE)
             assert builds is not None
             pairs = zip(names, kept_takes, kept_faults, strict=True)
             kept = {cell: kinds_of(take, fault) for cell, take, fault in pairs}
             builds[1].mkdir(parents=True)
-            cell_record.write_record(builds[1], cell_record.Cells("0" * 64, 3, kept))
+            cell_record.write_record(builds[1], cell_record.Cells("0" * 64, 3, kept), SUITE)
             testing.captured(partial(cells.main, [str(build)]))
-            found = cell_record.read_record(build)
+            found = cell_record.read_record(build, SUITE)
         true = {cell: kinds_of(take, fault) for cell, take, fault in zip(names, takes, faults, strict=True)}
         expect(f"when {name}, the record holds the values of the program", found is not None and found.values == true)
 
@@ -510,8 +516,8 @@ def digest_cases(expect: testing.Expect) -> None:
         bare[elf.SECTION_TABLE_AT : elf.SECTION_TABLE_AT + 8] = bytes(8)
         bare[elf.TABLE_SIZES_AT + 4 : elf.HEADER_SIZE] = bytes(elf.HEADER_SIZE - elf.TABLE_SIZES_AT - 4)
         for name, data in (("no section header", bytes(bare)), ("no loaded section", named)):
-            (build / cells.PROGRAM).write_bytes(data)
-            line = cells.keep_record(build, paths.REPO_ROOT)
+            (build / SUITE.program).write_bytes(data)
+            line = cells.keep_record(build, paths.REPO_ROOT, SUITE)
             expect(f"a program with {name} keeps no record", "the program has no loaded section" in line)
 
 
@@ -520,13 +526,13 @@ def loss_cases(expect: testing.Expect) -> None:
     name = "steady/1KiB/1KiB/1t"
     with planted_build(program_of("steady")) as build:
         testing.captured(lambda: cells.main([str(build)]))
-        found = cell_record.read_record(build)
+        found = cell_record.read_record(build, SUITE)
         assert found is not None
         for program, runs in ((found.program, (4096, 4096, 4096, 8192)), ("0" * 64, (4096, 4096, 4096))):
             kinds = {**found.values[name], "memory.peak": (4096, 8192, 4096)}
-            cell_record.write_record(build, replace(found, program=program, values={name: kinds}))
+            cell_record.write_record(build, replace(found, program=program, values={name: kinds}), SUITE)
             testing.captured(lambda: cells.main([str(build)]))
-            again = cell_record.read_record(build)
+            again = cell_record.read_record(build, SUITE)
             owner = "the same program" if program == found.program else "another program"
             expect(
                 f"after an earlier loss of {owner}, the peaks are {runs}",
@@ -542,7 +548,7 @@ def program_cases(expect: testing.Expect) -> None:
             "a build that replaces the program in the middle gives the exit code 1 and no record",
             status == ExitCode.FINDINGS
             and "changed while its cells ran" in text
-            and cell_record.read_record(build) is None,
+            and cell_record.read_record(build, SUITE) is None,
         )
 
 
@@ -559,7 +565,7 @@ def stop_cases(expect: testing.Expect) -> None:
             os.kill(running.pid, number)
             status = running.wait().exit
             started, ended = (len(list((build / "bench").glob(f"{name}.*"))) for name in ("brief", "ended"))
-            record = cell_record.read_record(build)
+            record = cell_record.read_record(build, SUITE)
         expect(
             f"{number.name} ends the command with 130 after its programs, with no other run and no record: "
             f"exit {status}, {started} runs started, {ended} ended",
@@ -570,24 +576,61 @@ def stop_cases(expect: testing.Expect) -> None:
 def call_cases(expect: testing.Expect) -> None:
     """Check the options and the life of an earlier record (the record)."""
     with planted_build() as build:
-        cell_record.record_path(build).write_text("an earlier record", encoding="utf-8")
+        cell_record.record_path(build, SUITE).write_text("an earlier record", encoding="utf-8")
         words = [str(build), "--runs", "2", "--cell", "steady/1KiB/1KiB/1t"]
         status, text = testing.captured(lambda: cells.main(words))
         expect("--cell gives the values of the cell and the exit code 0", status == 0 and "memory.peak  4,096" in text)
         expect(
             "--cell does not touch the record",
-            cell_record.record_path(build).read_text(encoding="utf-8") == "an earlier record",
+            cell_record.record_path(build, SUITE).read_text(encoding="utf-8") == "an earlier record",
         )
         for name, extra in {"no such cell": ["--cell", "a"], "no run": ["--runs", "0"], "no job": ["-j", "0"]}.items():
             code, _ = testing.captured(partial(usage_code, [str(build), *extra]))
             expect(f"{name} is a usage error", code == ExitCode.USAGE)
-        testing.planted_program(build / "bench", cells.PROGRAM.name, "import sys\nsys.exit(3)\n")
+        testing.planted_program(build / "bench", SUITE.program.name, "import sys\nsys.exit(3)\n")
         status, _ = testing.captured(lambda: cells.main([str(build)]))
         expect("a program with no list gives the exit code 1", status == ExitCode.FINDINGS)
-        expect("a program with no list leaves no earlier record", cell_record.read_record(build) is None)
-        (build / cells.PROGRAM).unlink()
+        expect("a program with no list leaves no earlier record", cell_record.read_record(build, SUITE) is None)
+        (build / SUITE.program).unlink()
         code, text = testing.captured(lambda: usage_code([str(build)]))
         expect("a build with no program is a usage error", code == ExitCode.USAGE and "CRUCIBLE_BENCH=ON" in text)
+
+
+def suite_cases(expect: testing.Expect) -> None:
+    """Check that a second suite has its own program, record, kept record and groups (the suites)."""
+    door = cell_record.DOOR
+    cell = {"cell": "channel-pop", "family": "channel", "host": "plain", "seconds": 1, "bytes": 1, "threads": 1}
+    line = {"cell": "channel-pop", "work": {"call_instructions": 9.5}, "code": {"instructions": 300}}
+    text = f"import sys\nprint({json.dumps(cell)!r} if sys.argv[1] == '--list' else {json.dumps(line)!r})\n"
+    with planted_build(program_of("steady")) as build:
+        words = [str(build), "--suite", door.name]
+        code, _ = testing.captured(lambda: usage_code(words))
+        expect("a build with no program of the suite is a usage error", code == ExitCode.USAGE)
+        testing.planted_program(build / "bench", door.program.name, text)
+        status, _ = testing.captured(lambda: cells.main(words))
+        found = cell_record.read_record(build, door)
+        expect(
+            "the suite measures its own program, and the record holds the kinds of its groups",
+            status == ExitCode.OK
+            and found is not None
+            and found.program == cell_record.digest_of(build / door.program)
+            and found.values["channel-pop"]
+            == {
+                "work.call-instructions": (9.5,) * 3,
+                "code.instructions": (300,) * 3,
+                cell_record.COMPACTED: (0,) * 3,
+            },
+        )
+        expect("a call for one suite writes no record of another", cell_record.read_record(build, SUITE) is None)
+        testing.captured(lambda: cells.main([str(build)]))
+        lines = [cells.keep_record(build, paths.REPO_ROOT, suite) for suite in cell_record.SUITES]
+        for suite in cell_record.SUITES:
+            cell_record.record_path(build, suite).unlink()
+        _, said = testing.captured(lambda: cells.main(words))
+        expect(
+            "each suite keeps its own record, also with no page faults",
+            lines == ["", ""] and "the program is known" in said and cell_record.read_record(build, door) == found,
+        )
 
 
 def usage_code(words: list[str]) -> int:
@@ -604,11 +647,11 @@ def limit_cases(expect: testing.Expect) -> None:
     with planted_build() as build:
         cells.LIMIT_FLOOR_S, cells.LIMIT_FACTOR = 1.0, 0.0
         try:
-            slow = cells.run_cell(build / cells.PROGRAM, cells.Cell("slow/1KiB/1KiB/1t", 1, 4096, 1))
+            slow = cells.run_cell(build / SUITE.program, cells.Cell("slow/1KiB/1KiB/1t", 1, 4096, 1), SUITE)
         finally:
             cells.LIMIT_FLOOR_S, cells.LIMIT_FACTOR = floor, factor
         expect("a run that passes its limit is a failure", bool(slow.failure) and not slow.values)
-        gone = cells.run_cell(build / "gone", cells.Cell("slow/1KiB/1KiB/1t", 1, 4096, 1))
+        gone = cells.run_cell(build / "gone", cells.Cell("slow/1KiB/1KiB/1t", 1, 4096, 1), SUITE)
         expect("a program that does not start is a failure", bool(gone.failure))
 
 
@@ -663,7 +706,7 @@ def most_at_one_time(build: Path, available_gb: float, awaited: int, wait_s: flo
     changed = threading.Condition()
     running = most = 0
 
-    def watched(_program: Path, cell: cells.Cell) -> cells.Outcome:
+    def watched(_program: Path, cell: cells.Cell, _suite: cell_record.Suite) -> cells.Outcome:
         """Count the runs, and wait for others beside this one."""
         nonlocal running, most
         with changed:
@@ -674,13 +717,13 @@ def most_at_one_time(build: Path, available_gb: float, awaited: int, wait_s: flo
             running -= 1
         return cells.Outcome(cell.name, {"memory.peak": 1, cell_record.COMPACTED: 0})
 
-    program = build / cells.PROGRAM
+    program = build / SUITE.program
     cell = cells.Cell("steady/1KiB/1KiB/1t", 1, int(0.3 * heavy.BYTES_PER_GB), 1)
     with (
         mock.patch.object(heavy, "available_gb", return_value=available_gb),
         mock.patch.object(cells, "run_cell", watched),
     ):
-        cells.measure(program, cell_record.digest_of(program), [cell], 3, 3, {})
+        cells.measure(program, cell_record.digest_of(program), [cell], 3, 3, {}, SUITE)
     return most
 
 
@@ -688,16 +731,16 @@ def order_cases(expect: testing.Expect) -> None:
     """Check the order of the cells, the share of the memory, and the lease of a call with no jobserver (the room)."""
     order: list[str] = []
 
-    def noted(_program: Path, cell: cells.Cell) -> cells.Outcome:
+    def noted(_program: Path, cell: cells.Cell, _suite: cell_record.Suite) -> cells.Outcome:
         """Note the name of the cell, and give one value."""
         order.append(cell.name)
         return cells.Outcome(cell.name, {"memory.peak": 1, cell_record.COMPACTED: 0})
 
     given = [cells.Cell("short", 1, 9, 1), cells.Cell("long", 3, 1, 1), cells.Cell("long-large", 3, 2, 1)]
     with planted_build() as build:
-        program = build / cells.PROGRAM
+        program = build / SUITE.program
         with mock.patch.object(cells, "run_cell", noted):
-            cells.measure(program, cell_record.digest_of(program), given, 2, 1, {})
+            cells.measure(program, cell_record.digest_of(program), given, 2, 1, {}, SUITE)
         expect(
             "the longest cell starts first, and the larger one of two equal cells",
             order == ["long-large", "long-large", "long", "long", "short", "short"],
@@ -754,6 +797,7 @@ def main(argv: list[str]) -> int:
         program_cases,
         stop_cases,
         call_cases,
+        suite_cases,
         limit_cases,
         room_cases,
         order_cases,

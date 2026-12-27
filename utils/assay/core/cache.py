@@ -185,6 +185,8 @@ LIMITS: dict[str, int] = {
     # The kept records of the cells of the allocator (utils/assay/loop/cells.py), about 90 KB for each program that the
     # gate measured.  The limit holds about 180 programs.
     "alloc-cells": 16 << 20,
+    # The kept records of the cells of the loops and the channels, with the same limit.
+    "door-cells": 16 << 20,
 }
 # The bytes on the disk of one entry of the cost store.  An entry holds approximately 200 bytes, and the file system
 # gives each file one block of 4 KB.

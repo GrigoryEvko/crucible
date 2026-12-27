@@ -176,8 +176,8 @@ with open(build / "configures.txt", "a", encoding="utf-8") as handle:
 #     write their count to tokens.txt.  Then write greedy.held, and hold the tokens until the release build writes
 #     tokens.txt.
 # The mode killed-once ends the first run of `test BUILD` with the exit 137 of a kill for lack of memory, and writes
-# killed.txt.  Each later run is clean.  With cells.txt in the build, `test BUILD` writes its text as the record of the
-# cells of the allocator, as the test alloc_cells_record does.
+# killed.txt.  Each later run is clean.  With SUITE-cells.txt in the build, `test BUILD` writes its text as the record of
+# the suite, as the test alloc_cells_record does.
 LOOP_MASTER = """import os
 import pathlib
 import sys
@@ -313,8 +313,9 @@ if mode in ("budget", "budget-plugin"):
     statuses["guard_object_size"] = "fail" if "| 3.1 |" in ledger else "run"
 if mode == "budget-plugin":
     statuses["guard_plugin"] = "fail"
-if (build / "cells.txt").is_file():
-    (build / "alloc-cells.json").write_text((build / "cells.txt").read_text())
+for suite in ("alloc", "door"):
+    if (build / f"{suite}-cells.txt").is_file():
+        (build / f"{suite}-cells.json").write_text((build / f"{suite}-cells.txt").read_text())
 inventory = build / "inventory.txt"
 if inventory.is_file():
     held = pathlib.Path("misc/mint-inventory.md").read_text()
@@ -345,8 +346,8 @@ sys.exit(1 if "fail" in statuses.values() or mode == "late" else 0)
 # word admit and the reason of the mode admit to writes.txt of each of them.  A write with --counts-out DIR writes
 # DIR/CONFIGURATION/RULE.json for each of its build directories.  A write with --written-since FILE writes its rule
 # and whether FILE is there to written.txt of each build, and with a build of the mode ghost it exits 1, as a refusal
-# of a row that the change writes and no build gives.  `write` of alloc-memory or alloc-work copies the file
-# alloc-memory.txt or alloc-work.txt of its build to the ledger, and exits 1 for a file with the word fails.
+# of a row that the change writes and no build gives.  `write` of a rule of the cells, such as alloc-memory, copies the
+# file alloc-memory.txt of its build to the ledger, and exits 1 for a file with the word fails.
 # A check with --counts-out DIR writes DIR/RULE.json.
 # The planted `loop test` writes the checked counts of its build, as guard_plugin does.  It and each `write` of door-unit
 # write into checked.txt of the build if the folder of these counts is there, and `write` also if its words name them.
@@ -400,7 +401,7 @@ if words[0] == "check":
         shown = ["git", "show", "HEAD:utils/ledgers/door-unit.txt"]
         if "| 1 |" in subprocess.run(shown, capture_output=True, text=True, check=False).stdout:
             sys.exit(1)
-if words[0] == "write" and words[2].startswith("alloc-"):
+if words[0] == "write" and words[2] in ("alloc-memory", "alloc-work", "door-work"):
     planted = pathlib.Path(words[words.index("--build-dir") + 1]) / f"{words[2]}.txt"
     text = planted.read_text() if planted.is_file() else ""
     if text == "fails":
@@ -2658,15 +2659,16 @@ def cell_write_cases(expect: testing.Expect) -> None:
             "a/1t": {cell_record.FAULTS: (9, 9, 9), cell_record.COMPACTED: (0, 0, 0)},
             "b/1t": {cell_record.FAULTS: (1200, 1190, 1190), cell_record.COMPACTED: (32, 0, 0)},
         }
-        cell_record.write_record(build, cell_record.Cells("0" * 64, 3, faults))
-        cell_record.record_path(build).rename(build / "cells.txt")
+        alloc, door = cell_record.SUITES
+        cell_record.write_record(build, cell_record.Cells("0" * 64, 3, faults), alloc)
+        cell_record.record_path(build, alloc).rename(build / "alloc-cells.txt")
         (build / "alloc-memory.txt").write_text(better, encoding="utf-8")
         (build / "alloc-work.txt").write_text(first, encoding="utf-8")
         with mock.patch.object(cell_command, "keep_record", return_value="the kept record leaves out a cell") as keep:
             verdict, printed = testing.captured(lambda: planted.check(candidate, False))
         expect(
             "a green round keeps the record of the build of the cells, and prints what the record leaves out",
-            keep.call_args_list == [mock.call(build, tree)]
+            keep.call_args_list == [mock.call(build, tree, alloc)]
             and "loop land: the kept record leaves out a cell" in printed,
         )
         lines = ("alloc-memory: 1 new rows and 1 lower rows", "alloc-work: 1 new rows and 0 lower rows")
@@ -2706,10 +2708,24 @@ def cell_write_cases(expect: testing.Expect) -> None:
         expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
         step = gate.Step(planted, candidate, proc.environment())
         expect("a round with no build of the cells writes nothing", step.write_cells({"default", "tsan"}) == ())
-        (build / "alloc-memory.txt").write_text(better, encoding="utf-8")
         (build / "alloc-work.txt").write_text(first, encoding="utf-8")
-        (build / "cells.txt").unlink()
-        is_old_there = cell_record.record_path(build).is_file()
+        door_rows = f"format 1\nrule door-work\n- | code.instructions | 300 | channel-caller | {reason}\n"
+        (build / "door-work.txt").write_text(door_rows, encoding="utf-8")
+        cell_record.write_record(build, cell_record.Cells("0" * 64, 3, {}), door)
+        cell_record.record_path(build, door).rename(build / "door-cells.txt")
+        with mock.patch.object(cell_command, "keep_record", return_value="") as keep:
+            verdict, printed = testing.captured(lambda: planted.check(candidate, False))
+        holds = (
+            verdict.is_accepted
+            and verdict.lowered == (lines[1], "door-work: 1 new rows and 0 lower rows")
+            and keep.call_args_list == [mock.call(build, tree, alloc), mock.call(build, tree, door)]
+        )
+        label = f"a round with two records writes the rules of each suite, and it keeps each record: {verdict.lowered}"
+        expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
+        (build / "alloc-memory.txt").write_text(better, encoding="utf-8")
+        for suite in cell_record.SUITES:
+            (build / f"{suite.name}-cells.txt").unlink()
+        is_old_there = all(cell_record.record_path(build, suite).is_file() for suite in cell_record.SUITES)
         verdict, printed = testing.captured(lambda: planted.check(candidate, False))
         holds = is_old_there and verdict.is_accepted and verdict.lowered == () and verdict.ledgers == ()
         label = f"a round that does not measure writes nothing from the record of an earlier round: {verdict.lowered}"

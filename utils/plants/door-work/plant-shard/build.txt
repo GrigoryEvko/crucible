@@ -1,0 +1,3 @@
+# A shard copies its table again, so each run is far above the row of the shard.
+format 1
+kind x86_64-release-v3

@@ -1,0 +1,3 @@
+# The build has no program and no record, and the ledger has no row.  The rule has nothing to judge.
+format 1
+kind x86_64-release-v3

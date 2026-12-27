@@ -1,13 +1,17 @@
-"""cell budgets — no measured value of a cell of the allocator goes above its row.
+"""cell budgets — no measured value of a cell goes above its row.
 
 Rules
-    `loop cells BUILD_DIR` runs the program bench_alloc_cells of a build, and
-    it writes the record of its cells (assay.core.cells).  Two rules judge
-    that record, and KINDS gives the kinds of each one:
+    `loop cells BUILD_DIR --suite NAME` runs the program of a suite of a
+    build, and it writes the record of its cells (assay.core.cells, the
+    suites).  Three rules judge the records, and KINDS gives the kinds of each
+    one:
       alloc-memory  the peak of the memory, the peak of the address space, the
                     memory that a cell keeps after its work, and the mappings
       alloc-work    the page faults, the system calls, and the user
                     instructions of a take, of a give and of a round
+      door-work     the user instructions of one shard of a parallel loop and
+                    of one call of a channel, and the instructions in the code
+                    of a large caller
 
 Configuration
     A value changes with the flags of the build, so the rules judge only a
@@ -143,10 +147,11 @@ from assay.core import report as check_report
 from assay.core import rows as rows_grammar
 from assay.guard.engines.buildsys.runner import BuildContext
 from assay.guard.engines.meta import runner as meta_runner
-from assay.loop.cells import PROGRAM, RUNS, fault_rows
+from assay.loop.cells import RUNS, fault_rows
 
 MEMORY_RULE = "alloc-memory"
 WORK_RULE = "alloc-work"
+DOOR_RULE = "door-work"
 # The configuration whose values have rows: Release at x86-64-v3, which each host of the gate builds and runs.
 CONFIGURATION = "x86_64-release-v3"
 MEASURED_REASON = "the measure of the landing gate"
@@ -162,7 +167,7 @@ NOT_COMPARED = "NOT COMPARED WITH THE BASE"
 RAISED_KINDS = frozenset({"worse", "many"})
 OWNER_KINDS = RAISED_KINDS | {"absent", "gone"}
 LEDGER_COMMENT = (
-    "# The ledger of the rule {rule}: the value of each kind of each cell of the allocator, which no change passes.\n"
+    "# The ledger of the rule {rule}: the value of each kind of each cell of {what}, which no change passes.\n"
     "# The landing gate gives a new cell its rows, and it lowers the row of a better value.  Only the owner raises or\n"
     "# removes a row, with the reason 'the owner, YYYY-MM-DD: WORDS'.  A removed row stays, and its reason starts with\n"
     "# 'removed by'.  loop land refuses a row that a person raised or deleted by hand.\n"
@@ -182,7 +187,14 @@ KINDS: Mapping[str, Mapping[str, cell_record.Cost]] = {
             "work.give-instructions",
             "work.round-instructions",
         ),
+        DOOR_RULE: ("work.shard-instructions", "work.call-instructions", "code.instructions"),
     }.items()
+}
+# The suite whose record each rule judges, and the words for its cells in the head of a ledger.
+SUITES: Mapping[str, cell_record.Suite] = {rule: suite for suite in cell_record.SUITES for rule in suite.rules}
+CELL_WORDS: Mapping[str, str] = {
+    cell_record.ALLOC.name: "the allocator",
+    cell_record.DOOR.name: "the loops and the channels",
 }
 # The kinds of the record with no row.  The live bytes are a fact of a cell, and the program itself compares them with
 # the name of the cell.  The compacted pages are a fact of the host.
@@ -234,10 +246,17 @@ def has_owner_words(reason: str) -> bool:
     return is_raise_reason(reason.removeprefix(REMOVED))
 
 
-def measure_command(context: BuildContext, cell: str = "") -> str:
-    """Return the command that writes the record of the build, or that measures one cell alone."""
+def ledger_comment(rule_id: str) -> str:
+    """Return the head comment of the ledger of a rule."""
+    return LEDGER_COMMENT.format(rule=rule_id, what=CELL_WORDS[SUITES[rule_id].name])
+
+
+def measure_command(rule_id: str, context: BuildContext, cell: str = "") -> str:
+    """Return the command that writes the record of a rule in the build, or that measures one cell alone."""
+    suite = SUITES[rule_id]
+    named = "" if suite is cell_record.ALLOC else f" --suite {suite.name}"
     alone = f" --cell {cell}" if cell else ""
-    return f"python3 utils/bin/loop cells {context.shown(context.require_build())}{alone}"
+    return f"python3 utils/bin/loop cells {context.shown(context.require_build())}{named}{alone}"
 
 
 def require_configuration(rule_id: str, context: BuildContext) -> None:
@@ -256,10 +275,11 @@ def require_configuration(rule_id: str, context: BuildContext) -> None:
         raise meta_runner.NotApplicable(f"{rule_id} judges only a build of {CONFIGURATION}, and this build is {name}")
 
 
-def read_cells(context: BuildContext, has_rows: bool) -> cell_record.Cells:
-    """Read the record of the build, and refuse a record that proves nothing about the program of the build.
+def read_cells(rule_id: str, context: BuildContext, has_rows: bool) -> cell_record.Cells:
+    """Read the record that a rule judges in the build, and refuse a record that proves nothing about its program.
 
     Args:
+        rule_id: The rule
         context: The context of the engine
         has_rows: True when the ledger of the rule has a row
 
@@ -267,38 +287,40 @@ def read_cells(context: BuildContext, has_rows: bool) -> cell_record.Cells:
         NotApplicable: If the build has no program and no record, and the ledger has no row
         Refusal: If the record is not there, does not read or does not measure the program of the build three times
     """
-    build = context.require_build()
-    program, command = build / PROGRAM, measure_command(context)
+    build, suite = context.require_build(), SUITES[rule_id]
+    program, command = build / suite.program, measure_command(rule_id, context)
     try:
-        record = cell_record.read_record(build)
+        record = cell_record.read_record(build, suite)
         digest = cell_record.digest_of(program) if program.is_file() else ""
     except (cell_record.CellError, OSError) as problem:
         raise Refusal("input", f"{problem}.  Write the record again: {command}") from None
     if not digest:
         if record is None and not has_rows:
-            raise meta_runner.NotApplicable(f"the build has no program {PROGRAM}, and no cell has a row")
-        raise Refusal("no-program", f"the build has no program {PROGRAM}.  Build it, and measure its cells: {command}")
+            raise meta_runner.NotApplicable(f"the build has no program {suite.program}, and no cell has a row")
+        raise Refusal(
+            "no-program", f"the build has no program {suite.program}.  Build it, and measure its cells: {command}"
+        )
     if record is None:
-        raise Refusal("no-record", f"the build has no {cell_record.RECORD_FILE}.  Measure its cells: {command}")
+        raise Refusal("no-record", f"the build has no {suite.record}.  Measure its cells: {command}")
     if record.program != digest:
         raise Refusal(
             "other-program",
-            f"{cell_record.RECORD_FILE} holds the cells of a program that is not the present {PROGRAM} of the build.  "
+            f"{suite.record} holds the cells of a program that is not the present {suite.program} of the build.  "
             f"Measure the cells again: {command}",
         )
     if record.runs < RUNS:
         raise Refusal(
             "few-runs",
-            f"{cell_record.RECORD_FILE} holds {record.runs} runs of each cell, and the rule needs {RUNS}.  Measure "
-            f"the cells again: {command}",
+            f"{suite.record} holds {record.runs} runs of each cell, and the rule needs {RUNS}.  Measure the cells "
+            f"again: {command}",
         )
     if not record.values:
         reasons = [f"{cell}: {reason}" for cell, reason in sorted({**record.skipped, **record.failed}.items())]
         first = f"  The first one is {reasons[0]}." if reasons else ""
         raise Refusal("no-cell", f"the record holds no measured cell.{first}  Measure the cells again: {command}")
     unknown = {kind for kinds in record.values.values() for kind in kinds} - FACTS
-    for kinds in KINDS.values():
-        unknown -= kinds.keys()
+    for rule in suite.rules:
+        unknown -= KINDS[rule].keys()
     if unknown:
         raise Refusal("input", f"the program gives the kind {min(unknown)}, and no rule judges it.  Add it to KINDS")
     return record
@@ -359,7 +381,7 @@ def broken_rows(
     found: list[Broken] = []
     for key in sorted(values, key=lambda item: (item.entity, item.kind)):
         entry, row, cell, cost = ledger.base[key], number_text(values[key]), key.entity, KINDS[rule_id][key.kind]
-        alone = f"Measure this cell alone: {measure_command(context, cell)}"
+        alone = f"Measure this cell alone: {measure_command(rule_id, context, cell)}"
         is_measured = key.kind in record.values.get(cell, {})
         if cell in record.failed or (is_removed(entry.reason) and not is_measured):
             continue
@@ -403,14 +425,14 @@ def broken_rows(
 
 
 def unmeasured_cells(
-    context: BuildContext, record: cell_record.Cells, ledger: rule_ledger.Ledger
+    rule_id: str, context: BuildContext, record: cell_record.Cells, ledger: rule_ledger.Ledger
 ) -> list[tuple[str, str, str]]:
     """Return the kind, the cell and the message of each failed cell, and of each skipped cell with no row.
 
     A skipped cell with a row is in broken_rows().  One with no row is a finding too, because it would have no limit as
     long as the host skips it.
     """
-    alone = {cell: measure_command(context, cell) for cell in (*record.failed, *record.skipped)}
+    alone = {cell: measure_command(rule_id, context, cell) for cell in (*record.failed, *record.skipped)}
     has_row = {key.entity for key in ledger.base}
     failed = [
         ("failed", cell, f"a run of the cell {cell} failed: {reason}.  Measure this cell alone: {alone[cell]}")
@@ -450,7 +472,7 @@ def cell_findings(rule_id: str, context: BuildContext) -> list[check_report.Find
     try:
         require_configuration(rule_id, context)
         ledger = rule_ledger.read(context.rule or rule_ledger.rule_of(rule_id), context.root)
-        record = read_cells(context, bool(ledger.base))
+        record = read_cells(rule_id, context, bool(ledger.base))
         broken = broken_rows(rule_id, context, record, ledger)
     except Refusal as refusal:
         return [check_report.Finding("error", shown, refusal.line, rule_id, str(refusal), refusal.kind)]
@@ -462,7 +484,7 @@ def cell_findings(rule_id: str, context: BuildContext) -> list[check_report.Find
         check_report.write_line(f"{rule_id}: {fresh} values have no row.  The write after a green round adds them")
     findings = [
         check_report.Finding("error", shown, 0, rule_id, message, kind, cell)
-        for kind, cell, message in unmeasured_cells(context, record, ledger)
+        for kind, cell, message in unmeasured_cells(rule_id, context, record, ledger)
     ]
     return findings + [
         check_report.Finding("error", shown, item.entry.line, rule_id, item.message, item.kind, item.entry.key.entity)
@@ -487,11 +509,11 @@ def record_for_write(
     """
     try:
         require_configuration(rule_id, context)
-        record = read_cells(context, bool(ledger.base))
+        record = read_cells(rule_id, context, bool(ledger.base))
         broken = {item.name: item for item in broken_rows(rule_id, context, record, ledger)}
     except Refusal as refusal:
         raise rule_ledger.LedgerError(str(refusal)) from None
-    stops = [message for _, _, message in unmeasured_cells(context, record, ledger)]
+    stops = [message for _, _, message in unmeasured_cells(rule_id, context, record, ledger)]
     stops += [item.message for name, item in broken.items() if name not in named or item.kind not in OWNER_KINDS]
     if stops:
         raise rule_ledger.LedgerError(f"{len(stops)} findings stop the write.  The first one: {stops[0]}")
@@ -523,7 +545,7 @@ def cell_written(
             base[key] = rule_ledger.Entry(key, value, MEASURED_REASON)
         elif is_removed(entry.reason):
             base[key] = replace(entry, reason=MEASURED_REASON)
-    return replace(ledger, base=base, comment=LEDGER_COMMENT.format(rule=rule_id))
+    return replace(ledger, base=base, comment=ledger_comment(rule_id))
 
 
 def cell_raised(
@@ -552,7 +574,7 @@ def cell_raised(
             base[item.entry.key] = replace(item.entry, reason=f"{REMOVED}{reason}")
             change = f"removes the row '{name}', which was {row}"
         check_report.write_line(f"{rule_id}: the owner {change}")
-    return replace(ledger, base=base, comment=LEDGER_COMMENT.format(rule=rule_id))
+    return replace(ledger, base=base, comment=ledger_comment(rule_id))
 
 
 @dataclass(frozen=True, slots=True)
@@ -655,4 +677,8 @@ def member_of(rule_id: str) -> meta_runner.Member:
 
 
 # The keys are text, because assay.guard.engines.meta.runner reads the keys of the table with no import.
-RULES = {"alloc-memory": member_of(MEMORY_RULE), "alloc-work": member_of(WORK_RULE)}
+RULES = {
+    "alloc-memory": member_of(MEMORY_RULE),
+    "alloc-work": member_of(WORK_RULE),
+    "door-work": member_of(DOOR_RULE),
+}

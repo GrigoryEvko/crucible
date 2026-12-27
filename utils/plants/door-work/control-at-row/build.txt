@@ -1,0 +1,4 @@
+# The code of the large caller is at its row, and the shard is 0.2 % above its row.  The host adds as much to a run, so
+# the values pass.  The visit of a channel has no row, and it waits for a write.
+format 1
+kind x86_64-release-v3

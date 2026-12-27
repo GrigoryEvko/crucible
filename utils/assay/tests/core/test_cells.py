@@ -1,4 +1,4 @@
-"""The test of the record of the cells of the allocator (assay.core.cells): the line, the record and its refusals.
+"""The test of the record of the cells of a program (assay.core.cells): the line, the record and its refusals.
 
 `guard selftest tests.core.test_cells` runs the test.  Each case writes one
 line, in a scratch build directory.  Exit 0 when each case holds, else 1.
@@ -10,8 +10,9 @@ from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
-from assay.core import cells, testing
+from assay.core import cache, cells, testing
 
+SUITE = cells.ALLOC
 CELL = "phase/4MiB/256MiB/1t"
 LINE: dict[str, object] = {
     "cell": CELL,
@@ -43,7 +44,7 @@ def line_cases(expect: testing.Expect) -> None:
     """Check that a line gives its values by kind, and that each wrong line is refused (a kind)."""
     expect(
         "a line gives each value by its group and its field, with a hyphen for each underscore",
-        cells.parse_line(json.dumps(LINE), CELL)
+        cells.parse_line(json.dumps(LINE), CELL, SUITE)
         == {
             "memory.peak": 268447744,
             "memory.held-0s": 268447744,
@@ -65,17 +66,18 @@ def line_cases(expect: testing.Expect) -> None:
         "a value that is not finite": (json.dumps({**LINE, "work": {"faults": 1e999}}), "finite number of 0 or more"),
     }
     for name, (text, message) in wrong.items():
-        expect(f"parse_line() refuses {name}", message in refusal_of(partial(cells.parse_line, text, CELL)))
+        expect(f"parse_line() refuses {name}", message in refusal_of(partial(cells.parse_line, text, CELL, SUITE)))
 
 
 def record_cases(expect: testing.Expect) -> None:
     """Check the write and the read of a record, and the three states of a cell (the states of a cell)."""
     with tempfile.TemporaryDirectory() as scratch:
         build = Path(scratch)
-        expect("a build with no record gives None", cells.read_record(build) is None)
-        cells.write_record(build, RECORD)
-        expect("a record reads as it was written, with each state and each note", cells.read_record(build) == RECORD)
-        expect("a write leaves only the record", [path.name for path in build.iterdir()] == [cells.RECORD_FILE])
+        expect("a build with no record gives None", cells.read_record(build, SUITE) is None)
+        cells.write_record(build, RECORD, SUITE)
+        found = cells.read_record(build, SUITE)
+        expect("a record reads as it was written, with each state and each note", found == RECORD)
+        expect("a write leaves only the record", [path.name for path in build.iterdir()] == [SUITE.record])
         program = build / "program"
         program.write_bytes(b"abc")
         expect(
@@ -84,14 +86,43 @@ def record_cases(expect: testing.Expect) -> None:
         )
         twice = cells.Cells("0" * 64, 3, RECORD.values, failed={CELL: "the program ends with 1"})
         expect(
-            "a cell in two states is refused", "in two states" in refusal_of(lambda: cells.write_record(build, twice))
+            "a cell in two states is refused",
+            "in two states" in refusal_of(lambda: cells.write_record(build, twice, SUITE)),
         )
         unnamed = cells.Cells("0" * 64, 3, {"phase 4MiB": {"memory.peak": (1,)}})
         expect(
             "a name with a blank is refused",
-            "holds a character other than" in refusal_of(lambda: cells.write_record(build, unnamed)),
+            "holds a character other than" in refusal_of(lambda: cells.write_record(build, unnamed, SUITE)),
         )
-        expect("a refused write keeps the earlier record", cells.read_record(build) == RECORD)
+        expect("a refused write keeps the earlier record", cells.read_record(build, SUITE) == RECORD)
+
+
+def suite_cases(expect: testing.Expect) -> None:
+    """Check that no two suites share a file, a store, a rule or a kind of a line (the suites)."""
+    own = {
+        "the program": [str(suite.program) for suite in cells.SUITES],
+        "the record": [suite.record for suite in cells.SUITES],
+        "the store": [suite.store for suite in cells.SUITES],
+        "the rule": [rule for suite in cells.SUITES for rule in suite.rules],
+    }
+    for name, held in own.items():
+        expect(f"{name} of each suite is its own", len(set(held)) == len(held))
+    expect("each store of a suite has its limit", all(suite.store in cache.LIMITS for suite in cells.SUITES))
+    door = {"cell": CELL, "work": {"call_instructions": 9.5}, "code": {"instructions": 300}}
+    found = cells.parse_line(json.dumps(door), CELL, cells.DOOR)
+    expect(
+        "a line gives the values of the groups of its suite",
+        found == {"work.call-instructions": 9.5, "code.instructions": 300},
+    )
+    message = refusal_of(lambda: cells.parse_line(json.dumps(door), CELL, SUITE))
+    expect("a line of a different suite is refused", "the part memory is no object" in message)
+    with tempfile.TemporaryDirectory() as scratch:
+        build = Path(scratch)
+        for suite in cells.SUITES:
+            cells.write_record(build, RECORD, suite)
+        cells.record_path(build, SUITE).unlink()
+        expect("the record of a suite is no record of another", cells.read_record(build, SUITE) is None)
+        expect("the record of the other suite stays", cells.read_record(build, cells.DOOR) == RECORD)
 
 
 def kept_cases(expect: testing.Expect) -> None:
@@ -154,8 +185,8 @@ def refusal_cases(expect: testing.Expect) -> None:
     """Check that a record with a wrong part is refused, and that no wrong part reads as an empty one."""
     with tempfile.TemporaryDirectory() as scratch:
         build = Path(scratch)
-        cells.write_record(build, RECORD)
-        path = cells.record_path(build)
+        cells.write_record(build, RECORD, SUITE)
+        path = cells.record_path(build, SUITE)
         whole = json.loads(path.read_text(encoding="utf-8"))
         wrong: dict[str, tuple[dict[str, object], str]] = {
             "a different format": ({"format": 2}, "format 1"),
@@ -171,11 +202,13 @@ def refusal_cases(expect: testing.Expect) -> None:
         }
         for name, (change, message) in wrong.items():
             path.write_text(json.dumps({**whole, **change}), encoding="utf-8")
-            expect(f"read_record() refuses {name}", message in refusal_of(lambda: cells.read_record(build)))
+            expect(f"read_record() refuses {name}", message in refusal_of(lambda: cells.read_record(build, SUITE)))
         path.write_text("{", encoding="utf-8")
-        expect("read_record() refuses a damaged file", "cannot be read" in refusal_of(lambda: cells.read_record(build)))
+        message = refusal_of(lambda: cells.read_record(build, SUITE))
+        expect("read_record() refuses a damaged file", "cannot be read" in message)
 
 
 def main(argv: list[str]) -> int:
     """Run the cases (assay.core.testing)."""
-    return testing.run("tests.core.test_cells", argv, [line_cases, record_cases, kept_cases, refusal_cases])
+    groups = [line_cases, record_cases, suite_cases, kept_cases, refusal_cases]
+    return testing.run("tests.core.test_cells", argv, groups)

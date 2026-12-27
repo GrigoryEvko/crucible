@@ -1,0 +1,4 @@
+# The build has the program, but only the record of the cells of the allocator stands there.  That record proves nothing
+# about the loops and the channels.
+format 1
+kind x86_64-release-v3

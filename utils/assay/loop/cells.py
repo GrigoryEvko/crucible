@@ -1,11 +1,12 @@
-"""loop cells — measure each cell of the allocator in a build, and write the record of the build.
+"""loop cells — measure each cell of a program of cells in a build, and write the record of the build.
 
 Usage
-    loop cells BUILD_DIR [-j N] [--runs N] [--program PATH] [--cell NAME]... [--fresh]
+    loop cells BUILD_DIR [--suite NAME] [-j N] [--runs N] [--program PATH] [--cell NAME]... [--fresh]
 
-    The command runs the program bench_alloc_cells of the build with
+    The command runs the program of a suite in the build with
     `--cell NAME --counts`, some times for each cell.  It writes the values
-    into the record of the build (assay.core.cells).
+    into the record of the suite in the build (assay.core.cells, the suites).
+    With no --suite, the suite is alloc, the cells of the allocator.
     With --cell, the command measures only the named cells.  It prints their
     values, and it does not touch the record.
 
@@ -34,7 +35,7 @@ The page faults
     it (the page faults of assay.core.cells).  The kernel counts the pages of
     each compaction in COMPACTION_COUNTER, and the command reads the counter
     before and after each run.  A cell whose smallest count is equal to its row
-    in the ledger FAULT_RULE of the tree needs no more.  Each other cell gets as
+    in the ledger of the tree needs no more.  Each other cell gets as
     many runs with no compaction as the command has runs for each cell.  A run
     beside a compaction goes again after all the others, in at most
     SETTLE_PASSES passes.  Each pass first waits for the end of the compaction,
@@ -47,7 +48,7 @@ The page faults
     line of the command gives the number of these cells.
 
 The kept record
-    The gate keeps the record of each green round in the cache STORE_NAME
+    The gate keeps the record of each green round in the cache of its suite
     (keep_record()), so no request writes one.  The key is the digest of the
     parts of the program that the kernel loads (loaded_digest()), and the facts
     of the host and of the tool that can change a value (host_facts()).  A
@@ -130,7 +131,6 @@ from assay.core.exit import ExitCode
 from assay.loop import heavy
 from assay.readers import elf
 
-PROGRAM = Path("bench") / "bench_alloc_cells"
 # The start of each command: the program then gets the same addresses in each run (a run).
 FIXED_ADDRESSES = ("setarch", "-R")
 RUNS = 3
@@ -144,11 +144,7 @@ COMPACTION_COUNTER = "compact_isolated"
 SETTLE_PASSES = 4
 CALM_S = 0.25
 CALM_LIMIT_S = 15.0
-# The rules whose ledgers hold the rows of the cells, and the one with the page faults of each cell.
-FAULT_RULE = "alloc-work"
-ROW_RULES = ("alloc-memory", FAULT_RULE)
-# The cache of the kept records, and the files of the tool that measures (the kept record).
-STORE_NAME = "alloc-cells"
+# The files of the tool that measures (the kept record).
 TOOL_FILES = ("utils/assay/loop/cells.py", "utils/assay/core/cells.py")
 # The section of a program that holds the identity of its build, and the files of the kernel that tell the size of the
 # last cache and the mode of the large pages (the kept record).
@@ -311,17 +307,17 @@ def rows_by_kind(ledger: rule_ledger.Ledger) -> dict[str, dict[str, float]]:
 
 
 def fault_rows(ledger: rule_ledger.Ledger) -> dict[str, float]:
-    """Return the page faults of the row of each cell in the ledger of FAULT_RULE (the page faults)."""
+    """Return the page faults of the row of each cell in a ledger that holds them (the page faults)."""
     return rows_by_kind(ledger).get(cell_record.FAULTS, {})
 
 
-def read_rows(root: Path) -> dict[str, dict[str, float]]:
-    """Return rows_by_kind() of the two ledgers of a tree, with no row of a ledger that does not read.
+def read_rows(root: Path, suite: cell_record.Suite) -> dict[str, dict[str, float]]:
+    """Return rows_by_kind() of the ledgers of a suite in a tree, with no row of a ledger that does not read.
 
     The rule itself refuses such a ledger.  With no row, each cell gets all its runs, with no compaction beside them.
     """
     found: dict[str, dict[str, float]] = {}
-    for rule in ROW_RULES:
+    for rule in suite.rules:
         try:
             found |= rows_by_kind(rule_ledger.read(rule_ledger.rule_of(rule), root))
         except ValueError, OSError:
@@ -329,9 +325,9 @@ def read_rows(root: Path) -> dict[str, dict[str, float]]:
     return found
 
 
-def read_fault_rows(root: Path) -> dict[str, float]:
-    """Return the page faults of the row of each cell in the ledgers of a tree (the page faults)."""
-    return read_rows(root).get(cell_record.FAULTS, {})
+def read_fault_rows(root: Path, suite: cell_record.Suite) -> dict[str, float]:
+    """Return the page faults of the row of each cell of a suite in the ledgers of a tree (the page faults)."""
+    return read_rows(root, suite).get(cell_record.FAULTS, {})
 
 
 def compacted_pages() -> int:
@@ -364,8 +360,9 @@ def wait_for_calm() -> None:
         before = now
 
 
-def run_cell(program: Path, cell: Cell) -> Outcome:
-    """Run one cell one time, and give its state, with the pages of a compaction beside a measured run (a run).
+def run_cell(program: Path, cell: Cell, suite: cell_record.Suite) -> Outcome:
+    """Run one cell of a suite one time, and give its state, with the pages of a compaction beside a measured run (a
+    run).
 
     Raises:
         OSError: If the counters of the kernel cannot be read
@@ -383,7 +380,7 @@ def run_cell(program: Path, cell: Cell) -> Outcome:
     if done.exit != 0:
         return Outcome(cell.name, failure=f"the program ends with {done.exit}: {' / '.join(lines) or 'no reason'}")
     try:
-        values = {**cell_record.parse_line(done.out, cell.name), cell_record.COMPACTED: pages}
+        values = {**cell_record.parse_line(done.out, cell.name, suite), cell_record.COMPACTED: pages}
         return Outcome(cell.name, values, tuple(lines))
     except cell_record.CellError as problem:
         return Outcome(cell.name, failure=str(problem))
@@ -484,9 +481,9 @@ def read_fact(path: Path) -> str:
         return ""
 
 
-def kept_builds(program: Path, root: Path) -> tuple[Path, Path] | None:
-    """Return the directory of the kept record of a program, and the one of the last kept record, for the same host and
-    the tool of a tree.
+def kept_builds(program: Path, root: Path, suite: cell_record.Suite) -> tuple[Path, Path] | None:
+    """Return the directory of the kept record of a program of a suite, and the one of the last kept record, for the
+    same host and the tool of a tree.
 
     The result is None when the caches are off, and for a program with no loaded section (the kept record).
 
@@ -494,7 +491,7 @@ def kept_builds(program: Path, root: Path) -> tuple[Path, Path] | None:
         OSError: If the program cannot be read
         elf.ElfError: If the program is damaged
     """
-    store, digest = cache.cache_root(STORE_NAME), loaded_digest(program)
+    store, digest = cache.cache_root(suite.store), loaded_digest(program)
     if store is None or not digest:
         return None
     facts = host_facts(root)
@@ -502,23 +499,24 @@ def kept_builds(program: Path, root: Path) -> tuple[Path, Path] | None:
     return exact, last
 
 
-def read_kept(directory: Path, runs: int) -> cell_record.Cells | None:
-    """Return a kept record with at least `runs` runs of each cell, or None (the kept record).
+def read_kept(directory: Path, runs: int, suite: cell_record.Suite) -> cell_record.Cells | None:
+    """Return a kept record of a suite with at least `runs` runs of each cell, or None (the kept record).
 
     The read gives the record the time of its last use, which the limits of the cache read.
     """
     try:
-        kept = cell_record.read_record(directory)
+        kept = cell_record.read_record(directory, suite)
         if kept is None or kept.runs < runs:
             return None
-        os.utime(cell_record.record_path(directory))
+        os.utime(cell_record.record_path(directory, suite))
     except cell_record.CellError, OSError:
         return None
     return kept
 
 
-def keep_record(build: Path, root: Path) -> str:
-    """Keep the record of a build of a tree for later programs, and tell what it does not keep (the kept record).
+def keep_record(build: Path, root: Path, suite: cell_record.Suite) -> str:
+    """Keep the record of a suite in a build of a tree for later programs, and tell what it does not keep (the kept
+    record).
 
     Only the gate calls this function, after a green round.  The kept record leaves out each cell whose page faults do
     not stand, so a later program gives that cell all its runs.  A record with a failed cell or a skipped cell is not
@@ -532,22 +530,22 @@ def keep_record(build: Path, root: Path) -> str:
         cell_record.CellError: If the record does not read
         elf.ElfError: If the program is damaged
     """
-    record = cell_record.read_record(build)
+    record = cell_record.read_record(build, suite)
     if record is None:
         return "no record of the cells is kept, because the build has none"
-    builds = kept_builds(build / PROGRAM, root)
+    builds = kept_builds(build / suite.program, root, suite)
     if builds is None:
         return "no record of the cells is kept, because the caches are off or the program has no loaded section"
     if record.failed or record.skipped:
         states = f"{len(record.failed)} cells failed and {len(record.skipped)} cells skipped"
         return f"no record of the cells is kept, because {states}"
-    moved = cell_record.unsettled(record, read_fault_rows(root))
+    moved = cell_record.unsettled(record, read_fault_rows(root, suite))
     if moved.keys() == record.values.keys():
         return "no record of the cells is kept, because the page faults of no cell stand"
     for directory in builds:
         directory.mkdir(parents=True, exist_ok=True)
-        cell_record.write_record(directory, cell_record.without(record, moved))
-    cache.hold_bound(builds[0].parent, cache.LIMITS[STORE_NAME])
+        cell_record.write_record(directory, cell_record.without(record, moved), suite)
+    cache.hold_bound(builds[0].parent, cache.LIMITS[suite.store])
     left = f"{len(moved)} of {len(record.values)} cells, because their page faults do not stand: {' '.join(moved)}"
     return f"the kept record leaves out {left}" if moved else ""
 
@@ -577,6 +575,7 @@ def measure(
     runs: int,
     jobs: int,
     rows: Mapping[str, Mapping[str, float]],
+    suite: cell_record.Suite,
     kept: cell_record.Cells | None = None,
 ) -> cell_record.Cells:
     """Run each cell `runs` times in the room, the longest first, and join the runs (the room).
@@ -594,6 +593,7 @@ def measure(
         runs: The count of the runs of each cell
         jobs: The most cells at one time
         rows: The value of each row of the tree by its kind and its cell
+        suite: The suite of the program
         kept: The last kept record of this host, or None to give each cell all its runs
 
     Raises:
@@ -613,7 +613,9 @@ def measure(
         def job(cell: Cell) -> Outcome:
             """Run one cell when the room has its memory and a slot, unless the command stops."""
             with room.held(cell.size), held_slots(client, cell.threads):
-                return Outcome(cell.name, failure="the command stopped") if stop.is_set() else run_cell(program, cell)
+                if stop.is_set():
+                    return Outcome(cell.name, failure="the command stopped")
+                return run_cell(program, cell, suite)
 
         try:
             outcomes = run_each(pool, job, each_run)
@@ -650,17 +652,20 @@ def measure(
     return found if kept is None else cell_record.with_kept(found, kept, agreed)
 
 
-def read_earlier(build: Path, digest: str) -> cell_record.Cells | None:
-    """Return the record that a build holds when it measures the present program, and else None (an exact loss)."""
+def read_earlier(build: Path, digest: str, suite: cell_record.Suite) -> cell_record.Cells | None:
+    """Return the record of a suite that a build holds when it measures the present program, and else None (an exact
+    loss)."""
     try:
-        earlier = cell_record.read_record(build)
+        earlier = cell_record.read_record(build, suite)
     except cell_record.CellError:
         return None
     return earlier if earlier is not None and earlier.program == digest else None
 
 
-def measure_build(build: Path, digest: str, cells: Sequence[Cell], options: argparse.Namespace) -> cell_record.Cells:
-    """Return the record of each cell of the program of a build, from the kept record when it is there.
+def measure_build(
+    build: Path, digest: str, cells: Sequence[Cell], options: argparse.Namespace, suite: cell_record.Suite
+) -> cell_record.Cells:
+    """Return the record of each cell of the program of a suite in a build, from the kept record when it is there.
 
     The record also holds each exact loss of an earlier record of the same program in the build.  So only a new round of
     the gate, which removes the record, starts with none.
@@ -670,22 +675,22 @@ def measure_build(build: Path, digest: str, cells: Sequence[Cell], options: argp
         jobserver.JobserverError: If the jobserver of the slots cannot be used
         OSError: If the program, the pool or the store cannot be read
     """
-    program, rows = options.program or build / PROGRAM, read_rows(paths.REPO_ROOT)
-    earlier = read_earlier(build, digest)
-    cell_record.record_path(build).unlink(missing_ok=True)
-    builds = None if options.is_fresh or options.program else kept_builds(program, paths.REPO_ROOT)
-    kept = read_kept(builds[0], options.runs) if builds is not None else None
+    program, rows = options.program or build / suite.program, read_rows(paths.REPO_ROOT, suite)
+    earlier = read_earlier(build, digest, suite)
+    cell_record.record_path(build, suite).unlink(missing_ok=True)
+    builds = None if options.is_fresh or options.program else kept_builds(program, paths.REPO_ROOT, suite)
+    kept = read_kept(builds[0], options.runs, suite) if builds is not None else None
     if kept is not None:
         check_report.write_line("loop cells: the program is known, so its kept record stands with no run")
         found = replace(kept, program=digest)
         absent = [cell for cell in cells if cell.name not in kept.values]
         if absent:
             check_report.write_line(f"loop cells: {len(absent)} cells are not in the kept record, and they run")
-            measured = measure(program, digest, absent, kept.runs, options.jobs, rows)
+            measured = measure(program, digest, absent, kept.runs, options.jobs, rows, suite)
             found = replace(measured, values={**kept.values, **measured.values}, notes={**kept.notes, **measured.notes})
     else:
-        last = read_kept(builds[1], options.runs) if builds is not None else None
-        found = measure(program, digest, cells, options.runs, options.jobs, rows, last)
+        last = read_kept(builds[1], options.runs, suite) if builds is not None else None
+        found = measure(program, digest, cells, options.runs, options.jobs, rows, suite, last)
     return found if earlier is None else cell_record.with_earlier_losses(found, earlier)
 
 
@@ -711,7 +716,7 @@ def state_lines(cells: cell_record.Cells, moved: Mapping[str, str]) -> list[str]
 def main(argv: list[str]) -> int:
     """Measure the cells of a build (the docstring of the module gives the options and the exit codes)."""
     parser = cli.parser(
-        "loop cells", "measure each cell of the allocator in a build, and write the record of the build"
+        "loop cells", "measure each cell of a program of cells in a build, and write the record of the build"
     )
     parser.add_argument("build_dir", metavar="BUILD_DIR", type=Path, help="the build that holds the program")
     parser.add_argument(
@@ -723,35 +728,40 @@ def main(argv: list[str]) -> int:
         help=f"the cells at one time; preset {CELLS_AT_ONE_TIME}",
     )
     parser.add_argument("--runs", type=int, default=RUNS, metavar="N", help=f"the runs of each cell; preset {RUNS}")
-    parser.add_argument("--program", type=Path, metavar="PATH", help=f"the program; preset BUILD_DIR/{PROGRAM}")
+    suites = {suite.name: suite for suite in cell_record.SUITES}
+    parser.add_argument(
+        "--suite", choices=sorted(suites), default=cell_record.ALLOC.name, help="the program of cells; preset alloc"
+    )
+    parser.add_argument("--program", type=Path, metavar="PATH", help="the program; preset the one of the suite")
     parser.add_argument("--cell", dest="names", action="append", default=[], metavar="NAME", help="only this cell")
     parser.add_argument("--fresh", dest="is_fresh", action="store_true", help="read no kept record")
     options = parser.parse_args(argv)
+    suite = suites[options.suite]
     build: Path = options.build_dir.resolve()
-    program: Path = (options.program or build / PROGRAM).resolve()
+    program: Path = (options.program or build / suite.program).resolve()
     if options.jobs < 1 or options.runs < 1:
         parser.error("give -j and --runs a count of 1 or more")
     if not build.is_dir() or not program.is_file():
         parser.error(
             f"the build has no program {program}.  A build has it with the preset release-v3 or with CRUCIBLE_BENCH=ON"
         )
-    started, rows = time.monotonic(), read_rows(paths.REPO_ROOT)
+    started, rows = time.monotonic(), read_rows(paths.REPO_ROOT, suite)
     try:
         with heavy.stop_signals_handled(signal.default_int_handler):
             digest = cell_record.digest_of(program)
-            if not options.names and read_earlier(build, digest) is None:
-                cell_record.record_path(build).unlink(missing_ok=True)
+            if not options.names and read_earlier(build, digest, suite) is None:
+                cell_record.record_path(build, suite).unlink(missing_ok=True)
             cells = read_list(program)
             unknown = sorted(set(options.names) - {cell.name for cell in cells})
             if unknown:
                 parser.error(f"the program has no cell {unknown[0]}")
             if options.names:
                 named = [cell for cell in cells if cell.name in options.names]
-                found = measure(program, digest, named, options.runs, options.jobs, rows)
+                found = measure(program, digest, named, options.runs, options.jobs, rows, suite)
                 check_report.write_line("\n".join(value_lines(found)))
             else:
-                found = measure_build(build, digest, cells, options)
-                cell_record.write_record(build, found)
+                found = measure_build(build, digest, cells, options, suite)
+                cell_record.write_record(build, found, suite)
     except KeyboardInterrupt:
         check_report.write_line("loop cells: a signal stopped the command.  Its programs ended first", is_error=True)
         return heavy.SIGNAL_EXIT_BASE + signal.SIGINT

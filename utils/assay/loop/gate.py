@@ -819,8 +819,10 @@ Write of the cells
     assay.guard.engines.buildsys.cell_budgets).  The test alloc_cells_record
     of that build measures the cells, and the tests of the two rules judge
     the record.  They require that test as a fixture of ctest, so each run of
-    a rule comes after a measure in the same call.  A round starts with no
-    record, because the gate removes the one of the round before it.  A program
+    a rule comes after a measure in the same call.  The rule door-work judges
+    the cells of the loops and the channels in the same way, from a record of
+    their own (the suites of assay.core.cells).  A round starts with no
+    record, because the gate removes each one of the round before it.  A program
     that a green round measured on the same host gives its kept record with no
     run (the kept record of assay.loop.cells).  The gate alone keeps a record,
     outside the tree of the request.  A change that no build of that
@@ -829,14 +831,14 @@ Write of the cells
     count (unsettled_lines()).
 
     After a round with no problem that built that configuration and measured,
-    the gate runs `guard write --rule RULE --build-dir BUILD` for each of the
-    two rules (Step.write_cells()).  The write adds the row of a new value and
-    lowers the row of a better one.  It never raises a row, and it takes no
-    record with a finding.  The fold puts the changed ledgers into the commit
-    with the falls, and the verdict gives a line with the count of the added
-    and the lowered rows (Verdict.lowered).  A write that fails gives a line
-    with its log and writes no row.  It refuses nothing, because the tests of
-    the round judged the cells.
+    the gate runs `guard write --rule RULE --build-dir BUILD` for each rule
+    of each suite with a record (Step.write_cells()).  The write adds the row
+    of a new value and lowers the row of a better one.  It never raises a row,
+    and it takes no record with a finding.  The fold puts the changed ledgers
+    into the commit with the falls, and the verdict gives a line with the count
+    of the added and the lowered rows (Verdict.lowered).  A write that fails
+    gives a line with its log and writes no row.  It refuses nothing, because
+    the tests of the round judged the cells.
 
 Run of the base
     A candidate with a focus is the commit of a run of the base (the run of
@@ -2453,10 +2455,11 @@ def unsettled_lines(tree: Path) -> list[str]:
     no record gives no line.  A record that does not read gives none either, because the tests of the rules refuse it.
     """
     try:
-        cells = cell_record.read_record(build_directory(tree, CELLS))
+        cells = cell_record.read_record(build_directory(tree, CELLS), cell_record.ALLOC)
     except cell_record.CellError:
         return []
-    moved = cell_record.unsettled(cells, cell_command.read_fault_rows(tree)) if cells is not None else {}
+    rows = cell_command.read_fault_rows(tree, cell_record.ALLOC) if cells is not None else {}
+    moved = cell_record.unsettled(cells, rows) if cells is not None else {}
     if not moved:
         return []
     head = (
@@ -3011,7 +3014,8 @@ class Gate:
         remove_untracked(self.tree)
         builds = (*CONFIGURATIONS, *(() if self.vessel is None else (self.vessel,)))
         repair_builds(self.tree, builds)
-        cell_record.record_path(build_directory(self.tree, CELLS)).unlink(missing_ok=True)
+        for cell_suite in cell_record.SUITES:
+            cell_record.record_path(build_directory(self.tree, CELLS), cell_suite).unlink(missing_ok=True)
         based = proc.environment({git.CHANGE_BASE_VARIABLE: candidate.head})
         environment = {name: value for name, value in based.items() if name != git.CHANGE_BASE_VARIABLE}
         environment.update(handed)
@@ -4061,20 +4065,28 @@ class Step:
         return tuple(lines)
 
     def write_cells(self, built: Collection[str]) -> tuple[str, ...]:
-        """Write the rows of the new and of the better cells of the allocator, and give a line for each changed ledger.
+        """Write the rows of the new and of the better cells, and give a line for each changed ledger.
 
-        `built` holds the configurations that the round built with no problem.  With no build of CELLS, or with no record
-        in it, the gate writes nothing (the write of the cells).  When the two writes end well, the gate keeps the record
-        for later programs.  Complexity: one write for each of the two rules.
+        `built` holds the configurations that the round built with no problem.  With no build of CELLS, the gate writes
+        nothing.  It also writes nothing for a suite with no record in that build (the write of the cells).
+        Complexity: one write for each rule of each suite with a record.
+        """
+        if CELLS.name not in built:
+            return ()
+        build = build_directory(self.gate.tree, CELLS)
+        measured = [item for item in cell_record.SUITES if cell_record.record_path(build, item).is_file()]
+        return tuple(line for item in measured for line in self.write_cell_suite(build, item))
+
+    def write_cell_suite(self, build: Path, cell_suite: cell_record.Suite) -> list[str]:
+        """Write the rows of the rules of one suite from its record in a build, and give a line for each changed ledger.
+
+        When each write ends well, the gate keeps the record for later programs.
         """
         tree = self.gate.tree
-        build = build_directory(tree, CELLS)
-        if CELLS.name not in built or not cell_record.record_path(build).is_file():
-            return ()
         lines: list[str] = []
         is_good = True
         with self.leased() as share:
-            for rule in sorted(cell_budgets.RULES):
+            for rule in cell_suite.rules:
                 path, log = tree / rule_ledger.shown_path(rule), f"write-{rule}.log"
                 before = ledger_values(path.read_text(encoding="utf-8")) if path.is_file() else {}
                 command = [*self.gate.master("guard"), "write", "--rule", rule, "--build-dir", str(build)]
@@ -4090,12 +4102,12 @@ class Step:
         try:
             unkept = "no record of the cells is kept, because a write of their rows failed"
             if is_good:
-                unkept = cell_command.keep_record(build, tree)
+                unkept = cell_command.keep_record(build, tree, cell_suite)
             if unkept:
                 self.say(f"loop land: {unkept}")
         except (cell_record.CellError, elf_reader.ElfError, OSError) as problem:
             lines.append(f"the record of the cells is not kept, so the next round measures each cell: {problem}")
-        return tuple(lines)
+        return lines
 
     def ratchet_rows(self, outcomes: Sequence[Outcome], counted: Sequence[str]) -> tuple[str, ...]:
         """Return the lines of the ratchet rows of the red configurations of objects of a round.
