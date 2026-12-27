@@ -1537,7 +1537,7 @@ CASES = {
     "host read const_data_ptr": state_refusal("return self.lin(x) if x.const_data_ptr() else -self.lin(x)",
                                               "Tensor.const_data_ptr"),
     "host read dlpack": state_refusal("return self.lin(x) * float(numpy.from_dlpack(x)[0, 0])",
-                                      "Tensor._to_dlpack_versioned"),
+                                      "torch._C._to_dlpack_versioned"),
     "impure random": state_refusal("return self.lin(x) * random.random()", "random.random"),
     "impure time": state_refusal("return self.lin(x) * time.time()", "time.time"),
     "flag of the threads": state_refusal("return self.lin(x) * torch.get_num_threads()", "torch.get_num_threads"),

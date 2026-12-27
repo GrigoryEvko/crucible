@@ -103,6 +103,13 @@ _LIBRARY_ROOTS = frozenset({"torch", "numpy", "builtins"}) | frozenset(sys.stdli
 # The methods and the functions that give the values, the memory or the address
 # of a tensor to Python and run no op of the dispatcher, so the scan of the
 # prepare cannot see them.  Tensor.item() runs an op, and the scan names it.
+# test_host_reads.py gives each name of the class of a tensor and of torch._C its
+# class, and it fails for a name of PyTorch with none.
+#
+# apply_, map_ and map2_ give each number of a tensor to a Python function, and
+# they write the numbers of the function into the tensor.  _is_alias_of,
+# _overlaps and _any_output_is_alias_to_input_or_output compare the addresses of
+# tensors.
 #
 # A library that takes a tensor by the DLPack protocol, such as
 # numpy.from_dlpack, calls Tensor.__dlpack__ from C, and no event names that
@@ -110,7 +117,10 @@ _LIBRARY_ROOTS = frozenset({"torch", "numpy", "builtins"}) | frozenset(sys.stdli
 # that asks for version 1.0 of the protocol, and the trace sees this call.
 HOST_READS = frozenset({"tolist", "numpy", "data_ptr", "const_data_ptr", "storage", "untyped_storage",
                         "_typed_storage", "__dlpack__", "to_dlpack", "_to_dlpack", "_to_dlpack_versioned",
-                        "__array_interface__"})
+                        "__array_interface__", "apply_", "map_", "map2_", "_pickle_save", "_save_parameters",
+                        "_data_address", "_storage_address", "_storage_id", "_tensor_impl_raw_handle",
+                        "_tensors_data_ptrs_at_indices_equal", "_is_alias_of", "_overlaps",
+                        "_any_output_is_alias_to_input_or_output"})
 
 # The modules whose functions give another value at each call, and the module
 # of open().  torch.rand runs an op, and the scan of the prepare names it.
@@ -848,9 +858,11 @@ class ForwardTrace:
             return
         name = function.__name__
         owner = getattr(function, "__self__", None)
-        if (self.host_read is None and name in HOST_READS
-                and (isinstance(first, torch.Tensor) or isinstance(owner, torch.Tensor))):
-            self.host_read = self._seen(f"Tensor.{name}")
+        if self.host_read is None and name in HOST_READS:
+            # A function of torch._C can take its tensors in a list, a tuple or a dict.
+            is_of_torch = getattr(function, "__module__", None) == "torch._C"
+            if is_of_torch or isinstance(first, torch.Tensor) or isinstance(owner, torch.Tensor):
+                self.host_read = self._seen(f"{'torch._C' if is_of_torch else 'Tensor'}.{name}")
         if self.impure_call is None and is_program:
             module = _module_of(function)
             if (module in _IMPURE_MODULES or module.startswith(_IMPURE_PACKAGE)
