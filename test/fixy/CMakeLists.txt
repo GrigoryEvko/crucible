@@ -25,11 +25,12 @@ endfunction()
 
 # A fixy test whose work divides into parts.  The program takes the
 # arguments PART PARTS, and each part is the test ${name}_PART, so CTest runs
-# the parts together.
+# the parts together.  Such a test runs one loop over each input, so a Debug
+# build compiles it at -O2 and keeps each sanitizer and each contract.
 function(fixy_parted_test name parts)
   add_executable(${name} ${name}.cpp)
   target_link_libraries(${name} PRIVATE fixy)
-  target_compile_options(${name} PRIVATE -UNDEBUG)
+  target_compile_options(${name} PRIVATE -UNDEBUG $<$<CONFIG:Debug>:-O2>)
   if(CRUCIBLE_SAN_COMPILE_FLAGS)
     target_compile_options(${name} PRIVATE ${CRUCIBLE_SAN_COMPILE_FLAGS})
     target_link_options(${name} PRIVATE ${CRUCIBLE_SAN_LINK_FLAGS})
