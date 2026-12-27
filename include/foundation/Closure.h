@@ -123,6 +123,10 @@
 //        also the captures of a lambda, and only the mutable ones when the
 //        reference is const.  The rule comes after the others, so a body that
 //        another rule refuses keeps that reason.
+//    12. At such a door, the body is no CallRef, and no field of it is one.  A
+//        CallRef erases the type of its callable, so no check reads which
+//        borrows that callable keeps.  The rule reads the body and its own
+//        fields, and not the parts of a field.
 //     The properties are those of foundation/Transfer.h.
 //
 // Cost
@@ -136,6 +140,7 @@
 #include <foundation/Linear.h>
 #include <foundation/Transfer.h>
 #include <foundation/algebra/lattices/QttSemiring.h>
+#include <foundation/core/CallRef.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/ScopeMint.h>
 #include <foundation/core/Text.h>
@@ -236,6 +241,7 @@ enum class Refusal : unsigned char {
     ScopeBrand = 9,
     KeepsBorrow = 10,
     NotSynchronizedBeside = 11,
+    ErasedCall = 12,
 };
 
 // The most fields that closure_facts reads.  A class with more is unreadable.
@@ -469,6 +475,10 @@ private:
                         "the part that the body writes.  For a class with private members, call it through a class "
                         "that states synchronized_by_proof{} (foundation/core/TypeParts.h)");
                 return;
+            case Refusal::ErasedCall:
+                append_("A CallRef hides the captures of its callable, so the check cannot read which borrows it "
+                        "keeps.  Capture the callable itself");
+                return;
             case Refusal::NotSendable:
                 if (fact.kind == CaptureKind::OwnValue) {
                     append_("The value moves to another thread, and its type is not Sendable.  Capture a value that "
@@ -589,6 +599,7 @@ namespace detail {
         case Refusal::Borrow:
         case Refusal::ScopeBrand:
         case Refusal::KeepsBorrow:
+        case Refusal::ErasedCall:
         default:
             return std::meta::info{};
     }
@@ -681,11 +692,18 @@ struct FieldRefusal {
     return store::reaches_slot_(type, region, store::StoreFacts::each_borrow);
 }
 
-// The refusal of one field: the rules 2 to 10, and then rule 11.
+// True for a CallRef of foundation/core/CallRef.h (rule 12).
+[[nodiscard]] consteval bool is_erased_call(std::meta::info type) {
+    const std::meta::info bare = ::foundation::reflect::bare_type(type);
+    return std::meta::has_template_arguments(bare) && std::meta::template_of(bare) == ^^::foundation::core::CallRef;
+}
+
+// The refusal of one field: the rules 2 to 10, and then rules 12 and 11.
 [[nodiscard]] consteval FieldRefusal refusal_of_field(CaptureFact const& fact, DoorPolicy policy,
                                                       ::foundation::core::detail::StoreRegion region) {
     const FieldRefusal refusal = transfer_refusal_of_field(fact, policy);
     if (refusal.reason != Refusal::None || policy.stores != BodyStores::Refused) return refusal;
+    if (is_erased_call(fact.target)) return FieldRefusal{Refusal::ErasedCall};
     return keeps_borrow_of_frame(fact.field, region) ? FieldRefusal{Refusal::KeepsBorrow} : FieldRefusal{};
 }
 
@@ -707,6 +725,18 @@ consteval void check_stated_stores(DoorPolicy policy, std::meta::info answers) {
 
 }  // namespace detail
 
+// True when the body is a CallRef or has one as a field (rule 12): the question of
+// a door that runs its body on the calling thread and has no policy.  Complexity:
+// linear in the fields.
+[[nodiscard]] consteval bool holds_erased_call(std::meta::info callable) {
+    if (detail::is_erased_call(callable)) return true;
+    const ClosureFacts facts = closure_facts(callable);
+    for (const CaptureFact& fact : facts) {
+        if (detail::is_erased_call(fact.target)) return true;
+    }
+    return false;
+}
+
 // The verdict of a door with a policy on a body (the rules).  door is the name
 // of the door, at the start of the message.  It is not a template, so no unit
 // can specialize an answer.  Complexity: linear in the fields, times the walk
@@ -723,6 +753,14 @@ consteval void check_stated_stores(DoorPolicy policy, std::meta::info answers) {
         verdict.append_(door);
         verdict.append_(": the body has state that reflection does not show.  A lambda with captures needs the sixth "
                         "patch of GCC, which shows each capture as a field.  Until then, the door refuses it");
+        return verdict;
+    }
+    // Rule 12, a body that is itself a CallRef.
+    if (policy.stores == BodyStores::Refused && detail::is_erased_call(callable)) {
+        verdict.reason_ = Refusal::ErasedCall;
+        verdict.append_(door);
+        verdict.append_(": the body is a CallRef, which hides the captures of its callable, so the check cannot read "
+                        "which borrows it keeps.  Give the door the callable itself");
         return verdict;
     }
     // Rule 1.  A linear body has the grade One, and only the grade One of a

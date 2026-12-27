@@ -1698,12 +1698,16 @@ struct ScopedPoolRun final : ::foundation::NoObject<ScopedPoolRun> {
 // so the store gate of that door reads the captures of the body (the stores of
 // a body of fixy/os/ThreadTasks.h).  A body that a const call runs goes in as a
 // const object.  No call then writes a View that it holds by value, so the gate
-// admits such a View.
+// admits such a View.  The gate cannot read behind a CallRef, so the door refuses
+// one (rule 12 of foundation/Closure.h).
 template <std::size_t MaxWorkers, class Ctx, class Body>
     requires CtxRunsWorkerPool<Ctx> && PoolRunBody<std::remove_reference_t<Body>, PoolWorker<MaxWorkers, 0>>
 [[nodiscard]] auto run_worker_pool(Ctx const& ctx, ::fixy::thread::ThreadOptions const& options,
                                    WorkerPlan<MaxWorkers> const& plan, Body&& body) noexcept {
     ::foundation::linear::lend_kept(body);
+    static_assert(!::foundation::closure::holds_erased_call(^^Body),
+                  "run_worker_pool: the body is a CallRef or holds one.  A CallRef hides the captures of its callable, "
+                  "so the check cannot read which borrows it keeps.  Give the door the callable itself");
     if constexpr (PoolRunBody<std::remove_reference_t<Body> const, PoolWorker<MaxWorkers, 0>>) {
         return detail::ScopedPoolRun::run<MaxWorkers>(ctx, options, plan, std::as_const(body));
     } else {

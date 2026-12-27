@@ -6982,6 +6982,13 @@ fixy_neg_compile_test(neg_pool_host_run_of_a_moved_lambda_keeps_a_view
 fixy_neg_compile_test(neg_shared_job_body_keeps_a_ref
   "no matching function for call to .*bind"
   "SharedJobBody")
+# A CallRef hides the captures of its callable (rule 12 of foundation/Closure.h).
+fixy_neg_compile_test(neg_pool_host_run_of_a_call_ref
+  "static assertion failed: PoolHost::run: the body is a CallRef, which hides the captures of its callable"
+  "Give the door the callable itself")
+fixy_neg_compile_test(neg_pool_run_captures_a_call_ref
+  "static assertion failed: run_worker_pool: the body is a CallRef or holds one"
+  "Give the door the callable itself")
 fixy_neg_compile_test(neg_pool_grain_owns_a_mutable_cache
   "static assertion failed: for_each_grain: the body captures .cache."
   "Shareable")

@@ -277,6 +277,18 @@ static_assert(check_closure(^^RemembersView const&, closed_here_policy, "closed 
 static_assert(check_closure(^^HoldsView const&, closed_here_policy, "closed here").is_admitted());
 static_assert(check_closure(^^HoldsView, closed_here_policy, "closed here").is_admitted());
 
+// Rule 12: at such a door neither the body nor a field of it is a CallRef.  A door
+// that asks the store gate itself has the question holds_erased_call.
+using Erased = ::foundation::core::CallRef<void() noexcept>;
+struct CapturesErased {
+    Erased const& call;
+    void operator()() const noexcept { call(); }
+};
+static_assert(check_closure(^^Erased const&, closed_here_policy, "closed here").reason() == Refusal::ErasedCall);
+static_assert(check_closure(^^CapturesErased, closed_here_policy, "closed here").reason() == Refusal::ErasedCall);
+static_assert(check_closure(^^CapturesErased, walk_policy, "walk").is_admitted());
+static_assert(holds_erased_call(^^Erased&) && holds_erased_call(^^CapturesErased) && !holds_erased_call(^^HoldsView));
+
 // The escape rule reads an owner of the base by its type arguments
 // (holds_borrow_ of foundation/core/Choice.h).  A body that owns a Box of an
 // int by value owns the object of the Box, so it escapes.  A body that owns a
