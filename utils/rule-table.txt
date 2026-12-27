@@ -434,6 +434,7 @@ enforce @build/test/fuzz/generated/ error
 enforce bench/ error
 enforce cmake/ report
 enforce examples/ report
+enforce examples/fn/ error
 enforce include/crucible/ error
 enforce include/fixy/ error include
 enforce include/foundation/ error include
@@ -478,6 +479,7 @@ enforce test/swiss_table_neg/ error
 enforce test/tensor_neg/ error
 enforce test/topology_neg/ error
 enforce test/trace_neg/ error
+enforce test/tsan/ error
 enforce test/types_neg/ error
 enforce test/vessel_neg/ error
 enforce test/vigil_neg/ error
