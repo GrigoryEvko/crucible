@@ -1053,7 +1053,7 @@ def scan_elf(path: str, trees: Trees) -> Scan:
             spans = data_sections(member)
             pattern = name_pattern(trees)
             names = {match.group(0).decode("utf-8", "surrogateescape")
-                     for start, end in spans for match in pattern.finditer(member.buffer, start, end)}
+                     for start, end in spans for match in pattern.finditer(member.searchable(), start, end)}
     except elf_file.ElfError as error:
         return Scan(always_reason=f"{path} is not an ELF64 file with a section header table: {error}")
     except OSError as error:

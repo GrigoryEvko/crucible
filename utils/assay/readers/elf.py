@@ -167,6 +167,7 @@ Writer
 """
 
 import contextlib
+import errno
 import mmap
 import os
 import struct
@@ -706,6 +707,41 @@ def is_elf(path: str | os.PathLike[str]) -> bool:
         return False
 
 
+class FileBytes:
+    """The bytes of an open file, which come from the file at each slice.
+
+    A slice reads the file with pread(2).  Other threads run during the read, and the kernel reads only the pages of
+    the slice from a cold disk.  A page fault of a map stops each thread, and it reads 128 KiB around the page.
+    """
+
+    __slots__ = ("_descriptor", "_size")
+
+    def __init__(self, descriptor: int) -> None:
+        """Keep the open descriptor of the file, which the caller closes, and the length of the file."""
+        self._descriptor = descriptor
+        self._size = os.fstat(descriptor).st_size
+
+    def __len__(self) -> int:
+        """Return the length of the file."""
+        return self._size
+
+    def __getitem__(self, place: slice) -> bytes:
+        """Return the bytes of a slice with no step, as a slice of a bytes object gives them.
+
+        Raises:
+            OSError: If the file cannot be read, or it became shorter
+        """
+        begin, end, _ = place.indices(self._size)
+        parts: list[bytes] = []
+        while begin < end:
+            part = os.pread(self._descriptor, end - begin, begin)
+            if not part:
+                raise OSError(errno.EIO, "the file became shorter during the read")
+            parts.append(part)
+            begin += len(part)
+        return b"".join(parts)
+
+
 class Member:
     """One ELF file: a plain file, or one member of an archive.  Its bytes are a span of a buffer of the file.
 
@@ -716,7 +752,7 @@ class Member:
     """
 
     def __init__(
-        self, buffer: bytes | mmap.mmap, where: str, name: str = "", start: int = 0, size: int | None = None
+        self, buffer: bytes | mmap.mmap | FileBytes, where: str, name: str = "", start: int = 0, size: int | None = None
     ) -> None:
         """Read the ELF header, the position of the section header table and the section names.
 
@@ -731,21 +767,23 @@ class Member:
         self.table_offset = 0
         self.count = 0
         self.names = b""
+        self._table: bytes | None = None
         self._sections: tuple[Section, ...] | None = None
         self._symbols: dict[int, tuple[Symbol, ...]] = {}
-        if self.size < HEADER_SIZE or buffer[start : start + len(MAGIC)] != MAGIC:
+        header = buffer[start : start + min(HEADER_SIZE, max(self.size, 0))]
+        if len(header) < HEADER_SIZE or header[: len(MAGIC)] != MAGIC:
             raise ElfError(f"{where}: the file is not an ELF file")
-        if buffer[start + 4] != CLASS_64 or buffer[start + 5] != DATA_LITTLE:
+        if header[4] != CLASS_64 or header[5] != DATA_LITTLE:
             raise ElfError(f"{where}: the file is not ELF64 with the low byte first")
-        (table_offset,) = struct.unpack_from("<Q", buffer, start + SECTION_TABLE_AT)
-        entry_size, count, names_index = struct.unpack_from("<HHH", buffer, start + TABLE_SIZES_AT + 4)
+        (table_offset,) = struct.unpack_from("<Q", header, SECTION_TABLE_AT)
+        entry_size, count, names_index = struct.unpack_from("<HHH", header, TABLE_SIZES_AT + 4)
         if table_offset == 0:
             return
         if entry_size != SECTION_HEADER_SIZE:
             raise ElfError(f"{where}: a section header has {entry_size} bytes, not {SECTION_HEADER_SIZE}")
         if table_offset + SECTION_HEADER_SIZE > self.size:
             raise ElfError(f"{where}: the section header table is not fully in the file")
-        first = SECTION_LAYOUT.unpack_from(buffer, start + table_offset)
+        first = SECTION_LAYOUT.unpack(buffer[start + table_offset : start + table_offset + SECTION_HEADER_SIZE])
         if count == 0:
             count = first[5]
         if names_index == SHN_XINDEX:
@@ -758,9 +796,30 @@ class Member:
                 raise ElfError(f"{where}: the index of the section names is not an index of the section header table")
             self.names = self.data(self.raw_entry(names_index, b""))
 
+    def header(self) -> bytes:
+        """Return the bytes of the ELF header."""
+        return self.buffer[self.start : self.start + HEADER_SIZE]
+
+    def table(self) -> bytes:
+        """Return the bytes of the section header table, which the member reads one time."""
+        if self._table is None:
+            first = self.start + self.table_offset
+            self._table = self.buffer[first : first + self.count * SECTION_HEADER_SIZE]
+        return self._table
+
+    def searchable(self) -> bytes | mmap.mmap:
+        """Return the buffer for a search with a pattern.
+
+        Raises:
+            TypeError: If the member comes from opened(), which holds no buffer
+        """
+        if isinstance(self.buffer, FileBytes):
+            raise TypeError(f"{self.where}: a member of opened() has no buffer to search.  Use mapped()")
+        return self.buffer
+
     def raw_entry(self, index: int, names: bytes) -> Section:
         """Return one entry of the section header table, with its name from the given section names."""
-        row = SECTION_LAYOUT.unpack_from(self.buffer, self.start + self.table_offset + index * SECTION_HEADER_SIZE)
+        row = SECTION_LAYOUT.unpack_from(self.table(), index * SECTION_HEADER_SIZE)
         name, kind, flags, address, offset, size, link, info, alignment, entry_size = row
         return Section(
             index, name_at(names, name), kind, flags, offset, size, link, info, entry_size, address, alignment
@@ -791,11 +850,9 @@ class Member:
             place = self.names.find(text, place + 1)
         if not places:
             return []
-        first = self.start + self.table_offset
-        table = self.buffer[first : first + self.count * SECTION_HEADER_SIZE]
         return [
             self.raw_entry(index, self.names)
-            for index, (offset,) in enumerate(SECTION_NAME_LAYOUT.iter_unpack(table))
+            for index, (offset,) in enumerate(SECTION_NAME_LAYOUT.iter_unpack(self.table()))
             if offset in places
         ]
 
@@ -1044,8 +1101,9 @@ class Member:
         Raises:
             ElfError: If the program header table is not fully in the file
         """
-        (table_offset,) = struct.unpack_from("<Q", self.buffer, self.start + PROGRAM_TABLE_AT)
-        entry_size, count = struct.unpack_from("<HH", self.buffer, self.start + TABLE_SIZES_AT)
+        header = self.header()
+        (table_offset,) = struct.unpack_from("<Q", header, PROGRAM_TABLE_AT)
+        entry_size, count = struct.unpack_from("<HH", header, TABLE_SIZES_AT)
         if table_offset == 0 or count == 0:
             return ()
         if entry_size != PROGRAM_HEADER_SIZE or table_offset + count * PROGRAM_HEADER_SIZE > self.size:
@@ -1110,12 +1168,12 @@ class Member:
 
     def file_type(self) -> int:
         """Return e_type of the ELF header, such as ET_EXEC or ET_DYN (the file type)."""
-        (kind,) = struct.unpack_from("<H", self.buffer, self.start + TYPE_AT)
+        (kind,) = struct.unpack_from("<H", self.header(), TYPE_AT)
         return int(kind)
 
     def machine(self) -> int:
         """Return e_machine of the ELF header, such as EM_X86_64."""
-        (machine,) = struct.unpack_from("<H", self.buffer, self.start + MACHINE_AT)
+        (machine,) = struct.unpack_from("<H", self.header(), MACHINE_AT)
         return int(machine)
 
     def init_functions(self) -> tuple[str, ...]:
@@ -1283,6 +1341,24 @@ def mapped(path: str | os.PathLike[str]) -> Iterator[Member]:
             raise ElfError(f"{os.fspath(path)}: the file is empty") from None
     with buffer:
         yield Member(buffer, os.fspath(path), Path(path).name)
+
+
+@contextlib.contextmanager
+def opened(path: str | os.PathLike[str]) -> Iterator[Member]:
+    """Open one ELF file, and give its member, which reads from the file only what a caller asks for (FileBytes).
+
+    Use it for a small part of each of many files, also in threads.  Use mapped() for a search and for many small
+    reads of one file.  The file closes at the end of the block.
+
+    Raises:
+        ElfError: If the file is empty or is not ELF64 with the low byte first
+        OSError: If the file cannot be read
+    """
+    with open(path, "rb") as handle:
+        view = FileBytes(handle.fileno())
+        if not len(view):
+            raise ElfError(f"{os.fspath(path)}: the file is empty")
+        yield Member(view, os.fspath(path), Path(path).name)
 
 
 def interpreter(path: str | os.PathLike[str]) -> str | None:

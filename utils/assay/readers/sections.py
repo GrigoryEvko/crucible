@@ -263,7 +263,7 @@ def read(path: str | os.PathLike[str]) -> Section | None:
         OSError: If the file cannot be read
     """
     try:
-        with elf.mapped(path) as member:
+        with elf.opened(path) as member:
             return of_member(member)
     except elf.ElfError as problem:
         raise SectionError(str(problem)) from None

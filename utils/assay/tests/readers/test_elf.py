@@ -46,11 +46,11 @@ int report(int value) { return std::printf("%d\\n", value); }
 """
 
 
-def refuses(action: Callable[[], object]) -> bool:
-    """Return True when an action raises ElfError."""
+def refuses(action: Callable[[], object], error: type[Exception] = elf.ElfError) -> bool:
+    """Return True when an action raises ElfError, or an error of the class `error`."""
     try:
         action()
-    except elf.ElfError:
+    except error:
         return True
     return False
 
@@ -501,9 +501,31 @@ def file_cases(expect: testing.Expect) -> None:
         plain.write_bytes(elf.make_file(planted_sections()))
         with elf.mapped(plain) as mapped:
             expect("mapped() reads a file", mapped.data(mapped.named(".data")[0]) == b"D" and mapped.name == "plain.o")
+        whole = elf.Member(plain.read_bytes(), str(plain), "plain.o")
+        with elf.opened(plain) as opened:
+            expect(
+                "opened() gives the header, the sections and their bytes as a member of the whole file",
+                (opened.name, opened.file_type(), opened.machine()) == ("plain.o", whole.file_type(), whole.machine())
+                and opened.sections() == whole.sections()
+                and [opened.data(item) for item in opened.sections()] == [whole.data(item) for item in whole.sections()]
+                and opened.segments() == whole.segments(),
+            )
+            expect("a member of opened() has no buffer to search", refuses(opened.searchable, TypeError))
+        with open(plain, "rb") as handle:
+            view = elf.FileBytes(handle.fileno())
+            content = plain.read_bytes()
+            slices = (slice(0, 4), slice(4, 2), slice(3, None), slice(len(content) - 2, len(content) + 9))
+            expect(
+                "a slice of FileBytes gives the bytes of the same slice of the content, also past the end",
+                len(view) == len(content) and [view[item] for item in slices] == [content[item] for item in slices],
+            )
+            os.truncate(plain, 10)
+            expect("a file that became shorter is an error", refuses(lambda: view[0:20], OSError))
+        plain.write_bytes(content)
         empty = scratch / "empty.o"
         empty.write_bytes(b"")
         expect("mapped() refuses an empty file", refuses(lambda: elf.mapped(empty).__enter__()))
+        expect("opened() refuses an empty file", refuses(lambda: elf.opened(empty).__enter__()))
         expect(
             "is_elf reads the magic",
             elf.is_elf(plain) and not elf.is_elf(empty) and not elf.is_elf(scratch / "absent.o"),

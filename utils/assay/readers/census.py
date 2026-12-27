@@ -364,12 +364,14 @@ def read_census(
     build_dir: Path,
     root: Path,
     read_files: bool = True,
+    read_costs: bool = True,
     fixtures: Sequence[tuple[str, str]] | None = None,
     dependencies: Callable[[], Mapping[str, tuple[str, ...]]] | None = None,
     read_record: ReadRecord = cost_record.read_fixture,
 ) -> Census:
     """Read the units of one build, and with read_files the real path of each file that they read.
 
+    Without read_costs, each object has an unknown cost, and the function reads no record of an object.
     A stat of each real path makes sure that the file is there.  A caller that read a part already gives it:
     `fixtures` holds the name and the source of each fixture (fixtures_of()), `dependencies` gives the result of
     object_dependencies(), and `read_record` gives the record of a path.  Complexity: linear in the total length of the
@@ -380,7 +382,10 @@ def read_census(
         CensusError: If an input exists and cannot be read, or only some fixtures have a record
     """
     objects = objects_of_all(build_dir, root)
-    units: list[Unit] = [Unit("object", shown(path, build_dir), source, object_cost(path)) for path, source in objects]
+    units: list[Unit] = [
+        Unit("object", shown(path, build_dir), source, object_cost(path) if read_costs else Cost())
+        for path, source in objects
+    ]
     names_of: list[Sequence[str]] = []
     if read_files:
         lists = dependencies() if dependencies is not None else {}

@@ -442,12 +442,19 @@ class FixtureContext(runner.PluginContext):
         """Read each record of the build, while ctest gives the test list to a thread of early().
 
         The context keeps the records.  A record that does not read gives its problem later, to the reader that asks
-        for its fixture.  No reader asks for the record of a removed fixture, so each error here is silent.
+        for its fixture.  No reader asks for the record of a removed fixture, so each error here is silent.  Some
+        threads read the records, because after a round of the gate the page cache often holds few of them.
         Complexity: linear in the length of the records.
         """
-        for path in record_files(build_dir):
+
+        def read(path: Path) -> None:
+            """Read one record into the store of the context."""
             with contextlib.suppress(Exception):
                 self._read_record(path)
+
+        with concurrent.futures.ThreadPoolExecutor(runner.READ_THREADS) as threads:
+            for _ in threads.map(read, record_files(build_dir)):
+                pass
 
     def file_problems(self) -> tuple[check_report.Finding, ...]:
         """Return an error for each file that only the compiles of fixtures read (the files of the fixtures).
@@ -508,7 +515,12 @@ class FixtureContext(runner.PluginContext):
         try:
             dependencies = self.early(self.build_dir).dependencies.result
             units = build_census.read_census(
-                self.build_dir, root, fixtures=names, dependencies=dependencies, read_record=self._read_record
+                self.build_dir,
+                root,
+                read_costs=False,
+                fixtures=names,
+                dependencies=dependencies,
+                read_record=self._read_record,
             ).units
             stamp_directories = stamps_directories(self.build_dir)
         except build_census.NotApplicable as reason:
