@@ -135,6 +135,8 @@ DOOR = Suite(
     "door", Path("bench") / "bench_door_cells", "door-cells.json", "door-cells", ("work", "code"), ("door-work",)
 )
 SUITES = (ALLOC, DOOR)
+# The fields of the line of a cell that are no group: its name, its family and the condition of its host.
+HEAD_FIELDS = frozenset({"cell", "family", "host"})
 # The kind of the page faults, and the kind of the pages that the kernel took for a compaction (the page faults).
 FAULTS = "work.faults"
 COMPACTED = "host.compacted-pages"
@@ -369,7 +371,8 @@ def parse_line(text: str, name: str, suite: Suite) -> dict[str, float]:
         suite: The suite of the program, whose groups the line holds
 
     Raises:
-        CellError: If the text is not one line of the program, or it names a different cell
+        CellError: If the text is not one line of the program, it names a different cell, or it holds a group that the
+            suite does not have
     """
     where = f"the cell {name}"
     try:
@@ -379,6 +382,9 @@ def parse_line(text: str, name: str, suite: Suite) -> dict[str, float]:
     held = object_of(where, "line", read)
     if held.get("cell") != name:
         raise CellError(f"{where}: the output names the cell {held.get('cell')!r}")
+    other = sorted(held.keys() - HEAD_FIELDS - set(suite.groups))
+    if other:
+        raise CellError(f"{where}: the output holds the part {other[0]}, and the suite {suite.name} has no such group")
     values: dict[str, float] = {}
     for group in suite.groups:
         for kind, value in object_of(where, group, held.get(group)).items():

@@ -65,6 +65,10 @@ def line_cases(expect: testing.Expect) -> None:
         "a line of a different cell": (json.dumps({**LINE, "cell": "mix/8MiB/256MiB/1t"}), "names the cell"),
         "a line that is no object": ("[]", "is no object"),
         "a line without the group work": (json.dumps({**LINE, "work": None}), "the part work is no object"),
+        "a line with a group of a different suite": (
+            json.dumps({**LINE, "code": {"instructions": 300}}),
+            "holds the part code, and the suite alloc has no such group",
+        ),
         "a negative value": (json.dumps({**LINE, "work": {"faults": -1}}), "finite number of 0 or more"),
         "a value that is no number": (json.dumps({**LINE, "work": {"faults": "3"}}), "finite number of 0 or more"),
         "a value that is a truth value": (json.dumps({**LINE, "work": {"faults": True}}), "finite number of 0 or more"),
@@ -120,7 +124,7 @@ def suite_cases(expect: testing.Expect) -> None:
         found == {"work.call-instructions": 9.5, "code.instructions": 300},
     )
     message = refusal_of(lambda: cells.parse_line(json.dumps(door), CELL, SUITE))
-    expect("a line of a different suite is refused", "the part memory is no object" in message)
+    expect("a line of a different suite is refused", "the suite alloc has no such group" in message)
     with tempfile.TemporaryDirectory() as scratch:
         build = Path(scratch)
         for suite in cells.SUITES:
