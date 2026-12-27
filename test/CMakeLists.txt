@@ -6223,20 +6223,36 @@ if(NOT "${TORCH_DIR}" STREQUAL "")
     if(_vessel_stem STREQUAL "test_default_tunables")
       set(_vessel_heap "")
     endif()
-    crucible_script_test(NAME vessel_${_vessel_stem}
-      COMMAND ${CRUCIBLE_VESSEL_PYTHON} -E -B ${_vessel_test}
-      WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/vessel/torch ${_vessel_heap})
-    set_tests_properties(vessel_${_vessel_stem} PROPERTIES LABELS vessel TIMEOUT 1800
-      ENVIRONMENT "CRUCIBLE_BUILD_DIR=${CMAKE_BINARY_DIR}")
-    if(_vessel_blocker)
-      set_tests_properties(vessel_${_vessel_stem} PROPERTIES DISABLED TRUE)
+    # One launcher answers each traced read of its test in sequence.  Each case of test_region_follow starts Crucible,
+    # which reads the files of /sys for each CPU of the host.  So this test runs in parts, each with its launcher.
+    set(_vessel_words "NO_WORDS")
+    if(_vessel_stem STREQUAL "test_region_follow")
+      set(_vessel_words 0/4 1/4 2/4 3/4)
     endif()
+    foreach(_vessel_part IN LISTS _vessel_words)
+      set(_vessel_name vessel_${_vessel_stem})
+      set(_vessel_command ${CRUCIBLE_VESSEL_PYTHON} -E -B ${_vessel_test})
+      if(NOT _vessel_part STREQUAL "NO_WORDS")
+        string(REGEX REPLACE "/.*" "" _vessel_index "${_vessel_part}")
+        string(APPEND _vessel_name "_${_vessel_index}")
+        list(APPEND _vessel_command --part ${_vessel_part})
+      endif()
+      crucible_script_test(NAME ${_vessel_name}
+        COMMAND ${_vessel_command}
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/vessel/torch ${_vessel_heap})
+      set_tests_properties(${_vessel_name} PROPERTIES LABELS vessel TIMEOUT 1800
+        ENVIRONMENT "CRUCIBLE_BUILD_DIR=${CMAKE_BINARY_DIR}")
+      if(_vessel_blocker)
+        set_tests_properties(${_vessel_name} PROPERTIES DISABLED TRUE)
+      endif()
+    endforeach()
   endforeach()
   # The count is CHILDREN_AT_ONCE of vessel/torch/child_runner.py, which runs
   # each case of these tests in a child.
   set_tests_properties(vessel_test_abi_version vessel_test_evaluation_loops vessel_test_model_plans
-    vessel_test_record_gate vessel_test_record_tensor_kinds vessel_test_region_follow vessel_test_region_replay
-    vessel_test_switched_reads vessel_test_watched_globals vessel_test_wrapped_models PROPERTIES PROCESSORS 16)
+    vessel_test_record_gate vessel_test_record_tensor_kinds vessel_test_region_follow_0 vessel_test_region_follow_1
+    vessel_test_region_follow_2 vessel_test_region_follow_3 vessel_test_region_replay vessel_test_switched_reads
+    vessel_test_watched_globals vessel_test_wrapped_models PROPERTIES PROCESSORS 16)
   if(_vessel_blocker)
     message(STATUS "vessel tests: ${_vessel_blocker}, so each vessel test is registered as disabled")
   endif()

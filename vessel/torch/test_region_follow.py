@@ -183,6 +183,7 @@ order.
 
 Usage:
     python test_region_follow.py
+    python test_region_follow.py --part K/N    each case whose position modulo N is K
 
 Exit 0 when each check passes, 1 otherwise.
 """
@@ -1798,7 +1799,7 @@ CASES = {
 def main() -> int:
     """Run each case in a child of its own and report, in the order of the cases."""
     return judge_children("test_region_follow", ((name, code, (*markers, "the child ended"))
-                                                 for name, (code, markers) in CASES.items()))
+                                                 for name, (code, markers) in CASES.items()), sys.argv[1:])
 
 
 if __name__ == "__main__":

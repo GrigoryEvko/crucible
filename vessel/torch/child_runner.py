@@ -75,17 +75,37 @@ def problems_of_child(name: str, child: subprocess.CompletedProcess[str] | None,
     return problems
 
 
-def judge_children(test: str, cases: Iterable[tuple[str, str, Sequence[str]]]) -> int:
+def positions_of(count: int, words: Sequence[str]) -> range:
+    """Give the positions of the cases that the words of a command line select among COUNT cases.
+
+    With no word, they are all positions.  With `--part K/N`, they are the positions whose remainder modulo N is K, so
+    each case is in one part, and test/CMakeLists.txt runs each part as a test.
+
+    Raises:
+        SystemExit: If the words are no part, or if a part has no case
+    """
+    if not words:
+        return range(count)
+    index, _, parts = words[-1].partition("/")
+    is_part = len(words) == 2 and words[0] == "--part" and index.isdecimal() and parts.isdecimal()
+    if not is_part or not int(index) < int(parts) <= count:
+        sys.exit(f"the words are {list(words)}, and the test takes --part K/N with 0 <= K < N <= {count}")
+    return range(int(index), count, int(parts))
+
+
+def judge_children(test: str, cases: Iterable[tuple[str, str, Sequence[str]]], words: Sequence[str] = ()) -> int:
     """Run the child of each case, print each problem in the order of the cases, and give the exit code of the test.
 
     Args:
         test: The name of the test, for its last line
         cases: The name, the code and the markers of each case
+        words: The words of the command line, which can select a part of the cases (positions_of)
 
     Returns:
         0 when no child has a problem, else 1
     """
-    listed = list(cases)
+    known = list(cases)
+    listed = [known[position] for position in positions_of(len(known), words)]
     children = run_children(words_of_code(code) for _, code, _ in listed)
     problems = [line for (name, _, markers), child in zip(listed, children, strict=True)
                 for line in problems_of_child(name, child, markers)]
@@ -93,5 +113,6 @@ def judge_children(test: str, cases: Iterable[tuple[str, str, Sequence[str]]]) -
         print(f"  FAIL: {line}")
     if problems:
         return 1
-    print(f"{test}: each check passed")
+    print(f"{test}: each check passed" if len(listed) == len(known) else
+          f"{test}: each check of the {len(listed)} cases of the part {words[-1]} passed")
     return 0

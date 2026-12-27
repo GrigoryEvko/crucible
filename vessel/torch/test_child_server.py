@@ -9,6 +9,7 @@
     others       no child sees the state of another one, and the results keep the order of the commands
     time         a child that does not end in its time gives no result, and the others give theirs
     server       a server with more than one thread forks nothing and ends with an error
+    parts        the parts of a test hold each case one time, and words that select no part end the test
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 
-from child_runner import CHILDREN_AT_ONCE, VESSEL_DIRECTORY, run_children, words_of_code
+from child_runner import CHILDREN_AT_ONCE, VESSEL_DIRECTORY, positions_of, run_children, words_of_code
 
 WORDS = "import sys\nprint(__name__, sys.argv, repr(sys.path[0]), sys.modules['__main__'].__dict__ is globals())"
 
@@ -113,9 +114,25 @@ def problems_of_server() -> list[str]:
     return [] if is_right else [f"a server with four threads gives {server}"]
 
 
+def problems_of_parts() -> list[str]:
+    """Compare the positions of all parts with those of a run with no part, and give some wrong words."""
+    problems: list[str] = []
+    for count, parts in ((130, 4), (5, 5), (1, 1)):
+        held = [position for part in range(parts) for position in positions_of(count, ("--part", f"{part}/{parts}"))]
+        if sorted(held) != list(positions_of(count, ())) or len(held) != count:
+            problems.append(f"the {parts} parts of {count} cases hold {held}")
+    for words in (("--part",), ("--part", "4/4"), ("--part", "0/6"), ("--part", "1"), ("0/4",), ("--other", "0/4")):
+        try:
+            problems.append(f"the words {words} select {positions_of(5, words)}")
+        except SystemExit:
+            pass
+    return problems
+
+
 def main() -> int:
     """Run each check and report."""
-    problems = [*problems_of_results(), *problems_of_script(), *problems_of_time(), *problems_of_server()]
+    problems = [*problems_of_results(), *problems_of_script(), *problems_of_time(), *problems_of_server(),
+                *problems_of_parts()]
     for line in problems:
         print(f"  FAIL: {line}")
     if problems:
