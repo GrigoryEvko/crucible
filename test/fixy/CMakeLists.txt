@@ -1212,6 +1212,15 @@ fixy_neg_compile_test(neg_fn_role_refined_not_a_role
 fixy_neg_compile_test(neg_fn_default_copy_binding
   "use of deleted function .fixy::fn<Type, Atoms>::fn\\(\\) requires ! fixy::fn<Type, Atoms ...>::admits_default \\[with Type = int; Atoms = \\{fixy::atom::copy\\}\\]."
   "a default binding would hold Type\\{\\}, which no mint admitted")
+# Bytes hold a payload and no proof, so no bit copy builds a binding that
+# states a predicate: one fixture for the linear grade, one for a grade that
+# copies and carries no linear mark.
+fixy_neg_compile_test(neg_fn_refined_bit_cast
+  "no matching function for call to .bit_cast<fixy::fn<int, fixy::atom::refined_with<fixy::IsPositive> > >\\(int\\)."
+  "required for the satisfaction of .(BitValid|DecodableFrom)<")
+fixy_neg_compile_test(neg_fn_refined_copy_bit_cast
+  "no matching function for call to .bit_cast<fixy::fn<int, fixy::atom::refined_with<fixy::IsPositive>, fixy::atom::copy> >\\(int\\)."
+  "required for the satisfaction of .(BitValid|DecodableFrom)<")
 
 # ── The gate fixtures and the generated TU ────────────────────────────
 #

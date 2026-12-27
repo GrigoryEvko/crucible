@@ -27,6 +27,7 @@
 #include <fixy/Reject.h>
 #include <fixy/Tags.h>
 #include <fixy/atoms/Syscall.h>
+#include <foundation/ByteSeal.h>
 #include <foundation/Platform.h>
 #include <foundation/core/BuildText.h>
 #include <foundation/core/Fatal.h>
@@ -257,10 +258,14 @@ inline constexpr bool admits_copy_v =
     std::is_same_v<Grade, ::fixy::atom::copy> || std::is_same_v<Grade, ::fixy::atom::ghost>
     || std::is_same_v<Grade, ::fixy::atom::borrow>;
 
+// What a binding holds in place of a seal when its payload does not copy as
+// bytes, because then the binding does not copy as bytes either.
+struct payload_is_no_bytes final {};
+
 }  // namespace detail::usage
 
 template <class Type, class... Atoms>
-class fn {
+class[[= ::foundation::lifetime::no_start_over_bytes{}]] fn {
     // Tier 0 comes first because the compiler processes the class body
     // in order, so this message reaches the reader before any later
     // tier can fire on the sentinel type.
@@ -460,7 +465,17 @@ private:
         mint_fn_for(Proof) noexcept(std::is_nothrow_move_constructible_v<detail::refinement::proved_payload_t<Proof>>)
             -> Role<detail::refinement::proved_payload_t<Proof>>;
 
+    // Bytes hold a payload and none of the facts that a mint asks for, so no
+    // byte route builds a binding.  The annotation of the class refuses the
+    // doors of the base, and the seal refuses std::bit_cast.  A payload that
+    // does not copy as bytes refuses it for the binding too.  A seal beside
+    // such a payload would add nothing, and next to a second seal inside the
+    // payload it would need a byte of its own (foundation/ByteSeal.h).
+    using seal_type_ = std::conditional_t<std::is_trivially_copyable_v<held_>, ::foundation::lifetime::byte_seal,
+                                          detail::usage::payload_is_no_bytes>;
+
     held_ value_{};
+    [[no_unique_address]] seal_type_ seal_{};
 };
 
 template <class T>
