@@ -76,7 +76,8 @@ constexpr std::uint64_t kDigestBasis = 0xCBF29CE484222325u;
 
 // The counts of the cases, for the pass line, and the digests of the
 // results: of the oracle, of the forms in doubles of this unit, of the wide
-// unit and of the baseline unit.
+// unit and of the baseline unit.  runs_wide_unit tells if each case also runs
+// the instruction of the wide unit.
 struct Counts {
     std::size_t cases = 0;
     std::size_t fused = 0;
@@ -85,6 +86,7 @@ struct Counts {
     std::uint64_t doubles_digest = kDigestBasis;
     std::uint64_t fused_digest = kDigestBasis;
     std::uint64_t exact_digest = kDigestBasis;
+    bool runs_wide_unit = false;
 };
 
 // Folds the bits of one result into a digest, one word of FNV-1a for each
@@ -140,7 +142,7 @@ void check_case(T left, T right, T addend, Counts& counts) noexcept {
     }
     CRUCIBLE_TEST_ASSERT(kTest, agree(in_doubles, expected));
     fold_result(counts.doubles_digest, in_doubles);
-    if (::crucible::test::is_wide_unit_fused() && can_run_wide_unit()) {
+    if (counts.runs_wide_unit) {
         T const fused = ::crucible::test::fma_of_wide_unit(left, right, addend);
         CRUCIBLE_TEST_ASSERT(kTest, agree(fused, expected));
         ++counts.fused;
@@ -457,8 +459,10 @@ int main() {
     // runs the exact form there and fails here.
     CRUCIBLE_TEST_ASSERT(kTest, ::crucible::test::is_baseline_unit_unfused());
 #endif
-    Counts float_counts{};
-    Counts double_counts{};
+    // Each read of the features of the host leaves a virtual machine, so the test reads them one time.
+    bool const runs_wide_unit = ::crucible::test::is_wide_unit_fused() && can_run_wide_unit();
+    Counts float_counts{.runs_wide_unit = runs_wide_unit};
+    Counts double_counts{.runs_wide_unit = runs_wide_unit};
     test_fixed_cases<float>(float_counts);
     test_fixed_cases<double>(double_counts);
     test_pair_limits(double_counts);
