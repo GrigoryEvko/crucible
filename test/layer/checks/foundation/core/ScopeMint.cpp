@@ -2,6 +2,7 @@
 
 #include <foundation/core/ScopeMint.h>
 
+#include <meta>
 #include <type_traits>
 
 namespace foundation::core {
@@ -68,12 +69,81 @@ consteval bool reads_scope_brands() {
     static_assert(LeavesScope<LocalOfOther, Scope>);
     return true;
 }
+
 consteval bool reads_two_scope_brands() {
     using FirstScope = CRUCIBLE_SCOPE_BRAND;
     using SecondScope = CRUCIBLE_SCOPE_BRAND;
     return reads_scope_brands<FirstScope, SecondScope>();
 }
 static_assert(reads_two_scope_brands());
+
+// Classes whose name shows a type in a place that is no type argument of the class.
+template <class Value>
+struct Table {
+    struct Row {
+        Value value{};
+    };
+    template <class Column>
+    struct Cell {
+        Column column{};
+    };
+    enum class Mark : unsigned char {
+        first
+    };
+};
+template <std::meta::info Type>
+struct Reflected {
+    typename[:Type:] value;
+};
+template <std::meta::info Type>
+struct Position {
+    int raw = 0;
+};
+template <auto Make>
+struct Made {
+    decltype(Make()) value;
+};
+template <template <class> class Family>
+struct Applied {
+    Family<int> value{};
+};
+template <auto Count, class Value>
+struct Counted {
+    Value value{};
+};
+
+// The gate reads each of these places, and the same class with a value of a different
+// scope leaves the scope.  The gate with no brand, which the doors that hide a type
+// ask, gives the same answer.  The fixtures neg_core_bump_arena_scope_gives_a_* hold
+// the unions.  An enumerator holds a number.
+template <class Held, class Clear, class Scope>
+inline constexpr bool is_refused_v =
+    !LeavesScope<Held, Scope> && LeavesScope<Clear, Scope> && holds_scope_brand_(^^Held);
+template <class Scope, class Other>
+consteval bool reads_each_place_of_a_name() {
+    using Held = Holder<Scope>;
+    using Clear = Holder<Other>;
+    using HeldTable = Table<Held>;
+    using ClearTable = Table<Clear>;
+    static_assert(is_refused_v<typename HeldTable::Row, typename ClearTable::Row, Scope>);
+    static_assert(is_refused_v<typename HeldTable::template Cell<int>, typename ClearTable::template Cell<int>, Scope>);
+    static_assert(is_refused_v<Reflected<^^Held>, Reflected<^^Clear>, Scope>);
+    static_assert(is_refused_v<Position<^^Scope>, Position<^^Other>, Scope>);
+    static_assert(is_refused_v<Made<[] -> Held { return {}; }>, Made<[] -> Clear { return {}; }>, Scope>);
+    static_assert(is_refused_v<Applied<HeldTable::template Cell>, Applied<ClearTable::template Cell>, Scope>);
+    static_assert(is_refused_v<Counted<4, Held>, Counted<4, Clear>, Scope>);
+    static_assert(LeavesScope<typename HeldTable::Mark, Scope>);
+    return true;
+}
+consteval bool reads_each_place_of_two_scopes() {
+    using FirstScope = CRUCIBLE_SCOPE_BRAND;
+    using SecondScope = CRUCIBLE_SCOPE_BRAND;
+    return reads_each_place_of_a_name<FirstScope, SecondScope>();
+}
+static_assert(reads_each_place_of_two_scopes());
+
+// A class whose name shows no type leaves each scope with no walk.
+static_assert(shows_no_type_(^^NamedBrand) && !shows_no_type_(^^Holder<int>) && !shows_no_type_(^^Table<int>::Row));
 
 // The gate of the mint admits a body whose result holds no value of the
 // brand, and refuses a result that holds it and a body that can throw.  The

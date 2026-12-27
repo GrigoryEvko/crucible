@@ -42,21 +42,31 @@
 //     through scope_result_t of that brand.
 //
 // Gate
-//     LeavesScope walks the type of the result.  The walk reads the template
-//     arguments of each class at each depth, the captures of a closure, and
-//     the bases and the members of a complete local class.  So a closure that
-//     captures an index of the brand, and a local class with a field of the
-//     brand, do not leave the scope.  A class of a namespace cannot name a
-//     scope brand in a member, because only the body of a scope mint can name
-//     its brand, so the walk reads no member of such a class.  A value that a
-//     type erases, such as a function object that captures an index, holds no
-//     brand in its type, and the erase doors refuse a scope brand
-//     (HoldsNoScopeBrand of foundation/core/CallRef.h, and rule 4 of
-//     foundation/Closure.h for the body of a thread that no frame joins).
+//     LeavesScope walks the type of the result.  Only the body of a scope mint
+//     can name its brand, so a class outside the body holds a value of the
+//     brand only when its name shows the brand.  The walk reads, at each depth:
+//       - the template arguments of a class or of a union, and those of each
+//         class that encloses it.  So a row of a table of the brand does not
+//         leave the scope.  A member template that stands as an argument gives
+//         the class that it is a member of
+//       - the captures of a closure, and the bases and the members of a complete
+//         local class
+//       - the bases and the members of a class with a value argument that is no
+//         number and no enumerator.  A reflection, or a callable that gives a
+//         value, can stand for the type of a member, and no argument then names
+//         that type
+//     A class of a namespace with none of these cannot name the brand, so the
+//     walk reads no member of it.  An enumerator holds a number, so an
+//     enumeration leaves each scope.  A value that a type erases, such as a
+//     function object that captures an index, holds no brand in its type, and
+//     the erase doors refuse a scope brand (HoldsNoScopeBrand of
+//     foundation/core/CallRef.h, and rule 4 of foundation/Closure.h for the body
+//     of a thread that no frame joins).
 
 #include <foundation/Brand.h>
 #include <foundation/core/TypeParts.h>
 #include <foundation/core/TypeWalk.h>
+#include <foundation/reflect/ConstevalList.h>
 #include <foundation/reflect/TypeComponents.h>
 
 #include <meta>
@@ -90,24 +100,60 @@ namespace detail {
     return false;
 }
 
+// True when the name of the class shows no type: a class that is no
+// specialization, in a namespace or in classes that are none either.
+// Complexity: linear in the classes that enclose the class.
+[[nodiscard]] consteval bool shows_no_type_(std::meta::info type) {
+    std::meta::info scope = type;
+    while (std::meta::is_type(scope)) {
+        if (std::meta::has_template_arguments(scope)) return false;
+        scope = std::meta::parent_of(scope);
+    }
+    return std::meta::is_namespace(scope);
+}
+
+// Lists the core of each type that the name of the class shows (gate): the type
+// arguments, the types of the value arguments, the type that a reflection names,
+// and the class of a member template, each of the class and of each class that
+// encloses it.  True when a value argument is no number and no enumerator, so it
+// can stand for a type that the name does not show.  Complexity: the template
+// arguments of the class and of the classes that enclose it.
+[[nodiscard]] consteval bool list_shown_cores_(TypeWalk& walk, std::meta::info type, WalkRegion region) {
+    bool can_hide_type = false;
+    for (std::meta::info scope = type; std::meta::is_type(scope); scope = std::meta::parent_of(scope)) {
+        if (!std::meta::has_template_arguments(scope)) continue;
+        for (std::meta::info const argument : ::foundation::reflect::read_template_arguments(scope)) {
+            std::meta::info shown = argument;
+            if (std::meta::is_template(argument)) {
+                shown = std::meta::parent_of(argument);
+            } else if (!std::meta::is_type(argument)) {
+                shown = std::meta::dealias(std::meta::remove_cvref(std::meta::type_of(argument)));
+                can_hide_type =
+                    can_hide_type || !(std::meta::is_arithmetic_type(shown) || std::meta::is_enum_type(shown));
+                if (std::meta::is_reflection_type(shown)) shown = std::meta::extract<std::meta::info>(argument);
+            }
+            if (shown != std::meta::info{} && std::meta::is_type(shown)) {
+                walk.push_named(scope_brand_core_(shown), region);
+            }
+        }
+    }
+    return can_hide_type;
+}
+
 // The predicate "a value of the type holds a scope brand" (scope brand), on
 // the walk engine of foundation/core/TypeWalk.h.  With no brand, a hit is a
 // class with no name that is a scope brand or names one (is_scope_brand_ of
 // foundation/core/TypeParts.h).  With a brand, a hit is that brand alone.  A
-// class lists the core of each type argument (scope_brand_core_), and a
-// complete local class lists the core of each base and each member, from the
-// one step of foundation/reflect/TypeComponents.h.  The walk names each type,
-// and it asks a class whether it is complete only when it reads the class.  A
-// local class whose state reflection does not show stops the build at the
-// door of the engine.  Complexity: the template arguments of each class, and
-// the members and bases of each local class.
+// class lists each type that its name shows (list_shown_cores_).  A complete
+// local class, and a complete class whose name can hide a type, list the core of
+// each base and each member, from the one step of
+// foundation/reflect/TypeComponents.h.  The walk names each type, and it asks a
+// class whether it is complete only when it reads the class.  A local class
+// whose state reflection does not show stops the build at the door of the
+// engine.  Complexity: the template arguments of each class, and the members and
+// bases of each class that the walk reads.
 struct HoldsScopeBrand {
     std::meta::info brand{};
-
-    // Lists the core of the type in the region.
-    static consteval void push_core_(TypeWalk& walk, std::meta::info type, WalkRegion region) {
-        walk.push_named(scope_brand_core_(type), region);
-    }
 
     // True when the class is a hit of this predicate.
     [[nodiscard]] consteval bool is_hit_(std::meta::info type) const {
@@ -116,18 +162,14 @@ struct HoldsScopeBrand {
     }
 
     [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) const {
-        namespace refl = ::foundation::reflect;
         std::meta::info const type = scope_brand_core_(node.type);
-        if (!std::meta::is_class_type(type)) return false;
+        if (!is_class_or_union_(type)) return false;
         if (is_hit_(type)) return true;
-        if (std::meta::has_template_arguments(type)) {
-            for (refl::TypeNode const& argument : refl::argument_components_of(refl::TypeNode{type, false})) {
-                if (!argument.is_value_argument) push_core_(walk, argument.type, node.region);
-            }
-        }
-        if (!std::meta::is_complete_type(type) || !is_local_class_(type)) return false;
-        for (refl::TypeNode const& part : walk.direct_parts(WalkNode{type, std::meta::info{}, node.region, true})) {
-            push_core_(walk, part.type, node.region);
+        bool const reads_members = list_shown_cores_(walk, type, node.region) || is_local_class_(type);
+        if (!reads_members || !std::meta::is_complete_type(type)) return false;
+        for (::foundation::reflect::TypeNode const& part :
+             walk.direct_parts(WalkNode{type, std::meta::info{}, node.region, true})) {
+            walk.push_named(scope_brand_core_(part.type), node.region);
         }
         return false;
     }
@@ -146,22 +188,18 @@ struct HoldsScopeBrand {
 // True when a value of the type holds no value of the brand (gate).  A brand
 // is new at each call site, so no kept answer serves it, and the walk runs
 // with no kept answer, as names_brand of foundation/core/Choice.h does.  A
-// type that is no class, and a class with no template argument that no
-// function defines, need no walk.  The function is not a template, so no unit
-// can specialize it and change what a gate admits, and the quarantine plugin
-// reads one body.  Complexity: linear in the distinct types that the walk
-// reaches, at compile time only.
+// type that is no class and no union, and a class whose name shows no type,
+// need no walk.  The function is not a template, so no unit can specialize it
+// and change what a gate admits, and the quarantine plugin reads one body.
+// Complexity: linear in the distinct types that the walk reaches, at compile
+// time only.
 [[nodiscard]] consteval bool leaves_scope_(std::meta::info type, std::meta::info brand) {
     std::meta::info const bare_brand = scope_brand_core_(brand);
     std::meta::info const core = scope_brand_core_(type);
-    // The root step of HoldsScopeBrand, with no walk: a type that is no class
-    // holds no brand, and a class with no template argument that no function
-    // defines lists no part.
-    if (!std::meta::is_class_type(core)) return true;
+    // The root step of HoldsScopeBrand, with no walk: these types list no part.
+    if (!is_class_or_union_(core)) return true;
     if (core == bare_brand) return false;
-    if (!std::meta::has_template_arguments(core) && !(std::meta::is_complete_type(core) && is_local_class_(core))) {
-        return true;
-    }
+    if (shows_no_type_(core)) return true;
     WalkNode const root{::foundation::reflect::bare_type(type), std::meta::info{}, WalkRegion::first, false};
     return !::foundation::core::detail::run_walk_from_(HoldsScopeBrand{bare_brand}, root);
 }

@@ -5336,6 +5336,25 @@ foundation_neg_compile_test(neg_core_bump_arena_ref_of_dead_arena
 foundation_neg_compile_test(neg_core_bump_arena_scope_gives_ref
   "use of deleted function .void foundation::core::with_bump_arena\\(Marker, ArenaBlockSize, Body&&\\)"
   "the end of the scope of with_bump_arena ends the arena, so the result of the body holds no reference")
+# Each of these results holds a loan of the arena, and its type names the loan in a
+# place that is no type argument of a class: an argument of a union, a union of a local
+# class, an argument of a class that encloses the class, a reflection, and a callable
+# that gives the loan.
+foundation_neg_compile_test(neg_core_bump_arena_scope_gives_a_union_of_a_loan
+  "use of deleted function .void foundation::core::with_bump_arena\\(Marker, ArenaBlockSize, Body&&\\)"
+  "it names no brand of the arena: give a plain value, or a Ref of the arena of an outer scope")
+foundation_neg_compile_test(neg_core_bump_arena_scope_gives_a_local_class_with_a_union
+  "use of deleted function .void foundation::core::with_bump_arena\\(Marker, ArenaBlockSize, Body&&\\)"
+  "it names no brand of the arena: give a plain value, or a Ref of the arena of an outer scope")
+foundation_neg_compile_test(neg_core_bump_arena_scope_gives_a_row_of_a_table
+  "use of deleted function .void foundation::core::with_bump_arena\\(Marker, ArenaBlockSize, Body&&\\)"
+  "it names no brand of the arena: give a plain value, or a Ref of the arena of an outer scope")
+foundation_neg_compile_test(neg_core_bump_arena_scope_gives_a_loan_by_reflection
+  "use of deleted function .void foundation::core::with_bump_arena\\(Marker, ArenaBlockSize, Body&&\\)"
+  "it names no brand of the arena: give a plain value, or a Ref of the arena of an outer scope")
+foundation_neg_compile_test(neg_core_bump_arena_scope_gives_a_loan_by_callable
+  "use of deleted function .void foundation::core::with_bump_arena\\(Marker, ArenaBlockSize, Body&&\\)"
+  "it names no brand of the arena: give a plain value, or a Ref of the arena of an outer scope")
 # A loan of an outer call leaves the scope of an arena and the frame of an owner.  A
 # loan of the inner call, a Ref of a local object and a Ref of an element of a local
 # array do not, also when they name the outer call in a brand_type or in an argument.
