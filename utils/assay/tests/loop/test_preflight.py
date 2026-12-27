@@ -288,7 +288,12 @@ def stop_cases(expect: testing.Expect) -> None:
             run, child = pid_in(work / "run.pid"), pid_in(root / "build" / "deep.pid")
             try:
                 os.kill(running.pid, number)
-                has_ended = run != 0 and child != 0 and testing.is_gone(child, STOP_LIMIT_S) and testing.is_gone(run)
+                has_ended = (
+                    run != 0
+                    and child != 0
+                    and testing.is_gone(child, STOP_LIMIT_S)
+                    and testing.is_gone(run, STOP_LIMIT_S)
+                )
                 status = running.wait().exit
             finally:
                 # A run that the signal did not reach stops on SIGINT, with each process of its steps.
