@@ -306,7 +306,9 @@ CPU limit of a test
     ctest bounds a hang (the hang guard of assay.loop.gate).  A program of
     the build gets no limit, because a test that waits for a different
     thread in a loop runs more instructions on a busy host (the measured
-    rules).  On a GitHub runner the meter sets no limit.
+    rules).  The option --cpu-limit SECONDS gives one to a program that
+    waits for no other thread, such as a test of the model checker.  On a
+    GitHub runner the meter sets no limit.
 
 Version
     The version of a test is a digest of the words of its command and of the
@@ -464,7 +466,17 @@ SEARCH_PATH = "PATH"
 # The options before the command, each with one value, the one value of --trace (the read set), the one value of
 # --tmpdir (the scratch of a test), the one value of --heap (the heap of a test), and the one value of --far (the second
 # host).
-OPTIONS = ("--build-dir", "--name", "--emulator-words", "--far", "--heap", "--tmpdir", "--trace", "--x86-level")
+OPTIONS = (
+    "--build-dir",
+    "--cpu-limit",
+    "--name",
+    "--emulator-words",
+    "--far",
+    "--heap",
+    "--tmpdir",
+    "--trace",
+    "--x86-level",
+)
 TRACE_NEVER = "never"
 TMPDIR_KEEP = "keep"
 HEAP_KEPT = "kept"
@@ -487,8 +499,9 @@ GUARD_MASTER = "utils/bin/guard"
 MASTERS = (GUARD_MASTER, MASTER, "utils/bin/setup")
 PACKAGE = "assay"
 USAGE = (
-    "usage: loop test-step [--build-dir BUILD] [--name NAME] [--emulator-words N] [--far never] [--heap kept] "
-    "[--tmpdir keep] [--trace never] [--x86-level LEVEL[,LEVEL]...] [EMULATOR [EMULATOR_ARG]...] PROGRAM [ARG]... | "
+    "usage: loop test-step [--build-dir BUILD] [--cpu-limit SECONDS] [--name NAME] [--emulator-words N] [--far never] "
+    "[--heap kept] [--tmpdir keep] [--trace never] [--x86-level LEVEL[,LEVEL]...] [EMULATOR [EMULATOR_ARG]...] "
+    "PROGRAM [ARG]... | "
     "guard selftest tests.loop.test_teststep"
 )
 # The characters of a test name: the characters of a writer key of utils/assay/core/report.py, which the test of this
@@ -805,11 +818,12 @@ def is_test_name(name: str) -> bool:
 class Options:
     """The options of the command line: each one is None when the command line does not give it."""
 
-    __slots__ = ("build_dir", "emulator_words", "far", "heap", "name", "tmpdir", "trace", "x86_level")
+    __slots__ = ("build_dir", "cpu_limit", "emulator_words", "far", "heap", "name", "tmpdir", "trace", "x86_level")
 
     def __init__(self) -> None:
         """Start with no option."""
         self.build_dir: str | None = None
+        self.cpu_limit: str | None = None
         self.name: str | None = None
         self.emulator_words: str | None = None
         self.far: str | None = None
@@ -875,6 +889,23 @@ def program_index(options: Options, command: Sequence[str]) -> int | None:
     if not (count.isascii() and count.isdigit()) or int(count) >= len(command):
         return None
     return int(count)
+
+
+def cpu_limit_of(options: Options, is_built: bool) -> int | None:
+    """Return the CPU limit of each process of a test in seconds, or None for a test with no limit (the CPU limit of a test).
+
+    Args:
+        options: The options of the launcher.  The value of --cpu-limit is a count (is_cpu_limit())
+        is_built: True when the program of the test is a file of the build
+    """
+    if options.cpu_limit is not None:
+        return int(options.cpu_limit)
+    return None if is_built else TEST_CPU_LIMIT_S
+
+
+def is_cpu_limit(value: str | None) -> bool:
+    """Tell if a value of --cpu-limit is a positive count of seconds, or if the command line gives none."""
+    return value is None or (value.isascii() and value.isdigit() and int(value) > 0)
 
 
 def launched_program(command: list[str]) -> str | None:
@@ -1241,8 +1272,8 @@ def main(argv: list[str]) -> int:
     """Run the test of the command line, and end as it ended.
 
     Args:
-        argv: [--build-dir BUILD] [--name NAME] [--emulator-words N] [--far never] [--heap kept] [--tmpdir keep]
-            [--trace never] [--x86-level LEVELS] [EMULATOR...] PROGRAM [ARG]...
+        argv: [--build-dir BUILD] [--cpu-limit SECONDS] [--name NAME] [--emulator-words N] [--far never] [--heap kept]
+            [--tmpdir keep] [--trace never] [--x86-level LEVELS] [EMULATOR...] PROGRAM [ARG]...
 
     Returns:
         2 on a usage error.  Else the function ends the process as the test ended
@@ -1254,9 +1285,11 @@ def main(argv: list[str]) -> int:
     given = {} if parsed is None else {option: getattr(parsed[0], option_field(option)) for option in ONLY_VALUES}
     wrong = next((option for option, value in given.items() if value not in (None, ONLY_VALUES[option])), "")
     # The condition stays in the if, so the checker of the types reads parsed and program_at as set after it.
-    if parsed is None or program_at is None or not is_test_name(name) or wrong:
+    if parsed is None or program_at is None or not is_test_name(name) or wrong or not is_cpu_limit(parsed[0].cpu_limit):
         if parsed is None:
             problem = ""
+        elif not is_cpu_limit(parsed[0].cpu_limit):
+            problem = f"--cpu-limit {parsed[0].cpu_limit!r} is not a positive count of seconds.  "
         elif program_at is None:
             problem = (
                 f"--emulator-words {parsed[0].emulator_words!r} is not a count of the words of the emulator "
@@ -1336,7 +1369,7 @@ def main(argv: list[str]) -> int:
             cost_meter.end_like(reply.exit_code)
     if plan is not None:
         os.environ[TRACED_ENV] = "1"
-    cpu_limit_s = None if is_built else TEST_CPU_LIMIT_S
+    cpu_limit_s = cpu_limit_of(options, is_built)
     started_ns = time.time_ns()
     # The test gets a temporary directory of its own as TMPDIR, and the launcher removes its tree after the test, so a
     # test that a signal or the timeout ended leaves nothing.  A launcher that a signal ended leaves its directory, and

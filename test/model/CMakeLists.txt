@@ -63,8 +63,11 @@ foreach(_name IN LISTS _model_base_names)
 endforeach()
 
 # One test of the model checker.  The limit of ten seconds is a part of the design:
-# a test takes sizes whose search ends in that time.  Each further argument is the name
-# of a part of the program, which runs as the test NAME_PART (is_part_run of Litmus.h).
+# a test takes sizes whose search ends in that time.  It is a limit of CPU time (the CPU
+# limit of a test of utils/assay/loop/teststep.py), because a busy host makes a search
+# slower and not longer.  A search runs its threads as fibers of one thread, so a program
+# that does not end comes to the limit too.  Each further argument is the name of a part
+# of the program, which runs as the test NAME_PART (is_part_run of Litmus.h).
 function(model_test name)
   add_executable(${name} ${name}.cpp)
   target_link_libraries(${name} PRIVATE crucible_model_program crucible_model crucible_model_wraps
@@ -73,16 +76,14 @@ function(model_test name)
   # The pause of a spin is a call of the runtime (CRUCIBLE_SPIN_PAUSE of
   # foundation/Platform.h).  No other target has this definition.
   target_compile_definitions(${name} PRIVATE CRUCIBLE_MODEL_CHECK=1)
-  # With this limit, a test has no time for a run on a second host that does
-  # not count (the second host of utils/assay/loop/teststep.py).
   if(CMAKE_TEST_LAUNCHER)
-    set_property(TARGET ${name} APPEND PROPERTY TEST_LAUNCHER --far never)
+    set_property(TARGET ${name} APPEND PROPERTY TEST_LAUNCHER --cpu-limit 10)
   endif()
   add_test(NAME ${name} COMMAND ${name})
-  set_tests_properties(${name} PROPERTIES LABELS "model" TIMEOUT 10)
+  set_tests_properties(${name} PROPERTIES LABELS "model")
   foreach(_part IN LISTS ARGN)
     add_test(NAME ${name}_${_part} COMMAND ${name} ${_part})
-    set_tests_properties(${name}_${_part} PROPERTIES LABELS "model" TIMEOUT 10)
+    set_tests_properties(${name}_${_part} PROPERTIES LABELS "model")
   endforeach()
 endfunction()
 

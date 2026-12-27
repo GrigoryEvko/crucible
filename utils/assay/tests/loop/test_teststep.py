@@ -395,6 +395,33 @@ class Planted:
             f"on a busy host, so it keeps the limit {inherited} of its caller: status {status} {said}",
             status == 0,
         )
+        # With the option, a program of the build has a limit, and one that never ends comes to it.
+        limited = self.plant_test("test_planted_cpu_limit", '#!/bin/sh\ntest "$(ulimit -t)" = 7\n')
+        endless = self.plant_test("test_planted_endless", "#!/bin/sh\nwhile :; do :; done\n")
+        ends = {
+            words: proc.run(
+                proc.Command(
+                    [*self.launcher, "--cpu-limit", *words], timeout_s=proc.TOOL_S, env=self._environment_of({})
+                )
+            )
+            for words in (("7", str(limited)), ("1", str(endless)), ("0", str(limited)), ("ten", str(limited)))
+        }
+        in_limit, past_limit, zero, word = ends.values()
+        expect(
+            f"a program of the build with --cpu-limit 7 runs with that limit: status {in_limit.exit} {in_limit.err}",
+            in_limit.exit == 0,
+        )
+        expect(
+            f"a program that never ends is red at its limit of CPU time, and a line names the limit: status "
+            f"{past_limit.exit} {past_limit.err}",
+            past_limit.exit != 0 and "a limit of 1 s" in past_limit.err,
+        )
+        expect(
+            f"a value of --cpu-limit that is no positive count is a usage error that names the value: {zero.err} {word.err}",
+            zero.exit == word.exit == 2
+            and "--cpu-limit '0' is not a positive count" in zero.err
+            and "--cpu-limit 'ten' is not a positive count" in word.err,
+        )
 
     def launch_emulated(self, words: str, target: Path, *args: str) -> tuple[int, str]:
         """Run the launcher on one planted test behind the planted emulator, as CMake starts a test of a cross build.
