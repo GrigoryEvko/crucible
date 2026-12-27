@@ -164,6 +164,10 @@ A forked group
         function sends SIGKILL to each child that runs.  Then it reaps the
         child and gives its slot back.
 
+    ForkedChild(action) is one such child beside its caller, with the same
+    rules and no slot.  The caller goes on, and end() waits for the child.
+    stop() ends a child whose end nobody needs.
+
 The three starts outside this module
     loop step, loop test-step and loop meter-compiler put a meter in front of
     one compile, one link or one test.  measure() of assay.core.meter starts
@@ -886,6 +890,35 @@ class Forked:
     def __repr__(self) -> str:
         """Show the status and the length of the output."""
         return f"Forked(status={self.status}, output={len(self.output)} bytes)"
+
+
+class ForkedChild:
+    """One action in a forked child that runs beside its caller (a forked group).  The caller calls end() or stop()."""
+
+    __slots__ = ("_output", "_pid", "_pidfd")
+
+    def __init__(self, action: Callable[[], int]) -> None:
+        """Start the child.
+
+        Raises:
+            ValueError: If the process has more than one thread
+            OSError: If the fork, the pidfd or the memory file cannot be made
+        """
+        import sys
+        import threading
+
+        if threading.active_count() > 1:
+            raise ValueError(f"a fork needs a process of one thread, and this process has {threading.active_count()}")
+        self._pid, self._pidfd, self._output = _fork_action(action, sys.stdout, sys.stderr)
+
+    def end(self) -> Forked:
+        """Wait for the end of the child, and return its status and its output."""
+        return _reaped(self._pid, self._pidfd, self._output)
+
+    def stop(self) -> None:
+        """End the child with SIGKILL, and reap it."""
+        os.kill(self._pid, 9)
+        _reaped(self._pid, self._pidfd, self._output)
 
 
 def forked[SlotT](actions: Sequence[Callable[[], int]], slots: SlotPool[SlotT]) -> list[Forked]:

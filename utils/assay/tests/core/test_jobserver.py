@@ -353,6 +353,58 @@ def forked_cases(expect: testing.Expect) -> None:
     expect("with no jobserver, each item also gets a child", os.getpid() not in {pid for _, pid, *_ in done})
 
 
+def beside_cases(expect: testing.Expect) -> None:
+    """Hold Beside: a child on a token of its own, the work in the process with no token or a second thread, and stop()."""
+
+    def fails() -> int:
+        """Write a line, and raise an exception."""
+        print("a line of the child", flush=True)
+        raise ValueError("a planted defect beside the process")
+
+    with (
+        jobserver.serving(2) as server,
+        jobserver.valve(server.path) as opened,
+        jobserver_of_test(server.makeflags),
+    ):
+        first = jobserver.Beside(os.getpid)
+        idle_with_child = opened.idle()
+        second = jobserver.Beside(os.getpid)
+        found = first.result(), second.result()
+        expect(
+            "the first work gets a child on the one token, and with no token the second work runs in the process",
+            found[0] != os.getpid() and found[1] == os.getpid() and (idle_with_child, opened.idle()) == (0, 1),
+        )
+        broken = jobserver.Beside(fails)
+        try:
+            broken.result()
+            problem = ""
+        except jobserver.ChildFailed as error:
+            problem = str(error)
+        expect(
+            "a work that raises is an error with its output, and the token comes back",
+            "a line of the child" in problem and "a planted defect beside" in problem and opened.idle() == 1,
+        )
+        endless = jobserver.Beside(lambda: time.sleep(600))
+        endless.stop()
+        endless.stop()
+        expect("stop() ends a child whose result nobody takes, and the token comes back", opened.idle() == 1)
+        ended = threading.Event()
+        waiting = threading.Thread(target=ended.wait)
+        waiting.start()
+        try:
+            alone = jobserver.Beside(os.getpid).result()
+        finally:
+            ended.set()
+            waiting.join()
+        expect("a process with a second thread does the work itself", alone == os.getpid())
+    with jobserver_of_test(None):
+        status, text = testing.captured(lambda: int(jobserver.Beside(lambda: print("a line") or 7).result()))
+    expect(
+        "with no jobserver the work also gets a child, and its output comes with its result",
+        (status, text) == (7, "a line\n"),
+    )
+
+
 def main(argv: list[str]) -> int:
     """Run each case, and write one line for each."""
     return testing.run(
@@ -368,5 +420,6 @@ def main(argv: list[str]) -> int:
             valve_cases,
             slot_cases,
             forked_cases,
+            beside_cases,
         ),
     )

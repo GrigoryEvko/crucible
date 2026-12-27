@@ -21,6 +21,14 @@ What the reader gives
     root CMakeLists.txt, with no listing of the build.  plant() writes a
     planted database for a test, as rows or as text.
 
+Kept read
+    A read of the database of this tree costs approximately 0.15 s, and a
+    check of the census needs it at nine places.  In a block of kept_read(),
+    entries() keeps its last result with the stat fields of the two files,
+    and it reads them again only after a change.  Outside such a block it
+    keeps nothing, because the result holds tens of megabytes and a server
+    of `loop ahead` lives for a full round.
+
 Compiles of the fixtures
     CMake has no target for a negative fixture, so the file has no object for
     it (cmake/NegativeFixtures.cmake).  The configure writes the fixture list,
@@ -41,6 +49,7 @@ Errors
 Complexity: linear in the size of the file.
 """
 
+import _thread
 import json
 import os
 
@@ -56,6 +65,10 @@ FIXTURE_LIST_NAME = "fixture-list.txt"
 SOURCE_MARK = "\x01"
 OUTPUT_MARK = "\x02"
 WRITER = "CMake writes it at each configure of the build directory, for example `cmake --preset default`"
+
+
+# The stat fields of the two files of a read: a change of a file changes one of them.  None stands for no file.
+type ReadKey = tuple[str, *tuple[tuple[int, int, int] | None, ...]]
 
 
 class CompdbError(Exception):
@@ -120,6 +133,27 @@ class CompileEntry:
         import shlex
 
         return tuple(shlex.split(self.command))
+
+    def words_with(self, prefix: str) -> tuple[str, ...]:
+        """Return each word of the compile command that starts with a prefix, as argv() splits the command.
+
+        A command with no quote needs no split: the word starts after a white space and ends at the next one.
+        Complexity: linear in the length of the command.
+
+        Raises:
+            ValueError: If the command line does not obey the shell quoting rules
+        """
+        if prefix not in self.command:
+            return ()
+        if self.arguments is not None or any(mark in self.command for mark in "'\"\\"):
+            return tuple(word for word in self.argv() if word.startswith(prefix))
+        found: list[str] = []
+        start = self.command.find(prefix)
+        while start >= 0:
+            if start == 0 or self.command[start - 1].isspace():
+                found.append(self.command[start:].split(None, 1)[0])
+            start = self.command.find(prefix, start + 1)
+        return tuple(found)
 
 
 def database_file(build_dir: Path) -> Path:
@@ -250,8 +284,76 @@ def entry_of(row: object, index: int, shown: str) -> CompileEntry:
                         None if output is None else absolute(directory, output, normalize=True), command, words)
 
 
+class KeptRead:
+    """The block in which entries() keeps its last result (the kept read).  A block can stand in another one.
+
+    The lock lets a second thread wait for the read of the first one, in place of a read of its own.
+    """
+
+    __slots__ = ("depth", "last", "lock")
+
+    def __init__(self) -> None:
+        """Start with no open block and no result."""
+        self.lock = _thread.allocate_lock()
+        self.depth = 0
+        self.last: tuple[ReadKey, tuple[CompileEntry, ...]] | None = None
+
+    def __enter__(self) -> None:
+        """Open a block."""
+        with self.lock:
+            self.depth += 1
+
+    def __exit__(self, *_: object) -> None:
+        """Close a block, and drop the result at the end of the outer one."""
+        with self.lock:
+            self.depth -= 1
+            if self.depth == 0:
+                self.last = None
+
+
+_KEPT = KeptRead()
+
+
+def kept_read() -> KeptRead:
+    """Return the context manager of a block in which entries() keeps its last result (the kept read)."""
+    return _KEPT
+
+
+def read_key(build_dir: Path) -> ReadKey:
+    """Return the build directory with the inode, the size and the time of change of each of the two files."""
+    fields: list[tuple[int, int, int] | None] = []
+    for path in (database_file(build_dir), fixture_list(build_dir)):
+        try:
+            info = os.stat(path)
+        except OSError:
+            fields.append(None)
+        else:
+            fields.append((info.st_ino, info.st_size, info.st_ctime_ns))
+    return (os.fspath(build_dir), *fields)
+
+
 def entries(build_dir: Path) -> tuple[CompileEntry, ...]:
     """Return each compile of the database of a build directory in the order of the file, and then of each fixture.
+
+    In a block of kept_read(), a second call for the same files gives the result of the first one.  Complexity: the
+    cost of read_entries(), or two stats for a kept result.
+
+    Raises:
+        MissingDatabase: As read_entries()
+        CompdbError: As read_entries()
+    """
+    if _KEPT.depth == 0:
+        return read_entries(build_dir)
+    with _KEPT.lock:
+        # The key comes before the read, so a change during the read gives a new read at the next call.
+        key = read_key(build_dir)
+        if _KEPT.last is None or _KEPT.last[0] != key:
+            _KEPT.last = (key, read_entries(build_dir))
+        return _KEPT.last[1]
+
+
+def read_entries(build_dir: Path) -> tuple[CompileEntry, ...]:
+    """Read each compile of the database of a build directory in the order of the file, and then of each fixture.
 
     Complexity: linear in the size of the file and of the fixture list.
 

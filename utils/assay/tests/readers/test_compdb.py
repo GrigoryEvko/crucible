@@ -48,6 +48,47 @@ def read_cases(expect: Callable[[str, bool], None], build: Path) -> None:
                for sample in samples))
 
 
+def word_cases(expect: Callable[[str, bool], None]) -> None:
+    """Check words_with(): the words of argv() that start with a prefix, on each path of the split."""
+    samples = ["g++ -Dx=1 -c a.cpp -Dx=2", "-Dx=3\tg++ -DDx=4 --Dx=5", "g++ '-Dx=a b' -c a.cpp", "g++ -c a.cpp",
+               "g++ -Dx=a\\ b -Dx="]
+    entries = [compdb.CompileEntry("/a.cpp", "/", None, sample) for sample in samples]
+    entries.append(compdb.CompileEntry("/a.cpp", "/", None, "g++ '-Dx=a b'", ("g++", "-Dx=a b")))
+    found = [entry.words_with("-Dx=") for entry in entries]
+    expect("words_with() gives the words of argv() with the prefix, and no word that holds it at a later place",
+           found == [tuple(word for word in entry.argv() if word.startswith("-Dx=")) for entry in entries]
+           and found[0] == ("-Dx=1", "-Dx=2") and found[1] == ("-Dx=3",) and found[2] == ("-Dx=a b",))
+
+
+def kept_cases(expect: Callable[[str, bool], None], build: Path) -> None:
+    """Check kept_read(): one read in a block, a new read after a change of each file, and no result after the block."""
+    template, output = "/b/fixture-templates/family.cpp", "family.o"
+    row = {"directory": "/b", "file": template, "output": output, "command": f"g++ -o {output} -c {template}"}
+    listed = compdb.fixture_list(build)
+    listed.unlink(missing_ok=True)
+    compdb.plant(build, [row])
+    expect("two reads outside a block are two results", compdb.entries(build) is not compdb.entries(build))
+    with compdb.kept_read():
+        first = compdb.entries(build)
+        with compdb.kept_read():
+            inner = compdb.entries(build)
+        expect("two reads in a block give one result, also after an inner block",
+               inner is first and compdb.entries(build) is first)
+        listed.write_text(f"{template}\t/r/neg/neg_one.cpp\n", encoding="utf-8")
+        with_list = compdb.entries(build)
+        compdb.plant(build, [row, {**row, "file": "/r/b.cpp"}])
+        with_row = compdb.entries(build)
+        expect("a change of the fixture list and a change of the database each give a new read in the block",
+               (len(first), len(with_list), len(with_row)) == (1, 2, 3))
+        compdb.database_file(build).unlink()
+        expect("a database that goes away in the block is an error",
+               "does not exist" in refused(build, compdb.MissingDatabase))
+        compdb.plant(build, [row])
+        last = compdb.entries(build)
+    expect("the end of the block drops the result", compdb.entries(build) is not last and compdb.entries(build) == last)
+    listed.unlink()
+
+
 def archive_cases(expect: Callable[[str, bool], None], build: Path) -> None:
     """Check root_archives(): the libraries of the root CMakeLists.txt with an archive, and no other file."""
     outputs = ("CMakeFiles/base.dir/src/a.cpp.o", "CMakeFiles/base.dir/src/b.cpp.o", "CMakeFiles/program.dir/c.cpp.o",
@@ -154,6 +195,8 @@ def main(argv: list[str]) -> int:
 
     with tempfile.TemporaryDirectory(prefix="assay-compdb-") as scratch:
         read_cases(expect, Path(scratch))
+        word_cases(expect)
+        kept_cases(expect, Path(scratch))
         archive_cases(expect, Path(scratch))
         fixture_cases(expect, Path(scratch))
         error_cases(expect, Path(scratch))

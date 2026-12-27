@@ -527,8 +527,13 @@ def judge(rule: rule_registry.Rule, context: runner.PluginContext) -> list[check
 
 
 def prepare(context: runner.PluginContext) -> None:
-    """Start the reads of the fixtures that wait for a different program, before the first rule of a run."""
+    """Start the reads of the fixtures in a child, before the first rule of a run."""
     fixtures.context_of(context).start()
+
+
+def finish(context: runner.PluginContext) -> None:
+    """End the child of prepare() when no rule took its answer."""
+    fixtures.context_of(context).stop()
 
 
 def run(rule: rule_registry.Rule, context: runner.PluginContext, warnings_dir: Path | None) -> int:

@@ -97,6 +97,15 @@ Context
     a census, for the summary line.  part() gives the census of the fixtures.
     The context reads each census one time.
 
+Child of a check
+    The reads of the fixtures take as long as the read of the objects, and
+    only the last step needs both.  So start(), which `guard check` calls
+    before its first rule, does the reads of a build with a fixture run in a
+    forked child (assay.core.jobserver.Beside).  The child gives the
+    census of the fixtures and the files that only their compiles read.
+    part() and file_problems() then take the answer of the child.  With no
+    child, each of them reads its part in the process itself.
+
 Plants
     A plant of the rule quarantine can name a file of planted fixtures with
     a row `fixtures FILE` of its manifest (assay.guard.engines.plugin.witness).
@@ -122,6 +131,7 @@ Complexity: linear in the fixtures of the build, the findings of their records a
 """
 
 import concurrent.futures
+import contextlib
 import dataclasses
 import functools
 import os
@@ -130,12 +140,12 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 
 from assay.core import configuration as build_config
+from assay.core import jobserver, paths, ruletable
 from assay.core import kinds as plugin_kinds
 from assay.core import record as cost_record
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
 from assay.core import rows as rows_grammar
-from assay.core import ruletable
 from assay.guard.engines.plugin import runner
 from assay.readers import census as build_census
 from assay.readers import compdb
@@ -202,6 +212,31 @@ class FixturePart:
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
+class FixtureFiles:
+    """The files that the compiles of the fixtures read and no object of all reads (the files of the fixtures).
+
+    `reads` gives the name of each fixture with such a file, and these files.  A header whose sentinel unit is outside
+    all can be one of them.  `sources` holds the source of each fixture.  Each path is a path of `realpath()`.  `note`
+    tells why the files are not judged, and `problem` why they cannot be read.  Each of the two is else empty.
+    """
+
+    reads: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    sources: frozenset[str] = frozenset()
+    stamp_directories: tuple[str, ...] = ()
+    note: str = ""
+    problem: str = ""
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class FixtureReads:
+    """The answer of the child of a check: the census of the fixtures and their files, or the error of the census."""
+
+    part: FixturePart = dataclasses.field(default_factory=FixturePart)
+    files: FixtureFiles = dataclasses.field(default_factory=FixtureFiles)
+    error: str = ""
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
 class EarlyReads:
     """Two reads of a build that run in threads: the fixtures of the test list, and the files of each object."""
 
@@ -216,7 +251,18 @@ class FixtureContext(runner.PluginContext):
     build directory (the plants).
     """
 
-    __slots__ = ("_base", "_early", "_facts", "_part", "_planted", "_read_record", "_reads", "is_parse")
+    __slots__ = (
+        "_base",
+        "_child",
+        "_early",
+        "_facts",
+        "_files",
+        "_part",
+        "_planted",
+        "_read_record",
+        "_reads",
+        "is_parse",
+    )
 
     def __init__(
         self,
@@ -247,6 +293,8 @@ class FixtureContext(runner.PluginContext):
         self.is_parse = is_parse
         self._part: FixturePart | None = None
         self._facts: tuple[FixtureFacts, ...] = ()
+        self._files: FixtureFiles | None = None
+        self._child: jobserver.Beside[FixtureReads] | None = None
         self._early: EarlyReads | None = None
         # The facts of the fixtures and the files of the fixtures both need each record, so the context keeps them.
         self._read_record: build_census.ReadRecord = functools.lru_cache(maxsize=None)(cost_record.read_fixture)
@@ -280,10 +328,41 @@ class FixtureContext(runner.PluginContext):
         return self._early
 
     def start(self) -> None:
-        """Start the early reads of a build with a fixture run (early()).  A plant has none."""
-        build_dir = self.fixture_build() if self._planted is None else None
-        if build_dir is not None:
-            self.early(build_dir)
+        """Start the child that reads a build with a fixture run (the child of a check).  A plant has none."""
+        if self._planted is None and self._child is None and self.fixture_build() is not None:
+            self._child = jobserver.Beside(self.read_all)
+
+    def has_child(self) -> bool:
+        """Tell if a child of this context runs, or ended with an answer that nobody took."""
+        return self._child is not None
+
+    def stop(self) -> None:
+        """End the child when no rule took its answer."""
+        if self._child is not None:
+            self._child.stop()
+            self._child = None
+
+    def read_all(self) -> FixtureReads:
+        """Return the census of the fixtures and their files, read in this process (the child of a check)."""
+        try:
+            self._part = self.read_part()
+        except runner.BuildError as problem:
+            return FixtureReads(error=str(problem))
+        return FixtureReads(self._part, self.read_files(self._part))
+
+    def take_child(self) -> None:
+        """Wait for the child, and keep its answer.  Without a child, do nothing.
+
+        Raises:
+            BuildError: If the child could not read the census
+        """
+        if self._child is None:
+            return
+        child, self._child = self._child, None
+        reads = child.result()
+        if reads.error:
+            raise runner.BuildError(reads.error)
+        self._part, self._files = reads.part, reads.files
 
     def objects(self) -> runner.Census:
         """Return the census of the objects of the build (the context).
@@ -315,6 +394,7 @@ class FixtureContext(runner.PluginContext):
         Raises:
             BuildError: If the test list, the compile database or the registry cannot be read
         """
+        self.take_child()
         if self._part is None:
             self._part = self.read_part()
         return self._part
@@ -335,6 +415,7 @@ class FixtureContext(runner.PluginContext):
             return FixturePart()
         else:
             tests = self.early(build_dir).tests
+            self.read_records(build_dir)
             facts, source_root = read_fixtures(build_dir, self.root, lambda _: tests.result(), self._read_record)
         try:
             kinds = counted_kinds(rule_registry.load())
@@ -342,6 +423,16 @@ class FixtureContext(runner.PluginContext):
             raise runner.BuildError(f"the kinds of the census cannot be read: {problem}") from None
         self._facts = facts
         return census_of(facts, kinds, self.build_shown(), source_root)
+
+    def read_records(self, build_dir: Path) -> None:
+        """Read each record of the build, while ctest gives the test list to a thread of early().
+
+        The context keeps the records.  A record that does not read gives its problem later, to the reader that asks
+        for its fixture.  Complexity: linear in the length of the records.
+        """
+        for path in record_files(build_dir):
+            with contextlib.suppress(cost_record.RecordError):
+                self._read_record(path)
 
     def file_problems(self) -> tuple[check_report.Finding, ...]:
         """Return an error for each file that only the compiles of fixtures read (the files of the fixtures).
@@ -354,18 +445,50 @@ class FixtureContext(runner.PluginContext):
             BuildError: If the test list, the compile database or the registry cannot be read
         """
         part = self.part()
-        root = Path(os.path.realpath(part.source_root or self.root))
+        root = self.source_root(part)
         if not part.fixtures or part.problems:
             return ()
-        sources = frozenset(os.path.realpath(root / item.source) for item in self._facts)
         if self._planted is not None:
             real = {(name, os.path.realpath(root / path)) for name, path in self._reads}
             fixture_reads = sorted((name, (path,)) for name, path in real if name not in (ALL_UNITS, STAMPS_UNIT))
             objects = frozenset(path for name, path in real if name == ALL_UNITS)
             stamps = tuple(sorted(path for name, path in real if name == STAMPS_UNIT))
-            return unjudged_findings(fixture_reads, objects, sources, stamps, root, None)
+            return unjudged_findings(fixture_reads, objects, self.sources(root), stamps, root, None)
         if self.build_dir is None:
             return ()
+        if self._files is None:
+            self._files = self.read_files(part)
+        files = self._files
+        if files.note:
+            check_report.write_line(f"{RULE}: the files of the fixtures are not judged: {files.note}")
+            return ()
+        if files.problem:
+            return (
+                check_report.Finding(
+                    "error", self.build_shown(), 0, RULE, f"the files of the fixtures cannot be read: {files.problem}"
+                ),
+            )
+        unread = frozenset(os.path.realpath(root / header) for header in self.objects().unread_headers)
+        return unjudged_findings(files.reads, unread, files.sources, files.stamp_directories, root, self.build_dir)
+
+    def source_root(self, part: FixturePart) -> Path:
+        """Return the real path of the root of the sources of the fixtures."""
+        return Path(os.path.realpath(part.source_root or self.root))
+
+    def sources(self, root: Path) -> frozenset[str]:
+        """Return the real path of the source of each fixture that the context read."""
+        real_paths = paths.RealPaths()
+        return frozenset(real_paths.of(os.path.join(root, item.source)) for item in self._facts)
+
+    def read_files(self, part: FixturePart) -> FixtureFiles:
+        """Read the files of each compile of the build, and return those that only the compiles of the fixtures read.
+
+        The facts of the fixtures come from read_part() of the same process.  A part with no fixture or with a problem
+        gives no file, because file_problems() then judges none.  Complexity: linear in the files of the compiles.
+        """
+        if not part.fixtures or part.problems or self.build_dir is None:
+            return FixtureFiles()
+        root = self.source_root(part)
         names = [(item.name, os.path.join(root, item.source)) for item in self._facts]
         try:
             dependencies = self.early(self.build_dir).dependencies.result
@@ -374,18 +497,13 @@ class FixtureContext(runner.PluginContext):
             ).units
             stamp_directories = stamps_directories(self.build_dir)
         except build_census.NotApplicable as reason:
-            check_report.write_line(f"{RULE}: the files of the fixtures are not judged: {reason}")
-            return ()
+            return FixtureFiles(note=str(reason))
         except (build_census.CensusError, compdb.CompdbError) as problem:
-            return (
-                check_report.Finding(
-                    "error", self.build_shown(), 0, RULE, f"the files of the fixtures cannot be read: {problem}"
-                ),
-            )
-        reads = [(unit.item, unit.files) for unit in units if unit.kind == "fixture"]
-        unread = (os.path.realpath(root / header) for header in self.objects().unread_headers)
-        objects = frozenset(unread).union(*(unit.files for unit in units if unit.kind == "object"))
-        return unjudged_findings(reads, objects, sources, stamp_directories, root, self.build_dir)
+            return FixtureFiles(problem=str(problem))
+        sources = self.sources(root)
+        judged = frozenset(sources).union(*(unit.files for unit in units if unit.kind == "object"))
+        reads = ((unit.item, tuple(sorted(set(unit.files) - judged))) for unit in units if unit.kind == "fixture")
+        return FixtureFiles(tuple(item for item in reads if item[1]), sources, stamp_directories)
 
 
 def context_of(context: runner.PluginContext) -> FixtureContext:
@@ -426,13 +544,20 @@ def has_records(build_dir: Path) -> bool:
 
     Complexity: linear in the directories of the records.
     """
-    directory = build_dir / cost_record.FIXTURE_DIRECTORY
-    return bool(sorted(directory.glob(f"*/*{cost_record.FIXTURE_SUFFIX}")))
+    return bool(record_files(build_dir))
 
 
-def root_of(words: Iterable[str]) -> str:
-    """Return the value of the plugin argument root= of the words of a compile command, or an empty text."""
-    return next((word[len(ROOT_ARGUMENT) :] for word in words if word.startswith(ROOT_ARGUMENT)), "")
+def record_files(build_dir: Path) -> list[Path]:
+    """Return the record of each fixture that the build directory holds, sorted.
+
+    Complexity: O(n log n) for n records.
+    """
+    return sorted((build_dir / cost_record.FIXTURE_DIRECTORY).glob(f"*/*{cost_record.FIXTURE_SUFFIX}"))
+
+
+def root_words(entries: Iterable[compdb.CompileEntry | None]) -> set[str]:
+    """Return the first plugin argument root= of each compile that has one."""
+    return {words[0] for entry in entries if entry is not None and (words := entry.words_with(ROOT_ARGUMENT))}
 
 
 def read_fixtures(
@@ -450,21 +575,22 @@ def read_fixtures(
     Raises:
         BuildError: If the test list or the compile database cannot be read
     """
+    real_paths = paths.RealPaths()
     try:
-        fixtures = fixtures_of(build_dir)
-        commands = {os.path.realpath(entry.file): entry for entry in compdb.entries(build_dir)}
+        fixtures = [(name, real_paths.of(source)) for name, source in fixtures_of(build_dir)]
+        commands = {real_paths.of(entry.file): entry for entry in compdb.entries(build_dir)}
     except build_census.CensusError as problem:
         raise runner.BuildError(str(problem)) from None
     except compdb.CompdbError as problem:
         raise runner.BuildError(f"the compile database cannot be read: {problem}") from None
-    entries = [(name, source, commands.get(os.path.realpath(source))) for name, source in fixtures]
-    roots = sorted({found for _, _, entry in entries if entry is not None and (found := root_of(entry.argv()))})
+    entries = [(name, source, commands.get(source)) for name, source in fixtures]
+    roots = sorted({word.removeprefix(ROOT_ARGUMENT) for word in root_words(entry for *_, entry in entries)} - {""})
     source_root = Path(os.path.realpath(roots[0] if roots else root))
     facts: list[FixtureFacts] = []
     changed: dict[str, int] = {}
     for name, source, entry in entries:
         stamp = runner.stamp_of(entry.command) if entry is not None else None
-        shown = build_census.shown(os.path.realpath(source), source_root)
+        shown = build_census.shown(source, source_root)
         path = Path(cost_record.fixture_record_file(build_dir, name))
         try:
             record = read_record(path)
@@ -619,18 +745,13 @@ def reduce_refusal(root: Path, builds: Sequence[Path]) -> str:
 def stamps_directories(build_dir: Path) -> tuple[str, ...]:
     """Return the path of `realpath()` of each directory that an argument stamps= of the compile database names.
 
-    Complexity: linear in the arguments of the compile database.
+    Complexity: linear in the commands of the compile database, with one realpath for each different argument.
 
     Raises:
         CompdbError: If the compile database cannot be read
     """
-    found = {
-        os.path.realpath(argument[len(STAMPS_ARGUMENT) :])
-        for entry in compdb.entries(build_dir)
-        for argument in entry.argv()
-        if argument.startswith(STAMPS_ARGUMENT)
-    }
-    return tuple(sorted(found))
+    arguments = {word for entry in compdb.entries(build_dir) for word in entry.words_with(STAMPS_ARGUMENT)}
+    return tuple(sorted({os.path.realpath(argument.removeprefix(STAMPS_ARGUMENT)) for argument in arguments}))
 
 
 def file_shown(real: str, root: Path, build_dir: Path | None) -> str:

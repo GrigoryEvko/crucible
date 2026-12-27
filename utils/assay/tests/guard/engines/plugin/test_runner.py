@@ -42,6 +42,7 @@ import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 from assay.core import configuration as build_config
 from assay.core import git as throwaway_repo
@@ -1256,6 +1257,7 @@ def fixture_problem_cases(expect: testing.Expect, scratch: Scratch) -> None:
         newer == frozenset({"neg_b"}) and older == frozenset(),
     )
     alone = scratch.errors()
+    child_cases(expect, scratch)
     scratch.sentinels_outside["shared"] = "include/Shared.h"
     scratch.flush()
     outside = scratch.errors()
@@ -1303,6 +1305,39 @@ def fixture_problem_cases(expect: testing.Expect, scratch: Scratch) -> None:
         "all, a mode stamp and a file outside the tree do not",
         [(item.path, "only the compiles of the fixtures neg_a, neg_c read" in item.message) for item in unjudged]
         == [("test/neg/helper.h", True)],
+    )
+
+
+def child_cases(expect: testing.Expect, scratch: Scratch) -> None:
+    """Hold the child of a check on a build with a file that only a fixture reads: its answer, and its end."""
+    plain = fixtures.FixtureContext(scratch.root, scratch.build)
+    wanted = plain.part(), plain.file_problems()
+    forked = fixtures.FixtureContext(scratch.root, scratch.build)
+    forked.start()
+    with mock.patch.object(fixtures.FixtureContext, "early", side_effect=AssertionError("a read in the process")):
+        found = forked.part(), forked.file_problems()
+    expect(
+        "the child of a check gives the census of the fixtures and the errors of their files, and the process then "
+        "reads neither",
+        found == wanted and wanted[0].fixtures > 0 and len(wanted[1]) == 1,
+    )
+    started: list[bool] = []
+
+    def refuses(context: runner.PluginContext) -> tuple[check_report.Finding, ...]:
+        """Note if the context has a child, and refuse the build."""
+        started.append(fixtures.context_of(context).has_child())
+        raise runner.BuildError("a planted refusal")
+
+    with mock.patch.object(runner.PluginContext, "census", refuses):
+        refused = scratch.errors()
+    try:
+        os.waitpid(-1, os.WNOHANG)
+        has_child = True
+    except ChildProcessError:
+        has_child = False
+    expect(
+        "a check that refuses the build before the rule takes the answer ends the child",
+        started[:1] == [True] and refused == ["a planted refusal"] and not has_child,
     )
 
 

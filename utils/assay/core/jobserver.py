@@ -73,6 +73,10 @@ Slots of a process
     each job.  held_slot() holds one slot of the process for a block, for a
     thread that waits for a compiler.  each_forked() does the work of each
     item of a list in a forked child on a slot, for work in Python.
+    Beside(work) starts one work in Python in a forked child, and the
+    process goes on with other work.  result() gives the result of the
+    child.  With no free slot or with a second thread, result() does the
+    work in the process itself.
     The two read MAKEFLAGS, and with no FIFO there, TEST_JOBSERVER_ENV of
     assay.core.meter, where the launcher puts the jobserver of a test.  With
     no jobserver, held_slot() holds nothing, and each_forked() makes a server
@@ -412,7 +416,84 @@ def held_slot() -> Iterator[None]:
 
 
 class ChildFailed(RuntimeError):
-    """A forked child of each_forked() gave no result.  The message holds its status and its output."""
+    """A forked child of each_forked() or Beside gave no result.  The message holds its status and its output."""
+
+
+class Beside[Result]:
+    """One work in Python that runs beside this process in a forked child on a slot (the slots of a process).
+
+    The owner calls result() one time, or stop() when it needs no result.
+    """
+
+    __slots__ = ("_child", "_client", "_file", "_slot", "_work")
+
+    def __init__(self, work: Callable[[], Result]) -> None:
+        """Start the child, or keep the work for result() when the process has a second thread or no slot is free.
+
+        Raises:
+            OSError: If the memory file or the child cannot be made
+        """
+        from assay.core import proc
+
+        self._work = work
+        self._child: proc.ForkedChild | None = None
+        self._client = own_client()
+        self._slot: Slot | None = None
+        self._file = -1
+        if threading.active_count() > 1:
+            return
+        if self._client is not None:
+            # The process works on beside the child, so the implicit slot stays with the process.
+            own, self._slot = self._client.try_take(), self._client.try_take()
+            if own is not None:
+                self._client.give(own)
+            if self._slot is None:
+                return
+        self._file = os.memfd_create("beside-result", os.MFD_CLOEXEC)
+        self._child = proc.ForkedChild(self._keep)
+
+    def _keep(self) -> int:
+        """Do the work in the child, and write its result into the memory file."""
+        with open(self._file, "wb", closefd=False) as file:
+            pickle.dump(self._work(), file)
+        return 0
+
+    def result(self) -> Result:
+        """Wait for the child, and return its result.  Without a child, do the work here.
+
+        Raises:
+            ChildFailed: If the child gives no result, for example after an exception of the work
+        """
+        from assay.core import proc
+
+        if self._child is None:
+            return self._work()
+        end = self._child.end()
+        self._child = None
+        try:
+            text = proc.decoded(end.output)
+            if end.status != 0:
+                raise ChildFailed(f"the child beside this process ended with the status {end.status}:\n{text}")
+            print(text, end="", flush=True)
+            with open(self._file, "rb", closefd=False) as file:
+                file.seek(0)
+                kept: Result = pickle.load(file)
+                return kept
+        finally:
+            self._release()
+
+    def stop(self) -> None:
+        """End the child when result() did not take its result.  A second call does nothing."""
+        if self._child is not None:
+            self._child.stop()
+            self._child = None
+            self._release()
+
+    def _release(self) -> None:
+        """Close the memory file, and give the slot of the child back."""
+        os.close(self._file)
+        if self._client is not None and self._slot is not None:
+            self._client.give(self._slot)
 
 
 def each_forked[Item, Result](work: Callable[[Item], Result], items: Sequence[Item]) -> list[Result]:

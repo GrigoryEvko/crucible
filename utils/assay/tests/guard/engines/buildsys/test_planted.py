@@ -8,6 +8,7 @@ Exit 0 when each case holds, else 1.
 
 import concurrent.futures
 import tempfile
+import threading
 from pathlib import Path
 from unittest import mock
 
@@ -155,7 +156,6 @@ def early_cases(expect: testing.Expect) -> None:
         lacking = build_census.read_census(build, root, dependencies=dict).units
         expect("a census reads the lists itself when its caller lacks one of an object", lacking == wanted)
         early = plugin_fixtures.FixtureContext(root, build)
-        early.start()
         plain, _ = plugin_fixtures.read_fixtures(build, root)
         read_fixtures = early.early(build).tests.result(), early.early(build).dependencies.result()
         expect(
@@ -163,16 +163,33 @@ def early_cases(expect: testing.Expect) -> None:
             read_fixtures == (build_census.fixtures_of(build), lists)
             and [item.name for item in plain] == ["neg_planted"],
         )
-        broken = plugin_fixtures.FixtureContext(root, build)
-        with mock.patch.object(build_census, "fixtures_of", side_effect=build_census.CensusError("a planted error")):
-            broken.start()
-            concurrent.futures.wait([broken.early(build).tests])
-        try:
-            broken.part()
-            said = ""
-        except plugin_runner.BuildError as problem:
-            said = str(problem)
-        expect(f"an error of a read in a thread comes at the use of its result: {said}", said == "a planted error")
+        planted_error = build_census.CensusError("a planted error")
+        for name, begin in (("a thread", threads_of), ("the child of a check", child_of)):
+            broken = plugin_fixtures.FixtureContext(root, build)
+            with mock.patch.object(build_census, "fixtures_of", side_effect=planted_error):
+                begin(broken, build)
+            try:
+                broken.part()
+                said = ""
+            except plugin_runner.BuildError as problem:
+                said = str(problem)
+            expect(f"an error of a read in {name} comes at the use of its result: {said}", said == "a planted error")
+
+
+def threads_of(context: plugin_fixtures.FixtureContext, build: Path) -> None:
+    """Start the early reads of a context, and wait for the test list."""
+    concurrent.futures.wait([context.early(build).tests])
+
+
+def child_of(context: plugin_fixtures.FixtureContext, _build: Path) -> None:
+    """Start the child of a check, after the end of each thread of an earlier read, because a fork needs one thread.
+
+    The child has the planted parts of the block of its start.
+    """
+    for thread in threading.enumerate():
+        if thread is not threading.current_thread():
+            thread.join()
+    context.start()
 
 
 def refused_cases(expect: testing.Expect) -> None:

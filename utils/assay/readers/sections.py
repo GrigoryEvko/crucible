@@ -83,6 +83,7 @@ selftest tests.readers.test_sections` does the test of the module.
 """
 
 import dataclasses
+import functools
 import os
 import re
 from pathlib import Path
@@ -103,6 +104,9 @@ NOT_FINDINGS = frozenset((OPTED_OUT, REGION))
 # The spelling of a rule and of a kind of a finding line (parse_line).
 RULE = re.compile(r"[a-z][a-z0-9-]*")
 KIND = re.compile(r"[a-z][a-z0-9-]*(:\S+)?")
+# The different finding lines that finding_of() keeps.  Each object gives the lines of its headers again.  On
+# 2026-12-27, 3,000 objects of a build gave 270,000 lines, and 57,000 of them were different.
+KEPT_LINES = 65_536
 # The directory of a parse build that holds the report directory of each unit (the report of a parse build).
 SYNTAX_DIRECTORY = Path("quarantine") / "syntax"
 # The file of a report directory that holds the stamp of the compile command of its unit.
@@ -195,7 +199,20 @@ class Section:
 
 
 def parse_line(text: str, where: str) -> Finding:
-    """Read one finding line of a section or of a report file.
+    """Read one finding line of a section or of a report file, which `where` names in a message.
+
+    Raises:
+        SectionError: If the line does not have the format
+    """
+    try:
+        return finding_of(text)
+    except SectionError as problem:
+        raise SectionError(f"{where}: {problem}") from None
+
+
+@functools.lru_cache(maxsize=KEPT_LINES)
+def finding_of(text: str) -> Finding:
+    """Return the finding of one line.
 
     A rule is a word of lower-case ASCII letters, digits and hyphens.  A kind is such a word too, and the kind of a
     use that an admit row with `until` admits has a colon and the entry of the row after it.
@@ -205,10 +222,10 @@ def parse_line(text: str, where: str) -> Finding:
     """
     words = text.split(" ", 3)
     if len(words) < 3 or RULE.fullmatch(words[0]) is None or KIND.fullmatch(words[1]) is None:
-        raise SectionError(f"{where}: the line {text[:120]!r} is not 'RULE KIND FILE:LINE:COLUMN ENTITY'")
+        raise SectionError(f"the line {text[:120]!r} is not 'RULE KIND FILE:LINE:COLUMN ENTITY'")
     place = words[2].rsplit(":", 2)
     if len(place) != 3 or not place[0] or not all(part.isascii() and part.isdigit() for part in place[1:]):
-        raise SectionError(f"{where}: the place {words[2]!r} is not FILE:LINE:COLUMN")
+        raise SectionError(f"the place {words[2]!r} is not FILE:LINE:COLUMN")
     return Finding(place[0], int(place[1]), int(place[2]), words[0], words[1], words[3] if len(words) == 4 else "")
 
 

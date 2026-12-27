@@ -178,6 +178,7 @@ Status
 `guard selftest tests.guard.engines.plugin.test_runner` does a test of the module.
 """
 
+import contextlib
 import os
 import tempfile
 import threading
@@ -742,13 +743,25 @@ def run(
     applies writes its counts file into that folder from the same context (the stored counts).  A partial read writes
     no counts file.
 
-    A module with a function prepare() gets the context before the first rule, and starts its slow reads there.
+    A module with a function prepare() gets the context before the first rule, and starts its slow reads there.  Its
+    function finish() gets the context after the last rule, and also on an exception.
     """
     context = PluginContext(root, build_dir, targets=targets, paths=paths)
-    for rule in rules:
-        prepare = getattr(meta_runner.rule_module(rule), "prepare", None)
-        if prepare is not None:
-            prepare(context)
+    modules = [meta_runner.rule_module(rule) for rule in rules]
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(compdb.kept_read())
+        for module in modules:
+            if hasattr(module, "prepare"):
+                stack.callback(module.finish, context)
+                module.prepare(context)
+        statuses = run_rules(rules, context, warnings_dir, counts_out)
+    return PluginRun(statuses, context.partial)
+
+
+def run_rules(
+    rules: Sequence[rule_registry.Rule], context: PluginContext, warnings_dir: Path | None, counts_out: Path | None
+) -> list[int]:
+    """Run each rule on the context, and return the statuses in sequence, as run() tells."""
     statuses: list[int] = []
     for rule in rules:
         status = run_rule(rule, context, warnings_dir)
@@ -757,7 +770,7 @@ def run(
             check_report.write_line(f"{rule.id}: {context.partial.text}")
         elif counts_out is not None and status != SKIPPED and rule.policy in COUNTED_POLICIES:
             stored_counts(rule, context, counts_out)
-    return PluginRun(statuses, context.partial)
+    return statuses
 
 
 def stored_counts(rule: rule_registry.Rule, context: PluginContext, folder: Path) -> None:
