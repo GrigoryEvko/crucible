@@ -6,9 +6,12 @@ Rules
     suites).  Three rules judge the records, and KINDS gives the kinds of each
     one:
       alloc-memory  the peak of the memory, the peak of the address space, the
-                    memory that a cell keeps after its work, and the mappings
-      alloc-work    the page faults, the system calls, and the user
-                    instructions of a take, of a give and of a round
+                    memory that a cell keeps after its work, also 1, 5 and
+                    10 s later on a planted clock, the bytes of one purge step,
+                    and the mappings
+      alloc-work    the page faults, the system calls, the user instructions of
+                    a take, of a give and of a round, the calls of one purge
+                    step, and the chunks that threads claim beside it
       door-work     the user instructions of one shard of a parallel loop and
                     of one call of a channel, and the instructions in the code
                     of a large caller
@@ -179,13 +182,24 @@ LEDGER_COMMENT = (
 KINDS: Mapping[str, Mapping[str, cell_record.Cost]] = {
     rule: {kind: cell_record.COSTS[kind] for kind in kinds}
     for rule, kinds in {
-        MEMORY_RULE: ("memory.peak", "memory.mapped-peak", "memory.held-0s", "work.mappings"),
+        MEMORY_RULE: (
+            "memory.peak",
+            "memory.mapped-peak",
+            "memory.held-0s",
+            "memory.held-1s",
+            "memory.held-5s",
+            "memory.held-10s",
+            "memory.step-bytes",
+            "work.mappings",
+        ),
         WORK_RULE: (
             cell_record.FAULTS,
             "work.system-calls",
             "work.take-instructions",
             "work.give-instructions",
             "work.round-instructions",
+            "work.step-calls",
+            "work.claimed-chunks",
         ),
         DOOR_RULE: ("work.shard-instructions", "work.call-instructions", "code.instructions"),
     }.items()

@@ -142,8 +142,14 @@ def limit_cases(expect: testing.Expect) -> None:
         "memory.peak": MEMORY,
         "memory.mapped-peak": MEMORY,
         "memory.held-0s": MEMORY,
+        "memory.held-1s": MEMORY,
+        "memory.held-5s": MEMORY,
+        "memory.held-10s": MEMORY,
+        "memory.step-bytes": MEMORY,
         "work.mappings": MEMORY,
         "work.system-calls": WORK,
+        "work.step-calls": WORK,
+        "work.claimed-chunks": WORK,
         "code.instructions": DOOR,
     }
     for kind, rule_id in exact.items():
