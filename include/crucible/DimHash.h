@@ -87,8 +87,9 @@ namespace crucible::detail {
 //                difference 0, so the two sums differ.
 //   two lanes    The two sums differ when each difference is less than
 //                kDimMixProvenBound.  The check file of this header proves it
-//                for each pair of constants, with the constant of the storage
-//                offset.
+//                for each pair of constants, with the constants of the storage
+//                offset and of the source.  For a source and one lane, it
+//                proves it for each difference of the source.
 //   more lanes   No proof: the two sums differ but for one chance in 2^64.
 //                test_tensor_words compares each pair of the descriptors of
 //                many small views.
@@ -107,6 +108,13 @@ inline constexpr ::fixy::FixedArray<uint64_t, kMaxTensorNDim> kDimMixStrides{
 // The constant of the storage offset of a tensor (pack_tensor_word of
 // crucible/MerkleDag.h).  An offset of zero adds nothing to a sum.
 inline constexpr uint64_t kStorageOffsetMix = dim_mix_of(17);
+
+// The constant of the source of the storage of a tensor (StorageSource of
+// crucible/Types.h).  The source none adds nothing to a sum.  The word of a
+// source has 32 bits, so two sources can differ by more than the bound of the
+// proof.  The number 25 is the first one after 17 whose constant keeps that bound
+// against each lane for each difference of 32 bits.
+inline constexpr uint64_t kStorageSourceMix = dim_mix_of(25);
 
 // The bound of the proof for two lanes: 2^28.
 inline constexpr uint64_t kDimMixProvenBound = uint64_t{1} << 28;

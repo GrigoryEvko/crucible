@@ -138,8 +138,11 @@ using LoadedRegionNode = ::fixy::Tagged<DagRef<RegionNode>, ::fixy::tags::source
 // the head of a matrix with 2 rows and 1 column had the word of the head with 4
 // rows and 2 columns.  One content hash then named two programs.  The bytes of
 // an image keep their places.
+// 28 (2026-12-24): the content hash folds the metadata and the source of a tensor
+// in one step, and not in two.  The guard words and the bytes of an image keep
+// their places and their values, apart from the hash.
 static constexpr CdagFormatVersion CDAG_VERSION =
-    ::fixy::mint_tagged<::fixy::tags::source::FormatVersion>(uint32_t{27});
+    ::fixy::mint_tagged<::fixy::tags::source::FormatVersion>(uint32_t{28});
 
 // The validator of the version word of an image: the version of this build.
 struct CdagVersionCheck {

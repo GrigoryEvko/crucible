@@ -58,8 +58,35 @@ namespace {
     return least;
 }
 
-// The constants of the lanes and of the storage offset.
-inline constexpr std::size_t kConstantCount = 2 * kMaxTensorNDim + 1;
+// The least magnitude of a lane difference that a source difference cancels: the
+// least |a|, not 0, with a * lane + s * source equal to 0 modulo 2^64 for some s
+// with a magnitude from 1 to 2^32 - 1.  lane and source are odd.  Two words of a
+// source differ by less than 2^32.
+//
+// The steps are those of least_cancelling_size.  Each magnitude of s below the
+// next cofactor leaves a remainder of at least the one of this cofactor.  So the
+// last cofactor of at most 32 bits has the least one.
+[[nodiscard]] consteval uint64_t least_lane_for_a_source(uint64_t source, uint64_t lane) noexcept {
+    const uint64_t ratio = source * inverse_of(lane);
+    const uint64_t first_quotient = (0 - ratio) / ratio + 1;
+    uint64_t before = ratio;
+    uint64_t remainder = 0 - first_quotient * ratio;
+    uint64_t cofactor_before = 1;
+    uint64_t cofactor = first_quotient;
+    while (remainder != 0 && cofactor < (uint64_t{1} << 32)) {
+        const uint64_t quotient = before / remainder;
+        const uint64_t next = before - quotient * remainder;
+        const uint64_t next_cofactor = quotient * cofactor + cofactor_before;
+        before = remainder;
+        remainder = next;
+        cofactor_before = cofactor;
+        cofactor = next_cofactor;
+    }
+    return before;
+}
+
+// The constants of the lanes, of the storage offset and of the source.
+inline constexpr std::size_t kConstantCount = 2 * kMaxTensorNDim + 2;
 
 [[nodiscard]] consteval ::fixy::FixedArray<uint64_t, kConstantCount> all_constants() noexcept {
     ::fixy::FixedArray<uint64_t, kConstantCount> constants{};
@@ -73,7 +100,18 @@ inline constexpr std::size_t kConstantCount = 2 * kMaxTensorNDim + 1;
     for (uint64_t const constant : detail::kDimMixStrides.view())
         add(constant);
     add(detail::kStorageOffsetMix);
+    add(detail::kStorageSourceMix);
     return constants;
+}
+
+// The least of least_lane_for_a_source over the lanes and the storage offset.
+[[nodiscard]] consteval uint64_t least_lane_for_any_source() noexcept {
+    uint64_t least = least_lane_for_a_source(detail::kStorageSourceMix, detail::kStorageOffsetMix);
+    for (uint64_t const lane : detail::kDimMixExtents.view())
+        least = ::fixy::min(least, least_lane_for_a_source(detail::kStorageSourceMix, lane));
+    for (uint64_t const lane : detail::kDimMixStrides.view())
+        least = ::fixy::min(least, least_lane_for_a_source(detail::kStorageSourceMix, lane));
+    return least;
 }
 
 // The least cancelling size of each pair of the constants, or 0 when a constant
@@ -103,5 +141,10 @@ static_assert(least_cancelling_size(0x9E3779B97F4A7C15ULL * 7, 0x9E3779B97F4A7C1
 // bound, have two sums (crucible/DimHash.h).
 static_assert(least_cancelling_size_of_all() == 302772389);
 static_assert(least_cancelling_size_of_all() > detail::kDimMixProvenBound);
+
+// Two tensors with two sources that differ in one lane too, by less than the
+// bound, have two words.
+static_assert(least_lane_for_any_source() == 672437286);
+static_assert(least_lane_for_any_source() > detail::kDimMixProvenBound);
 
 }  // namespace crucible

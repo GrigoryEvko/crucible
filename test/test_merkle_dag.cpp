@@ -581,15 +581,17 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
         // tensor moved 2026-12-24 when each input folds its source in place of
         // its producer op, and the source none is zero.  The vector with each
         // fact, the one with a storage offset, moved again the same day when
-        // each lane of a tensor takes an independent constant.
+        // each lane of a tensor takes an independent constant.  The vectors with
+        // a tensor moved once more when a tensor and its source fold in one
+        // step.
         golden("empty region", crucible::compute_content_hash(empty_sp), 0x9CA066F1A4AB2EEAULL);
         golden("no-tensor op", hash_one_op(real_mix_sp, kEmpty), 0x80E6B26F4726BAADULL);
         golden("one scalar", hash_one_op(real_mix_sp, kOneScalar), 0x90DABEBFD1416ABFULL);
         golden("five scalars", hash_one_op(real_mix_sp, kFiveScalars), 0xD48091B5C17FE73AULL);
-        golden("one tensor", hash_one_op(real_mix_sp, kTensor), 0x38F209C113082B16ULL);
+        golden("one tensor", hash_one_op(real_mix_sp, kTensor), 0xD1864049E32BCBE1ULL);
         // The region holds three present scalars as its second op.  An entry
         // holds each of its arrays, so the fold has no count-only op.
-        golden("mixed five-op region", crucible::compute_content_hash(real_mix_sp), 0x0205105F31FB4335ULL);
+        golden("mixed five-op region", crucible::compute_content_hash(real_mix_sp), 0x2546AFE586D502A3ULL);
 
         // The recipe fold is part of the same format, so it is frozen too.
         constexpr crucible::FoldableRecipeHash golden_recipe = crucible::compute_recipe_hash(crucible::NumericalRecipe{
@@ -604,7 +606,7 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
             .hash = {},
         });
         golden("mixed five-op region under a recipe", crucible::compute_content_hash(real_mix_sp, golden_recipe),
-               0x0EAFADAE88E8A8C6ULL);
+               0x69B67B3492B691D1ULL);
 
         // A tensor with each fact that the word of a tensor folds beside its
         // dims, its element type and its device: a rank of two, the sparse
@@ -620,7 +622,7 @@ two_ops(::fixy::BumpArena<crucible::DagArena>& arena, SchemaHash first, SchemaHa
         fact_input.set_flags(static_cast<uint8_t>(crucible::meta_flags::IS_NEG | crucible::meta_flags::IS_CONJ));
         fact_input.storage_offset = 5;
         const auto fact_run = mixed_ops(SchemaHash{0x66}, fact_input);
-        golden("one tensor with each fact", hash_one_op(fact_run.view(), kTensor), 0x47D15B5DCECF6183ULL);
+        golden("one tensor with each fact", hash_one_op(fact_run.view(), kTensor), 0x59BFAD9E396A4C57ULL);
 
         CRUCIBLE_TEST_ASSERT(kTest, moved_vectors == 0
                                         && "the region content-hash format changed: every persisted content hash and "

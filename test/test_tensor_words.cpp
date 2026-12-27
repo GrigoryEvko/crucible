@@ -33,13 +33,14 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 constexpr std::size_t kMostAxes = 3;
 using Lanes = ::fixy::FixedArray<int64_t, kMostAxes>;
 
-// A strided view: the extent and the stride of each axis below the rank, and
-// the offset of its first element.
+// A strided view: the extent and the stride of each axis below the rank, the
+// offset of its first element, and the source of its storage in a region.
 struct StridedView {
     Lanes sizes{};
     Lanes strides{};
     std::size_t rank = 0;
     int64_t offset = 0;
+    crucible::StorageSource source{};
 };
 
 [[nodiscard]] int64_t lane_of(Lanes const& lanes, std::size_t axis) {
@@ -67,7 +68,8 @@ void set_lane(Lanes& lanes, std::size_t axis, int64_t value) {
     return view;
 }
 
-// The word of a view, as the content hash and the guard word fold it.
+// The word of a view, as the content hash folds it.  The guard word folds the
+// word of a view with no source.
 [[nodiscard]] uint64_t word_of(StridedView const& view) {
     ::fixy::FixedArray<crucible::TensorDim, kMostAxes> sizes{crucible::tensor_dim(0), crucible::tensor_dim(0),
                                                              crucible::tensor_dim(0)};
@@ -84,9 +86,10 @@ void set_lane(Lanes& lanes, std::size_t axis, int64_t value) {
                        .expect("a rank and small lanes make a shape"));
     meta.dtype = crucible::ScalarType::Float;
     meta.storage_offset = view.offset;
-    const uint64_t word = crucible::pack_tensor_word(meta, crucible::detail::dim_hash_scalar_det(meta));
-    CRUCIBLE_TEST_ASSERT(kTest, word == crucible::pack_tensor_word(meta, crucible::detail::dim_hash_simd_det(meta))
-                                    && "the two routines give one word");
+    const uint64_t word = crucible::pack_tensor_word(meta, crucible::detail::dim_hash_scalar_det(meta), view.source);
+    CRUCIBLE_TEST_ASSERT(
+        kTest, word == crucible::pack_tensor_word(meta, crucible::detail::dim_hash_simd_det(meta), view.source)
+                   && "the two routines give one word");
     return word;
 }
 
@@ -94,6 +97,7 @@ void set_lane(Lanes& lanes, std::size_t axis, int64_t value) {
 // views with two keys are different.
 [[nodiscard]] uint64_t identity_of(StridedView const& view) {
     uint64_t state = ::foundation::reflect::combine_ids(view.rank, static_cast<uint64_t>(view.offset));
+    state = ::foundation::reflect::combine_ids(state, uint64_t{view.source.bits()});
     for (std::size_t axis = 0; axis < view.rank; ++axis) {
         state = ::foundation::reflect::combine_ids(state, static_cast<uint64_t>(lane_of(view.sizes, axis)));
         state = ::foundation::reflect::combine_ids(state, static_cast<uint64_t>(lane_of(view.strides, axis)));
@@ -110,6 +114,25 @@ void for_each_vector(Body&& body) {
         for (int64_t stride = 0; stride <= 4; ++stride) {
             for (int64_t offset = 0; offset < 64; ++offset)
                 body(view_of_rank_one(extent, stride, offset));
+        }
+    }
+}
+
+// Gives body the vectors with 1 to 16 elements and the offsets 0 to 3 on each of
+// 32 external storages, and on each of four outputs of 32 ops.
+template <class Body>
+void for_each_source(Body&& body) {
+    for (int64_t extent = 1; extent <= 16; ++extent) {
+        for (int64_t offset = 0; offset < 4; ++offset) {
+            StridedView view = view_of_rank_one(extent, 1, offset);
+            for (uint32_t number = 0; number < 32; ++number) {
+                view.source = crucible::StorageSource::of_external(crucible::ExternalStorage{number});
+                body(view);
+                for (uint8_t port = 0; port < 4; ++port) {
+                    view.source = crucible::StorageSource::of_output(crucible::OpIndex{number}, port);
+                    body(view);
+                }
+            }
         }
     }
 }
@@ -192,6 +215,7 @@ void test_each_pair_of_small_views() {
     std::size_t count = 0;
     const auto count_view = [&count](StridedView const&) noexcept { ++count; };
     for_each_vector(count_view);
+    for_each_source(count_view);
     for_each_matrix_and_cube(count_view);
 
     const auto alloc = ::foundation::effects::testing::test().alloc;
@@ -204,6 +228,7 @@ void test_each_pair_of_small_views() {
         ++filled;
     };
     for_each_vector(add_view);
+    for_each_source(add_view);
     for_each_matrix_and_cube(add_view);
     CRUCIBLE_TEST_ASSERT(kTest, filled == count);
 

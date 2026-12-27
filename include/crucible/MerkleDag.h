@@ -948,6 +948,9 @@ using TensorFields =
 //     24 to 47.  A lane of extent zero and stride zero adds nothing to the
 //     fold of the dims, so only the rank tells [4, 0] from [4].
 //   - Its storage offset, times kStorageOffsetMix of DimHash.h.
+//   - The source of its storage, times kStorageSourceMix of DimHash.h.  Only a
+//     region gives a source.  The guard word of an op runs before its region,
+//     so it takes the source none, which adds nothing.
 //
 // A tensor of rank zero, the strided layout, no bit and the offset zero gives
 // the word of the format before the rank, the layout, the bits and the offset
@@ -962,10 +965,11 @@ using TensorFields =
 //
 // The word is part of the content-hash format.  A change of it changes each
 // stored content hash and each guard word.
-[[nodiscard, gnu::always_inline]] inline uint64_t pack_tensor_word(const TensorMeta& meta,
-                                                                   const DimHashDet& dims) noexcept {
+[[nodiscard, gnu::always_inline]] inline uint64_t pack_tensor_word(const TensorMeta& meta, const DimHashDet& dims,
+                                                                   StorageSource source = {}) noexcept {
     const uint64_t offset_word = static_cast<uint64_t>(meta.storage_offset) * detail::kStorageOffsetMix;
-    return (raw_dim_hash(dims) + offset_word) ^ tensor_fields_of(meta).bits();
+    const uint64_t source_word = uint64_t{source.bits()} * detail::kStorageSourceMix;
+    return (raw_dim_hash(dims) + offset_word + source_word) ^ tensor_fields_of(meta).bits();
 }
 
 // The whole region content-hash format, and the only place it is written.
@@ -1071,7 +1075,7 @@ private:
     // "B, then A" are one list, and the depth of B tells them apart.  The
     // counts keep the inputs and the outputs of an op apart.
     //
-    // Each input folds its metadata, and then its source (StorageSource of
+    // Each input folds its metadata with its source (StorageSource of
     // crucible/Types.h): the output of the op that wrote it, or the number of
     // its external storage.  So two regions that read the same tensors in a
     // different order hash apart.  Two outputs of one op and two external
@@ -1086,7 +1090,7 @@ private:
     // the live forward reads there.  When mean and std are two outputs of one
     // op, their ports tell the two programs apart.
     //
-    // Each output then folds the source of its storage before the op.  The
+    // Each output also folds the source of its storage before the op.  The
     // inputs and the schema give it for most ops.  An op with a storage as an
     // argument, such as set_, takes a storage that no input names.  The kernel of
     // resize_ reads the size of the storage: a storage that must grow is a new
@@ -1162,14 +1166,14 @@ private:
         }
     }
 
-    // The contribution of one tensor of an op, an input or an output: its
-    // metadata, and then its source.  Each tensor of an entry folds through this
-    // function, so a tensor has one form in the hash on each path.
+    // The contribution of one tensor of an op, an input or an output: one step
+    // with the word of its metadata and its source.  Each tensor of an entry
+    // folds through this function, so a tensor has one form in the hash on each
+    // path.
     [[gnu::always_inline]] static void fold_tensor_(uint64_t& content_hash_state, const TensorMeta& meta,
                                                     StorageSource source) noexcept {
         content_hash_state = ::foundation::reflect::combine_ids(
-            content_hash_state, pack_tensor_word(meta, detail::dim_hash_simd_det(meta)));
-        content_hash_state = ::foundation::reflect::combine_ids(content_hash_state, uint64_t{source.bits()});
+            content_hash_state, pack_tensor_word(meta, detail::dim_hash_simd_det(meta), source));
     }
 
     // The contribution of the tensors of one side of an op, in their order.  The
