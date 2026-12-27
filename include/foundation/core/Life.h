@@ -18,9 +18,10 @@
 //     in an argument, such as ScopedObjectBrand and BrandedElement.
 //
 //     A mark tells that a brand is a life, and never how long that life is.  So no
-//     class states that it lives as long as the process, or that its brand names one
-//     run.  The process is one class, a call is known by its form, and the tag of an
-//     arena stays a tag with each other mark beside it.
+//     class outside the base states that it lives as long as the process, or that its
+//     brand names one run.  The process is one class, a call is known by its form, the
+//     brand of an epoch is a class of the base, and the tag of an arena stays a tag with
+//     each other mark beside it.
 //
 // Place of a life in the order
 //     Each life shows the lives that enclose it in its own definition, and two rules
@@ -53,20 +54,28 @@
 //     outlived_by<Other> on a tag is the one order that a person states: each arena
 //     of Other outlives each arena of the tag.  Two statements in a chain prove
 //     nothing about the two ends.  With no arena of the tag in the middle, both are
-//     true, and the last arena can end before the first one.  So a tag states each tag
-//     that a stated tag states, and the build stops at a tag that leaves one out
-//     (check_statements_).  Two tags that state each other, and a tag that states
-//     itself, stop the build too.  The check runs when a gate asks what encloses the
-//     tag.  A statement about an epoch is no order.
+//     true, and the last arena can end before the first one.  So the order does not go
+//     on through a tag, and an arena refuses a loan of the far end of a chain.  A tag
+//     whose arenas keep such a loan states the far tag itself, when that is true.  A
+//     chain of statements that leads from a tag back to it stops the build
+//     (check_statements_), also for a tag that states itself.  The check runs when a
+//     gate asks what encloses a tag from which the statements lead there.  A statement
+//     about an epoch is no order.
 //
 // Row
 //     A row outlives a row when each life of the first outlives some life of the
 //     second: the second is open only while all of its lives are open, so one of
 //     them is enough.  The empty row depends on nothing, so it is as long as the
-//     process.  The join drops each life that outlives a different life of the row,
-//     because the shorter one decides.  A brand that is no life stays in the row, and
-//     the row then outlives nothing.  The lives of a join stand in the order of its
-//     two parts, so two joins of the same parts can be two types.
+//     process.  The join drops each life that outlives a different life of its two
+//     parts, because the shorter one decides.  A value of the row depends on both, so
+//     both are open now, and the shorter one ends first.  A brand that is no life
+//     stays in the row, and the row then outlives nothing.
+//
+//     A join of the same two parts in the other order holds the same lives, in a
+//     different order, so it can be a different type.  The order ends at a tag, so the
+//     lives that a join of three rows holds can depend on which two rows join first.
+//     Each of these rows is true: a dropped life outlives a life that stays, directly or
+//     through lives of the parts.  The longer row only proves less.
 //
 // The class templates and the concepts are empty and run no code.
 
@@ -76,6 +85,7 @@
 #include <foundation/core/TypeWalk.h>
 #include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/ConstevalList.h>
+#include <foundation/reflect/Members.h>
 #include <foundation/reflect/TypeComponents.h>
 
 #include <cstddef>
@@ -90,29 +100,16 @@ namespace detail {
 
 using LifeList = ::foundation::reflect::ConstevalList<std::meta::info>;
 
-// The refusals of a statement (statement).  Only the check of such a tag instantiates
-// one, and the error names the tags.  Each condition depends on Tag and is false for
-// each class.
-template <class Tag, class Stated, class Missing>
-consteval bool refuse_missing_statement_() {
-    static_assert(sizeof(Tag) == 0,
-                  "outlived_by: this tag of an arena states a tag that states a third one, and it does not state the "
-                  "third one itself.  The two statements prove no order of the first and the third arena, because no "
-                  "arena of the tag in the middle must be alive.  When the owner of the arenas keeps that order, "
-                  "state outlived_by of the third tag on the first one too (foundation/core/Life.h)");
-    return true;
-}
-
+// The refusal of a cycle of statements (statement).  Only the check of such a tag
+// instantiates it, and the error names the tag and the stated tag that leads back.  The
+// condition depends on Tag and is false for each class.
 template <class Tag, class Stated>
 consteval bool refuse_statement_cycle_() {
     static_assert(sizeof(Tag) == 0,
-                  "outlived_by: these two tags of arenas state each other, or a tag states itself, so each arena "
-                  "would outlive the other one.  One of the statements is wrong (foundation/core/Life.h)");
+                  "outlived_by: the statements of these tags of arenas lead from the first tag back to it, so an "
+                  "arena would outlive itself.  One of the statements is wrong (foundation/core/Life.h)");
     return true;
 }
-
-template <class Tag, class Stated, class Missing>
-inline constexpr bool refuses_missing_statement_v = refuse_missing_statement_<Tag, Stated, Missing>();
 
 template <class Tag, class Stated>
 inline constexpr bool refuses_statement_cycle_v = refuse_statement_cycle_<Tag, Stated>();
@@ -132,9 +129,12 @@ inline constexpr bool is_marked_life_v =
 }
 
 // True for a life other than the process whose brand names one run: a call or an epoch.
-// A tag of an arena names many, also when it carries the mark of an epoch.
+// A tag of an arena names many, also when it carries the mark of an epoch.  Only a
+// class of the base is the brand of an epoch: with the mark on a class of its own, a
+// caller gives the brand to objects of different lives.
 [[nodiscard]] consteval bool names_one_run_(std::meta::info life) {
-    return !is_arena_tag_(life) && (is_call_brand_(life) || is_epoch_brand_(life));
+    if (is_call_brand_(life)) return true;
+    return is_epoch_brand_(life) && !is_arena_tag_(life) && ::foundation::reflect::is_class_of_the_base_(life);
 }
 
 consteval void push_once_(LifeList& list, std::meta::info life) {
@@ -155,25 +155,31 @@ consteval void push_once_(LifeList& list, std::meta::info life) {
     return stated;
 }
 
-// Stops the build when the statements of the tag hold a cycle, or when they leave out a
-// tag that a stated tag states (statement).  The error names the tags.  A tag that is
-// left out then goes into the list, so no gate gives a second error for it.
-// Complexity: the square of the count of the statements.
-consteval void check_statements_(std::meta::info tag, LifeList& stated) {
-    for (std::size_t index = 0; index < stated.size(); ++index) {
-        std::meta::info const middle = stated[index];
-        LifeList const onward = read_stated_lives_(middle);
-        if (middle == tag || onward.contains(tag)) {
-            std::meta::info const arguments[] = {tag, middle};
+// Puts each tag on the list that a chain of statements reaches from the tags on it.
+consteval void follow_statements_(LifeList& reached) {
+    for (std::size_t next = 0; next < reached.size(); ++next) {
+        for (std::meta::info const stated : read_stated_lives_(reached[next])) {
+            push_once_(reached, stated);
+        }
+    }
+}
+
+// Stops the build when a chain of statements that starts at the tag holds a cycle
+// (statement).  The error names a tag of the cycle and the tag that it states there.
+// Complexity: the statements of the reached tags, times the count of those statements.
+consteval void check_statements_(std::meta::info tag) {
+    LifeList tags;
+    tags.push(tag);
+    follow_statements_(tags);
+    for (std::meta::info const first : tags) {
+        for (std::meta::info const stated : read_stated_lives_(first)) {
+            LifeList onward;
+            onward.push(stated);
+            follow_statements_(onward);
+            if (!onward.contains(first)) continue;
+            std::meta::info const arguments[] = {first, stated};
             static_cast<void>(std::meta::extract<bool>(std::meta::substitute(^^refuses_statement_cycle_v, arguments)));
             return;
-        }
-        for (std::meta::info const last : onward) {
-            if (stated.contains(last)) continue;
-            std::meta::info const arguments[] = {tag, middle, last};
-            static_cast<void>(
-                std::meta::extract<bool>(std::meta::substitute(^^refuses_missing_statement_v, arguments)));
-            stated.push(last);
         }
     }
 }
@@ -207,16 +213,11 @@ consteval void list_named_calls_(LifeList& enclosing, std::meta::info argument) 
 }
 
 // The row of the lives that enclose a life directly (the place of a life in the
-// order).  After the check, the statements of a tag name each tag that a chain reaches,
-// so the check of each stated tag finds each cycle.
+// order).
 template <class Enclosed>
 [[nodiscard]] consteval std::meta::info read_enclosing_row_() {
     LifeList enclosing = read_stated_lives_(^^Enclosed);
-    check_statements_(^^Enclosed, enclosing);
-    for (std::meta::info const stated : enclosing) {
-        LifeList onward = read_stated_lives_(stated);
-        check_statements_(stated, onward);
-    }
+    if (!enclosing.is_empty()) check_statements_(^^Enclosed);
     if (std::meta::has_template_arguments(^^Enclosed)) {
         // The first argument of the life of a call names that call itself.
         bool is_own_name = ::foundation::reflect::is_call_life(^^Enclosed);
@@ -298,7 +299,7 @@ inline constexpr bool life_outlives_v = read_order_(^^Longer, ^^Shorter);
 
 // The row of the lives of two rows, without the process and without each life that
 // outlives a different one of them.  Of two different lives at most one outlives the
-// other, so the row keeps one life of each chain.
+// other, so the row keeps the last life of each chain.
 [[nodiscard]] consteval std::meta::info join_lives_(std::meta::info left, std::meta::info right) {
     LifeList all;
     list_row_(all, left);

@@ -1,9 +1,9 @@
 // The tag of a node states that each region outlives it, and the tag of a region states
 // that each kernel outlives it.  Both statements are true here, because no arena of a
 // region exists.  The arena of the kernel ends first, so a loan of it in an arena of a
-// node would dangle.  The tag of a node must state the kernels itself (statement of
-// foundation/core/Life.h).  The object leaves the function as a position, which names no
-// borrow.
+// node would dangle.  The order does not go on through the tag of a region, so make refuses
+// the loan (statement of foundation/core/Life.h).  The object leaves the function as a
+// position, which names no borrow.
 
 #include <foundation/core/BumpArena.h>
 #include <foundation/core/Quantity.h>

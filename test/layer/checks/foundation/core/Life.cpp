@@ -23,12 +23,13 @@ using ::foundation::brand::DefaultBrand;
 using ::foundation::brand::outlived_by;
 
 // Three arenas in an order that the statements of their tags give, and an arena whose
-// tag states nothing.  The last tag states both of the others, because a chain of two
-// statements proves nothing about its ends (the fixture
-// neg_core_bump_arena_keeps_a_loan_by_a_chain).
+// tag states nothing.  The tag of a node states both of the others.  A second tag at the
+// end of the chain states the region alone, and a chain of two statements proves nothing
+// about its ends (the fixture neg_core_bump_arena_keeps_a_loan_by_a_chain).
 struct[[= arena_family_brand{}]] KernelTag final {};
 struct[[= arena_family_brand{}]][[= outlived_by<KernelTag>{}]] RegionTag final {};
 struct[[= arena_family_brand{}]][[= outlived_by<RegionTag>{}]][[= outlived_by<KernelTag>{}]] NodeTag final {};
+struct[[= arena_family_brand{}]][[= outlived_by<RegionTag>{}]] ChainTag final {};
 struct[[= arena_family_brand{}]] LoneTag final {};
 
 // An owner with an epoch arena, whose tag states the kernel arena too.
@@ -96,6 +97,15 @@ static_assert(ends_the_order_at_a_bare_scope_brand());
 static_assert(Outlives<KernelTag, RegionTag> && !Outlives<RegionTag, KernelTag>);
 static_assert(Outlives<RegionTag, NodeTag> && Outlives<KernelTag, NodeTag>);
 static_assert(!Outlives<LoneTag, RegionTag> && !Outlives<KernelTag, LoneTag>);
+static_assert(Outlives<RegionTag, ChainTag> && !Outlives<KernelTag, ChainTag>);
+
+// A tag that is only declared is no life, and a unit keeps that answer.  So a tag has its
+// definition before its first use, and a use that comes too early refuses.
+struct LateTag;
+struct[[= arena_family_brand{}]][[= outlived_by<LateTag>{}]] StatesLateTag final {};
+static_assert(!Life<LateTag> && !Outlives<LateTag, StatesLateTag>);
+struct[[= arena_family_brand{}]] LateTag final {};
+static_assert(!Life<LateTag> && !Outlives<LateTag, StatesLateTag>);
 
 // A loan with the tag of an epoch arena is of a different arena, so the tag does not
 // outlive the epoch, and what the tag states does not reach the epoch.
@@ -203,20 +213,36 @@ template <std::same_as<std::meta::info>... Each>
     return list;
 }
 
-// The lives that the laws read: each kind, with a chain and two that have no order.
+// A tag that states the shelf of a call, and that names the call nowhere itself.
+template <class Outer>
+[[nodiscard]] consteval std::meta::info tag_beside_a_shelf() {
+    struct[[= arena_family_brand{}]][[= outlived_by<ShelfTag<Outer>>{}]] BesideTag final {};
+    return ^^BesideTag;
+}
+
+// A call, the tag of an arena inside it, and a tag that states that tag.
+[[nodiscard]] consteval LifeList sample_shelf() {
+    using Name = CRUCIBLE_SCOPE_BRAND;
+    using Outer = CallLife<Name, Body<int>>;
+    return list_of(^^Outer, ^^ShelfTag<Outer>, tag_beside_a_shelf<Outer>());
+}
+
+// The lives that the laws read: each kind, with the chains and with lives of no order.
 [[nodiscard]] consteval LifeList sample_lives() {
     using OuterName = CRUCIBLE_SCOPE_BRAND;
     using InnerName = CRUCIBLE_SCOPE_BRAND;
     using Outer = CallLife<OuterName, Body<int>>;
     using Inner = CallLife<InnerName, Body<Ref<int, Outer>>>;
-    return list_of(kProcess, ^^KernelTag, ^^RegionTag, ^^NodeTag, ^^LoneTag, ^^Stage::Tag, ^^StageEpoch,
-                   ^^StatesAnEpoch, ^^Outer, ^^Inner);
+    LifeList lives = list_of(kProcess, ^^KernelTag, ^^RegionTag, ^^NodeTag, ^^ChainTag, ^^LoneTag, ^^Stage::Tag,
+                             ^^StageEpoch, ^^StatesAnEpoch, ^^Outer, ^^Inner);
+    for (std::meta::info const life : sample_shelf()) {
+        lives.push(life);
+    }
+    return lives;
 }
 
-// The rows that the laws read: the empty row, each life alone, and each pair of the
-// process, a chain of three and a tag with no order.
-[[nodiscard]] consteval LifeList sample_rows() {
-    LifeList const lives = list_of(kProcess, ^^KernelTag, ^^RegionTag, ^^NodeTag, ^^LoneTag);
+// The rows that the laws read: the empty row, each life alone, and each pair.
+[[nodiscard]] consteval LifeList rows_of(LifeList const& lives) {
     LifeList rows;
     rows.push(^^Lives<>);
     for (std::size_t first = 0; first < lives.size(); ++first) {
@@ -227,22 +253,42 @@ template <std::same_as<std::meta::info>... Each>
     return rows;
 }
 
-// True when the two rows hold the same lives, in any order.
-[[nodiscard]] consteval bool are_equal_rows(std::meta::info left, std::meta::info right) {
-    LifeList lefts;
-    LifeList rights;
-    list_row_(lefts, left);
-    list_row_(rights, right);
-    if (lefts.size() != rights.size()) return false;
-    for (std::meta::info const life : lefts) {
-        if (!rights.contains(life)) return false;
+// True when the first row holds each life of the second one.
+[[nodiscard]] consteval bool holds_each_life_of(std::meta::info row, std::meta::info part) {
+    LifeList held;
+    LifeList asked;
+    list_row_(held, row);
+    list_row_(asked, part);
+    for (std::meta::info const life : asked) {
+        if (!held.contains(life)) return false;
     }
     return true;
 }
 
+// True when the two rows hold the same lives, in any order.
+[[nodiscard]] consteval bool are_equal_rows(std::meta::info left, std::meta::info right) {
+    return holds_each_life_of(left, right) && holds_each_life_of(right, left);
+}
+
+// True when the life is in the row, or when a chain of the order leads from it to a life
+// of the row, through lives of the parts alone.
+[[nodiscard]] consteval bool leads_to_a_life_of(std::meta::info row, std::meta::info life, LifeList const& parts) {
+    LifeList kept;
+    list_row_(kept, row);
+    LifeList reached = list_of(life);
+    for (std::size_t next = 0; next < reached.size(); ++next) {
+        if (kept.contains(reached[next])) return true;
+        for (std::meta::info const other : parts) {
+            if (other != reached[next] && life_outlives_(reached[next], other)) push_once_(reached, other);
+        }
+    }
+    return false;
+}
+
 // The laws of the order.  A life outlives itself exactly when its brand names one run,
-// no two lives outlive each other, and the order goes through a third life.  The
-// process outlives each life, and only the process outlives the process.
+// no two lives outlive each other, and the order goes through a third life that is no
+// tag of an arena.  The process outlives each life, and only the process outlives the
+// process.
 consteval bool obeys_the_laws_of_an_order() {
     LifeList const lives = sample_lives();
     for (std::meta::info const one : lives) {
@@ -250,8 +296,9 @@ consteval bool obeys_the_laws_of_an_order() {
         if (one != kProcess && outlives_(one, kProcess)) return false;
         for (std::meta::info const two : lives) {
             if (one != two && outlives_(one, two) && outlives_(two, one)) return false;
+            if (is_arena_tag_(two) || !outlives_(one, two)) continue;
             for (std::meta::info const three : lives) {
-                if (outlives_(one, two) && outlives_(two, three) && !outlives_(one, three)) return false;
+                if (outlives_(two, three) && !outlives_(one, three)) return false;
             }
         }
     }
@@ -259,26 +306,40 @@ consteval bool obeys_the_laws_of_an_order() {
 }
 static_assert(obeys_the_laws_of_an_order());
 
-// The join of two rows outlives a third row exactly when both of them do.  So it is
-// the longest row that is no longer than its two parts.  The join has no order of its
-// parts, and a join with one of its parts, with itself or with the empty row stays.
-consteval bool joins_to_the_shorter_life() {
-    LifeList const rows = sample_rows();
+// The laws of the join.  It has no order of its parts, and a row joined with itself is the
+// row joined with the empty row.  It drops a life only when a chain leads from that life to
+// a life that stays, so a value of the parts is open while the join is.  It outlives each
+// row that both parts outlive.  A second join with one of the parts keeps each life of the
+// first one, and it can hold more, because the order ends at a tag.
+consteval bool obeys_the_laws_of_a_join(LifeList const& lives) {
+    LifeList const rows = rows_of(lives);
     for (std::meta::info const left : rows) {
         if (!are_equal_rows(join_lives_(left, left), join_lives_(left, ^^Lives<>))) return false;
         for (std::meta::info const right : rows) {
             std::meta::info const joined = join_lives_(left, right);
             if (!are_equal_rows(joined, join_lives_(right, left))) return false;
-            if (!are_equal_rows(joined, join_lives_(joined, right))) return false;
-            for (std::meta::info const third : list_of(^^Lives<>, ^^Lives<RegionTag>, ^^Lives<NodeTag, LoneTag>)) {
-                bool const is_kept_by_both = outlives_(left, third) && outlives_(right, third);
-                if (outlives_(joined, third) != is_kept_by_both) return false;
+            if (!holds_each_life_of(join_lives_(joined, right), joined)) return false;
+            LifeList parts;
+            list_row_(parts, left);
+            list_row_(parts, right);
+            for (std::meta::info const life : parts) {
+                if (life != kProcess && !leads_to_a_life_of(joined, life, parts)) return false;
+            }
+            for (std::meta::info const third : lives) {
+                if (outlives_(left, third) && outlives_(right, third) && !outlives_(joined, third)) return false;
             }
         }
     }
     return true;
 }
-static_assert(joins_to_the_shorter_life());
+static_assert(obeys_the_laws_of_a_join(list_of(kProcess, ^^KernelTag, ^^RegionTag, ^^NodeTag, ^^LoneTag)));
+static_assert(obeys_the_laws_of_a_join(list_of(^^KernelTag, ^^RegionTag, ^^ChainTag)));
+static_assert(obeys_the_laws_of_a_join(sample_shelf()));
+
+// With a chain that ends at a tag, the two rows that join first decide what stays.  Both
+// rows are true, and the one with more lives proves less.
+static_assert(__is_same(join_lives_t<join_lives_t<KernelTag, RegionTag>, ChainTag>, Lives<ChainTag>));
+static_assert(__is_same(join_lives_t<KernelTag, join_lives_t<RegionTag, ChainTag>>, Lives<KernelTag, ChainTag>));
 
 // A row holds one life of each chain, the shortest one, and it drops the process.
 static_assert(__is_same(join_lives_t<KernelTag, RegionTag>, Lives<RegionTag>));
