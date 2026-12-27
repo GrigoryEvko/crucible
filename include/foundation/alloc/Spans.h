@@ -339,6 +339,7 @@
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
+#include <foundation/core/HandoffSlot.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/NonZeroCount.h>
 #include <foundation/core/Owner.h>
@@ -657,6 +658,11 @@ using AddressUnit = ::foundation::core::Index<kAddressUnitCount>;
 inline constexpr std::size_t kSpanUnitTableBytes =
     kAddressUnitCount * sizeof(::foundation::core::Atomic<std::uint32_t>);
 
+// The role of the one thread that puts the reservation into its table, and the role
+// of the purger, which puts the reservation of the aged stacks into its source.
+struct SpanTableReserve final {};
+struct SpanAgedReserve final {};
+
 // The table that names the record of a span from its address (the unit
 // table).  Each entry is a word of 4 bytes for one unit of 2 MiB of address
 // space: the index of the record plus one, as the state of a NodeSpan holds
@@ -702,8 +708,8 @@ private:
     // The address of the first entry, or zero before the reserve.
     ::foundation::core::Atomic<std::uint64_t> first_{0U};
     // The reservation, which the thread whose swap set first_ puts here.
-    // Only the end of the table reads it.
-    ::foundation::core::Option<::foundation::os::Reservation> reservation_{};
+    // Only the end of the table reads it, so no thread takes it out.
+    ::foundation::core::HandoffSlot<::foundation::os::Reservation, SpanUnitTable, SpanTableReserve> reservation_{};
 };
 
 }  // namespace foundation::alloc
@@ -1221,9 +1227,9 @@ private:
     // mark: the first miss of the child issues one futex wake with no waiter,
     // which is harmless.
     alignas(64)::foundation::os::WakeWord demand_wake_{};
-    // The reservation of the aged stacks, which the purger puts here.  Only the end of the source
-    // reads it.
-    ::foundation::core::Option<::foundation::os::Reservation> aged_range_{};
+    // The reservation of the aged stacks, which the purger puts here one time.  Only the end of the
+    // source reads it, so no thread takes it out.
+    ::foundation::core::HandoffSlot<::foundation::os::Reservation, SpanSource, SpanAgedReserve> aged_range_{};
 };
 
 namespace detail {

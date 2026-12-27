@@ -2135,12 +2135,21 @@ using SumLends = LendCount<unsigned char, LendCountStep::plain>;
 //   count.  So a marked object holds no owning sum by value.  The check walks
 //   the type of each marked object by value: its bases, its members and the
 //   type arguments that it owns (by_arguments of foundation/Transfer.h).  It
-//   stops at a reference and at a pointer.  It also stops at a class that
-//   states synchronized{}, payload_cell{} or handoff_cell{}, which answers for
-//   its own state.  A class that the walk cannot read counts as a hit, so the
-//   check fails closed.  A thread_local object is one object for each thread,
-//   so the check reads none.  The check file of foundation/Platform.h runs it
-//   over each header, and it states the gaps of the check.
+//   stops at a reference and at a pointer.  A class that keeps its object in
+//   raw words and names it through a pointer, such as an Immortal, states
+//   object_in_raw_words{}, and the walk enters that object.  The walk also
+//   stops at a class that states synchronized{}, payload_cell{} or
+//   handoff_cell{}, which answers for its own state.  A class that the walk
+//   cannot read counts as a hit, so the check fails closed.  A thread_local
+//   object is one object for each thread, so the check reads none.  The check
+//   file of foundation/Platform.h runs it over each header, and it states the
+//   gaps of the check.
+
+// The mark of a class that keeps an object of its first type argument in raw
+// words, and that names the object only through a pointer.  Only the walk of
+// the process-wide objects reads it.  It states no ownership to the gates of a
+// borrow, which read the pointer.
+struct object_in_raw_words final {};
 
 // The depth of the walk of a marked object.  A walk deeper than it counts as
 // a hit, so the check fails closed.
@@ -2164,6 +2173,10 @@ inline constexpr int process_wide_walk_depth = 24;
     tr::detail::StatedMarks const marks{bare};
     if (marks.has(^^tr::synchronized) || marks.has(^^tr::payload_cell) || marks.has(^^tr::handoff_cell)) return false;
     if (depth <= 0 || !std::meta::is_complete_type(bare)) return true;
+    if (marks.has(^^object_in_raw_words)
+        && reaches_sum_lends_(std::meta::template_arguments_of(bare)[0], depth - 1, entered)) {
+        return true;
+    }
     for (refl::TypeNode const& part : refl::member_components_of(refl::TypeNode{bare, true})) {
         if (part.member != std::meta::info{} && !part.is_held_by_value) continue;
         if (reaches_sum_lends_(part.type, depth - 1, entered)) return true;

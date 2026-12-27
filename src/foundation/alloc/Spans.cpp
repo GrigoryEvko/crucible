@@ -243,7 +243,11 @@ bool SpanSource::try_start_aged_(NodeStackIndex last) noexcept {
         // ready.  The exchange keeps the write of the reservation behind the count, which a release
         // store does not do.
         static_cast<void>(aged_nodes_.exchange_acq_rel(1U));
-        aged_range_.fill(std::move(reservation));
+        // The slot is empty: a process fills it one time, after the count of one, and a child
+        // that forks before that count has an empty slot.
+        bool const is_kept =
+            aged_range_.fill(SoleWriterProof<SpanSource, SpanAgedReserve>{}, std::move(reservation)).is_none();
+        CRUCIBLE_FATAL_INVARIANT(is_kept);
     }
     // Only the purger starts stacks, so no other thread moves the count.
     AgedStacks* const first = aged_first_.load_acquire();
@@ -306,9 +310,12 @@ core::Result<core::Unit, AllocError> SpanUnitTable::reserve_() noexcept {
     // The entries lie far apart, so a huge page would hold zeros.
     static_cast<void>(reservation.advise_no_huge(whole));
     // When another thread set its table first, the reservation of this thread
-    // ends with this call.
+    // ends with this call.  The swap succeeds for one thread in the life of the
+    // table, so that thread is the one that fills the slot.
     if (first_.cas_acq_rel(0U, reservation.address_of(whole)).is_ok()) {
-        reservation_.fill(std::move(reservation));
+        bool const is_kept =
+            reservation_.fill(SoleWriterProof<SpanUnitTable, SpanTableReserve>{}, std::move(reservation)).is_none();
+        CRUCIBLE_FATAL_INVARIANT(is_kept);
     }
     return core::Unit{};
 }

@@ -59,6 +59,7 @@
 
 #include <foundation/Brand.h>
 #include <foundation/NoObject.h>
+#include <foundation/core/Choice.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Ref.h>
 
@@ -106,7 +107,7 @@ class ImmortalRefDoor final : ::foundation::NoObject<ImmortalRefDoor> {
 };
 
 template <ImmortalPayload T, class Proof>
-class Immortal final {
+class[[= detail::object_in_raw_words{}]] Immortal final {
 public:
     // The empty holder (the storage).
     constexpr Immortal() noexcept = default;
@@ -177,7 +178,9 @@ private:
     // The payload stands in raw words, and the class states no ownership.
     // object_ names the payload through a pointer, which each gate of a borrow
     // reads, so the class passes the refusal of raw words
-    // (refuse_unstated_raw_words_ of foundation/core/TypeParts.h).
+    // (refuse_unstated_raw_words_ of foundation/core/TypeParts.h).  The mark
+    // object_in_raw_words tells the walk of the process-wide objects of
+    // foundation/core/Choice.h that a T is there.
     T* object_ = nullptr;
     alignas(T) unsigned char storage_[sizeof(T)]{};
 };

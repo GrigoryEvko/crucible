@@ -85,9 +85,11 @@ struct Owner {
 // owning sum counts its lend with plain steps (the process-wide objects of
 // foundation/core/Choice.h).  A walk unit compiles this check after each
 // header, so the check reads each marked object of foundation, fixy and
-// crucible that a header declares.  The fixtures
-// neg_process_wide_owning_sum and neg_process_wide_holder_of_owning_sum show
-// the refusals.  The check has three gaps:
+// crucible that a header declares.  It enters the object of an Immortal, such
+// as the chunk source of the root of the allocator.  The fixtures
+// neg_process_wide_owning_sum, neg_process_wide_holder_of_owning_sum and
+// neg_process_wide_immortal_of_owning_sum show the refusals.  The check has
+// three gaps:
 //   - A static local of a function that no marker names.  The check reads a
 //     static local only through the marked inline function that gives a
 //     reference to it.  The rule process-wide-state of the quarantine plugin
