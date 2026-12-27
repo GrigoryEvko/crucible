@@ -4,5 +4,6 @@
 # mark that CRUCIBLE_SCOPE_BRAND writes.
 
 admit foundation::brand::scope_brand | the mark of a scope brand, which CRUCIBLE_SCOPE_BRAND writes
+admit hiding | the class templates of outside/Hiding.h, whose names show no brand
 
 quarantine src/

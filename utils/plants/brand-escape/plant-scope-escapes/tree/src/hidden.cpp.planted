@@ -1,0 +1,101 @@
+// Each route keeps an index of a scope for the next call, as escapes.cpp does,
+// in a class whose name does not show the brand.  The brand stands only in the
+// type of a member or of a base.
+
+#include "../../outside/Hiding.h"
+#include "Scope.h"
+
+namespace planted {
+
+template <class Kept>
+struct Holder {
+    static inline Kept kept{};
+};
+
+struct KeepsByClosure {
+    template <class Brand>
+    unsigned operator()(View<Brand> view) const noexcept {
+        auto const make = [] noexcept { return Index<Brand>{}; };
+        static hiding::ByClosure<decltype(make)> const kept{view.last()};
+        return kept.held.value;
+    }
+};
+
+struct KeepsByReflection {
+    template <class Brand>
+    unsigned operator()(View<Brand> view) const noexcept {
+        static hiding::ByReflection<^^Index<Brand>> const kept{view.last()};
+        return kept.held.value;
+    }
+};
+
+struct KeepsByMark {
+    template <class Brand>
+    unsigned operator()(View<Brand> view) const noexcept {
+        static hiding::ByMark<typename hiding::Table<Index<Brand>>::Mark> const kept{view.last()};
+        return kept.held.value;
+    }
+};
+
+struct KeepsByEnumerator {
+    template <class Brand>
+    unsigned operator()(View<Brand> view) const noexcept {
+        thread_local hiding::ByEnumerator<hiding::Table<Index<Brand>>::Mark::first> const kept{view.last()};
+        return kept.held.value;
+    }
+};
+
+struct KeepsByLocalMark {
+    template <class Brand>
+    unsigned operator()(View<Brand> view) const noexcept {
+        enum class Mark : unsigned char {
+            first
+        };
+        static hiding::ByFamily<Index, Mark> const kept{view.last()};
+        return kept.held.value;
+    }
+};
+
+struct KeepsInBase {
+    template <class Brand>
+    unsigned operator()(View<Brand> view) const noexcept {
+        static hiding::ByBase<typename hiding::Table<Index<Brand>>::Mark> const kept{{view.last()}};
+        return kept.held.value;
+    }
+};
+
+struct KeepsInBytes {
+    template <class Brand>
+    unsigned operator()(View<Brand> view) const noexcept {
+        static hiding::Bytes<hiding::ByMark<typename hiding::Table<Index<Brand>>::Mark>> const kept{};
+        return kept.bytes[0] + view.last().value;
+    }
+};
+
+struct KeepsInStaticMember {
+    template <class Brand>
+    unsigned operator()(View<Brand> view) const noexcept {
+        using Keeper = Holder<hiding::ByMark<typename hiding::Table<Index<Brand>>::Mark>>;
+        if (Keeper::kept.held.value == 0) {
+            Keeper::kept.held = view.last();
+        }
+        return Keeper::kept.held.value;
+    }
+};
+
+template <class Body>
+unsigned scope_of(unsigned count) noexcept {
+    return scope(count, Body{});
+}
+
+template <class Body>
+unsigned twice() noexcept {
+    return scope_of<Body>(8) + scope_of<Body>(2);
+}
+
+unsigned hide() noexcept {
+    return twice<KeepsByClosure>() + twice<KeepsByReflection>() + twice<KeepsByMark>() + twice<KeepsByEnumerator>()
+         + twice<KeepsByLocalMark>() + twice<KeepsInBase>() + twice<KeepsInBytes>() + twice<KeepsInStaticMember>();
+}
+
+}  // namespace planted

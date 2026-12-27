@@ -1,0 +1,57 @@
+// Static objects of a body of a scope that hold no value of the scope.  An argument
+// of each class leads to the brand, or can hide one, and each member holds a plain
+// value.  A plain fresh brand that a member hides gives no line, because only a
+// scope brand names one call.
+
+#include "Scope.h"
+
+namespace planted {
+
+template <class Value>
+struct Table {
+    enum class Mark : unsigned char {
+        first
+    };
+};
+
+template <class Call>
+struct ByClosure {
+    decltype(Call{}()) held;
+};
+template <auto Type>
+struct Counted {
+    unsigned held = 0;
+};
+template <class Mark>
+struct Marked {
+    Mark mark{};
+    unsigned held = 0;
+};
+
+struct KeepsPlainValues {
+    template <class Brand>
+    unsigned operator()(View<Brand> view) const noexcept {
+        enum class Mark : unsigned char {
+            first
+        };
+        auto const count = [] noexcept { return 8U; };
+        static ByClosure<decltype(count)> const kept_number{view.count};
+        static Counted<^^Index<Brand>> const kept_count{view.count};
+        static Counted<Table<Index<Brand>>::Mark::first> const kept_by_enumerator{view.count};
+        static Marked<typename Table<Index<Brand>>::Mark> const kept_mark{.held = view.count};
+        static Marked<Mark> const kept_local_mark{.held = view.count};
+        return kept_number.held + kept_count.held + kept_by_enumerator.held + kept_mark.held + kept_local_mark.held;
+    }
+};
+
+unsigned scope_of(unsigned count) noexcept { return scope(count, KeepsPlainValues{}); }
+
+unsigned twice() noexcept { return scope_of(8) + scope_of(2); }
+
+unsigned hidden_plain_brand() noexcept {
+    auto const make = [] noexcept { return mint_plain(); };
+    static ByClosure<decltype(make)> const kept{};
+    return kept.held.value;
+}
+
+}  // namespace planted

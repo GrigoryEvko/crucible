@@ -740,8 +740,11 @@
 //                           whose type holds a scope brand: a static or a
 //                           thread_local local, and a static data member, a
 //                           variable template instance or a variable at
-//                           namespace scope that a body names
-//       scope-return        a scope mint with a result whose return type is
+//                           namespace scope that a body names.  The brand
+//                           stands in the name of the type, or in a base or a
+//                           member at each depth, whose type the name does not
+//                           show (hidden_scope_brand)
+//       scope-return       a scope mint with a result whose return type is
 //                           not scope_result_t of its scope brand: that class
 //                           refuses a result that holds the brand, also in a
 //                           capture of a closure or a field of a local class
@@ -5589,6 +5592,7 @@ using BrandSets = std::unordered_map<tree, std::vector<tree>>;
 // hold a tree.
 struct ShapeCaches {
     std::unordered_map<tree, tree> library_holder;
+    std::unordered_map<tree, tree> hidden_scope_brand;
     BrandSets brands;
     BrandSets epoch_brands;
 };
@@ -5969,6 +5973,79 @@ void collect_brands(tree type, std::vector<tree>& out) {
     }
     TypePath path;
     add_brands(type, out, path, 0);
+}
+
+// The first scope brand that TYPE shows in its name or in a capture
+// (collect_brands), or null.  PATH stays open when that answer is open.
+tree shown_scope_brand(tree type, TypePath& path) {
+    unsigned const unread = unread_parts;
+    std::vector<tree> held;
+    collect_brands(type, held);
+    if (unread_parts != unread) {
+        path.reach_unread_part();
+    }
+    return first_scope_brand(held);
+}
+
+// The first scope brand that a type argument, a base or a member of the class
+// TYPE holds, at each depth, in the walk PATH of hidden_scope_brand, or null.
+tree scope_brand_in(tree type, TypePath& path, int depth) {
+    while (type != NULL_TREE && TYPE_P(type) && (INDIRECT_TYPE_P(type) || TREE_CODE(type) == ARRAY_TYPE)) {
+        type = TREE_TYPE(type);
+    }
+    type = type != NULL_TREE && TYPE_P(type) ? TYPE_MAIN_VARIANT(type) : NULL_TREE;
+    if (type == NULL_TREE || !CLASS_TYPE_P(type)) {
+        return NULL_TREE;
+    }
+    auto found = shape_caches.hidden_scope_brand.find(type);
+    if (found != shape_caches.hidden_scope_brand.end()) {
+        return found->second;
+    }
+    if (depth > kTypeDepth) {
+        path.reach_unread_part();
+        return NULL_TREE;
+    }
+    if (!path.enter(type)) {
+        return NULL_TREE;
+    }
+    if (!COMPLETE_TYPE_P(type)) {
+        path.reach_unread_part();
+    }
+    tree result = NULL_TREE;
+    auto const read = [&](tree part) {
+        if (result == NULL_TREE && part != NULL_TREE && TYPE_P(part)) {
+            result = shown_scope_brand(part, path);
+        }
+        if (result == NULL_TREE) {
+            result = scope_brand_in(part, path, depth + 1);
+        }
+    };
+    if (CLASSTYPE_TEMPLATE_INFO(type) != NULL_TREE) {
+        each_type_argument(CLASSTYPE_TI_ARGS(type), read);
+    }
+    if (tree binfo = TYPE_BINFO(type)) {
+        for (unsigned index = 0; index < BINFO_N_BASE_BINFOS(binfo); ++index) {
+            read(BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)));
+        }
+    }
+    for (tree field = TYPE_FIELDS(type); field != NULL_TREE; field = DECL_CHAIN(field)) {
+        if (TREE_CODE(field) == FIELD_DECL && !DECL_FIELD_IS_BASE(field)) {
+            read(TREE_TYPE(field));
+        }
+    }
+    path.leave([&](tree settled) { shape_caches.hidden_scope_brand.emplace(settled, result); });
+    return result;
+}
+
+// The first scope brand that a value of TYPE holds and that the name of TYPE
+// does not show, or null (the scope brands).  A class template can take the type
+// of a member from the result of a closure, from the scope of an enumeration or
+// from a reflection, and no argument then holds the brand.  The class argument
+// of an owner is read too, because an owner keeps its value in bytes.
+// Complexity: the walk visits each class one time (TypePath).
+tree hidden_scope_brand(tree type) {
+    TypePath path;
+    return scope_brand_in(type, path, 0);
 }
 
 bool is_bound_brand(tree brand, tree scope);
@@ -6503,13 +6580,21 @@ LinearParts linear_parts_of(tree type) {
 
 void check_class(tree type, int depth = 0);
 
+// The scope brand that an object of TYPE holds, or null.  HELD is the answer of
+// collect_brands for TYPE, which most statics with a scope brand show, so the walk
+// of the bases and the members comes second.
+tree scope_brand_of_static(tree type, const std::vector<tree>& held) {
+    tree const shown = first_scope_brand(held);
+    return shown != NULL_TREE ? shown : hidden_scope_brand(type);
+}
+
 // The findings of check_static_object.
 void judge_static_object(tree decl, const std::string& owner) {
     tree type = TREE_TYPE(decl);
     std::string entity = owner + ": " + simple_name(decl);
     std::vector<tree> held;
     collect_brands(type, held);
-    if (tree scope = first_scope_brand(held)) {
+    if (tree scope = scope_brand_of_static(type, held)) {
         record_shape(Kind::brand_scope_static, DECL_SOURCE_LOCATION(decl), entity + ", " + brand_text(scope));
     } else if (!held.empty()) {
         record_shape(Kind::brand_escaped_static, DECL_SOURCE_LOCATION(decl), entity + ", " + brand_text(held.front()));
@@ -7300,7 +7385,7 @@ void judge_named_static(tree function, tree decl, location_t location) {
     std::string entity = function_text(function) + ": " + qualified_name(decl);
     std::vector<tree> held;
     collect_brands(TREE_TYPE(decl), held);
-    if (tree scope = first_scope_brand(held)) {
+    if (tree scope = scope_brand_of_static(TREE_TYPE(decl), held)) {
         record_shape(Kind::brand_scope_static, location, entity + ", " + brand_text(scope));
     }
     check_arena_object(decl, entity, location, true);
@@ -8464,6 +8549,7 @@ void on_empty_class_assignment(void* gcc_data, void*) {
 
 void on_linear_collection(void*, void*) {
     shape_caches.library_holder.clear();
+    shape_caches.hidden_scope_brand.clear();
     shape_caches.brands.clear();
     shape_caches.epoch_brands.clear();
     folded_initializers.clear();

@@ -11,3 +11,16 @@ flag in_body -freflection
 exit in_body pass
 finding in_body brand-escape escaped-static src/in_body.cpp:28:23 | planted::plain_static: kept, the brand of src/Scope.h:27
 finding in_body mint mint src/Scope.h:29:28 | planted::mint_plain() \| name=mint_plain static=0 shape=token template=1 nodiscard=1 constexpr=0 noexcept=1 constrained=1 gated=0 projection=0 defined=1 class=- owner=-
+
+# A static object whose arguments lead to the brand and whose members hold plain
+# values gives no line: the result of a closure is a number, a reflection and an
+# enumerator only name a type, and an enumeration is a number.  A static object
+# with a plain fresh brand that only its member shows gives no line either.  The
+# member of its class and the result of the closure give the lines of the ledger.
+
+compile statics src/statics.cpp linear-shapes=on
+flag statics -freflection
+exit statics pass
+finding statics brand-escape escaped-member src/statics.cpp:19:24 | planted::ByClosure: held, the brand of src/Scope.h:27
+finding statics brand-escape escaped-return src/statics.cpp:52:23 | planted::hidden_plain_brand::(lambda)::operator(): the brand of src/Scope.h:27
+finding statics mint mint src/Scope.h:29:28 | planted::mint_plain() \| name=mint_plain static=0 shape=token template=1 nodiscard=1 constexpr=0 noexcept=1 constrained=1 gated=0 projection=0 defined=1 class=- owner=-

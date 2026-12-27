@@ -21,3 +21,24 @@ finding escapes process-wide-state unmarked-static src/escapes.cpp:16:32 | plant
 finding escapes process-wide-state unmarked-static src/escapes.cpp:12:21 | planted::slot
 text escapes | keep the value in an object of automatic storage duration in the body of the scope
 text escapes | and a mint with another return type skips that gate
+
+# A class template can take the type of a member from an argument that does not
+# show it: the result of a closure, a reflection, the scope of an enumeration, of
+# one of its enumerators or of an enumeration of the body.  The brand then stands
+# only in the member, in a member of a base, in a member of the argument of an
+# owner in bytes, or in a static data member that a body names.  Each one is the
+# same error.
+
+compile hidden src/hidden.cpp linear-shapes=on errors=hidden
+flag hidden -freflection
+exit hidden fail
+finding hidden brand-escape scope-return src/Scope.h:24:20 | planted::scope: the brand of src/Scope.h:22
+finding hidden brand-escape scope-static src/hidden.cpp:19:56 | planted::KeepsByClosure::operator(): kept, the brand of src/Scope.h:22
+finding hidden brand-escape scope-static src/hidden.cpp:27:59 | planted::KeepsByReflection::operator(): kept, the brand of src/Scope.h:22
+finding hidden brand-escape scope-static src/hidden.cpp:35:81 | planted::KeepsByMark::operator(): kept, the brand of src/Scope.h:22
+finding hidden brand-escape scope-static src/hidden.cpp:43:91 | planted::KeepsByEnumerator::operator(): kept, the brand of src/Scope.h:22
+finding hidden brand-escape scope-static src/hidden.cpp:54:52 | planted::KeepsByLocalMark::operator(): kept, the brand of src/Scope.h:22
+finding hidden brand-escape scope-static src/hidden.cpp:62:81 | planted::KeepsInBase::operator(): kept, the brand of src/Scope.h:22
+finding hidden brand-escape scope-static src/hidden.cpp:70:96 | planted::KeepsInBytes::operator(): kept, the brand of src/Scope.h:22
+finding hidden brand-escape scope-static src/hidden.cpp:79:21 | planted::KeepsInStaticMember::operator(): planted::Holder::kept, the brand of src/Scope.h:22
+finding hidden process-wide-state unmarked-static src/hidden.cpp:12:24 | planted::Holder::kept

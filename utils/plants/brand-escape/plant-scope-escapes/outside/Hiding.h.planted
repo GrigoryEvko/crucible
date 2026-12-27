@@ -1,0 +1,56 @@
+#pragma once
+
+// Class templates that take the type of a base or of a member from an argument
+// that does not show it.  The header is outside the root of the plant, so the
+// reflection in it gives no line.
+
+#include <meta>
+
+namespace hiding {
+
+// The first template argument of the class or of the function that holds TYPE.
+consteval std::meta::info argument_around(std::meta::info type) {
+    std::meta::info scope = std::meta::parent_of(type);
+    while (!std::meta::has_template_arguments(scope)) {
+        scope = std::meta::parent_of(scope);
+    }
+    return std::meta::template_arguments_of(scope)[0];
+}
+
+template <class Value>
+struct Table {
+    enum class Mark : unsigned char {
+        first
+    };
+};
+
+template <class Call>
+struct ByClosure {
+    decltype(Call{}()) held;
+};
+template <std::meta::info Type>
+struct ByReflection {
+    typename[:Type:] held;
+};
+template <class Mark>
+struct ByMark {
+    typename[:argument_around(^^Mark):] held;
+};
+template <auto Mark>
+struct ByEnumerator {
+    typename[:argument_around(^^decltype(Mark)):] held;
+};
+template <template <class> class Family, class Mark>
+struct ByFamily {
+    Family<typename[:argument_around(^^Mark):]> held;
+};
+template <class Mark>
+struct ByBase : ByMark<Mark> {};
+
+// An owner that keeps its value in bytes, so only its argument names the class.
+template <class Value>
+struct Bytes {
+    alignas(Value) unsigned char bytes[sizeof(Value)] = {};
+};
+
+}  // namespace hiding

@@ -31,7 +31,9 @@ Scope brands
       scope-static              an object with static or thread storage
                                 duration that holds a scope brand, also a
                                 static data member or a variable template
-                                instance that a body names
+                                instance that a body names, and also in a
+                                base or a member whose type the name of the
+                                object's class does not show
       scope-return              a scope mint with a result whose return type
                                 is not scope_result_t of its brand: that class
                                 refuses a result that holds the brand, also in

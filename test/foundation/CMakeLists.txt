@@ -8632,6 +8632,13 @@ foundation_neg_compile_test(neg_core_branded_index_of_other_scope
 foundation_neg_compile_test(neg_branded_scope_static_local
   "an object of static or thread storage duration holds a value of a scope brand, so the value outlives the call of its mint"
   "KeepsLastIndex::operator\\(\\): kept")
+# The rule reads the members of the static object too, because a class can take the
+# type of a member from an argument that does not show the brand.
+foreach(_hiding_argument an_enumeration a_closure)
+  foundation_neg_compile_test(neg_branded_scope_static_hidden_by_${_hiding_argument}
+    "an object of static or thread storage duration holds a value of a scope brand, so the value outlives the call of its mint"
+    "KeepsLastIndex::operator\\(\\): kept")
+endforeach()
 foundation_neg_compile_test(neg_branded_scope_returns_closure
   "no matching function for call to .mint_branded_scope\\(foundation::core::View<const int, [0-9]+>, .anonymous.::ReturnsClosure\\)."
   "required for the satisfaction of .LeavesScope<")
