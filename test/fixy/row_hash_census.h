@@ -2681,6 +2681,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::TurnAnswererRole,
      "the role of the proof of the answerer of a wire of turns: a tag that names a side, and it is never a value"},
     {^^::foundation::SoleWriterProof, kPasskey},
+    {^^::foundation::EndProof,
+     "the proof that a right ended at its consumer: an empty value whose type a door reads as the result of its body, "
+     "and it is never a value in a kernel signature"},
     {^^::fixy::spin::UnwitnessedSpinLock, kDescriptor},
     {^^::fixy::spin::UnwitnessedBlockingLock, kDescriptor},
     {^^::fixy::spin::LockHold, "the hold of a bare lock that a gate door took: it lives in one scope of the door, "

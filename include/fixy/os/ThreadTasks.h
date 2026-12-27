@@ -351,11 +351,42 @@
 //     role each gives each role a call of its own.  The errors are the
 //     errors: a first start that fails is the error of the call, and then the
 //     continuation does not run.
+//
+// Thread for each right
+//     run_beside_rights is the counted form for threads that each hold one
+//     right, such as the right to arrive at a latch.  It takes a FixedList of
+//     the rights, starts one thread for each of them, and gives the right at
+//     position k to the thread of index k by value:
+//
+//         run_beside_rights(ctx, options, std::move(arrivals),
+//                           [](BesideIndex index, Arrival arrival, auto const& own_ctx) noexcept {
+//                               ...
+//                               return std::move(arrival).arrive(own_ctx);
+//                           },
+//                           continuation);
+//
+//     The body gives back the EndProof of its right (foundation/EndProof.h),
+//     and only the consumer of the right makes one.  So a body that lets its
+//     right end on some path does not compile, and no other side waits for a
+//     right that nobody used.  The body is one shared object, as that of
+//     run_beside_each, with the same policy.  Each right moves to a thread that
+//     runs beside the caller, so its class is SendableBeside, as each value that a
+//     body of run_beside owns.
+//
+//     The third argument of the body is the context of its thread, with the
+//     row of the context of the call.  The thread mints it (the context of a
+//     body).  The threads of one call run at the same time and would share one
+//     brand, so the door erases the brand: the context names no thread, and no
+//     pin takes it (erase_thread of foundation/effects/Ctx.h).
+//
+//     A first start that fails runs no body.  Its error is a RefusedStart with
+//     the list of the rights, in their order, and the continuation.
 
 #include <fixy/os/Futex.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/Brand.h>
 #include <foundation/Closure.h>
+#include <foundation/EndProof.h>
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
@@ -369,6 +400,7 @@
 #include <foundation/core/Frame.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Index.h>
+#include <foundation/core/List.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/ScopeMint.h>
@@ -1185,36 +1217,105 @@ concept BesideEachBody = ::foundation::linear::LentNothrowCall<Body const&, Besi
 
 namespace detail {
 
-// What the thread of one index reads: the shared body and the index.  The
-// frames live in the frame of run_beside_each, which joins each thread before
-// it returns.
-template <typename Body>
-struct beside_each_frame_ {
-    Body const* body = nullptr;
+// The context of a body of run_beside_rights (the thread for each right): the
+// row of the context of the call, and no name of a thread.
+struct right_threads_;
+template <typename Ctx>
+using right_child_t_ = ::foundation::effects::child_thread<::foundation::effects::brand_of_t<Ctx>, right_threads_, 0>;
+template <typename Ctx>
+using right_context_t_ = decltype(::foundation::effects::erase_thread(
+    std::declval<::foundation::effects::child_context_t<Ctx, right_child_t_<Ctx>> const&>()));
+
+// The threads of one call of a counted door, in the frame of that door: the
+// frames and the tasks.  Each thread reads the one Shared object of the call and
+// its index, and it owns what its Held object holds.
+template <typename Shared, typename Held, std::size_t Bound>
+class counted_threads_;
+
+// What the thread of one index reads.  The frames live in the frame of a counted
+// door, which joins each thread before it returns.
+template <typename Shared, typename Held>
+struct beside_frame_ {
+    Shared const* shared = nullptr;
     BesideIndex index{0};
     // The four bytes after the index, so the frame holds no padding byte, and
     // the array of the frames takes each bound that a BesideCount allows.
     std::uint32_t pad = 0;
+    [[no_unique_address]] Held held{};
 };
+
+// A thread of run_beside_each holds nothing of its own.
+struct holds_nothing_ {};
 
 template <typename Body>
 void run_beside_each_body_(::foundation::core::ErasedAddress frame) noexcept {
-    beside_each_frame_<Body> const& source =
-        ::foundation::core::detail::restore_erased_<beside_each_frame_<Body>>(frame);
-    ::foundation::linear::call_lent(*source.body, source.index);
+    beside_frame_<Body, holds_nothing_> const& source =
+        ::foundation::core::detail::restore_erased_<beside_frame_<Body, holds_nothing_>>(frame);
+    ::foundation::linear::call_lent(*source.shared, source.index);
+}
+
+// The right of one thread of run_beside_rights, from the call of the door until
+// the thread takes it.  The end of a slot that still holds its right ends the
+// process: no correct run reaches it, so the door drops no right.
+template <typename Right>
+class[[= ::foundation::linear::scope_end_door{}]] right_slot_ final {
+    ::foundation::core::Option<Right> right_{};
+
+public:
+    constexpr right_slot_() noexcept = default;
+    right_slot_(right_slot_ const&) = delete("a slot stays in the frame of its thread");
+    right_slot_& operator=(right_slot_ const&) = delete("a slot stays in the frame of its thread");
+    constexpr ~right_slot_() {
+        static_cast<::foundation::core::Option<Right>&&>(right_).expect_none(
+            "the slot of a thread ends with a right that no thread took");
+    }
+
+    constexpr void fill(Right right) & noexcept { right_.fill(static_cast<Right&&>(right)); }
+    [[nodiscard]] constexpr Right take() & noexcept {
+        return right_.take().expect("the slot of a thread gives its right one time");
+    }
+};
+
+// What each thread of one call of run_beside_rights reads.
+template <typename Ctx, typename Body>
+struct right_call_ {
+    Body const* body = nullptr;
+    Ctx const* ctx = nullptr;
+};
+
+// The thread of one right.  It mints the context of its body, so that context
+// exists only on this thread.  The proof that the body gives back holds no
+// byte, and its type did its work at the constraint of the door.
+template <typename Ctx, typename Body, typename Right>
+void run_beside_right_body_(::foundation::core::ErasedAddress frame) noexcept {
+    using Frame = beside_frame_<right_call_<Ctx, Body>, right_slot_<Right>>;
+    Frame& source = ::foundation::core::detail::restore_erased_<Frame>(frame);
+    right_context_t_<Ctx> const own_ctx = ::foundation::effects::erase_thread(
+        ::foundation::effects::detail::mint_thread_context_<right_child_t_<Ctx>>(*source.shared->ctx));
+    static_cast<void>(::foundation::linear::call_lent(*source.shared->body, source.index, source.held.take(), own_ctx));
 }
 
 }  // namespace detail
 
-// The counted door beside the caller (the definition below).
-// ThreadTasksFrameKeyDoor names it as a friend, so this declaration stands
-// before the door.
-template <typename Ctx, std::size_t Bound, typename Body, typename Continuation>
-    requires CtxStartsThreads<Ctx> && BesideEachBody<Body> && BesideContinuation<Continuation>
-          && BesidePartsStoreNoBorrow<Body, beside_each_policy, Continuation>
-[[nodiscard]] ::foundation::core::Result<detail::beside_result_t_<Continuation>, start_error_t<Continuation>>
-run_beside_each(Ctx const& ctx, ThreadOptions const& options, ::foundation::core::Index<Bound> count, Body body,
-                Continuation continuation) noexcept;
+// A right that run_beside_rights gives to a thread: a linear value that can move
+// to a thread beside its sender (the thread for each right).
+template <typename Right>
+concept ThreadRight = ::foundation::linear::LinearValue<Right> && ::foundation::transfer::SendableBeside<Right>;
+
+// A body of run_beside_rights: each thread calls it through a reference to const
+// with its index, its right by value and its context.
+template <typename Body, typename Right, typename Ctx>
+concept BesideRightCall =
+    ::foundation::linear::LentNothrowCall<Body const&, BesideIndex, Right, detail::right_context_t_<Ctx> const&>;
+
+// Such a body that gives back the proof that its right ended (the thread for
+// each right).
+template <typename Body, typename Right, typename Ctx>
+concept BesideRightBody =
+    BesideRightCall<Body, Right, Ctx>
+    && std::same_as<
+        ::foundation::linear::lent_result_t<Body const&, BesideIndex, Right, detail::right_context_t_<Ctx> const&>,
+        ::foundation::EndProof<Right>>;
 
 // A call with a body or a continuation that stores a borrow outside it binds to
 // this overload, so the refusal gives its reason (the stores of a body).
@@ -1229,21 +1330,14 @@ namespace foundation::core {
 
 // The door of the thread doors of fixy/os/ThreadTasks.h to the key of the
 // frame doors (the doors of the owners above foundation/core/Frame.h).  Its
-// one member is private, and run_beside_each is its one friend.  The
-// invariant: run_beside_each reads the runs of the two FixedArrays of the
-// frames and the tasks that it builds in its own frame, and it joins each
+// one member is private, and counted_threads_ is its one friend.  The
+// invariant: counted_threads_ reads the runs of its own two FixedArrays, the
+// frames and the tasks.  The counted door that builds it in its frame joins each
 // thread that reads them before it returns.  A home owner row of
 // utils/rule-table.txt keeps this definition in this header.
 class ThreadTasksFrameKeyDoor final : ::foundation::NoObject<ThreadTasksFrameKeyDoor> {
-    template <typename Ctx, std::size_t Bound, typename Body, typename Continuation>
-        requires ::fixy::thread::CtxStartsThreads<Ctx> && ::fixy::thread::BesideEachBody<Body>
-              && ::fixy::thread::BesideContinuation<Continuation>
-              && ::fixy::thread::BesidePartsStoreNoBorrow<Body, ::fixy::thread::beside_each_policy, Continuation>
-    friend auto ::fixy::thread::run_beside_each(Ctx const& ctx, ::fixy::thread::ThreadOptions const& options,
-                                                ::foundation::core::Index<Bound> count, Body body,
-                                                Continuation continuation) noexcept
-        -> ::foundation::core::Result<::fixy::thread::detail::beside_result_t_<Continuation>,
-                                      ::fixy::thread::start_error_t<Continuation>>;
+    template <typename Shared, typename Held, std::size_t Bound>
+    friend class ::fixy::thread::detail::counted_threads_;
 
     // The key of the frame doors, for the runs of the arrays of the door.
     [[nodiscard]] CRUCIBLE_INLINE static constexpr detail::FrameKey key_() noexcept { return detail::FrameDoor::key(); }
@@ -1252,6 +1346,78 @@ class ThreadTasksFrameKeyDoor final : ::foundation::NoObject<ThreadTasksFrameKey
 }  // namespace foundation::core
 
 namespace fixy::thread {
+
+namespace detail {
+
+template <typename Shared, typename Held, std::size_t Bound>
+class counted_threads_ final {
+    using Slot = ::foundation::core::Index<Bound>;
+    using Frame = beside_frame_<Shared, Held>;
+    // Each slot is below Bound, so its index fits the 32 bits of a BesideIndex.
+    static_assert(Bound <= (std::size_t{1} << 32), "a counted door of threads: the index of a thread fits in 32 bits");
+
+    ::foundation::core::FixedArray<Frame, Bound> frames_{};
+    ::foundation::core::FixedArray<thread_task, Bound> tasks_{};
+
+    // A task holds the address of its frame for the start door of a thread, so
+    // the two arrays give their runs through the keyed run of a frame.
+    [[nodiscard]] ::foundation::core::View<Frame, Bound> frame_view_() noexcept {
+        return frame_run_(::foundation::core::ThreadTasksFrameKeyDoor::key_(), frames_);
+    }
+    [[nodiscard]] ::foundation::core::View<thread_task, Bound> task_view_() noexcept {
+        return frame_run_(::foundation::core::ThreadTasksFrameKeyDoor::key_(), tasks_);
+    }
+
+public:
+    // Gives a right to the thread of a slot, before the start.
+    template <typename Right>
+    void give(Slot slot, Right right) noexcept
+        requires std::same_as<Held, right_slot_<Right>>
+    {
+        frame_view_().at(slot).held.fill(static_cast<Right&&>(right));
+    }
+
+    // Starts the threads of the first count slots, each with its frame.  The
+    // count is an index of the bound, so the prefix of the run of Bound tasks
+    // holds them with no check.  A task does not copy, so the loop writes the two
+    // parts of each task.
+    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+    start(Shared const& shared, Slot count, void (*run)(::foundation::core::ErasedAddress frame) noexcept,
+          ThreadOptions const& options, ::foundation::core::Alloc alloc) noexcept {
+        for (Slot const slot : ::foundation::core::IndexRange<Bound>{}) {
+            if (slot.raw() >= count.raw()) break;
+            Frame& frame = frame_view_().at(slot);
+            frame.shared = &shared;
+            frame.index = BesideIndex{::foundation::core::wrapping_narrow<std::uint32_t>(slot.raw())};
+            thread_task& task = task_view_().at(slot);
+            task.frame = ::foundation::core::mint_erased_address(frame);
+            task.run = run;
+        }
+        return start_thread_tasks(task_view_().prefix(count), options, alloc);
+    }
+
+    // Joins the thread of each of the first count slots.
+    void join(Slot count, ::foundation::core::Alloc alloc) noexcept {
+        join_thread_tasks(task_view_().prefix(count), alloc);
+    }
+
+    // Moves the rights of the first count slots into a list, in their order,
+    // after a start that ran no thread.
+    template <typename Right>
+    [[nodiscard]] ::foundation::core::FixedList<Right, Bound - 1> take_rights_back(Slot count) noexcept
+        requires std::same_as<Held, right_slot_<Right>>
+    {
+        ::foundation::core::FixedList<Right, Bound - 1> rights{};
+        for (Slot const slot : ::foundation::core::IndexRange<Bound>{}) {
+            if (slot.raw() >= count.raw()) break;
+            static_cast<void>(rights.append(frame_view_().at(slot).held.take())
+                                  .expect("the list has room for each right of the call"));
+        }
+        return rights;
+    }
+};
+
+}  // namespace detail
 
 // Starts count threads with the options, and each calls the body with its
 // index.  The continuation runs on the calling thread at the same time, and
@@ -1271,29 +1437,7 @@ run_beside_each(Ctx const& ctx, ThreadOptions const& options, ::foundation::core
         ::foundation::closure::check_closure(^^Body const&, beside_each_policy, "run_beside_each");
     static_assert(verdict.is_admitted(), verdict);
     using Continued = ::foundation::core::Result<detail::beside_result_t_<Continuation>, start_error_t<Continuation>>;
-    using Slot = ::foundation::core::Index<Bound>;
-    ::foundation::core::FixedArray<detail::beside_each_frame_<Body>, Bound> frames{};
-    ::foundation::core::FixedArray<detail::thread_task, Bound> tasks{};
-    // A task holds the address of its frame for the start door of a thread,
-    // so the two arrays give their runs through the keyed run of a frame.
-    ::foundation::core::View<detail::beside_each_frame_<Body>, Bound> const frame_run =
-        frame_run_(::foundation::core::ThreadTasksFrameKeyDoor::key_(), frames);
-    ::foundation::core::View<detail::thread_task, Bound> const task_run =
-        frame_run_(::foundation::core::ThreadTasksFrameKeyDoor::key_(), tasks);
-    // Each slot is below Bound, so its index fits the 32 bits of a BesideIndex.
-    static_assert(Bound <= (std::size_t{1} << 32), "run_beside_each: the index of a thread fits in 32 bits");
-    for (Slot const slot : ::foundation::core::IndexRange<Bound>{}) {
-        if (slot.raw() >= count.raw()) break;
-        BesideIndex const index{static_cast<std::uint32_t>(slot.raw())};
-        frame_run.at(slot) = detail::beside_each_frame_<Body>{.body = &body, .index = index};
-        // A task does not copy, so the loop writes the two parts of its task.
-        detail::thread_task& task = task_run.at(slot);
-        task.frame = ::foundation::core::mint_erased_address(frame_run.at(slot));
-        task.run = &detail::run_beside_each_body_<Body>;
-    }
-    // The first count tasks.  The count is an index of the bound, so the
-    // prefix of the run of Bound tasks holds them with no check.
-    ::foundation::core::View<detail::thread_task> const started_tasks = task_run.prefix(count);
+    detail::counted_threads_<Body, detail::holds_nothing_, Bound> threads{};
     // The start keeps a test and an expect.  A fixture refuses the body with
     // the static_assert above, and GCC then goes on in this body with the
     // reflected constraints of Option and Result spoiled.  A loop over the
@@ -1301,7 +1445,7 @@ run_beside_each(Ctx const& ctx, ThreadOptions const& options, ::foundation::core
     ::foundation::core::Alloc const alloc =
         ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx);
     ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> started =
-        detail::start_thread_tasks(started_tasks, options, alloc);
+        threads.start(body, count, &detail::run_beside_each_body_<Body>, options, alloc);
     if (started.is_err()) {
         ::foundation::os::Errno const error = std::move(started).err().expect("a refused start holds its error");
         // The body holds no linear value (beside_each_policy), so only the
@@ -1315,15 +1459,98 @@ run_beside_each(Ctx const& ctx, ThreadOptions const& options, ::foundation::core
     }
     if constexpr (std::is_void_v<::foundation::linear::once_result_t<Continuation>>) {
         ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
-        detail::join_thread_tasks(started_tasks, alloc);
+        threads.join(count, alloc);
         return Continued{::foundation::core::Unit{}};
     } else {
         detail::beside_result_t_<Continuation> continued =
             ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
-        detail::join_thread_tasks(started_tasks, alloc);
+        threads.join(count, alloc);
         return Continued{std::move(continued)};
     }
 }
+
+// Starts one thread for each right with the options, and the thread of index k
+// calls the body with k, the right at position k and its own context (the thread
+// for each right).  The body gives back the EndProof of its right.  The
+// continuation runs on the calling thread at the same time, and the door joins
+// each thread when the continuation returns.  The call gives the value of the
+// continuation, or Unit when it gives nothing.  A first start that fails runs no
+// body, and its error holds the rights in their order.  Complexity: one start
+// and one join for each right, and a frame that holds Max + 1 tasks.
+template <typename Ctx, ThreadRight Right, std::size_t Max, typename Body, typename Continuation>
+    requires CtxStartsThreads<Ctx> && BesideRightBody<Body, Right, Ctx> && BesideContinuation<Continuation>
+          && BesidePartsStoreNoBorrow<Body, beside_each_policy, Continuation>
+[[nodiscard]] ::foundation::core::Result<detail::beside_result_t_<Continuation>,
+                                         RefusedStart<::foundation::core::FixedList<Right, Max>, Continuation>>
+run_beside_rights(Ctx const& ctx, ThreadOptions const& options, ::foundation::core::FixedList<Right, Max>&& rights,
+                  Body body, Continuation continuation) noexcept {
+    ::foundation::linear::lend_kept(body);
+    constexpr ::foundation::closure::ClosureVerdict verdict =
+        ::foundation::closure::check_closure(^^Body const&, beside_each_policy, "run_beside_rights");
+    static_assert(verdict.is_admitted(), verdict);
+    using Rights = ::foundation::core::FixedList<Right, Max>;
+    using Continued =
+        ::foundation::core::Result<detail::beside_result_t_<Continuation>, RefusedStart<Rights, Continuation>>;
+    BesideCount<Max> const count = BesideCount<Max>::check(rights.size()).expect("a list holds at most Max rights");
+    using Call = detail::right_call_<Ctx, Body>;
+    Call const call{.body = &body, .ctx = &ctx};
+    detail::counted_threads_<Call, detail::right_slot_<Right>, Max + 1> threads{};
+    // The last right of the list goes first, so no right moves inside the list.
+    for (std::size_t left = count.raw(); left != 0; --left) {
+        threads.give(BesideCount<Max>::check(left - 1).expect("a position of the list is below Max"),
+                     rights.take_last().expect("the list holds each right that it counted"));
+    }
+    static_cast<Rights&&>(rights).expect_empty("each right of the list has a thread");
+    ::foundation::core::Alloc const alloc =
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx);
+    ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> started =
+        threads.start(call, count, &detail::run_beside_right_body_<Ctx, Body, Right>, options, alloc);
+    if (started.is_err()) {
+        ::foundation::os::Errno const error = std::move(started).err().expect("a refused start holds its error");
+        return Continued{::foundation::core::err(RefusedStart<Rights, Continuation>{
+            error, ::foundation::core::Record<Rights, Continuation>{threads.template take_rights_back<Right>(count),
+                                                                    static_cast<Continuation&&>(continuation)}})};
+    }
+    if constexpr (std::is_void_v<::foundation::linear::once_result_t<Continuation>>) {
+        ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
+        threads.join(count, alloc);
+        return Continued{::foundation::core::Unit{}};
+    } else {
+        detail::beside_result_t_<Continuation> continued =
+            ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
+        threads.join(count, alloc);
+        return Continued{std::move(continued)};
+    }
+}
+
+// A body with no proof binds to this overload, so the refusal names the right
+// that can end with no use (the thread for each right).
+template <typename Ctx, ThreadRight Right, std::size_t Max, typename Body, typename Continuation>
+    requires CtxStartsThreads<Ctx> && BesideRightCall<Body, Right, Ctx> && (!BesideRightBody<Body, Right, Ctx>)
+void run_beside_rights(Ctx const& ctx, ThreadOptions const& options, ::foundation::core::FixedList<Right, Max>&& rights,
+                       Body body, Continuation continuation) =
+    delete("run_beside_rights: the body gives back no proof that its right ended at its consumer, so a thread can end "
+           "with no arrival, and each other side waits for ever.  Return the EndProof of the right on each path: the "
+           "result of its consumer, such as std::move(arrival).arrive(ctx)");
+
+// A right that cannot move to a thread beside its sender binds to this overload,
+// so the refusal gives its reason (the thread for each right).
+template <typename Ctx, ::foundation::linear::LinearValue Right, std::size_t Max, typename Body, typename Continuation>
+    requires CtxStartsThreads<Ctx> && (!::foundation::transfer::SendableBeside<Right>)
+void run_beside_rights(Ctx const& ctx, ThreadOptions const& options, ::foundation::core::FixedList<Right, Max>&& rights,
+                       Body body, Continuation continuation) =
+    delete("run_beside_rights: a right of the list cannot move to a thread that runs beside its sender.  Such a right "
+           "holds a borrow of an object that two threads cannot write at the same time, or a value of its own thread "
+           "(SendableBeside of foundation/Transfer.h)");
+
+// A call with a body or a continuation that stores a borrow outside it binds to
+// this overload, so the refusal gives its reason (the stores of a body).
+template <typename Ctx, ThreadRight Right, std::size_t Max, typename Body, typename Continuation>
+    requires CtxStartsThreads<Ctx> && BesideRightBody<Body, Right, Ctx>
+              && (!BesidePartsStoreNoBorrow<Body, beside_each_policy, Continuation>)
+void run_beside_rights(Ctx const& ctx, ThreadOptions const& options, ::foundation::core::FixedList<Right, Max>&& rights,
+                       Body body,
+                       Continuation continuation) = delete("run_beside_rights: " CRUCIBLE_STORING_THREAD_BODY_REFUSAL);
 
 // The reason of a raw probe (the raw probe).  Only a string literal that is
 // not empty gives one, so the reason names the probe at the call.

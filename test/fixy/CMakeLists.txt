@@ -10746,6 +10746,9 @@ fixy_test(test_unique_view_moves)
 # that starts one thread per child.  test_core_atomic runs the Atomic family
 # of foundation alone and on four threads, which the fork starts.
 fixy_test(test_os_thread_tasks)
+# test_os_thread_rights starts a thread for each right of a list, and each body gives back the
+# proof that its right ended.
+fixy_test(test_os_thread_rights)
 # test_main_thread_brand mints the brand of the main thread on the main thread,
 # and on a thread of run_joined in a child, where the door ends the process.
 fixy_test(test_main_thread_brand)
@@ -10969,6 +10972,21 @@ fixy_neg_compile_test(neg_thread_run_beside_each_continuation_stores_a_ref
 fixy_neg_compile_test(neg_thread_run_beside_each_body_keeps_a_ref
   "static assertion failed: run_beside_each: the body captures .kept."
   "The body can store a borrow of its own frame in this object")
+# A body of run_beside_rights that can end with no consume of its right has no proof to give back:
+# a body that gives nothing, an early return, and the proof of a right of a different object.
+fixy_neg_compile_test(neg_thread_rights_body_gives_no_proof
+  "use of deleted function .void fixy::thread::run_beside_rights\\("
+  "the body gives back no proof that its right ended at its consumer, so a thread can end with no arrival")
+fixy_neg_compile_test(neg_thread_rights_body_returns_early
+  "return-statement with no value, in function returning .foundation::EndProof<fixy_test::thread_right::Ticket<Gate> >"
+  "neg_thread_rights_body_returns_early\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_thread_rights_body_gives_another_proof
+  "use of deleted function .void fixy::thread::run_beside_rights\\("
+  "the body gives back no proof that its right ended at its consumer, so a thread can end with no arrival")
+# A right moves to a thread that runs beside its sender, so it borrows no plain object.
+fixy_neg_compile_test(neg_thread_rights_borrow_a_plain_object
+  "use of deleted function .void fixy::thread::run_beside_rights\\("
+  "a right of the list cannot move to a thread that runs beside its sender")
 # A Box owns the object of its argument, so a Box of a class that the unit
 # only declares holds no property, and no door moves it to another thread.
 fixy_neg_compile_test(neg_thread_run_beside_moves_a_box_of_a_declared_class

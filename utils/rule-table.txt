@@ -594,7 +594,7 @@ home owner foundation::core::PairedFrameKeyDoor include/foundation/core/Paired.h
 home owner foundation::core::KeyedMintFrameKeyDoor include/foundation/core/KeyedMint.h | the door of the mint of a keyed owner to the key of the frame doors: FrameDoor befriends it, and its one definition gives the proof of the fresh brand of a call and no key to mint_keyed for a maker of a holder of its own key, the one key of a holder only to HolderKey, which gives it to no code, and to the holder template Keyed the key of its own doors and the proof of Unkeyed for the maker that builds its owner in place
 home owner crucible::CrucibleContext include/crucible/CrucibleContext.h | the owner of a replay engine and its pool: ReplayEngine and PoolAllocator befriend this class, and its one definition binds the engine only to the pool that it owns, so a unit that includes one of the two headers and defines a class of the name binds an engine to a pool that ends first
 home owner crucible::ReplayEngine include/crucible/ReplayEngine.h | the engine of a context: PoolAllocator befriends this class, and its one definition reads the column of addresses of its own pool, so a unit that includes only PoolAllocator.h and defines a class of the name writes the column of bytes of a pool
-home owner foundation::core::ThreadTasksFrameKeyDoor include/fixy/os/ThreadTasks.h | the door of the thread doors to the key of the frame doors: FrameDoor befriends it, and its one definition gives the key only to run_beside_each, for its own arrays
+home owner foundation::core::ThreadTasksFrameKeyDoor include/fixy/os/ThreadTasks.h | the door of the thread doors to the key of the frame doors: FrameDoor befriends it, and its one definition gives the key only to counted_threads_, for its own arrays
 home owner foundation::core::ArenaFrameDoor include/foundation/core/ArenaFrame.h | the door of the frames of an arena: the classes of the frame befriend it, and its one definition opens a frame only for the four doors of the header, each on an arena that it holds and with the scope brand of its call site, and seals a Box only with the seal of the frame of the mint
 home owner foundation::core::ParallelForFrameKeyDoor include/fixy/concurrent/Spawn.h | the door of the runner of a parallel loop to the key of the frame doors: FrameDoor befriends it, and its one definition gives the key only to ParallelForRunner, for the runs of the shards
 home owner foundation::core::GrainRangeKeyDoor include/fixy/concurrent/Spawn.h | the door of the runner of a grain loop to the constructor of a range of grains: GrainRange befriends it, and its one definition gives a range with no check only to ParallelForRunner, which checks the plan, the run and each output one time for each call and cuts the grains
@@ -1055,6 +1055,9 @@ witness <fixy/concurrent/StageCpus.h> private | fixy::concurrent::CpuSetClaim | 
 # A proof of the one writer of a counter comes only from the owner of the
 # counter, the one friend of the proof.
 witness <foundation/SoleWriterProof.h> private | foundation::SoleWriterProof<forge::brand, forge::brand> | foundation::SoleWriterProof<forge::brand, forge::brand>{}
+# A proof of the end of a right comes only from the consumer of the right, whose
+# class is the one friend of the proof.
+witness <foundation/EndProof.h> private | foundation::EndProof<forge::brand> | foundation::EndProof<forge::brand>{}
 # An FP scope comes only from the frame door with_fp_scope, and a word of the FP control
 # register only from a read of the register or from a word and a mode.
 witness <foundation/os/FpControl.h> private | foundation::os::FpScope<foundation::core::kFpModeIeee> | foundation::os::FpScope<foundation::core::kFpModeIeee>{}

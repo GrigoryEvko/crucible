@@ -1777,6 +1777,11 @@
       "constructor": "(?<!~)\\bTest\\("
     },
     {
+      "name": "neg_witness_endproof_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bEndProof\\("
+    },
+    {
       "name": "neg_witness_fail_closed_detail_relation_cells_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\brelation_cells\\("
@@ -3407,6 +3412,10 @@
     {
       "type": "foundation::SoleWriterProof<forge::brand, forge::brand>",
       "header": "foundation/SoleWriterProof.h"
+    },
+    {
+      "type": "foundation::EndProof<forge::brand>",
+      "header": "foundation/EndProof.h"
     },
     {
       "type": "foundation::os::FpScope<foundation::core::kFpModeIeee>",
