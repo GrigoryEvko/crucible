@@ -312,9 +312,10 @@ public:
     // the outputs are already allocated and reachable through
     // resolve_slot_address.
     //
-    // Only the hot paths live inline here.  Divergence recovery, consuming a
-    // pending region and alignment all sit in noinline helpers, so the hot
-    // path needs no callee-saved registers for them.
+    // Only the replay of an op lives inline here.  The record of an op
+    // (record_dispatched_), the recovery from a divergence, the activation of a
+    // pending region and the alignment are calls of their own.  So a replay
+    // saves no register for them.
     //
     // The depth is the nesting depth of the op (OpDepth).  A replay reads no
     // depth: the cursor walks the ops in the order that they arrive, and a
@@ -384,9 +385,11 @@ private:
         // Vigil, which holds the context, and no body reaches the context.
         const SchemaHash schema_hash = entry.schema_hash;
         const ShapeHash shape_hash = entry.shape_hash;
-        ::fixy::Option<ReplayStep> replayed = replay_.with_compiled(
-            [schema_hash, shape_hash, &op, &bound = bound_scalars_] [[gnu::always_inline]] (
-                CompiledScope & scope) noexcept { return replay_op_(scope, schema_hash, shape_hash, op, bound); });
+        ::fixy::Option<ReplayStep> replayed =
+            replay_.with_compiled([schema_hash, shape_hash, &op,
+                                   &bound = bound_scalars_] [[gnu::always_inline]] (CompiledScope & scope) noexcept {
+                return replay_op_(scope, schema_hash, shape_hash, op, bound, NoTail{});
+            });
         return std::move(replayed).match(
             [this, &fg, &op] [[gnu::always_inline]] (ReplayStep step) -> DispatchResult {
                 return step.match([] [[gnu::always_inline]] (
@@ -395,7 +398,7 @@ private:
                                       return handle_divergence_(fg, op);
                                   });
             },
-            [this, &fg, &op, scope_hash, callsite_hash, depth] [[gnu::always_inline]] () -> DispatchResult {
+            [this, &fg, &op, &scope_hash, &callsite_hash, &depth] [[gnu::always_inline]] () -> DispatchResult {
                 // The acquire load pairs with the release store on the
                 // background thread, so every byte of the region it wrote
                 // before that store is visible here.  A relaxed load could
@@ -405,9 +408,19 @@ private:
                 if (pending_region_.load_acquire().is_some() || pending_activation_.is_held()) [[unlikely]]
                     return dispatch_transition_(fg, op, scope_hash, callsite_hash, depth);
 
-                (void)record_proven_(fg, op, scope_hash, callsite_hash, depth);
-                return DispatchResult::record();
+                return record_dispatched_(fg, op, scope_hash, callsite_hash, depth);
             });
+    }
+
+    // The record arm of dispatch_op.  It is a call of its own and the last call
+    // of its path.  The copy of the records of the op is a call, so the record
+    // keeps values in callee-saved registers, and in one frame with the replay
+    // arm it would save them for each replayed op too.
+    [[nodiscard, gnu::hot, gnu::flatten]] CRUCIBLE_NOINLINE DispatchResult
+    record_dispatched_(VigilFgCtx const& fg, const ValidatedOp& op, ScopeHash scope_hash, CallsiteHash callsite_hash,
+                       OpDepth depth) noexcept {
+        (void)record_proven_(fg, op, scope_hash, callsite_hash, depth);
+        return DispatchResult::record();
     }
 
 public:
@@ -481,7 +494,7 @@ private:
                         BoundScalars & lent_bound) noexcept {
                         const ValidatedOp op = records.op_of(lap);
                         const TraceRing::Entry& entry = op.entry();
-                        return replay_op_(lent_scope, entry.schema_hash, entry.shape_hash, op, lent_bound);
+                        return replay_op_(lent_scope, entry.schema_hash, entry.shape_hash, op, lent_bound, NoTail{});
                     },
                     scope, bound);
             });
@@ -1583,6 +1596,15 @@ private:
         }
     };
 
+    // The type of the tail of an op that has none.  The hot path of a dispatch
+    // gives it, because an op with a tail takes the cold dispatch.
+    struct NoTail final {};
+
+    // True for the type of a tail that a bind takes: a ScalarTail, which can be
+    // empty, or NoTail.
+    template <class Tail>
+    static constexpr bool is_live_tail = std::same_as<Tail, ScalarTail> || std::same_as<Tail, NoTail>;
+
     // Binds the inputs of the op that the replay matched to the live op: each
     // external tensor to the data of the live op, and each data slot to the
     // value of the live op.  An external is a tensor that no op of the region
@@ -1602,12 +1624,15 @@ private:
     // slots of this Vigil and no other part of it, because this Vigil holds the
     // context.  A DIVERGED step binds nothing.
     //
-    // tail is the tail of the live op (crucible/ScalarTail.h), and an empty
-    // tail for an op with none.  The hot path gives kNoTail, so its tests of
-    // the tail fold away.
+    // tail is the tail of the live op (crucible/ScalarTail.h), which can be
+    // empty, or NoTail.  An op with a tail takes the cold dispatch, so the hot
+    // path gives NoTail.  Its binds then test no tail, and their one call for a
+    // scalar of a tail is a refusal, which does not return.
+    template <class Tail>
+        requires is_live_tail<Tail>
     [[nodiscard]] CRUCIBLE_INLINE static ReplayStep replay_op_(CompiledScope& scope, SchemaHash schema_hash,
                                                                ShapeHash shape_hash, const ValidatedOp& op,
-                                                               BoundScalars& bound, ScalarTail const& tail = kNoTail) {
+                                                               BoundScalars& bound, Tail const& tail) {
         const ReplayStep step = scope.advance(schema_hash, shape_hash);
         step.match([&scope, &op, &bound, &tail] [[gnu::always_inline]] (
                        MatchedStep matched) noexcept { bind_matched_op_(scope, matched, op, bound, tail); },
@@ -1630,8 +1655,10 @@ private:
     // A recording path that gives no tail for an entry that overflows
     // reaches the first.  A path that gives a tail to the wrong op reaches
     // the second.
+    template <class Tail>
+        requires is_live_tail<Tail>
     CRUCIBLE_INLINE static void bind_matched_op_(CompiledScope& scope, MatchedStep matched_step, const ValidatedOp& op,
-                                                 BoundScalars& bound, ScalarTail const& tail) {
+                                                 BoundScalars& bound, Tail const& tail) {
         const uint32_t matched = matched_step.op_index().value().raw();
         // A new iteration starts the cursors again.  The COMPLETE below does
         // that too, but the switch of a region advances the engine with no
@@ -1675,8 +1702,10 @@ private:
                 ++tail_binds;
             ++bound.next;
         }
-        if (!tail.empty()) [[unlikely]]
-            refuse_unbound_tail_(tail, tail_binds);
+        if constexpr (std::same_as<Tail, ScalarTail>) {
+            if (!tail.empty()) [[unlikely]]
+                refuse_unbound_tail_(tail, tail_binds);
+        }
         if (matched_step.completes_region()) {
             scope.rewind_external_reads();
             bound.next = 0;
@@ -1695,6 +1724,12 @@ private:
         const ScalarTailSlot live = tail.slot(tail_index);
         CRUCIBLE_FATAL_INVARIANT(live.position == position && live.role == TailRole::DATA);
         return live.value;
+    }
+
+    // The first refusal of bind_matched_op_ for an op whose type says that it has
+    // no tail.  No value exists, so the call does not return.
+    [[noreturn]] CRUCIBLE_COLD static int64_t bind_tail_scalar_(NoTail, TailIndex, uint8_t) noexcept {
+        ::fixy::fatal("a region op binds a scalar of a tail, and the live op has no tail");
     }
 
     // The second refusal of bind_matched_op_: a live op with a tail whose

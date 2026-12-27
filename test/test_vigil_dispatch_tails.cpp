@@ -215,7 +215,7 @@ void test_an_op_of_a_tail_with_no_live_tail_is_refused(::fixy::TestRunnerCtx con
             for (uint32_t op = 0; op <= kFusedOp; ++op)
                 static_cast<void>(dispatch_tailed_op(vigil, 4, op, TailGift::withheld));
         },
-        ::fixy::TextView{"foundation: fatal invariant failed: tail_index.raw() < tail.size()"});
+        ::fixy::TextView{"a region op binds a scalar of a tail, and the live op has no tail"});
     ::fixy::check::pass(test, "  test_an_op_of_a_tail_with_no_live_tail: PASSED\n");
 }
 

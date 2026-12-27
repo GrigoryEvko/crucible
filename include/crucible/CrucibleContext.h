@@ -36,24 +36,29 @@ enum class ContextMode : uint8_t {
 // result is eight bytes, so it comes back in one register.
 class DispatchResult final {
 public:
-    [[nodiscard, gnu::pure]] constexpr bool is_record() const noexcept { return action_ == Action::record; }
-    [[nodiscard, gnu::pure]] constexpr bool is_compiled() const noexcept { return action_ == Action::compiled; }
+    [[nodiscard, gnu::pure]] constexpr bool is_record() const noexcept { return !is_compiled(); }
+    [[nodiscard, gnu::pure]] constexpr bool is_compiled() const noexcept { return word_.get<CompiledField>() != 0; }
 
     // The status of the guard of the op.  A recorded op is MATCH, or DIVERGED
     // when its op left the region that the Vigil replayed.  A compiled op is
     // MATCH, or COMPLETE for the last op of the region.
-    [[nodiscard, gnu::pure]] constexpr ReplayStatus status() const noexcept { return status_; }
+    [[nodiscard, gnu::pure]] constexpr ReplayStatus status() const noexcept {
+        if (is_compiled()) return step_().status();
+        return word_.get<DivergedField>() != 0 ? ReplayStatus::DIVERGED : ReplayStatus::MATCH;
+    }
 
     // True when the next op starts an iteration of a region: this op
     // completed the region, or its dispatch activated a region.  The front
     // end then reads its eager numerics again and gives them to the Vigil
     // (Vigil::observe_eager_numerics), once for each iteration.
-    [[nodiscard, gnu::pure]] constexpr bool enters_region() const noexcept { return enters_region_; }
+    [[nodiscard, gnu::pure]] constexpr bool enters_region() const noexcept {
+        return word_.get<EntersRegionField>() != 0;
+    }
 
     // The step of the replayed op, or no value for a recorded op.
     [[nodiscard, gnu::pure]] constexpr ::fixy::Option<MatchedStep> compiled() const noexcept {
-        if (action_ == Action::record) return ::fixy::none;
-        return ::fixy::Option<MatchedStep>::some(MatchedStep{status_, op_index_});
+        if (is_record()) return ::fixy::none;
+        return ::fixy::Option<MatchedStep>::some(step_());
     }
 
     // The result of on_compiled for the step of a replayed op, or of
@@ -65,8 +70,8 @@ public:
               && std::same_as<std::invoke_result_t<OnCompiled&&, MatchedStep>, std::invoke_result_t<OnRecorded&&>>
     [[gnu::always_inline]] constexpr std::invoke_result_t<OnRecorded&&> match(OnCompiled&& on_compiled,
                                                                               OnRecorded&& on_recorded) const {
-        if (action_ == Action::record) return static_cast<OnRecorded&&>(on_recorded)();
-        return static_cast<OnCompiled&&>(on_compiled)(MatchedStep{status_, op_index_});
+        if (is_record()) return static_cast<OnRecorded&&>(on_recorded)();
+        return static_cast<OnCompiled&&>(on_compiled)(step_());
     }
 
     // An op that the Vigil recorded.
@@ -91,36 +96,55 @@ public:
     [[nodiscard]] static constexpr DispatchResult compiled(MatchedStep step) noexcept { return DispatchResult{step}; }
 
 private:
-    enum class Action : uint8_t {
-        record,
-        compiled,
-    };
-
     // Whether the op after a recorded op starts an iteration of a region.
     enum class EntersRegion : uint8_t {
         no,
         yes,
     };
 
-    // A recorded op.
+    // The fields of the word.  The first three state a fact, and each is zero
+    // when the fact does not hold: the replay matched the op, the next op starts
+    // an iteration of a region, and the op left its region.  The status of a
+    // step goes into its field as its raw value, because MATCH is zero.  A flag
+    // from a comparison would cost a kernel a second, reversed comparison: the
+    // build hardens each comparison whose result becomes a value.
+    //
+    // On the compiled arm, the position is the place of the matched op in the
+    // region that the Vigil replays, and after a COMPLETE it is the last op of
+    // the region.  A recorded op has the position of no op.
+    struct CompiledField final {};
+    struct EntersRegionField final {};
+    struct DivergedField final {};
+    struct PositionField final {};
+
+    // The result is one word.  The compiler keeps the fields of a class as
+    // values of their own, and where the paths of a dispatch meet, it packs
+    // them again.  With one word, each path gives a finished value.
+    using Word =
+        ::fixy::PackedWord<uint64_t, ::fixy::BitField<CompiledField, 8>, ::fixy::BitField<EntersRegionField, 8>,
+                           ::fixy::BitField<DivergedField, 16>, ::fixy::BitField<PositionField, 32>>;
+
+    // A recorded op: MATCH, or DIVERGED for an op that left its region.
     constexpr DispatchResult(ReplayStatus status, EntersRegion enters) noexcept
-        : action_{Action::record}, status_{status}, enters_region_{enters == EntersRegion::yes} {}
+        : word_{Word{}
+                    .with_fitting<EntersRegionField>(std::to_underlying(enters))
+                    .with_fitting<DivergedField>(std::to_underlying(status))
+                    .with_fitting<PositionField>(OpIndex{}.raw())} {}
 
-    // A replayed op: its status, its position, and whether it completed the
-    // region.
+    // A replayed op: its position, and its status, MATCH or COMPLETE.
     constexpr explicit DispatchResult(MatchedStep step) noexcept
-        : action_{Action::compiled},
-          status_{step.status()},
-          enters_region_{step.completes_region()},
-          op_index_{step.op_index().value()} {}
+        : word_{Word{}
+                    .with_fitting<CompiledField>(uint8_t{1})
+                    .with_fitting<EntersRegionField>(std::to_underlying(step.status()))
+                    .with_fitting<PositionField>(step.op_index().value().raw())} {}
 
-    Action action_ = Action::record;
-    ReplayStatus status_ = ReplayStatus::MATCH;
-    bool enters_region_ = false;
-    uint8_t pad_ = 0;
-    // On the compiled arm, the position of the matched op in the region that
-    // the Vigil replays.  After a COMPLETE, it is the last op of the region.
-    OpIndex op_index_{};
+    // The step of a replayed op.
+    [[nodiscard]] constexpr MatchedStep step_() const noexcept {
+        return MatchedStep{enters_region() ? ReplayStatus::COMPLETE : ReplayStatus::MATCH,
+                           OpIndex{word_.get<PositionField>()}};
+    }
+
+    Word word_;
 };
 
 // The answer of input_view: the bytes of the input as a View of T, no View

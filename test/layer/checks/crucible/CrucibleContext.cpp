@@ -5,7 +5,22 @@
 
 namespace crucible {
 
-static_assert(sizeof(DispatchResult) == 8, "DispatchResult: 1+1+2+4 = 8 bytes");
+// The result of a dispatch is one word, so it comes back in one register.  Its
+// word keeps the status of a matched step as the raw value, and it reads zero as
+// a MATCH.
+static_assert(sizeof(DispatchResult) == 8 && std::is_trivially_copyable_v<DispatchResult>);
+static_assert(std::to_underlying(ReplayStatus::MATCH) == 0 && std::to_underlying(ReplayStatus::COMPLETE) != 0);
+
+// The three results of a recorded op.
+static_assert(DispatchResult::record().is_record() && !DispatchResult::record().is_compiled()
+              && DispatchResult::record().status() == ReplayStatus::MATCH && !DispatchResult::record().enters_region()
+              && DispatchResult::record().compiled().is_none());
+static_assert(DispatchResult::record_into_region().is_record()
+              && DispatchResult::record_into_region().status() == ReplayStatus::MATCH
+              && DispatchResult::record_into_region().enters_region());
+static_assert(DispatchResult::record_divergence().is_record()
+              && DispatchResult::record_divergence().status() == ReplayStatus::DIVERGED
+              && !DispatchResult::record_divergence().enters_region());
 
 // A block of external slots holds its storage and its count, and a position
 // of the list of a scope holds the block or no block in the same two words

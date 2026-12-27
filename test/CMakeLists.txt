@@ -5974,7 +5974,7 @@ crucible_neg_compile_test(neg_dispatch_result_compiled_of_record
     "in .constexpr. expansion of .crucible::DispatchResult::record\\(\\).crucible::DispatchResult::compiled\\(\\).foundation::core::Option<crucible::MatchedStep>::expect"
     "error: call to non-.constexpr. function .void foundation::core::fatal\\(Fmt<>\\).")
 crucible_neg_compile_test(neg_dispatch_result_op_index_field
-    "error: .crucible::OpIndex crucible::DispatchResult::op_index_. is private within this context"
+    "error: .crucible::DispatchResult::Word crucible::DispatchResult::word_. is private within this context"
     "crucible/CrucibleContext.h:[0-9]+:[0-9]+: note: declared private here")
 
 # Cipher::open takes the key of its root in a root set, with each right of a
