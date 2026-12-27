@@ -46,6 +46,10 @@ struct ReadsLimit {
     int const& limit;
     [[nodiscard]] int operator()() const noexcept { return limit; }
 };
+struct ReadsRefInCell {
+    Atomic<::foundation::core::Option<::foundation::core::Ref<int const>>> const& cell;
+    void operator()() const noexcept {}
+};
 struct OwnsCount {
     int count = 0;
     [[nodiscard]] int operator()() const noexcept { return count; }
@@ -111,7 +115,7 @@ static_assert(check_closure(^^OwnsCount, fork_policy, "fork").is_admitted());
 static_assert(check_closure(^^OwnsCount, owned_thread_policy, "owned thread").is_admitted());
 static_assert(check_closure(^^HoldsView, fork_policy, "fork").is_admitted());
 
-// Rule 8: beside the caller, each borrow is Synchronized, also a borrow to
+// Rule 8: beside the caller, each borrowed object is Synchronized, also one to
 // const, because the caller can write the object while the body reads it.
 // A value is SendableBeside, so a value that refers to plain ints refuses.
 inline constexpr DoorPolicy beside_policy{Crossing::BesideCaller, QttGrade::One, asked};
@@ -121,6 +125,10 @@ static_assert(check_closure(^^AddsToCell, beside_policy, "beside").is_admitted()
 static_assert(check_closure(^^OwnsCount, beside_policy, "beside").is_admitted());
 static_assert(check_closure(^^HoldsView, beside_policy, "beside").reason() == Refusal::NotSendableBeside);
 static_assert(check_closure(^^HoldsScalarName, beside_policy, "beside").reason() == Refusal::NotSendableBeside);
+// The object of a borrow is SynchronizedBeside: a cell of a Ref of a plain int
+// gives the body the int that the caller writes.  A fork joins first.
+static_assert(check_closure(^^ReadsRefInCell, beside_policy, "beside").reason() == Refusal::NotSynchronizedBeside);
+static_assert(check_closure(^^ReadsRefInCell, fork_policy, "fork").is_admitted());
 static_assert(check_closure(^^HoldsView, fork_policy, "fork").is_admitted(),
               "a fork joins before the caller runs on, so a view of const ints is Sendable there");
 static_assert(check_closure(^^HoldsContext, beside_policy, "beside").reason() == Refusal::CapturedContext);

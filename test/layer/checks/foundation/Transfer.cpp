@@ -740,6 +740,22 @@ static_assert(Sendable<IntRun> && !SendableBeside<IntRun> && !SendableBeside<Int
 static_assert(SendableBeside<StatedSend> && !SendableBeside<RefusedSend> && !SendableBeside<OwnerThreadCount>);
 static_assert(SendableBeside<Owner<int>> && !SendableBeside<Owner<int*>> && !SendableBeside<OwnerOfTwo<int, int*>>);
 static_assert(SendableBeside<::foundation::core::Box<int>>);
+
+// An object that two threads can write can hold a borrow of a plain object: a
+// Ref in a cell, or a View in a const member.  Beside its sender it refuses, and
+// so does a Ref of it.
+using RefInCell = ::foundation::core::Atomic<::foundation::core::Option<::foundation::core::Ref<int const>>>;
+struct ViewInConstMember {
+    IntReads const reads;
+};
+static_assert(Synchronized<RefInCell> && !SynchronizedBeside<RefInCell>);
+static_assert(Synchronized<ViewInConstMember> && !SynchronizedBeside<ViewInConstMember>);
+static_assert(SynchronizedBeside<::foundation::core::Atomic<int>> && SynchronizedBeside<CountWithLimit>);
+static_assert(SynchronizedBeside<OrdersItsCount> && !SynchronizedBeside<int>);
+static_assert(Sendable<::foundation::core::Ref<RefInCell const>>
+              && !SendableBeside<::foundation::core::Ref<RefInCell const>>);
+static_assert(first_synchronized_beside_refusal(^^RefInCell) == std::meta::dealias(^^RefInCell));
+
 consteval bool are_refs_checked_beside() {
     ::foundation::core::Atomic<int> cell{0};
     int const plain = 0;

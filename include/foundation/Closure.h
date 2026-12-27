@@ -96,7 +96,10 @@
 //        alias, so a read alone is not enough.  For the same reason, an
 //        OwnValue field is SendableBeside there, not only Sendable: a value
 //        that refers to an object of the frame, such as a View, refers only
-//        to a Synchronized object.
+//        to a Synchronized object.  A Synchronized object can hold a borrow of a
+//        plain object, such as an Atomic of an Option of a Ref.  The body can
+//        load that borrow and read the plain object while the caller writes it.
+//        So the object of each borrow is SynchronizedBeside.
 //     9. A door that lends exclusive runs (RunLoan::Exclusive) asks the facts
 //        of rule 8 of each field.  A borrow of a plain object in the body can
 //        name an element of a run that a second body writes while this body
@@ -232,6 +235,7 @@ enum class Refusal : unsigned char {
     NotSendableBeside = 8,
     ScopeBrand = 9,
     KeepsBorrow = 10,
+    NotSynchronizedBeside = 11,
 };
 
 // The most fields that closure_facts reads.  A class with more is unreadable.
@@ -535,6 +539,11 @@ private:
                             "reference if the body only reads it, or use an Atomic or a channel");
                 }
                 break;
+            case Refusal::NotSynchronizedBeside:
+                append_("Two threads can write this object, but it holds a borrow of an object that they cannot.  "
+                        "The body can take that borrow and read its object while the caller or a second body writes "
+                        "it.  Keep a value there that owns its parts, or a borrow of an Atomic or a channel");
+                break;
             // A field with no refusal, a field that the walk cannot read, and
             // a linear field take no explanation of a transfer.
             case Refusal::None:
@@ -570,6 +579,8 @@ namespace detail {
             return transfer::first_synchronized_refusal(target);
         case Refusal::NotSendableBeside:
             return transfer::first_refusal(target, transfer::Property::SendBeside);
+        case Refusal::NotSynchronizedBeside:
+            return transfer::first_synchronized_beside_refusal(target);
         // Each other refusal is no refusal of a transfer property.
         case Refusal::None:
         case Refusal::Unreadable:
@@ -591,8 +602,12 @@ namespace detail {
     // borrows take the rules of a body among others.
     const bool is_owned_beside = is_beside || policy.crossing == Crossing::JoinedHalves;
     if (fact.kind == CaptureKind::OwnValue) return is_owned_beside ? Refusal::NotSendableBeside : Refusal::NotSendable;
-    // Rules 8 and 9.
-    if (is_beside) return Refusal::NotSynchronized;
+    // Rules 8 and 9.  An object that is not Synchronized has the refusal of that
+    // property, and each other one is asked for the borrows that it holds.
+    if (is_beside) {
+        return ::foundation::transfer::is_synchronized(fact.target) ? Refusal::NotSynchronizedBeside
+                                                                    : Refusal::NotSynchronized;
+    }
     if (fact.kind == CaptureKind::BorrowConst) return Refusal::NotShareable;
     const bool is_unique_borrow = policy.crossing == Crossing::SoleThread && !policy.calls_one_object_concurrently;
     return is_unique_borrow ? Refusal::NotSendable : Refusal::NotSynchronized;

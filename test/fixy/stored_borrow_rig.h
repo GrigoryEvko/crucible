@@ -23,10 +23,12 @@ namespace stored_borrow_rig {
 namespace eff = ::foundation::effects;
 namespace core = ::foundation::core;
 
+// The object that a Ref names.  Two threads can write it, so no race rule refuses
+// a cell that holds the Ref.
 struct NumberBrand final {};
 struct Number {
     using brand_type = NumberBrand;
-    int value = 7;
+    core::Atomic<int> value{7};
 };
 using Loan = core::Ref<Number const, NumberBrand>;
 using Slot = core::Option<Loan>;
@@ -94,7 +96,8 @@ public:
 // The number that the Ref in the cell names, or 0 for an empty cell.
 [[nodiscard]] inline int read_number(Cell const& cell) noexcept {
     Slot const kept = cell.load_acquire();
-    return kept.match([](Loan const& number) noexcept { return number->value; }, []() noexcept { return 0; });
+    return kept.match([](Loan const& number) noexcept { return number->value.load_acquire(); },
+                      []() noexcept { return 0; });
 }
 
 // Runs body(worker, cell) in a pool of two workers, and then reads the cell.

@@ -115,6 +115,14 @@
 //     SendableBeside: the sender can write the ints while the other thread
 //     reads them, and no type tells that it does not.
 //
+//     A target that two threads can write can hold a borrow of a plain object
+//     itself, such as an Atomic of an Option of a Ref.  The other thread takes
+//     the borrow out of the target and reads the plain object while the sender
+//     writes it.  So the target of a SendableBeside value is
+//     SynchronizedBeside: it is Synchronized, each payload of a cell in it is
+//     SendableBeside, and so is each const member.  A class that states
+//     synchronized{} answers for the values that its own doors give.
+//
 // Value that outlives its sender
 //     SendableOwned is Sendable with a rule 1 that refuses each borrow.  A
 //     reference, and a class that states refers{}, refers_unique{} or
@@ -830,8 +838,11 @@ consteval void check_synchronized_statement(std::meta::info type);
 // reflection when two threads can write an object of the root (the shared
 // write).  A class answers for a member that refuses, so the answer names
 // the class that holds a reference, or the class of a const member that is
-// not Shareable.  Complexity: linear in the number of distinct parts.
-[[nodiscard]] consteval std::meta::info first_shared_write_refusal(std::meta::info root) {
+// not Shareable.  moved is the property that each value in a cell of the object
+// holds: Send, or SendBeside for an object beside its sender (the value beside
+// its sender), where each const member holds it too.  Complexity: linear in the
+// number of distinct parts.
+[[nodiscard]] consteval std::meta::info first_shared_write_refusal(std::meta::info root, Property moved) {
     namespace refl = ::foundation::reflect;
     GoalList pending;
     pending.push(Goal{refl::bare_type(root), Property::Share});
@@ -857,7 +868,7 @@ consteval void check_synchronized_statement(std::meta::info type);
         // A cell of a payload (the annotations).
         if (marks.has(^^payload_cell)) {
             const std::meta::info payload = payload_of_cell(type);
-            if (payload == std::meta::info{} || !::foundation::transfer::holds(payload, Property::Send)) return type;
+            if (payload == std::meta::info{} || !::foundation::transfer::holds(payload, moved)) return type;
             continue;
         }
         // A statement of the shared write, which the check reads (the
@@ -872,8 +883,10 @@ consteval void check_synchronized_statement(std::meta::info type);
             // A member that is a reference is not held by value.
             if (!part.is_held_by_value) return type;
             // No write reaches a const member, so a read is all it must allow.
+            // Beside its sender, the member also refers to no plain object.
             if (part.was_const) {
                 if (!::foundation::transfer::holds(part.type, Property::Share)) return type;
+                if (moved == Property::SendBeside && !::foundation::transfer::holds(part.type, moved)) return type;
                 continue;
             }
             pending.push(Goal{part.type, Property::Share});
@@ -888,7 +901,13 @@ consteval void check_synchronized_statement(std::meta::info type);
 // True when two threads can write an object of the type at the same time
 // (the shared write).
 [[nodiscard]] consteval bool is_shared_writable(std::meta::info root) {
-    return first_shared_write_refusal(root) == std::meta::info{};
+    return first_shared_write_refusal(root, Property::Send) == std::meta::info{};
+}
+
+// The same for an object that the other thread uses beside its sender (the value
+// beside its sender).
+[[nodiscard]] consteval bool is_shared_writable_beside(std::meta::info root) {
+    return first_shared_write_refusal(root, Property::SendBeside) == std::meta::info{};
 }
 
 // The refusal of a statement of synchronized{} (check_synchronized_statement).
@@ -2078,7 +2097,7 @@ struct ReferenceAnswer {
 
 [[nodiscard]] consteval ReferenceAnswer answer_reference(::foundation::reflect::TypeNode target, Property property) {
     if (property == Property::SendOwned) return ReferenceAnswer{.is_refused = true};
-    if (property == Property::SendBeside) return ReferenceAnswer{.is_refused = !is_shared_writable(target.type)};
+    if (property == Property::SendBeside) return ReferenceAnswer{.is_refused = !is_shared_writable_beside(target.type)};
     if (target.was_const) {
         return ReferenceAnswer{.is_refused = false, .next = Goal{target.type, Property::Share}, .has_next = true};
     }
@@ -2288,7 +2307,9 @@ consteval void check_sendable_statement(std::meta::info type) {
                 pending.push(detail::Goal{target, Property::Send});
                 continue;
             }
-            if (!detail::is_shared_writable(target)) return bare;
+            const bool can_write = goal.property == Property::SendBeside ? detail::is_shared_writable_beside(target)
+                                                                         : detail::is_shared_writable(target);
+            if (!can_write) return bare;
             continue;
         }
         // Rule 1, a class that refers to the object of its target, and that
@@ -2382,7 +2403,13 @@ consteval void check_sendable_statement(std::meta::info type) {
 // reflection when the type is Synchronized (the shared write).  A message
 // names the part that refuses with it.
 [[nodiscard]] consteval std::meta::info first_synchronized_refusal(std::meta::info type) {
-    return detail::first_shared_write_refusal(type);
+    return detail::first_shared_write_refusal(type, Property::Send);
+}
+
+// The first type that is not SynchronizedBeside, or a null reflection when the
+// type is (the value beside its sender).
+[[nodiscard]] consteval std::meta::info first_synchronized_beside_refusal(std::meta::info type) {
+    return detail::first_shared_write_refusal(type, Property::SendBeside);
 }
 
 // A value of T can move to another thread.
@@ -2408,5 +2435,10 @@ concept SendableOwned = holds(^^T, Property::SendOwned);
 // at the same time.
 template <class T>
 concept Synchronized = is_synchronized(^^T);
+
+// T is Synchronized, and each value that a cell or a const member of T gives is
+// SendableBeside (the value beside its sender).
+template <class T>
+concept SynchronizedBeside = first_synchronized_beside_refusal(^^T) == std::meta::info{};
 
 }  // namespace foundation::transfer

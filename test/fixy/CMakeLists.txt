@@ -10681,6 +10681,17 @@ fixy_neg_compile_test(neg_thread_run_beside_each_writes_a_plain_int
 fixy_neg_compile_test(neg_thread_run_beside_owns_a_view_of_the_frame
   "static assertion failed: run_beside: the body captures .reads. \\(field [_a-z]+, type foundation::core::View<const int, 2>\\)"
   "its type is not SendableBeside")
+# Two threads can write an object that holds a borrow of a plain object: a Ref in
+# an atomic cell, a Ref in a const member, and a Ref of such a cell by value.
+fixy_neg_compile_test(neg_thread_run_beside_reads_a_ref_in_a_cell
+  "static assertion failed: run_beside: the body captures .cell. "
+  "it holds a borrow of an object that they cannot")
+fixy_neg_compile_test(neg_thread_run_beside_reads_a_ref_in_a_const_member
+  "static assertion failed: run_beside: the body captures .holder. "
+  "it holds a borrow of an object that they cannot")
+fixy_neg_compile_test(neg_thread_run_beside_holds_a_ref_of_a_cell
+  "static assertion failed: run_beside: the body captures .reader. "
+  "its type is not SendableBeside")
 # A body of run_beside takes no Box whose object a frame door of the Box lends:
 # the arm gate call_arm of the frame refuses a body that reaches a writer of
 # the Box.
