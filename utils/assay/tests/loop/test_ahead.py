@@ -5,18 +5,23 @@
 
 import functools
 import os
+import signal
 import tempfile
 import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from unittest import mock
 
-from assay.core import jobserver, paths, testing
+from assay.core import jobserver, paths, proc, testing
 from assay.core import meter as cost_meter
 from assay.core.exit import ExitCode
 from assay.loop import affected, gate
 from assay.loop.fixture import ahead, store
 from assay.readers import ctest as ctest_reader
+
+# The numbers of the shared list and the processes that take them at the same time (the case of the list).
+LISTED = 4000
+TAKERS = 16
 
 
 def planted_fixture(build: Path, name: str) -> ctest_reader.TestEntry:
@@ -60,10 +65,10 @@ def lock_cases(expect: testing.Expect) -> None:
 
 
 def compile_cases(expect: testing.Expect) -> None:
-    """Hold the compile of each fixture in a child: its environment, its cost, and a problem of one fixture."""
+    """Hold the compile of each fixture: its environment, its cost, and a problem of one fixture."""
 
     def compiled(build: Path, source: Path, name: str) -> tuple[store.CompileResult, bool, None] | None:
-        """Write a mark with the environment of the child, and give a result, an error or no compile command."""
+        """Write a mark with the environment of the driver, and give a result, an error or no compile command."""
         slots = [os.environ.get(each, "none") for each in (jobserver.VARIABLE, cost_meter.TEST_JOBSERVER_ENV)]
         text = " ".join([os.environ.get("PLANTED_MARK", ""), *slots, str(source)])
         (build / f"{name}.mark").write_text(text, encoding="utf-8")
@@ -85,9 +90,93 @@ def compile_cases(expect: testing.Expect) -> None:
         marks = {name: (build / f"{name}.mark").read_text(encoding="utf-8") for name in names}
         costs = ahead.read_costs(build / ahead.COSTS_FILE)
     expect("each fixture compiles, also after a problem of another one", failed == 2 and len(marks) == 4)
-    expect("a child has the environment of the test, and no jobserver", marks["good"] == "a=b none none /s/good.cpp")
+    expect("a driver has the environment of the test, and no jobserver", marks["good"] == "a=b none none /s/good.cpp")
     expect("the next run knows the cost of each compile", costs == {"good": 2.5, "last": 2.5})
     expect("the output names each problem", "raises ends with" in printed and "a planted error" in printed)
+    expect("the output counts the compiles", "4 fixtures, 3 of them compiled now, 2 with a problem" in printed)
+
+
+def list_cases(expect: testing.Expect) -> None:
+    """Hold the shared list: many processes take each number one time, and the ends of all the fixtures come back."""
+    fixtures = ahead.in_order([planted_fixture(Path("/b"), f"n{number}") for number in range(LISTED)], {})
+
+    def drain(work: ahead.Work) -> int:
+        """Take numbers until the list is empty, and note each one."""
+        while (number := work.take()) is not None:
+            work.note(number, ahead.End(ExitCode.OK, str(os.getpid()), None, is_compiled=False))
+        return ExitCode.OK
+
+    with tempfile.TemporaryFile() as numbers, tempfile.TemporaryFile() as ended:
+        work = ahead.Work(fixtures, numbers, ended)
+        expect("a list with a number is not empty", not work.is_empty())
+        ends = proc.forked([functools.partial(drain, work)] * TAKERS, ahead.Places())
+        work.ended.seek(0)
+        lines = len(work.ended.readlines())
+        noted = work.ends()
+        expect(
+            f"{TAKERS} processes take each of {LISTED} numbers one time: {lines} lines, {len(noted)} numbers",
+            lines == LISTED and sorted(noted) == list(range(LISTED)) and all(end.status == ExitCode.OK for end in ends),
+        )
+        expect("then the list is empty, and it gives no number", work.is_empty() and work.take() is None)
+
+
+def process_cases(expect: testing.Expect) -> None:
+    """Hold the processes: one for many stored results, a new one after each compile, and the end of a server."""
+
+    def compiled(build: Path, _source: Path, name: str) -> tuple[store.CompileResult, bool, None]:
+        """Write the pid of the driver, and give a stored result, a compile, or the end of the process."""
+        (build / f"{name}.pid").write_text(f"{os.getpid()} {os.environ.get('PLANTED_MARK')}", encoding="utf-8")
+        if name.startswith("lost"):
+            os.kill(os.getpid(), signal.SIGKILL)
+        os.environ["PLANTED_MARK"] = "changed"
+        return store.CompileResult(1, "", 2.0, 0.5, None), name.startswith("hit"), None
+
+    names = ("hit1", "hit2", "run1", "hit3", "run2", "lost", "hit4", "hit5")
+    with (
+        tempfile.TemporaryDirectory(prefix="ahead-") as work_text,
+        testing.environment_variable("PLANTED_MARK", "outside"),
+        mock.patch.object(store, "compiled_fixture", compiled),
+    ):
+        build = Path(work_text)
+        (build / ahead.COSTS_FILE).parent.mkdir()
+        tests = [planted_fixture(build, name) for name in names]
+        failed, printed = testing.captured(lambda: ahead.compile_each(build, tests, workers=1))
+        words = {name: (build / f"{name}.pid").read_text(encoding="utf-8").split() for name in names}
+        mark = os.environ.get("PLANTED_MARK")
+        no_fixture, _ = testing.captured(lambda: ahead.compile_each(build, [], workers=1))
+    groups = [{words[name][0] for name in group} for group in (names[:3], names[3:5], names[5:6], names[6:])]
+    expect(
+        f"a process takes stored results until its first compile, and a new one takes the next fixture: {words}",
+        all(len(group) == 1 for group in groups) and len(set.union(*groups)) == len(groups),
+    )
+    expect("each fixture sees only its own environment", all(mark == "a=b" for _, mark in words.values()))
+    expect("the environment of the command stays", mark == "outside")
+    expect(
+        "a fixture whose process ended is a problem, and the others go on",
+        failed == 1 and "lost ends with 4: its process ended with no result" in printed,
+    )
+    expect("a build with no fixture has no problem", no_fixture == 0)
+
+
+def worker_cases(expect: testing.Expect) -> None:
+    """Hold the end of a worker whose server raises: it starts no other server, and the output names it."""
+
+    def fails(_self: ahead.Work) -> int | None:
+        """Raise before a fixture is taken."""
+        raise OSError("a planted read error")
+
+    with (
+        tempfile.TemporaryDirectory(prefix="ahead-") as work_text,
+        mock.patch.object(ahead.Work, "take", fails),
+    ):
+        build = Path(work_text)
+        (build / ahead.COSTS_FILE).parent.mkdir()
+        tests = [planted_fixture(build, name) for name in ("one", "two")]
+        failed, printed = testing.captured(lambda: ahead.compile_each(build, tests, workers=1))
+    expect(
+        "a server that raises ends its worker, and each fixture is a problem",
+        failed == len(tests) and "a worker ends with" in printed and "a planted read error" in printed,
+    )
 
 
 def refusal_cases(expect: testing.Expect) -> None:
@@ -110,14 +199,7 @@ def refusal_cases(expect: testing.Expect) -> None:
         mock.patch.object(store, "compiled_fixture", compiled),
     ):
         build = Path(work_text)
-        costs = os.open(build / "costs", os.O_WRONLY | os.O_CREAT | os.O_APPEND)
-        try:
-            ends = [
-                ahead.compile_one(planted_fixture(build, name), [work_text, f"/s/{name}.cpp", name], costs)
-                for name in names
-            ]
-        finally:
-            os.close(costs)
+        ends = [ahead.compile_one(planted_fixture(build, name), [work_text, f"/s/{name}.cpp", name]) for name in names]
         counts = {name: len((build / f"{name}.calls").read_text(encoding="utf-8").splitlines()) for name in names}
     expect(
         f"a compile whose result the store refuses runs one more time, and no other one does: {counts}",
@@ -125,8 +207,10 @@ def refusal_cases(expect: testing.Expect) -> None:
     )
     expect(
         f"only a second refusal is a problem of the fixture: {ends}",
-        ends == [ExitCode.OK, ExitCode.OK, ExitCode.FINDINGS, ExitCode.OK],
+        [end.status for end in ends] == [ExitCode.OK, ExitCode.OK, ExitCode.FINDINGS, ExitCode.OK]
+        and ends[2].text == "a search directory changed",
     )
+    expect("only a stored result is no compile", [end.is_compiled for end in ends] == [True, True, True, False])
 
 
 def part_cases(expect: testing.Expect) -> None:
@@ -220,5 +304,6 @@ def log_cases(expect: testing.Expect) -> None:
 
 def main(argv: list[str]) -> int:
     """Run each case, and return 0 when each case holds."""
-    cases = (order_cases, lock_cases, compile_cases, refusal_cases, part_cases, block_cases, log_cases)
+    compiles = (compile_cases, list_cases, process_cases, worker_cases, refusal_cases)
+    cases = (order_cases, lock_cases, *compiles, part_cases, block_cases, log_cases)
     return testing.run(__name__.removeprefix("assay."), argv, cases)

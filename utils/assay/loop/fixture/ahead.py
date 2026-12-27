@@ -30,11 +30,30 @@ Wait
     and its other tests do not wait (assay.loop.affected).
 
 Places
-    Each fixture gets a child of its own, with WORKERS children at one time.  A child waits for its compile most of
-    the time, and the desk gives the place of the compile (assay.loop.desk).  So a child takes no slot of the pool, and
-    it lends none.  Only the compile gets the low priority of the desk, because the work of the driver before and after
-    it feeds the second host.  On 2026-12-26, one half of the CPUs of that host had no work while the drivers waited for
-    a CPU here.
+    WORKERS fixtures go on at one time.  A driver waits for its compile most of the time, and the desk gives the place
+    of the compile (assay.loop.desk).  So a driver takes no slot of the pool, and it lends none.  Only the compile gets
+    the low priority of the desk, because the work of the driver before and after it feeds the second host.  On
+    2026-12-26, one half of the CPUs of that host had no work while the drivers waited for a CPU here.
+
+Workers
+    Most rounds of the gate compile no fixture, and each result then comes from the store.  Such a result costs about
+    20 ms of CPU.  One process that forks a child for each of 5,920 fixtures needs 17 s for the forks alone on a host
+    with no other work (2026-12-27), and 48 s to 81 s in a round.  So the command starts WORKERS workers, and each one
+    takes the next fixture from a shared list until the list is empty.
+
+    A process does at most one compile.  The peak memory of a compile is the largest peak of all the children of its
+    process, and a compile leaves the process with a low priority and a CPU limit (run_compile() of
+    assay.loop.fixture.store).  So a worker forks a server, and the server takes the fixtures.  The server ends after
+    its first compile, and the worker then forks the next one.  A round with no compile forks two processes for each
+    worker, and none for a fixture.
+
+Shared list
+    The workers share one open file with the numbers of the fixtures, and its position.  A read of a file that open(2)
+    gave moves the position in one step for all the processes, so each number goes to one server.  A temporary file is
+    such a file.  A file of memfd_create(2) is not: on 2026-12-27, 336 processes took 5,979 numbers from a list of
+    5,920.
+
+    A second shared file gets one line for each fixture that ended.  A fixture with no line lost its process.
 
 Order
     The fixture with the longest compile starts first, because a long one at the end keeps each other test waiting.
@@ -45,11 +64,15 @@ Order
 import contextlib
 import fcntl
 import functools
+import json
 import math
 import os
 import sys
+import tempfile
+import traceback
 from collections.abc import Iterator, Sequence
 from pathlib import Path
+from typing import IO, NamedTuple
 
 from assay.core import jobserver, proc
 from assay.core import meter as cost_meter
@@ -64,9 +87,80 @@ PROGRAM = "loop ahead"
 WAIT_OPTION = "--wait"
 LOCK_FILE = Path(affected.STATE_DIRECTORY) / "ahead.lock"
 COSTS_FILE = Path(affected.STATE_DIRECTORY) / "ahead-costs.txt"
-# The children at one time (the places).  One and a half for each CPU keep two hosts busy, because the driver of a
+# The fixtures at one time (the places).  One and a half for each CPU keep two hosts busy, because the driver of a
 # fixture works before and after its compile.
-WORKERS = min(math.ceil(proc.DEFAULT_JOBS * 1.5), jobserver.MAX_JOBS)
+WORKERS = math.ceil(proc.DEFAULT_JOBS * 1.5)
+# The bytes of one number of the shared list.
+NUMBER_BYTES = 4
+# The problems that the output names, and the last characters of the text of each one.
+SHOWN_PROBLEMS = 10
+SHOWN_TEXT = 500
+
+
+class End(NamedTuple):
+    """The end of one fixture: its status, the text of a problem, the CPU time of its compile, and if it ran now.
+
+    The time is None for a fixture with no result.  `is_compiled` is True when this process ran a compile, also one
+    that failed, and False for a result of the store.
+    """
+
+    status: int
+    text: str
+    cpu_s: float | None
+    is_compiled: bool
+
+
+class Work:
+    """The fixtures of one run, and the two files that its processes share (the shared list)."""
+
+    def __init__(
+        self, fixtures: Sequence[tuple[ctest_reader.TestEntry, list[str]]], numbers: IO[bytes], ended: IO[bytes]
+    ) -> None:
+        """Write the number of each fixture into the empty file `numbers`, in the sequence of the fixtures.
+
+        The empty file `ended` gets the ends.
+
+        Raises:
+            OSError: If the list cannot be written
+        """
+        self.fixtures = fixtures
+        self.numbers = numbers
+        self.ended = ended
+        numbers.write(b"".join(number.to_bytes(NUMBER_BYTES) for number in range(len(fixtures))))
+        numbers.seek(0)
+
+    def take(self) -> int | None:
+        """Return the number of the next fixture, or None when the list is empty."""
+        word = os.read(self.numbers.fileno(), NUMBER_BYTES)
+        return int.from_bytes(word) if word else None
+
+    def is_empty(self) -> bool:
+        """Tell if each number has a process."""
+        return os.lseek(self.numbers.fileno(), 0, os.SEEK_CUR) >= len(self.fixtures) * NUMBER_BYTES
+
+    def note(self, number: int, end: End) -> None:
+        """Write the end of a fixture in one write, which keeps the lines of the processes apart."""
+        os.write(self.ended.fileno(), f"{json.dumps([number, *end])}\n".encode())
+
+    def ends(self) -> dict[int, End]:
+        """Return the end of each fixture that has one, by its number.  Call it after the end of the workers."""
+        self.ended.seek(0)
+        return {number: End(*words) for number, *words in map(json.loads, self.ended)}
+
+
+class Places:
+    """Slots with no limit for proc.forked(): each action starts at once."""
+
+    def try_take(self) -> int:
+        """Return a slot."""
+        return 0
+
+    def give(self, slot: int) -> None:
+        """Take a slot back."""
+
+    def fileno(self) -> int:
+        """Return no descriptor, because no action waits for a slot."""
+        return -1
 
 
 @contextlib.contextmanager
@@ -123,51 +217,100 @@ def in_order(
     return sorted(found, key=lambda item: -costs.get(item[0].name, math.inf))
 
 
-def compile_one(test: ctest_reader.TestEntry, words: Sequence[str], costs: int) -> int:
-    """Compile one fixture in the environment of its test, and append its CPU time to the open file `costs`.
-
-    `words` are the words of the driver: the build directory, the source, the name and the regexes.  The exit is
-    MISSING_INPUT for a fixture with no compile command, and FINDINGS when the store refuses two results (the run).
-    """
+@contextlib.contextmanager
+def environment_of(test: ctest_reader.TestEntry) -> Iterator[None]:
+    """Hold the variables of a test in the environment for the block, and then give each variable its value again."""
+    saved = dict(os.environ)
     for word in test.words_of("ENVIRONMENT"):
         name, _, value = word.partition("=")
         os.environ[name] = value
+    try:
+        yield
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+
+
+def compile_one(test: ctest_reader.TestEntry, words: Sequence[str]) -> End:
+    """Compile one fixture in the environment of its test, or take its result from the store, and return its end.
+
+    `words` are the words of the driver: the build directory, the source, the name and the regexes.  The status is
+    MISSING_INPUT for a fixture with no compile command, FINDINGS when the store refuses two results (the run), and
+    TOOL_FAILED after an exception.
+    """
     build_dir, source, fixture_name = Path(words[0]).resolve(), Path(words[1]).resolve(), words[2]
-    compiled = store.compiled_fixture(build_dir, source, fixture_name)
-    if compiled is not None and compiled[0].refusal:
-        compiled = store.compiled_fixture(build_dir, source, fixture_name)
+    with environment_of(test):
+        try:
+            compiled = store.compiled_fixture(build_dir, source, fixture_name)
+            if compiled is not None and compiled[0].refusal:
+                compiled = store.compiled_fixture(build_dir, source, fixture_name)
+        except Exception:  # noqa: BLE001
+            return End(ExitCode.TOOL_FAILED, traceback.format_exc(), None, is_compiled=True)
     if compiled is None:
-        return ExitCode.MISSING_INPUT
-    result = compiled[0]
-    # One write of a short line to a file with O_APPEND keeps the lines of the children apart.
-    os.write(costs, f"{words[2]} {result.user_s + result.system_s:.1f}\n".encode())
-    return ExitCode.FINDINGS if result.refusal else ExitCode.OK
+        return End(ExitCode.MISSING_INPUT, "the build has no compile command for the source", None, is_compiled=False)
+    result, is_stored, _ = compiled
+    status = ExitCode.FINDINGS if result.refusal else ExitCode.OK
+    return End(status, result.refusal, result.user_s + result.system_s, not is_stored)
+
+
+def serve(work: Work) -> int:
+    """Take fixtures from the list until it is empty, or until this process ran a compile (the workers)."""
+    while (number := work.take()) is not None:
+        end = compile_one(*work.fixtures[number])
+        work.note(number, end)
+        if end.is_compiled:
+            break
+    return ExitCode.OK
+
+
+def run_servers(work: Work) -> int:
+    """Run one server after another until the list is empty (the workers).
+
+    A signal can end a server, and the next one then goes on.  A server that raises ends its worker, so a server that
+    can take no fixture does not start again and again.
+    """
+    while not work.is_empty():
+        server = proc.forked([functools.partial(serve, work)], Places())[0]
+        if server.status > ExitCode.OK:
+            check_report.write_line(proc.decoded(server.output)[-SHOWN_TEXT:])
+            return ExitCode.TOOL_FAILED
+    return ExitCode.OK
 
 
 def compile_each(build_dir: Path, tests: Sequence[ctest_reader.TestEntry], workers: int = WORKERS) -> int:
-    """Compile each fixture of some tests in a child of its own, and return the count of those with a problem.
+    """Compile each fixture of some tests, or take its stored result, and return the count of those with a problem.
 
-    Complexity: one child for each fixture, with at most `workers` of them at one time.
+    Complexity: two forks for each of the `workers`, and one for each compile.
 
     Raises:
-        JobserverError: If the FIFO of the children cannot be made
+        OSError: If a shared file or a process cannot be made, or the costs cannot be written
     """
     path = build_dir / COSTS_FILE
     fixtures = in_order(tests, read_costs(path))
-    # The children hold no slot of the pool, so they must not lend one (the places).
+    # The workers hold no slot of the pool, so they must not lend one (the places).
     os.environ.pop(jobserver.VARIABLE, None)
     os.environ.pop(cost_meter.TEST_JOBSERVER_ENV, None)
-    costs = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_APPEND | os.O_CLOEXEC)
-    try:
-        with jobserver.serving(workers) as server, jobserver.connected(server.path) as client:
-            actions = [functools.partial(compile_one, test, words, costs) for test, words in fixtures]
-            ends = proc.forked(actions, client)
-    finally:
-        os.close(costs)
-    failed = [(test.name, end) for (test, _), end in zip(fixtures, ends, strict=True) if end.status != ExitCode.OK]
-    for name, end in failed[:10]:
-        check_report.write_line(f"{PROGRAM}: {name} ends with {end.status}: {proc.decoded(end.output)[-500:]}")
-    check_report.write_line(f"{PROGRAM}: {len(fixtures)} fixtures compiled, {len(failed)} with a problem")
+    with tempfile.TemporaryFile() as numbers, tempfile.TemporaryFile() as ended:
+        work = Work(fixtures, numbers, ended)
+        done = proc.forked([functools.partial(run_servers, work)] * min(workers, len(fixtures)), Places())
+        ends = work.ends()
+    lost = End(ExitCode.TOOL_FAILED, "its process ended with no result", None, is_compiled=False)
+    named = [(test.name, words[2], ends.get(number, lost)) for number, (test, words) in enumerate(fixtures)]
+    costs = [f"{fixture_name} {end.cpu_s:.1f}\n" for _, fixture_name, end in named if end.cpu_s is not None]
+    path.write_text("".join(costs), encoding="utf-8")
+    problems = [
+        f"a worker ends with {end.status}: {proc.decoded(end.output)[-SHOWN_TEXT:]}"
+        for end in done
+        if end.status != ExitCode.OK
+    ]
+    failed = [(name, end) for name, _, end in named if end.status != ExitCode.OK]
+    problems += [f"{name} ends with {end.status}: {end.text[-SHOWN_TEXT:]}" for name, end in failed]
+    for problem in problems[:SHOWN_PROBLEMS]:
+        check_report.write_line(f"{PROGRAM}: {problem}")
+    compiled = sum(end.is_compiled for _, _, end in named)
+    check_report.write_line(
+        f"{PROGRAM}: {len(fixtures)} fixtures, {compiled} of them compiled now, {len(failed)} with a problem"
+    )
     return len(failed)
 
 
@@ -191,7 +334,7 @@ def main(argv: list[str]) -> int:
             return ExitCode.OK
         try:
             compile_each(build_dir, affected.list_tests(build_dir))
-        except (affected.RunnerError, jobserver.JobserverError) as problem:
+        except (affected.RunnerError, OSError) as problem:
             check_report.write_line(f"{PROGRAM}: {problem}", is_error=True)
             return ExitCode.MISSING_INPUT
     return ExitCode.OK
