@@ -52,6 +52,23 @@
 //   whenever fewer than Capacity items wait.  No consumer can hold the room that the
 //   producer needs, whatever the consumer waits for.
 //
+//   The room can end inside a line, and the slots after it stay empty: 6 slots with 512
+//   cells of 8 bytes, 5 with 1024 and 3 with 2048.  A room of whole lines uses each slot,
+//   but it is worse for a stream of batches.  With batches of 16 on both sides, one multiply
+//   for each item and the positions in registers, the rate follows the slots of the room past
+//   its last whole line.  505 to 520 cells give, between two cores of one L3 group of an EPYC
+//   9754:
+//     - 1 or 2 slots: 203 to 214 M items/s
+//     - 3 slots: 194 to 197 M items/s
+//     - 0 slots, and 4 to 6 slots: 182 to 190 M items/s
+//   The room of 512 cells ends 1 slot past a line, and that of 1024 cells ends 2 past one.
+//   There a room of whole lines gives 0.86 and 0.87 times the rate of these batches, and it
+//   gains nothing.  With 2048 cells it gives 1.06 times the rate of single pushes.
+//   The room of 256 and of 2048 cells ends 4 slots past a line, and that of 3584 cells at the
+//   end of one.  No measure tells what a room with 1 or 2 slots gives them.
+//   No measure shows the cause either.  One reading: with few empty slots, the producer of a
+//   full ring writes into the line that the consumer still reads.
+//
 // Overlap
 //   Each line comes from the other core, and a consumer is as fast as the count of
 //   the lines that come at the same time.  So no address and no count of the common
@@ -219,8 +236,9 @@
 //   in registers it is 1.1 % longer in one kind of a trip with 512 cells.
 //
 //   Two things make the loop in registers slower.  It has 14 instructions for each item and not
-//   13, because the count is a sum of two numbers.  And a full ring of 2048 cells ends in a line
-//   with 4 free slots.  Such a short line takes a look at the room for each slot.
+//   13, because the count is a sum of two numbers.  And the room behind a tail at the end of a line
+//   ends inside a line (the room), with 4 slots of it for 2048 cells.  A push looks at the room for
+//   each slot of such a short line, each time when the known room runs out.
 //
 //   One thread that fills a ring by single pushes and drains it by single pops needs 0.11 to
 //   0.18 ns more for each item with the positions in registers, and at most 0.15 ns more in

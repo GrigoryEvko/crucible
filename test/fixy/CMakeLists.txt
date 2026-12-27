@@ -5790,10 +5790,11 @@ fixy_test(test_turn_wire)
 set_tests_properties(test_turn_wire PROPERTIES PROCESSORS 2)
 
 # The ring over lines of items: walks on one thread with the count in the line and in a line of
-# its own, two threads that hand items and roles to each other, and two threads around the
-# tail of a consumer that stores into the lines that it read.
+# its own, a full ring, two threads that hand items and roles to each other, and two threads
+# around the tail of a consumer that stores into the lines that it read.
 fixy_test(test_stream_ring)
 fixy_test(test_stream_ring_wide_items)
+fixy_test(test_stream_ring_full)
 fixy_test(test_stream_ring_threads)
 fixy_test(test_stream_ring_takes)
 set_tests_properties(test_stream_ring_threads test_stream_ring_takes PROPERTIES PROCESSORS 2)

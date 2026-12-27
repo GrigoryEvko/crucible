@@ -99,13 +99,15 @@ template <class Ring>
 class Walked final {
     using Item = typename Ring::value_type;
     static constexpr std::uint64_t kCapacity = Ring::channel_capacity;
-    static constexpr std::uint64_t kRoom = kCapacity + Ring::line_items;
 
     Ring ring_{};
     std::uint64_t pushed_ = 0;
     std::uint64_t taken_ = 0;
 
 public:
+    // The most items that wait in the ring at one time.
+    static constexpr std::uint64_t kRoom = kCapacity + Ring::line_items;
+
     using Producer = typename Ring::ProducerPosition;
     using Consumer = typename Ring::ConsumerPosition;
 
