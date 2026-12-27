@@ -304,6 +304,83 @@ def wait_for_file(path: Path, wait_s: float = SAFE_S) -> bool:
     return False
 
 
+def start_interrupt_cases(expect: Callable[[str, bool], None], scratch: Path) -> None:
+    """Check a stop signal that comes when the program runs and the start of its command did not end yet."""
+    ready, ended = scratch / "ready", scratch / "ended"
+    code = (
+        "import signal, sys, time\n"
+        "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+        "open(sys.argv[1], 'w').close()\n"
+        "time.sleep(0.3)\n"
+        "open(sys.argv[2], 'w').close()"
+    )
+    command = proc.Command([*python(code), str(ready), str(ended)], timeout_s=SAFE_S)
+    real_popen = proc._popen_of
+
+    def slow_start(started: proc.Command) -> object:
+        """Start the program, wait until it ignores SIGINT, and send the signal to this process."""
+        popen = real_popen(started)
+        wait_for_file(ready)
+        os.kill(os.getpid(), number)
+        return popen
+
+    for number, handler in ((signal.SIGINT, signal.default_int_handler), (signal.SIGHUP, signal.default_int_handler)):
+        for name, call in (("run", proc.run), ("start", proc.start)):
+            before = signal.signal(number, handler)
+            is_raised = False
+            try:
+                with mock.patch.object(proc, "_popen_of", slow_start):
+                    call(command)
+            except KeyboardInterrupt:
+                is_raised = True
+            finally:
+                present = signal.signal(number, before)
+            expect(
+                f"{name}() ends after its program when {signal.Signals(number).name} comes during the start",
+                is_raised and ended.is_file() and present is handler,
+            )
+            ready.unlink()
+            ended.unlink(missing_ok=True)
+    seen: list[int] = []
+    before = signal.signal(signal.SIGTERM, lambda number, _frame: seen.append(number))
+    try:
+        with mock.patch.object(proc, "_popen_of", slow_start):
+            number = signal.SIGTERM
+            status = proc.run(command).exit
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    expect(
+        "a handler that raises nothing runs one time after the start, and the command goes on",
+        seen == [signal.SIGTERM] and status == 0 and ended.is_file(),
+    )
+    order: list[str] = []
+
+    def raising(number: int, _frame: object) -> None:
+        """Note the signal, and raise an exception that names it."""
+        order.append(signal.Signals(number).name)
+        raise InterruptedError(order[-1])
+
+    numbers = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    handlers = [signal.signal(number, raising) for number in numbers]
+    said = ""
+    try:
+        held = proc.HeldSignals()
+        held.take()
+        for number in numbers:
+            os.kill(os.getpid(), number)
+        held.give()
+    except InterruptedError as error:
+        said = str(error)
+    finally:
+        found = [signal.signal(number, handler) for number, handler in zip(numbers, handlers, strict=True)]
+    expect(
+        "each handler is back and ran after a handler that raises, and the first exception goes on",
+        said == "SIGINT"
+        and sorted(order) == ["SIGHUP", "SIGINT", "SIGTERM"]
+        and all(handler is raising for handler in found),
+    )
+
+
 def interrupt_cases(expect: Callable[[str, bool], None], scratch: Path) -> None:
     """Check an interrupt: SIGINT to the group, the end of the command, and SIGKILL at a second interrupt."""
     summary = scratch / "summary.txt"
@@ -957,6 +1034,7 @@ def main(argv: list[str]) -> int:
         poll_cases,
         in_scratch(limit_cases),
         in_scratch(stream_cases),
+        in_scratch(start_interrupt_cases),
         in_scratch(interrupt_cases),
         in_scratch(sweep_cases),
         in_scratch(group_cases),

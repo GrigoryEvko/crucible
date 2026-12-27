@@ -44,6 +44,12 @@ An interrupt
     most INTERRUPT_POLL_S, and an interrupt never waits for the end of the
     command.
 
+    A signal can come after the start of the program and before the wait.
+    Its handler would raise there, and the program would go on alone.  So
+    HeldSignals keeps each stop signal of the main thread from before the
+    start until the first step of the wait, which then handles it as an
+    interrupt of the wait.  start() gives the signals before it returns.
+
 The rest of the group
     A command can end on a signal before the other processes of its group.
     An example is cmake, which ends at once, while its ninja still stops its
@@ -219,6 +225,7 @@ TYPE_CHECKING = False
 if TYPE_CHECKING:
     import subprocess
     from collections.abc import Callable, Sequence
+    from types import FrameType
     from typing import Protocol
 
     class SlotPool[SlotT](Protocol):
@@ -499,7 +506,7 @@ def run(command: Command) -> Completed:
     """
     if command.stdout == Output.STREAM:
         raise ValueError(f"the command {command.argv[0]} gives its lines to a caller: start it with start()")
-    return start(command).wait()
+    return _started(command).wait()
 
 
 def start(command: Command) -> "Running":
@@ -507,6 +514,94 @@ def start(command: Command) -> "Running":
 
     Raises:
         CannotStart: If the program cannot start, an output file cannot open, or the kernel gives no pidfd
+        KeyboardInterrupt: If an interrupt came during the start (an interrupt).  The command ended first
+    """
+    running = _started(command)
+    running.give_signals()
+    return running
+
+
+class HeldSignals:
+    """The stop signals that come while a command starts (an interrupt).  Each one waits for give().
+
+    Only the main thread runs the handler of a signal, so a start on a different thread holds nothing.  A signal with
+    no handler of Python keeps its action.
+    """
+
+    __slots__ = ("_came", "_given", "_held")
+
+    def __init__(self) -> None:
+        """Hold nothing.  take() holds the signals, so its caller can give them back when a handler raises in it."""
+        self._came: list[tuple[int, FrameType | None]] = []
+        self._held: dict[int, Callable[[int, FrameType | None], object]] = {}
+        self._given: dict[int, Callable[[int, FrameType | None], object]] = {}
+
+    def take(self) -> None:
+        """Put a note in place of the handler of each stop signal.  Complexity: two calls of Python a signal."""
+        import signal
+        import threading
+
+        if threading.current_thread() is not threading.main_thread():
+            return
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            handler = signal.getsignal(number)
+            if callable(handler):
+                self._held[number] = handler
+                signal.signal(number, self._note)
+
+    def _note(self, number: int, frame: FrameType | None) -> None:
+        """Keep a signal that came."""
+        self._came.append((number, frame))
+
+    def give(self) -> None:
+        """Give each handler back, and then run the handler of each signal that came.  A second call does nothing.
+
+        A handler can raise an exception, such as KeyboardInterrupt, also between two steps of this function.  Each
+        other handler still goes back and runs, and then the first exception goes on.
+        """
+        first: BaseException | None = None
+        while self._held or self._came:
+            try:
+                self._give_one()
+            except BaseException as error:  # noqa: BLE001 - the first one goes on after the loop
+                first = first or error
+        if first is not None:
+            raise first
+
+    def _give_one(self) -> None:
+        """Give one handler back, or run the handler of one signal when each handler is back."""
+        import signal
+
+        if self._held:
+            number, handler = next(iter(self._held.items()))
+            self._given[number] = handler
+            signal.signal(number, handler)
+            del self._held[number]
+        else:
+            number, frame = self._came.pop(0)
+            self._given[number](number, frame)
+
+
+def _started(command: Command) -> Running:
+    """Start one command, and return the Running, which holds the stop signals until its first step (an interrupt).
+
+    Raises:
+        CannotStart: As start()
+    """
+    held = HeldSignals()
+    try:
+        held.take()
+        return Running(command, _popen_of(command), held)
+    except BaseException:
+        held.give()
+        raise
+
+
+def _popen_of(command: Command) -> subprocess.Popen[bytes]:
+    """Start the program of a command, and put its pid into the table of live commands.
+
+    Raises:
+        CannotStart: If the program cannot start, or an output file cannot open
     """
     import subprocess
 
@@ -530,7 +625,7 @@ def start(command: Command) -> "Running":
     finally:
         for descriptor in opened:
             os.close(descriptor)
-    return Running(command, popen)
+    return popen
 
 
 class Running:
@@ -539,10 +634,12 @@ class Running:
     __slots__ = ("command", "pid", "leftovers", "survivors", "_popen", "_started", "_deadline", "_pidfd",
                  "_selector", "_has_exited", "_reads", "_chunks", "_stdout_fd", "_stderr_fd", "_input",
                  "_input_offset", "_lines", "_next_line", "_tail", "_phase", "_phase_at", "_completed", "_timed_out",
-                 "_was_interrupted", "_is_swept", "_exited_at")
+                 "_was_interrupted", "_is_swept", "_exited_at", "_held")
 
-    def __init__(self, command: Command, popen: "subprocess.Popen[bytes]") -> None:
+    def __init__(self, command: Command, popen: "subprocess.Popen[bytes]", held: HeldSignals) -> None:
         """Watch a command that subprocess started: its pidfd, its pipes and its limit.
+
+        The first step of the loop gives the signals of `held`.
 
         Raises:
             CannotStart: If the kernel gives no pidfd for the command (Linux 5.3)
@@ -551,6 +648,7 @@ class Running:
 
         self.command = command
         self.pid = popen.pid
+        self._held = held
         self.leftovers: tuple[str, ...] = ()
         self.survivors: tuple[str, ...] = ()
         self._is_swept = False
@@ -646,6 +744,16 @@ class Running:
             self._advance(until)
         return None if self._completed is None else self._result(self._completed)
 
+    def give_signals(self) -> None:
+        """Give the stop signals that came during the start (an interrupt).
+
+        Raises:
+            KeyboardInterrupt: If an interrupt came during the start.  The command ended first
+        """
+        self._advance(time.monotonic())
+        if self._was_interrupted:
+            self.wait()
+
     def _result(self, completed: Completed) -> Completed:
         """Return the result of a command that ended, or raise the interrupt or the limit of its loop."""
         if self._was_interrupted:
@@ -675,6 +783,7 @@ class Running:
         or another exception sends SIGKILL to the group, and then it goes on.
         """
         try:
+            self._held.give()
             self._step(until)
         except KeyboardInterrupt:
             if self._completed is not None:
