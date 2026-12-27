@@ -5389,7 +5389,8 @@ crucible_neg_compile_test(neg_pool_allocator_mint_initialized_view_in_field
 # View with no row, and at a planted class that the unit cannot read.  The
 # fixture includes the test, so it needs the list of the product headers.
 crucible_fixture_template(fixture_template_product_headers crucible)
-target_include_directories(fixture_template_product_headers PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/layer/product_headers")
+target_include_directories(fixture_template_product_headers PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/layer/product_headers"
+  "${CMAKE_CURRENT_SOURCE_DIR}")
 set(CRUCIBLE_FIXTURE_TEMPLATE fixture_template_product_headers)
 crucible_neg_compile_test(neg_product_class_borrow_without_row
   "static assertion failed: the product class crucible::BorrowRosterProbe holds a borrow in its part crucible::BorrowRosterProbe::held and has no row in kBorrowRoster"

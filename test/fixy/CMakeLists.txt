@@ -11623,7 +11623,8 @@ target_include_directories(test_row_hash_wrappers PRIVATE "${CMAKE_CURRENT_BINAR
 # fixture declares one and then includes the census header,
 # row_hash_census.h, which test_row_hash_wrappers also includes.
 crucible_fixture_template(fixture_template_fixy_census fixy)
-target_include_directories(fixture_template_fixy_census PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/census")
+target_include_directories(fixture_template_fixy_census PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/census"
+  "${CMAKE_CURRENT_SOURCE_DIR}")
 set(CRUCIBLE_FIXTURE_TEMPLATE fixture_template_fixy_census)
 fixy_neg_compile_test(neg_row_hash_census_undisposed_carrier
   "static assertion failed: a carrier in a censused namespace is unproven"

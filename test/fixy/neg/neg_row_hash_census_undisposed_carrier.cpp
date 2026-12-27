@@ -10,6 +10,11 @@
 // reason that this file fails.  This file includes only the census, and
 // not the other cells of the test.
 //
+// The include names the census with no `..`, because the compiler looks for
+// such a name beside each search directory too.  One of them is in the build,
+// whose directories change all the time, and the store then keeps no result
+// (assay.loop.fixture.store, item 5).
+//
 // Expected diagnostic: a carrier in a censused namespace is unproven.
 
 #include <foundation/Quarantine.h>
@@ -20,4 +25,4 @@ class UndisposedDoor {};
 }  // namespace fixy::session
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
-#include "../row_hash_census.h"
+#include "row_hash_census.h"
