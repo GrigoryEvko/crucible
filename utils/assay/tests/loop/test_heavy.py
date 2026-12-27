@@ -532,13 +532,16 @@ def gate_cases(expect: testing.Expect) -> None:
             )
             with heavy.gate_session(root):
                 fcntl.flock(busy, fcntl.LOCK_UN)
+                parts = {
+                    "finds the session": found_session.wait(10.0),
+                    "frees the lock": wait_for_lock(lambda: is_free(heavy.lock_path(root))),
+                    "waits": wait_for_lock(lambda: has_waiter(heavy.gate_path(root))),
+                    "stays out of its block": not entered.is_set(),
+                }
                 expect(
                     "a step that gets the lock after a session started finds the session, frees the lock for the "
-                    "gate, and waits",
-                    found_session.wait(10.0)
-                    and wait_for_lock(lambda: is_free(heavy.lock_path(root)))
-                    and wait_for_lock(lambda: has_waiter(heavy.gate_path(root)))
-                    and not entered.is_set(),
+                    f"gate, and waits: {parts}",
+                    all(parts.values()),
                 )
             worker.join(10.0)
         expect("that step goes on after the session ends", entered.is_set())

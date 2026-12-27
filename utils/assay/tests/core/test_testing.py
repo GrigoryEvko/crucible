@@ -178,6 +178,9 @@ def wait_cases(expect: testing.Expect) -> None:
         "wait_until() gives True when the condition holds before the limit",
         testing.wait_until(holds_on_third_call, 5.0, 0.001) and len(calls) >= 3,
     )
+    answers = iter([False, True, False])
+    is_held = testing.wait_until(lambda: next(answers), 5.0, 0.001)
+    expect("wait_until() keeps the first answer that holds", is_held)
     started = time.monotonic()
     is_held = testing.wait_until(lambda: False, 0.05, 0.01)
     expect("wait_until() gives False after the limit when the condition never holds", not is_held)

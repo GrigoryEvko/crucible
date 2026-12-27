@@ -195,12 +195,15 @@ def environment_variable(name: str, value: str | None) -> Iterator[None]:
 def wait_until(condition: Callable[[], bool], limit_s: float = WAIT_LIMIT_S, step_s: float = WAIT_STEP_S) -> bool:
     """Wait in steps of `step_s` seconds until a condition holds, at most for `limit_s` seconds (the wait).
 
-    Return True when the condition holds at the end.  Complexity: at most limit_s / step_s calls of the condition.
+    The first call of the condition that holds ends the wait, and no later call can change the answer.  The last call
+    comes after the limit.  Complexity: at most limit_s / step_s calls of the condition, and one more.
     """
     deadline = time.monotonic() + limit_s
-    while not condition() and time.monotonic() < deadline:
+    while not condition():
+        if time.monotonic() >= deadline:
+            return False
         time.sleep(step_s)
-    return condition()
+    return True
 
 
 def process_state(pid: int) -> str:
