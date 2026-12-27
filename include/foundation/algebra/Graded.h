@@ -49,7 +49,13 @@
 // default, admits the key of each authority.  A wrapper that holds its
 // Graded as a private member, such as fixy::Secret, keeps that form,
 // because no caller reaches its member.
+//
+// Bytes hold a value and no key, so a Graded that names a door refuses a
+// lifetime start over bytes and each bit copy of the Scalar family
+// (no_start_over_bytes of foundation/ByteSeal.h).  Such a type keeps the
+// trivial copies of its value, because a copy of a real value makes no claim.
 
+#include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
 #include <foundation/algebra/ClaimOrientation.h>
 #include <foundation/algebra/Lattice.h>
@@ -166,7 +172,7 @@ struct any_authority final {};
 
 template <ModalityKind M, typename L, typename T, typename Door = any_authority>
     requires LatticeGradesValue<L, T>
-class [[nodiscard]] Graded {
+class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes_when<(!std::same_as<Door, any_authority>)>]] Graded {
     static_assert(IsModality<M>, "Graded<M, L, T>: M must be one of Comonad / RelativeMonad / "
                                  "Absolute / Relative / Stepping.");
 

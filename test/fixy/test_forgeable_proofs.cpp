@@ -342,10 +342,13 @@ static_assert(verdict.unclassified_templates == 0,
 // foundation::lifetime::byte_seal.
 //
 // The ledger names each roster type that the byte routes still build, and
-// says why a byte image makes nothing that the public members of the type
-// do not make.  An entry names a class, or the class template of a roster
-// type.  The ledger only shrinks: an entry that covers no roster type that
-// the byte routes build fails the walk.
+// says why a byte image does no harm.  Either the public members of the type
+// make each value that bytes make, or each byte door of the base refuses the
+// type and only std::bit_cast builds it.  The quarantine has a row for
+// std::bit_cast only in the tests, so a use of it in the product or in the
+// vessel is a finding outside of an opt-out region.  An entry names a class,
+// or the class template of a roster type.  The ledger only shrinks: an entry
+// that covers no roster type that the byte routes build fails the walk.
 
 // True when std::bit_cast builds a T from a byte array of its size.  The
 // requirement reads the route and not a trait.
@@ -377,12 +380,13 @@ inline constexpr ByteCopyAllowance byte_copy_ledger[] = {
      "mint_write_once and set build each state that the bytes can describe, and std::destroy_at with "
      "std::construct_at from a copy puts an unset slot at the address of a set one through public members"},
     {^^::fixy::WriteOnceNonNull,
-     "mint_write_once_non_null and set build each state that the bytes can describe, a null pointer is the unset "
-     "state, and std::destroy_at with std::construct_at from a copy puts an unset slot at the address of a set one"},
+     "set takes a Ref, and bytes can hold an address that no Ref names.  Each byte door of the base refuses the slot "
+     "(neg_mutation_write_once_non_null_start_as_array), and only std::bit_cast builds one"},
     {^^::foundation::algebra::Graded,
-     "the substrate keeps the trivial copyability of its payload by design, and foundation/algebra/Graded.h pins "
-     "that parity.  A band of fixy/Bands.h is the substrate, so a byte image of a band claims a tier that mint_band "
-     "did not set.  The entry stays until the parity rule changes"},
+     "a copy of a real value makes no claim, so foundation/algebra/Graded.h keeps the trivial copies of the value.  A "
+     "Graded that names a door, such as a band, claims a grade that only its door gives.  Each byte door of the base "
+     "refuses it (neg_bands_start_as_array), and only std::bit_cast builds one.  A Graded that names no door takes "
+     "the key of each class, so its grade is the word of its caller"},
     {^^::foundation::core::ForeignAddressKey,
      "a record that holds a key, such as the descriptor of a tensor, stays trivially copyable, so a byte copy of "
      "the record only copies a real key that a mint made.  The key carries no_start_over_bytes, so each byte door "

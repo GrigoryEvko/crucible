@@ -494,6 +494,11 @@ fixy_neg_compile_test(neg_mutation_write_once_non_null_member_pointer
 fixy_neg_compile_test(neg_mutation_write_once_non_null_void_pointee
   "required for the satisfaction of .SlotPointer<Ptr>. \\[with Ptr = void\\*\\]"
   "the expression .is_object_v<typename std::remove_pointer<_Tp>::type> \\[with Ptr = void\\*\\]. evaluated to .false.")
+# The slot takes its address from a Ref, so no lifetime start over bytes gives
+# a slot with an address that no Ref named.
+fixy_neg_compile_test(neg_mutation_write_once_non_null_start_as_array
+  "no matching function for call to .start_as_array<Forged>"
+  "satisfaction of .ImplicitLifetimeThroughout<T>. \\[with T = fixy::WriteOnceNonNull<int\\*>\\]")
 fixy_neg_compile_test(neg_mutation_monotonic_comparator_not_ordering
   "required for the satisfaction of .MonotoneCarrier<T, Cmp>. \\[with T = unsigned int. Cmp = int\\]"
   "required for the satisfaction of .OrderOf<Cmp, T>. \\[with Cmp = int. T = unsigned int\\]")
@@ -2455,6 +2460,12 @@ fixy_neg_compile_test(neg_bands_mint_band_cv_band
 fixy_neg_compile_test(neg_bands_mint_band_not_a_band
   "required for the satisfaction of .ExactBand<B>. .with B = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::ProductLattice<"
   "required for the satisfaction of .IsBand<B>. .with B = foundation::algebra::Graded<foundation::algebra::ModalityKind::Absolute, foundation::algebra::lattices::ProductLattice<")
+
+# Bytes hold a value and no key, so no lifetime start over bytes gives a band
+# whose tier a gate reads as evidence.
+fixy_neg_compile_test(neg_bands_start_as_array
+  "no matching function for call to .start_as_array<Forged>"
+  "satisfaction of .ImplicitLifetimeThroughout<T>. .with T = foundation::algebra::Graded<.*DetSafeTier::Pure>, long unsigned int, fixy::BandDoor>")
 
 # A band names BandDoor as its door, so each keyed door of the substrate
 # takes only the key of BandDoor.  A class of the caller that builds a band

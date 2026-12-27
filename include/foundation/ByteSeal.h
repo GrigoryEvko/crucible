@@ -81,6 +81,19 @@ namespace foundation::lifetime {
 // Spell it on the class: struct [[=::foundation::lifetime::no_start_over_bytes{}]] X.
 struct no_start_over_bytes {};
 
+// The value of no_start_over_bytes_when<false>: an annotation that marks
+// nothing.
+struct may_start_over_bytes final {};
+
+// The annotation value of a class template whose instances refuse a lifetime
+// start over bytes only for some arguments, such as a Graded that names a door
+// (foundation/algebra/Graded.h).
+template <bool IsRefused>
+inline constexpr auto no_start_over_bytes_when = may_start_over_bytes{};
+
+template <>
+inline constexpr auto no_start_over_bytes_when<true> = no_start_over_bytes{};
+
 // A member that closes the two byte routes to the class that holds it, and
 // keeps the call ABI of that class.
 //

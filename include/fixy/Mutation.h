@@ -929,8 +929,10 @@ class WriteOnceNonNull {
                                           "(sizeof(T) + 1 byte std::optional tag).");
 };
 
+// The slot holds the address of an object that a Ref named.  Bytes can hold
+// each other address too, so the slot refuses a lifetime start over bytes.
 template <typename T>
-class [[nodiscard]] WriteOnceNonNull<T*> {
+class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] WriteOnceNonNull<T*> {
     T* ptr_ = nullptr;
 
     constexpr WriteOnceNonNull() noexcept = default;
