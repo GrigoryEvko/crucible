@@ -11090,8 +11090,12 @@ fixy_neg_compile_test(neg_permission_fork_threads_body_stores_a_borrow
 fixy_neg_compile_test(neg_permission_fork_threads_body_holds_a_linear_value
   "use of deleted function .void fixy::concurrent::mint_permission_fork\\("
   "the body holds a linear value by value, and the door calls it with no consume")
-# The value of a body of the fork on threads is Sendable.
+# The value of a body of the fork on threads is Sendable, so it is no loan through
+# which one can write.
 fixy_neg_compile_test(neg_permission_fork_body_gives_an_owner_thread_value
+  "no matching function for call to .mint_permission_fork<"
+  "required for the satisfaction of .ForkBodyValuesCross<Ctx, Site, Brand, ")
+fixy_neg_compile_test(neg_permission_fork_body_gives_a_writable_loan
   "no matching function for call to .mint_permission_fork<"
   "required for the satisfaction of .ForkBodyValuesCross<Ctx, Site, Brand, ")
 

@@ -63,7 +63,7 @@ Each check asks about its own life:
 |---|---|
 | `LeavesScope` | Does the result name this call? |
 | `FrameResult` | Does each borrow in the result name a call that is still open? |
-| `JoinedValue` | Does each borrow that the body of a joined thread gives back name a call that is still open? |
+| `JoinedValue`, `LentValue` | Does each borrow that the body of a joined thread or of a fork gives back name a call that is still open? |
 | `StoresNoBorrowOutside` | Does each stored borrow outlive the object that keeps it? |
 | `ArenaKeeps` | Does each borrow in the object outlive the arena? |
 | `SendableBeside` | Does each borrow outlive the join of the thread? |

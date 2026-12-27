@@ -42,13 +42,17 @@
 //   beside the token, in a Record of the value and the token.  A fork gives
 //   the parent alone when no body gives a value.  Else it gives a Record of
 //   the value of each body, in child order, with Unit for a body that gives
-//   nothing, and the parent last.  So a body gives its result back and
-//   writes no state of its caller.  A value holds no borrow.  The arm on
-//   threads keeps each value in an Option slot until the join, and the slot
-//   takes the value by assignment, so a linear value is refused.  The arm on
-//   threads also asks that each value is Sendable, because the value crosses
-//   from the thread of its body to the caller.  The inline arm builds the
-//   values in a braced list, in child order, with no slot.
+//   nothing, and the parent last.  So a body needs no slot of its caller for
+//   its result.  It can write an object of its caller that it captures, but it
+//   stores no borrow there (the store check of each door).  Each borrow in a
+//   value is a loan of a call (BorrowsOnlyFromCalls of
+//   foundation/core/Choice.h), and such a call encloses the fork, so its loan
+//   stays good.  A view of a child is no such loan.  The arm on threads keeps
+//   each value in an Option slot until the join, and the slot takes the value by
+//   assignment, so a linear value is refused.  The arm on threads also asks that
+//   each value is Sendable, because the value crosses from the thread of its
+//   body to the caller.  The inline arm builds the values in a braced list, in
+//   child order, with no slot.
 
 #include <foundation/Brand.h>
 #include <foundation/Linear.h>
@@ -215,11 +219,11 @@ template <typename Body, typename Tag, typename Brand, typename Ctx>
 using fork_value_t = ::foundation::core::body_value_t<write_view_result_t<Body, Tag, Brand, Ctx>>;
 
 // A type that a body of a borrow can give (the value of a body): void, or a
-// part of a Record that holds no borrow and that an Option takes by
+// part of a Record that borrows only from calls and that an Option takes by
 // assignment.
 template <typename Given>
 concept LentValue = std::is_void_v<Given>
-                 || (::foundation::core::RecordElement<Given> && ::foundation::core::HoldsNoBorrow<Given>
+                 || (::foundation::core::RecordElement<Given> && ::foundation::core::BorrowsOnlyFromCalls<Given>
                      && ::foundation::core::DroppablePayload<Given>);
 
 struct write_view_door {
@@ -298,12 +302,15 @@ lend_into_(Ctx const& ctx, Permission<Tag, Brand>&& token, Body& body,
 
 // The Record of a fork on threads whose bodies give values: each value in
 // child order, and the rebuilt parent last.  The join of the threads comes
-// before the read of each slot.
+// before the read of each slot.  The parent goes through a local, because the rule
+// view-escape reads a value with a loan beside a moved parameter as a borrow of
+// that parameter.
 template <typename Result, typename Values, typename Rebuilt, std::size_t... Is>
 [[nodiscard]] constexpr Result fork_values_(Values& values, Rebuilt&& rebuilt,
                                             std::index_sequence<Is...> /*order*/) noexcept {
+    Rebuilt parent{std::move(rebuilt)};
     return Result{std::move(values.at(::foundation::core::index<Is>())).expect("each body of the fork ran one time")...,
-                  std::move(rebuilt)};
+                  std::move(parent)};
 }
 
 }  // namespace detail

@@ -12,6 +12,9 @@
 
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/BumpArena.h>
+#include <foundation/core/Quantity.h>
+#include <foundation/core/Ref.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/permissions/Permission.h>
 #include <foundation/permissions/PermissionFork.h>
@@ -54,6 +57,7 @@ using ::foundation::permissions::mint_permission_root;
 using ::foundation::permissions::WriteView;
 
 using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+using Bytes = ::foundation::core::Quantity<::foundation::core::unit::Byte, std::size_t>;
 
 // The context of the test, which the checks of the Check family take.
 constexpr ::fixy::TestRunnerCtx kTestRunner{eff::testing::test()};
@@ -192,6 +196,46 @@ void test_fork_inside_the_door_of_a_read_view() {
     ::foundation::linear::drop(std::move(config_back));
 }
 
+// A body gives a loan of the arena of an outer call back.  The outer call is open past
+// the join, so the caller reads the object through the loan, and its write after the
+// join shows that it is the same object.
+void test_a_body_gives_a_loan_of_an_outer_call() {
+    eff::Alloc const alloc = eff::testing::test().alloc;
+    std::uint32_t const read = ::foundation::core::with_bump_arena(
+        alloc, Bytes{4096}, [alloc]<class Outer>(Outer& outer) noexcept -> std::uint32_t {
+            using Loan = ::foundation::core::Ref<std::uint32_t const, typename Outer::brand_type>;
+            auto const object = outer.template make<std::uint32_t>(alloc, 3U);
+            auto whole = mint_permission_root<fork_tags::Whole>();
+            auto [loan, nothing, rebuilt] =
+                ::fixy::concurrent::mint_permission_fork<fork_tags::Left, fork_tags::Right>(
+                    BgCtx{eff::testing::bg()}, std::move(whole),
+                    [kept = Loan{object}](auto const& /*view*/, auto const& /*ctx*/) noexcept { return kept; },
+                    [](auto const& /*view*/, auto const& /*ctx*/) noexcept {})
+                    .expect("the fork starts a thread for each child");
+            static_assert(std::is_same_v<decltype(loan), Loan>);
+            static_assert(std::is_same_v<decltype(nothing), ::foundation::core::Unit>);
+            *object = 11;
+
+            // The bodies of the inline fork and of the borrow run on the calling thread,
+            // so they also give a loan through which the caller writes.
+            BgCtx const ctx{eff::testing::bg()};
+            auto const gives_the_writer = [kept = object](auto const& /*view*/, auto const& /*ctx*/) noexcept {
+                return kept;
+            };
+            auto [writer, unit, whole_again] =
+                ::foundation::permissions::mint_permission_fork_inline<fork_tags::Left, fork_tags::Right>(
+                    ctx, std::move(rebuilt), gives_the_writer,
+                    [](auto const& /*view*/, auto const& /*ctx*/) noexcept {});
+            static_assert(std::is_same_v<decltype(unit), ::foundation::core::Unit>);
+            auto [same_writer, last_whole] =
+                ::foundation::permissions::with_write_view(ctx, std::move(whole_again), gives_the_writer);
+            ::foundation::linear::drop(std::move(last_whole));
+            *writer = *loan + 5;
+            return *same_writer;
+        });
+    CRUCIBLE_FATAL_INVARIANT(read == 16);
+}
+
 // A fork whose first thread does not start gives a RefusedFork with the error
 // number and the parent, with its brand, and no body runs.  The child limits
 // the threads of the user to one, so the first start fails with EAGAIN.  The
@@ -242,6 +286,7 @@ int main() {
     test_bodies_run_at_the_same_time();
     test_bodies_are_copied_on_the_calling_thread_in_child_order();
     test_fork_inside_the_door_of_a_read_view();
+    test_a_body_gives_a_loan_of_an_outer_call();
     test_a_refused_start_gives_the_parent_back();
     return 0;
 }

@@ -722,8 +722,8 @@ spawn_on_host_(Ctx const& ctx, SpawnArm arm, perm::Permission<Parent, Brand>&& p
     static_assert(
         (::fixy::concurrent::detail::ThreadForkValue<perm::detail::write_view_result_t<Callables, Children, Brand, Ctx>>
          && ...),
-        "mint_spawn: the value of a body crosses from the thread of the body to the caller.  So it holds no "
-        "borrow, an Option takes it by assignment, and it is Sendable (foundation/Transfer.h).");
+        "mint_spawn: the value of a body crosses from the thread of the body to the caller.  So each borrow in "
+        "it is a loan of a call, an Option takes it by assignment, and it is Sendable (foundation/Transfer.h).");
     if constexpr (Coupling == BodyCoupling::Independent) {
         if (arm == SpawnArm::Inline) {
             // The inline arm starts no thread, so it has no refusal.
