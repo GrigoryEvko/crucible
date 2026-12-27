@@ -51,6 +51,26 @@ static_assert(read_annotations(^^marked_function).size() == 2);
 static_assert(read_annotations(^^marked_function, ^^Mark).size() == 1);
 static_assert(std::meta::extract<Mark>(read_annotations(^^marked_function, ^^Mark)[0]).value == 3);
 
+// A mark of a family: its type derives from the class of the family at any depth, or
+// it is that class.  An annotation that is no class value is of no family, and an
+// exact read of the family sees no derived mark.
+struct MarkFamily {};
+struct NearMark : MarkFamily {};
+struct FarMark final : NearMark {};
+struct Plain {};
+struct[[= OtherMark{}]] MarkedByOther {};
+struct[[= OtherMark{}]][[= FarMark{}]] MarkedByFamily {};
+struct[[= MarkFamily{}]] MarkedByRoot {};
+struct[[= 1]] MarkedByNumber {};
+static_assert(carries_annotation_from(^^MarkedByFamily, ^^MarkFamily)
+              && carries_annotation_from(^^MarkedByFamily, ^^NearMark));
+static_assert(carries_annotation_from(^^MarkedByRoot, ^^MarkFamily)
+              && !carries_annotation_from(^^MarkedByRoot, ^^NearMark));
+static_assert(!carries_annotation_from(^^Plain, ^^MarkFamily)
+              && !carries_annotation_from(^^MarkedByOther, ^^MarkFamily));
+static_assert(!carries_annotation_from(^^MarkedByNumber, ^^MarkFamily));
+static_assert(read_annotations(^^MarkedByFamily, ^^MarkFamily).is_empty());
+
 // The answers with no list agree with the list.
 static_assert(count_template_arguments(^^Tags<int, char>) == 2 && count_template_arguments(^^Tags<>) == 0);
 static_assert(template_argument_at(^^Tags<int, char>, 0) == ^^int);

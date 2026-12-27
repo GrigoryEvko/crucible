@@ -26,6 +26,11 @@
 //   template_argument_at(specialization, index)
 //                               one answer about the template arguments, with
 //                               no list
+//   carries_annotation_from(entity, family)
+//                               true when the entity carries an annotation
+//                               whose type derives from the class family.  The
+//                               questions about one exact type are in
+//                               foundation/reflect/Annotation.h
 //
 // The language gives the result of a query as a std::vector.  This header is
 // the one place that names it, so a walk names no container of the standard
@@ -199,6 +204,17 @@ private:
 // The annotations of entity whose type is type.
 [[nodiscard]] consteval ConstevalList<std::meta::info> read_annotations(std::meta::info entity, std::meta::info type) {
     return ConstevalList<std::meta::info>{std::meta::annotations_of_with_type(entity, type)};
+}
+
+// True when the entity carries an annotation whose type derives from the class, so
+// the class stands for a family of marks.  The entity is complete.  Complexity:
+// linear in the number of annotations of the entity.
+[[nodiscard]] consteval bool carries_annotation_from(std::meta::info entity, std::meta::info family) {
+    for (std::meta::info const annotation : read_annotations(entity)) {
+        std::meta::info const type = std::meta::dealias(std::meta::remove_cv(std::meta::type_of(annotation)));
+        if (std::meta::is_class_type(type) && std::meta::is_base_of_type(family, type)) return true;
+    }
+    return false;
 }
 
 [[nodiscard]] consteval std::size_t count_template_arguments(std::meta::info specialization) {
