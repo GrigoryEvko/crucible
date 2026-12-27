@@ -137,9 +137,9 @@ if(CMAKE_BUILD_TYPE MATCHES "Release")
   # The frames of the hot paths.  hot_frames.cpp holds one probe for each hot
   # path, and the check compiles it with its own command and reads the entry
   # block of each listed function: a call of Vigil::dispatch_op saves no
-  # callee-saved register and does not realign the stack, and the control,
-  # which keeps five values live across a call, does
-  # (test/shape/check_frames.py).
+  # register and does not realign the stack.  One control pushes its registers,
+  # and one control moves a register to the stack, so the check reads each form
+  # of a save (test/shape/check_frames.py).
   crucible_script_test(NAME hot_path_frames
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_frames.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
 

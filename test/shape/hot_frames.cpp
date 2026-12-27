@@ -11,8 +11,8 @@
 
 namespace crucible::shape {
 
-// One dispatch of an op: the replay arm and the record arm of
-// Vigil::dispatch_op in one frame.
+// One dispatch of an op: the replay arm of Vigil::dispatch_op, and the calls of
+// its other arms.
 [[gnu::used, gnu::noinline]] static DispatchResult dispatch_frame_probe(Vigil& vigil, ValidatedOp const& op) {
     return vigil.dispatch_op(op);
 }
@@ -27,6 +27,17 @@ namespace crucible::shape {
                                                                       std::uint64_t fifth) noexcept {
     std::uint64_t const step = opaque_step(first);
     return step + first * second + third * fourth + fifth * (second + third);
+}
+
+// The control of a save by a mov.  Each arm keeps second live across a call, so
+// the entry saves one register for it.  Only the second arm keeps more values,
+// so GCC saves their registers in that arm, and it then writes each save of the
+// function as a mov.
+[[gnu::used, gnu::noinline]] static std::uint64_t two_arm_control(std::uint64_t first, std::uint64_t second,
+                                                                  std::uint64_t third, std::uint64_t fourth) noexcept {
+    if (first < second) return opaque_step(third) + second;
+    std::uint64_t const next = opaque_step(first + second);
+    return opaque_step(next + fourth) + third * fourth + second;
 }
 
 }  // namespace crucible::shape

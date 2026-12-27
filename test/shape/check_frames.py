@@ -5,24 +5,39 @@ usage: check_frames.py BUILD_DIR SOURCE_ROOT
 Rows
     Each row of FRAMES names a source, a part of the name of a function in
     the object of that source, and the frame that its entry block builds:
-      lean    no push of a callee-saved register and no realignment of the
+      lean    no save of a register (the saves) and no realignment of the
               stack.  A push of rbp for the frame pointer is part of a lean
               frame.
-      heavy   at least one push of a callee-saved register or one
-              realignment of the stack.  Such a row is a control: it shows
-              that the check reads the frame of a function, so a lean row
-              cannot pass on code that the check does not read.
+      heavy   at least one save of a register or one realignment of the
+              stack.
+      moved   at least one save of a register by a mov.
+    A heavy row and a moved row are controls.  They show that the check reads
+    the frame of a function and each form of a save, so a lean row cannot pass
+    on code that the check does not read.
 
     dispatch  dispatch_frame_probe of test/shape/hot_frames.cpp, one call of
-              Vigil::dispatch_op, builds a lean frame.  Its replay of an op
-              copies no record, and the copy of the records of the record
-              path is a call (ReservedRing::copy_run_).  When the copy
-              inlines, each replay op saves six registers and aligns the stack
-              for the copy that it does not run, about 16 instructions and 7
-              cycles.
-    control   saved_frame_control of test/shape/hot_frames.cpp keeps five
-              arguments live across a call, so it saves registers (the
-              control of the dispatch row).
+              Vigil::dispatch_op, builds a lean frame.  The record of an op
+              copies its records with a call (ReservedRing::copy_run_), so it
+              keeps values in callee-saved registers, and it is a call of its
+              own (Vigil::record_dispatched_).  In one frame with the replay,
+              each replay op saves registers for the copy that it does not
+              run.
+    controls  saved_frame_control of test/shape/hot_frames.cpp keeps five
+              arguments live across a call, so it pushes registers.
+              two_arm_control keeps one argument live across a call on each of
+              its two arms and more on one arm, so it moves the register of the
+              first to the stack.
+
+Saves
+    A save is a push of a callee-saved register, or a mov that stores a
+    register to the frame when the block did not write the register before it.
+    GCC writes a mov when only a part of the paths needs some of the registers
+    (separate shrink-wrapping).  Such a register is callee-saved, or it is r10.
+    GCC keeps r10 for the realignment of the stack, and it saves r10 also for a
+    frame that it does not realign in the end.
+    A store of a register that the block wrote before it is no save.  The
+    canary of the stack goes to its place through such a register.  A store of
+    a register that holds an argument is no save too.
 
 Entry block
     The entry block of a function is the run of its hot part from its first
@@ -53,9 +68,19 @@ from dataclasses import dataclass
 from pathlib import Path
 
 CALLEE_SAVED = frozenset({"rbx", "r12", "r13", "r14", "r15"})
+# The registers whose store to the frame can be a save (the saves).
+SAVED_BY_MOVE = CALLEE_SAVED | {"r10"}
+# Each name of a part of a register of SAVED_BY_MOVE, with the name of the whole register.
+WHOLE_REGISTER = {f"{name}{part}": name for name in SAVED_BY_MOVE - {"rbx"} for part in ("", "d", "w", "b")} | dict.fromkeys(
+    ("rbx", "ebx", "bx", "bl", "bh"), "rbx"
+)
 STACK_POINTER = "rsp"
+FRAME_REGISTERS = frozenset({STACK_POINTER, "rbp"})
+# The instructions that read their first operand and do not write it.
+READERS = frozenset({"cmp", "test", "push"})
 LEAN = "lean"
 HEAVY = "heavy"
+MOVED = "moved"
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +97,7 @@ HOT_FRAMES = "test/shape/hot_frames.cpp"
 FRAMES = (
     FrameRow(HOT_FRAMES, "crucible::shape::dispatch_frame_probe", LEAN, "a call of Vigil::dispatch_op"),
     FrameRow(HOT_FRAMES, "crucible::shape::saved_frame_control", HEAVY, "five values live across a call, the control"),
+    FrameRow(HOT_FRAMES, "crucible::shape::two_arm_control", MOVED, "a save that one arm does not share, the control"),
 )
 
 
@@ -98,19 +124,51 @@ def register_operand(instruction, position: int) -> str | None:
     return operand.name if isinstance(operand, objdump.Register) else None
 
 
-def frame_problems(row: FrameRow, name: str, block: list) -> list[str]:
-    """Return the problems of the entry block of one function against its row (the rows).
+def is_frame_store(instruction) -> bool:
+    """Say if an instruction is a mov whose destination is an address of the frame."""
+    from assay.readers import objdump
 
-    The reader gives the operands in the Intel order, so the destination of an and is the first operand.
+    if instruction.mnemonic != "mov" or not instruction.operands:
+        return False
+    target = instruction.operands[0]
+    return isinstance(target, objdump.Memory) and target.base in FRAME_REGISTERS and target.index is None
+
+
+def saves_of(block: list) -> tuple[list[str], list[str]]:
+    """Return the saves of a block by a push, and its saves by a mov (the saves).
+
+    The reader gives the operands in the Intel order, so the destination is the first operand.
+    Complexity: linear in the instructions of the block.
     """
-    saves = [item.shown for item in block if item.mnemonic == "push" and register_operand(item, 0) in CALLEE_SAVED]
+    pushed: list[str] = []
+    moved: list[str] = []
+    written: set[str] = set()
+    for item in block:
+        if item.mnemonic == "push" and register_operand(item, 0) in CALLEE_SAVED:
+            pushed.append(item.shown)
+        source = register_operand(item, 1)
+        if is_frame_store(item) and source in SAVED_BY_MOVE and source not in written:
+            moved.append(item.shown)
+        target = register_operand(item, 0)
+        if target in WHOLE_REGISTER and item.mnemonic not in READERS:
+            written.add(WHOLE_REGISTER[target])
+    return pushed, moved
+
+
+def frame_problems(row: FrameRow, name: str, block: list) -> list[str]:
+    """Return the problems of the entry block of one function against its row (the rows)."""
+    pushed, moved = saves_of(block)
     aligns = [item.shown for item in block if item.mnemonic == "and" and register_operand(item, 0) == STACK_POINTER]
+    if row.frame == MOVED:
+        if moved:
+            return []
+        return [f"{name}, {row.claim}, saves no register by a mov in its entry block, so the control does not hold"]
     if row.frame == HEAVY:
-        if saves or aligns:
+        if pushed or moved or aligns:
             return []
         problem = f"{name}, {row.claim}, saves no register and does not realign the stack in its entry block"
         return [f"{problem}, so the control does not hold"]
-    return [f"{name}, {row.claim}, saves a register in its entry block: {item}" for item in saves] + [
+    return [f"{name}, {row.claim}, saves a register in its entry block: {item}" for item in pushed + moved] + [
         f"{name}, {row.claim}, realigns the stack in its entry block: {item}" for item in aligns
     ]
 
