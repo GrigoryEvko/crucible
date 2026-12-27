@@ -111,6 +111,12 @@ template <auto Count, class Value>
 struct Counted {
     Value value{};
 };
+template <class Life>
+struct HeldByBody;
+template <class Name, class Body>
+struct HeldByBody<::foundation::brand::CallLife<Name, Body>> {
+    Body value{};
+};
 
 // The gate reads each of these places, and the same class with a value of a different
 // scope leaves the scope.  The gate with no brand, which the doors that hide a type
@@ -132,6 +138,9 @@ consteval bool reads_each_place_of_a_name() {
     static_assert(is_refused_v<Made<[] -> Held { return {}; }>, Made<[] -> Clear { return {}; }>, Scope>);
     static_assert(is_refused_v<Applied<HeldTable::template Cell>, Applied<ClearTable::template Cell>, Scope>);
     static_assert(is_refused_v<Counted<4, Held>, Counted<4, Clear>, Scope>);
+    using HeldLife = ::foundation::brand::CallLife<int, Held>;
+    using ClearLife = ::foundation::brand::CallLife<int, Clear>;
+    static_assert(is_refused_v<HeldByBody<HeldLife>, HeldByBody<ClearLife>, Scope>);
     static_assert(LeavesScope<typename HeldTable::Mark, Scope>);
     return true;
 }

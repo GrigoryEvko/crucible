@@ -203,11 +203,11 @@ namespace detail {
 // foundation/reflect/TypeComponents.h.  The walk names each type, and it asks a
 // class whether it is complete only when it reads the class.  A local class
 // whose state reflection does not show stops the build at the door of the
-// engine.  The life of a call lists nothing, because it holds no value.
+// engine.  The life of a call lists its name and its bodies as each other class
+// does, because a class template can take the type of a member from them.
 // Complexity: the template arguments of each class, and the members and bases of
 // each class that the walk reads.
 consteval void list_cores_(TypeWalk& walk, std::meta::info type, WalkRegion region) {
-    if (::foundation::reflect::is_call_life(type)) return;
     bool const reads_members = list_shown_cores_(walk, type, region) || is_local_class_(type);
     if (!reads_members || !std::meta::is_complete_type(type)) return;
     for (::foundation::reflect::TypeNode const& part :
