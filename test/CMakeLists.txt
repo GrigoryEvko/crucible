@@ -6100,7 +6100,7 @@ set_tests_properties(build_target_self_test PROPERTIES LABELS "ci_guard")
 crucible_script_test(NAME guard_plugin
   COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard check --engine plugin --build-dir ${CMAKE_BINARY_DIR}
           --warnings-dir ${CRUCIBLE_CHECK_WARNINGS_DIR} --counts-out ${CMAKE_BINARY_DIR}/guard-counts)
-crucible_script_test(NAME plugin_runner_self_test
+crucible_script_test(NAME plugin_runner_self_test NEAR
   COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.guard.engines.plugin.test_runner)
 crucible_script_test(NAME plugin_witness_self_test
   COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.guard.engines.plugin.test_witness)
@@ -6525,7 +6525,12 @@ foreach(_assay_test core.test_rows core.test_registry core.test_ledger core.test
         core.test_calls loop.test_evidence loop.evidence.test_store loop.evidence.test_status
         loop.evidence.test_measurement loop.evidence.test_coverage loop.evidence.test_levels loop.test_entry)
   string(REPLACE "." "_" _assay_test_name "assay_${_assay_test}")
-  crucible_script_test(NAME ${_assay_test_name}
+  # The tests of the loop start many short processes (NEAR of crucible_script_test()).
+  set(_assay_place "")
+  if(_assay_test MATCHES "^loop\\.test_")
+    set(_assay_place NEAR)
+  endif()
+  crucible_script_test(NAME ${_assay_test_name} ${_assay_place}
     COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.${_assay_test})
   set_tests_properties(${_assay_test_name} PROPERTIES LABELS "ci_guard;meta")
 endforeach()
@@ -6549,7 +6554,7 @@ foreach(_assay_test loop.test_land loop.test_gate loop.test_farm loop.test_farm_
   endif()
   math(EXPR _assay_last_part "${_assay_parts} - 1")
   foreach(_assay_part RANGE ${_assay_last_part})
-    crucible_script_test(NAME ${_assay_test_name}_${_assay_part}
+    crucible_script_test(NAME ${_assay_test_name}_${_assay_part} NEAR
       COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.${_assay_test}
               --part ${_assay_part}/${_assay_parts})
     set_tests_properties(${_assay_test_name}_${_assay_part} PROPERTIES LABELS "ci_guard;meta")

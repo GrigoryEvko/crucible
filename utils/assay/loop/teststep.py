@@ -285,7 +285,7 @@ Second host
     already wrote the record and the read set.  The launcher then writes the two texts of the test and ends with
     status 0.  In each other case the test runs here, as with no farm.  These tests always run here: a test with no
     trace, with an emulator, with a TMPDIR of its own, with a heap pad or with a call profile, and a test whose last
-    run listed a folder of the tree or read a large file outside it.
+    run listed a folder of the tree outside the source folders.
 
     With the option --far never, the test also runs here.  A test whose limit of ctest is some seconds takes it,
     because a run there that does not count and the run here share that limit.

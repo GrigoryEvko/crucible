@@ -107,7 +107,8 @@ Tests
         test then stays here until its program changes, or for a script a file of the tree that it read
         (Inputs.kept).  The launcher also keeps a test here whose last
         run gave no pass or no list (far_words() of assay.loop.teststep), and a test whose registration says so with
-        --far never, such as a test with a limit of some seconds.
+        --far never, such as a test with a limit of some seconds, or one that starts many short processes (NEAR of
+        cmake/TestLauncher.cmake).
       * When the launcher of a test here ends, for example at the limit of ctest, the far process ends the test there.
     A build makes many programs again, and a test waits only a short time for its files (PREPARE_S of farm_near).  So
     `loop test` tells the end of its build to the near process before it plans the tests (announce_build()).  The near
