@@ -91,6 +91,16 @@ def seat_cases(expect: testing.Expect) -> None:
     expect("it takes no second one", not tight.fits(small, False))
     free[0] = 1000.0
     expect("it takes the next one when enough memory is free", tight.fits(small, False))
+    left = [4000.0]
+    shared = desk.Seats(10, 9000)
+    shared.shared_mb = lambda: left[0]
+    shared.change(1, large)
+    is_open = shared.fits(large, False)
+    left[0] = 2 * large - 1.0
+    expect("the memory that the tests reserve makes the budget smaller", is_open and not shared.fits(large, True))
+    left[0] = -5000.0
+    expect("with none left, the host takes no second compile of a size", not shared.fits(large, True))
+    expect("it takes one compile of each size, so the round goes on", shared.fits(small, False))
     clock, reads = [0.0], [5.0, 6.0]
     value = desk.paced(lambda: reads.pop(0), lambda: clock[0])
     seen = [value(), value()]

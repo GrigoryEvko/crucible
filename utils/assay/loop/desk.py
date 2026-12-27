@@ -28,6 +28,13 @@ Memory
     its free memory is less than SPARE_PART of the memory that was free at the start.  The compiles that run need that
     part to grow.
 
+    On the near host, the tests need memory too, and their leases reserve it (assay.loop.heavy).  The compiles there
+    get at most what these reservations leave (Seats.shared_mb).  A read of the free memory is not enough, because the
+    tests and the compiles that start in the same seconds see the same free memory.  In a full round on 2026-12-27, the
+    builds ended together, and 100 GB were free.  The tests then reserved 92 GB in ten seconds, and the desk filled its
+    whole budget with fixtures beside them.  The two passed the memory limit of the host, and the round stood still for
+    ten minutes.
+
 Order
     A place goes to the compile with the longest way to the end of the round, so the round does not wait for work that
     started late.  That way is the time of the compile and of the steps after its build, such as the tests (TAIL_S).
@@ -88,6 +95,7 @@ import asyncio
 import bisect
 import contextlib
 import marshal
+import math
 import os
 import time
 from collections import Counter
@@ -210,7 +218,7 @@ def paced(read: Callable[[], float], now: Callable[[], float] = time.monotonic) 
 class Seats:
     """The places of one host for compiles: their count and their memory (the memory)."""
 
-    __slots__ = ("budget_mb", "count", "held_mb", "other_tasks", "read_mb", "running", "spare_mb")
+    __slots__ = ("budget_mb", "count", "held_mb", "other_tasks", "read_mb", "running", "shared_mb", "spare_mb")
 
     def __init__(
         self, cpus: int, budget_mb: int, spare_mb: float = 0.0, read_mb: Callable[[], float] | None = None
@@ -226,6 +234,8 @@ class Seats:
         self.read_mb: Callable[[], float] = read_mb or (lambda: self.spare_mb)
         # The tasks of the host that can run and are no compile of the desk (the other work).
         self.other_tasks: Callable[[], float] = lambda: 0.0
+        # The sum of the peaks that the memory of the other work leaves for the compiles (the memory).
+        self.shared_mb: Callable[[], float] = lambda: math.inf
         self.running = 0
         # The sum of the peaks of the small compiles and that of the large ones.
         self.held_mb = [0, 0]
@@ -241,9 +251,10 @@ class Seats:
         With `is_alone` true, the size of the compile can use the whole budget (the memory).
         """
         held_mb, other_mb = self.held_mb[need_mb > LARGE_MB], self.held_mb[need_mb <= LARGE_MB]
-        most_mb = self.budget_mb - other_mb
+        budget_mb = min(self.budget_mb, self.shared_mb())
+        most_mb = budget_mb - other_mb
         if not is_alone:
-            most_mb = min(most_mb, self.budget_mb // 2)
+            most_mb = min(most_mb, budget_mb // 2)
         if not self.has_place() or (held_mb and held_mb + need_mb > most_mb):
             return False
         return not self.running or self.read_mb() >= self.spare_mb

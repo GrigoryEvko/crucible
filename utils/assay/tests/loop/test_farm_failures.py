@@ -20,7 +20,7 @@ from pathlib import Path
 from unittest import mock
 
 from assay.core import testing
-from assay.loop import balance, farm, farm_near
+from assay.loop import balance, farm, farm_near, heavy
 from assay.tests.loop.test_farm import WAIT_S, compile_words, compiled, planted_tree
 
 # The seconds until a case gives up an answer that never comes.
@@ -376,9 +376,13 @@ def load_cases(expect: testing.Expect) -> None:
                 found = farm_near.desk_load(socket_path)
                 held = farm_near.held_gb(socket_path)()
             expect(f"a file with its lock gives its numbers: {found}", found == (7, 9000))
-            expect(f"the memory is a part of the peaks: {held:.2f} GB", 0.0 < held < 9000 * (1 << 20) / 1e9)
+            expect(f"the memory is a part of the peaks: {held:.2f} GB", 0.0 < held < 9000 / heavy.MB_PER_GB)
         finally:
             path.unlink()
+        with mock.patch.object(heavy, "unreserved_gb", lambda _pool: held):
+            near = near_of(tree, work)
+            left = near.desk.near.shared_mb()
+        expect(f"the desk gives the compiles the peaks that hold that memory: {left:.0f} MB", round(left) == 9000)
 
 
 def main(argv: list[str]) -> int:

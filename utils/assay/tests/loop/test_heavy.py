@@ -1361,6 +1361,24 @@ def budget_cases(expect: testing.Expect) -> None:
             f"still gets one: {with_outside} of 32 beside 70 GB, and {least} beside 200 GB",
             with_outside == math.floor(30.0 - heavy.RESERVE_GB) and least == 1,
         )
+        lent = heavy.Pool(beside.directory, beside.size, beside.ceiling_gb, overcommit=1.5)
+        most_gb = (100.0 - heavy.RESERVE_GB) * 1.5
+        (lease,) = planted_leases(lent, 1.0)
+        lease.outside_gb = lambda: 60.0
+        with_held = lease.take_within_budget(128, reader([100.0]))
+        lease.mark()
+        left_gb = heavy.unreserved_gb(lent)
+        lease.close()
+        expect(
+            f"the memory that a compile really holds counts times the overcommit, because a reservation is a peak: "
+            f"{with_held} of 128 beside 60 GB",
+            with_held == math.floor(most_gb - 60.0 * 1.5),
+        )
+        expect(
+            f"the leases leave the rest of the limit, divided by the overcommit: {left_gb:.1f} GB",
+            math.isclose(left_gb, (most_gb - with_held) / 1.5) and left_gb >= 60.0,
+        )
+        expect("a pool with no ceiling leaves everything", heavy.unreserved_gb(heavy.Pool(work, 8)) == math.inf)
         markers = pool.directory / heavy.LEASES_NAME
         dead = markers / f"dead{heavy.MARKER_SUFFIX}"
         dead.write_text("    30     32 1 1      1   1024\n", encoding="ascii")

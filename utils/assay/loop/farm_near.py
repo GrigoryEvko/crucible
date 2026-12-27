@@ -187,6 +187,7 @@ class Near:
         self.desk = desk.Desk(near, desk.Costs(known))
         self.starved = heavy.Starved()
         near.other_tasks = desk.paced(self.other_work)
+        near.shared_mb = desk.paced(shared_mb)
         # A test gives OWN_HOST in place of a host.  The far process then runs on this host, with a tree of its own.
         is_own = host == OWN_HOST
         self.shell = ["sh", "-c"] if is_own else ["ssh", *(word for each in SSH_OPTIONS for word in ("-o", each)), host]
@@ -704,7 +705,17 @@ def other_tasks(socket_path: str) -> Callable[[], float | None]:
 
 def held_gb(socket_path: str) -> Callable[[], float]:
     """Return a reader of the memory in GB that the compiles of the farm hold on the near host (the load)."""
-    return lambda: desk_load(socket_path)[1] * HELD_PART * (1 << 20) / 1e9
+    return lambda: desk_load(socket_path)[1] * HELD_PART / heavy.MB_PER_GB
+
+
+def shared_mb() -> float:
+    """Return the sum in MB of the peaks of compiles that fits beside the leases of the near host (the memory of
+    assay.loop.desk).
+
+    The compiles really hold HELD_PART of that sum, as in held_gb().  So the leases and the desk count the memory of
+    each other in one unit.
+    """
+    return heavy.unreserved_gb(heavy.host_pool()) * heavy.MB_PER_GB / HELD_PART
 
 
 def known_costs(work: Path, tree: str, builds: Mapping[str, str]) -> dict[str, tuple[int, float]]:

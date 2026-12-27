@@ -357,6 +357,12 @@ Budget
     first limit does not count it again.  A pool where each job holds its
     memory then still grows to its ceiling, not to half of it.
 
+    The compiles that the farm places hold memory with no reservation.  The
+    farm gives the memory that they really hold (Lease.outside_gb), and a
+    reservation is the peak of a job.  So the first limit counts that memory
+    times the overcommit.  The desk of the farm gives its compiles only the
+    memory that the reservations leave (assay.loop.desk).
+
     A lease with no slot takes one slot when no other lease holds a
     reservation, so a job runs also on a host whose ceiling is below the
     reserve.  Else it waits, and it counts as a waiting lease (the priority
@@ -1095,6 +1101,18 @@ def asking_tests(pool: Pool) -> dict[str, int]:
     }
 
 
+def unreserved_gb(pool: Pool) -> float:
+    """Return the memory in GB that work with no reservation can really hold beside the leases of the pool (the budget).
+
+    The reservations are peaks, so the function divides what they leave by the overcommit of the pool.  The result is
+    below zero when they pass the limit, and infinite for a pool with no ceiling.  Complexity: linear in the markers.
+    """
+    if pool.most_gb is None:
+        return math.inf
+    reserved_gb = sum(marker.reserved_gb for marker in Lease(pool, 1, False).markers())
+    return (pool.most_gb - reserved_gb) / pool.overcommit
+
+
 class Starved:
     """The leases that ask for slots and get none for STARVED_S, from the asks of several moments.
 
@@ -1350,7 +1368,8 @@ class Lease:
             fcntl.flock(handle, fcntl.LOCK_EX)
             try:
                 others_gb = sum(marker.reserved_gb for marker in self.markers())
-                reserved_gb = others_gb + self.used * self.gb_per_job + self.outside_gb()
+                outside_gb = self.outside_gb() * self.pool.overcommit
+                reserved_gb = others_gb + self.used * self.gb_per_job + outside_gb
                 fits = budget_jobs(self.pool, reserved_gb, read(), self.gb_per_job, count)
                 if fits == 0 and self.held == 0 and others_gb == 0 and count > 0:
                     fits = 1
