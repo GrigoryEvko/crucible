@@ -246,9 +246,9 @@ struct CRUCIBLE_OWNER MetaLog {
     // its shape.
     static constexpr uint32_t TAIL_SEGMENT = 1u << 10;
 
-    // The writers of the five counters (the writer of a counter of
+    // The writers of the counters (the writer of a counter of
     // fixy/Mutation.h): the producer end writes head, the head of the tails
-    // and the two counts of refusals, and the consumer end writes tail and
+    // and the three counts of refusals, and the consumer end writes tail and
     // the release of the tails.  The log is the owner of each proof, so only
     // the side doors of the log publish a counter.
     struct HeadWriter final {};
@@ -447,6 +447,13 @@ private:
     ::fixy::AtomicMonotonic<uint64_t, refusal_writer> refused_records_ =
         ::fixy::mint_atomic_monotonic<uint64_t, refusal_writer>(0);
 
+    // The count of the tails that the full tail ring refused.  The record path
+    // drops the op of such a tail (try_record_tailed of crucible/ValidatedOp.h), so
+    // this is a count of lost ops.  The producer is the one writer, as for the two
+    // counts before it.
+    ::fixy::AtomicMonotonic<uint64_t, refusal_writer> refused_tails_ =
+        ::fixy::mint_atomic_monotonic<uint64_t, refusal_writer>(0);
+
     // The count of the trims, and the first segment that the newest trim
     // took, as a count of segments from the first record that the log held.
     // The producer thread is the one writer of the two (trim), and the
@@ -543,6 +550,10 @@ public:
     // their records, from the start of the log.  A reset keeps them.
     [[nodiscard]] uint64_t refused_ops() const noexcept { return refused_ops_.get(); }
     [[nodiscard]] uint64_t refused_records() const noexcept { return refused_records_.get(); }
+
+    // The count of the tails that the full tail ring refused, each with its op, from
+    // the start of the log.  A reset keeps it.
+    [[nodiscard]] uint64_t refused_tails() const noexcept { return refused_tails_.get(); }
 
     // The provisioner: makes resident each segment from the segment of the
     // tail up to PROVISION_LEAD past the segment of the head, each segment
@@ -742,6 +753,7 @@ public:
                 return state.cached_tails_released.get();
             });
         if (!is_written) [[unlikely]] {
+            log.count_refused_tail_();
             return false;
         }
         log.tail_head_.advance_sole_writer_by_wide_step(prove_tail_head_writer_(), state.own_tail_head,
@@ -970,8 +982,8 @@ private:
 
     [[nodiscard]] static constexpr tail_release_writer prove_tail_release_writer_() noexcept { return {}; }
 
-    // Only count_refusal_ makes the proof of the counts of refusals, and only
-    // fill_run_ of the producer end calls it.
+    // Only count_refusal_ and count_refused_tail_ make the proof of the counts of
+    // refusals, and only fill_run_ and try_put_tail of the producer end call them.
     [[nodiscard]] static constexpr refusal_writer prove_refusal_writer_() noexcept { return {}; }
 
     // The run from start up to end, for mint_published_run, which checked it
@@ -1063,6 +1075,13 @@ private:
         refused_ops_.advance_sole_writer_by_proof_from(prove_refusal_writer_(), ops, ops + 1);
         uint64_t const refused = refused_records_.peek_relaxed(prove_refusal_writer_());
         refused_records_.advance_sole_writer_by_proof_from(prove_refusal_writer_(), refused, refused + records);
+    }
+
+    // Counts one tail that the full tail ring refused.  Cold: only a full tail ring
+    // reaches it.
+    CRUCIBLE_COLD void count_refused_tail_() noexcept {
+        uint64_t const refused = refused_tails_.peek_relaxed(prove_refusal_writer_());
+        refused_tails_.advance_sole_writer_by_proof_from(prove_refusal_writer_(), refused, refused + 1);
     }
 
     // Makes one part of POPULATE_PARTS of the segment resident, the segment

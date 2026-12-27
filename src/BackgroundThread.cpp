@@ -1345,6 +1345,11 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
         owner.reset_.apply_due(stage, detect);
         if (owner.reset_.give_due_marks(detect.marks_read, detect.stream_ops, detect.detector, DueMarks::exits))
             push_iteration(owner.reset_, owner.iterations_completed, owner.boundary_sources, detect, sink, 0);
+        // No later iteration can hold the ops of a forward that ended.  The stage
+        // drops them here and not at its next op, so the commit marker of this batch
+        // releases their records and their tails.  A full log or a full tail ring can
+        // refuse the next op, so a wait for that op could have no end.
+        detect.drop_unclaimable_ops(stage);
 
         // The snapshot goes out before the commit marker, so a flush that
         // reads the marker reads this snapshot or a later one.

@@ -1841,6 +1841,19 @@ public:
         if (end.is_whole && end.length != 0) ask_drain_();
     }
 
+    // The exit of a forward whose recording refused an op.  It gives no region, but
+    // the detect stage holds the ops of the forward until it takes the exit, and
+    // their records and tails keep the full log or the full tail ring full.  Such a
+    // ring can refuse each op after the exit too, and then no op brings the exit to
+    // the stage.  So this exit asks the drain stage in each case, also after a
+    // forward whose ops were all refused.  The ask costs one futex wake when the
+    // stage parks.
+    void note_refused_exit(IterationDetector::ForwardEnd end, uint64_t ops_before) const noexcept {
+        CRUCIBLE_PRE(!end.is_whole);
+        reset_.note_exit(end, ops_before);
+        ask_drain_();
+    }
+
     [[nodiscard]] StreamPoint requested_reset() const noexcept { return reset_.requested(); }
 
     // The op of the last restart request.

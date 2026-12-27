@@ -638,6 +638,13 @@ public:
     // ops after that place.
     [[nodiscard]] bool has_too_long_forward() const noexcept { return is_forward_too_long_; }
 
+    // True when the recording refused an op of the last forward with an exit, or the
+    // records of one: the trace ring, the metadata log or the tail ring was full.
+    // Such a forward is not whole, so it gets no region, and a front end can tell
+    // the user why it runs eagerly.  ring_drops and meta_log_figures count each
+    // cause.
+    [[nodiscard]] bool has_forward_with_refused_ops() const noexcept { return has_refused_ops_; }
+
     // The marks of the op that the front end gives next, which the front end
     // folds into its guard word, or EntryMarks::none for each op after the
     // first one.  The front end takes them one time for each op, before it
@@ -1095,6 +1102,7 @@ public:
         uint64_t capacity = 0;
         uint64_t refused_ops = 0;
         uint64_t refused_records = 0;
+        uint64_t refused_tails = 0;
         uint64_t late_segments = 0;
         uint64_t populate_refusals = 0;
     };
@@ -1103,6 +1111,7 @@ public:
             return MetaLogFigures{.capacity = log.capacity(),
                                   .refused_ops = log.refused_ops(),
                                   .refused_records = log.refused_records(),
+                                  .refused_tails = log.refused_tails(),
                                   .late_segments = log.late_segments(),
                                   .populate_refusals = log.populate_refusals()};
         });
@@ -1204,6 +1213,15 @@ private:
     // write erases the earlier one.
     [[nodiscard]] CRUCIBLE_INLINE VigilFgCtx assert_producer_thread_() noexcept {
         return producer_claim_.mint_producer_context();
+    }
+
+    // The refusals of the recording since the start of the Vigil, over each cause.
+    // The producer thread writes each count, and only a full ring or a full log
+    // moves one, so two equal sums on that thread mean that no op was refused
+    // between them.
+    [[nodiscard]] uint64_t count_refusals_() const noexcept {
+        MetaLogFigures const log = meta_log_figures();
+        return ring_drops() + log.refused_ops + log.refused_tails;
     }
 
     // Records one op with the proof of the record path, which the claim makes
@@ -2477,6 +2495,8 @@ private:
     bool has_iteration_marks_ = false;
     // The last forward recorded more ops than a region holds.
     bool is_forward_too_long_ = false;
+    // The recording refused an op or the records of an op of the last forward.
+    bool has_refused_ops_ = false;
     // The exits of forwards since the last step mark, and between the two step
     // marks before it (mark_forward_exit).
     uint32_t exits_since_step_ = 0;
@@ -2514,6 +2534,9 @@ private:
     uint64_t waits_begun_ = 0;
     // The count of the ops of the ring at the entry of the last forward.
     uint64_t forward_start_ = 0;
+    // The refusals of the recording at the entry of the last forward
+    // (count_refusals_).
+    uint64_t refusals_at_entry_ = 0;
     // The eager word of the front end that the regions record under.  The
     // constructor sets the word of the Config, and only the producer thread
     // changes it (observe_eager_numerics).

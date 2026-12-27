@@ -783,8 +783,8 @@ void test_stale_handles() {
                && status.pad2 == 0,
            "a query of the live handle writes each field of the block, its pad words too");
     EXPECT(status.metalog_capacity == crucible::MetaLog::DEFAULT_CAPACITY && status.metalog_refused_ops == 0
-               && status.metalog_refused_records == 0 && status.metalog_populate_refusals == 0
-               && status.ring_drops == 0,
+               && status.metalog_refused_records == 0 && status.metalog_refused_tails == 0
+               && status.metalog_populate_refusals == 0 && status.ring_drops == 0 && status.has_refused_ops == 0,
            "a new Vigil holds a log of the default budget, and the block counts no refusal and no drop");
     EXPECT(crucible_destroy(handle) == CRUCIBLE_HANDLE_LIVE, "the first destroy ends the Vigil");
 

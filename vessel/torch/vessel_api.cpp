@@ -744,6 +744,7 @@ struct ActiveRegionFigures {
     CrucibleStatus status{};
     status.is_compiled = vigil.is_compiled() ? uint8_t{1} : uint8_t{0};
     status.has_too_long_forward = vigil.has_too_long_forward() ? uint8_t{1} : uint8_t{0};
+    status.has_refused_ops = vigil.has_forward_with_refused_ops() ? uint8_t{1} : uint8_t{0};
     status.compiled_iterations = vigil.compiled_iterations();
     status.diverged_count = vigil.diverged_count();
     status.bg_iterations = vigil.bg_iterations_completed();
@@ -759,6 +760,7 @@ struct ActiveRegionFigures {
     status.metalog_capacity = log_figures.capacity;
     status.metalog_refused_ops = log_figures.refused_ops;
     status.metalog_refused_records = log_figures.refused_records;
+    status.metalog_refused_tails = log_figures.refused_tails;
     status.metalog_late_segments = log_figures.late_segments;
     status.metalog_populate_refusals = log_figures.populate_refusals;
     const ActiveRegionFigures region_figures =

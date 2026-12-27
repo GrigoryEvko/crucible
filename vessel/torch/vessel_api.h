@@ -624,6 +624,10 @@ CRUCIBLE_VESSEL_API uint32_t crucible_flush(CrucibleHandle h, uint32_t* out) CRU
 //     ops than a region holds, so it gets no region, and 0 else.  The
 //     foreground owns it, and the read runs under the claim of the calling
 //     thread (Vigil::has_too_long_forward)
+//   - has_refused_ops: 1 when the recording refused an op of the last forward
+//     with an exit, or the records of one, so it gets no region, and 0 else.
+//     The foreground owns it, and the read runs under the claim of the calling
+//     thread (Vigil::has_forward_with_refused_ops)
 //   - compiled_iterations and diverged_count: the foreground counts the
 //     complete iterations in COMPILED mode and the divergences.  Each read is
 //     an acquire load of its monotonic counter
@@ -653,6 +657,9 @@ CRUCIBLE_VESSEL_API uint32_t crucible_flush(CrucibleHandle h, uint32_t* out) CRU
 //     records that the metadata log holds, which its budget gives, and the
 //     ops and records that the log refused at that capacity.  The foreground
 //     counts the refusals, and each read is an acquire load
+//   - metalog_refused_tails: the ops that a full tail ring refused, which the
+//     trace ring does not hold.  The foreground counts them, and the read is an
+//     acquire load
 //   - metalog_late_segments and metalog_populate_refusals: the background
 //     makes the segments of the log resident ahead of the head.  It counts
 //     each segment that the foreground reached first, and each populate that
@@ -671,6 +678,7 @@ typedef struct {
     uint64_t metalog_capacity;
     uint64_t metalog_refused_ops;
     uint64_t metalog_refused_records;
+    uint64_t metalog_refused_tails;
     uint64_t metalog_late_segments;
     uint64_t metalog_populate_refusals;
     uint32_t bg_iterations;
@@ -679,7 +687,8 @@ typedef struct {
     uint32_t active_num_ops;
     uint8_t is_compiled;
     uint8_t has_too_long_forward;
-    uint16_t pad1;
+    uint8_t has_refused_ops;
+    uint8_t pad1;
     uint32_t periodicity_boundaries;
     uint32_t forward_mark_boundaries;
     uint32_t step_mark_boundaries;

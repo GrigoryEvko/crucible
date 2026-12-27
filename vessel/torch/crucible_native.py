@@ -256,6 +256,7 @@ class CrucibleStatus(ctypes.Structure):
         ("metalog_capacity", ctypes.c_uint64),
         ("metalog_refused_ops", ctypes.c_uint64),
         ("metalog_refused_records", ctypes.c_uint64),
+        ("metalog_refused_tails", ctypes.c_uint64),
         ("metalog_late_segments", ctypes.c_uint64),
         ("metalog_populate_refusals", ctypes.c_uint64),
         ("bg_iterations", ctypes.c_uint32),
@@ -264,7 +265,8 @@ class CrucibleStatus(ctypes.Structure):
         ("active_num_ops", ctypes.c_uint32),
         ("is_compiled", ctypes.c_uint8),
         ("has_too_long_forward", ctypes.c_uint8),
-        ("pad1", ctypes.c_uint16),
+        ("has_refused_ops", ctypes.c_uint8),
+        ("pad1", ctypes.c_uint8),
         ("periodicity_boundaries", ctypes.c_uint32),
         ("forward_mark_boundaries", ctypes.c_uint32),
         ("step_mark_boundaries", ctypes.c_uint32),
@@ -805,6 +807,9 @@ EAGER_REASONS: dict[str, EagerReason] = {
     "too long": EagerReason("the forward runs more ops than a region holds, which is about 262,000. A part of the "
                             "forward, such as the module of one step of a loop, can replay when enable_region_replay "
                             "gets that module", CALLS_TO_REASON),
+    "refused ops": EagerReason("the recording had no room for an op of the call, and a region holds each op of a call. "
+                               "The counts ring_drops, metalog_refused_ops and metalog_refused_tails of the status "
+                               "name the full buffer", CALLS_TO_REASON),
     "other ops": EagerReason("one call is not one iteration of the recorded region. The calls have different sizes, "
                              "run different ops or read their tensors in different ways, and a session replays calls "
                              "of one size and one sequence of ops. So calls whose sizes take turns get no replay",
@@ -821,6 +826,25 @@ EAGER_REASONS: dict[str, EagerReason] = {
                                   CALLS_TO_REASON),
     "AMBIGUOUS": EagerReason("two tensors of the call share one storage", CALLS_TO_REASON),
 }
+
+
+def reason_of_recording(status: CrucibleStatus) -> str | None:
+    """Return the reason why the recording of the last forward gives no region.
+
+    A forward past the most ops of a region gives that reason first, because more
+    room for its ops changes nothing.
+
+    Args:
+        status: The status of the Vigil after the exit of the forward
+
+    Returns:
+        A name of EAGER_REASONS, or None for a recording that holds each op of a forward that a region can hold
+    """
+    if status.has_too_long_forward:
+        return "too long"
+    if status.has_refused_ops:
+        return "refused ops"
+    return None
 
 
 class EagerReasons:
@@ -3763,11 +3787,11 @@ class CrucibleNative:
                 # A region that replays before and after the forward holds more
                 # than the forward, such as an iteration of a training loop.
                 has_wider_region = before.is_compiled and after.is_compiled
-                reasons.note("too long" if after.has_too_long_forward else "PHASE" if has_wider_region else "no region",
+                reasons.note(reason_of_recording(after) or ("PHASE" if has_wider_region else "no region"),
                              is_verify=False)
                 return result
             if not is_one_iteration(before, after):
-                reasons.note("too long" if after.has_too_long_forward else "other ops")
+                reasons.note(reason_of_recording(after) or "other ops")
                 return result
             if ReplayPins.has_foreign_hooks(model, session_hooks):
                 reasons.note("hooks")
