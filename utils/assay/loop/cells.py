@@ -55,6 +55,11 @@ The kept record
     changed comment gives the same key.  A moved line can give another one,
     because a contract holds its line in the code.
 
+    The key does not hold the count of the CPUs or the CPUs of each last cache.
+    A parallel loop reads the two for its count of shards
+    (fixy/concurrent/ParallelismRule.h).  So each cell of the suite door fixes
+    its count of shards itself, and its value depends on neither fact.
+
     A cell whose page faults do not stand is not in the kept record, and a cell
     with no value in any run is not there either.  The line of keep_record()
     names each such cell, or the reason to keep nothing.

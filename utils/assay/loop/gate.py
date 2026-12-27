@@ -820,9 +820,10 @@ Write of the cells
     of that build measures the cells, and the tests of the two rules judge
     the record.  They require that test as a fixture of ctest, so each run of
     a rule comes after a measure in the same call.  The rule door-work judges
-    the cells of the loops and the channels in the same way, from a record of
-    their own (the suites of assay.core.cells).  A round starts with no
-    record, because the gate removes each one of the round before it.  A program
+    the record of the suite door, which `loop cells --suite door` writes (the
+    suites of assay.core.cells).  It does not apply to a build with no program
+    of that suite.  A round starts with no record of a suite, because the gate
+    removes each one of the round before it.  A program
     that a green round measured on the same host gives its kept record with no
     run (the kept record of assay.loop.cells).  The gate alone keeps a record,
     outside the tree of the request.  A change that no build of that
@@ -1507,7 +1508,7 @@ BUILT_FILES = {
 }
 CONFIGURATIONS = configurations(paths.REPO_ROOT)
 BY_NAME = {configuration.name: configuration for configuration in CONFIGURATIONS}
-# The configuration whose build measures the cells of the allocator (the write of the cells).
+# The configuration whose build measures the cells of each suite (the write of the cells).
 CELLS = next(item for item in CONFIGURATIONS if item.configuration_name == cell_budgets.CONFIGURATION)
 VESSEL_CONFIGURATION = vessel_configuration(paths.REPO_ROOT)
 # The errors of a read of the selection that give its widest result (the careful selection).
@@ -4104,9 +4105,12 @@ class Step:
             if is_good:
                 unkept = cell_command.keep_record(build, tree, cell_suite)
             if unkept:
-                self.say(f"loop land: {unkept}")
+                self.say(f"loop land: the suite {cell_suite.name}: {unkept}")
         except (cell_record.CellError, elf_reader.ElfError, OSError) as problem:
-            lines.append(f"the record of the cells is not kept, so the next round measures each cell: {problem}")
+            lines.append(
+                f"the record of the suite {cell_suite.name} is not kept, so the next round measures each of its cells: "
+                f"{problem}"
+            )
         return lines
 
     def ratchet_rows(self, outcomes: Sequence[Outcome], counted: Sequence[str]) -> tuple[str, ...]:

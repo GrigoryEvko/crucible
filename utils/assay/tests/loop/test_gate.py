@@ -2669,7 +2669,7 @@ def cell_write_cases(expect: testing.Expect) -> None:
         expect(
             "a green round keeps the record of the build of the cells, and prints what the record leaves out",
             keep.call_args_list == [mock.call(build, tree, alloc)]
-            and "loop land: the kept record leaves out a cell" in printed,
+            and "loop land: the suite alloc: the kept record leaves out a cell" in printed,
         )
         lines = ("alloc-memory: 1 new rows and 1 lower rows", "alloc-work: 1 new rows and 0 lower rows")
         landed = [git.show(root, verdict.final, path) for path in paths_of.values()] if verdict.final else []

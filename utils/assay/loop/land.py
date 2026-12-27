@@ -825,8 +825,8 @@ Rows of the owner
     is gone, and a row that is higher or removed with no new words of the
     owner, refuses the request before the gate builds anything.  A request on
     the stack then composes on the branch, which refuses it.  Words are new
-    when no commit of the history before the request put them into one of the
-    two ledgers (has_held_words()).  The search of the history runs only for a
+    when no commit of the history before the request put them into one of
+    these ledgers (has_held_words()).  The search of the history runs only for a
     request with a raise or a removal.
 
     The gate can fold ledgers into the last commit after that comparison, and
@@ -2093,7 +2093,7 @@ def compose_link(queued: Queued, parent: str, since: str) -> Link:
 
 
 def cell_ledger(repository: Path, revision: str, rule_id: str) -> rule_ledger.Ledger:
-    """Return the ledger of a rule of the cells of the allocator in a commit, with no row for a commit with no file.
+    """Return the ledger of a rule of the cells in a commit, with no row for a commit with no file.
 
     A symbolic link gives its target as its bytes, and the rule reads the file that it names.  So only a plain file can
     be a ledger.
@@ -2137,7 +2137,7 @@ def repair_lines(repository: Path, parent: str, commit: str, rule_id: str, probl
 
 
 def has_held_words(repository: Path, base: str, words: str) -> bool:
-    """Tell if a ledger of the cells of the allocator held some words of the owner in the history of a commit.
+    """Tell if a ledger of the cells held some words of the owner in the history of a commit.
 
     The search reads the text of the words as a cell of a row holds it.  It also finds words that are a part of longer
     ones.  Complexity: linear in the commits of the history, about 3 s for 10,000 commits.
@@ -2152,7 +2152,7 @@ def has_held_words(repository: Path, base: str, words: str) -> bool:
 
 
 def owner_rows(repository: Path, parent: str, commit: str) -> tuple[str, ...]:
-    """Return the line of each row of a cell of the allocator that a commit raises or removes (the rows of the owner).
+    """Return the line of each row of a cell that a commit raises or removes (the rows of the owner).
 
     A damaged ledger of the parent gives the lines of its repair (repair_lines()).  Complexity: O(r log r) for the r rows
     of the ledgers, and one search of the history for the words of the raises.
