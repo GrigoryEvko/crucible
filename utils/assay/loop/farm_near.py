@@ -605,7 +605,11 @@ class Near:
                 if farm.signature(found) != state or self.writer is None:
                     raise FarmError(f"{path} changed, or the connection to the far host ended")
                 entry = [os.path.relpath(path, self.tree), found.st_mode & 0o777, len(data), None]
-                self.writer.write(farm.encoded({"kind": "files", "entries": [entry], "length": state[0]}, data))
+                head: Head = {"kind": "files", "entries": [entry]}
+                if is_lean or not self.inputs.is_scanned(path):
+                    # An input of a compile gets the time of its write, so a build of the far host reads it again.
+                    head["length"] = state[0]
+                self.writer.write(farm.encoded(head, data))
                 self.next_id += 1
                 self.inputs.hold(path, state, self.next_id, is_lean)
                 await self.writer.drain()
@@ -615,6 +619,8 @@ class Near:
         key = (path, state, is_lean)
         if key not in self.sending:
             self.sending[key] = asyncio.create_task(deliver())
+            # The states of the inputs tell what the far host has after the send, and a forgotten file goes over again.
+            self.sending[key].add_done_callback(lambda _: self.sending.pop(key, None))
         await asyncio.shield(self.sending[key])
 
     async def scanned(self, build: str) -> None:
@@ -722,7 +728,10 @@ class Near:
             opened = readset.opened_files(read_set.entries)
             has_lean = any(self.inputs.extra.get(path) for path in opened)
             entries, different = await self.same_reads(read_set, int(head["id"]))
-            if has_lean or str(job["program"]) in opened:
+            if head["changed"]:
+                self.inputs.forget([str(head["changed"])])
+                problem = f"read a file that changed on the far host: {head['changed']}"
+            elif has_lean or str(job["program"]) in opened:
                 problem = "opened a program that has no debug information there"
             elif different:
                 problem = f"read a file that is different on the hosts: {different}"

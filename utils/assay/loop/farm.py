@@ -82,7 +82,9 @@ Tests
         must be the same on the two hosts.  The times of a file are different there, and the list does not tell them.
         So a test that compares the times of the files of a build must have --far never.
       * No test changes the tree there: the launcher refuses such a call, and the test runs here (assay.loop.far_guard).
-        So a file that a test makes is always on this host, where the next test looks for it.
+        So a file that a test makes is always on this host, where the next test looks for it.  A test can pass the
+        launcher on purpose.  So the far process also compares each file of the list with the state in which a message
+        put it there (changed_input()).  After a difference, the test runs here, and the file goes over again.
       * A test that reads a file of more than MOST_COMPARED_BYTES outside the tree runs here.
       * The test has the limit of open files that its launcher here has.
       * A tree in a runtime root, such as /tmp, moves no test, because a list does not tell the state of such a path.
@@ -161,7 +163,7 @@ import time
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     import subprocess
-    from collections.abc import Callable, Iterable, Iterator, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
     from typing import IO, Any
 
 # The JSON object of a message.  Its values have the types of JSON, and each reader gives a value its type.
@@ -223,6 +225,8 @@ LENDING = (WAIT, FAR)
 # The kinds of a job, and the first bytes of a program.
 COMPILE, TEST = "compile", "test"
 ELF_MAGIC = b"\x7fELF"
+# The most seconds that a far process waits for the end of its children (end_children()).
+CHILDREN_S = 30.0
 # The most bytes of a file outside the tree that the hosts compare for a test.  On 2026-12-26, the digest of a library
 # of 5.2 GB took 13 s, and the test that reads it takes less than 1 s here.
 MOST_COMPARED_BYTES = 256 << 20
@@ -469,6 +473,13 @@ class Inputs:
             del self.sent[path]
             self.extra.pop(path, None)
         return changed, gone
+
+    def is_scanned(self, path: str) -> bool:
+        """Tell if a scan finds a file of the tree: a source, or an input of a build (walk())."""
+        top, _, rest = os.path.relpath(path, self.tree).partition(os.sep)
+        if top.startswith(BUILD_MARK) and rest:
+            return is_input(*os.path.split(rest))
+        return top in SOURCES or not rest
 
     def has(self, path: str, state: tuple[int, int, int, int], is_lean: bool) -> bool:
         """Tell if the far host has a state of a file, or is about to get it.  A lean file counts only with `is_lean`."""
@@ -1011,12 +1022,14 @@ def end_children() -> None:
     """End each process below this one, also one with a session of its own and with no variable of this process.
 
     The children of a process that ends come to this one (adopt_orphans()).  So the function ends the direct children
-    until none runs.  A process that ended and that nobody waited for does not count.
+    until none runs.  A process that ended and that nobody waited for does not count.  A process that waits for a disk
+    does not end, so the function stops after CHILDREN_S.
     """
     import signal
 
+    end = time.monotonic() + CHILDREN_S
     is_found = True
-    while is_found:
+    while is_found and time.monotonic() < end:
         is_found = False
         for number in filter(str.isdigit, os.listdir("/proc")):
             with contextlib.suppress(OSError):
@@ -1101,7 +1114,31 @@ class FarTests:
             os.killpg(test.pid, signal.SIGKILL)
 
 
-def far_job(tree: str, head: Head, lock: int, tests: FarTests) -> tuple[Head, bytes]:
+def changed_input(tree: str, listed: bytes, stored: Mapping[str, State]) -> str:
+    """Return the first file of the list of a test that has no longer the state in which a message put it, or "".
+
+    `listed` has one file in each line, after its last tab (assay.loop.readset, the record).  A file that no message put
+    there is not in `stored`, and the near process compares it.
+
+    Complexity: one stat of each line with a stored file.
+    """
+    top = os.fsencode(tree) + b"/"
+    for line in listed.splitlines():
+        path = line.rpartition(b"\t")[2]
+        name = os.fsdecode(path.removeprefix(top)) if path.startswith(top) else ""
+        state = stored.get(name)
+        if state is None:
+            continue
+        try:
+            is_same = signature(os.lstat(path)) == state
+        except OSError:
+            is_same = False
+        if not is_same:
+            return name
+    return ""
+
+
+def far_job(tree: str, head: Head, lock: int, tests: FarTests, stored: Mapping[str, State]) -> tuple[Head, bytes]:
     """Run one compile or one test on the far host, and return the head and the body of its reply.
 
     The body holds the output files and the plugin reports that the compile wrote, then its two texts.  The function
@@ -1111,7 +1148,8 @@ def far_job(tree: str, head: Head, lock: int, tests: FarTests) -> tuple[Head, by
 
     The command of a test is its launcher, which measures the test itself.  So a test needs no helper, and its cost is
     in its record, an output file.  `tests` holds the test while it runs.  The test gets the limit of open files that
-    it has on the near host, because this process has a higher one.
+    it has on the near host, because this process has a higher one.  The reply names the first file of its list that
+    changed on this host (changed_input()).
 
     Raises:
         FarmError: If the compile ends well and wrote no object
@@ -1151,7 +1189,7 @@ def far_job(tree: str, head: Head, lock: int, tests: FarTests) -> tuple[Head, by
             files.append((path, len(data)))
             parts.append(data)
     if is_test:
-        out, result = texts, {"exit": status, "cost": {}}
+        out, result = texts, {"exit": status, "cost": {}, "changed": changed_input(tree, b"\n".join(parts), stored)}
     else:
         # The helper writes its result as the last line of its standard output, after the output of the compiler.
         out, _, last = texts.rstrip(b"\n").rpartition(b"\n")
@@ -1161,6 +1199,7 @@ def far_job(tree: str, head: Head, lock: int, tests: FarTests) -> tuple[Head, by
     if not is_test and result["exit"] == 0 and named and not is_written:
         raise FarmError(f"the compile exits 0 and writes no {named}")
     reply = {"id": head["id"], "exit": result["exit"], "cost": result["cost"], "files": files, "out": len(out)}
+    reply |= {"changed": result["changed"]} if is_test else {}
     return reply | {"free_mb": free_memory_mb()}, b"".join([*parts, out, err])
 
 
@@ -1204,7 +1243,7 @@ def run_far(tree: str, lock_path: str) -> int:
     def work(head: Head) -> None:
         """Run one compile and answer it.  An error of the farm gives an answer with no exit."""
         try:
-            answer(*far_job(tree, head, lock, tests))
+            answer(*far_job(tree, head, lock, tests, stored))
         except Exception as problem:  # noqa: BLE001
             answer({"id": head["id"], "problem": f"{type(problem).__name__}: {problem}"})
 

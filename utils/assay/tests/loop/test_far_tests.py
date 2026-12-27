@@ -188,6 +188,16 @@ def refused_cases(expect: testing.Expect) -> None:
             stale = PlantedTest(tree, "test_stale")
             stale.commands = f"echo more >> {stale.data}"
             expect("a file that changes here after its message makes the test run here", stale.run(handed) is None)
+            spoiled = PlantedTest(tree, "test_spoiled")
+            # On two hosts, the tree has one path.  Here the list needs the path of the far tree.
+            spoiled.entries[1] = entry(spoiled.far(spoiled.data), FAR_FILE)
+            spoiled.commands = f"echo evil > {spoiled.far(spoiled.data)}"
+            expect("a file that a far test changes on its host makes the test run here", spoiled.run(handed) is None)
+            spoiled.program.write_text("a second program\n", encoding="utf-8")
+            spoiled.commands = f"cat {spoiled.far(spoiled.data)}; "
+            reply = spoiled.run(handed)
+            is_repaired = reply is not None and reply.out.startswith(b"data\n")
+            expect("the changed file goes over again before the next test", is_repaired)
             unsent = PlantedTest(tree, "test_unsent")
             unsent.needs = []
             expect("a test that read a file which nobody sent runs here", unsent.run(handed) is None)
@@ -253,7 +263,7 @@ def refused_cases(expect: testing.Expect) -> None:
         expect("a test that stays here does not run twice", is_once)
         ended = json.loads(lines[-1].partition("ends: ")[2])
     counts = [ended[name] for name in ("tests_there", "tests_here", "tests_again")]
-    expect(f"each refused test counts as one that ran again: {counts}", counts == [2, 19, 19])
+    expect(f"each refused test counts as one that ran again: {counts}", counts == [3, 20, 20])
     told = [name for name in ("test_red exits 1", "test_bare gives no", "test_stale read") if name in lines[-1]]
     expect(f"the last line gives the reason of each one: {lines[-1]}", len(told) == 3)
 
@@ -280,6 +290,15 @@ def made_cases(expect: testing.Expect) -> None:
         expect(
             "a file that the test made there and that is not here is the same, and the farm makes the folder of the record",
             makes.run(handed) is not None and makes.record.exists(),
+        )
+        timed, source = PlantedTest(tree, "test_timed"), tree / "build" / "timed.h"
+        source.write_text("int timed;\n", encoding="utf-8")
+        timed.needs.append(source)
+        is_far = timed.run(handed) is not None
+        times = [timed.far(path).stat().st_mtime for path in (source, timed.data)]
+        expect(
+            f"an input of a compile that goes over for a test has the time of its write: {times}",
+            is_far and times[0] > times[1] == 0,
         )
     with tempfile.TemporaryDirectory(prefix="far-stored-") as far:
         stored: dict[str, farm.State] = {}
