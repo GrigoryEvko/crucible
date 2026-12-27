@@ -39,10 +39,14 @@ Command index
     (root_texts()), and the index is complete only with it.  One fixture
     writes the index with the lock .command-index/lock, in a temporary
     directory that a rename makes the index.  The other fixtures wait for the
-    lock and read the index.  The writer removes each other index of the
-    build.  The driver writes no index when the database changed in the
-    settle period of the store.  A change in the same clock tick then cannot
-    hide, and the fixture reads the database.
+    lock and read the index.  A fixture that got the lock looks at the
+    database again, because a configure can write it during the wait.  On
+    2026-12-27, some 300 fixtures kept the DIGEST of the earlier database.
+    Each one parsed the database with the lock and wrote no index, and the
+    fixtures of a landing took 54 s in place of 6 s.  The writer removes each
+    other index of the build.  The driver writes no index when the database
+    changed in the settle period of the store.  A change in the same clock
+    tick then cannot hide, and the fixture reads the database.
 
 How the regexes apply
 ---------------------
@@ -951,12 +955,24 @@ def read_index(index: Path, source: Path) -> tuple[list[str], Path, Roots] | Non
         return False
 
 
+def is_settled_database(build_dir: Path, fields: list[int]) -> bool:
+    """Tell if the compile database has the stat fields `fields` and did not change in the settle period.
+
+    Raises:
+        OSError: If the build has no compile database
+    """
+    statuses = database_statuses(build_dir)
+    newest_ns = max(status.st_ctime_ns for status in statuses)
+    return database_fields(statuses) == fields and newest_ns < _now_ns() - _SETTLE_NS
+
+
 def write_index(build_dir: Path, fields: list[int]) -> None:
     """Write the index of the compile database with the stat fields `fields`, and remove each other index of the build.
 
     The caller holds the lock of the index (the command index).  The function writes nothing when the database changed
-    in the settle period or during the parse.  Complexity: linear in the compiles of the database, with one resolve of
-    each path of a source.
+    in the settle period or during the parse.  It looks at the database before the parse too, because each other
+    fixture waits for the lock during the parse.  Complexity: linear in the compiles of the database, with one resolve
+    of each path of a source.
 
     Raises:
         OSError: If a file of the index cannot be written
@@ -964,10 +980,11 @@ def write_index(build_dir: Path, fields: list[int]) -> None:
     """
     import shutil
 
+    if not is_settled_database(build_dir, fields):
+        return
     compiles = compdb.entries(build_dir)
     source_root, build_root = root_texts(build_dir)
-    statuses = database_statuses(build_dir)
-    if database_fields(statuses) != fields or max(item.st_ctime_ns for item in statuses) >= _now_ns() - _SETTLE_NS:
+    if not is_settled_database(build_dir, fields):
         return
     final = command_index(build_dir, fields)
     temporary = final.parent / f".{final.name}.{os.getpid()}.{os.urandom(4).hex()}.tmp"
@@ -1012,9 +1029,14 @@ def find_compile_command(build_dir: Path, source: Path) -> tuple[list[str], Path
             index.parent.mkdir(parents=True, exist_ok=True)
             with open(index.parent / _INDEX_LOCK, "a", encoding="ascii") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
-                if read_index(index, source) is False:
+                # A configure can write the database during the wait for the lock.  With the fields of the earlier
+                # database, each of the waiting fixtures would parse the database and write no index.
+                fields = database_fields(database_statuses(build_dir))
+                index = command_index(build_dir, fields)
+                found = read_index(index, source)
+                if found is False:
                     write_index(build_dir, fields)
-            found = read_index(index, source)
+                    found = read_index(index, source)
         except OSError:
             found = False
     if found is not False:

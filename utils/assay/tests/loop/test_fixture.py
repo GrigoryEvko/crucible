@@ -31,6 +31,7 @@ driver starts after the end of the period.
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import io
 import itertools
 import json
@@ -42,6 +43,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import TextIO
 from unittest import mock
 
 from assay.core import ledger as rule_ledger
@@ -1115,6 +1117,40 @@ class StoreTest:
         listed.unlink()
         added.unlink()
 
+    def check_index_lock(self) -> None:
+        """A fixture that waited for the lock of the index reads the database that stands after the wait, one time."""
+        database = compdb.database_file(self.build)
+        source = self.root / "neg" / "neg_size.cpp"
+        real_lock = fcntl.flock
+
+        def lock_after_configure(lock: TextIO, kind: int) -> None:
+            """Take the lock after a configure wrote the database again."""
+            database.write_text(database.read_text())
+            self.settle()
+            real_lock(lock, kind)
+
+        database.write_text(database.read_text())
+        self.settle()
+        with (
+            mock.patch.object(fcntl, "flock", lock_after_configure),
+            mock.patch.object(compdb, "entries", wraps=compdb.entries) as entries,
+        ):
+            found = store.find_compile_command(self.build, source)
+        index = store.command_index(self.build, store.database_fields(store.database_statuses(self.build)))
+        self.expect(found is not None and entries.call_count == 1 and index.is_dir(),
+                    f"a fixture writes the index of a database that a configure wrote while the fixture waited for the "
+                    f"lock: {entries.call_count} parses, {index.is_dir()}")
+        database.write_text(database.read_text())
+        clock = self.started_at(database)
+        with (
+            mock.patch.dict(os.environ, clock),
+            mock.patch.object(compdb, "entries", wraps=compdb.entries) as entries,
+        ):
+            found = store.find_compile_command(self.build, source)
+        self.expect(found is not None and entries.call_count == 1,
+                    f"with a new database, a fixture parses it one time and not with the lock: {entries.call_count}")
+        self.settle()
+
     def check_driver_answers(self) -> None:
         """A new assembler on a path that the compiler driver searches gives a new key, also with a memo of answers.
 
@@ -1630,6 +1666,7 @@ CHECKS: tuple[Callable[[StoreTest], None], ...] = (
     StoreTest.check_test_record,
     StoreTest.check_stored_peak,
     StoreTest.check_command_index,
+    StoreTest.check_index_lock,
     StoreTest.check_several_results,
     StoreTest.check_driver_answers,
     StoreTest.check_digest_memo,
