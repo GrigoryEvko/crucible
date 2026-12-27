@@ -968,7 +968,8 @@ inline constexpr bool copy_of_proof_mark_refusal_ = refuse_copy_of_proof_mark_<C
     if (!tr::detail::states(owner, ^^tr::synchronized)) {
         return refuse_class_of_proof_mark_(^^unsynchronized_proof_mark_refusal_, owner);
     }
-    tr::detail::check_synchronized_statement(owner);
+    tr::detail::GoalList open;
+    tr::detail::check_synchronized_statement(owner, open);
     if (!keeps_parts_private_(owner, owner)) return false;
     ::foundation::reflect::TypeNodeList const slots = slot_targets_of_(owner);
     if (!holds_scope_of_proof_mark_(owner, owner, slots, tr::detail::closed_walk_depth)) return false;

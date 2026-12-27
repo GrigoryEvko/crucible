@@ -630,6 +630,11 @@ private:
     std::size_t capacity_ = 0;
 };
 
+// The answer of first_refusal for a walk that runs inside another one.  open holds
+// each question of the shared write that a walk around this one asks now
+// (first_shared_write_refusal).  The definition follows check_sendable_statement.
+[[nodiscard]] consteval std::meta::info first_refusal_in(std::meta::info root, Property property, GoalList& open);
+
 [[nodiscard]] consteval bool states(std::meta::info type, std::meta::info annotation) {
     return ::foundation::reflect::carries_annotation(type, annotation);
 }
@@ -831,8 +836,8 @@ void a_class_has_two_statements_of_transfer_facts() noexcept;
 // beside the statement tells.  The diagnostic names the class and the part.
 // The definition follows is_shared_writable.  Complexity: linear in the bases
 // and the members, and the walk of each base and each member that is not
-// private.
-consteval void check_synchronized_statement(std::meta::info type);
+// private.  open is the list of first_refusal_in.
+consteval void check_synchronized_statement(std::meta::info type, GoalList& open);
 
 // The first type that two threads cannot write at the same time, or a null
 // reflection when two threads can write an object of the root (the shared
@@ -840,9 +845,10 @@ consteval void check_synchronized_statement(std::meta::info type);
 // the class that holds a reference, or the class of a const member that is
 // not Shareable.  moved is the property that each value in a cell of the object
 // holds: Send, or SendBeside for an object beside its sender (the value beside
-// its sender), where each const member holds it too.  Complexity: linear in the
-// number of distinct parts.
-[[nodiscard]] consteval std::meta::info first_shared_write_refusal(std::meta::info root, Property moved) {
+// its sender), where each const member holds it too.  Only
+// first_shared_write_refusal calls the walk.  Complexity: linear in the number of
+// distinct parts.
+[[nodiscard]] consteval std::meta::info walk_shared_write_(std::meta::info root, Property moved, GoalList& open) {
     namespace refl = ::foundation::reflect;
     GoalList pending;
     pending.push(Goal{refl::bare_type(root), Property::Share});
@@ -868,13 +874,14 @@ consteval void check_synchronized_statement(std::meta::info type);
         // A cell of a payload (the annotations).
         if (marks.has(^^payload_cell)) {
             const std::meta::info payload = payload_of_cell(type);
-            if (payload == std::meta::info{} || !::foundation::transfer::holds(payload, moved)) return type;
+            if (payload == std::meta::info{}) return type;
+            if (first_refusal_in(payload, moved, open) != std::meta::info{}) return type;
             continue;
         }
         // A statement of the shared write, which the check reads (the
         // annotations).
         if (marks.has(^^synchronized)) {
-            check_synchronized_statement(type);
+            check_synchronized_statement(type, open);
             continue;
         }
         bool has_part = false;
@@ -885,8 +892,10 @@ consteval void check_synchronized_statement(std::meta::info type);
             // No write reaches a const member, so a read is all it must allow.
             // Beside its sender, the member also refers to no plain object.
             if (part.was_const) {
-                if (!::foundation::transfer::holds(part.type, Property::Share)) return type;
-                if (moved == Property::SendBeside && !::foundation::transfer::holds(part.type, moved)) return type;
+                if (first_refusal_in(part.type, Property::Share, open) != std::meta::info{}) return type;
+                if (moved == Property::SendBeside && first_refusal_in(part.type, moved, open) != std::meta::info{}) {
+                    return type;
+                }
                 continue;
             }
             pending.push(Goal{part.type, Property::Share});
@@ -898,16 +907,30 @@ consteval void check_synchronized_statement(std::meta::info type);
     return std::meta::info{};
 }
 
-// True when two threads can write an object of the type at the same time
-// (the shared write).
-[[nodiscard]] consteval bool is_shared_writable(std::meta::info root) {
-    return first_shared_write_refusal(root, Property::Send) == std::meta::info{};
+// The answer of walk_shared_write_ for the root.  A cell of a node can hold a Ref of
+// a node of the same class, so the walk of the class can ask for the class again.
+// That question is open, and the walk that asked it first gives its answer.  So the
+// second one finds no refusal.  A question leaves open when its walk ends.
+[[nodiscard]] consteval std::meta::info first_shared_write_refusal(std::meta::info root, Property moved,
+                                                                   GoalList& open) {
+    const Goal question{::foundation::reflect::bare_type(root), moved};
+    if (open.holds(question)) return std::meta::info{};
+    open.push(question);
+    const std::meta::info refusal = walk_shared_write_(root, moved, open);
+    static_cast<void>(open.pop());
+    return refusal;
 }
 
-// The same for an object that the other thread uses beside its sender (the value
-// beside its sender).
-[[nodiscard]] consteval bool is_shared_writable_beside(std::meta::info root) {
-    return first_shared_write_refusal(root, Property::SendBeside) == std::meta::info{};
+// True when two threads can write an object of the type at the same time
+// (the shared write).  moved and open are those of first_shared_write_refusal.
+[[nodiscard]] consteval bool is_shared_writable(std::meta::info root, Property moved, GoalList& open) {
+    return first_shared_write_refusal(root, moved, open) == std::meta::info{};
+}
+
+// The same for a question that no walk is around.
+[[nodiscard]] consteval bool is_shared_writable(std::meta::info root) {
+    GoalList open;
+    return is_shared_writable(root, Property::Send, open);
 }
 
 // The refusal of a statement of synchronized{} (check_synchronized_statement).
@@ -1890,7 +1913,7 @@ consteval bool check_plain_state_of(std::meta::info type) {
 template <std::meta::info Class>
 inline constexpr bool plain_state_checked = check_plain_state_of(Class);
 
-consteval void check_synchronized_statement(std::meta::info type) {
+consteval void check_synchronized_statement(std::meta::info type, GoalList& open) {
     namespace refl = ::foundation::reflect;
     std::meta::info plain{};
     const std::meta::info checked[] = {std::meta::reflect_constant(type)};
@@ -1899,7 +1922,7 @@ consteval void check_synchronized_statement(std::meta::info type) {
         // A node of a base names no member.  Each base, private or not, is
         // Synchronized, so a base that two threads cannot write refuses.
         if (part.member == std::meta::info{}) {
-            if (!is_shared_writable(part.type)) refuse_synchronized_part(type, part.type);
+            if (!is_shared_writable(part.type, Property::Send, open)) refuse_synchronized_part(type, part.type);
             continue;
         }
         // A member that is a reference is not held by value.  No write
@@ -1910,7 +1933,7 @@ consteval void check_synchronized_statement(std::meta::info type) {
             // check of the doors.  Each plain member that the class holds by
             // value has the check of its plain state.
             if (part.is_mutable) {
-                if (!part.is_held_by_value || !is_shared_writable(part.type)) {
+                if (!part.is_held_by_value || !is_shared_writable(part.type, Property::Send, open)) {
                     const std::meta::info arguments[] = {std::meta::reflect_constant(type),
                                                          std::meta::reflect_constant(part.member)};
                     static_cast<void>(
@@ -1919,15 +1942,17 @@ consteval void check_synchronized_statement(std::meta::info type) {
                 continue;
             }
             if (plain != std::meta::info{}) continue;
-            const bool holds_write = part.is_held_by_value
-                                  && (part.was_const ? ::foundation::transfer::holds(part.type, Property::Share)
-                                                     : is_shared_writable(part.type));
+            const bool holds_write =
+                part.is_held_by_value
+                && (part.was_const ? first_refusal_in(part.type, Property::Share, open) == std::meta::info{}
+                                   : is_shared_writable(part.type, Property::Send, open));
             if (!holds_write) plain = part.member;
             continue;
         }
-        const bool holds_write = part.is_held_by_value
-                              && (part.was_const ? ::foundation::transfer::holds(part.type, Property::Share)
-                                                 : is_shared_writable(part.type));
+        const bool holds_write =
+            part.is_held_by_value
+            && (part.was_const ? first_refusal_in(part.type, Property::Share, open) == std::meta::info{}
+                               : is_shared_writable(part.type, Property::Send, open));
         if (!holds_write) refuse_synchronized_part(type, part.member);
     }
     if (plain != std::meta::info{}) check_synchronized_doors(type, plain);
@@ -2089,32 +2114,37 @@ consteval void check_refers_static_statement(std::meta::info type) {
 // and refuses otherwise.  For SendableBeside, each reference holds only when
 // two threads can write the target (the value beside its sender).  For
 // SendableOwned, each reference refuses (the value that outlives its sender).
+// open is the list of first_refusal_in.
 struct ReferenceAnswer {
     bool is_refused = false;
     Goal next{};
     bool has_next = false;
 };
 
-[[nodiscard]] consteval ReferenceAnswer answer_reference(::foundation::reflect::TypeNode target, Property property) {
+[[nodiscard]] consteval ReferenceAnswer answer_reference(::foundation::reflect::TypeNode target, Property property,
+                                                         GoalList& open) {
     if (property == Property::SendOwned) return ReferenceAnswer{.is_refused = true};
-    if (property == Property::SendBeside) return ReferenceAnswer{.is_refused = !is_shared_writable_beside(target.type)};
+    if (property == Property::SendBeside) {
+        return ReferenceAnswer{.is_refused = !is_shared_writable(target.type, Property::SendBeside, open)};
+    }
     if (target.was_const) {
         return ReferenceAnswer{.is_refused = false, .next = Goal{target.type, Property::Share}, .has_next = true};
     }
-    return ReferenceAnswer{.is_refused = !is_shared_writable(target.type)};
+    return ReferenceAnswer{.is_refused = !is_shared_writable(target.type, Property::Send, open)};
 }
 
 // Puts the goal of each type argument of a specialization that rule 8 reads on
 // the list: a reference argument through rule 1, and each other type argument
 // as a tag goal of the same property.  The type of a value argument names no
 // state of an object, so it asks nothing.  False when a reference argument
-// refuses.
-[[nodiscard]] consteval bool push_arguments(std::meta::info specialization, Property property, GoalList& pending) {
+// refuses.  open is the list of first_refusal_in.
+[[nodiscard]] consteval bool push_arguments(std::meta::info specialization, Property property, GoalList& pending,
+                                            GoalList& open) {
     namespace refl = ::foundation::reflect;
     for (const refl::TypeNode& argument : refl::argument_components_of(refl::TypeNode{specialization, true})) {
         if (argument.is_value_argument) continue;
         if (argument.was_reference) {
-            const ReferenceAnswer answer = answer_reference(argument, property);
+            const ReferenceAnswer answer = answer_reference(argument, property, open);
             if (answer.is_refused) return false;
             if (answer.has_next) pending.push(answer.next);
             continue;
@@ -2205,12 +2235,7 @@ consteval void check_sendable_statement(std::meta::info type) {
     static_cast<void>(std::meta::extract<bool>(std::meta::substitute(^^sendable_statement_refusal, arguments)));
 }
 
-}  // namespace detail
-
-// The first type that refuses the property, or a null reflection when the
-// root holds it (the rules).  The root must be complete.  Complexity: linear
-// in the number of distinct goals, times the scan of the visited list.
-[[nodiscard]] consteval std::meta::info first_refusal(std::meta::info root, Property property) {
+[[nodiscard]] consteval std::meta::info first_refusal_in(std::meta::info root, Property property, GoalList& open) {
     namespace refl = ::foundation::reflect;
     const std::meta::info declared_root = std::meta::dealias(root);
     detail::GoalList pending;
@@ -2218,7 +2243,7 @@ consteval void check_sendable_statement(std::meta::info type) {
     // its node tells whether it was a reference.
     if (std::meta::is_reference_type(declared_root)) {
         const detail::ReferenceAnswer answer =
-            detail::answer_reference(refl::node_reached_indirectly(declared_root), property);
+            detail::answer_reference(refl::node_reached_indirectly(declared_root), property, open);
         if (answer.is_refused) return declared_root;
         if (answer.has_next) pending.push(answer.next);
     } else {
@@ -2270,7 +2295,7 @@ consteval void check_sendable_statement(std::meta::info type) {
         // A statement of the shared write states the read of two threads too,
         // and the check reads it (the annotations).
         if (goal.property == Property::Share && marks.has(^^synchronized)) {
-            detail::check_synchronized_statement(bare);
+            detail::check_synchronized_statement(bare, open);
             continue;
         }
         if (marks.has(detail::stating_annotation(goal.property))) {
@@ -2286,7 +2311,7 @@ consteval void check_sendable_statement(std::meta::info type) {
         if (marks.has(^^refers)) {
             const detail::BorrowTarget target = detail::borrow_target_of(bare);
             if (!target.is_found) return bare;
-            const detail::ReferenceAnswer answer = detail::answer_reference(target.node, goal.property);
+            const detail::ReferenceAnswer answer = detail::answer_reference(target.node, goal.property, open);
             if (answer.is_refused) return bare;
             if (answer.has_next) pending.push(answer.next);
             continue;
@@ -2307,9 +2332,8 @@ consteval void check_sendable_statement(std::meta::info type) {
                 pending.push(detail::Goal{target, Property::Send});
                 continue;
             }
-            const bool can_write = goal.property == Property::SendBeside ? detail::is_shared_writable_beside(target)
-                                                                         : detail::is_shared_writable(target);
-            if (!can_write) return bare;
+            const Property moved = goal.property == Property::SendBeside ? Property::SendBeside : Property::Send;
+            if (!detail::is_shared_writable(target, moved, open)) return bare;
             continue;
         }
         // Rule 1, a class that refers to the object of its target, and that
@@ -2328,7 +2352,7 @@ consteval void check_sendable_statement(std::meta::info type) {
                 pending.push(detail::Goal{target.type, Property::Share});
                 continue;
             }
-            const detail::ReferenceAnswer answer = detail::answer_reference(target, goal.property);
+            const detail::ReferenceAnswer answer = detail::answer_reference(target, goal.property, open);
             if (answer.is_refused) return bare;
             if (answer.has_next) pending.push(answer.next);
             continue;
@@ -2344,7 +2368,7 @@ consteval void check_sendable_statement(std::meta::info type) {
                     pending.push(detail::Goal{argument.type, goal.property, detail::Reach::Part});
                     continue;
                 }
-                const detail::ReferenceAnswer answer = detail::answer_reference(argument, goal.property);
+                const detail::ReferenceAnswer answer = detail::answer_reference(argument, goal.property, open);
                 if (answer.is_refused) return bare;
                 if (answer.has_next) pending.push(answer.next);
             }
@@ -2358,19 +2382,30 @@ consteval void check_sendable_statement(std::meta::info type) {
         // node is its target.
         for (const refl::TypeNode& part : parts) {
             if (!part.is_held_by_value) {
-                const detail::ReferenceAnswer answer = detail::answer_reference(part, goal.property);
+                const detail::ReferenceAnswer answer = detail::answer_reference(part, goal.property, open);
                 if (answer.is_refused) return bare;
                 if (answer.has_next) pending.push(answer.next);
                 continue;
             }
-            if (goal.property == Property::Share && part.is_mutable && !detail::is_shared_writable(part.type)) {
+            if (goal.property == Property::Share && part.is_mutable
+                && !detail::is_shared_writable(part.type, Property::Send, open)) {
                 return bare;
             }
             pending.push(detail::Goal{part.type, goal.property});
         }
-        if (is_specialization && !detail::push_arguments(bare, goal.property, pending)) return bare;
+        if (is_specialization && !detail::push_arguments(bare, goal.property, pending, open)) return bare;
     }
     return std::meta::info{};
+}
+
+}  // namespace detail
+
+// The first type that refuses the property, or a null reflection when the
+// root holds it (the rules).  The root must be complete.  Complexity: linear
+// in the number of distinct goals, times the scan of the visited list.
+[[nodiscard]] consteval std::meta::info first_refusal(std::meta::info root, Property property) {
+    detail::GoalList open;
+    return detail::first_refusal_in(root, property, open);
 }
 
 [[nodiscard]] consteval bool holds(std::meta::info type, Property property) {
@@ -2403,13 +2438,15 @@ consteval void check_sendable_statement(std::meta::info type) {
 // reflection when the type is Synchronized (the shared write).  A message
 // names the part that refuses with it.
 [[nodiscard]] consteval std::meta::info first_synchronized_refusal(std::meta::info type) {
-    return detail::first_shared_write_refusal(type, Property::Send);
+    detail::GoalList open;
+    return detail::first_shared_write_refusal(type, Property::Send, open);
 }
 
 // The first type that is not SynchronizedBeside, or a null reflection when the
 // type is (the value beside its sender).
 [[nodiscard]] consteval std::meta::info first_synchronized_beside_refusal(std::meta::info type) {
-    return detail::first_shared_write_refusal(type, Property::SendBeside);
+    detail::GoalList open;
+    return detail::first_shared_write_refusal(type, Property::SendBeside, open);
 }
 
 // A value of T can move to another thread.

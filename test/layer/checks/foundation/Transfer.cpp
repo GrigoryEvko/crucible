@@ -756,6 +756,44 @@ static_assert(Sendable<::foundation::core::Ref<RefInCell const>>
               && !SendableBeside<::foundation::core::Ref<RefInCell const>>);
 static_assert(first_synchronized_beside_refusal(^^RefInCell) == std::meta::dealias(^^RefInCell));
 
+// A cell of a node holds a Ref of a node of the same class, to const or not, and
+// two classes hold a Ref of each other.  The walk of a class asks for the class
+// again there, and it ends.  A plain int in the class still refuses.
+template <class Target>
+using LinkCell = ::foundation::core::Atomic<::foundation::core::Option<::foundation::core::Ref<Target>>>;
+struct ReadsNextNode {
+    LinkCell<ReadsNextNode const> next{::foundation::core::none};
+    ::foundation::core::Atomic<int> value{0};
+};
+struct WritesNextNode {
+    LinkCell<WritesNextNode> next{::foundation::core::none};
+    ::foundation::core::Atomic<int> value{0};
+};
+struct PlainNode {
+    LinkCell<PlainNode> next{::foundation::core::none};
+    int value = 0;
+};
+struct RightNode;
+struct LeftNode {
+    LinkCell<RightNode> right{::foundation::core::none};
+};
+struct RightNode {
+    LinkCell<LeftNode> left{::foundation::core::none};
+};
+struct PlainRightNode;
+struct LeftOfPlainNode {
+    LinkCell<PlainRightNode> right{::foundation::core::none};
+};
+struct PlainRightNode {
+    LinkCell<LeftOfPlainNode> left{::foundation::core::none};
+    int value = 0;
+};
+static_assert(SynchronizedBeside<ReadsNextNode> && SynchronizedBeside<WritesNextNode>);
+static_assert(SendableBeside<::foundation::core::Ref<ReadsNextNode const>>);
+static_assert(SynchronizedBeside<LeftNode> && SynchronizedBeside<RightNode>);
+static_assert(!Synchronized<PlainNode> && !SendableBeside<::foundation::core::Ref<PlainNode const>>);
+static_assert(!Synchronized<LeftOfPlainNode> && !Synchronized<PlainRightNode>);
+
 consteval bool are_refs_checked_beside() {
     ::foundation::core::Atomic<int> cell{0};
     int const plain = 0;
