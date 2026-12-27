@@ -72,8 +72,9 @@ Equal inputs
     process ends itself after SILENT_S with no message.
 
 Tests
-    The farm also moves a test whose program the build made.  The launcher of the test (assay.loop.teststep) asks for a
-    place, and the far host runs the same launcher with the same words on its tree.  These rules hold for a far test:
+    The farm also moves a test, which is a program of the build or a script.  The launcher of the test
+    (assay.loop.teststep) asks for a place, and the far host runs the same launcher with the same words on its tree.
+    These rules hold for a far test:
       * The desk picks the host with less work at once, and no test waits for a place (Desk.takes_test()).
       * Before the test, the near process sends its program and each other file of the tree that its last run read
         (Near.send_file()).  The program goes over with no debug information (lean_bytes()).  On 2026-12-26, that took
@@ -87,16 +88,21 @@ Tests
       * The list also holds each path that the test only asked for, with a stat or an access.  Its type and its length
         must be the same on the two hosts.  The times of a file are different there, and the list does not tell them.
         So a test that compares the times of the files of a build must have --far never.
+      * The far tree has each file of the source folders, and only some files of a build.  So a test that lists a folder
+        of a build, or the top of the tree, runs here (is_source_folder()).
       * No test changes the tree there: the launcher refuses such a call, and the test runs here (assay.loop.far_guard).
         So a file that a test makes is always on this host, where the next test looks for it.  A test can pass the
         launcher on purpose.  So the far process also compares each file of the list with the state in which a message
         put it there (changed_input()).  After a difference, the test runs here, and the file goes over again.
-      * A test that reads a file of more than MOST_COMPARED_BYTES outside the tree runs here.
+      * A file outside the tree is compared by its digest, one time for each pair of its states on the two hosts.  The
+        near process keeps the equal pairs for the next sessions (Inputs.equal).  The libraries of PyTorch have 6 GB,
+        and a digest of them for each round would take longer than their tests.
       * The test has the limit of open files that its launcher here has.
       * A tree in a runtime root, such as /tmp, moves no test, because a list does not tell the state of such a path.
       * Each other end, such as an error, a skip or a test with no list, makes the test run again here.  So each red
         test is a red test of the near host, with its whole program.  Both runs count as time of the test, so such a
-        test then stays here until its program changes (Inputs.kept).  The launcher also keeps a test here whose last
+        test then stays here until its program changes, or for a script a file of the tree that it read
+        (Inputs.kept).  The launcher also keeps a test here whose last
         run gave no pass or no list (far_words() of assay.loop.teststep), and a test whose registration says so with
         --far never, such as a test with a limit of some seconds.
       * When the launcher of a test here ends, for example at the limit of ctest, the far process ends the test there.
@@ -248,9 +254,8 @@ ANNOUNCE_S = 1.0
 ELF_MAGIC = b"\x7fELF"
 # The most seconds that a far process waits for the end of its children (end_children()).
 CHILDREN_S = 30.0
-# The most bytes of a file outside the tree that the hosts compare for a test.  On 2026-12-26, the digest of a library
-# of 5.2 GB took 13 s, and the test that reads it takes less than 1 s here.
-MOST_COMPARED_BYTES = 256 << 20
+# The most equal files outside the tree that a session keeps for the next one (Inputs.equal).
+MOST_EQUAL = 50_000
 # The name of the reason in the message of a far process that serves nobody.  The near process can ask some questions at
 # the same time, so this message answers none of them.
 CLOSED = "closed"
@@ -443,6 +448,12 @@ def is_input(folder: str, name: str) -> bool:
     return folder.split(os.sep, 1)[0] in INPUT_FOLDERS or name.endswith(INPUT_SUFFIXES)
 
 
+def is_source_folder(tree: str, path: str) -> bool:
+    """Tell if a folder stands in a source folder of the tree, so the far tree has each file in it (Inputs.walk())."""
+    names = os.path.relpath(path, tree).split(os.sep)
+    return names[0] in SOURCES and SKIPPED_FOLDERS.isdisjoint(names)
+
+
 def signature(state: os.stat_result) -> tuple[int, int, int, int]:
     """Return the size, the times and the inode of a file, which change with each write of the file."""
     return state.st_size, state.st_mtime_ns, state.st_ctime_ns, state.st_ino
@@ -463,8 +474,10 @@ class Inputs:
         self.listed: set[str] = set()
         # The sent files that no scan finds, such as the program of a test, with True for a lean one (the tests).
         self.extra: dict[str, bool] = {}
-        # The state of the program of each test that the far host could not run, by the record of the test (the tests).
-        self.kept: dict[str, tuple[int, int, int, int]] = {}
+        # The state of each test that the far host could not run, by the record of the test (the tests).
+        self.kept: dict[str, object] = {}
+        # The files outside the tree with the same content on the two hosts: the path, its state here and its state there.
+        self.equal: dict[tuple[str, str, str], None] = {}
 
     def walk(self, builds: Sequence[str], has_sources: bool = True) -> Iterator[tuple[str, os.stat_result]]:
         """Yield each source of the tree and each input of the named build directories, with its state.
@@ -604,21 +617,22 @@ class Inputs:
         """
         try:
             with open(path, "rb") as handle:
-                held, tree, sent, listed, extra, kept = marshal.load(handle)
+                held, tree, sent, listed, extra, kept, equal = marshal.load(handle)
             os.unlink(path)
         except OSError, ValueError, EOFError, TypeError:
             return False
-        self.kept = kept if tree == self.tree else {}
+        self.kept, self.equal = kept if tree == self.tree else {}, equal
         if not token or (held, tree) != (token, self.tree):
             return False
         self.sent, self.listed, self.extra = sent, listed, extra
         return True
 
     def save(self, path: str, token: str) -> None:
-        """Write the states of this session to a file, for the next session."""
+        """Write the states of this session to a file, for the next session, with the last MOST_EQUAL equal files."""
         from assay.loop import desk
 
-        desk.write_marshalled(path, (token, self.tree, self.sent, self.listed, self.extra, self.kept))
+        equal = dict.fromkeys(list(self.equal)[-MOST_EQUAL:])
+        desk.write_marshalled(path, (token, self.tree, self.sent, self.listed, self.extra, self.kept, equal))
 
 
 def lean_bytes(path: str) -> bytes:

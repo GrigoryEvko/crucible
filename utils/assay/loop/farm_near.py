@@ -443,12 +443,16 @@ class Near:
 
         async def compare() -> bool:
             """Compare the digests of the path, and let the inputs of a compile stand below an equal folder."""
+            if key in self.inputs.equal:
+                return True
             near = await asyncio.to_thread(farm.path_digest, path)
             far, _ = await self.ask({"kind": "digest", "paths": [path]})
             if not near or far.get("digests") != [near]:
                 return False
             if os.path.isdir(path):
                 self.inputs.equal_folders += (os.path.realpath(path) + os.sep,)
+            elif all(states):
+                self.inputs.equal[key] = None
             return True
 
         key = (path, *states)
@@ -693,7 +697,8 @@ class Near:
         try:
             async with asyncio.timeout(PREPARE_S):
                 await self.scan_for_test(build)
-                await self.send_file(str(job["program"]), True)
+                if job["program"]:
+                    await self.send_file(str(job["program"]), True)
                 await asyncio.gather(*(self.send_file(str(path), False) for path in job["needs"]))
         except TimeoutError:
             self.refuse(f"the files of a test were not there after {PREPARE_S:.0f} s")
@@ -742,10 +747,9 @@ class Near:
                 is_read = entry.kind in (readset.READ, readset.EXEC)
                 is_file = is_read and all(part.startswith(readset.FILE_SIGNATURE) for part in (state, entry.end))
                 is_program = [text.endswith(readset.EXECUTABLE_SIGNATURE) for text in (state, entry.end)]
-                is_large = not is_inside and readset.file_size(state) > farm.MOST_COMPARED_BYTES
-                if is_file and is_program[0] == is_program[1] and not is_large:
+                if is_file and is_program[0] == is_program[1]:
                     files[entry.path] = (state, entry.end)
-                elif is_large or state != entry.end or state == readset.UNKNOWN:
+                elif state != entry.end or state == readset.UNKNOWN:
                     different = different or entry.path
             return entries, files, different
 
@@ -795,9 +799,8 @@ class Near:
         return farm.encoded({"place": "there", "exit": 0, "cost": {}, "out": head["out"]}, body[at:])
 
     def keep_here(self, job: Head) -> None:
-        """Keep a test on this host until its program changes (the tests of assay.loop.farm)."""
-        with contextlib.suppress(OSError):
-            self.inputs.kept[farm.job_name(job)] = farm.signature(os.lstat(str(job["program"])))
+        """Keep a test on this host until its state changes (the tests of assay.loop.farm)."""
+        self.inputs.kept[farm.job_name(job)] = job["state"]
 
     async def far_reply_of(self, job: Head) -> bytes | None:
         """Run a test on the far host and give its reply, or None for a test that must run here."""
@@ -817,8 +820,7 @@ class Near:
         the test, and the test there then ends too.
         """
         name = farm.job_name(job)
-        kept = self.inputs.kept.get(name)
-        is_kept = kept is not None and kept == farm.signature(os.lstat(str(job["program"])))
+        is_kept = self.inputs.kept.get(name) == job["state"]
         ended = asyncio.create_task(reader.read())
         if can_go and not is_kept and self.desk.takes_test(name):
             writer.write(farm.encoded({"place": farm.FAR}))

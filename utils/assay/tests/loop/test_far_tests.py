@@ -72,6 +72,8 @@ class PlantedTest:
         self.exit_code = 0
         self.is_settled = True
         self.open_files = 100
+        # The state of a script test, or "" for a test with a program of the build.
+        self.script_state = ""
 
     def run(self, handed: dict[str, str], has_list: bool = True) -> farm.Reply | None:
         """Ask the farm for the test, and return the reply of the far host, or None for a test that runs here."""
@@ -85,7 +87,8 @@ class PlantedTest:
         words: farm.Head = {
             "outputs": [str(self.record), str(self.reads)],
             "open_files": self.open_files,
-            "program": str(self.program),
+            "program": "" if self.script_state else str(self.program),
+            "state": self.script_state or list(farm.signature(os.lstat(self.program))),
             "needs": [str(path) for path in self.needs],
             "reads_version": self.version,
             "reads_command": [str(self.program)],
@@ -219,11 +222,16 @@ def refused_cases(expect: testing.Expect) -> None:
             (tree / "build" / "link").symlink_to("one")
             linked.entries.append(entry(tree / "build" / "link", "l:two", readset.LINK))
             expect("a link with a different target there makes the test run here", linked.run(handed) is None)
-            large = PlantedTest(tree, "test_large")
-            large.entries.append(entry(work / "large", FAR_FILE))
-            with open(work / "large", "wb") as handle:
-                handle.truncate(farm.MOST_COMPARED_BYTES + 1)
-            expect("a test that reads a large file outside the tree runs here", large.run(handed) is None)
+            script = PlantedTest(tree, "test_script")
+            script.script_state, script.exit_code = "one", 1
+            script.entries = script.entries[1:]
+            is_again = script.run(handed) is None and script.run(handed) is None
+            script.script_state, script.exit_code = "two", 0
+            expect(
+                "a refused script test stays here until a file that it read changes",
+                is_again and script.run(handed) is not None,
+            )
+            expect("a script test sends no program", not script.far(script.program).exists())
             opened = PlantedTest(tree, "test_opened")
             opened.entries.append(entry(opened.program, FAR_PROGRAM))
             expect("a test that opens its program, which is lean there, runs here", opened.run(handed) is None)
@@ -265,9 +273,51 @@ def refused_cases(expect: testing.Expect) -> None:
         expect("a test that stays here does not run twice", is_once)
         ended = json.loads(lines[-1].partition("ends: ")[2])
     counts = [ended[name] for name in ("tests_there", "tests_here", "tests_again")]
-    expect(f"each refused test counts as one that ran again: {counts}", counts == [3, 20, 20])
+    expect(f"each refused test counts as one that ran again: {counts}", counts == [4, 21, 20])
     told = [name for name in ("test_red exits 1", "test_bare gives no", "test_stale read") if name in lines[-1]]
     expect(f"the last line gives the reason of each one: {lines[-1]}", len(told) == 3)
+
+
+def equal_cases(expect: testing.Expect) -> None:
+    """Hold the files outside the tree: one compare for each pair of states, also in the next session."""
+    with planted_tree() as (tree, work):
+        outside, state, socket_path = work / "outside", str(work / "states"), str(work / "near.socket")
+        outside.write_text("a library\n", encoding="utf-8")
+
+        def session(pairs: Sequence[tuple[str, str]], digest: str) -> tuple[list[bool], int]:
+            """Compare a file for some pairs of states in a new session, and return the answers and the asked digests.
+
+            `digest` is the digest of the file on the far host.
+            """
+
+            async def compared() -> tuple[list[bool], int]:
+                """Take the states of the last session, compare, and keep the states for the next one."""
+                near = farm_near.Near("", str(tree), socket_path, lambda: 1000.0, f"{tree}.lock")
+                near.inputs.load(state, "token")
+                far = mock.AsyncMock(return_value=({"digests": [digest]}, b""))
+                with mock.patch.object(near, "ask", far):
+                    answers = [await near.is_equal(str(outside), pair) for pair in pairs]
+                near.inputs.save(state, "token")
+                return answers, far.await_count
+
+            return asyncio.run(compared())
+
+        same = farm.path_digest(str(outside))
+        first, second, compile_pair = ("f:1", FAR_FILE), ("f:1", "f:1:2:4"), ("", "")
+        found = session([first, first], same)
+        expect(f"a session compares a pair of states one time: {found}", found == ([True, True], 1))
+        found = session([first], "a different digest")
+        expect(f"the next session does not compare an equal pair again: {found}", found == ([True], 0))
+        found = session([second, second], "a different digest")
+        expect(f"a new state of the file gives a new compare: {found}", found == ([False, False], 1))
+        found = session([second], same)
+        expect(f"a session keeps no pair that was different: {found}", found == ([True], 1))
+        asked = [session([compile_pair], same)[1] for _ in range(2)]
+        expect(f"a path with no states is compared in each session: {asked}", asked == [1, 1])
+        with mock.patch.object(farm, "MOST_EQUAL", 1):
+            session([], same)
+        found = session([second, first], same)
+        expect(f"a session keeps the last equal files up to a bound: {found}", found == ([True, True], 1))
 
 
 def made_cases(expect: testing.Expect) -> None:
@@ -485,7 +535,7 @@ def state_cases(expect: testing.Expect) -> None:
                 """Take longer than a test waits."""
                 await asyncio.sleep(SLOW_S)
 
-            job = {"directory": str(tree / "build"), "program": str(late), "needs": []}
+            job = {"directory": str(tree / "build"), "program": str(late), "state": "", "needs": []}
             with mock.patch.object(owner.scans, "run", slow), mock.patch.object(farm_near, "PREPARE_S", SLOW_S / 10):
                 await owner.far_test(job)
                 await owner.scanning["build"]
@@ -618,6 +668,7 @@ def launcher_cases(expect: testing.Expect) -> None:
     root = paths.REPO_ROOT
     with tempfile.TemporaryDirectory(prefix="far-words-") as build:
         program = f"{build}/test_words"
+        Path(program).write_text("a program\n", encoding="utf-8")
         reads = readset.read_set_file(build, "test_words")
         os.makedirs(os.path.dirname(reads))
 
@@ -649,10 +700,22 @@ def launcher_cases(expect: testing.Expect) -> None:
         leveled = teststep.far_words(build, "test_words", program, [program], None, has_level=True)
         probe = x86level.probe_file(build)
         expect("a test with a level needs the level probe", leveled is not None and leveled["needs"] == [probe])
-        expect("a test that listed a folder of the tree runs here", words_of(entry(root, "d:0", readset.LIST)) is None)
-        large = f"f:{farm.MOST_COMPARED_BYTES + 1}:2:3"
-        expect("a test that read a large file outside the tree runs here", words_of(entry(Path("/x"), large)) is None)
-        expect("a large file of the tree keeps no test here", words_of(entry(root / "large", large)) is not None)
+        for listed in (".", "build/folder", "utils/__pycache__", ".github"):
+            is_here = words_of(entry(root / listed, "d:0", readset.LIST)) is None
+            expect(f"a test that listed the folder {listed} runs here", is_here)
+        sources = words_of(entry(root / "utils" / "assay", "d:0", readset.LIST))
+        expect("a test that listed a source folder can go to the far host", sources is not None)
+
+        def script_words(state: str) -> farm.Head:
+            """Return the words of a script test that read one file of the tree with a state."""
+            words_of(entry(root / "README.md", state), entry(Path("/usr/bin/python3"), FAR_PROGRAM))
+            words = teststep.far_words(build, "test_words", "/usr/bin/python3", ["/usr/bin/python3", "x.py"], None)
+            return words or {}
+
+        script, same, other = (script_words(state) for state in (FAR_FILE, FAR_FILE, "f:1:2:4"))
+        expect("a script test has no program, and it can open its interpreter", script["program"] == "")
+        is_state = script["state"] == same["state"] != other["state"]
+        expect("the state of a script test follows the files of the tree that it read", is_state)
     lines: list[str] = []
     with planted_tree() as (tree, work):
         planted = tree / "build" / "test_planted"
@@ -688,6 +751,7 @@ def main(argv: Sequence[str]) -> int:
     groups = (
         pass_cases,
         refused_cases,
+        equal_cases,
         made_cases,
         ahead_cases,
         pause_cases,

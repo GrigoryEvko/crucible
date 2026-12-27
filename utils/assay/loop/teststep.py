@@ -1073,10 +1073,13 @@ def far_words(
 ) -> Head | None:
     """Return the words of a test for the farm, or None for a test that must run here (the second host).
 
-    The far host needs the program and each file of the tree that the last run read.  A folder of the tree has other
-    files there, so a test that lists one runs here, and so does a test that reads a large file outside the tree.
-    A test whose last run opened its program, gave no pass or gave no settled read set runs here too, because the farm
-    would take no pass of it.  The first run of a test is here, because nobody knows its files yet.
+    The far host needs the program and each file of the tree that the last run read.  It has each file of the source
+    folders, but only some files of a build.  So a test that lists a different folder of the tree runs here.  A test
+    whose last run opened its program, gave no pass or gave no settled read set runs here too, because the farm would
+    take no pass of it.  The first run of a test is here, because nobody knows its files yet.
+
+    The program of a script test, such as Python, is no file of the build.  The farm then gets no program, and the
+    state of the test is a digest of the files of the tree that it read.
 
     With a plan, the test has no current read set, and the farm writes the one of the far run with the version of the
     plan.  With `has_level`, the launcher there reads the level of its host through the probe of the build, so the far
@@ -1091,21 +1094,21 @@ def far_words(
     record, reads = cost_record.test_record_file(build_dir, name), readset.read_set_file(build_dir, name)
     earlier = readset.read(reads)
     is_whole = earlier is not None and earlier.status == 0 and earlier.is_settled
-    if earlier is None or not is_whole or program in readset.opened_files(earlier.entries):
+    is_built = program.startswith(os.path.abspath(build_dir) + os.sep)
+    if earlier is None or not is_whole or (is_built and program in readset.opened_files(earlier.entries)):
         return None
-    parts = earlier.key_parts()
-    inside = [part for part in parts if (part.path + os.sep).startswith(root)]
-    outside = (part for part in parts if not (part.path + os.sep).startswith(root))
-    has_folder = any(part.kind == readset.LIST for part in inside)
-    if has_folder or any(readset.file_size(part.end) > farm.MOST_COMPARED_BYTES for part in outside):
+    inside = [part for part in earlier.key_parts() if (part.path + os.sep).startswith(root)]
+    if any(part.kind == readset.LIST and not farm.is_source_folder(root, part.path) for part in inside):
         return None
     files = [part.path for part in inside if part.end.startswith(readset.FILE_SIGNATURE) and os.path.isfile(part.path)]
     if has_level:
         files.append(x86level.probe_file(build_dir))
+    state = farm.signature(os.lstat(program)) if is_built else version_of([part.end + part.path for part in inside], ())
     return {
         "outputs": [record, reads],
         "open_files": resource.getrlimit(resource.RLIMIT_NOFILE)[0],
-        "program": program,
+        "program": program if is_built else "",
+        "state": state,
         "needs": sorted({*files} - {program}),
         "reads_version": "" if plan is None else plan.version,
         "reads_command": list(command),
@@ -1311,7 +1314,7 @@ def main(argv: list[str]) -> int:
     # The farm counts a test of this host until its launcher ends, so the launcher holds the place to its own end.
     held = contextlib.ExitStack()
     stays_here = is_kept_tmpdir or heap_pad or handed or options.far == FAR_NEVER
-    if farm_socket and is_built and program_at == 0 and traced_dir and not stays_here:
+    if farm_socket and program_at == 0 and traced_dir and not stays_here:
 
         def ask_farm() -> Reply | None:
             """Ask the farm for the host of the test, and return the reply of the far host or None for a run here."""
