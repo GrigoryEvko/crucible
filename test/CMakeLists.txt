@@ -295,7 +295,7 @@ crucible_script_test(NAME compile_ceilings_search
 # skip (the ceilings of test/compile_cost/check_door_cost.py).
 crucible_script_test(NAME compile_door_cost
   COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/compile_cost/check_door_cost.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
-set_tests_properties(compile_door_cost PROPERTIES SKIP_RETURN_CODE 77)
+set_tests_properties(compile_door_cost PROPERTIES SKIP_RETURN_CODE 77 PROCESSORS 7)
 
 # The kind that compile_door_cost gives to the compile words of each preset, so
 # a new flag of a preset does not make the check skip its ceilings.

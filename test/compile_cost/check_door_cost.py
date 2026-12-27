@@ -82,7 +82,9 @@ compiles nothing.  It checks the kind of the words of each preset, and the
 stable count on scripted counts.  Exit 0 when each door and each nest is at or
 below its ceiling, 1 when one is above it or a compile fails, 2 on a usage
 error, 77 for a skip.  Complexity: 1 + 2 x len(DOORS) + 2 x len(NESTS) stable
-counts at most, each of two compiles, and of STABLE_COUNT_RUNS at most.
+counts at most, each of two compiles, and of STABLE_COUNT_RUNS at most.  The
+stable counts run at the same time.  The load of the host changes no count of
+user instructions by more than the agreement of two counts.
 """
 
 from __future__ import annotations
@@ -92,6 +94,7 @@ import shlex
 import sys
 import tempfile
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 # The unit of the compile database whose flags the probe gets (the compile).
@@ -322,11 +325,14 @@ def main(argv: list[str]) -> int:
              for form in ((raw, door) if is_measure or kind == "asan" else (door,))]
     forms += [form for nest, single in NESTS.items() for form in (single, nest)]
     per_call: dict[str, float] = {}
-    with tempfile.TemporaryDirectory() as scratch:
-        out = Path(scratch) / "probe.o"
+    units = [(0, forms[0]), *((CALLS, form) for form in forms)]
+    with tempfile.TemporaryDirectory() as scratch, ThreadPoolExecutor(max_workers=len(units)) as pool:
+        outs = [Path(scratch) / f"probe-{number}.o" for number in range(len(units))]
+        counts = pool.map(
+            lambda out, unit: stable_count(probe_command(words, source, probe, out, unit[1], unit[0]), directory),
+            outs, units)
         base, base_bytes = 0, 0
-        for calls, form in [(0, forms[0]), *((CALLS, form) for form in forms)]:
-            count, error = stable_count(probe_command(words, source, probe, out, form, calls), directory)
+        for (calls, form), out, (count, error) in zip(units, outs, counts, strict=True):
             if count is None:
                 reason = f"the counts of {form} with {calls} calls do not agree ({error})" if error else (
                     "the host gives no exact instruction counter")
