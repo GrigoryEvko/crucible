@@ -5397,7 +5397,8 @@ foundation_neg_compile_test(neg_core_bump_arena_scope_gives_a_loan_by_callable
 # fixture for each kind of argument that hides a type (hidden types of
 # foundation/core/ScopeMint.h).
 foreach(_hiding_argument local_names wrapped_names signature wrapped_signature function_pointer member_pointer
-        closure_type local_enumeration wrapped_enumeration enumerator enumeration_of_a_table life_of_a_call)
+        closure_type local_enumeration wrapped_enumeration enumerator enumeration_of_a_table life_of_a_call
+        friend_function)
   foundation_neg_compile_test(neg_core_bump_arena_scope_gives_a_loan_by_${_hiding_argument}
     "use of deleted function .void foundation::core::with_bump_arena\\(Marker, ArenaBlockSize, Body&&\\)"
     "it names no brand of the arena: give a plain value, or a Ref of the arena of an outer scope")

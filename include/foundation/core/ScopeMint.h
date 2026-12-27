@@ -48,42 +48,41 @@
 //
 // Gate
 //     LeavesScope walks the type of the result.  Only the body of a scope mint
-//     can name its brand, so a class outside the body holds a value of the
-//     brand only when its name shows the brand.  The walk reads, at each depth:
+//     can name its brand, so a type that holds a value of the brand shows the
+//     brand in its name or in a member.  The walk reads, at each depth:
 //       - the template arguments of a class or of a union, and those of each
 //         class that encloses it.  So a row of a table of the brand does not
 //         leave the scope.  A member template that stands as an argument gives
 //         the class that it is a member of
-//       - the captures of a closure, and the bases and the members of a complete
-//         local class
-//       - the bases and the members of a class with an argument that can hide a
-//         type (hidden types)
-//     A class of a namespace with none of these cannot name the brand, so the
-//     walk reads no member of it.  An enumerator holds a number, so an
-//     enumeration leaves each scope.  A value that a type erases, such as a
-//     function object that captures an index, holds no brand in its type, and
-//     the erase doors refuse a scope brand (HoldsNoScopeBrand of
-//     foundation/core/CallRef.h, and rule 4 of foundation/Closure.h for the body
-//     of a thread that no frame joins).
+//       - the captures of a closure, and the bases and the members of each complete
+//         specialization and of each complete class inside a function or inside a
+//         specialization (hidden types)
+//     An enumerator holds a number, so an enumeration leaves each scope.  A value
+//     that a type erases, such as a function object that captures an index, holds
+//     no brand in its type, and the erase doors refuse a scope brand
+//     (HoldsNoScopeBrand of foundation/core/CallRef.h, and rule 4 of
+//     foundation/Closure.h for the body of a thread that no frame joins).
 //
 // Hidden types
 //     A class template can take the type of a member from an argument that does
-//     not show the type.  A class of a body names a loan as a member type, a
-//     signature names it as its result, and a reflection gives it as a value.
-//     The walk then finds the loan only in the member.  These arguments hide no
-//     type, and the list is closed, so each other argument hides one:
-//       - a number, void or nullptr_t, as a type, and a number as a value
-//       - a class, a union or an enumeration outside each function and outside
-//         each specialization, and an enumerator of such an enumeration.  Its
-//         definition stands outside the body, so it cannot name the brand
-//       - a specialization, or a class inside one, whose own arguments hide no
-//         type.  The walk lists those arguments
-//       - a template of a namespace, or of a class that hides no type
-//     A pointer, a reference and an array count as their target.  So these
-//     arguments hide a type: a closure, a class or an enumeration that a function
-//     defines, a function type, a member pointer, an enumeration inside a
-//     specialization, a reflection, a value of a class and an address.  An argument
-//     that hides a type makes the walk read more, and it refuses no class by itself.
+//     not show it.  A class of a body names a loan as a member type, a signature
+//     names it as its result, a reflection gives it as a value, and an enumeration
+//     leads to the function or the class that holds it.  A friend function that the
+//     body defines gives any type to a plain class of a namespace.  So no list of the
+//     arguments that hide nothing is complete, and the gate has none.  It finds the
+//     loan in the member, whatever the argument is.  An argument refuses no class by
+//     itself.
+//
+//     The walk reads no member of a class of a namespace that is no specialization.
+//     Its members are fixed before a body runs.  One route stays open: such a class
+//     can name a specialization behind a raw pointer or in an owner of the standard
+//     library, and the body can complete that specialization later.  An owner of the
+//     base completes its element with the class that holds it, so it gives no such
+//     route.  The rule quarantine refuses a new raw pointer and a new owner of the
+//     standard library outside an opt-out region.  A walk that enters each class too
+//     would close the route.  From the Vigil it passes the bound of the walk and the
+//     operation limit of the compiler, because it goes through each member of the
+//     product.
 
 #include <foundation/Brand.h>
 #include <foundation/core/TypeParts.h>
@@ -110,18 +109,6 @@ namespace detail {
     return bare;
 }
 
-// True when a function defines the class, directly or through the classes
-// that enclose it (scope brand).  Complexity: linear in the classes that
-// enclose the class.
-[[nodiscard]] consteval bool is_local_class_(std::meta::info type) {
-    std::meta::info scope = std::meta::parent_of(type);
-    while (!std::meta::is_namespace(scope)) {
-        if (std::meta::is_function(scope)) return true;
-        scope = std::meta::parent_of(scope);
-    }
-    return false;
-}
-
 // True when the name of the class shows no type: a class that is no
 // specialization, in a namespace or in classes that are none either.
 // Complexity: linear in the classes that enclose the class.
@@ -134,52 +121,14 @@ namespace detail {
     return std::meta::is_namespace(scope);
 }
 
-[[nodiscard]] consteval bool can_hide_type_(std::meta::info type);
-
-// True when the template argument can hide a type (hidden types).
-[[nodiscard]] consteval bool can_argument_hide_type_(std::meta::info argument) {
-    if (std::meta::is_type(argument)) return can_hide_type_(argument);
-    if (std::meta::is_template(argument)) {
-        std::meta::info const owner = std::meta::parent_of(argument);
-        return std::meta::is_type(owner) && can_hide_type_(owner);
-    }
-    std::meta::info const held = std::meta::dealias(std::meta::remove_cvref(std::meta::type_of(argument)));
-    return !std::meta::is_arithmetic_type(held) && !(std::meta::is_enum_type(held) && shows_no_type_(held));
-}
-
-// True when a class template can take from the type a second type that the walk
-// does not list (hidden types).  The answer is false only for the closed list
-// of the types that hide none.  Complexity: linear in the length of the name of
-// the type.
-[[nodiscard]] consteval bool can_hide_type_(std::meta::info type) {
-    std::meta::info const core = scope_brand_core_(type);
-    if (std::meta::is_enum_type(core)) return !shows_no_type_(core);
-    if (!is_class_or_union_(core)) {
-        return !std::meta::is_arithmetic_type(core) && !std::meta::is_void_type(core)
-            && !std::meta::is_null_pointer_type(core);
-    }
-    if (shows_no_type_(core)) return false;
-    if (is_local_class_(core)) return true;
-    for (std::meta::info scope = core; std::meta::is_type(scope); scope = std::meta::parent_of(scope)) {
-        if (!std::meta::has_template_arguments(scope)) continue;
-        for (std::meta::info const argument : ::foundation::reflect::read_template_arguments(scope)) {
-            if (can_argument_hide_type_(argument)) return true;
-        }
-    }
-    return false;
-}
-
 // Lists the core of each type that the name of the class shows (gate): the type
 // arguments, the types of the value arguments, the type that a reflection names,
 // and the class of a member template, each of the class and of each class that
-// encloses it.  True when an argument can hide a type (hidden types).
-// Complexity: linear in the length of the name of the class.
-[[nodiscard]] consteval bool list_shown_cores_(TypeWalk& walk, std::meta::info type, WalkRegion region) {
-    bool can_hide_type = false;
+// encloses it.  Complexity: linear in the length of the name of the class.
+consteval void list_shown_cores_(TypeWalk& walk, std::meta::info type, WalkRegion region) {
     for (std::meta::info scope = type; std::meta::is_type(scope); scope = std::meta::parent_of(scope)) {
         if (!std::meta::has_template_arguments(scope)) continue;
         for (std::meta::info const argument : ::foundation::reflect::read_template_arguments(scope)) {
-            can_hide_type = can_hide_type || can_argument_hide_type_(argument);
             std::meta::info shown = argument;
             if (std::meta::is_template(argument)) {
                 shown = std::meta::parent_of(argument);
@@ -192,14 +141,13 @@ namespace detail {
             }
         }
     }
-    return can_hide_type;
 }
 
 // The step of each walk that looks for a scope brand in a class: the walk of
 // HoldsScopeBrand below and the walk of NamesCalls of foundation/core/Life.h.  A
 // class lists each type that its name shows (list_shown_cores_).  A complete
-// local class, and a complete class with an argument that can hide a type, list
-// the core of each base and each member, from the one step of
+// specialization, and a complete class inside a function or a specialization, list
+// the core of each base and each member (hidden types), from the one step of
 // foundation/reflect/TypeComponents.h.  The walk names each type, and it asks a
 // class whether it is complete only when it reads the class.  A local class
 // whose state reflection does not show stops the build at the door of the
@@ -208,8 +156,8 @@ namespace detail {
 // Complexity: the template arguments of each class, and the members and bases of
 // each class that the walk reads.
 consteval void list_cores_(TypeWalk& walk, std::meta::info type, WalkRegion region) {
-    bool const reads_members = list_shown_cores_(walk, type, region) || is_local_class_(type);
-    if (!reads_members || !std::meta::is_complete_type(type)) return;
+    list_shown_cores_(walk, type, region);
+    if (shows_no_type_(type) || !std::meta::is_complete_type(type)) return;
     for (::foundation::reflect::TypeNode const& part :
          walk.direct_parts(WalkNode{type, std::meta::info{}, region, true})) {
         walk.push_named(scope_brand_core_(part.type), region);

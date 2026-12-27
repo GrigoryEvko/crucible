@@ -791,7 +791,7 @@ static_assert(first_lost_scope_verdict() == 0);
                 if (std::meta::is_type(argument)) pending.push_back(refl::TypeNode{argument});
             }
         }
-        if (!std::meta::is_complete_type(bare) || !is_local_class_(bare)) continue;
+        if (!std::meta::is_complete_type(bare) || shows_no_type_(bare)) continue;
         for (refl::TypeNode const& part : refl::member_components_of(refl::TypeNode{bare, true})) {
             pending.push_back(part);
         }

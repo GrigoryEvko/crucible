@@ -204,7 +204,7 @@ consteval bool reads_behind_hidden_types() {
     static_assert(is_refused_v<Taken<Held Plain::*>, Taken<Clear Plain::*>, Scope>);
     static_assert(
         is_refused_v<TakenOfMark<typename Table<Held>::Mark>, TakenOfMark<typename Table<Clear>::Mark>, Scope>);
-    // An argument that hides a type refuses no class by itself: these hold no value of the scope.
+    // An argument refuses no class by itself: these hold no value of the scope.
     static_assert(LeavesScope<Holder<Names>, Scope>);
     static_assert(LeavesScope<Holder<Held()>, Scope>);
     static_assert(LeavesScope<Holder<typename Table<Held>::Mark>, Scope>);
@@ -217,29 +217,33 @@ consteval bool reads_behind_hidden_types_of_two_scopes() {
 }
 static_assert(reads_behind_hidden_types_of_two_scopes());
 
-// The closed list of the arguments that hide no type, and the kinds that hide one.
-static_assert(!can_hide_type_(^^int) && !can_hide_type_(^^double const&) && !can_hide_type_(^^void));
-static_assert(!can_hide_type_(^^decltype(nullptr)));
-static_assert(!can_hide_type_(^^Plain) && !can_hide_type_(^^Plain::Mark) && !can_hide_type_(^^Plain const* [2]));
-static_assert(!can_hide_type_(^^Holder<Holder<Plain>>) && !can_hide_type_(^^Table<int>::Row));
-static_assert(!can_hide_type_(^^Counted<4, int>) && !can_hide_type_(^^Counted<Plain::Mark::first, int>));
-static_assert(!can_hide_type_(^^Applied<Holder>));
-static_assert(can_hide_type_(^^int()) && can_hide_type_(^^int (*)()) && can_hide_type_(^^int Plain::*));
-static_assert(can_hide_type_(^^std::meta::info) && can_hide_type_(^^Position<^^int>));
-static_assert(can_hide_type_(^^Table<int>::Mark) && can_hide_type_(^^Counted<Table<int>::Mark::first, int>));
-static_assert(can_hide_type_(^^Holder<Holder<int()>>) && can_hide_type_(^^Table<int()>::Row));
-static_assert(can_hide_type_(^^Applied<Table<int()>::template Cell>));
-consteval bool reads_local_types() {
-    struct Local {};
-    enum class LocalMark : unsigned char {
-        first
-    };
-    auto const closure = [] noexcept {};
-    static_assert(can_hide_type_(^^Local) && can_hide_type_(^^LocalMark) && can_hide_type_(^^decltype(closure)));
-    static_assert(can_hide_type_(^^Holder<Local>) && can_hide_type_(^^Counted<LocalMark::first, int>));
-    return true;
+// A friend function of a class template gives a plain class a type that a body of a scope
+// names.  So a plain class as an argument can hide a type too.
+struct HeldKey {
+    friend constexpr auto give_type(HeldKey);
+};
+struct ClearKey {
+    friend constexpr auto give_type(ClearKey);
+};
+template <class Key, class Value>
+struct Gives {
+    friend constexpr auto give_type(Key) { return std::type_identity<Value>{}; }
+};
+template <class Key>
+struct TakenOfFriend {
+    typename decltype(give_type(Key{}))::type value{};
+};
+template <class Scope, class Other>
+consteval bool reads_behind_a_friend() {
+    static_assert(sizeof(Gives<HeldKey, Holder<Scope>>) != 0 && sizeof(Gives<ClearKey, Holder<Other>>) != 0);
+    return is_refused_v<TakenOfFriend<HeldKey>, TakenOfFriend<ClearKey>, Scope>;
 }
-static_assert(reads_local_types());
+consteval bool reads_behind_a_friend_of_two_scopes() {
+    using FirstScope = CRUCIBLE_SCOPE_BRAND;
+    using SecondScope = CRUCIBLE_SCOPE_BRAND;
+    return reads_behind_a_friend<FirstScope, SecondScope>();
+}
+static_assert(reads_behind_a_friend_of_two_scopes());
 
 // A class whose name shows no type leaves each scope with no walk.
 static_assert(shows_no_type_(^^NamedBrand) && !shows_no_type_(^^Holder<int>) && !shows_no_type_(^^Table<int>::Row));
