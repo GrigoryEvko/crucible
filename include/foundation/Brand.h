@@ -249,9 +249,10 @@ struct arena_family_brand : life {};
 // with no statement does not compile.  No mint proves the statement: the code
 // that owns the two arenas keeps their order, and the comment of the tag tells
 // how.  Two statements in a chain prove nothing about the two ends, so a tag
-// states each tag that Other states too, or the build stops (statement of
-// foundation/core/Life.h).  An epoch brand is not its member tag, so a statement
-// of the tag admits nothing in an epoch.
+// admits no borrow of a tag that only Other states.  A chain that leads from a
+// tag back to it stops the build (statement of foundation/core/Life.h).  An epoch
+// brand is not its member tag, so a statement of the tag admits nothing in an
+// epoch.
 template <class Other>
 struct outlived_by {};
 
