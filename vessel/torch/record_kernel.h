@@ -46,8 +46,6 @@
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
-#include <fixy/Fn.h>
-#include <fixy/Role.h>
 #include <fixy/Tagged.h>
 #include <foundation/Quarantine.h>
 #include <foundation/core/WindowStack.h>
