@@ -1,0 +1,5 @@
+# Each row names something that measures it: a cell with a row, a planned cell, and a bench of the tree.
+format 1
+gap cell-with-a-row cell=phase-work/1KiB/256MiB/8t kind=memory.held-10s unit=MiB ours=250@0123456789ab best=42 state=open | 8 threads free all and go on | jemalloc, 5.3.0, preset options, 2026-12-25
+gap planned-cell planned=phase-sleep/1KiB/256MiB/8t kind=memory.held-10s unit=MiB ours=257@0123456789ab best=unknown state=cure | 8 threads free all and sleep | -
+gap rate bench=bench_planted unit=M-items/s ours=650@0123456789ab best=700 better=larger state=owner | one channel between two cores | another queue, 1.0, two cores of one L3 group, 2026-12-25

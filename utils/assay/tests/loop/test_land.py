@@ -73,7 +73,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from unittest import mock
 
-from assay.core import git, paths, proc, testing
+from assay.core import gaps, git, paths, proc, testing
 from assay.core import ledger as rule_ledger
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
@@ -4766,6 +4766,60 @@ def cell_ledger_text(rule_id: str, rows: Mapping[str, tuple[int, str]]) -> str:
     return "\n".join(["format 1", f"rule {rule_id}", *(rows_grammar.render(["-"], row) for row in cells), ""])
 
 
+def gap_row_cases(expect: testing.Expect) -> None:
+    """Hold the list of the known gaps: a weaker list needs new words of the owner, and it shows them."""
+    words = "the owner, 2026-12-25: the target was too hard"
+
+    def listed(best: str, more: str = "") -> str:
+        """Return a list with one gap, whose best value and third cell are given."""
+        head = "gap work planned=a/8t kind=memory.held-10s unit=MiB ours=250@0123456789ab"
+        return (
+            f"format 1\n{head} best={best} state=open | 8 threads go on | jemalloc, 5.3.0, preset, 2026-12-25{more}\n"
+        )
+
+    with tempfile.TemporaryDirectory(prefix="land-gaps-") as work_text:
+        root = Path(work_text) / "repo"
+        planted_repository(root)
+        (root / gaps.GAPS_FILE).parent.mkdir(parents=True, exist_ok=True)
+
+        def commit_list(text: str) -> str:
+            """Commit a text of the list, and return the commit."""
+            (root / gaps.GAPS_FILE).write_text(text, encoding="utf-8")
+            return git.commit_all(root, "Change the list")
+
+        first = commit_list(listed("42"))
+
+        def changed(parent: str, text: str) -> tuple[str, str, tuple[str, ...]]:
+            """Commit another text of the list, and return the commit, the refusal and the lines of the landing."""
+            commit = commit_list(text)
+            try:
+                return commit, "", land.owner_rows(root, parent, commit)
+            except land.LandError as problem:
+                return commit, str(problem), ()
+
+        _, refusal, lines = changed(first, listed("30"))
+        expect("a harder target lands with no line", not refusal and lines == ())
+        _, refusal, _ = changed(first, listed("60"))
+        expect(
+            "an easier target with no words is refused, and the refusal names the gap",
+            "the known gap work gets weaker, because its best value is easier to reach" in refusal,
+        )
+        _, refusal, _ = changed(first, "format 1\n")
+        expect("a removed row that is not level is refused", "its real value is not level with the best one" in refusal)
+        _, refusal, _ = changed(first, "damaged\n")
+        expect("a list that does not read is refused", bool(refusal))
+        easier, refusal, lines = changed(first, listed("60", f" | {words}"))
+        expect(
+            "an easier target with new words lands, and its line shows them",
+            not refusal
+            and lines
+            == (f"RAISED BY THE OWNER {gaps.GAPS_FILE}: work, because its best value is easier to reach: {words}",),
+        )
+        back, _, _ = changed(easier, listed("42"))
+        _, refusal, _ = changed(back, listed("60", f" | {words}"))
+        expect("words that the history holds allow nothing", "the base holds these words already" in refusal)
+
+
 def owner_row_cases(expect: testing.Expect) -> None:
     """Hold the rows of the owner: a hand edit is refused with no run of the gate, and each raise shows its words."""
     gate_reason, words = cell_budgets.MEASURED_REASON, "the owner, 2026-12-24: one page more for a table"
@@ -5573,6 +5627,7 @@ def main(argv: list[str]) -> int:
             record_cases,
             admitted_cases,
             owner_row_cases,
+            gap_row_cases,
             copied_words_cases,
             fold_comparison_cases,
             damaged_ledger_cases,

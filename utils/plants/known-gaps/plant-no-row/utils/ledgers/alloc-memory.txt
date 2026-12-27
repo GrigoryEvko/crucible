@@ -1,0 +1,4 @@
+# The ledger of the cell of a plant.
+format 1
+rule alloc-memory
+- | memory.held-10s | 262594560 | phase-work/1KiB/256MiB/8t | the measure of the landing gate

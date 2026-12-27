@@ -1,0 +1,3 @@
+# No rule of the cells judges the kind of a planned cell, so the cell never gets a row of it.
+format 1
+gap planned-cell planned=phase-work/1KiB/256MiB/8t kind=memory.held-9s unit=MiB ours=250@0123456789ab best=42 state=open | 8 threads free all and go on | jemalloc, 5.3.0, preset options, 2026-12-25

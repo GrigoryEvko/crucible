@@ -1,0 +1,3 @@
+# The tree does not have the bench of the row, so nothing measures the gap again.
+format 1
+gap rate bench=bench_gone unit=M-items/s ours=650@0123456789ab best=700 better=larger state=open | one channel between two cores | another queue, 1.0, two cores of one L3 group, 2026-12-25

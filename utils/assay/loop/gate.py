@@ -839,7 +839,8 @@ Write of the cells
     into the commit with the falls, and the verdict gives a line with the count
     of the added and the lowered rows (Verdict.lowered).  A write that fails
     gives a line with its log and writes no row.  It refuses nothing, because
-    the tests of the round judged the cells.
+    the tests of the round judged the cells.  A new or a lower row of a cell of
+    a known gap gives the lines of that gap in the output (assay.loop.gaps).
 
 Run of the base
     A candidate with a focus is the commit of a run of the base (the run of
@@ -1015,6 +1016,7 @@ from assay.loop import (
     tiers,
 )
 from assay.loop import cells as cell_command
+from assay.loop import gaps as gap_list
 from assay.loop import history as loop_history
 from assay.loop import inputs as guard_inputs
 from assay.readers import cmake as cmake_reader
@@ -4081,10 +4083,12 @@ class Step:
     def write_cell_suite(self, build: Path, cell_suite: cell_record.Suite) -> list[str]:
         """Write the rows of the rules of one suite from its record in a build, and give a line for each changed ledger.
 
-        When each write ends well, the gate keeps the record for later programs.
+        When each write ends well, the gate keeps the record for later programs.  Each known gap of a changed row gives its
+        lines in the output.
         """
         tree = self.gate.tree
         lines: list[str] = []
+        moved: set[tuple[str, str]] = set()
         is_good = True
         with self.leased() as share:
             for rule in cell_suite.rules:
@@ -4098,8 +4102,11 @@ class Step:
                     continue
                 after = ledger_values(path.read_text(encoding="utf-8")) if path.is_file() else {}
                 lowered = sum(1 for key, value in before.items() if after.get(key, value) != value)
+                moved |= {key[1:] for key, value in after.items() if before.get(key) != value}
                 if after != before:
                     lines.append(f"{rule}: {len(after) - len(before)} new rows and {lowered} lower rows")
+        for line in gap_list.moved_lines(tree, moved):
+            self.say(f"loop land: a known gap moved: {line}")
         try:
             unkept = "no record of the cells is kept, because a write of their rows failed"
             if is_good:

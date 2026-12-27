@@ -6495,7 +6495,7 @@ set_tests_properties(assay_guard_engines_elf_test_codegen_shapes PROPERTIES PROC
 foreach(_assay_test core.test_rows core.test_registry core.test_ledger core.test_git
         core.test_paths core.test_testing core.test_record core.test_cost_store core.test_value core.test_budget
         core.test_configuration core.test_cache_root
-        core.test_jobserver core.test_digests core.test_scratch core.test_meter core.test_cells
+        core.test_jobserver core.test_digests core.test_scratch core.test_meter core.test_cells core.test_gaps
         guard.engines.buildsys.test_runner
         guard.engines.buildsys.test_planted guard.engines.buildsys.test_held guard.engines.buildsys.test_cost_totals
         guard.engines.buildsys.test_reconfigure_noop guard.engines.buildsys.test_configure_inputs

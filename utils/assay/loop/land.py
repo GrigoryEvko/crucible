@@ -835,6 +835,11 @@ Rows of the owner
     gate gives (fold_checked()).  The gate only adds and lowers rows.  A run
     whose fold does something else is a red run, and main does not move.
 
+    The composition also compares the list of the known gaps (gap_rows()).  A
+    change that makes the list weaker needs new words of the owner in its row,
+    and it shows the row in the same way (assay.core.gaps, the change of a
+    row).  No words remove a row that is not level: the owner drops it first.
+
     Each ledger of a request is a plain file, and each row has its form.  When
     the ledger of the base is damaged, the request that repairs it composes
     with no comparison.  Its lines start with NOT COMPARED WITH THE BASE, and
@@ -898,7 +903,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path, PurePosixPath
 
-from assay.core import cache, git, paths, proc, ruletable
+from assay.core import cache, gaps, git, paths, proc, ruletable
 from assay.core import ledger as rule_ledger
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
@@ -2137,7 +2142,8 @@ def repair_lines(repository: Path, parent: str, commit: str, rule_id: str, probl
 
 
 def has_held_words(repository: Path, base: str, words: str) -> bool:
-    """Tell if a ledger of the cells held some words of the owner in the history of a commit.
+    """Tell if a ledger of the cells or the list of the known gaps held some words of the owner in the history of a
+    commit.
 
     The search reads the text of the words as a cell of a row holds it.  It also finds words that are a part of longer
     ones.  Complexity: linear in the commits of the history, about 3 s for 10,000 commits.
@@ -2145,14 +2151,55 @@ def has_held_words(repository: Path, base: str, words: str) -> bool:
     Raises:
         git.GitError: If git cannot read the history
     """
-    files = [rule_ledger.shown_path(rule_id) for rule_id in sorted(cell_budgets.RULES)]
+    files = [*(rule_ledger.shown_path(rule_id) for rule_id in sorted(cell_budgets.RULES)), gaps.GAPS_FILE]
     options = ("-1", "--format=%H", "--full-history", "--no-textconv", "--no-ext-diff")
     search = f"-S{rows_grammar.escape(words)}"
     return bool(git.run(repository, "log", *options, search, base, "--", *files).strip())
 
 
+def gaps_of(repository: Path, revision: str) -> dict[str, gaps.Gap]:
+    """Return the known gaps of a commit, or none when the commit has no list.
+
+    Raises:
+        ValueError: If the list is not UTF-8 or does not read
+        git.GitError: If git cannot read the commit
+    """
+    data = git.show(repository, revision, gaps.GAPS_FILE)
+    return {} if data is None else gaps.parse(rows_grammar.decode(data, gaps.GAPS_FILE))
+
+
+def gap_rows(repository: Path, parent: str, commit: str) -> tuple[list[cell_budgets.OwnerRow], list[str]]:
+    """Return the line and the words of each known gap that a commit makes weaker (the rows of the owner).
+
+    The second list has one line when the list of the parent does not read, because no comparison is then possible.
+
+    Raises:
+        LandError: If the list of the commit does not read, or a weaker row has no new words of the owner
+        git.GitError: If git cannot read a commit
+    """
+    try:
+        after = gaps_of(repository, commit)
+    except ValueError as problem:
+        raise LandError(str(problem)) from None
+    try:
+        before = gaps_of(repository, parent)
+    except ValueError as problem:
+        return [], [f"{cell_budgets.NOT_COMPARED} {gaps.GAPS_FILE}: the list of the base is damaged ({problem})"]
+    found: list[cell_budgets.OwnerRow] = []
+    for name, reason, words in gaps.weakened(before, after):
+        if not words:
+            raise LandError(
+                f"the known gap {name} gets weaker, because {reason}.  Keep the row until our real value is level with the "
+                f"best one, or give new words of the owner in its third cell"
+            )
+        line = f"{cell_budgets.OWNER_MARK} {gaps.GAPS_FILE}: {name}, because {reason}: {words}"
+        found.append(cell_budgets.OwnerRow(line, words))
+    return found, []
+
+
 def owner_rows(repository: Path, parent: str, commit: str) -> tuple[str, ...]:
-    """Return the line of each row of a cell that a commit raises or removes (the rows of the owner).
+    """Return the line of each row of a cell or of a known gap that a commit raises, removes or makes weaker (the rows of
+    the owner).
 
     A damaged ledger of the parent gives the lines of its repair (repair_lines()).  Complexity: O(r log r) for the r rows
     of the ledgers, and one search of the history for the words of the raises.
@@ -2161,8 +2208,7 @@ def owner_rows(repository: Path, parent: str, commit: str) -> tuple[str, ...]:
         LandError: If a ledger of the commit does not read, or it lets more pass with no new words of the owner
         git.GitError: If git cannot read a commit
     """
-    found: list[cell_budgets.OwnerRow] = []
-    repairs: list[str] = []
+    found, repairs = gap_rows(repository, parent, commit)
     for rule_id in sorted(cell_budgets.RULES):
         try:
             after = cell_ledger(repository, commit, rule_id)
