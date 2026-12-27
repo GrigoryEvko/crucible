@@ -7,6 +7,11 @@
 //   mint_host_chunk_purger(ctx, decay)
 //                    the purger of the host in a Box, or no value while
 //                    another purger of the host lives
+//   with_host_chunk_purger(ctx, body)
+//                    runs body with the purger in the frame of the call, or
+//                    is false while another purger of the host lives
+//   purger.step(ctx) one bounded step of the purge, for a caller that keeps
+//                    the period itself
 //   purger.purge(ctx, now)
 //                    one bounded step of the purge of the host source when
 //                    the decay time passed or a generation is carried, and
@@ -75,6 +80,7 @@
 #include <fixy/atoms/Syscall.h>
 #include <fixy/os/ClockSource.h>
 #include <fixy/os/GrantKey.h>
+#include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/Transfer.h>
 #include <foundation/alloc/Purge.h>
@@ -117,6 +123,10 @@ concept CtxMintsChunkPurger =
     CtxPurgesChunks<Ctx> && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Alloc>;
 
 class HostChunkPurger;
+
+// A body of with_host_chunk_purger, which borrows the purger for its call.
+template <class Body>
+concept PurgerBody = ::foundation::linear::LentNothrowCall<Body const&, HostChunkPurger&>;
 
 }  // namespace fixy::pages
 
@@ -168,6 +178,15 @@ public:
         return purge_at_(now);
     }
 
+    // One step of the purge of the host source, with no look at the period.  The
+    // caller lets a decay time pass after each step that flips.  Complexity: one
+    // bounded step.
+    template <class Ctx>
+        requires CtxPurgesChunks<Ctx>
+    [[nodiscard]] ::foundation::alloc::PurgeStep step(Ctx const& /*ctx*/) noexcept {
+        return ::foundation::alloc::HostChunkPurgeDoor::purge_();
+    }
+
     // The time from now to the next step that purge takes (decay): zero
     // before the first call, which starts the period, while a generation is
     // carried, and when the decay time passed.  Else the rest of the decay
@@ -191,6 +210,10 @@ private:
         requires CtxMintsChunkPurger<Ctx>
     friend ::foundation::core::Option<::foundation::core::Box<HostChunkPurger>>
     mint_host_chunk_purger(Ctx const& ctx, ::foundation::os::Nanoseconds decay) noexcept;
+
+    template <class Ctx, class Body>
+        requires CtxPurgesChunks<Ctx> && PurgerBody<Body>
+    friend bool with_host_chunk_purger(Ctx const& ctx, Body const& body) noexcept;
 
     HostChunkPurger(::foundation::permissions::SingletonClaim<HostChunkPurgerTag>&& claim,
                     ::foundation::os::Nanoseconds decay) noexcept
@@ -231,6 +254,18 @@ mint_host_chunk_purger(Ctx const& ctx, ::foundation::os::Nanoseconds decay) noex
             return HostChunkPurger{static_cast<::foundation::permissions::SingletonClaim<HostChunkPurgerTag>&&>(claim),
                                    decay};
         }));
+}
+
+// Runs body with the purger of the host in the frame of the call, so it takes no block (one
+// purger).  False with no call of body while another purger of the host lives.
+template <class Ctx, class Body>
+    requires CtxPurgesChunks<Ctx> && PurgerBody<Body>
+[[nodiscard]] bool with_host_chunk_purger(Ctx const& /*ctx*/, Body const& body) noexcept {
+    CRUCIBLE_LET_ELSE(claim, ::foundation::permissions::mint_singleton_claim<HostChunkPurgerTag>(), false);
+    HostChunkPurger purger{static_cast<::foundation::permissions::SingletonClaim<HostChunkPurgerTag>&&>(claim),
+                           kHostChunkDecay};
+    ::foundation::linear::call_lent(body, purger);
+    return true;
 }
 
 }  // namespace fixy::pages

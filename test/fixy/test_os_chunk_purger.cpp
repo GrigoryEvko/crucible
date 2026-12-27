@@ -25,6 +25,8 @@
 //     steps of a full bound each, with no wait between them, up to its flip.
 //   - The free spans of the process and the chunks flip in one step, also when the
 //     spans take more steps than the chunks.
+//   - The purger in the frame of a call takes a step with no look at the
+//     period.  The call does nothing while another purger lives.
 //
 // The readings come from a reader of CLOCK_MONOTONIC.  Each check reads
 // only whether a purge ran, so no check waits for the clock.
@@ -325,6 +327,25 @@ void spans_and_chunks_flip_together(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, chunks.census.purged_spans.raw() == 0 && chunks.census.purged_chunks.raw() >= 1);
     pass(test, "  spans_and_chunks_flip_together: PASSED\n");
 }
+
+// The purger in the frame of a call takes a step with no look at the period, and its claim ends with the call.
+void purger_in_a_frame_takes_a_step(TestRunnerCtx const& test) {
+    ::foundation::heap::RootTesting::release_host_chunks(::foundation::effects::testing::test(), 1);
+    std::size_t purged_chunks = 0;
+    std::uint32_t flips = 0;
+    auto const take_step = [&test, &purged_chunks, &flips](pages::HostChunkPurger& purger) noexcept {
+        CRUCIBLE_TEST_ASSERT(test, pages::mint_host_chunk_purger(test, kNoDecay).is_none());
+        ::foundation::alloc::PurgeStep const step = purger.step(test);
+        purged_chunks += step.census.purged_chunks.raw();
+        if (step.progress == ::foundation::alloc::PurgeProgress::flipped) ++flips;
+    };
+    while (flips < 2)
+        CRUCIBLE_TEST_ASSERT(test, pages::with_host_chunk_purger(test, take_step));
+    CRUCIBLE_TEST_ASSERT(test, purged_chunks >= 1);
+    ::fixy::Box<pages::HostChunkPurger> const other = mint_or_end(test, kNoDecay);
+    CRUCIBLE_TEST_ASSERT(test, !pages::with_host_chunk_purger(test, take_step) && flips == 2);
+    pass(test, "  purger_in_a_frame_takes_a_step: PASSED\n");
+}
 }  // namespace
 
 int main() {
@@ -346,6 +367,7 @@ int main() {
     next_step_waits_out_the_decay(test);
     long_generation_carries_its_steps(test);
     spans_and_chunks_flip_together(test);
+    purger_in_a_frame_takes_a_step(test);
     pass(test, "test_os_chunk_purger: PASSED\n");
     return 0;
 }
