@@ -221,5 +221,9 @@ int main() {
     // Each door of these rings takes its lines, in the smallest rings that do so.
     test_no_store_goes_behind_the_tail<Stream<Wide<3>, 1536>>();
     test_no_store_goes_behind_the_tail<Stream<std::uint64_t, 4096>>();
+    // The visits of these rings hold their body three times and ask for a line ahead.  The first
+    // ring is the smallest one that asks, and the second one also takes its lines.
+    test_on_one_thread<Stream<std::uint64_t, 140>>();
+    test_on_one_thread<Stream<std::uint64_t, 4096>>();
     return 0;
 }

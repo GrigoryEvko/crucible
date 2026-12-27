@@ -38,7 +38,7 @@
 //   In a larger ring of 8-byte items the StreamRing still wins each row of single pops, and it
 //   loses rows of visits and of batches.  Two cores of one L3 group of an EPYC 9754 gave, in M
 //   items/s for a StreamRing against an SpscRing:
-//     - 2048 cells: 650 against 200 with single pops, and 754 against 970 with visits of pushes
+//     - 2048 cells: 650 against 200 with single pops, and 780 against 940 with visits of pushes
 //       of 64.
 //     - 4096 cells: 240 against 87 with single pops, 467 against 426 with pushes of 16, and
 //       358 against 396 with batches of 16.

@@ -5,9 +5,8 @@
 // one such call, so the count tells how often the code of the visit holds its body.
 //
 // visit_taken_wide and visit_taken_counted visit a ring whose consumer takes the lines that it
-// read.  visit_left_wide and visit_left_counted visit a ring of the same items that takes none,
-// so they are the measure.  A take that stands in an arm of its own with a second body adds a
-// call to the first two.
+// read.  visit_left_counted visits a ring of 8-byte items that takes none.  Each of the three has
+// three calls.  A step that stands in an arm of its own with one more body adds a call.
 //
 // Each probe takes the ring and the position by reference, so the optimizer cannot fold their
 // loads into the code.  Each probe is [[gnu::used]] and [[gnu::noinline]], so the compiler emits
@@ -39,11 +38,10 @@ struct WideItem final {
 };
 
 using TakenWide = ::fixy::concurrent::StreamRing<WideItem, 4096, VisitOwner>;
-using LeftWide = ::fixy::concurrent::StreamRing<WideItem, 1024, VisitOwner>;
 using TakenCounted = ::fixy::concurrent::StreamRing<std::uint64_t, 4096, VisitOwner>;
 using LeftCounted = ::fixy::concurrent::StreamRing<std::uint64_t, 1024, VisitOwner>;
-static_assert(TakenWide::is_visited_line_taken && !LeftWide::is_visited_line_taken);
-static_assert(TakenCounted::is_visited_line_taken && !LeftCounted::is_visited_line_taken);
+static_assert(TakenWide::is_visited_line_taken && TakenCounted::is_visited_line_taken);
+static_assert(!LeftCounted::is_visited_line_taken);
 
 // The body of each visit.  noipa keeps it out of its caller, so each copy of the body is a call.
 template <class T>
@@ -59,10 +57,6 @@ template <class Ring>
 
 [[gnu::used, gnu::noinline]] static std::size_t visit_taken_wide(TakenWide& ring,
                                                                  TakenWide::ConsumerPosition& own) noexcept {
-    return visit_once(ring, own);
-}
-[[gnu::used, gnu::noinline]] static std::size_t visit_left_wide(LeftWide& ring,
-                                                                LeftWide::ConsumerPosition& own) noexcept {
     return visit_once(ring, own);
 }
 [[gnu::used, gnu::noinline]] static std::size_t visit_taken_counted(TakenCounted& ring,

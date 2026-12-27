@@ -174,6 +174,13 @@ public:
             });
         CRUCIBLE_TEST_ASSERT(kTest, is_right && seen == taken_ + count);
         CRUCIBLE_TEST_ASSERT(kTest, count <= Ring::visit_bound && (count == 0) == (waiting() == 0));
+        // With a count in each line, a visit lends each item that waits, up to the end of its last
+        // line.  With one count for all lines, it lends what its copy of that count shows.
+        if constexpr (Ring::count_place == CountPlace::in_the_line) {
+            bool const is_at_line_end = Ring::visit_bound % Ring::line_items == 0;
+            std::uint64_t const bound = Ring::visit_bound - (is_at_line_end ? taken_ % Ring::line_items : 0);
+            CRUCIBLE_TEST_ASSERT(kTest, count == ::fixy::min(waiting(), bound));
+        }
         taken_ = seen;
     }
 

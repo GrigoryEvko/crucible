@@ -92,10 +92,9 @@ if(CMAKE_BUILD_TYPE MATCHES "Release")
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_spsc_pop.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
 
   # The body of a visit in place of a stream ring.  visit_bodies.cpp visits two
-  # rings whose consumer takes the lines that it read, and two rings of the same
-  # items that take none.  The check compiles it with its own command, and it
-  # refuses a visit that takes its lines and holds its body more often than the
-  # other one (test/shape/check_visit_bodies.py).
+  # rings whose consumer takes the lines that it read, and one ring that takes
+  # none.  The check compiles it with its own command, and it refuses a visit
+  # that does not hold its body three times (test/shape/check_visit_bodies.py).
   crucible_script_test(NAME stream_visit_bodies
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_visit_bodies.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
 
