@@ -1367,6 +1367,9 @@ class _PinWalk:
                 self._keep_library_tables(function, codes)
                 for value in (*(function.__defaults__ or ()), *(function.__kwdefaults__ or {}).values()):
                     self._follow(value, function.__code__, f"a default of {function.__qualname__}")
+                if function.__kwdefaults__:
+                    # The function watcher sees another dict, and no change in this one.
+                    self._watch(function.__kwdefaults__, f"the keyword defaults of {function.__qualname__}")
                 self._hold_lazily(function, function.__qualname__)
             self._follow_cells(function, is_library)
             function = getattr(function, "__wrapped__", None)

@@ -639,6 +639,8 @@ class ReplayOutcome(enum.IntEnum):
     # An op of the region has a tensor that no record names: more tensors than a record holds, or an argument that can
     # hold a tensor, such as a storage.
     HIDDEN_TENSOR = 17
+    # Python gives no event for a change of a class that the forward reads.
+    SILENT_TYPE = 18
 
 
 class ForwardMark(enum.IntEnum):
@@ -693,7 +695,8 @@ class PrepareResult(NamedTuple):
         refused_op: The name of the op that an outcome of REFUSED_OP_REASONS
             refuses, such as "aten::_local_scalar_dense", or None for each
             other outcome and for an op with no name
-        op_index: The index of the refused op in the region, or 0
+        op_index: The index of the refused op in the region, or of the class in
+            the types of the pins for SILENT_TYPE, or 0
         can_draw: True for a plan with an op that can draw random numbers, such
             as an attention with a dropout of 0
         plan: The plan of the replay module, or None for an outcome other than
@@ -3832,6 +3835,11 @@ class CrucibleNative:
                 name = prepared.refused_op or "an op with a tensor that the record cannot describe"
                 refuse(Refusal(f"{name} {REFUSED_OP_REASONS[outcome]} ({outcome.name})",
                                trace.place_of_op(prepared.op_index)))
+            elif outcome == ReplayOutcome.SILENT_TYPE:
+                silent = pins.types[prepared.op_index]
+                refuse(Refusal(f"Python gives no event for a change of the class {silent.__qualname__}, because the "
+                               f"program wrote it too often or because its metaclass has an own mro(), so keep a "
+                               f"counter in a global of a module and not in the class", None))
             elif outcome == ReplayOutcome.NO_PLACE:
                 if has_collected[0]:
                     refuse(Refusal(f"the process holds 256 plans of other wrapped models, {MODELS_ARE_FULL}",

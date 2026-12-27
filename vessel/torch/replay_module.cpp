@@ -24,7 +24,8 @@
 //       cell, and objects is a flat tuple of an object, its class and its
 //       __dict__ for each object.  A replay compares the count of each set of
 //       sets too.  A prepare whose references do not hold any more gives STALE
-//       and builds no plan.
+//       and builds no plan.  The outcome SILENT_TYPE names a type whose changes
+//       give no event, with its place in the tuple types as the third item.
 //       The second item is the name of the refused op of the outcomes
 //       ARGUMENT_KIND, HOST_READ, MUTATES_INPUT, RANDOM, DYNAMIC_SHAPE and
 //       HIDDEN_TENSOR, and the third one is the index of this op in the region.
@@ -459,14 +460,31 @@ template <class Holds>
         .handle_status = CRUCIBLE_HANDLE_LIVE, .outcome = CRUCIBLE_REPLAY_KERNEL_ERROR, .refused_op = {}};
 }
 
+// The status of a prepare that finds a type whose changes give no event, at a
+// place of the pinned types.  The caller found the type, so the place is there.
+[[nodiscard]] constexpr crucible::vessel::replay::ReplayStatus
+silent_type_status(::fixy::Option<std::ptrdiff_t> place) {
+    const uint32_t index =
+        ::fixy::narrow<uint32_t>(std::move(place).expect("a type with no event")).expect("a place of the pinned types");
+    return crucible::vessel::replay::ReplayStatus{.outcome = CRUCIBLE_REPLAY_SILENT_TYPE,
+                                                  .refused_op = {.index = index}};
+}
+
+// The first place below count for which is_found gives true, or none.  The walk
+// stops there.  Linear in count.
+template <class IsFound>
+[[nodiscard]] constexpr ::fixy::Option<std::ptrdiff_t> first_place(std::ptrdiff_t count, IsFound&& is_found) {
+    for (std::ptrdiff_t place = 0; place < count; ++place) {
+        if (is_found(place)) return ::fixy::some(place);
+    }
+    return ::fixy::none;
+}
+
 // True when holds gives true for each place below count.  The walk stops at the
 // first false.  Linear in count.
 template <class Holds>
 [[nodiscard]] constexpr bool holds_each(std::ptrdiff_t count, Holds&& holds) {
-    for (std::ptrdiff_t place = 0; place < count; ++place) {
-        if (!holds(place)) return false;
-    }
-    return true;
+    return first_place(count, [&](std::ptrdiff_t place) { return !holds(place); }).is_none();
 }
 
 // True when holds gives true for each entry of an array.  The walk stops at the
@@ -635,11 +653,18 @@ CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::core::Immortal<std::vector<
     return item_of(pinned, place_of(part));
 }
 
+// The place of the first item of the tuple for which is_item holds, or none.
+// Linear in the tuple.
+template <class IsItem>
+[[nodiscard]] static ::fixy::Option<std::ptrdiff_t> place_of_item(PyObject* tuple, IsItem&& is_item) {
+    return first_place(PyTuple_GET_SIZE(tuple), [&](std::ptrdiff_t place) { return is_item(item_of(tuple, place)); });
+}
+
 // True when is_item holds for an item of the tuple.  The walk stops at the
 // first such item.  Linear in the tuple.
 template <class IsItem>
 [[nodiscard]] static bool has_item(PyObject* tuple, IsItem&& is_item) {
-    return !holds_each(PyTuple_GET_SIZE(tuple), [&](std::ptrdiff_t place) { return !is_item(item_of(tuple, place)); });
+    return place_of_item(tuple, is_item).is_some();
 }
 
 // Body on each item of the tuple, in order.  Linear in the tuple.
@@ -789,12 +814,15 @@ static int on_dict_event(PyDict_WatchEvent /*event*/, PyObject* dict, PyObject* 
 // The callback of the type watcher: a change of a watched type, such as the
 // set of a class attribute or a change of its bases, makes each plan stale that
 // watches the type.  CPython calls a type watcher only while the type has a
-// valid version tag, and a change clears the tag.  PyType_Watch gives the
-// type a tag, and each prepare watches each type of its plan again, so each
-// plan starts with a tag on each type.  A change makes each plan of the type
-// stale, so the next event that matters comes after the next prepare.  CPython
-// gives a type a bounded count of tags, and a type past it gets no tag and no
-// event: only the sampled follow sees a change of such a type.
+// valid version tag.  A change of the type, or of a type in the order of its
+// bases, calls the watcher first and then clears the tag.  PyType_Watch gives
+// the type a tag, and each prepare watches each type of its plan again.  A
+// prepare gives no plan when a type has no tag then (is_silent_type).
+//
+// So no change stays without an event.  A plan starts with a tag on each type.
+// The change that clears a tag ends the plan first, also when the tag was the
+// last one that CPython gives to the type.  The next prepare then finds a type
+// with no tag.
 static int on_type_event(PyTypeObject* type) {
     note_change(&type->ob_base.ob_base, nullptr);
     return 0;
@@ -1030,6 +1058,15 @@ static PyObject* refused_prepare_of(PyObject* plan, crucible::vessel::replay::Re
         && PyFrozenSet_Check(item_of(item, 1));
 }
 
+// True for a type whose changes give no event, because CPython gives it no
+// version tag.  A type gets a bounded count of tags in its life, 1000 in
+// CPython 3.14, and a change after a read takes one.  A type whose metaclass has
+// an mro() of its own gets none.  A type gets a tag only when each type in the
+// order of its bases has one.
+[[nodiscard]] static bool is_silent_type(PyObject* type) {
+    return PyUnstable_Type_AssignVersionTag(_PyType_CAST(type)) == 0;
+}
+
 // Watches each dict, each globals dict and each type of the pinned state, or
 // returns false with a Python error.  Linear in them.
 [[nodiscard]] static bool watch_pinned(PyObject* pinned) {
@@ -1132,6 +1169,9 @@ static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t
         Py_DECREF(plan);
         return nullptr;
     }
+    PyObject* const types = part_of(args[1], PinnedPart::types);
+    if (has_item(types, is_silent_type))
+        return refused_prepare_of(plan, silent_type_status(place_of_item(types, is_silent_type)));
     return prepare_result(status, plan);
 }
 
@@ -1267,21 +1307,22 @@ static PyObject* counts(PyObject* /*module*/, PyObject* const* /*args*/, Py_ssiz
                          static_cast<unsigned long long>(plan_table.used_places()));
 }
 
-// Ends the arm of an eager forward: ends the watch of the outputs, unwatches
-// each armed dict that no plan watches, and gives the dict and the key of the
-// first write, each a new reference, through dict and key, or null for both.
-static void end_arm(PyObject*& dict, PyObject*& key) {
+// Ends the arm of an eager forward: ends the watch of the outputs, and unwatches
+// each armed dict that no plan watches.  Gives the tuple (dict, key) of the first
+// write, a new reference, or null for none.  No error of Python stays set.
+static PyObject* end_arm() {
     state.armed_outputs.end();
-    PyObject* const dicts = state.armed_dicts;
-    dict = state.written_dict;
-    key = state.written_key;
-    state.armed_dicts = nullptr;
-    state.written_dict = nullptr;
-    state.written_key = nullptr;
-    if (dicts == nullptr) return;
-    for_each_item(dicts, unwatch_dict);
+    PyObject* written = nullptr;
+    if (state.written_dict != nullptr) {
+        written = PyTuple_Pack(2, state.written_dict, state.written_key);
+        Py_DECREF(std::exchange(state.written_dict, nullptr));
+        Py_DECREF(std::exchange(state.written_key, nullptr));
+    }
+    PyObject* const dicts = std::exchange(state.armed_dicts, nullptr);
+    if (dicts != nullptr) for_each_item(dicts, unwatch_dict);
     PyErr_Clear();
-    Py_DECREF(dicts);
+    Py_XDECREF(dicts);
+    return written;
 }
 
 // arm(handle, dicts) -> None: watches the outputs of the ops of the Vigil of
@@ -1299,13 +1340,8 @@ static PyObject* arm(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nar
     if (handle_status != CRUCIBLE_HANDLE_LIVE) return raise_status(handle_status);
     state.armed_dicts = Py_NewRef(args[1]);
     if (has_item(args[1], fails_to_watch)) {
-        PyObject* const error = PyErr_GetRaisedException();
-        PyObject* dict = nullptr;
-        PyObject* key = nullptr;
-        end_arm(dict, key);
-        Py_XDECREF(dict);
-        Py_XDECREF(key);
-        PyErr_SetRaisedException(error);
+        const PendingError program{PyErr_GetRaisedException()};
+        Py_XDECREF(end_arm());
         return nullptr;
     }
     Py_RETURN_NONE;
@@ -1314,14 +1350,8 @@ static PyObject* arm(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nar
 // disarm() -> None | tuple: ends the arm, and gives (dict, key) of the first
 // write to an armed dict during the forward, or None.
 static PyObject* disarm(PyObject* /*module*/, PyObject* const* /*args*/, Py_ssize_t /*nargs*/) {
-    PyObject* dict = nullptr;
-    PyObject* key = nullptr;
-    end_arm(dict, key);
-    if (dict == nullptr) Py_RETURN_NONE;
-    PyObject* const written = PyTuple_Pack(2, dict, key);
-    Py_DECREF(dict);
-    Py_DECREF(key);
-    return written;
+    PyObject* const written = end_arm();
+    return written != nullptr ? written : Py_NewRef(Py_None);
 }
 
 // The free of a module object.  The free of the last live one drops each
@@ -1332,11 +1362,7 @@ static void free_module(void* /*module*/) {
     if (state.live_modules == 0) return;
     --state.live_modules;
     if (state.live_modules != 0) return;
-    PyObject* dict = nullptr;
-    PyObject* key = nullptr;
-    end_arm(dict, key);
-    Py_XDECREF(dict);
-    Py_XDECREF(key);
+    Py_XDECREF(end_arm());
     plan_table.free_every_place(release_watch);
     *watch_rows.get() = {};
     crucible::vessel::replay::drop_all_replays();

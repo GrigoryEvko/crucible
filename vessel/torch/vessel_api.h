@@ -554,7 +554,10 @@ enum {
     // tensors than an entry holds (MAX_INLINE_METAS of entry_slots.h), or an
     // argument that can hold a tensor, such as a storage.  So no replay can
     // give the op each of its tensors.  The prepare gives the op.
-    CRUCIBLE_REPLAY_HIDDEN_TENSOR = 17
+    CRUCIBLE_REPLAY_HIDDEN_TENSOR = 17,
+    // CPython gives no event for a change of a class that the forward reads, so
+    // no watch would end the plan (is_silent_type of replay_module.cpp).
+    CRUCIBLE_REPLAY_SILENT_TYPE = 18
 };
 
 // Extended dispatch with scalar arguments and op flags, with its arguments in
