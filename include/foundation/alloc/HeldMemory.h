@@ -32,8 +32,11 @@
 //   start_ holds the function, or none while the start is silent.  So no word tells of an armed start that
 //   has no function.  Each take past the limit runs the function, until a thread with the turn changes the
 //   limit.
-//   A take calls note_mapped when its chunk or its span is whole and before its heap changes.  The
-//   function takes no block of the allocator.
+//   A take calls note_mapped before its heap changes: for a chunk and for a purged span when it is
+//   whole, and for a fresh span before the map.  So a start in a take of a fresh span takes the
+//   address space of its thread before the span takes its own.
+//   The function takes no block of the allocator, and it waits for no other thread.  This is a rule
+//   of each take: a take never waits with no bound for a thread that gives memory back.
 //
 // Turn
 //   One thread at a time has the turn of the helper, and only that thread changes the start.  The type

@@ -64,6 +64,10 @@
 //   blocked itself, so the new thread calls open_fault_signals.  The object
 //   also leaves 32 and 33 open.  The C library sends these two to each thread
 //   of the process, and setuid waits until each thread ran the handler.
+//   SIGABRT is no signal of a fault, so both functions leave it blocked.  An
+//   abort opens it itself (foundation/os/Abort.h).  A program can block it in
+//   each thread and read it from a signalfd, and one thread with SIGABRT open
+//   would then end the process.
 //
 // This header is in the layer X3_os of utils/rule-table.txt.  The door file
 // is src/fixy/os/Signal.cpp.  It issues each call through the signal door of

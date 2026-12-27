@@ -2530,6 +2530,8 @@ inline constexpr StatedZero kZeros[] = {
      "the one purger of the host source of the process: a pinned owner of a claim in a Box, and it is never a "
      "template argument of a kernel signature"},
     {^^::fixy::pages::MemoryHelperCounts, kPayload},
+    {^^::fixy::pages::MemoryHelperThread,
+     "the state and the thread handles of the memory helper: process state, never a value in a kernel signature"},
     {^^::fixy::net::ForeignSocketRef, kDescriptor},
     {^^::fixy::net::SocketIdentityTag,
      "the tag of the identity of a socket: an incomplete class that an Id names, and never a value"},

@@ -29,10 +29,10 @@
 namespace fixy::pages::detail {
 
 // The calls that this file issues with no context, because a take of the allocator has none: the waits on
-// the two words, their wakes, and the yield of a join.
+// the two words, their wakes, and the read of the policy of a starter.
 using helper_syscall_atoms =
     ::foundation::reflect::Pack<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::futex>,
-                                ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_yield>>;
+                                ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getattr>>;
 
 }  // namespace fixy::pages::detail
 
@@ -65,18 +65,15 @@ constexpr std::uint32_t kIdleFlips = 2;
     return ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex, helper_syscall_atoms>();
 }
 
-// Sleeps while the word holds expected, until a wake or the deadline.
-template <class State>
-WaitEnd sleep_on(StateWord<State> const& word, State expected,
-                 core::Option<Deadline> deadline = core::Option<Deadline>{}) noexcept {
-    return ::fixy::futex::detail::wait_on(futex_key(), word, expected, std::move(deadline))
-        .expect("the kernel lets a thread sleep on a word of the memory helper");
+// Sleeps while the word of the turn holds expected, until a wake.
+void sleep_on_turn(StateWord<HelperTurn> const& word, HelperTurn expected) noexcept {
+    static_cast<void>(::fixy::futex::detail::wait_on(futex_key(), word, expected, core::Option<Deadline>{})
+                          .expect("the kernel lets a thread sleep on the turn of the memory helper"));
 }
 
-template <class State>
-void wake_each(StateWord<State> const& word) noexcept {
+void wake_for_turn(StateWord<HelperTurn> const& word) noexcept {
     static_cast<void>(::fixy::futex::detail::wake_waiters(futex_key(), word, ::fixy::futex::detail::kAllWaiters)
-                          .expect("the kernel wakes the threads that sleep on a word of the memory helper"));
+                          .expect("the kernel wakes the threads that sleep on the turn of the memory helper"));
 }
 
 }  // namespace
@@ -85,7 +82,23 @@ void run_memory_helper_() noexcept;
 
 }  // namespace fixy::pages::detail
 
-// The turn of the memory helper (the words of fixy/os/MemoryHelper.h).  A body gets the proof for its call,
+namespace fixy::pages {
+
+::fixy::futex::WaitEnd
+MemoryHelperThread::sleep_while(::fixy::futex::FutexKey key, MemoryHelperRun expected,
+                                ::foundation::core::Option<::fixy::futex::Deadline> deadline) const noexcept {
+    return ::fixy::futex::detail::wait_on(key, run_, expected, std::move(deadline))
+        .expect("the kernel lets a thread sleep on the state of the memory helper");
+}
+
+void MemoryHelperThread::wake_sleepers(::fixy::futex::FutexKey key) const noexcept {
+    static_cast<void>(::fixy::futex::detail::wake_waiters(key, run_, ::fixy::futex::detail::kAllWaiters)
+                          .expect("the kernel wakes the threads that sleep on the state of the memory helper"));
+}
+
+}  // namespace fixy::pages
+
+// The turn of the memory helper (fixy/os/MemoryHelper.h).  A body gets the proof for its call,
 // and no other code makes one.  The home row of utils/rule-table.txt names this file as the one home of the
 // class.
 class foundation::alloc::MemoryHelperTurn final : ::foundation::NoObject<MemoryHelperTurn> {
@@ -95,11 +108,11 @@ public:
     // Waits for the turn, and runs body with it.
     template <class Body>
     static void run_with(Body const& body) noexcept {
-        ::fixy::futex::StateWord<Turn>& word = ::fixy::pages::detail::memory_helper_cell.turn;
+        ::fixy::futex::StateWord<Turn>& word = word_();
         // A thread that slept marks the word again, because one more thread can sleep.
         if (!word.try_move_acq_rel(Turn::free, Turn::taken)) {
             while (word.exchange_acq_rel(Turn::waited) != Turn::free)
-                static_cast<void>(::fixy::pages::detail::sleep_on(word, Turn::waited));
+                ::fixy::pages::detail::sleep_on_turn(word, Turn::waited);
         }
         body(MemoryHelperTurnProof{});
         give_();
@@ -108,7 +121,7 @@ public:
     // Runs body when no other thread has the turn, and gives false else.
     template <class Body>
     [[nodiscard]] static bool try_run_with(Body const& body) noexcept {
-        if (!::fixy::pages::detail::memory_helper_cell.turn.try_move_acq_rel(Turn::free, Turn::taken)) return false;
+        if (!word_().try_move_acq_rel(Turn::free, Turn::taken)) return false;
         body(MemoryHelperTurnProof{});
         give_();
         return true;
@@ -120,9 +133,13 @@ public:
     }
 
 private:
+    [[nodiscard]] static ::fixy::futex::StateWord<Turn>& word_() noexcept {
+        return ::fixy::pages::detail::memory_helper_cell.turn.word_;
+    }
+
     static void give_() noexcept {
-        ::fixy::futex::StateWord<Turn>& word = ::fixy::pages::detail::memory_helper_cell.turn;
-        if (word.exchange_acq_rel(Turn::free) == Turn::waited) ::fixy::pages::detail::wake_each(word);
+        ::fixy::futex::StateWord<Turn>& word = word_();
+        if (word.exchange_acq_rel(Turn::free) == Turn::waited) ::fixy::pages::detail::wake_for_turn(word);
     }
 };
 
@@ -132,19 +149,33 @@ namespace {
 
 // ── The side of the thread with the turn ───────────────────────────────
 
-// Waits until the kernel ended the thread that wrote ended, and joins it.  That thread waits for nothing
-// after its last look, which takes no turn while this thread has it.  So the wait takes some microseconds, and
-// a yield lets an ordinary thread on the same CPU run.
-void join_ended_helper(MemoryHelperTurnProof const& turn) noexcept {
-    MemoryHelperCell& cell = memory_helper_cell;
-    for (;;) {
-        int const code = ::fixy::thread::detail::try_join_thread(MemoryHelperTurn::thread_key(turn), cell.handle);
-        if (code == 0) break;
-        CRUCIBLE_FATAL_INVARIANT(os::error_of_code(code) == os::Errno::ebusy);
-        ::fixy::sched::detail::sched_yield_sys(
-            ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_yield, helper_syscall_atoms>());
-    }
-    cell.run.store_release(HelperRun::none);
+// One try of the join of a thread that wrote ended, and true for no thread.  The caller drops the handle of a
+// thread that it joined.  Such a thread waits for nothing after its last look, so its exit needs only a CPU.
+[[nodiscard]] bool try_join(MemoryHelperTurnProof const& turn, MemoryHelperThread::Handle handle) noexcept {
+    return handle.match(
+        [&turn](std::uint64_t ended) noexcept {
+            int const code = ::fixy::thread::detail::try_join_thread(MemoryHelperTurn::thread_key(turn), ended);
+            CRUCIBLE_FATAL_INVARIANT(code == 0 || os::error_of_code(code) == os::Errno::ebusy);
+            return code == 0;
+        },
+        []() noexcept { return true; });
+}
+
+// The sleep between two tries of a join.  The exit of a thread takes some microseconds on a free CPU.  A sleep
+// gives that thread the CPU, also when the thread that waits has a real-time policy.
+constexpr std::uint64_t kJoinSleep = 50000;
+
+// Sleeps for kJoinSleep, or until the state changes.
+void sleep_before_next_join(eff::cap::Nondet nondet) noexcept {
+    MemoryHelperThread const& thread = memory_helper_cell.thread;
+    MemoryHelperRun const seen = thread.run();
+    Deadline::from_now(nondet, kJoinSleep)
+        .match(
+            [&thread, seen](Deadline end) noexcept {
+                static_cast<void>(thread.sleep_while(futex_key(), seen, core::Option<Deadline>::some(std::move(end))));
+            },
+            // With no clock, the thread asks again at once.
+            []() noexcept { CRUCIBLE_SPIN_PAUSE; });
 }
 
 void* run_on_helper_thread(void* /*argument*/) noexcept {
@@ -152,23 +183,31 @@ void* run_on_helper_thread(void* /*argument*/) noexcept {
     return nullptr;
 }
 
-// Starts the thread of the helper and writes its handle.  False when the host refuses it.
-[[nodiscard]] bool start_thread_of_helper(MemoryHelperTurnProof const& turn, std::uint64_t& handle) noexcept {
+// The policy of a helper that the calling thread starts, or none when the kernel does not tell the one of the
+// caller.
+[[nodiscard]] core::Option<::fixy::thread::StartPolicy> policy_of_helper() noexcept {
+    return ::fixy::sched::detail::sched_getattr_sys(
+               ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_getattr, helper_syscall_atoms>())
+        .ok()
+        .map(
+            [](os::KernelSchedAttr attributes) noexcept { return ::fixy::thread::start_policy_of(attributes.policy); });
+}
+
+// Starts the thread of the helper, and gives its handle, or none when the host refuses the start.
+[[nodiscard]] MemoryHelperThread::Handle start_thread_of_helper(MemoryHelperTurnProof const& turn) noexcept {
+    core::Option<::fixy::thread::StartPolicy> found = policy_of_helper();
     // The new thread inherits the mask.
     ::fixy::signal::HeldSignals const signals = ::fixy::signal::HeldSignals::hold_on_calling_thread();
-    if (!signals.are_held()) return false;
+    if (found.is_none() || !signals.are_held()) return core::none;
+    ::fixy::thread::StartPolicy const policy = std::move(found).expect("the test above found the policy");
+    std::uint64_t handle = 0;
     auto start_one = [&handle](::fixy::thread::detail::StartAttributes& attributes) noexcept -> int {
         return ::fixy::thread::detail::start_thread(attributes, handle, &run_on_helper_thread, nullptr);
     };
-    auto const is_started_with = [&turn, &start_one](::fixy::thread::StartPolicy policy) noexcept {
-        return ::fixy::thread::detail::with_start_attributes(MemoryHelperTurn::thread_key(turn),
-                                                             ::fixy::thread::ThreadOptions{}, policy,
-                                                             ::fixy::thread::detail::AttributesCall{start_one})
-            == 0;
-    };
-    // The kernel lets no thread with the policy SCHED_IDLE give SCHED_OTHER to another one.
-    return is_started_with(::fixy::thread::StartPolicy::ordinary)
-        || is_started_with(::fixy::thread::StartPolicy::inherit);
+    int const code = ::fixy::thread::detail::with_start_attributes(MemoryHelperTurn::thread_key(turn),
+                                                                   ::fixy::thread::ThreadOptions{}, policy,
+                                                                   ::fixy::thread::detail::AttributesCall{start_one});
+    return code == 0 ? core::some(handle) : MemoryHelperThread::Handle{};
 }
 
 // The held bytes at which a start comes again after a refusal.
@@ -178,20 +217,30 @@ void* run_on_helper_thread(void* /*argument*/) noexcept {
 
 void answer_takes() noexcept;
 
-// Starts the helper when a take passed the limit.  The start is silent while a helper runs, so none runs then.
+// Starts the helper when a take passed the limit.  It waits for no thread (no wait of a take of
+// fixy/os/MemoryHelper.h): the new helper joins the last one, whose handle it finds under the turn.
 void start_past_limit(MemoryHelperTurnProof const& turn) noexcept {
     MemoryHelperCell& cell = memory_helper_cell;
     if (!alloc::process_held_memory.is_past_limit()) return;
-    if (cell.run.load_acquire() == HelperRun::ended) join_ended_helper(turn);
+    // Each writer of the state and of the limit has the turn, and it arms a limit only while no helper runs.
+    // The present handle then names the thread that ended, and that thread joined the one before it.
+    MemoryHelperThread& thread = cell.thread;
+    MemoryHelperRun const before = thread.run();
+    CRUCIBLE_FATAL_INVARIANT(before
+                             == (thread.present(turn).is_some() ? MemoryHelperRun::ended : MemoryHelperRun::none));
+    CRUCIBLE_FATAL_INVARIANT(thread.last(turn).is_none());
     alloc::process_held_memory.silence(turn);
-    cell.run.store_release(HelperRun::runs);
-    if (start_thread_of_helper(turn, cell.handle)) {
-        static_cast<void>(cell.starts.fetch_add_acq_rel(1));
-        return;
-    }
-    static_cast<void>(cell.refused_starts.fetch_add_acq_rel(1));
-    cell.run.store_release(HelperRun::none);
-    alloc::process_held_memory.arm(turn, next_start_bytes(), &answer_takes);
+    thread.set_run(turn, MemoryHelperRun::runs);
+    start_thread_of_helper(turn).match(
+        [&cell, &thread, &turn](std::uint64_t handle) noexcept {
+            thread.keep_started(turn, handle);
+            static_cast<void>(cell.starts.fetch_add_acq_rel(1));
+        },
+        [&cell, &thread, &turn, before]() noexcept {
+            static_cast<void>(cell.refused_starts.fetch_add_acq_rel(1));
+            thread.set_run(turn, before);
+            alloc::process_held_memory.arm(turn, next_start_bytes(), &answer_takes);
+        });
 }
 
 // The work of each take past the limit.  A take runs it, and so does each thread that gave the turn, for the
@@ -209,21 +258,23 @@ void answer_takes() noexcept {
 // Ends the helper, and lets the first take past the limit start the next one.  False when a take passed the
 // limit before the last look, and the helper then goes on.
 [[nodiscard]] bool try_end(core::ByteCount limit) noexcept {
-    StateWord<HelperRun>& run = memory_helper_cell.run;
-    MemoryHelperTurn::run_with([&run, limit](MemoryHelperTurnProof const& turn) noexcept {
+    MemoryHelperThread& thread = memory_helper_cell.thread;
+    MemoryHelperTurn::run_with([&thread, limit](MemoryHelperTurnProof const& turn) noexcept {
         if (memory_helper_cell.setting.load_acquire() == MemoryHelper::on)
             alloc::process_held_memory.arm(turn, limit, &answer_takes);
-        run.store_release(HelperRun::ended);
-        wake_each(run);
+        thread.set_run(turn, MemoryHelperRun::ended);
+        thread.wake_sleepers(futex_key());
     });
     bool goes_on = false;
     while (!goes_on && alloc::process_held_memory.is_past_limit()) {
         bool const had_turn =
-            MemoryHelperTurn::try_run_with([&run, &goes_on](MemoryHelperTurnProof const& turn) noexcept {
+            MemoryHelperTurn::try_run_with([&thread, &goes_on](MemoryHelperTurnProof const& turn) noexcept {
+                // A next helper silences the start before it runs, and it joins this thread before it ends.  So a
+                // limit that is past belongs to the end of this thread.
                 goes_on = alloc::process_held_memory.is_past_limit();
                 if (!goes_on) return;
                 alloc::process_held_memory.silence(turn);
-                run.store_release(HelperRun::runs);
+                thread.set_run(turn, MemoryHelperRun::runs);
             });
         // The thread that has the turn looks after its end, and it can wait for the end of this thread.
         if (!had_turn) return true;
@@ -231,11 +282,26 @@ void answer_takes() noexcept {
     return !goes_on;
 }
 
+// Joins the helper before this one, so one thread at a time purges, and no more than two live.
+void join_last_helper(eff::cap::Nondet nondet) noexcept {
+    MemoryHelperThread& thread = memory_helper_cell.thread;
+    for (;;) {
+        bool is_joined = false;
+        MemoryHelperTurn::run_with([&thread, &is_joined](MemoryHelperTurnProof const& turn) noexcept {
+            is_joined = try_join(turn, thread.last(turn));
+            if (is_joined) thread.drop_last(turn);
+        });
+        if (is_joined) return;
+        sleep_before_next_join(nondet);
+    }
+}
+
 // Sleeps until the deadline.  False when the thread is to end.
 [[nodiscard]] bool sleep_until(Deadline deadline) noexcept {
-    StateWord<HelperRun> const& run = memory_helper_cell.run;
-    while (run.load_acquire() == HelperRun::runs) {
-        if (sleep_on(run, HelperRun::runs, core::Option<Deadline>::some(deadline)) == WaitEnd::deadline_passed)
+    MemoryHelperThread const& thread = memory_helper_cell.thread;
+    while (thread.run() == MemoryHelperRun::runs) {
+        core::Option<Deadline> end = core::Option<Deadline>::some(deadline);
+        if (thread.sleep_while(futex_key(), MemoryHelperRun::runs, std::move(end)) == WaitEnd::deadline_passed)
             return true;
     }
     return false;
@@ -254,7 +320,7 @@ enum class GenerationEnd : std::uint8_t {
 template <class Ctx>
 [[nodiscard]] GenerationEnd purge_generation(Ctx const& ctx) noexcept {
     bool has_returned = false;
-    while (memory_helper_cell.run.load_acquire() == HelperRun::runs) {
+    while (memory_helper_cell.thread.run() == MemoryHelperRun::runs) {
         alloc::PurgeStep step{};
         bool const has_purger =
             with_host_chunk_purger(ctx, [&ctx, &step](HostChunkPurger& purger) noexcept { step = purger.step(ctx); });
@@ -300,34 +366,46 @@ void run_memory_helper_() noexcept {
     ::fixy::signal::open_fault_signals();
     ::fixy::thread::detail::name_calling_thread(kHelperName);
     ::fixy::BgLoadCtx const ctx{eff::host::BackgroundOwner::mint_background_context()};
+    join_last_helper(eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx));
     run_periods(ctx);
 }
 
-void set_memory_helper_(MemoryHelper setting) noexcept {
+void set_memory_helper_(MemoryHelper setting, eff::cap::Nondet nondet) noexcept {
     MemoryHelperCell& cell = memory_helper_cell;
-    MemoryHelperTurn::run_with([&cell, setting](MemoryHelperTurnProof const& turn) noexcept {
+    MemoryHelperThread& thread = cell.thread;
+    MemoryHelperTurn::run_with([&cell, &thread, setting](MemoryHelperTurnProof const& turn) noexcept {
         cell.setting.store_release(setting);
-        HelperRun const seen = cell.run.load_acquire();
+        MemoryHelperRun const seen = thread.run();
         if (setting == MemoryHelper::on) {
             // A thread that is to end reads the setting at its end.
-            if (seen == HelperRun::none || seen == HelperRun::ended)
+            if (seen == MemoryHelperRun::none || seen == MemoryHelperRun::ended)
                 alloc::process_held_memory.arm(turn, kHelperStartBytes, &answer_takes);
             return;
         }
         alloc::process_held_memory.silence(turn);
-        if (seen != HelperRun::runs) return;
-        cell.run.store_release(HelperRun::stops);
-        wake_each(cell.run);
+        if (seen != MemoryHelperRun::runs) return;
+        thread.set_run(turn, MemoryHelperRun::stops);
+        thread.wake_sleepers(futex_key());
     });
     answer_takes();
     if (setting == MemoryHelper::on) return;
     // The helper takes the turn at its end, so this thread gives the turn before it waits.
-    while (cell.run.load_acquire() == HelperRun::stops)
-        static_cast<void>(sleep_on(cell.run, HelperRun::stops));
-    MemoryHelperTurn::run_with([&cell](MemoryHelperTurnProof const& turn) noexcept {
-        if (cell.run.load_acquire() == HelperRun::ended) join_ended_helper(turn);
-    });
-    answer_takes();
+    while (thread.run() == MemoryHelperRun::stops)
+        static_cast<void>(thread.sleep_while(futex_key(), MemoryHelperRun::stops, core::Option<Deadline>{}));
+    for (;;) {
+        bool is_through = false;
+        MemoryHelperTurn::run_with([&thread, &is_through](MemoryHelperTurnProof const& turn) noexcept {
+            // Another thread joined the helper, or a later setting let the takes start the next one.
+            is_through = thread.run() != MemoryHelperRun::ended;
+            if (is_through || !try_join(turn, thread.present(turn))) return;
+            thread.drop_present(turn);
+            thread.set_run(turn, MemoryHelperRun::none);
+            is_through = true;
+        });
+        answer_takes();
+        if (is_through) return;
+        sleep_before_next_join(nondet);
+    }
 }
 
 }  // namespace fixy::pages::detail

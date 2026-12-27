@@ -5,16 +5,21 @@
 //     the free memory went back.  The next takes past the limit start it again.
 //   - A take of a chunk starts it too, and it returns the chunks of a heap.  It takes no thread slot.
 //   - Takes that pass the limit at the end of a helper: their memory goes back with no later take.
-//   - With the setting off, no take starts it, and a change to off ends one that runs.  A change to on
-//     starts it at once when the allocator holds more than the limit.
-//   - A start that the host refuses comes again after 10 MiB more, and each take still gets its span.
-//   - A thread with the policy SCHED_IDLE starts the helper.
+//   - With the setting off, no take starts it, and a change to off ends one that runs, also in a sleep of an
+//     hour.  A change to on starts it at once when the allocator holds more than the limit.
+//   - A start that the host refuses comes again after 10 MiB more, and each take still gets its span.  A
+//     refusal after the end of a helper leaves that helper to the join of off.
+//   - A thread with the policy SCHED_IDLE or SCHED_BATCH gives the helper its own.
 //   - A purger of the program gets the claim while the helper sleeps.  The helper stays, and no take starts a
 //     second one.  After the end of that purger, the free memory goes back with no take of the program.
-//   - Threads that take, and threads that change the setting, at one time.  After the last change to on, the
-//     free memory goes back.
-//   - The helper blocks each signal but the ones of a fault.  The starter has its own mask after a start and
-//     after a refused start.
+//   - Threads that take, and threads that change the setting, at one time.  Then each take past an armed limit
+//     has its answer, and after a last change to on, the free memory goes back.
+//   - The helper blocks each signal but the ones of a fault, also the abort.  It opens the ones of a fault when
+//     its starter blocks them.  The starter has its own mask after a start and after a refused start.
+//
+// No case sees these parts, because each one needs a clock or a right: the sleep of two decay times after two
+// generations with no page, the stop in the middle of a generation, SCHED_OTHER for the helper of a real-time
+// thread, and the time of a take while the last helper is in the tail of its thread.
 //
 // A wait of a case ends when the helper did its work, and it has a bound so that a stop of the helper
 // fails the case.  The parent ends a child that runs longer than kLongestCase, and the case then fails.
@@ -28,6 +33,7 @@
 #include <fixy/os/GrantKey.h>
 #include <fixy/os/Process.h>
 #include <fixy/os/Sched.h>
+#include <fixy/os/SignalTesting.h>
 #include <fixy/os/ThreadTasks.h>
 #include <fixy/os/Time.h>
 #include <foundation/ThreadSlot.h>
@@ -46,6 +52,8 @@
 #include <foundation/os/PageSource.h>
 #include <foundation/os/PathText.h>
 #include <foundation/os/SchedWords.h>
+#include <foundation/os/SignalDoor.h>
+#include <foundation/os/SignalWords.h>
 
 #include "thread_limit.h"
 
@@ -81,8 +89,8 @@ using Spans = core::FixedList<alloc::NodeSpan, kMostSpans>;
 static_assert(kSpansPastTheLimit * kSpanBytes > pages::kHelperStartBytes.raw()
               && (kSpansPastTheLimit - 1) * kSpanBytes < pages::kHelperStartBytes.raw());
 
-[[nodiscard]] alloc::NodeSpan take_unread_span() noexcept {
-    alloc::SpanRequest const request{::fixy::ByteCount{kSpanBytes}, os::Placement{}};
+[[nodiscard]] alloc::NodeSpan take_unread_span(std::size_t bytes = kSpanBytes) noexcept {
+    alloc::SpanRequest const request{::fixy::ByteCount{bytes}, os::Placement{}};
     return alloc::mint_node_span(eff::testing::test().alloc, request).expect("the host maps a span of the test");
 }
 
@@ -100,6 +108,13 @@ void take_and_give(std::size_t count) noexcept {
     take_spans(spans, count);
     for (alloc::NodeSpan const& span : spans)
         CRUCIBLE_TEST_ASSERT(kTest, *span.view().get(kSpanBytes - 1).expect("the last byte") == kStamp);
+}
+
+// Takes three spans and gives them back with no write to their pages, so the takes come close together.
+void pass_the_limit() noexcept {
+    Spans spans{};
+    for (std::size_t taken = 0; taken < kSpansPastTheLimit; ++taken)
+        static_cast<void>(spans.append(take_unread_span()).expect("the list has room for three spans"));
 }
 
 [[nodiscard]] std::uint64_t count_starts() noexcept { return pages::memory_helper_counts().starts; }
@@ -131,6 +146,48 @@ void require_clean_child(Body body) noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, is_clean);
 }
 
+using ProcText = core::FixedText<4096>;
+
+// The text of a file of one thread.  A thread that ended before the read gives an empty text.
+void read_proc(os::AbsoluteCText path, ProcText& text) noexcept {
+    static_cast<void>(os::read_file(eff::testing::test().io, eff::testing::test().block, path, text));
+}
+
+// The name of a file in the directory of a thread.
+using ThreadFile = core::TextLiteral<8>;
+constexpr ThreadFile kStatus{"/status"};
+constexpr ThreadFile kStat{"/stat"};
+
+// The text of a file of the thread of the helper, or an empty text while no thread has its name.
+void read_proc_of_helper(ThreadFile const& file, ProcText& found) noexcept {
+    found = ProcText{};
+    os::for_each_entry(eff::testing::test().io, eff::testing::test().block, eff::testing::test().nondet,
+                       "/proc/self/task",
+                       [&found, &file](os::DirectoryEntry const& entry) noexcept {
+                           auto const read_file_of_task = [&entry](ThreadFile const& of_task) noexcept {
+                               auto const path = os::join_absolute_path<320>(core::TextLiteral{"proc/self/task/"},
+                                                                             entry.name(), of_task);
+                               ProcText text{};
+                               read_proc(path.c_text(), text);
+                               return text;
+                           };
+                           ProcText const status = read_file_of_task(kStatus);
+                           if (!core::starts_with(status.view(), "Name:\tcrucible-memory\n")) return os::Visit::proceed;
+                           found = read_file_of_task(file);
+                           return os::Visit::stop;
+                       })
+        .expect("the kernel lists the threads of the process");
+}
+
+// Waits until the kernel ended the thread of the last helper, which had its name long before.
+void wait_for_exit_of_helper() noexcept {
+    wait_until([] noexcept {
+        ProcText status{};
+        read_proc_of_helper(kStatus, status);
+        return !has_memory_helper() && status.size() == 0;
+    });
+}
+
 void helper_starts_past_the_limit() noexcept {
     set_helper(MemoryHelper::on, kMillisecond);
     {
@@ -140,12 +197,25 @@ void helper_starts_past_the_limit() noexcept {
         take_spans(spans, 1);
         CRUCIBLE_TEST_ASSERT(kTest, count_starts() == 1);
     }
-    wait_until([] noexcept { return !has_memory_helper(); });
+    // A helper before its last look can go on, and then the next takes start none.
+    wait_for_exit_of_helper();
     CRUCIBLE_TEST_ASSERT(kTest, is_memory_back());
-    // The last helper can be in the tail of its thread, and the start waits for it.
     Spans spans{};
     take_spans(spans, kSpansPastTheLimit);
     CRUCIBLE_TEST_ASSERT(kTest, count_starts() == 2);
+}
+
+// The host refuses the helper after the end of the first one.  The process still joins that one, when it turns
+// the helper off.
+void refused_start_after_an_end() noexcept {
+    set_helper(MemoryHelper::on, kMillisecond);
+    pass_the_limit();
+    wait_for_exit_of_helper();
+    CRUCIBLE_TEST_ASSERT(kTest, count_starts() == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, ::test_thread_limit::limit_threads_to_one());
+    Spans spans{};
+    take_spans(spans, 2 * kSpansPastTheLimit);
+    CRUCIBLE_TEST_ASSERT(kTest, count_starts() == 1 && count_refused_starts() == 2 && !has_memory_helper());
 }
 
 // Takes blocks until a take of a chunk starts the helper, and gives them back.
@@ -172,13 +242,6 @@ void helper_returns_chunks_and_takes_no_slot() noexcept {
     wait_until([] noexcept { return !has_memory_helper(); });
     CRUCIBLE_TEST_ASSERT(kTest, is_memory_back());
     CRUCIBLE_TEST_ASSERT(kTest, ::foundation::thread_slot_high_water() == slots);
-}
-
-// Takes three spans and gives them back with no write to their pages, so the takes come close together.
-void pass_the_limit() noexcept {
-    Spans spans{};
-    for (std::size_t taken = 0; taken < kSpansPastTheLimit; ++taken)
-        static_cast<void>(spans.append(take_unread_span()).expect("the list has room for three spans"));
 }
 
 // The count falls below the end of the helper in the last step.  The helper then looks at the count, lets the
@@ -210,27 +273,18 @@ void setting_off_starts_none() noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, !has_memory_helper());
 }
 
-using StatusText = core::FixedText<4096>;
-
-// The status of one thread.  A thread that ended before the read gives an empty text.
-void read_status(os::AbsoluteCText path, StatusText& text) noexcept {
-    static_cast<void>(os::read_file(eff::testing::test().io, eff::testing::test().block, path, text));
-}
-
-// The status of the helper, or an empty text before the thread has its name.
-void read_status_of_helper(StatusText& found) noexcept {
-    os::for_each_entry(eff::testing::test().io, eff::testing::test().block, eff::testing::test().nondet,
-                       "/proc/self/task",
-                       [&found](os::DirectoryEntry const& entry) noexcept {
-                           auto const path = os::join_absolute_path<320>(core::TextLiteral{"proc/self/task/"},
-                                                                         entry.name(), core::TextLiteral{"/status"});
-                           StatusText status{};
-                           read_status(path.c_text(), status);
-                           if (!core::starts_with(status.view(), "Name:\tcrucible-memory\n")) return os::Visit::proceed;
-                           found = status;
-                           return os::Visit::stop;
-                       })
-        .expect("the kernel lists the threads of the process");
+// The helper sleeps for an hour, and only the wake of the setting ends that sleep.
+void setting_off_wakes_the_helper() noexcept {
+    set_helper(MemoryHelper::on, 3600000 * kMillisecond);
+    pass_the_limit();
+    CRUCIBLE_TEST_ASSERT(kTest, count_starts() == 1);
+    wait_until([] noexcept {
+        ProcText status{};
+        read_proc_of_helper(kStatus, status);
+        return ::fixy::find(status.view(), core::TextView{"\nState:\tS"}).is_some();
+    });
+    pages::set_memory_helper(kSetter, MemoryHelper::off);
+    CRUCIBLE_TEST_ASSERT(kTest, !has_memory_helper());
 }
 
 using MaskText = core::FixedText<16>;
@@ -245,8 +299,8 @@ using MaskText = core::FixedText<16>;
 }
 
 [[nodiscard]] MaskText own_blocked_signals() noexcept {
-    StatusText own{};
-    read_status(os::AbsoluteCText{"/proc/thread-self/status"}, own);
+    ProcText own{};
+    read_proc(os::AbsoluteCText{"/proc/thread-self/status"}, own);
     return blocked_signals_of(own.view());
 }
 
@@ -255,22 +309,42 @@ using MaskText = core::FixedText<16>;
     return own.view() == expected.view();
 }
 
-// The bits of the signals 4, 5, 6, 7, 8, 11 and 31 are zero in the mask of the helper.  The kernel never blocks 9
-// and 19, and the door leaves 32 and 33 to the C library.
+// Starts the helper with some spans that stay, and gives the text of a file of its thread.
+void read_proc_of_started_helper(ThreadFile const& file, Spans& held, ProcText& found) noexcept {
+    set_helper(MemoryHelper::on, 50 * kMillisecond);
+    take_spans(held, kSpansPastTheLimit);
+    CRUCIBLE_TEST_ASSERT(kTest, count_starts() == 1 && count_refused_starts() == 0);
+    // The thread opens the signals of a fault before it takes its name.
+    wait_until([&found, &file] noexcept {
+        read_proc_of_helper(file, found);
+        return found.size() != 0;
+    });
+}
+
+// The bits of the signals 4, 5, 7, 8, 11 and 31 are zero in the mask of the helper.  The kernel never blocks 9
+// and 19, and the door leaves 32 and 33 to the C library.  The abort, 6, is blocked.
 void helper_blocks_each_signal_but_a_fault() noexcept {
     MaskText const before = own_blocked_signals();
-    set_helper(MemoryHelper::on, 50 * kMillisecond);
     Spans held{};
-    take_spans(held, kSpansPastTheLimit);
-    CRUCIBLE_TEST_ASSERT(kTest, count_starts() == 1);
+    ProcText of_helper{};
+    read_proc_of_started_helper(kStatus, held, of_helper);
     CRUCIBLE_TEST_ASSERT(kTest, has_own_blocked_signals(before));
-    StatusText of_helper{};
-    wait_until([&of_helper] noexcept {
-        read_status_of_helper(of_helper);
-        return of_helper.size() != 0;
-    });
     MaskText const blocked = blocked_signals_of(of_helper.view());
-    CRUCIBLE_TEST_ASSERT(kTest, blocked.view() == core::TextView{"fffffffe3ffbfa07"});
+    CRUCIBLE_TEST_ASSERT(kTest, blocked.view() == core::TextView{"fffffffe3ffbfa27"});
+}
+
+// The starter blocks the signals of a fault, and the helper opens its own.
+void helper_opens_the_signals_of_a_fault() noexcept {
+    os::SignalMask const faults = os::SignalMask::of(os::SignalNumber::illegal_instruction)
+                                      .with(os::SignalNumber::breakpoint_trap)
+                                      .with(os::SignalNumber::bus_error)
+                                      .with(os::SignalNumber::floating_point)
+                                      .with(os::SignalNumber::segmentation_fault)
+                                      .with(os::SignalNumber::bad_system_call);
+    static_cast<void>(
+        os::change_signal_mask(::fixy::signal::mint_test_signal_key(kTest), os::SignalMaskChange::block, faults)
+            .expect("the kernel blocks the signals of a fault"));
+    helper_blocks_each_signal_but_a_fault();
 }
 
 void refused_start_comes_again() noexcept {
@@ -289,16 +363,27 @@ void refused_start_comes_again() noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, count_starts() == 0 && !has_memory_helper());
 }
 
-// The kernel lets a thread with the policy SCHED_IDLE start no thread with SCHED_OTHER.
-void idle_thread_starts_the_helper() noexcept {
+// The word of a line whose words have one blank between them, from 0.  Complexity: linear in the line.
+[[nodiscard]] core::TextView word_of(core::TextView line, std::size_t position) noexcept {
+    core::TextView rest = line;
+    for (std::size_t passed = 0; passed < position; ++passed)
+        rest = rest.suffix_after(::fixy::find(rest, ' ').expect("the line has the word") + 1);
+    return rest.prefix_up_to(::fixy::find(rest, ' ').value_or(rest.size()));
+}
+
+// The helper has the policy of its starter.  A thread with SCHED_IDLE may not start one with SCHED_OTHER, and a
+// thread with SCHED_BATCH can, so the second one shows that the start states no policy of its own.
+void helper_takes_the_policy_of_its_starter(int policy, core::TextView number) noexcept {
     os::KernelSchedAttr attributes{};
-    attributes.policy = static_cast<std::uint32_t>(os::kSchedIdle);
+    attributes.policy = core::narrow<std::uint32_t>(policy).expect("a policy is a small number");
     ::fixy::sched::apply_sched_attributes(
         kSetter, ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_setattr>(kSetter), attributes)
-        .expect("a thread can take the policy SCHED_IDLE");
-    set_helper(MemoryHelper::on, kMillisecond);
-    pass_the_limit();
-    CRUCIBLE_TEST_ASSERT(kTest, count_starts() == 1 && count_refused_starts() == 0);
+        .expect("a thread can take a policy that is no real-time one");
+    Spans held{};
+    ProcText stat{};
+    read_proc_of_started_helper(kStat, held, stat);
+    // The name of the thread holds no blank, so the policy is the word 40 from 0.
+    CRUCIBLE_TEST_ASSERT(kTest, word_of(stat.view(), 40) == number);
 }
 
 void helper_waits_for_a_purger_of_the_program() noexcept {
@@ -341,10 +426,142 @@ void settings_meet_takes() noexcept {
         [take] noexcept { take(); }, [take] noexcept { take(); }, [change] noexcept { change(); },
         [change] noexcept { change(); })
         .expect("the host starts the four threads of the case");
+    // Each call ended, so each take past an armed limit has its answer.  A helper at its end can have the limit
+    // armed for a moment, until its last look.
+    wait_until([] noexcept { return !alloc::process_held_memory.is_past_limit(); });
     pages::set_memory_helper(kSetter, MemoryHelper::on);
     wait_until([] noexcept { return is_memory_back() && !has_memory_helper(); });
     pages::set_memory_helper(kSetter, MemoryHelper::off);
     CRUCIBLE_TEST_ASSERT(kTest, !has_memory_helper());
+}
+
+// The threads of a case that begin and end each round together.
+class Meeting final {
+public:
+    explicit constexpr Meeting(std::uint32_t threads) noexcept : threads_{threads} {}
+
+    void meet() noexcept {
+        std::uint32_t const round = round_.load_acquire();
+        if (arrived_.fetch_add_acq_rel(1) + 1 == threads_) {
+            arrived_.store_release(0);
+            round_.store_release(round + 1);
+            return;
+        }
+        while (round_.load_acquire() == round)
+            CRUCIBLE_SPIN_PAUSE;
+    }
+
+private:
+    core::Atomic<std::uint32_t> arrived_{0};
+    core::Atomic<std::uint32_t> round_{0};
+    std::uint32_t const threads_;
+};
+
+// One take of a wide span passes each limit, because it is larger than the step from one limit to the next.
+constexpr std::size_t kWideSpanBytes = std::size_t{16} << 20;
+static_assert(kWideSpanBytes > pages::kHelperStartBytes.raw());
+
+// The purger of the program, which a case uses to make each next take map or take a purged span.
+[[nodiscard]] ::fixy::Box<pages::HostChunkPurger> own_the_purger() noexcept {
+    return pages::mint_host_chunk_purger(kTest, pages::kHostChunkDecay).expect("no helper of the case holds the claim");
+}
+
+void spin_for(std::uint32_t pauses) noexcept {
+    for (std::uint32_t passed = 0; passed < pauses; ++passed)
+        CRUCIBLE_SPIN_PAUSE;
+}
+
+// A take can pass the next limit just after a different thread armed it for a refused start.  That thread still
+// has the turn then, so it looks again.  Each round has one such take and no take after it, and the take is
+// then the one that nobody answered.  In each even round, the thread of that take counts the pauses up to the
+// refusal, which comes just before the arm.  In the next round, it takes at about that time.
+void take_meets_a_refused_start() noexcept {
+    constexpr std::uint32_t kRounds = 2000;
+    // The take itself needs some pauses before it counts its bytes.
+    constexpr std::uint32_t kMostLead = 128;
+    Meeting meeting{2};
+    ::fixy::Box<pages::HostChunkPurger> purger = own_the_purger();
+    auto const run_rounds = [&meeting](auto const& before_each) noexcept {
+        // Both threads run now, so the limit refuses the helper alone.
+        meeting.meet();
+        CRUCIBLE_TEST_ASSERT(kTest, ::test_thread_limit::limit_threads_to_one());
+        for (std::uint32_t round = 0; round < kRounds; ++round) {
+            before_each(round);
+            alloc::NodeSpan const span = take_unread_span(kWideSpanBytes);
+            // A take would clear a span that the other thread gave back in this round.
+            meeting.meet();
+        }
+    };
+    ::fixy::thread::run_joined_raw_probe(
+        kSetter, kTest, "the threads share the helper of the process on purpose", ::fixy::thread::ThreadOptions{},
+        [&meeting, run_rounds] noexcept {
+            std::uint32_t pauses = 0;
+            run_rounds([&meeting, &pauses](std::uint32_t round) noexcept {
+                meeting.meet();
+                std::uint64_t const refused = count_refused_starts();
+                meeting.meet();
+                if (round % 2 != 0) return spin_for(::fixy::saturating_sub(pauses, round / 2 % kMostLead));
+                for (pauses = 0; count_refused_starts() == refused; ++pauses)
+                    CRUCIBLE_SPIN_PAUSE;
+            });
+        },
+        [&meeting, &purger, run_rounds] noexcept {
+            run_rounds([&meeting, &purger](std::uint32_t) noexcept {
+                // Both threads gave their spans back before this meeting.
+                meeting.meet();
+                CRUCIBLE_TEST_ASSERT(kTest, !alloc::process_held_memory.is_past_limit());
+                static_cast<void>(purger->trim(kTest));
+                pages::set_memory_helper(kSetter, MemoryHelper::on);
+                meeting.meet();
+            });
+        })
+        .expect("the host starts the two threads of the case");
+    CRUCIBLE_TEST_ASSERT(kTest, !alloc::process_held_memory.is_past_limit());
+    CRUCIBLE_TEST_ASSERT(kTest, count_starts() == 0 && count_refused_starts() >= kRounds);
+}
+
+// One thread turns the helper off, one turns it on, and one takes.  The take can pass the limit while the first
+// one has the turn for its join, so that thread looks again after it.
+void take_meets_the_join_of_off() noexcept {
+    constexpr std::uint32_t kRounds = 4000;
+    constexpr std::uint32_t kMostPauses = 4000;
+    Meeting meeting{3};
+    ::fixy::Box<pages::HostChunkPurger> purger = own_the_purger();
+    auto const run_rounds = [&meeting](auto const& body) noexcept {
+        for (std::uint32_t round = 0; round < kRounds; ++round) {
+            meeting.meet();
+            body(round);
+            meeting.meet();
+        }
+    };
+    ::fixy::thread::run_joined_raw_probe(
+        kSetter, kTest, "the threads share the helper of the process on purpose", ::fixy::thread::ThreadOptions{},
+        [run_rounds] noexcept {
+            run_rounds([](std::uint32_t) noexcept { pages::set_memory_helper(kSetter, MemoryHelper::off); });
+        },
+        [run_rounds] noexcept {
+            run_rounds([](std::uint32_t round) noexcept {
+                spin_for(round % 7);
+                pages::set_memory_helper(kSetter, MemoryHelper::on);
+            });
+        },
+        [&meeting, &purger] noexcept {
+            for (std::uint32_t round = 0; round < kRounds; ++round) {
+                // The helper of this round, and one free span whose take counts again.
+                static_cast<void>(purger->trim(kTest));
+                pages::set_memory_helper(kSetter, MemoryHelper::on);
+                static_cast<void>(take_unread_span(kWideSpanBytes));
+                static_cast<void>(purger->trim(kTest));
+                meeting.meet();
+                // A little later in each round, so the rounds meet each part of the end of the helper.
+                spin_for(round % kMostPauses);
+                static_cast<void>(take_unread_span(kWideSpanBytes));
+                meeting.meet();
+                // A helper at its end can have the limit armed until its last look.
+                wait_until([] noexcept { return !alloc::process_held_memory.is_past_limit(); });
+            }
+        })
+        .expect("the host starts the three threads of the case");
 }
 
 // Each case ends its helper, because ThreadSanitizer reports a thread that nobody joined.
@@ -364,11 +581,19 @@ int main() {
     run_case("helper_returns_chunks_and_takes_no_slot", [] noexcept { helper_returns_chunks_and_takes_no_slot(); });
     run_case("no_take_is_lost_at_the_end", [] noexcept { no_take_is_lost_at_the_end(); });
     run_case("setting_off_starts_none", [] noexcept { setting_off_starts_none(); });
+    run_case("setting_off_wakes_the_helper", [] noexcept { setting_off_wakes_the_helper(); });
     run_case("helper_blocks_each_signal_but_a_fault", [] noexcept { helper_blocks_each_signal_but_a_fault(); });
+    run_case("helper_opens_the_signals_of_a_fault", [] noexcept { helper_opens_the_signals_of_a_fault(); });
     run_case("refused_start_comes_again", [] noexcept { refused_start_comes_again(); });
-    run_case("idle_thread_starts_the_helper", [] noexcept { idle_thread_starts_the_helper(); });
+    run_case("refused_start_after_an_end", [] noexcept { refused_start_after_an_end(); });
+    run_case("helper_of_an_idle_thread",
+             [] noexcept { helper_takes_the_policy_of_its_starter(os::kSchedIdle, core::TextView{"5"}); });
+    run_case("helper_of_a_batch_thread",
+             [] noexcept { helper_takes_the_policy_of_its_starter(os::kSchedBatch, core::TextView{"3"}); });
     run_case("helper_waits_for_a_purger_of_the_program", [] noexcept { helper_waits_for_a_purger_of_the_program(); });
     run_case("settings_meet_takes", [] noexcept { settings_meet_takes(); });
+    run_case("take_meets_a_refused_start", [] noexcept { take_meets_a_refused_start(); });
+    run_case("take_meets_the_join_of_off", [] noexcept { take_meets_the_join_of_off(); });
     ::fixy::check::pass(kTest, "test_os_memory_helper: PASSED\n");
     return 0;
 }

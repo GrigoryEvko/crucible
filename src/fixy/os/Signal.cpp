@@ -90,11 +90,10 @@ constexpr std::uint64_t kMinimumFloorBytes = 2048;
 // the product overflow.
 constexpr std::uint64_t kMinimumCeilingBytes = std::uint64_t{1} << 30;
 
-// The signals that a thread sends to itself: the ones of a fault, and the abort
-// (the held signals of fixy/os/Signal.h).
+// The signals that the kernel forces on a thread for a fault of its own (the held
+// signals of fixy/os/Signal.h).
 constexpr os::SignalMask kFaultSignals = os::SignalMask::of(os::SignalNumber::illegal_instruction)
                                              .with(os::SignalNumber::breakpoint_trap)
-                                             .with(os::SignalNumber::abort)
                                              .with(os::SignalNumber::bus_error)
                                              .with(os::SignalNumber::floating_point)
                                              .with(os::SignalNumber::segmentation_fault)
