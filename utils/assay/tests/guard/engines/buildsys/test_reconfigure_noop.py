@@ -92,9 +92,35 @@ def state_cases(expect: testing.Expect) -> None:
         expect("a configure changes the state", state_after("-S", str(build.parent), "-B", str(build)) != edge)
 
 
+def link_cases(expect: testing.Expect) -> None:
+    """Hold read_links(): each link of the tree with its target, and no entry behind the link of a folder."""
+    with tempfile.TemporaryDirectory(prefix="test-reconfigure-links-") as scratch:
+        build = Path(scratch) / "build"
+        (build / "deep" / "folder").mkdir(parents=True)
+        (build / "deep" / "plain.txt").touch()
+        targets = {
+            build / "to-file": "deep/plain.txt",
+            build / "to-folder": "deep",
+            build / "deep" / "folder" / "to-nothing": "no-such-file",
+        }
+        for link, target in targets.items():
+            link.symlink_to(target)
+        found = reconfigure_noop.read_links(build)
+        expect(
+            f"each link has its target, also one with no target file, and a linked folder is not entered: {sorted(found)}",
+            {path: state.target for path, state in found.items()} == {str(k): v for k, v in targets.items()},
+        )
+        (build / "to-file").unlink()
+        (build / "to-file").symlink_to("deep/plain.txt")
+        again = reconfigure_noop.read_links(build)
+        changed = {path for path in found if again[path] != found[path]}
+        expect("only a link that is made again has a new state", changed == {str(build / "to-file")})
+        expect("a folder that is not there has no link", reconfigure_noop.read_links(build / "gone") == {})
+
+
 def main(argv: list[str]) -> int:
     """Run each case, and return 0 when each case holds."""
-    return testing.run(__name__.removeprefix("assay."), argv, (list_cases, state_cases))
+    return testing.run(__name__.removeprefix("assay."), argv, (list_cases, state_cases, link_cases))
 
 
 if __name__ == "__main__":

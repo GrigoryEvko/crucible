@@ -105,10 +105,10 @@ Complexity: three builds and one configure of the build directory, two walks of 
 Ninja.
 """
 
+import contextlib
 import hashlib
 import os
 import shutil
-import stat
 from dataclasses import astuple, dataclass
 from pathlib import Path
 
@@ -208,18 +208,20 @@ def open_build(build: Path) -> BuildDir | str:
 def read_links(build: Path) -> dict[str, LinkState]:
     """Record each symbolic link in the tree of the build directory, by its path.
 
-    Complexity: linear in the entries of the tree, with one lstat for each entry.
+    The listing of a folder tells the type of each entry, so only a link costs a call of its own.  A folder or a link
+    that goes away during the walk has no record.  Complexity: linear in the entries of the tree.
     """
     links: dict[str, LinkState] = {}
-    for directory, subdirectories, files in sorted(os.walk(build)):
-        for name in (*subdirectories, *files):
-            path = os.path.join(directory, name)
-            try:
-                status = os.lstat(path)
-                if stat.S_ISLNK(status.st_mode):
-                    links[path] = LinkState(os.readlink(path), status.st_ino, status.st_ctime_ns)
-            except OSError:
-                continue
+    folders = [os.fspath(build)]
+    while folders:
+        with contextlib.suppress(OSError):
+            for entry in sorted(os.scandir(folders.pop()), key=lambda item: item.name):
+                if entry.is_dir(follow_symlinks=False):
+                    folders.append(entry.path)
+                elif entry.is_symlink():
+                    with contextlib.suppress(OSError):
+                        status = os.lstat(entry.path)
+                        links[entry.path] = LinkState(os.readlink(entry.path), status.st_ino, status.st_ctime_ns)
     return links
 
 
