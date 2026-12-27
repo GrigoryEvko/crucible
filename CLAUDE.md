@@ -65,6 +65,7 @@ Tests and benches move onto the base after step 1. They do not stop step 2.
 | `bench/` | Benches |
 | `utils/` | The build and check tools: `utils/bin/guard`, `utils/bin/loop`, `utils/bin/setup` |
 | `misc/` | Design documents: `misc/CRUCIBLE.md`, `misc/FORGE.md`, `misc/MIMIC.md`, `misc/GUIDE.md` |
+| `metrics/` | The times of each landed commit, which the gate writes. `loop metrics OUTPUT` joins them |
 
 ### The toolchain
 
@@ -116,7 +117,7 @@ These rules hold for each person and each agent, because many branches grow at t
 
 ### The gate
 
-The gate of `loop land` is the check that counts. It builds the configurations that the change can change, and it runs each test one time. The preset `default` runs each negative fixture, each self-test of a tool and each guard rule that reads no build. Each other preset runs only the tests whose result depends on its flags.
+The gate of `loop land` is the check that counts. It builds the configurations that the change can change. The preset `default` runs each negative fixture, each check of the build, and each other test whose inputs changed since its last pass. Each other preset runs only the tests whose result depends on its flags.
 
 | Preset | Build directory | Purpose |
 |---|---|---|
