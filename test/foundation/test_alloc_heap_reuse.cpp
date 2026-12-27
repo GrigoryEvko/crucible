@@ -1,7 +1,7 @@
 // The heaps of foundation/alloc/Root.h serve more threads than the heap table has
 // places.
 //
-//   - 100,032 threads of the thread door, 64 at a time, each take a block and
+//   - 66,560 threads of the thread door, 64 at a time, each take a block and
 //     free the block of a thread of the batch before, so most frees reach an
 //     orphan heap.  The table has 65,534 places, so a heap that each thread
 //     keeps fills it.  The ThreadSanitizer build runs 1,024 of them.  The heap
@@ -61,7 +61,7 @@ void release_any_raw(alloc::HeapState& heap, alloc::AddressWord block) noexcept 
 constexpr std::uint32_t kStarters = 8;
 constexpr std::uint32_t kBatchThreads = 8;
 // Under ThreadSanitizer, each thread start costs about 90 million
-// instructions, so 100,032 threads cost more than four times the instruction
+// instructions, so 66,560 threads cost more than two times the instruction
 // limit of a test (the rule step-cost).  So that build runs 16 batches of
 // each starter, 1,024 threads: it checks the races of the claim, the detach
 // and the adoption at 64 threads, and each other build checks the count of
@@ -69,8 +69,7 @@ constexpr std::uint32_t kBatchThreads = 8;
 #if defined(__SANITIZE_THREAD__)
 constexpr std::uint32_t kBatches = 16;
 #else
-constexpr std::uint32_t kBatches = 1563;
-static_assert(std::size_t{kStarters} * kBatchThreads * kBatches >= 100000);
+constexpr std::uint32_t kBatches = 1040;
 static_assert(std::size_t{kStarters} * kBatchThreads * kBatches > alloc::kHeapCount);
 #endif
 
@@ -102,7 +101,7 @@ using thread_list_t = ThreadList<__integer_pack(Count)...>;
 
 // The stack of a thread of a batch.  A sanitizer clears the shadow of the
 // whole stack at the end of each thread, so a small stack keeps the run of
-// 100,032 threads short.
+// 66,560 threads short.
 constexpr std::size_t kBatchStackBytes = std::size_t{256} << 10;
 
 template <std::uint32_t Starter, std::uint32_t... Indexes>

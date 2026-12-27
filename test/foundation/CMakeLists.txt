@@ -4720,9 +4720,9 @@ target_link_libraries(test_alloc_orphans PRIVATE fixy)
 # a HeapScope, and a detach in an open scope that dies in a child process.
 foundation_test(test_alloc_heap_life)
 target_link_libraries(test_alloc_heap_life PRIVATE fixy)
-# 100,032 threads reuse the heaps of ended threads, more than the heap table
+# 66,560 threads reuse the heaps of ended threads, more than the heap table
 # has places.  AddressSanitizer maps a fake stack for each thread to find a use
-# of a stack object after the return of its function.  That took 15 of the 25 s
+# of a stack object after the return of its function.  That took more than half
 # of this case, so only this program runs with no fake stack.
 foundation_test(test_alloc_heap_reuse)
 target_link_libraries(test_alloc_heap_reuse PRIVATE fixy)
