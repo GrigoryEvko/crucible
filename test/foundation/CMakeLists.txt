@@ -6862,7 +6862,7 @@ endfunction()
 # The tests of the phases after forms, with the name prefix_PHASE.
 function(crucible_memory_phases program forms prefix)
   foreach(_phase IN LISTS ARGN)
-    add_test(NAME ${prefix}_${_phase} COMMAND ${program} ${_phase} ${forms} ${CRUCIBLE_MEMORY_HARNESS})
+    crucible_part_test(${prefix}_${_phase} ${program} ${_phase} ${forms} ${CRUCIBLE_MEMORY_HARNESS})
     set_tests_properties(${prefix}_${_phase} PROPERTIES LABELS "foundation")
   endforeach()
 endfunction()

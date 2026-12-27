@@ -103,6 +103,23 @@ function(crucible_script_test)
   add_test(NAME "${_script_NAME}" COMMAND ${_script_launcher} ${_script_COMMAND} ${_script_options})
 endfunction()
 
+# crucible_part_test(<name> <target> [<arg>...])
+#
+# Register the test <name>, which runs the program of an executable target with
+# arguments, when more than one test runs that program.  The launcher gets the
+# name of the test, so each test has a record and a read set of its own.  With
+# add_test(), the tests of a program share the name of the program: each one
+# replaces the record of the others, and the gate knows no cost of them.  In a
+# cross build only add_test() puts the emulator in front of the program, so the
+# tests share the name there.
+function(crucible_part_test name target)
+  if(CRUCIBLE_TEST_STEP AND NOT CMAKE_CROSSCOMPILING_EMULATOR)
+    crucible_script_test(NAME "${name}" COMMAND "$<TARGET_FILE:${target}>" ${ARGN})
+  else()
+    add_test(NAME "${name}" COMMAND "${target}" ${ARGN})
+  endif()
+endfunction()
+
 # crucible_test_reads_emulator(<target>)
 #
 # Give the target the definition CRUCIBLE_TEST_UNDER_EMULATOR: 1 when ctest

@@ -546,6 +546,66 @@ def project_cases(expect: testing.Expect) -> None:
         )
 
 
+def part_project_cases(expect: testing.Expect) -> None:
+    """Run two tests of one program from crucible_part_test(), and read the record that each one keeps."""
+    cmake_program, ctest_program = program("cmake"), program("ctest")
+    expect("the cmake and the ctest of the part case are given", bool(cmake_program and ctest_program))
+    if not (cmake_program and ctest_program):
+        return
+    emulator = '"/planted/qemu-aarch64-static;-L;/planted/sysroot"'
+    heads = {
+        "host": "",
+        "cross": f"set(CMAKE_CROSSCOMPILING TRUE)\nset(CMAKE_CROSSCOMPILING_EMULATOR {emulator})\n",
+    }
+    with tempfile.TemporaryDirectory(prefix="assay-ctest-part-") as scratch:
+        planted = Path(scratch) / "planted"
+        planted.write_text('#!/bin/sh\nexit "$1"\n', encoding="utf-8")
+        planted.chmod(0o755)
+        tests: dict[str, dict[str, ctest.TestEntry]] = {}
+        for name, head in heads.items():
+            source, build = Path(scratch) / name / "source", Path(scratch) / name / "build"
+            source.mkdir(parents=True)
+            (source / "CMakeLists.txt").write_text(
+                f"cmake_minimum_required(VERSION 3.29)\nproject(planted NONE)\nenable_testing()\n{head}"
+                f'set(CRUCIBLE_PYTHON3 "{sys.executable}")\ninclude("{REPO_ROOT / "cmake" / "TestLauncher.cmake"}")\n'
+                "add_executable(planted IMPORTED)\n"
+                f'set_target_properties(planted PROPERTIES IMPORTED_LOCATION "{planted}")\n'
+                "crucible_part_test(planted_0 planted 0)\ncrucible_part_test(planted_1 planted 1)\n",
+                encoding="utf-8",
+            )
+            cmake.request(build)
+            configured = proc.run(
+                proc.Command([cmake_program, "-S", str(source), "-B", str(build)], timeout_s=proc.TOOL_S)
+            )
+            expect(f"the {name} project of the parts configures: {configured.err.strip()[-300:]}", configured.exit == 0)
+            if configured.exit != 0:
+                return
+            tests[name] = {test.name: test for test in ctest.tests(build)}
+        first = tests["host"]["planted_0"]
+        expect(
+            "a part gets the launcher with its own name, and its place is its call of crucible_part_test()",
+            "test-step" in first.command
+            and first.command[first.command.index("--name") + 1] == "planted_0"
+            and first.command[-2:] == (str(planted), "0")
+            and (Path(first.file).name, first.line) == ("CMakeLists.txt", 8),
+        )
+        crossed = tests["cross"]["planted_1"].command
+        expect(
+            "in a cross build a part runs through the emulator",
+            "--emulator-words" in crossed
+            and crossed[-5:-2] == ("/planted/qemu-aarch64-static", "-L", "/planted/sysroot"),
+        )
+        build = Path(scratch) / "host" / "build"
+        environment = proc.environment({})
+        environment.pop("CRUCIBLE_TEST_LAUNCHED", None)
+        proc.run(proc.Command([ctest_program, "--test-dir", str(build)], timeout_s=proc.TOOL_S, env=environment))
+        expect(
+            "two parts of one program keep two records, and no record has the name of the program",
+            {name: (record.result, record.exit) for name, record in ctest.costs(build).records.items()}
+            == {"planted_0": ("passed", 0), "planted_1": ("failed", 1)},
+        )
+
+
 def main(argv: list[str]) -> int:
     """Run each case, and write one line for each."""
     return testing.run(
@@ -561,5 +621,6 @@ def main(argv: list[str]) -> int:
             mirror_cases,
             project_cases,
             tmpdir_project_cases,
+            part_project_cases,
         ),
     )

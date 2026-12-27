@@ -36,12 +36,13 @@ Status of a test
 Call of a test
     The backtrace of a test in the JSON gives the stack of CMake calls that
     registered it, from the add_test.  A test of the tree comes from add_test,
-    or from crucible_script_test() of cmake/TestLauncher.cmake, which puts the
-    test launcher in front of a script test.  The reader gives the outermost
-    call of that run of registration calls at the top of the stack.  For a
-    script test, that call is its call of crucible_script_test(), in the CMake
-    file that registers the test.  The add_test in the function is not that
-    call.
+    or from a function of cmake/TestLauncher.cmake that puts the test launcher
+    in front of its command: crucible_script_test() for a script test, and
+    crucible_part_test() for one of the tests that run the same program.  The
+    reader gives the outermost call of that run of registration calls at the
+    top of the stack.  For a script test, that call is its call of
+    crucible_script_test(), in the CMake file that registers the test.  The
+    add_test in the function is not that call.
 
 Test directory of a run
     A caller can run the tests of one build directory in more than one ctest
@@ -101,7 +102,7 @@ if TYPE_CHECKING:
 
 TIMEOUT_S = 300.0
 # The calls that register a test, from the innermost frame of a backtrace (the call of a test).
-REGISTRATION_COMMANDS = frozenset({"add_test", "crucible_script_test"})
+REGISTRATION_COMMANDS = frozenset({"add_test", "crucible_part_test", "crucible_script_test"})
 LABELS = "LABELS"
 # The command of ctest that writes each input, for the message of an error.
 LISTING_COMMAND = "ctest --show-only=json-v1"
