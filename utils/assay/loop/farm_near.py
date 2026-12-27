@@ -19,6 +19,7 @@ import math
 import os
 import resource
 import shlex
+import stat
 import subprocess
 import sys
 import time
@@ -28,7 +29,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 from assay.core import meter
-from assay.loop import balance, database, desk, farm, heavy, machine
+from assay.core import record as cost_record
+from assay.loop import balance, database, desk, farm, heavy, machine, readset
 from assay.loop.farm import FarmError, Head
 
 # The folder of the two files that the event loop writes, on a file system in memory (status_file()).
@@ -48,7 +50,7 @@ LOAD_S = 0.25
 HELD_PART = 0.6
 # The end of the name of the file with the samples of the two hosts (the balance).
 BALANCE_SUFFIX = ".balance"
-# The end of the name of the file with each compile of a session and the facts of the far host (ended_compiles()).
+# The end of the name of the file with each job of a session and the facts of the far host (ended_jobs()).
 COMPILES_SUFFIX = ".compiles"
 # The last lines of the program that gives the facts of the far host.  The text of assay.loop.machine stands before them.
 FACTS_CALL = "\nimport dataclasses, json\nprint(json.dumps(dataclasses.asdict(read_machine())))\n"
@@ -69,6 +71,9 @@ OWN_SUFFIX = "-far"
 STATE_SUFFIX = ".state"
 # The most different reasons of a second run that the farm keeps for its last line.
 REASONS = 40
+# The most seconds that a test waits for its files on the far host (Near.far_test()).  Some tests have a limit of 10 s
+# and need 6 s of it.
+PREPARE_S = 1.0
 # The most seconds that the far process can need for one answer other than a compile.  It answers in sequence, so the
 # first answer also waits for the first inputs.  Without an answer in this time, each compile runs on the near host.
 ANSWER_S = 60.0
@@ -203,14 +208,20 @@ class Near:
         self.waiting: dict[int, asyncio.Future[tuple[Head, bytes]]] = {}
         self.builds: set[str] = set()
         self.scans = Rounds(self.scan)
+        # The scan that the first tests of each build wait for (far_test()).
+        self.scanning: dict[str, asyncio.Task[None]] = {}
         self.checks = Rounds(self.check, CHECK_S)
         # The paths of each compiler, and each compared path (is_equal()).
         self.compilers: dict[str, asyncio.Task[list[str]]] = {}
-        self.compared: dict[str, asyncio.Task[bool]] = {}
-        self.counts = {"there": 0, "here": 0, "again": 0}
+        self.compared: dict[tuple[str, str, str], asyncio.Task[bool]] = {}
+        self.counts = {"there": 0, "here": 0, "again": 0, "tests_there": 0, "tests_here": 0, "tests_again": 0}
         self.reasons: dict[str, int] = {}
-        # Each compile that ended, in the sequence of the ends, and the read of the facts of the far host.
+        # The send of each state of a file that no scan finds (the tests of assay.loop.farm).
+        self.sending: dict[tuple[str, tuple[int, int, int, int], bool], asyncio.Task[None]] = {}
+        self.send_turn = asyncio.Lock()
+        # Each compile and each test that ended, in the sequence of the ends, and the read of the facts of the far host.
         self.ended: list[Compile] = []
+        self.tests: list[tuple[str, bool]] = []
         self.facts: asyncio.Task[Head] | None = None
         self.writer: asyncio.StreamWriter | None = None
         self.reader: asyncio.StreamReader | None = None
@@ -278,6 +289,7 @@ class Near:
         self.desk.open_far(int(held["cpus"]), self.far_free_mb, lambda: self.far_free_mb)
         self.facts = asyncio.create_task(self.far_facts())
         await asyncio.to_thread(self.inputs.load, self.state, str(held.get("token", "")))
+        self.inputs.forget(str(name) for name in held["changed"])
         # The tree can still change after these scans, so the first compile of each build waits for one of its own.
         await asyncio.gather(*(self.scans.ask(build) for build in sorted({"", *self.inputs.listed})))
 
@@ -285,12 +297,15 @@ class Near:
         """Keep the state of the inputs on the two hosts for the next session.
 
         An error of the connection keeps no state, and the next session then sends each input again.  A scan holds the
-        states of files that did not go out yet, so the function waits for its end (the equal inputs).
+        states of files that did not go out yet, so the function waits for its end (the equal inputs).  It also takes
+        the turn of the single files.  Else a file that goes out after the question would get into the states, although
+        the far host has no such file when the connection ends first.
         """
         token = os.urandom(16).hex()
         with contextlib.suppress(FarmError, OSError, TimeoutError):
-            async with asyncio.timeout(ANSWER_S), self.scans.turn:
-                await self.ask({"kind": "keep-token", "token": token, "builds": sorted(self.inputs.listed - {""})})
+            async with asyncio.timeout(ANSWER_S), self.scans.turn, self.send_turn:
+                builds = sorted(self.inputs.listed - {""})
+                await self.ask({"kind": "keep-token", "token": token, "builds": builds})
                 if self.inputs.is_sent():
                     self.inputs.save(self.state, token)
 
@@ -314,6 +329,8 @@ class Near:
     async def ask(self, head: Head) -> tuple[Head, bytes]:
         """Send one question to the far process, and wait for its answer.
 
+        A caller of a test that stops to wait ends the test there.
+
         Raises:
             FarmError: If the connection ends before the answer
         """
@@ -324,7 +341,13 @@ class Near:
         answer: asyncio.Future[tuple[Head, bytes]] = asyncio.get_running_loop().create_future()
         self.waiting[number] = answer
         self.writer.write(farm.encoded({**head, "id": number}))
-        return await answer
+        try:
+            return await answer
+        except asyncio.CancelledError:
+            self.waiting.pop(number, None)
+            if head["kind"] == farm.TEST and self.writer is not None:
+                self.writer.write(farm.encoded({"kind": "stop", "number": number}))
+            raise
 
     async def read_answers(self) -> None:
         """Give each answer of the far process to its question.  At the end of the connection, fail each open question.
@@ -355,14 +378,24 @@ class Near:
             if gone and self.writer is not None:
                 names = [os.path.relpath(path, self.tree) for path in gone]
                 self.writer.write(farm.encoded({"kind": "gone", "names": names}))
-            for entries, body in farm.packed(changed, self.tree):
+            states = {path: self.inputs.sent.get(path) for path in changed}
+            messages = farm.packed(changed, self.tree)
+            # A thread reads the files, so the event loop answers the compiles and the tests while a whole build goes over.
+            while (message := await asyncio.to_thread(next, messages, None)) is not None:
+                entries, body = message
                 if self.writer is None:
                     raise FarmError("the connection to the far host is closed")
+                # A test can send a later state of a file while the thread reads the earlier one (send_file()).  This
+                # message then puts the earlier bytes back there, so the file must go over again.
+                names = [str(entry[0]) for entry in entries]
+                full = {name: os.path.join(self.tree, name) for name in names}
+                self.inputs.forget(name for name in names if self.inputs.sent.get(full[name]) != states[full[name]])
                 self.writer.write(farm.encoded({"kind": "files", "entries": entries}, body))
                 await self.writer.drain()
             if changed or gone:
                 self.next_id += 1
-                self.inputs.sent_at.update(dict.fromkeys(changed, self.next_id))
+                kept = [path for path in changed if path in self.inputs.sent]
+                self.inputs.sent_at.update(dict.fromkeys(kept, self.next_id))
         except (FarmError, OSError) as problem:
             self.shut(f"the inputs do not go to the far host: {problem}")
 
@@ -387,8 +420,13 @@ class Near:
         name = os.path.relpath(directory, self.tree).split(os.sep, 1)[0]
         return name if name.startswith(farm.BUILD_MARK) else ""
 
-    async def is_equal(self, path: str) -> bool:
-        """Tell if a file or a folder outside the tree is the same on the two hosts.  Each one is compared one time."""
+    async def is_equal(self, path: str, states: tuple[str, str] = ("", "")) -> bool:
+        """Tell if a file or a folder outside the tree is the same on the two hosts.
+
+        The function compares a path one time for each pair of its states on the two hosts.  A compile gives no states,
+        so its path is compared one time in a session.  An install changes such a path, and no install runs beside a
+        round.  A test gives the states of its lists, because it can read each file of the host.
+        """
 
         async def compare() -> bool:
             """Compare the digests of the path, and let the inputs of a compile stand below an equal folder."""
@@ -396,12 +434,14 @@ class Near:
             far, _ = await self.ask({"kind": "digest", "paths": [path]})
             if not near or far.get("digests") != [near]:
                 return False
-            self.inputs.equal_folders += (os.path.realpath(path) + os.sep,)
+            if os.path.isdir(path):
+                self.inputs.equal_folders += (os.path.realpath(path) + os.sep,)
             return True
 
-        if path not in self.compared:
-            self.compared[path] = asyncio.create_task(compare())
-        return await asyncio.shield(self.compared[path])
+        key = (path, *states)
+        if key not in self.compared:
+            self.compared[key] = asyncio.create_task(compare())
+        return await asyncio.shield(self.compared[key])
 
     async def is_known(self, command: list[str], directory: str, preloaded: str) -> bool:
         """Tell if the files outside the tree that a compile reads are the same on the two hosts.
@@ -488,9 +528,9 @@ class Near:
                 await child.wait()
 
     async def record(self) -> Head:
-        """Return each compile of the session and the facts of the far host, for the file of ended_compiles()."""
+        """Return the compiles and the tests of the session and the facts of the far host, for the file of ended_jobs()."""
         facts = await self.facts if self.facts is not None else {}
-        return {"far": facts, "compiles": [tuple(item) for item in self.ended]}
+        return {"far": facts, "compiles": [tuple(item) for item in self.ended], "tests": self.tests}
 
     def rescan(self, job: Head) -> None:
         """Let the next compile of the build of a compile wait for a scan, which sends a file that the far host lacks."""
@@ -519,11 +559,7 @@ class Near:
         The function writes only the files that the command names, and the reports in its report folder.
         """
         directory, depfile = str(job["directory"]), farm.word_after(job["command"], "-MF")
-        data: dict[str, bytes] = {}
-        at = 0
-        for path, size in head["files"]:
-            data[path] = body[at : at + size]
-            at += size
+        data, at = files_of(head, body)
         if head["exit"] != 0 and (not job["expects_error"] or any(text in body[at:] for text in HOST_ERRORS)):
             # A file that only the far host lacks gives such an error too.
             self.rescan(job)
@@ -540,6 +576,218 @@ class Near:
         reply = {"place": "there", "exit": head["exit"], "cost": head["cost"], "out": head["out"]}
         return farm.encoded(reply, body[at:])
 
+    async def send_file(self, path: str, is_lean: bool) -> None:
+        """Send a file that a test reads, when the far host does not have its state.  Each state goes over one time.
+
+        With `is_lean`, the file is the program of the test, and it goes over with no debug information.
+
+        The next file goes into the pipe only when the last one left the buffer (`send_turn`).  The buffer copies all
+        of its bytes when it grows.  On 2026-12-26, with some hundred programs in it, those copies stopped the event
+        loop for 37 s, and tests with a limit of 10 s ran out of time while they waited for their host.
+
+        Raises:
+            FarmError: If the path is no regular file, such as a link whose target can change, if the file is too large
+                for a message, if it changed while the function read it, or if the connection ended
+            OSError: If the file does not read
+        """
+        found = os.lstat(path)
+        state = farm.signature(found)
+        if not stat.S_ISREG(found.st_mode):
+            raise FarmError(f"{path} is no regular file")
+        if state[0] > farm.MOST_BODY_BYTES:
+            raise FarmError(f"{path} is too large for a message")
+
+        async def deliver() -> None:
+            """Read the file, send it, and hold its state with the number of the message."""
+            data = await asyncio.to_thread(farm.lean_bytes if is_lean else farm.read_file, path)
+            async with self.send_turn:
+                found = os.lstat(path)
+                if farm.signature(found) != state or self.writer is None:
+                    raise FarmError(f"{path} changed, or the connection to the far host ended")
+                entry = [os.path.relpath(path, self.tree), found.st_mode & 0o777, len(data), None]
+                self.writer.write(farm.encoded({"kind": "files", "entries": [entry], "length": state[0]}, data))
+                self.next_id += 1
+                self.inputs.hold(path, state, self.next_id, is_lean)
+                await self.writer.drain()
+
+        if self.inputs.has(path, state, is_lean):
+            return
+        key = (path, state, is_lean)
+        if key not in self.sending:
+            self.sending[key] = asyncio.create_task(deliver())
+        await asyncio.shield(self.sending[key])
+
+    async def scanned(self, build: str) -> None:
+        """Wait for a scan of a build that starts now, and count the build as scanned."""
+        await self.scans.ask(build)
+        self.builds.add(build)
+
+    async def far_test(self, job: Head) -> tuple[Head, bytes] | None:
+        """Run a test on the far host and give its answer, or None for a test that must run here.
+
+        The first test of a build waits for a scan, which sends the sources, such as the launcher of the test.  ctest
+        counts each wait as time of the test.  So a test whose files are not there after PREPARE_S runs here, and the
+        scan and the files still go over for the next test.
+        """
+        build = self.build_of(str(job["directory"]))
+        if not build:
+            self.refuse("the directory of the test is not in a build")
+            return None
+        try:
+            async with asyncio.timeout(PREPARE_S):
+                if build not in self.builds:
+                    if build not in self.scanning or self.scanning[build].done():
+                        self.scanning[build] = asyncio.create_task(self.scanned(build))
+                    await asyncio.shield(self.scanning[build])
+                await self.send_file(str(job["program"]), True)
+                await asyncio.gather(*(self.send_file(str(path), False) for path in job["needs"]))
+        except TimeoutError:
+            self.refuse(f"the files of a test were not there after {PREPARE_S:.0f} s")
+            return None
+        head, body = await self.ask(job)
+        if "problem" in head:
+            self.refuse(f"the far process gives {head['problem']}")
+            return None
+        self.far_free_mb = int(head["free_mb"])
+        return head, body
+
+    async def same_reads(self, read_set: readset.ReadSet, number: int) -> tuple[list[readset.Entry], str]:
+        """Return the entries of a far read set with the states of the files here, and the first different path or "".
+
+        A path is the same when it has the same target as a link, the same names as a folder, no file on the two hosts,
+        or a file with the same content.  A file of the tree has the same content when the far host got its state
+        before the message `number`, which started the test.  Each other file is compared by its digest (is_equal()).
+        For a path that the test only asked for, the type and the length count (the kind probe).
+
+        A file that the test made there is the same when this host has no such file, because the test did not run here
+        yet.  A file that the test removed there is different, because its content is gone.  A path of the tree with no
+        state is different too: the tree is then in a runtime root.
+        """
+
+        def compare() -> tuple[list[readset.Entry], dict[str, tuple[str, str]], str]:
+            """Take the state of each path here, and return the entries, the files to compare and a different path.
+
+            Each file to compare has its state here and its state there.
+            """
+            entries, files, different = [], {}, ""
+            for entry in read_set.entries:
+                is_inside = entry.path.startswith(self.tree + os.sep)
+                if entry.role != readset.KEY:
+                    entries.append(entry)
+                    # The kernel and the processes of each host write the files of the runtime roots.
+                    is_runtime = not is_inside and readset.is_runtime(entry.path, readset.RUNTIME_ROOTS)
+                    is_measured = entry.end != readset.NOT_MEASURED and not is_runtime
+                    is_blind = is_inside and entry.end == readset.NOT_MEASURED
+                    if is_blind or (is_measured and readset.state_of(entry.kind, entry.path) != entry.first):
+                        different = different or entry.path
+                    continue
+                state = readset.state_of(entry.kind, entry.path)
+                # The next run here asks for no probe but that of a folder that the test opened.
+                if entry.kind != readset.PROBE or state == readset.DIRECTORY_SIGNATURE:
+                    entries.append(readset.Entry(entry.kind, entry.role, state, state, entry.path))
+                is_read = entry.kind in (readset.READ, readset.EXEC)
+                is_file = is_read and all(part.startswith(readset.FILE_SIGNATURE) for part in (state, entry.end))
+                is_program = [text.endswith(readset.EXECUTABLE_SIGNATURE) for text in (state, entry.end)]
+                is_large = not is_inside and readset.file_size(state) > farm.MOST_COMPARED_BYTES
+                if is_file and is_program[0] == is_program[1] and not is_large:
+                    files[entry.path] = (state, entry.end)
+                elif is_large or state != entry.end or state == readset.UNKNOWN:
+                    different = different or entry.path
+            return entries, files, different
+
+        entries, files, different = await asyncio.to_thread(compare)
+        if different:
+            return entries, different
+        inside = [path for path in files if path.startswith(self.tree + os.sep)]
+        newest = await self.checks.ask(inside)
+        outside = [path for path in files if not path.startswith(self.tree + os.sep)]
+        is_same = await asyncio.gather(*(self.is_equal(path, files[path]) for path in outside))
+        stale = [path for path in inside if newest.get(path, 0) > number]
+        stale += [path for path, same in zip(outside, is_same, strict=True) if not same]
+        return entries, stale[0] if stale else ""
+
+    async def test_reply(self, job: Head, head: Head, body: bytes) -> bytes | None:
+        """Write the record of a far test and its read set, and give its reply, or None for a test that must run here.
+
+        Only a pass whose read set is the same on the two hosts counts (the tests of assay.loop.farm).
+        """
+        data, at = files_of(head, body)
+        record, reads = (str(path) for path in job["outputs"])
+        entries: list[readset.Entry] = []
+        problem = f"exits {head['exit']}" if head["exit"] != 0 else ""
+        read_set = readset.parse(data.get(reads, b"").decode("utf-8", "surrogateescape"))
+        if not problem and (record not in data or read_set is None or read_set.status != 0 or not read_set.is_settled):
+            problem = "gives no whole list of the files that it read"
+        if not problem and read_set is not None:
+            opened = readset.opened_files(read_set.entries)
+            has_lean = any(self.inputs.extra.get(path) for path in opened)
+            entries, different = await self.same_reads(read_set, int(head["id"]))
+            if has_lean or str(job["program"]) in opened:
+                problem = "opened a program that has no debug information there"
+            elif different:
+                problem = f"read a file that is different on the hosts: {different}"
+        if problem:
+            self.refuse(f"the test {os.path.basename(record).removesuffix(cost_record.TEST_SUFFIX)} {problem}")
+            self.keep_here(job)
+            return None
+        await asyncio.to_thread(cost_record.write_text, record, data[record].decode("utf-8", "surrogateescape"))
+        if job["reads_version"]:
+            command = [str(word) for word in job["reads_command"]]
+            known = readset.ReadSet(str(job["reads_version"]), 0, True, command, entries)
+            await asyncio.to_thread(readset.write, reads, known)
+        return farm.encoded({"place": "there", "exit": 0, "cost": {}, "out": head["out"]}, body[at:])
+
+    def keep_here(self, job: Head) -> None:
+        """Keep a test on this host until its program changes (the tests of assay.loop.farm)."""
+        with contextlib.suppress(OSError):
+            self.inputs.kept[farm.job_name(job)] = farm.signature(os.lstat(str(job["program"])))
+
+    async def far_reply_of(self, job: Head) -> bytes | None:
+        """Run a test on the far host and give its reply, or None for a test that must run here."""
+        try:
+            answer = await self.far_test(job)
+            return None if answer is None else await self.test_reply(job, *answer)
+        except (FarmError, OSError) as problem:
+            self.refuse(f"no reply of a test: {problem}")
+            return None
+
+    async def serve_test(
+        self, job: Head, can_go: bool, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        """Run one test on the far host, or tell it to run here and count it until its launcher ends.
+
+        The launcher sends nothing more, so the end of its stream tells that it ended.  ctest ends it at the limit of
+        the test, and the test there then ends too.
+        """
+        name = farm.job_name(job)
+        kept = self.inputs.kept.get(name)
+        is_kept = kept is not None and kept == farm.signature(os.lstat(str(job["program"])))
+        ended = asyncio.create_task(reader.read())
+        if can_go and not is_kept and self.desk.takes_test(name):
+            writer.write(farm.encoded({"place": farm.FAR}))
+            running = asyncio.create_task(self.far_reply_of(job))
+            with self.desk.tested(name, True):
+                await asyncio.wait((running, ended), return_when=asyncio.FIRST_COMPLETED)
+            if not running.done():
+                running.cancel()
+                self.refuse("the launcher of a test ended before the test there")
+                self.keep_here(job)
+                return
+            reply = running.result()
+            if reply is not None:
+                self.counts["tests_there"] += 1
+                self.tests.append((name, True))
+                writer.write(reply)
+                await writer.drain()
+                return
+            self.counts["tests_again"] += 1
+        self.counts["tests_here"] += 1
+        self.tests.append((name, False))
+        with self.desk.tested(name, False):
+            writer.write(farm.encoded({"place": "here", "nice": 0}))
+            await writer.drain()
+            await ended
+
     async def wait_here(self, job: Head, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """Tell a compile to run on this host, wait for its end, and hold its cost.
 
@@ -555,7 +803,7 @@ class Near:
             self.note(job, False, int(ended["exit"]), wall_s, float(ended["cpu_s"]), int(ended["peak_rss_kb"]))
 
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        """Give one compile its place: run it on the far host, or hold a place here until the compile ends.
+        """Give one compile or one test its place: run it on the far host, or hold a place here until the compile ends.
 
         A compile with a different text of assay.loop.farm gets its place here (the places of that module).
         """
@@ -568,6 +816,10 @@ class Near:
             asked, _ = await receive(reader)
             can_go = asked.get("version") == self.version
             job: Head = {"command": [], "directory": self.tree, "outputs": [], "expects_error": False, **asked}
+            if job.get("kind") == farm.TEST:
+                # ctest counts each wait as time of the test, so no test waits for the start of the far host.
+                await self.serve_test(job, can_go and self.opened.is_set(), reader, writer)
+                return
             await self.opened.wait()
             answer = None
             name = farm.job_name(job)
@@ -601,6 +853,16 @@ class Near:
             writer.close()
 
 
+def files_of(head: Head, body: bytes) -> tuple[dict[str, bytes], int]:
+    """Return the bytes of each file of a far reply by its path, and the place in the body where the texts start."""
+    data: dict[str, bytes] = {}
+    at = 0
+    for path, size in head["files"]:
+        data[path] = body[at : at + size]
+        at += size
+    return data, at
+
+
 def status_file(socket_path: str, suffix: str) -> Path:
     """Return the path of a status file of the farm of a socket.
 
@@ -611,14 +873,17 @@ def status_file(socket_path: str, suffix: str) -> Path:
     return STATUS_FOLDER / f"crucible-farm-{name}{suffix}"
 
 
-def ended_compiles(socket_path: str) -> tuple[Head, list[Compile]]:
-    """Return the facts of the far host and each compile of the session that ended, or nothing with no file of them."""
+def ended_jobs(socket_path: str) -> tuple[Head, list[Compile], list[tuple[str, bool]]]:
+    """Return the facts of the far host and the compiles and the tests of the session that ended.
+
+    A test is the path of its record and True for a run on the far host.  With no file of them, the result is empty.
+    """
     try:
         with open(status_file(socket_path, COMPILES_SUFFIX), "rb") as handle:
             held = marshal.load(handle)
-        return dict(held["far"]), [Compile(*row) for row in held["compiles"]]
+        return dict(held["far"]), [Compile(*row) for row in held["compiles"]], held["tests"]
     except OSError, EOFError, ValueError, TypeError, KeyError:
-        return {}, []
+        return {}, [], []
 
 
 def scope_words() -> list[str]:
@@ -729,9 +994,13 @@ def known_costs(work: Path, tree: str, builds: Mapping[str, str]) -> dict[str, t
         return {}
     try:
         costs = database.job_costs(work, database.COMPILE, database.FIXTURE)
+        tests = database.job_costs(work, database.TEST)
     except database.DatabaseError as problem:
         print(f"loop farm: the cost of no compile is known, because {problem}", file=sys.stderr, flush=True)
         return {}
+    # The desk names a test by its record.
+    folder, suffix = cost_record.TEST_DIRECTORY, cost_record.TEST_SUFFIX
+    costs |= {(where, f"{folder}/{name}{suffix}"): cost for (where, name), cost in tests.items()}
     return {
         os.path.join(tree, builds[configuration], name): (cost.peak_kb >> 10, cost.cpu_seconds)
         for (configuration, name), cost in costs.items()

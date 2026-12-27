@@ -73,6 +73,11 @@ function(model_test name)
   # The pause of a spin is a call of the runtime (CRUCIBLE_SPIN_PAUSE of
   # foundation/Platform.h).  No other target has this definition.
   target_compile_definitions(${name} PRIVATE CRUCIBLE_MODEL_CHECK=1)
+  # With this limit, a test has no time for a run on a second host that does
+  # not count (the second host of utils/assay/loop/teststep.py).
+  if(CMAKE_TEST_LAUNCHER)
+    set_property(TARGET ${name} APPEND PROPERTY TEST_LAUNCHER --far never)
+  endif()
   add_test(NAME ${name} COMMAND ${name})
   set_tests_properties(${name} PROPERTIES LABELS "model" TIMEOUT 10)
   foreach(_part IN LISTS ARGN)

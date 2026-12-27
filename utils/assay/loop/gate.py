@@ -2425,6 +2425,25 @@ def compile_jobs(
     return found
 
 
+def far_tests(tree: Path, tests: Sequence[tuple[str, bool]]) -> dict[str, list[tuple[str, int]]]:
+    """Return the name and the attempt of each test that ran on the far host, by its configuration.
+
+    `tests` has the path of the record of each test and True for a run on the far host, in the sequence of the ends.  A
+    run whose launcher did not ask the farm is not in it.  So the attempt is too small for a test that ran before with
+    no question, and only the name of its host in the database is then wrong.  Complexity: linear in the tests.
+    """
+    names = {build: name for name, build in build_directories().items()}
+    attempts: Counter[str] = Counter()
+    found: defaultdict[str, list[tuple[str, int]]] = defaultdict(list)
+    for record, is_far in tests:
+        if is_far:
+            build = os.path.relpath(record, tree).partition(os.sep)[0]
+            test = os.path.basename(record).removesuffix(cost_record.TEST_SUFFIX)
+            found[names.get(build, build)].append((test, attempts[record]))
+        attempts[record] += 1
+    return found
+
+
 def unsettled_lines(tree: Path) -> list[str]:
     """Return the lines of the cells of the allocator whose page faults do not stand in the record of a tree.
 
@@ -2943,19 +2962,21 @@ class Gate:
         return replace(verdict, host_use=use)
 
     def note_compiles(self, socket_path: str, far_host: str) -> None:
-        """Write the facts of the hosts of a round and each of its compiles into the database.
+        """Write the facts of the hosts of a round, each of its compiles and the host of each far test into the database.
 
         The far host has the name `far_host` when it gave no facts.  An error gives a line and no problem, because
         these rows decide no verdict.
         """
-        facts, compiles = farm_near.ended_compiles(socket_path)
+        facts, compiles, tests = farm_near.ended_jobs(socket_path)
+        far_name = str(facts.get("host", far_host))
         try:
             here = machine.read_machine()
             there = [machine.Machine(**facts)] if facts else []
             database.add_machines(self.logs, [here, *there])
-            jobs = compile_jobs(self.tree, compiles, here.host, str(facts.get("host", far_host)))
-            for name, rows in jobs.items():
+            for name, rows in compile_jobs(self.tree, compiles, here.host, far_name).items():
                 database.add_jobs(self.logs, name, rows)
+            for name, moved in far_tests(self.tree, tests).items():
+                database.move_tests(self.logs, name, moved, far_name)
         except (OSError, TypeError) as error:
             check_report.write_line(f"loop land: the compiles of the round are not in the database: {error}")
 

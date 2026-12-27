@@ -10,9 +10,10 @@ old input, a wait with no end, or more compiles on this host than it can hold.
 import asyncio
 import contextlib
 import fcntl
-import json
+import marshal
 import os
 import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -90,8 +91,8 @@ def token_cases(expect: testing.Expect) -> None:
             compiled(tree, handed, words)
         kept = (far / "include" / "part.h").stat().st_ino
         token = far / farm.TOKEN_FILE
-        facts = json.loads(token.read_text(encoding="ascii"))
-        token.write_text(json.dumps({**facts, "boot": "another start"}), encoding="ascii")
+        facts = marshal.loads(token.read_bytes())
+        token.write_bytes(marshal.dumps({**facts, "boot": "another start"}))
         with farm_near.session(farm_near.OWN_HOST, tree, work, lambda _: None) as handed:
             reply = compiled(tree, handed, words)
         sent_again = (far / "include" / "part.h").stat().st_ino != kept
@@ -123,6 +124,41 @@ def rest_cases(expect: testing.Expect) -> None:
                 process.communicate()
 
 
+def stored_cases(expect: testing.Expect) -> None:
+    """Hold the token of a far tree and the state of each file that a session stored there."""
+    with tempfile.TemporaryDirectory(prefix="farm-token-") as far_text:
+        far = Path(far_text)
+        token_file = far / farm.TOKEN_FILE
+        names = ["include/part.h", "build/program", "build/quarantine/row.txt", "build/quarantine/gone.txt"]
+        stored: dict[str, farm.State] = {}
+        farm.store_files(far_text, [(name, 0o644, 4, None) for name in names], b"part" * len(names), stored)
+        expect("the far process holds the state of each file that it stored", list(stored) == names)
+        token_file.mkdir()
+        farm.keep_token(far_text, "a token", ["build"], stored)
+        token_file.rmdir()
+        nothing: tuple[str, dict[str, farm.State], list[str]] = ("", {}, [])
+        expect("a token that cannot be written is no error, and no token counts", farm.taken_token(far_text) == nothing)
+        farm.keep_token(far_text, "a token", ["build"], stored)
+        taken = [farm.taken_token(far_text) for _ in range(2)]
+        once = [("a token", stored, []), nothing]
+        expect("a token counts for one session, with the state of each file", taken == once)
+        farm.keep_token(far_text, "a token", ["build"], stored)
+        (far / names[1]).write_text("a program of another user\n", encoding="utf-8")
+        (far / names[3]).unlink()
+        strange, kept = far / "build" / "quarantine" / "new.txt", far / "build" / "a.o"
+        for path in (strange, kept):
+            path.write_text("a file of another user\n", encoding="utf-8")
+        token, left, changed = farm.taken_token(far_text)
+        expect(
+            "the token names each stored file that changed or is gone, and the other files keep their state",
+            token == "a token" and sorted(changed) == [names[1], names[3]] and list(left) == [names[0], names[2]],
+        )
+        is_clean = not strange.exists() and kept.exists()
+        expect("the far host removes an input that nobody stored, and no other file", is_clean)
+        token_file.write_bytes(b"no record\n")
+        expect("a damaged token does not count", farm.taken_token(far_text) == nothing and not token_file.exists())
+
+
 def foreign_cases(expect: testing.Expect) -> None:
     """Hold another user of the far tree, such as the gate of the far host: no compile there reads what it left."""
 
@@ -148,20 +184,9 @@ def foreign_cases(expect: testing.Expect) -> None:
         with farm_near.session(farm_near.OWN_HOST, tree, work, lambda _: None) as handed:
             reply = compiled(tree, handed, words)
         expect(
-            "after a change of the far tree between two sessions, each input goes over again",
+            "a file of the far tree that changed between two sessions goes over again, and a new one goes away",
             reply is not None and changed.read_bytes() == b"part 1\n" and not added.exists(),
         )
-        builds = ["build"]
-        kept = farm.tree_state(str(far), builds)
-        (far / "build" / "quarantine").mkdir(parents=True, exist_ok=True)
-        (far / "build" / "quarantine" / "row.txt").write_text("a row of another user\n", encoding="utf-8")
-        now = farm.tree_state(str(far), builds)
-        expect("a new input of a build changes only the state of that build", kept[0] == now[0] and kept[1] != now[1])
-        (far / farm.TOKEN_FILE).unlink()
-        (far / farm.TOKEN_FILE).mkdir()
-        farm.keep_token(str(far), "a token", builds)
-        (far / farm.TOKEN_FILE).rmdir()
-        expect("a token that cannot be written is no error, and no token counts", farm.taken_token(str(far)) == "")
         lines: list[str] = []
         with open(f"{tree}.lock{farm_near.OWN_SUFFIX}", "a", encoding="ascii") as gate_lock:
             fcntl.flock(gate_lock, fcntl.LOCK_EX)
@@ -390,6 +415,7 @@ def main(argv: list[str]) -> int:
     groups = (
         state_cases,
         token_cases,
+        stored_cases,
         rest_cases,
         foreign_cases,
         late_cases,

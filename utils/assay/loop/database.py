@@ -560,6 +560,26 @@ def add_jobs(logs: Path, configuration: str, jobs: Sequence[Job]) -> None:
         insert(connection, "costs", COST_COLUMNS, costs)
 
 
+def move_tests(logs: Path, configuration: str, tests: Sequence[tuple[str, int]], host: str) -> None:
+    """Give the rows of some tests of a run, each one a name and an attempt, the host that ran them.
+
+    The gate writes the rows of the tests at the end of their configuration, and the farm gives their hosts at the end
+    of the round.
+
+    Raises:
+        DatabaseError: As opened()
+    """
+    work, run = place_of(logs)
+    with writing(work) as connection:
+        connection.execute("INSERT OR IGNORE INTO names (name) VALUES (?)", (host,))
+        number = "(SELECT id FROM names WHERE name = ?)"
+        connection.executemany(
+            f"UPDATE jobs SET host = {number} WHERE run = ? AND configuration = {number} AND kind = ? "
+            f"AND name = {number} AND attempt = ?",
+            ((host, run, configuration, TEST, name, attempt) for name, attempt in tests),
+        )
+
+
 def job_costs(work: Path, *kinds: str) -> dict[tuple[str, str], Cost]:
     """Return the cost of the last good run of each job of some kinds, by its configuration and its name.
 

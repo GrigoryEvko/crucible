@@ -93,6 +93,7 @@ The read
 `guard selftest tests.core.test_record` does a test of the module.
 """
 
+import _thread
 import os
 
 from assay.core.value import Value
@@ -479,14 +480,16 @@ def write(path: str | os.PathLike[str], record: CostRecord | TestRecord | Fixtur
 def write_text(path: str | os.PathLike[str], text: str) -> None:
     """Write a text at a path, through a scratch file and a rename (the write).
 
-    write() writes each record with this function.  The read set of a test (assay.loop.readset) uses it too.
+    write() writes each record with this function.  The read set of a test (assay.loop.readset) uses it too.  The name
+    of the scratch file holds the process and the thread, because the farm writes the records of many tests in threads
+    of one process (assay.loop.farm_near), and two of them can have one path.
 
     Raises:
         OSError: If the text cannot be written
     """
     target = os.fspath(path)
     data = text.encode("utf-8", "surrogateescape")
-    staging = f"{target}.{os.getpid()}.tmp"
+    staging = f"{target}.{os.getpid()}.{_thread.get_ident()}.tmp"
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
     try:
         descriptor = os.open(staging, flags, 0o666)

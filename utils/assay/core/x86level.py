@@ -134,6 +134,11 @@ def probe_level(probe: PathText, request: str) -> int:
     return int(pick(encoded, len(encoded)))
 
 
+def probe_file(build_dir: PathText) -> str:
+    """Return the path of the level probe of a build directory."""
+    return os.path.join(build_dir, PROBE_DIRECTORY, PROBE_LIBRARY)
+
+
 def host_level(build_dir: PathText, request: str | None = None, boot: str | None = None) -> int:
     """Return the level of the host for the request, from the cache of the build or from its probe (the level of a host).
 
@@ -157,7 +162,7 @@ def host_level(build_dir: PathText, request: str | None = None, boot: str | None
             words = []
         if len(words) == 3 and " ".join(words[:2]) == key and words[2] in ("1", "2", "3", "4"):
             return int(words[2])
-    level = probe_level(os.path.join(build_dir, PROBE_DIRECTORY, PROBE_LIBRARY), asked)
+    level = probe_level(probe_file(build_dir), asked)
     if is_cached:
         written = f"{cache}.{os.getpid()}"
         try:

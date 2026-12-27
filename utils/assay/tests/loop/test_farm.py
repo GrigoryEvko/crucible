@@ -152,13 +152,13 @@ def record_cases(expect: testing.Expect) -> None:
 
         def keep(_counts: farm.Head) -> None:
             """Read the records at the end of the session."""
-            found.append(farm_near.ended_compiles(path))
+            found.append(farm_near.ended_jobs(path)[:2])
 
         with farm_near.session(farm_near.OWN_HOST, tree, work, lambda _: None, keep) as handed:
             compiled(tree, handed, compile_words(tree, "a.cpp", "a.o"))
             compiled(tree, handed, compile_words(tree, "bad.cpp", "bad.o"), here_exit=1)
             compiled(tree, handed, compile_words(tree, "bad.cpp", "bad.o", has_deps=False), True)
-        expect("the end of a session removes the file of its records", farm_near.ended_compiles(path) == ({}, []))
+        expect("the end of a session removes the file of its records", farm_near.ended_jobs(path) == ({}, [], []))
     facts, compiles = found[0]
     expect(f"the far host gives its facts: {facts}", facts == asdict(machine.read_machine()))
     rows = [(os.path.basename(item.name), item.is_fixture, item.is_far, item.exit_code) for item in compiles]

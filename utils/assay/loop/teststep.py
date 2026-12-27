@@ -279,6 +279,17 @@ Measured rules
     and records the larger of the two peaks (fixture_peak_kb()).  The
     driver judges a run with no launcher in the same way.
 
+Second host
+    In a round of the gate with a far host, the launcher asks the farm for the host of a test whose program the build
+    made (far_words(), the tests of assay.loop.farm).  When the far host ran the test and the test passed, the farm
+    already wrote the record and the read set.  The launcher then writes the two texts of the test and ends with
+    status 0.  In each other case the test runs here, as with no farm.  These tests always run here: a test with no
+    trace, with an emulator, with a TMPDIR of its own, with a heap pad or with a call profile, and a test whose last
+    run listed a folder of the tree or read a large file outside it.
+
+    With the option --far never, the test also runs here.  A test whose limit of ctest is some seconds takes it,
+    because a run there that does not count and the run here share that limit.
+
 CPU limit of a test
     A test whose program is no file of the build, such as a script test,
     gets TEST_CPU_LIMIT_S for each of its processes (RLIMIT_CPU, the CPU
@@ -369,6 +380,7 @@ TYPE_CHECKING = False
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
 
+    from assay.loop.farm import Head, Reply
     from assay.loop.readset import Plan
 
 # The two measured rules of the launcher, and the kind of their items that it judges (the measured rules).
@@ -450,11 +462,14 @@ HEAP_PAD_ARGUMENT = "--crucible-heap-pad="
 ELF_MAGIC = b"\x7fELF"
 SEARCH_PATH = "PATH"
 # The options before the command, each with one value, the one value of --trace (the read set), the one value of
-# --tmpdir (the scratch of a test), and the one value of --heap (the heap of a test).
-OPTIONS = ("--build-dir", "--name", "--emulator-words", "--heap", "--tmpdir", "--trace", "--x86-level")
+# --tmpdir (the scratch of a test), the one value of --heap (the heap of a test), and the one value of --far (the second
+# host).
+OPTIONS = ("--build-dir", "--name", "--emulator-words", "--far", "--heap", "--tmpdir", "--trace", "--x86-level")
 TRACE_NEVER = "never"
 TMPDIR_KEEP = "keep"
 HEAP_KEPT = "kept"
+FAR_NEVER = "never"
+ONLY_VALUES = {"--trace": TRACE_NEVER, "--tmpdir": TMPDIR_KEEP, "--heap": HEAP_KEPT, "--far": FAR_NEVER}
 # The settings of glibc for a test with --heap kept: huge pages, no mapping of its own for a block of less than 1 GiB,
 # and a top of the heap that grows by 64 MiB and goes back to the kernel only from 4 GiB (the heap of a test).
 KEPT_HEAP = (
@@ -472,9 +487,9 @@ GUARD_MASTER = "utils/bin/guard"
 MASTERS = (GUARD_MASTER, MASTER, "utils/bin/setup")
 PACKAGE = "assay"
 USAGE = (
-    "usage: loop test-step [--build-dir BUILD] [--name NAME] [--emulator-words N] [--heap kept] [--tmpdir keep] "
-    "[--trace never] [--x86-level LEVEL[,LEVEL]...] [EMULATOR [EMULATOR_ARG]...] PROGRAM [ARG]... | guard selftest "
-    "tests.loop.test_teststep"
+    "usage: loop test-step [--build-dir BUILD] [--name NAME] [--emulator-words N] [--far never] [--heap kept] "
+    "[--tmpdir keep] [--trace never] [--x86-level LEVEL[,LEVEL]...] [EMULATOR [EMULATOR_ARG]...] PROGRAM [ARG]... | "
+    "guard selftest tests.loop.test_teststep"
 )
 # The characters of a test name: the characters of a writer key of utils/assay/core/report.py, which the test of this
 # module holds equal to WRITER_KEY.  A name does not start with '-' or '.'.
@@ -790,13 +805,14 @@ def is_test_name(name: str) -> bool:
 class Options:
     """The options of the command line: each one is None when the command line does not give it."""
 
-    __slots__ = ("build_dir", "emulator_words", "heap", "name", "tmpdir", "trace", "x86_level")
+    __slots__ = ("build_dir", "emulator_words", "far", "heap", "name", "tmpdir", "trace", "x86_level")
 
     def __init__(self) -> None:
         """Start with no option."""
         self.build_dir: str | None = None
         self.name: str | None = None
         self.emulator_words: str | None = None
+        self.far: str | None = None
         self.heap: str | None = None
         self.tmpdir: str | None = None
         self.trace: str | None = None
@@ -1052,6 +1068,50 @@ def traced_run(
     return readset.plan(build_dir, name, command, version_of(words, ()), is_far)
 
 
+def far_words(
+    build_dir: str, name: str, program: str, command: Sequence[str], plan: Plan | None, has_level: bool = False
+) -> Head | None:
+    """Return the words of a test for the farm, or None for a test that must run here (the second host).
+
+    The far host needs the program and each file of the tree that the last run read.  A folder of the tree has other
+    files there, so a test that lists one runs here, and so does a test that reads a large file outside the tree.
+    A test whose last run opened its program, gave no pass or gave no settled read set runs here too, because the farm
+    would take no pass of it.  The first run of a test is here, because nobody knows its files yet.
+
+    With a plan, the test has no current read set, and the farm writes the one of the far run with the version of the
+    plan.  With `has_level`, the launcher there reads the level of its host through the probe of the build, so the far
+    host needs that file too.
+    """
+    import resource
+
+    from assay.core import x86level
+    from assay.loop import farm, readset
+
+    root = str(Path(__file__).resolve().parents[3]) + os.sep
+    record, reads = cost_record.test_record_file(build_dir, name), readset.read_set_file(build_dir, name)
+    earlier = readset.read(reads)
+    is_whole = earlier is not None and earlier.status == 0 and earlier.is_settled
+    if earlier is None or not is_whole or program in readset.opened_files(earlier.entries):
+        return None
+    parts = earlier.key_parts()
+    inside = [part for part in parts if (part.path + os.sep).startswith(root)]
+    outside = (part for part in parts if not (part.path + os.sep).startswith(root))
+    has_folder = any(part.kind == readset.LIST for part in inside)
+    if has_folder or any(readset.file_size(part.end) > farm.MOST_COMPARED_BYTES for part in outside):
+        return None
+    files = [part.path for part in inside if part.end.startswith(readset.FILE_SIGNATURE) and os.path.isfile(part.path)]
+    if has_level:
+        files.append(x86level.probe_file(build_dir))
+    return {
+        "outputs": [record, reads],
+        "open_files": resource.getrlimit(resource.RLIMIT_NOFILE)[0],
+        "program": program,
+        "needs": sorted({*files} - {program}),
+        "reads_version": "" if plan is None else plan.version,
+        "reads_command": list(command),
+    }
+
+
 def limit_line(name: str, run: cost_meter.Measurement) -> str | None:
     """Return the line of a failed test that the CPU limit of its processes can have stopped, or None (the CPU limit).
 
@@ -1176,8 +1236,8 @@ def main(argv: list[str]) -> int:
     """Run the test of the command line, and end as it ended.
 
     Args:
-        argv: [--build-dir BUILD] [--name NAME] [--emulator-words N] [--heap kept] [--tmpdir keep] [--trace never]
-            [--x86-level LEVELS] [EMULATOR...] PROGRAM [ARG]...
+        argv: [--build-dir BUILD] [--name NAME] [--emulator-words N] [--far never] [--heap kept] [--tmpdir keep]
+            [--trace never] [--x86-level LEVELS] [EMULATOR...] PROGRAM [ARG]...
 
     Returns:
         2 on a usage error.  Else the function ends the process as the test ended
@@ -1186,18 +1246,10 @@ def main(argv: list[str]) -> int:
     program_at = None if parsed is None else program_index(*parsed)
     program_word = "" if parsed is None or program_at is None else parsed[1][program_at]
     name = "" if parsed is None else parsed[0].name or os.path.basename(program_word)
-    trace = None if parsed is None else parsed[0].trace
-    tmpdir = None if parsed is None else parsed[0].tmpdir
-    heap = None if parsed is None else parsed[0].heap
+    given = {} if parsed is None else {option: getattr(parsed[0], option_field(option)) for option in ONLY_VALUES}
+    wrong = next((option for option, value in given.items() if value not in (None, ONLY_VALUES[option])), "")
     # The condition stays in the if, so the checker of the types reads parsed and program_at as set after it.
-    if (
-        parsed is None
-        or program_at is None
-        or not is_test_name(name)
-        or trace not in (None, TRACE_NEVER)
-        or tmpdir not in (None, TMPDIR_KEEP)
-        or heap not in (None, HEAP_KEPT)
-    ):
+    if parsed is None or program_at is None or not is_test_name(name) or wrong:
         if parsed is None:
             problem = ""
         elif program_at is None:
@@ -1205,12 +1257,8 @@ def main(argv: list[str]) -> int:
                 f"--emulator-words {parsed[0].emulator_words!r} is not a count of the words of the emulator "
                 f"before the program.  "
             )
-        elif trace not in (None, TRACE_NEVER):
-            problem = f"--trace takes the value {TRACE_NEVER}, and it got {trace!r}.  "
-        elif tmpdir not in (None, TMPDIR_KEEP):
-            problem = f"--tmpdir takes the value {TMPDIR_KEEP}, and it got {tmpdir!r}.  "
-        elif heap not in (None, HEAP_KEPT):
-            problem = f"--heap takes the value {HEAP_KEPT}, and it got {heap!r}.  "
+        elif wrong:
+            problem = f"{wrong} takes the value {ONLY_VALUES[wrong]}, and it got {given[wrong]!r}.  "
         else:
             problem = (
                 f"the test name {name!r} is not a word of letters, digits, '_', '.' and '-' that starts with a "
@@ -1245,6 +1293,7 @@ def main(argv: list[str]) -> int:
     makeflags = os.environ.get(cost_meter.MAKEFLAGS_ENV)
     handed = {variable: os.environ[variable] for variable in HANDED_NAMES if os.environ.get(variable)}
     heap_pad = os.environ.get(HEAP_PAD_ENV)
+    farm_socket = os.environ.get(cost_meter.FARM_ENV)
     is_far = cost_meter.FAR_TREE_ENV in os.environ
     os.environ.clear()
     os.environ.update(clean)
@@ -1254,10 +1303,32 @@ def main(argv: list[str]) -> int:
     if makeflags:
         os.environ[cost_meter.TEST_JOBSERVER_ENV] = makeflags
     os.environ.update(handed)
-    traced_dir = None if trace == TRACE_NEVER or has_derived_inputs(command) else build_dir
+    traced_dir = None if options.trace == TRACE_NEVER or has_derived_inputs(command) else build_dir
     plan = None
     if traced_dir is not None:
         plan = safely(lambda: traced_run(traced_dir, name, command, version, clean, is_far), None)
+    is_kept_tmpdir = options.tmpdir == TMPDIR_KEEP
+    # The farm counts a test of this host until its launcher ends, so the launcher holds the place to its own end.
+    held = contextlib.ExitStack()
+    stays_here = is_kept_tmpdir or heap_pad or handed or options.far == FAR_NEVER
+    if farm_socket and is_built and program_at == 0 and traced_dir and not stays_here:
+
+        def ask_farm() -> Reply | None:
+            """Ask the farm for the host of the test, and return the reply of the far host or None for a run here."""
+            from assay.loop import farm
+
+            words = far_words(traced_dir, name, program, command, plan, options.x86_level is not None)
+            if words is None:
+                return None
+            launcher = [sys.executable, "-S", os.path.abspath(sys.argv[0]), SUBCOMMAND, *argv]
+            environment = {**dict(clean), cost_meter.FARM_ENV: farm_socket}
+            return held.enter_context(farm.placed(launcher, os.getcwd(), environment, None, test=words)).reply
+
+        reply = safely(ask_farm, None)
+        if reply is not None:
+            sys.stdout.buffer.write(reply.out)
+            sys.stderr.buffer.write(reply.err)
+            cost_meter.end_like(reply.exit_code)
     if plan is not None:
         os.environ[TRACED_ENV] = "1"
     cpu_limit_s = None if is_built else TEST_CPU_LIMIT_S
@@ -1267,7 +1338,6 @@ def main(argv: list[str]) -> int:
     # the next launcher sweeps it (assay.core.scratch).  With --tmpdir keep, the TMPDIR of the property of the test stays
     # (the scratch of a test).
     # The test also gets an empty directory of host profiles of its own (the host profiles of a test).
-    is_kept_tmpdir = options.tmpdir == TMPDIR_KEEP
     with contextlib.ExitStack() as stack:
         if not is_kept_tmpdir:
             os.environ[TMPDIR_ENV] = str(stack.enter_context(scratch.owned_directory(scratch.TEST_LABEL)))

@@ -56,9 +56,9 @@ Priority
     test unit needed 201 s of CPU time and took 257 s, and each test of its build waited for it.
 
 Other work
-    Only the near host can run the tests, the links and the checks.  So each task of that host which can run and is no
-    compile of the desk takes one place there, apart from LEAST_PART of the places.  A compile then waits for a place
-    of the far host, or for the end of that work.  On 2026-12-26, the desk gave out each place of the near host beside
+    Only the near host can run the links, the checks and most of the tests.  So each task of that host which can run
+    and is no compile of the desk takes one place there, apart from LEAST_PART of the places.  A compile then waits for
+    a place of the far host, or for the end of that work.  On 2026-12-26, the desk gave out each place of the near host beside
     300 to 900 tasks of the tests.  The compiles there got little CPU time, a test took twice its time, and one half of
     the CPUs of the far host had no work for 90 s.
 
@@ -69,6 +69,13 @@ Other work
 
     A step that asks for one more slot and gets it does not wait.  At the end of a round, some small steps ask by turns.
     With each ask as a wait, 200 CPUs of the near host had no work for 14 s beside 430 compiles (heavy.Starved).
+
+Tests
+    A test whose program the build made can run on each host (the tests of assay.loop.farm).  ctest starts the longest
+    tests first and gives each one a slot, so no test waits at the desk.  A test goes to the far host when no compile
+    waits for that host and when the part of its places in use is not larger than that of the near host
+    (Desk.takes_test()).  So the two hosts take the tests from one sequence, the longest one first, and they end at
+    about the same time.
 
 Queues
     The compiles wait in four queues: the small and the large ones, and for each size the ones that must stay on the
@@ -99,7 +106,7 @@ import math
 import os
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from typing import Any
 
 # The least peak in MB and the least CPU time in seconds of a compile that the desk does not know, and the part of the
@@ -307,6 +314,37 @@ class Desk:
         self.now = now
         # The time of the last ask of a small compile and that of a large one, empty before the first ask.
         self.asked_s: list[float] = []
+        # The tests that run on the near host (the tests).
+        self.tests_here = 0
+
+    def takes_test(self, name: str) -> bool:
+        """Tell if the far host takes a test now: it has less work than the near one, and no compile waits for it.
+
+        Complexity: constant.
+        """
+        far, near = self.far, self.near
+        if not far.count or any(self.queues[is_large, True] for is_large in (False, True)):
+            return False
+        # The tests of the near host are also a part of its other work, but the desk reads that count only each READ_S.
+        here = near.running + max(near.other_tasks(), self.tests_here)
+        return far.running * near.count <= here * far.count and far.fits(self.costs.of(name)[0], True)
+
+    @contextlib.contextmanager
+    def tested(self, name: str, is_far: bool) -> Iterator[None]:
+        """Count a test on its host for the block.  A test of the far host holds a place and its memory there."""
+        need_mb = self.costs.of(name)[0]
+        if is_far:
+            self.far.change(1, need_mb)
+        else:
+            self.tests_here += 1
+        try:
+            yield
+        finally:
+            if is_far:
+                self.far.change(-1, need_mb)
+                self.settle()
+            else:
+                self.tests_here -= 1
 
     def open_far(self, cpus: int, free_mb: int, read_mb: Callable[[], float]) -> None:
         """Give out the places of a far host with a count of CPUs, its free memory, and the last value of that memory."""

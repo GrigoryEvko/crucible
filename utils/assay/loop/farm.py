@@ -1,11 +1,11 @@
-"""farm — run single compiles of a build on this host or on a second host: the rules, one compile, and the far host.
+"""farm — run single compiles and tests on this host or on a second host: the rules, one compile, and the far host.
 
 usage: loop farm --tree TREE --socket SOCKET --lock LOCK [--host HOST] [--builds BUILDS]  (assay.loop.farm_near)
        python3 farm.py far TREE LOCK    (on the far host, the far process)
        python3 -S farm.py one TREE      (on the far host, one compile)
-       python3 -S farm.py state TREE SCOPE      (on the far host, the state of the inputs of one build)
+       python3 -S farm.py changes TREE SCOPE    (on the far host, the changed files of one build)
 
-The farm moves one compile at a time.  The build, its tests and its rules stay on the near host.  Each compile of
+The farm moves one compile or one test at a time.  The build and its rules stay on the near host.  Each compile of
 the build asks the near process of the farm for a place through a socket.  The answer is "here", or the far host runs
 the same command in the same directory, and the near process writes the output files of the command into the build.
 With no far host, each compile gets its place here.
@@ -52,17 +52,48 @@ Equal inputs
     tree at the same path.  Two rules keep a file of such a use out of each compile:
       * The far process holds a share of the lock file of the tree, and a gate there holds all of it (take_lock()).
         While a gate runs there, each compile of this session runs here.  A gate there waits for the end of a session.
-      * The token stands with a digest of the state of each input on the far host (tree_state()).  With a different
-        digest at the start of a session, each input goes over again.
+      * The token stands with the state of each file that the far host stored.  At the start of a session, a file with a
+        different state goes over again, and the far host removes each input that no session stored (taken_token()).
 
     A compile of an ended session would write its object into the build of the next one, and an old far process could
     write an old input.  So the far process ends each other process of its tree at its start, and each compile of its
-    own at its end (end_marked()).  The variables FAR_ENV and SESSION_ENV mark these processes.
+    own at its end (end_marked()).  The variables FAR_ENV and SESSION_ENV mark these processes.  A process of a test can
+    clear its environment, so the far process also ends each process below it at its end (end_children()).
 
     A far process can also end with no end of its own, such as after a signal.  Each compile holds the share of the
     lock too, so a gate there still waits for the last one.  A near host that stops, and a line that drops each byte,
     give no end of the connection.  The near process asks for the load each second (assay.loop.balance), so the far
     process ends itself after SILENT_S with no message.
+
+Tests
+    The farm also moves a test whose program the build made.  The launcher of the test (assay.loop.teststep) asks for a
+    place, and the far host runs the same launcher with the same words on its tree.  These rules hold for a far test:
+      * The desk picks the host with less work at once, and no test waits for a place (Desk.takes_test()).
+      * Before the test, the near process sends its program and each other file of the tree that its last run read
+        (Near.send_file()).  The program goes over with no debug information (lean_bytes()).  On 2026-12-26, that took
+        the 3,247 programs of the gate from 36.9 GB to 3.8 GB.  The kernel maps no debug information, so the run is the
+        same as long as no process opens the program.  A test that opens its program, or a lean program of a different
+        test, runs here (readset.opened_files()).
+      * The far launcher traces the test and gives the list of the files that it read (assay.loop.readset).  The near
+        process takes a pass only when each file of the list has the same content on the two hosts, and when a file
+        that is not there is on neither of them (Near.same_reads()).  It then writes that list with the states of the
+        files here, so the next run of the test here has a correct key.
+      * The list also holds each path that the test only asked for, with a stat or an access.  Its type and its length
+        must be the same on the two hosts.  The times of a file are different there, and the list does not tell them.
+        So a test that compares the times of the files of a build must have --far never.
+      * No test changes the tree there: the launcher refuses such a call, and the test runs here (assay.loop.far_guard).
+        So a file that a test makes is always on this host, where the next test looks for it.
+      * A test that reads a file of more than MOST_COMPARED_BYTES outside the tree runs here.
+      * The test has the limit of open files that its launcher here has.
+      * A tree in a runtime root, such as /tmp, moves no test, because a list does not tell the state of such a path.
+      * Each other end, such as an error, a skip or a test with no list, makes the test run again here.  So each red
+        test is a red test of the near host, with its whole program.  Both runs count as time of the test, so such a
+        test then stays here until its program changes (Inputs.kept).  The launcher also keeps a test here whose last
+        run gave no pass or no list (far_words() of assay.loop.teststep), and a test whose registration says so with
+        --far never, such as a test with a limit of some seconds.
+      * When the launcher of a test here ends, for example at the limit of ctest, the far process ends the test there.
+    The first run of a test is here, because nobody knows its files yet.  The far host lacks a file that a new version
+    of the test reads for the first time.  The list then has that file as missing, and the test runs again here.
 
 Inputs of many compiles
     A compile reads about 500 files, and the compiles of a build read mostly the same ones.  So one check reads the
@@ -129,11 +160,14 @@ import time
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator, Sequence
+    import subprocess
+    from collections.abc import Callable, Iterable, Iterator, Sequence
     from typing import IO, Any
 
 # The JSON object of a message.  Its values have the types of JSON, and each reader gives a value its type.
 type Head = dict[str, Any]
+# The state of a file, which changes with each write of the file (signature()).
+type State = tuple[int, int, int, int]
 
 HEAD = struct.Struct("!II")
 # The most bytes of the JSON object and of the body of one message.
@@ -186,6 +220,12 @@ PENDING = sys.maxsize
 # The answers to a compile that lends its slot: it waits for a place, or the far host runs it (the slots).
 WAIT, FAR = "wait", "far"
 LENDING = (WAIT, FAR)
+# The kinds of a job, and the first bytes of a program.
+COMPILE, TEST = "compile", "test"
+ELF_MAGIC = b"\x7fELF"
+# The most bytes of a file outside the tree that the hosts compare for a test.  On 2026-12-26, the digest of a library
+# of 5.2 GB took 13 s, and the test that reads it takes less than 1 s here.
+MOST_COMPARED_BYTES = 256 << 20
 # The name of the reason in the message of a far process that serves nobody.  The near process can ask some questions at
 # the same time, so this message answers none of them.
 CLOSED = "closed"
@@ -367,6 +407,10 @@ class Inputs:
         self.equal_folders: tuple[str, ...] = (HEADERS + os.sep,)
         # The builds, and "" for the sources, whose other input files the far host removed (the equal inputs).
         self.listed: set[str] = set()
+        # The sent files that no scan finds, such as the program of a test, with True for a lean one (the tests).
+        self.extra: dict[str, bool] = {}
+        # The state of the program of each test that the far host could not run, by the record of the test (the tests).
+        self.kept: dict[str, tuple[int, int, int, int]] = {}
 
     def walk(self, builds: Sequence[str], has_sources: bool = True) -> Iterator[tuple[str, os.stat_result]]:
         """Yield each source of the tree and each input of the named build directories, with its state.
@@ -401,7 +445,11 @@ class Inputs:
     def changes(self, builds: Sequence[str]) -> tuple[list[str], list[str]]:
         """Return the files that changed since the last scan, and the files that are gone, and hold the new states.
 
-        Complexity: one stat of each file of the sources and of the inputs of the builds.
+        A changed file of `extra` goes over only before the next test that reads it.  The event loop can add a file to
+        the states while a thread runs this function, so the function reads a copy of them.  The copy of `sent` comes
+        first, because hold() adds a file to `extra` first.  So each such file of the one copy is also in the other.
+
+        Complexity: one stat of each file of the sources and of the inputs of the builds, and of each extra file.
         """
         scope = tuple(os.path.join(self.tree, name) + os.sep for name in (*SOURCES, *builds))
         seen: set[str] = set()
@@ -413,10 +461,31 @@ class Inputs:
                 self.sent_at[path] = PENDING
                 self.sent[path] = now
                 changed.append(path)
-        gone = [path for path in self.sent if path not in seen and path.startswith(scope)]
+        sent = list(self.sent)
+        extra = [path for path in list(self.extra) if path.startswith(scope)]
+        seen.update(path for path in extra if os.path.lexists(path))
+        gone = [path for path in sent if path not in seen and path.startswith(scope)]
         for path in gone:
             del self.sent[path]
+            self.extra.pop(path, None)
         return changed, gone
+
+    def has(self, path: str, state: tuple[int, int, int, int], is_lean: bool) -> bool:
+        """Tell if the far host has a state of a file, or is about to get it.  A lean file counts only with `is_lean`."""
+        is_whole = not self.extra.get(path, False)
+        return self.sent.get(path) == state and self.sent_at.get(path) != PENDING and (is_lean or is_whole)
+
+    def hold(self, path: str, state: tuple[int, int, int, int], number: int, is_lean: bool) -> None:
+        """Hold the state of a file that the message `number` gave to the far host, and that no scan finds (changes())."""
+        self.extra[path] = is_lean
+        self.sent_at[path] = number
+        self.sent[path] = state
+
+    def forget(self, names: Iterable[str]) -> None:
+        """Forget the state of some files, each one a path below the tree, so the next scan or test sends each again."""
+        for path in (os.path.join(self.tree, name) for name in names):
+            for states in (self.sent, self.sent_at, self.extra):
+                states.pop(path, None)
 
     def newest(self, paths: Iterable[str]) -> dict[str, int]:
         """Return the message that a far compile must follow to have the state that each input now has on the disk.
@@ -473,20 +542,43 @@ class Inputs:
         """
         try:
             with open(path, "rb") as handle:
-                held, tree, sent, listed = marshal.load(handle)
+                held, tree, sent, listed, extra, kept = marshal.load(handle)
             os.unlink(path)
         except OSError, ValueError, EOFError, TypeError:
             return False
+        self.kept = kept if tree == self.tree else {}
         if not token or (held, tree) != (token, self.tree):
             return False
-        self.sent, self.listed = sent, listed
+        self.sent, self.listed, self.extra = sent, listed, extra
         return True
 
     def save(self, path: str, token: str) -> None:
         """Write the states of this session to a file, for the next session."""
         from assay.loop import desk
 
-        desk.write_marshalled(path, (token, self.tree, self.sent, self.listed))
+        desk.write_marshalled(path, (token, self.tree, self.sent, self.listed, self.extra, self.kept))
+
+
+def lean_bytes(path: str) -> bytes:
+    """Return the bytes of the program of a test for the far host, with no debug information.
+
+    The symbols of the program stay, because a sanitizer finds its exceptions by the names of functions.  A script and
+    a program that `strip` refuses go over as they are.
+
+    Raises:
+        OSError: If the file does not read
+    """
+    import subprocess
+
+    with open(path, "rb") as handle:
+        if handle.read(len(ELF_MAGIC)) != ELF_MAGIC:
+            return read_file(path)
+    # The kernel frees a file with no name when this process ends, also after a signal.
+    with open(os.memfd_create("crucible-farm-lean"), "rb") as lean:
+        own = lean.fileno()
+        words = ["strip", "--strip-debug", "-o", f"/proc/self/fd/{own}", path]
+        done = subprocess.run(words, stdin=subprocess.DEVNULL, capture_output=True, pass_fds=(own,), check=False)
+        return lean.read() if done.returncode == 0 else read_file(path)
 
 
 def packed(paths: Sequence[str], tree: str) -> Iterator[tuple[list[list[object]], bytes]]:
@@ -659,8 +751,13 @@ def placed(
     environment: dict[str, str],
     cpu_limit_s: int | None,
     expects_error: bool = False,
+    test: Head | None = None,
 ) -> Iterator[Place]:
     """Ask the farm for the place of one compile, and give the place with the reply of the far host, if any.
+
+    With `test`, the job is a test and not a compile.  `test` then has the output files of the job, its program, the
+    other files that the far host needs before the test (`needs`), and the command and the version of the list of its
+    files, with "" for no new list (`reads_command`, `reads_version`).
 
     While the compile waits for a place, and while the far host runs it, this process lends its slot (the slots).  The
     caller of a compile here holds its place until the block ends.  With no farm, the compile runs here at once.  With
@@ -679,6 +776,7 @@ def placed(
             line.connect(path)
             stream = line.makefile("rb")
             job: Head = {
+                "kind": COMPILE,
                 "command": list(command),
                 "directory": os.path.abspath(directory),
                 "environment": environment,
@@ -687,6 +785,8 @@ def placed(
                 "expects_error": expects_error,
                 "version": version(),
             }
+            if test is not None:
+                job |= {"kind": TEST, **test}
             line.sendall(encoded(job))
             head, body = read_message(stream)
             if head["place"] in LENDING:
@@ -700,7 +800,8 @@ def placed(
             place.reply = None
             head = {}
         if not head:
-            with alone_place(path):
+            # The limit of the places is for the compiles.  ctest already bounds the tests that run at one time.
+            with alone_place(path) if test is None else contextlib.nullcontext():
                 yield place
             return
         if place.reply is None:
@@ -716,10 +817,22 @@ def placed(
 # ── The far host ───────────────────────────────────────────────────
 
 
-def store_files(tree: str, entries: Sequence[tuple[str, int, int, str | None]], body: bytes) -> None:
+def store_files(
+    tree: str,
+    entries: Sequence[tuple[str, int, int, str | None]],
+    body: bytes,
+    stored: dict[str, State],
+    length: int | None = None,
+) -> None:
     """Write the files of one message below the tree.  Each file gets a new inode, so a running compile keeps its own.
 
-    A folder that stands at the path of a file is a rest of an earlier tree, and it goes first.
+    `stored` gets the state of each file by its path below the tree.  A folder that stands at the path of a file is a
+    rest of an earlier tree, and it goes first.
+
+    With a `length`, the message holds one file that a test reads, such as its program, and not an input of a compile.
+    The file grows to that length with a hole at its end.  A lean program then has the length of the whole one, also
+    for a test that asks for it.  The time of such a file is zero.  A build of the far host itself then makes the file
+    again, because it is older than each of its inputs.
     """
     import shutil
 
@@ -735,11 +848,15 @@ def store_files(tree: str, entries: Sequence[tuple[str, int, int, str | None]], 
         else:
             with open(staging, "wb") as handle:
                 handle.write(body[at : at + size])
+                handle.truncate(max(size, length or 0))
             os.chmod(staging, mode)
+            if length is not None:
+                os.utime(staging, (0, 0))
             at += size
         if os.path.isdir(path) and not os.path.islink(path):
             shutil.rmtree(path)
         os.replace(staging, path)
+        stored[name] = signature(os.lstat(path))
 
 
 def free_memory_mb() -> int:
@@ -784,58 +901,81 @@ def take_lock(path: str) -> int | None:
     return descriptor
 
 
-def scope_state(tree: str, scope: str) -> str:
-    """Return a digest of the path and the state of each input of one build of a tree, or of its sources for "".
+def scope_of(name: str) -> str:
+    """Return the build that holds a file, or "" for each other file.  `name` is the path of the file below the tree."""
+    top, _, rest = name.partition(os.sep)
+    return top if rest and top.startswith(BUILD_MARK) else ""
 
-    Each write, each new file and each removal changes it (signature()).  Complexity: one stat of each input.
+
+def scope_changes(tree: str, scope: str) -> tuple[list[str], list[str]]:
+    """Return the stored files of one build that have a different state now, and each input there that nobody stored.
+
+    `scope` is the name of the build, or "" for the sources.  The file of the token holds the stored states.
+    Complexity: one stat of each input and of each stored file of the build.
     """
-    import hashlib
+    with open(os.path.join(tree, TOKEN_FILE), "rb") as handle:
+        stored = {name: state for name, state in marshal.load(handle)["stored"].items() if scope_of(name) == scope}
+    found = {name: signature(os.lstat(path)) for name in stored if os.path.lexists(path := os.path.join(tree, name))}
+    walked = Inputs(tree).walk([scope] if scope else [], has_sources=not scope)
+    strange = [name for path, _ in walked if (name := path[len(tree) + 1 :]) not in stored]
+    return [name for name, state in stored.items() if found.get(name) != state], strange
 
-    found = Inputs(tree).walk([scope] if scope else [], has_sources=not scope)
-    lines = sorted(f"{path} {signature(state)}\n" for path, state in found)
-    return hashlib.sha256("".join(lines).encode("utf-8", "surrogateescape")).hexdigest()
 
+def tree_changes(tree: str, builds: Iterable[str]) -> tuple[list[str], list[str]]:
+    """Return scope_changes() of the sources and of each named build, each one from a process of its own.
 
-def tree_state(tree: str, builds: Sequence[str]) -> list[str]:
-    """Return scope_state() of the sources and of each named build, each one from a process of its own.
-
-    On 2026-12-26, one process took 3.1 s for the 187,000 inputs of ten builds, and each session needs the state two
-    times.
+    On 2026-12-26, one process took 3.1 s for the 187,000 inputs of ten builds.
 
     Raises:
         OSError: If a process does not start or gives an error
     """
     import subprocess
 
-    words = [sys.executable, "-S", os.path.abspath(__file__), "state", tree]
-    running = [subprocess.Popen([*words, scope], stdout=subprocess.PIPE) for scope in ("", *builds)]
-    states = [one.communicate()[0].decode("ascii").strip() for one in running]
+    words = [sys.executable, "-S", os.path.abspath(__file__), "changes", tree]
+    running = [subprocess.Popen([*words, scope], stdout=subprocess.PIPE) for scope in sorted({"", *builds})]
+    texts = [one.communicate()[0] for one in running]
     if any(one.returncode != 0 for one in running):
         raise OSError(f"the state of the inputs of {tree} does not read")
-    return states
+    found = [json.loads(text) for text in texts]
+    return [name for changed, _ in found for name in changed], [name for _, strange in found for name in strange]
 
 
-def keep_token(tree: str, token: str, builds: Sequence[str]) -> None:
-    """Write the token of a session into the far tree, with the start of the host and the state of the inputs.
+def keep_token(tree: str, token: str, builds: Sequence[str], stored: dict[str, State]) -> None:
+    """Write the token of a session into the far tree, with the start of the host and the state of each stored file.
 
     An error, such as a full disk, leaves no token that counts, and the next session then sends each input again.
     """
     with contextlib.suppress(OSError):
-        facts = {"token": token, "boot": boot_name(), "builds": list(builds), "state": tree_state(tree, builds)}
-        with open(os.path.join(tree, TOKEN_FILE), "w", encoding="ascii") as handle:
-            json.dump(facts, handle)
+        facts = {"token": token, "boot": boot_name(), "builds": list(builds), "stored": stored}
+        with open(os.path.join(tree, TOKEN_FILE), "wb") as handle:
+            marshal.dump(facts, handle)
 
 
-def taken_token(tree: str) -> str:
-    """Remove the token of the last session from the far tree and give it, or give "" when the tree changed since then."""
+def taken_token(tree: str) -> tuple[str, dict[str, State], list[str]]:
+    """Remove the token of the last session from the far tree, and give it with the files of that session.
+
+    The files are the state of each stored file, and the names of the stored files that changed since the session wrote
+    them.  The near process sends those again.  The function removes each input that no session stored, as
+    Near.leftovers() does.  With no token that counts, it gives "" and no file.
+    """
     path = os.path.join(tree, TOKEN_FILE)
     try:
-        facts = json.loads(read_file(path))
-        os.unlink(path)
-        is_same = facts["boot"] == boot_name() and facts["state"] == tree_state(tree, facts["builds"])
-        return str(facts["token"]) if is_same else ""
-    except OSError, ValueError, KeyError, TypeError:
-        return ""
+        with open(path, "rb") as handle:
+            facts = marshal.load(handle)
+        stored: dict[str, State] = facts["stored"]
+        if facts["boot"] != boot_name():
+            return "", {}, []
+        changed, strange = tree_changes(tree, {*facts["builds"], *map(scope_of, stored)})
+        for name in strange:
+            os.unlink(os.path.join(tree, name))
+        for name in changed:
+            del stored[name]
+        return str(facts["token"]), stored, changed
+    except OSError, ValueError, EOFError, KeyError, TypeError:
+        return "", {}, []
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
 
 
 def end_marked(name: str, value: str) -> None:
@@ -855,6 +995,35 @@ def end_marked(name: str, value: str) -> None:
                     if mark in read_file(f"/proc/{number}/environ").split(b"\0"):
                         os.kill(int(number), signal.SIGKILL)
                         is_found = True
+        if is_found:
+            time.sleep(0.02)
+
+
+def adopt_orphans() -> None:
+    """Make this process the parent of each process whose own parent ends, below this one (end_children())."""
+    import ctypes
+
+    # PR_SET_CHILD_SUBREAPER.  An error leaves the orphans to the first process of the host, as before.
+    ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)
+
+
+def end_children() -> None:
+    """End each process below this one, also one with a session of its own and with no variable of this process.
+
+    The children of a process that ends come to this one (adopt_orphans()).  So the function ends the direct children
+    until none runs.  A process that ended and that nobody waited for does not count.
+    """
+    import signal
+
+    is_found = True
+    while is_found:
+        is_found = False
+        for number in filter(str.isdigit, os.listdir("/proc")):
+            with contextlib.suppress(OSError):
+                state, parent = read_file(f"/proc/{number}/stat").rpartition(b")")[2].split()[:2]
+                if int(parent) == os.getpid() and state not in (b"Z", b"X"):
+                    os.kill(int(number), signal.SIGKILL)
+                    is_found = True
         if is_found:
             time.sleep(0.02)
 
@@ -888,13 +1057,61 @@ def scratch_folder(tree: str) -> str:
     return f"/tmp/crucible-farm-{hashlib.sha256(tree.encode()).hexdigest()[:16]}"
 
 
-def far_job(tree: str, head: Head, lock: int) -> tuple[Head, bytes]:
-    """Run one compile on the far host, and return the head and the body of its reply.
+class FarTests:
+    """The tests that run on the far host, by the number of their message.  Each one has a process group of its own."""
+
+    def __init__(self) -> None:
+        """Hold no test."""
+        self.running: dict[int, subprocess.Popen[bytes]] = {}
+        self.stopped: set[int] = set()
+
+    def run(self, number: int, start: Callable[[], subprocess.Popen[bytes]]) -> tuple[bytes, bytes, int]:
+        """Start a test, wait for its end, and return its two texts and its exit.
+
+        stop() marks the number first and looks for the process next, and this function does the two in the other
+        sequence.  So one of them ends a test whose stop comes at its start.
+        """
+        test = self.running[number] = start()
+        try:
+            if number in self.stopped:
+                self.end(test)
+            out, err = test.communicate()
+            return out, err, test.returncode
+        finally:
+            del self.running[number]
+
+    def stop(self, number: int) -> None:
+        """End each process of a test, also when the test did not start yet."""
+        self.stopped.add(number)
+        test = self.running.get(number)
+        if test is not None:
+            self.end(test)
+
+    def stop_all(self) -> None:
+        """End each process of each test."""
+        for test in list(self.running.values()):
+            self.end(test)
+
+    @staticmethod
+    def end(test: subprocess.Popen[bytes]) -> None:
+        """Send the signal of the end to the process group of a test."""
+        import signal
+
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(test.pid, signal.SIGKILL)
+
+
+def far_job(tree: str, head: Head, lock: int, tests: FarTests) -> tuple[Head, bytes]:
+    """Run one compile or one test on the far host, and return the head and the body of its reply.
 
     The body holds the output files and the plugin reports that the compile wrote, then its two texts.  The function
     removes the files after it reads them, so the far tree holds only inputs.  It also removes each old output and each
     old report first, so each file of the reply comes from this compile.  The compile holds `lock`, the descriptor of
     the lock file of the tree, until its end (the equal inputs).
+
+    The command of a test is its launcher, which measures the test itself.  So a test needs no helper, and its cost is
+    in its record, an output file.  `tests` holds the test while it runs.  The test gets the limit of open files that
+    it has on the near host, because this process has a higher one.
 
     Raises:
         FarmError: If the compile ends well and wrote no object
@@ -908,14 +1125,22 @@ def far_job(tree: str, head: Head, lock: int) -> tuple[Head, bytes]:
     for path in [*outputs, *reports_of(command, directory)]:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(os.path.join(directory, path))
-    job = json.dumps({name: head[name] for name in ("command", "cpu_limit_s", "nice")}).encode()
+    is_test = head["kind"] == TEST
     environment = {str(name): str(value) for name, value in dict(head["environment"]).items()}
     environment.pop(SOCKET_ENV, None)
     environment |= {"TMPDIR": scratch_folder(tree), FAR_ENV: tree, SESSION_ENV: str(os.getpid())}
-    helper = [sys.executable, "-S", os.path.abspath(__file__), "one", tree]
-    one = subprocess.run(
-        helper, input=job, cwd=directory, env=environment, capture_output=True, check=False, pass_fds=(lock,)
-    )
+    os.makedirs(directory, exist_ok=True)
+    held: dict[str, Any] = {"cwd": directory, "env": environment, "pass_fds": (lock,)}
+    pipe = subprocess.PIPE
+    if is_test:
+        held |= {"stdin": subprocess.DEVNULL, "stdout": pipe, "stderr": pipe, "start_new_session": True}
+        limited = ["prlimit", f"--nofile={int(head['open_files'])}:", *command]
+        texts, err, status = tests.run(int(head["id"]), lambda: subprocess.Popen(limited, **held))
+    else:
+        helper = [sys.executable, "-S", os.path.abspath(__file__), "one", tree]
+        job = json.dumps({name: head[name] for name in ("command", "cpu_limit_s", "nice")}).encode()
+        one = subprocess.run(helper, input=job, capture_output=True, check=False, **held)
+        texts, err, status = one.stdout, one.stderr, one.returncode
     files: list[tuple[str, int]] = []
     parts: list[bytes] = []
     for path in [*outputs, *reports_of(command, directory)]:
@@ -925,15 +1150,18 @@ def far_job(tree: str, head: Head, lock: int) -> tuple[Head, bytes]:
             os.unlink(full)
             files.append((path, len(data)))
             parts.append(data)
-    # The helper writes its result as the last line of its standard output, after the output of the compiler.
-    out, _, last = one.stdout.rstrip(b"\n").rpartition(b"\n")
-    result = json.loads(last)
+    if is_test:
+        out, result = texts, {"exit": status, "cost": {}}
+    else:
+        # The helper writes its result as the last line of its standard output, after the output of the compiler.
+        out, _, last = texts.rstrip(b"\n").rpartition(b"\n")
+        result = json.loads(last)
     named = word_after(command, "-o")
     is_written = named == os.devnull or SYNTAX_WORD in command or any(path == named for path, _ in files)
-    if result["exit"] == 0 and named and not is_written:
+    if not is_test and result["exit"] == 0 and named and not is_written:
         raise FarmError(f"the compile exits 0 and writes no {named}")
     reply = {"id": head["id"], "exit": result["exit"], "cost": result["cost"], "files": files, "out": len(out)}
-    return reply | {"free_mb": free_memory_mb()}, b"".join([*parts, out, one.stderr])
+    return reply | {"free_mb": free_memory_mb()}, b"".join([*parts, out, err])
 
 
 def run_far(tree: str, lock_path: str) -> int:
@@ -952,14 +1180,19 @@ def run_far(tree: str, lock_path: str) -> int:
     source, target = sys.stdin.buffer, sys.stdout.buffer
     turn = threading.Lock()
     scratch = scratch_folder(tree)
+    tests = FarTests()
+    # The state of each file that a message of this session or of the last ones held, by its path below the tree.
+    stored: dict[str, State] = {}
 
     def end_silent(_number: int, _frame: object) -> None:
         """End the read of a message that does not come, as the end of the connection does."""
         raise EOFError(f"no message came in {SILENT_S} s")
 
     def end_compiles() -> None:
-        """End each compile of this process, and remove their temporary files."""
+        """End each compile and each test of this process, and remove their temporary files."""
+        tests.stop_all()
         end_marked(SESSION_ENV, str(os.getpid()))
+        end_children()
         shutil.rmtree(scratch, ignore_errors=True)
 
     def answer(head: Head, body: bytes = b"") -> None:
@@ -971,10 +1204,15 @@ def run_far(tree: str, lock_path: str) -> int:
     def work(head: Head) -> None:
         """Run one compile and answer it.  An error of the farm gives an answer with no exit."""
         try:
-            answer(*far_job(tree, head, lock))
+            answer(*far_job(tree, head, lock, tests))
         except Exception as problem:  # noqa: BLE001
             answer({"id": head["id"], "problem": f"{type(problem).__name__}: {problem}"})
 
+    def compare(head: Head) -> None:
+        """Answer with the digest of each named path.  A large file takes seconds, and the next message does not wait."""
+        answer({"id": head["id"], "digests": [path_digest(str(path)) for path in head["paths"]]})
+
+    adopt_orphans()
     end_marked(FAR_ENV, tree)
     taken = take_lock(lock_path)
     if taken is None:
@@ -1000,7 +1238,7 @@ def run_far(tree: str, lock_path: str) -> int:
         kind = head["kind"]
         if kind == "files":
             try:
-                store_files(tree, head["entries"], body)
+                store_files(tree, head["entries"], body, stored, head.get("length"))
             except OSError as problem:
                 # A tree without one of its files gives no compile, for example after a full disk.
                 end_compiles()
@@ -1008,21 +1246,25 @@ def run_far(tree: str, lock_path: str) -> int:
                 return 1
         elif kind == "gone":
             for name in head["names"]:
+                stored.pop(str(name), None)
                 with contextlib.suppress(OSError):
                     os.unlink(os.path.join(tree, str(name)))
+        elif kind == "stop":
+            tests.stop(int(head["number"]))
         elif kind == "list":
             found = Inputs(tree).walk([str(name) for name in head["builds"]])
             answer({"id": head["id"], "names": [path[len(tree) + 1 :] for path, _ in found]})
         elif kind == "take-token":
             facts = {"free_mb": free_memory_mb(), "cpus": len(os.sched_getaffinity(0)), "processor": processor()}
-            answer({"id": head["id"], "token": taken_token(tree), **facts})
+            token, stored, changed = taken_token(tree)
+            answer({"id": head["id"], "token": token, "changed": changed, **facts})
         elif kind == "keep-token":
-            keep_token(tree, str(head["token"]), [str(name) for name in head["builds"]])
+            keep_token(tree, str(head["token"]), [str(name) for name in head["builds"]], stored)
             answer({"id": head["id"]})
         elif kind == "load":
             answer({"id": head["id"], "load": host_load(), "free_mb": free_memory_mb()})
         elif kind == "digest":
-            answer({"id": head["id"], "digests": [path_digest(str(path)) for path in head["paths"]]})
+            threading.Thread(target=compare, args=(head,), daemon=True).start()
         else:
             threading.Thread(target=work, args=(head,), daemon=True).start()
 
@@ -1046,7 +1288,7 @@ def run_one(tree: str) -> int:
 
 if __name__ == "__main__":
     # The far host runs the text of this module as a program.
-    if sys.argv[1] == "state":
-        print(scope_state(sys.argv[2], sys.argv[3]))
+    if sys.argv[1] == "changes":
+        print(json.dumps(scope_changes(sys.argv[2], sys.argv[3])))
         sys.exit(0)
     sys.exit(run_far(sys.argv[2], sys.argv[3]) if sys.argv[1] == "far" else run_one(sys.argv[2]))

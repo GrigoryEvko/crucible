@@ -5,8 +5,11 @@ record with write(), as the step meters write it, or plants a record that the
 writer does not give, and reads it back.  Exit 0 when each case holds, else 1.
 """
 
+import os
 import tempfile
+import threading
 from pathlib import Path
+from unittest import mock
 
 from assay.core import meter as cost_meter
 from assay.core import record as cost_record
@@ -313,6 +316,31 @@ def refused_cases(expect: testing.Expect) -> None:
         )
 
 
+def thread_cases(expect: testing.Expect) -> None:
+    """Hold the write of two threads at one path: each one renames its own scratch file, and none stays."""
+    rename = os.replace
+    with tempfile.TemporaryDirectory(prefix="test-record-") as scratch:
+        path = Path(scratch) / "one"
+        seen: list[str] = []
+
+        def rename_late(staging: str, target: str) -> None:
+            """Let a second thread write the same path before the first thread renames its scratch file."""
+            if threading.current_thread() is threading.main_thread():
+                other = threading.Thread(target=cost_record.write_text, args=(path, "second"))
+                other.start()
+                other.join()
+                seen.append(path.read_text(encoding="utf-8"))
+            rename(staging, target)
+
+        with mock.patch.object(os, "replace", rename_late):
+            cost_record.write_text(path, "first")
+        seen.append(path.read_text(encoding="utf-8"))
+        names = [item.name for item in Path(scratch).iterdir()]
+    expect(f"two threads can write one path at the same time: {seen}", seen == ["second", "first"])
+    expect(f"no scratch file stays: {names}", names == ["one"])
+
+
 def main(argv: list[str]) -> int:
     """Run each case, and write one line for each."""
-    return testing.run(__name__.removeprefix("assay."), argv, (build_cases, test_and_fixture_cases, refused_cases))
+    cases = (build_cases, test_and_fixture_cases, refused_cases, thread_cases)
+    return testing.run(__name__.removeprefix("assay."), argv, cases)

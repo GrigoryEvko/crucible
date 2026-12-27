@@ -173,6 +173,19 @@ def cost_cases(expect: testing.Expect, work: Path) -> None:
     )
 
 
+def moved_cases(expect: testing.Expect, work: Path) -> None:
+    """Hold the host that a run gives to some of its tests after their rows are written."""
+    for run in (1, 2):
+        logs = work / "logs" / f"run-{run:06d}"
+        database.add_jobs(logs, "default", [JOB, replace(JOB, attempt=1), replace(JOB, name="test_b")])
+        database.add_jobs(logs, "tsan", [JOB])
+    database.move_tests(work / "logs" / "run-000002", "default", [("test_a", 1), ("no_test", 0)], "far")
+    query = "SELECT run, configuration, name, attempt FROM job_times WHERE host = 'far'"
+    found = rows_of(work, query)
+    is_right = found == [(2, "default", "test_a", 1)]
+    expect(f"only the named attempt of the run and of the configuration moves: {found}", is_right)
+
+
 def machine_cases(expect: testing.Expect, work: Path) -> None:
     """Hold the facts of the hosts of a run, a host with a new kernel, and a file that lacks the tables of the facts."""
     near = replace(machine.read_machine(), host="near", kernel="1.0")
@@ -379,8 +392,8 @@ def main(argv: list[str]) -> int:
 
     def in_scratch(expect: testing.Expect) -> None:
         """Run the groups."""
-        groups = (round_cases, job_cases, cost_cases, machine_cases, limit_cases, writer_cases, error_cases)
-        for group in (*groups, aside_cases, damage_cases):
+        groups = (round_cases, job_cases, cost_cases, moved_cases, machine_cases, limit_cases, writer_cases)
+        for group in (*groups, error_cases, aside_cases, damage_cases):
             with tempfile.TemporaryDirectory(prefix="test-database-") as scratch:
                 group(expect, Path(scratch))
 

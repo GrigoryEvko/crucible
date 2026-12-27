@@ -2787,6 +2787,13 @@ def compile_job_cases(expect: testing.Expect) -> None:
             "tsan": [database.Job(database.COMPILE, unit, "far", 6.0, "exit 0", 5.5, 500, 0)],
         },
     )
+    here = "/work/tree/build/test-records/test_a.test.cost"
+    there = "/work/tree/build-tsan/test-records/test_b.test.cost"
+    moved = gate.far_tests(Path("/work/tree"), [(here, False), (there, True), (here, True)])
+    expect(
+        f"each run of a test on the far host gives its configuration, its name and its attempt: {moved}",
+        moved == {"tsan": [("test_b", 0)], "default": [("test_a", 1)]},
+    )
 
 
 def parse_builds_cases(expect: testing.Expect) -> None:

@@ -1,0 +1,599 @@
+"""The test of the tests that the far host runs (the tests of assay.loop.farm).
+
+`guard selftest tests.loop.test_far_tests` runs the test.  Each case writes one line.  Exit 0 when each case holds, else 1.
+The far process runs on this host with a tree of its own, and a shell script stands for the launcher of a test.
+"""
+
+import asyncio
+import contextlib
+import json
+import os
+import resource
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Callable, Iterator, Sequence
+from pathlib import Path
+from unittest import mock
+
+from assay.core import paths, testing, x86level
+from assay.loop import desk, farm, farm_near, readset, teststep
+from assay.tests.loop.test_farm import WAIT_S, compile_words, compiled, planted_tree
+
+# The seconds of a planted slow step.
+SLOW_S = 0.2
+# The state of a file on a host with a different disk, and that of a program there.
+FAR_FILE = "f:1:2:3"
+FAR_PROGRAM = f"{FAR_FILE}{readset.EXECUTABLE_SIGNATURE}"
+VERSION = "5a5a"
+
+
+def entry(path: Path, state: str, kind: str = readset.READ, role: str = readset.KEY) -> readset.Entry:
+    """Return an entry of a far read set with one state at the start and at the end."""
+    return readset.Entry(kind, role, state, state, str(path))
+
+
+@contextlib.contextmanager
+def open_session(
+    tree: Path, work: Path, say: Callable[[str], None], end: Callable[[farm.Head], object] = lambda _: None
+) -> Iterator[dict[str, str]]:
+    """Run a session with an open far host.  No test waits for the start of the far host, so one compile does it."""
+    with farm_near.session(farm_near.OWN_HOST, tree, work, say, end) as handed:
+        compiled(tree, handed, compile_words(tree, "a.cpp", "a.o"))
+        yield handed
+
+
+class PlantedTest:
+    """A planted test of a build: its program, its launcher, its record, its read set, and the files that it needs."""
+
+    def __init__(self, tree: Path, name: str) -> None:
+        """Write a program and a file of data into the build, and a launcher that passes and gives the record."""
+        self.tree = tree
+        self.build = tree / "build"
+        self.name = name
+        self.program = self.build / name
+        self.program.write_text("a program\n", encoding="utf-8")
+        self.program.chmod(0o755)
+        self.data = self.build / f"{name}.bin"
+        self.data.write_text("data\n", encoding="utf-8")
+        folder = self.build / "test-records"
+        folder.mkdir(exist_ok=True)
+        self.record = folder / f"{name}.test.cost"
+        self.reads = folder / f"{name}.test.reads"
+        self.needs = [self.data]
+        self.entries = [entry(self.program, FAR_PROGRAM, readset.EXEC), entry(self.data, FAR_FILE)]
+        self.version = VERSION
+        # The shell commands of the launcher before its end, and its exit.
+        self.commands = ""
+        self.exit_code = 0
+        self.is_settled = True
+        self.open_files = 100
+
+    def run(self, handed: dict[str, str], has_list: bool = True) -> farm.Reply | None:
+        """Ask the farm for the test, and return the reply of the far host, or None for a test that runs here."""
+        found = readset.ReadSet("far version", 0, self.is_settled, ["far"], self.entries)
+        text = self.tree.parent / f"{self.name}.list"
+        text.write_text(readset.record_text(found) if has_list else "", encoding="utf-8")
+        script = (
+            f"printf 'the record\\n' > {self.record}; cat {text} > {self.reads}; {self.commands}\n"
+            f"echo the output; echo the error >&2; exit {self.exit_code}"
+        )
+        words: farm.Head = {
+            "outputs": [str(self.record), str(self.reads)],
+            "open_files": self.open_files,
+            "program": str(self.program),
+            "needs": [str(path) for path in self.needs],
+            "reads_version": self.version,
+            "reads_command": [str(self.program)],
+        }
+        environment = {**os.environ, **handed}
+        with farm.placed(["sh", "-c", script], str(self.build), environment, None, test=words) as place:
+            return place.reply
+
+    def far(self, path: Path) -> Path:
+        """Return the path of a file of the tree in the far tree."""
+        return Path(f"{self.tree}{farm_near.OWN_SUFFIX}") / path.relative_to(self.tree)
+
+
+def pass_cases(expect: testing.Expect) -> None:
+    """Hold a far test that passes: its texts, its record, its read set with the states here, and its files."""
+    counts: list[farm.Head] = []
+    jobs: list[list[tuple[str, bool]]] = []
+    with planted_tree() as (tree, work):
+        test = PlantedTest(tree, "test_pass")
+        link, folder, absent = tree / "build" / "link", tree / "build" / "folder", tree / "build" / "absent"
+        link.symlink_to("folder")
+        folder.mkdir()
+        (folder / "one").write_text("", encoding="utf-8")
+        facts = [entry(Path("/proc/self/maps"), "?", role=readset.FACT)]
+        test.entries += [
+            entry(link, readset.link_signature(str(link)), readset.LINK),
+            entry(folder, readset.signature(str(folder)), readset.LIST),
+            entry(absent, readset.ABSENT),
+            entry(tree.parent / "cc", FAR_PROGRAM),
+            *facts,
+        ]
+
+        def keep(ended: farm.Head) -> None:
+            """Hold the counts and the tests of a session."""
+            counts.append(ended)
+            jobs.append(farm_near.ended_jobs(str(work / f"tree-{farm_near.SOCKET_NAME}"))[2])
+
+        with open_session(tree, work, lambda _: None, keep) as handed:
+            reply = test.run(handed)
+            expect(
+                "a far test that passes gives its two texts and the exit 0",
+                reply is not None and (reply.exit_code, reply.out, reply.err) == (0, b"the output\n", b"the error\n"),
+            )
+            expect("the farm writes the record of the far test", test.record.read_bytes() == b"the record\n")
+            known = readset.read(str(test.reads))
+            expect(
+                "the read set has the version and the command of the run here, and each state is that of this host",
+                known is not None
+                and (known.version, known.status, known.is_settled) == (VERSION, 0, True)
+                and known.command == (str(test.program),)
+                and [(item.kind, item.role, item.path) for item in known.entries]
+                == [(item.kind, item.role, item.path) for item in test.entries]
+                and known.is_current(),
+            )
+            sent = test.far(test.program)
+            expect(
+                "the far tree has the program and the data of the test, and no record of it",
+                sent.read_bytes() == b"a program\n"
+                and os.access(sent, os.X_OK)
+                and test.far(test.data).exists()
+                and not test.far(test.record).exists(),
+            )
+            test.reads.unlink()
+            test.version = ""
+            reply = test.run(handed)
+            is_kept = reply is not None and test.record.exists() and not test.reads.exists()
+            expect("a test with a current read set gets no new one", is_kept)
+        inode = sent.stat().st_ino
+        with open_session(tree, work, lambda _: None, keep) as handed:
+            is_far = test.run(handed) is not None
+            expect("the next session does not send an unchanged program again", is_far and sent.stat().st_ino == inode)
+            test.program.write_text("a new program\n", encoding="utf-8")
+            is_far = test.run(handed) is not None
+            expect("a changed program goes over again", is_far and sent.read_bytes() == b"a new program\n")
+            test.data.unlink()
+            test.needs, test.entries = [], test.entries[:1]
+            (tree / "build" / "src.cpp").write_text("", encoding="utf-8")
+            test.build = tree / "build-other"
+            test.build.mkdir()
+            is_far = test.run(handed) is not None
+            expect("a test in a second build runs there", is_far)
+    ended = [tuple(item[name] for name in ("tests_there", "tests_here", "tests_again", "there")) for item in counts]
+    expect(f"the last line counts the tests apart from the compiles: {ended}", ended == [(2, 0, 0, 1), (3, 0, 0, 1)])
+    expect("the session gives the record and the host of each test", jobs[0] == [(str(test.record), True)] * 2)
+
+
+def refused_cases(expect: testing.Expect) -> None:
+    """Hold each end of a far test that does not count, so that the test runs here."""
+    lines: list[str] = []
+    with planted_tree() as (tree, work):
+        with open_session(tree, work, lines.append) as handed:
+            red = PlantedTest(tree, "test_red")
+            red.exit_code = 1
+            expect("a red far test runs again here", red.run(handed) is None)
+            is_clean = not red.record.exists() and not red.reads.exists()
+            expect("a red far test leaves no record and no read set", is_clean)
+            bare = PlantedTest(tree, "test_bare")
+            expect("a far test with no read set runs again here", bare.run(handed, has_list=False) is None)
+            moving = PlantedTest(tree, "test_moving")
+            moving.is_settled = False
+            expect("a far test whose file changed while it ran runs again here", moving.run(handed) is None)
+            stale = PlantedTest(tree, "test_stale")
+            stale.commands = f"echo more >> {stale.data}"
+            expect("a file that changes here after its message makes the test run here", stale.run(handed) is None)
+            unsent = PlantedTest(tree, "test_unsent")
+            unsent.needs = []
+            expect("a test that read a file which nobody sent runs here", unsent.run(handed) is None)
+            lost = PlantedTest(tree, "test_lost")
+            lost.entries[1] = entry(lost.data, readset.ABSENT)
+            expect("a file that only this host has makes the test run here", lost.run(handed) is None)
+            extra = PlantedTest(tree, "test_extra")
+            extra.entries.append(entry(tree / "build" / "only-there", FAR_FILE))
+            expect("a file that only the far host has makes the test run here", extra.run(handed) is None)
+            mode = PlantedTest(tree, "test_mode")
+            mode.entries[1] = entry(mode.data, FAR_PROGRAM)
+            expect("a file that is a program only on one host makes the test run here", mode.run(handed) is None)
+            listing = PlantedTest(tree, "test_listing")
+            listing.entries.append(entry(tree / "build", "d:0000000000000000", readset.LIST))
+            expect("a folder with other names there makes the test run here", listing.run(handed) is None)
+            linked = PlantedTest(tree, "test_linked")
+            (tree / "build" / "link").symlink_to("one")
+            linked.entries.append(entry(tree / "build" / "link", "l:two", readset.LINK))
+            expect("a link with a different target there makes the test run here", linked.run(handed) is None)
+            large = PlantedTest(tree, "test_large")
+            large.entries.append(entry(work / "large", FAR_FILE))
+            with open(work / "large", "wb") as handle:
+                handle.truncate(farm.MOST_COMPARED_BYTES + 1)
+            expect("a test that reads a large file outside the tree runs here", large.run(handed) is None)
+            opened = PlantedTest(tree, "test_opened")
+            opened.entries.append(entry(opened.program, FAR_PROGRAM))
+            expect("a test that opens its program, which is lean there, runs here", opened.run(handed) is None)
+            asked = PlantedTest(tree, "test_asked")
+            asked.entries.append(entry(tree / "build" / "nowhere", "f:5", readset.PROBE))
+            expect("a test that asked for a file which only the far host has runs here", asked.run(handed) is None)
+            longer = PlantedTest(tree, "test_longer")
+            longer.entries.append(entry(red.data, "f:4", readset.PROBE))
+            expect("a test that asked for a file with another length there runs here", longer.run(handed) is None)
+            folder = PlantedTest(tree, "test_folder")
+            folder.entries.append(entry(tree / "build" / "no-folder", "d:", readset.PROBE))
+            expect("a test that opened a folder which only the far host has runs here", folder.run(handed) is None)
+            blind = PlantedTest(tree, "test_blind")
+            blind.entries.append(entry(red.data, readset.NOT_MEASURED, role=readset.FACT))
+            expect("a file of the tree with no state in the list makes the test run here", blind.run(handed) is None)
+            behind = PlantedTest(tree, "test_behind")
+            behind.program.rename(tree / "build" / "behind-target")
+            behind.program.symlink_to("behind-target")
+            expect("a test whose program is a link runs here", behind.run(handed) is None)
+            other = PlantedTest(tree, "test_other")
+            other.entries.append(entry(red.program, FAR_PROGRAM))
+            expect("a test that opens the lean program of a different test runs here", other.run(handed) is None)
+            gone = PlantedTest(tree, "test_gone")
+            gone.needs.append(tree / "build" / "no-file")
+            expect("a test that needs a file which is not there runs here", gone.run(handed) is None)
+            last = PlantedTest(tree, "test_last")
+            expect("a refused test does not end the use of the far host", last.run(handed) is not None)
+            whole = PlantedTest(tree, "test_whole")
+            whole.needs.append(last.program)
+            whole.entries.append(entry(last.program, FAR_PROGRAM))
+            expect("a program that a test needs as a file goes over whole", whole.run(handed) is not None)
+        again: list[str] = []
+        with open_session(tree, work, again.append) as handed:
+            red.exit_code = 0
+            expect("a refused test stays here, also in the next session", red.run(handed) is None)
+            red.program.write_text("a corrected program\n", encoding="utf-8")
+            expect("a refused test with a new program can go to the far host again", red.run(handed) is not None)
+        is_once = '"tests_there": 1, "tests_here": 1, "tests_again": 0' in again[-1]
+        expect("a test that stays here does not run twice", is_once)
+        ended = json.loads(lines[-1].partition("ends: ")[2])
+    counts = [ended[name] for name in ("tests_there", "tests_here", "tests_again")]
+    expect(f"each refused test counts as one that ran again: {counts}", counts == [2, 19, 19])
+    told = [name for name in ("test_red exits 1", "test_bare gives no", "test_stale read") if name in lines[-1]]
+    expect(f"the last line gives the reason of each one: {lines[-1]}", len(told) == 3)
+
+
+def made_cases(expect: testing.Expect) -> None:
+    """Hold a test that makes or removes a file there, and the files of a message in the far tree."""
+
+    def made(path: Path, first: str, end: str) -> readset.Entry:
+        """Return the entry of a path that the test changed while it ran."""
+        return readset.Entry(readset.READ, readset.FACT, first, end, str(path))
+
+    with planted_tree() as (tree, work), open_session(tree, work, lambda _: None) as handed:
+        here, nowhere = tree / "build" / "state.db", tree / "build" / "nowhere.db"
+        here.write_text("damaged\n", encoding="utf-8")
+        finds = PlantedTest(tree, "test_finds")
+        finds.entries.append(made(here, readset.ABSENT, FAR_FILE))
+        expect("a file that the test made there and that is here makes it run here", finds.run(handed) is None)
+        removes = PlantedTest(tree, "test_removes")
+        removes.entries.append(made(nowhere, FAR_FILE, readset.ABSENT))
+        expect("a test that removed a file there runs here", removes.run(handed) is None)
+        makes = PlantedTest(tree, "test_makes")
+        makes.entries.append(made(nowhere, readset.ABSENT, FAR_FILE))
+        makes.record.parent.rename(tree / "build" / "moved")
+        expect(
+            "a file that the test made there and that is not here is the same, and the farm makes the folder of the record",
+            makes.run(handed) is not None and makes.record.exists(),
+        )
+    with tempfile.TemporaryDirectory(prefix="far-stored-") as far:
+        stored: dict[str, farm.State] = {}
+        farm.store_files(far, [("build/input", 0o644, 4, None)], b"text", stored)
+        farm.store_files(far, [("build/lean", 0o755, 4, None)], b"lean", stored, 9000)
+        source, lean = Path(far) / "build" / "input", Path(far) / "build" / "lean"
+        data = lean.read_bytes()
+        expect("a lean program has the length of the whole one", (data[:4], len(data)) == (b"lean", 9000))
+        is_older = lean.stat().st_mtime == 0 < source.stat().st_mtime
+        expect("a build of the far host makes a program of a test again, because each input is newer", is_older)
+
+
+def process_cases(expect: testing.Expect) -> None:
+    """Hold the limit of open files of a far test, and the end of a process that leaves its session and environment."""
+    with planted_tree() as (tree, work):
+        mark = tree / "orphan"
+        with open_session(tree, work, lambda _: None) as handed:
+            limited = PlantedTest(tree, "test_limited")
+            limited.open_files = 77
+            limited.commands = "ulimit -Sn; "
+            reply = limited.run(handed)
+            expect("a far test has the limit of open files of its launcher here", bool(reply and b"77\n" in reply.out))
+            leaves = PlantedTest(tree, "test_leaves")
+            # The outer shell ends at once, so its child gets a new parent.
+            orphan = f"echo $$ > {mark}; exec sleep {WAIT_S}"
+            leaves.commands = f"setsid env -i sh -c '{orphan}' > /dev/null 2>&1 & sleep 0.2; "
+            is_there = leaves.run(handed) is not None and wait_until(mark.exists)
+            number = mark.read_text(encoding="ascii").strip()
+            is_alive = is_running(number)
+        expect(
+            "the end of the session ends a process with no session and no environment of its test",
+            is_there and is_alive and wait_until(lambda: not is_running(number)),
+        )
+
+
+def end_cases(expect: testing.Expect) -> None:
+    """Hold a test whose launcher ends first: the test there ends too, also when it has children."""
+    with planted_tree() as (tree, work), open_session(tree, work, lambda _: None) as handed:
+        test = PlantedTest(tree, "test_endless")
+        mark = tree / "pids"
+        test.commands = f"sleep {WAIT_S} & echo $$ $! > {mark}.new; mv {mark}.new {mark}; wait"
+        launcher = os.fork()
+        if launcher == 0:
+            test.run(handed)
+            os._exit(0)
+        is_started = wait_until(mark.exists)
+        os.kill(launcher, signal.SIGKILL)
+        os.waitpid(launcher, 0)
+        numbers = mark.read_text(encoding="ascii").split()
+        is_ended = wait_until(lambda: not any(is_running(number) for number in numbers))
+        expect("the end of the launcher here ends each process of the test there", is_started and is_ended)
+        test.commands = ""
+        expect("a test whose launcher ended early stays here", test.run(handed) is None)
+
+
+def wait_until(is_true: Callable[[], bool]) -> bool:
+    """Wait until a condition holds, and tell if it did in WAIT_S."""
+    end = time.monotonic() + WAIT_S
+    while not is_true() and time.monotonic() < end:
+        time.sleep(0.01)
+    return is_true()
+
+
+def is_running(number: str) -> bool:
+    """Tell if a process runs.  A process that ended and that nobody waited for does not run."""
+    try:
+        return Path(f"/proc/{number}/stat").read_text(encoding="utf-8").rpartition(")")[2].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+def state_cases(expect: testing.Expect) -> None:
+    """Hold the states of the files between the event loop, its threads and two sessions."""
+    with planted_tree() as (tree, work):
+        near = farm_near.Near("", str(tree), str(work / "near.socket"), lambda: 1000.0, f"{tree}.lock")
+        outside = work / "outside"
+        outside.write_text("good\n", encoding="utf-8")
+        same = ({"digests": [farm.path_digest(str(outside))]}, b"")
+
+        async def compared() -> list[bool]:
+            """Compare a file two times in one state, and then in a new one."""
+            with mock.patch.object(near, "ask", mock.AsyncMock(return_value=same)) as asked:
+                found = [await near.is_equal(str(outside), ("one", "far")) for _ in range(2)]
+                found.append(asked.await_count == 1)
+                outside.write_text("bad\n", encoding="utf-8")
+                return [*found, await near.is_equal(str(outside), ("two", "far"))]
+
+        found = asyncio.run(compared())
+        expect("a file outside the tree is compared one time for each state", found == [True, True, True, False])
+        large = tree / "build" / "large.bin"
+        with open(large, "wb") as handle:
+            handle.truncate(farm.MOST_BODY_BYTES + 1)
+        problem = ""
+        try:
+            asyncio.run(near.send_file(str(large), False))
+        except farm.FarmError as error:
+            problem = str(error)
+        expect("a file that is too large for a message is an error of one test", "too large" in problem)
+
+        class Late(dict[str, farm.State]):
+            """The sent files, with one more that goes out just before a reader copies them."""
+
+            def __iter__(self) -> Iterator[str]:
+                """Hold the program of a test, and give the names."""
+                inputs.hold(str(late), (1, 2, 3, 4), 7, True)
+                return super().__iter__()
+
+        late = tree / "build" / "late"
+        late.write_text("a program\n", encoding="utf-8")
+        inputs = farm.Inputs(str(tree))
+        inputs.sent = Late()
+        _, gone = inputs.changes(["build"])
+        expect("a program that goes out during a scan is not gone", gone == [] and str(late) in inputs.extra)
+
+        async def waits() -> tuple[bool, set[str]]:
+            """End a session while a file has the turn, and let a scan of a build take longer than a test waits."""
+            owner = farm_near.Near("", str(tree), str(work / "near.socket"), lambda: 1000.0, f"{tree}.lock")
+
+            async def slow(_asked: list[str]) -> None:
+                """Take longer than a test waits."""
+                await asyncio.sleep(SLOW_S)
+
+            job = {"directory": str(tree / "build"), "program": str(late), "needs": []}
+            with mock.patch.object(owner.scans, "run", slow), mock.patch.object(farm_near, "PREPARE_S", SLOW_S / 10):
+                await owner.far_test(job)
+                await owner.scanning["build"]
+            with mock.patch.object(owner, "ask", mock.AsyncMock(return_value=({}, b""))):
+                async with owner.send_turn:
+                    closing = asyncio.create_task(owner.close())
+                    await asyncio.sleep(SLOW_S)
+                    is_waiting = not closing.done()
+                await closing
+            return is_waiting, owner.builds
+
+        is_waiting, builds = asyncio.run(waits())
+        expect("the end of a session waits for a file that goes out", is_waiting)
+        expect("a scan that is slower than the wait of a test counts for the next test", builds == {"build"})
+        expect("a scan with earlier bytes of a file makes the file go over again", asyncio.run(overtaken(tree, work)))
+
+
+async def overtaken(tree: Path, work: Path) -> bool:
+    """Send a later state of a file for a test while a scan holds its earlier bytes, and tell if it counts as sent."""
+    owner = farm_near.Near("", str(tree), str(work / "near.socket"), lambda: 1000.0, f"{tree}.lock")
+    owner.writer = mock.Mock(drain=mock.AsyncMock())
+    source = tree / "include" / "overtaken.h"
+    source.parent.mkdir(exist_ok=True)
+    source.write_text("earlier\n", encoding="utf-8")
+    read_messages = farm.packed
+
+    def slow(paths: Sequence[str], root: str) -> Iterator[tuple[list[list[object]], bytes]]:
+        """Give the messages with the earlier bytes, after a test sent the later ones."""
+        messages = list(read_messages(paths, root))
+        source.write_text("later bytes\n", encoding="utf-8")
+        asyncio.run_coroutine_threadsafe(owner.send_file(str(source), False), loop).result()
+        yield from messages
+
+    loop = asyncio.get_running_loop()
+    no_rest = mock.AsyncMock(return_value=[])
+    with mock.patch.object(farm, "packed", slow), mock.patch.object(owner, "leftovers", no_rest):
+        await owner.scan([])
+    return bool(owner.inputs.newest([str(source)]))
+
+
+def near_cases(expect: testing.Expect) -> None:
+    """Hold a test with no far host, a test with a lost near process, and a test of a commit with a different farm."""
+    with planted_tree() as (tree, work):
+        test = PlantedTest(tree, "test_near")
+        lost = {farm.SOCKET_ENV: str(work / "no.socket")}
+        expect("a test with a socket that does not answer runs here", test.run(lost) is None)
+        lines: list[str] = []
+        with farm_near.session("", tree, work, lines.append) as handed:
+            expect("with no far host, a test runs here", test.run(handed) is None)
+        expect("the last line counts the test", '"tests_here": 1, "tests_again": 0' in lines[-1])
+
+
+def lean_cases(expect: testing.Expect) -> None:
+    """Hold the bytes of a program for the far host, of a file that is no program, and of a damaged program."""
+    with planted_tree() as (_tree, work):
+        text = work / "text"
+        text.write_bytes(b"a text\n")
+        damaged = work / "damaged"
+        damaged.write_bytes(farm.ELF_MAGIC + b" and no more")
+        expect("a file that is no program goes over as it is", farm.lean_bytes(str(text)) == b"a text\n")
+        expect("a damaged program goes over as it is", farm.lean_bytes(str(damaged)) == damaged.read_bytes())
+        program = os.path.realpath(sys.executable)
+        lean = farm.lean_bytes(program)
+        is_program = lean.startswith(farm.ELF_MAGIC) and b".debug_info" not in lean
+        expect("a program goes over with no debug information", is_program and len(lean) <= os.path.getsize(program))
+
+
+def desk_cases(expect: testing.Expect) -> None:
+    """Hold the host that the desk picks for each test, and the places of the tests on the far host."""
+
+    def hosts_of(counter: desk.Desk, count: int) -> list[bool]:
+        """Start some tests that all run at one time, and return True for each one of the far host."""
+        found = []
+        with contextlib.ExitStack() as running:
+            for _ in range(count):
+                found.append(counter.takes_test("test"))
+                running.enter_context(counter.tested("test", found[-1]))
+        return found
+
+    def opened(cpus: int, free_mb: int = 900_000) -> desk.Desk:
+        """Return a desk with 100 CPUs here and a far host."""
+        counter = desk.Desk(desk.Seats(100, 900_000), desk.Costs({"test": (100, 1.0)}))
+        counter.open_far(cpus, free_mb, lambda: float(free_mb))
+        return counter
+
+    alone = desk.Desk(desk.Seats(100, 900_000), desk.Costs())
+    expect("with no far host, each test runs here", hosts_of(alone, 3) == [False] * 3)
+    even = hosts_of(opened(100), 100)
+    expect(f"two equal hosts take the tests by turns: {sum(even)} of 100 there", even[:4] == [True, False] * 2)
+    share = sum(hosts_of(opened(50), 90))
+    expect(f"a host with half the CPUs takes a third of the tests: {share} of 90", abs(share - 30) <= 1)
+    busy = opened(100)
+    busy.near.other_tasks = lambda: 60.0
+    first = hosts_of(busy, 61)
+    expect(f"other work here sends the tests to the far host: {sum(first)} of 61", first == [True] * 61)
+    full = opened(100, 1000)
+    count = sum(hosts_of(full, 100))
+    expect(f"the memory of the far host bounds its tests: {count}", 0 < count < 20)
+    _ends(expect, opened(100))
+
+
+def _ends(expect: testing.Expect, counter: desk.Desk) -> None:
+    """Hold the place that a test gives back at its end on each host."""
+    with counter.tested("test", True), counter.tested("test", False):
+        held = (counter.far.running, sum(counter.far.held_mb), counter.tests_here)
+    after = (counter.far.running, sum(counter.far.held_mb), counter.tests_here)
+    expect(f"a test gives its place back at its end: {held}, {after}", (held, after) == ((1, 100, 1), (0, 0, 0)))
+
+
+def launcher_cases(expect: testing.Expect) -> None:
+    """Hold the words of a test that the launcher gives the farm, and each test that the launcher keeps here."""
+    root = paths.REPO_ROOT
+    with tempfile.TemporaryDirectory(prefix="far-words-") as build:
+        program = f"{build}/test_words"
+        reads = readset.read_set_file(build, "test_words")
+        os.makedirs(os.path.dirname(reads))
+
+        def words_of(*entries: readset.Entry, status: int = 0, is_settled: bool = True) -> farm.Head | None:
+            """Return the words of a test whose last run read some paths and ended with a status."""
+            readset.write(reads, readset.ReadSet("version", status, is_settled, [program], list(entries)))
+            return teststep.far_words(build, "test_words", program, [program], None)
+
+        first = teststep.far_words(build, "test_words", program, [program], None)
+        expect("a test with no read set of an earlier run runs here", first is None)
+        alone = words_of()
+        is_alone = alone is not None and (alone["program"], alone["needs"]) == (program, [])
+        expect("a test that read no file needs only its program", is_alone)
+        there, lost = entry(root / "README.md", FAR_FILE), entry(root / "no-file", FAR_FILE)
+        outside, absent = entry(Path("/etc/passwd"), FAR_FILE), entry(root / "absent", readset.ABSENT)
+        words = words_of(there, lost, outside, absent)
+        expect(
+            "a test needs each file of the tree that its last run read and that is there",
+            words is not None and words["needs"] == [str(root / "README.md")] and words["reads_version"] == "",
+        )
+        expect("a test whose last run did not pass, such as a skip, runs here", words_of(there, status=77) is None)
+        expect("a test whose last list is not settled runs here", words_of(there, is_settled=False) is None)
+        opened = words_of(entry(Path(program), FAR_PROGRAM))
+        expect("a test whose last run opened its program runs here", opened is None)
+        limit = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+        expect("a test gives its limit of open files", words is not None and words["open_files"] == limit)
+        started = entry(Path(program), FAR_PROGRAM, readset.EXEC)
+        expect("the start of a program is no open of it", words_of(started) is not None)
+        leveled = teststep.far_words(build, "test_words", program, [program], None, has_level=True)
+        probe = x86level.probe_file(build)
+        expect("a test with a level needs the level probe", leveled is not None and leveled["needs"] == [probe])
+        expect("a test that listed a folder of the tree runs here", words_of(entry(root, "d:0", readset.LIST)) is None)
+        large = f"f:{farm.MOST_COMPARED_BYTES + 1}:2:3"
+        expect("a test that read a large file outside the tree runs here", words_of(entry(Path("/x"), large)) is None)
+        expect("a large file of the tree keeps no test here", words_of(entry(root / "large", large)) is not None)
+    lines: list[str] = []
+    with planted_tree() as (tree, work):
+        planted = tree / "build" / "test_planted"
+        planted.write_bytes(Path("/usr/bin/true").read_bytes())
+        planted.chmod(0o755)
+        launcher = [sys.executable, "-S", str(root / "utils/bin/loop"), "test-step", "--build-dir", str(tree / "build")]
+
+        def launch(environment: dict[str, str], *options: str, has_run: bool = True) -> int:
+            """Run the planted program behind the launcher, and return the exit.
+
+            With `has_run`, the program has the read set of an earlier pass.  The case writes it, because a launcher in
+            a traced test cannot trace a test of its own (assay.loop.teststep).
+            """
+            if has_run:
+                reads = readset.read_set_file(str(tree / "build"), planted.name)
+                os.makedirs(os.path.dirname(reads), exist_ok=True)
+                readset.write(reads, readset.ReadSet("version", 0, True, [str(planted)], []))
+            words = [*launcher, *options, str(planted)]
+            return subprocess.run(words, env={**os.environ, **environment}, check=False).returncode
+
+        with open_session(tree, work, lines.append) as handed:
+            exits = [launch(handed, has_run=False), launch(handed, "--far", "never"), launch(handed)]
+        ended = json.loads(lines[-1].partition("ends: ")[2])
+    asked = ended["tests_there"] + ended["tests_here"]
+    expect(
+        f"a first run and a run with --far never do not ask the farm, and a later run does: {exits}, {asked}",
+        (exits, asked) == ([0, 0, 0], 1),
+    )
+
+
+def main(argv: Sequence[str]) -> int:
+    """Run each group of cases, and return 0 when each case holds."""
+    groups = (
+        pass_cases,
+        refused_cases,
+        made_cases,
+        process_cases,
+        end_cases,
+        state_cases,
+        near_cases,
+        lean_cases,
+        desk_cases,
+        launcher_cases,
+    )
+    return testing.run(__name__.removeprefix("assay."), list(argv), groups)
