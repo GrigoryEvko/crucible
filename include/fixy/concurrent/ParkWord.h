@@ -123,8 +123,10 @@ concept CtxMayParkOnWord = ::fixy::futex::CtxMayUseFutex<Ctx>
 // stays: a check that puts a View of its own array into a part, such as an object of a
 // class with a View, compiles, and the caller then reads an ended array.  The park
 // cannot ask LentArgument of that header, because a stage passes the end of its input
-// as a part, and that end reaches the owner of the stage.  A caller whose check only
-// reads passes its parts as const.
+// as a part, and that end reaches the owner of the stage.  So the park asks no part
+// what it keeps, also when the part is a callable that the check calls.  A caller
+// whose check only reads passes its parts as const, and it gives a callable to the
+// check as a capture.
 template <class HasWork, class... Parts>
 concept ParkCheck = ::foundation::core::StoresNoBorrowOutside<HasWork> && requires(HasWork&& check, Parts&... parts) {
     { static_cast<HasWork&&>(check)(parts...) } noexcept;

@@ -282,13 +282,20 @@ struct CallReachingRunBody {
     template <class Run>
     void operator()(Run /*run*/) const noexcept {}
 };
-// The walk of the key finds no LoanKey in the two bodies, so the gate of an
-// erased object is the gate that refuses them.
+struct AddressReachingRunBody {
+    ErasedAddress hidden{};
+    template <class Run>
+    void operator()(Run /*run*/) const noexcept {}
+};
+// The walk of the key finds no LoanKey in the bodies.  The store gate refuses a
+// CallRef too (foundation/core/CaptureStore.h), but it admits an ErasedAddress.
+// So the gate of an erased object alone refuses each body with an address.
+static_assert(StoresNoBorrowOutside<AddressReachingBody> && StoresNoBorrowOutside<AddressReachingRunBody>);
 static_assert(ReachesNoLoanKey<AddressReachingBody, CheckBrand> && ReachesNoLoanKey<CallReachingBody, CheckBrand>);
 static_assert(!LendsMasked<Table, AddressReachingBody> && !LendsMasked<Table, CallReachingBody>);
 static_assert(!LendsPosition<Words, AddressReachingBody> && !LendsPosition<Words, CallReachingBody>);
 static_assert(!LendsIndex<Line, AddressReachingBody> && !LendsIndex<Line, CallReachingBody>);
-static_assert(!LendsRun<Line, CallReachingRunBody>);
+static_assert(!LendsRun<Line, AddressReachingRunBody> && !LendsRun<Line, CallReachingRunBody>);
 
 // The read door of each kind lends the View of the const elements to a body,
 // also of a const holder.  A body that gives the View back, stores it outside
@@ -326,6 +333,7 @@ static_assert(!LendsView<Words, GivesRun> && !LendsView<Line, GivesRun> && !Lend
 static_assert(!LendsView<Words, StoresRun> && !LendsView<Table, StoresRun>);
 static_assert(!LendsView<Words, ReachingRunBody<Words const&>> && !LendsView<Line, ReachingRunBody<Line const*>>);
 static_assert(LendsView<Words, ReachingRunBody<Table const&>> && LendsView<Line, ReachingRunBody<Words&>>);
+static_assert(!LendsView<Words, AddressReachingRunBody> && !LendsView<Line, AddressReachingRunBody>);
 static_assert(!LendsView<Words, CallReachingRunBody> && !LendsView<Line, CallReachingRunBody>);
 // A body that writes its View into a holder of Views of a second class stores
 // a borrow outside the door, so the store gate refuses it.  A body that only
@@ -490,7 +498,7 @@ static_assert(!LendsIndex<HeapLine const, WriteWord> && !LendsRun<HeapLine const
 static_assert(!LendsIndex<HeapLine, ReachingBody<HeapLine const&>> && !LendsIndex<HeapLine, ReachingBody<HeapLine*>>);
 static_assert(LendsIndex<HeapLine, ReachingBody<Line&>> && LendsIndex<Line, ReachingBody<HeapLine&>>);
 static_assert(!LendsIndex<HeapLine, AddressReachingBody> && !LendsIndex<HeapLine, CallReachingBody>);
-static_assert(!LendsRun<HeapLine, CallReachingRunBody>);
+static_assert(!LendsRun<HeapLine, AddressReachingRunBody> && !LendsRun<HeapLine, CallReachingRunBody>);
 static_assert(!Fills<HeapLine> && !Takes<HeapLine> && !Replaces<HeapLine, FixedHeapArray<int, 4>>);
 template <class Holder>
 concept SetsIndex = requires(Holder& holder) { holder.set(index<0>(), 2); };

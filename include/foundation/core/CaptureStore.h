@@ -129,7 +129,11 @@
 //       value
 //     * an array gives its element in the region of the array
 //   A function pointer, a pointer to member, a scalar and an enumeration are
-//   no borrow slot.
+//   no borrow slot.  One limit stays: a class with a virtual function and a data
+//   member erases the callable that derives from it, and no type shows what that
+//   callable keeps.  The walk reads the data members alone, so it admits a body
+//   that captures such an object and calls it.  The code of the project has no
+//   virtual function, and a door takes the callable with its own type.
 //
 // A capture by value of a plain value or of a borrow of a const element, a
 // capture by const reference, and a capture by reference of an int, of an

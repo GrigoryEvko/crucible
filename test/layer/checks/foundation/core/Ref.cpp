@@ -841,6 +841,10 @@ inline void check_read_frame_bodies(Box<int>& writer, Box<int> const& reader,
     static_assert(GivesNoBoxWriter<int&, int>);
     static_assert(!GivesNoBoxWriter<BodyWithWriter const&, int>);
     static_assert(!GivesNoBoxWriter<CallRef<void() noexcept> const&, int>);
+    // The store gate admits an ErasedAddress, so the gate of an erased object
+    // alone refuses it as an argument.
+    static_assert(LentArgument<ErasedAddress const&> && ReachesNoWriterOf<ErasedAddress, Box<int>>);
+    static_assert(!GivesNoBoxWriter<ErasedAddress const&, int>);
 }
 
 // ── The closed surface ─────────────────────────────────────────────────
