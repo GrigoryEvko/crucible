@@ -455,9 +455,51 @@ inline constexpr bool kHasConcurrentQueueReference = true;
 // calls take the batch of the reference, which holds the values of the batch
 // of a row, and the consumer writes each bulk pop into its own cells.
 struct ConcurrentQueueReference {
-    std::optional<moodycamel::ConcurrentQueue<Item>> queue{};
-    std::optional<moodycamel::ConsumerToken> consumer{};
-    std::array<std::optional<moodycamel::ProducerToken>, kMaxThreads> producers{};
+    // A queue that takes no new value, so no assignment ends the storage that a
+    // token names.
+    class FixedQueue final : public moodycamel::ConcurrentQueue<Item> {
+    public:
+        using moodycamel::ConcurrentQueue<Item>::ConcurrentQueue;
+        FixedQueue(FixedQueue const&) = delete("each token names this queue");
+        FixedQueue& operator=(FixedQueue const&) = delete("each token names this queue");
+        ~FixedQueue() = default;
+    };
+
+    // The queue of one row with its tokens.  Each token names the queue beside
+    // it.  The queue comes first, so it ends last, and the object does not copy
+    // and does not move, so the name of a token stays right until its end.
+    class PreparedQueue {
+    public:
+        explicit PreparedQueue(std::size_t count) noexcept : queue_{kRingCapacity, count, std::size_t{0}} {
+            for (std::size_t slot = 0; slot < count && slot < kMaxThreads; ++slot) {
+                producers_[slot].emplace(queue_);
+            }
+        }
+        PreparedQueue(PreparedQueue const&) = delete("each token names the queue of its own object");
+        PreparedQueue& operator=(PreparedQueue const&) = delete("each token names the queue of its own object");
+        ~PreparedQueue() = default;
+
+        [[nodiscard, gnu::always_inline]] bool try_push(std::size_t slot, Item const& item) noexcept {
+            return queue_.try_enqueue(*producers_[slot], item);
+        }
+        [[nodiscard, gnu::always_inline]] bool try_pop(Item& item) noexcept {
+            return queue_.try_dequeue(consumer_, item);
+        }
+        [[nodiscard, gnu::always_inline]] bool try_push_run(std::size_t slot, Item const* first,
+                                                            std::size_t count) noexcept {
+            return queue_.try_enqueue_bulk(*producers_[slot], first, count);
+        }
+        [[nodiscard, gnu::always_inline]] std::size_t try_pop_run(Item* first, std::size_t count) noexcept {
+            return queue_.try_dequeue_bulk(consumer_, first, count);
+        }
+
+    private:
+        FixedQueue queue_;
+        moodycamel::ConsumerToken consumer_{queue_};
+        std::array<std::optional<moodycamel::ProducerToken>, kMaxThreads> producers_{};
+    };
+
+    std::optional<PreparedQueue> queue{};
     std::array<Item, kBatch> batch{};
     std::array<Item, kMergePopBatch> popped{};
 
@@ -465,36 +507,32 @@ struct ConcurrentQueueReference {
     // slot from 0, the token of the consumer and the batch.  The main thread
     // calls it before the workers of the row start.
     void prepare(std::size_t count) noexcept {
-        queue.emplace(kRingCapacity, count, std::size_t{0});
-        for (std::size_t slot = 0; slot < count && slot < kMaxThreads; ++slot) {
-            producers[slot].emplace(*queue);
-        }
-        consumer.emplace(*queue);
+        queue.emplace(count);
         for (std::size_t index = 0; index < kBatch; ++index) {
             batch[index] = Item{index + 1};
         }
     }
 
     [[nodiscard, gnu::always_inline]] bool try_push(std::size_t slot, Item const& item) noexcept {
-        return queue->try_enqueue(*producers[slot], item);
+        return queue->try_push(slot, item);
     }
 
     [[nodiscard, gnu::always_inline]] ::fixy::Option<Item> try_pop() noexcept {
         Item item = 0;
-        if (!queue->try_dequeue(*consumer, item)) return ::fixy::none;
+        if (!queue->try_pop(item)) return ::fixy::none;
         return ::fixy::some(item);
     }
 
     // The bulk push of the batch with the token of the slot: all or nothing.
     [[nodiscard, gnu::always_inline]] bool try_push_batch(std::size_t slot) noexcept {
-        return queue->try_enqueue_bulk(*producers[slot], batch.data(), kBatch);
+        return queue->try_push_run(slot, batch.data(), kBatch);
     }
 
     // The bulk pop of up to kMergePopBatch items with the consumer token.  It adds
     // each item into sum, as the consumer of a ring of the base does, and it
     // gives the count of the items.
     [[nodiscard, gnu::always_inline]] std::size_t try_pop_batch(std::uint64_t& sum) noexcept {
-        std::size_t const count = queue->try_dequeue_bulk(*consumer, popped.data(), kMergePopBatch);
+        std::size_t const count = queue->try_pop_run(popped.data(), kMergePopBatch);
         for (std::size_t index = 0; index < count; ++index) {
             sum += popped[index];
         }
