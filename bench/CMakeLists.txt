@@ -421,6 +421,10 @@ crucible_script_test(NAME bench_alloc_cells_smoke
 set_tests_properties(bench_alloc_cells_smoke PROPERTIES
   TIMEOUT 120
   LABELS "bench")
+# The longest waits of a take and of a free: a pair of a large block, 8 busy
+# threads, and 8 threads that go on with small work after a phase.  Nine cores:
+# the 8 threads and the purger of the process run on one core each.
+crucible_bench(bench_alloc_waits CORES 9)
 # The free of a block on another thread: an owner allocates a window of
 # blocks, and a second thread frees them, in turns, against mimalloc and
 # jemalloc.  Two cores: the owner and the freeing thread run on one core each.
