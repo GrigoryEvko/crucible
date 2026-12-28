@@ -11,7 +11,8 @@ replay compares its place (CallTensors of crucible_fallback.cpp).
                  place, each later call gives the result of the forward itself, and
                  the calls replay again
     place NAME   the same for each place that can hold a tensor, with two forms
-    refused NAME a fact that no plan compares gives no replay
+    refused NAME a fact that no plan compares, and a read in another thread, give
+                 no replay
     same object  a forward asks if a method gives the tensor itself back.  After the
                  change the method runs an op, which only a buffer can go to
     used         the weight of a layer, which an op takes and which the forward asks,
@@ -32,6 +33,7 @@ import functools
 import itertools
 import operator
 import sys
+import threading
 import types
 import weakref
 import zlib
@@ -79,6 +81,24 @@ def by_match(tensor: torch.Tensor) -> int:
     return 0
 
 
+def by_error(tensor: torch.Tensor) -> bool:
+    """Read the sizes by the error of an index, which comes before an op runs."""
+    try:
+        tensor[SIZE]
+    except IndexError:
+        return True
+    return False
+
+
+def in_thread(read: Callable[[], Any]) -> Any:
+    """Give the answer of a read that another thread does."""
+    found: list[Any] = []
+    thread = threading.Thread(target=lambda: found.append(read()))
+    thread.start()
+    thread.join()
+    return found[0]
+
+
 # Each form of a read, which takes the held tensor and the argument, with a change of its answer.
 READS: dict[str, tuple[Read, Change]] = {
     "requires_grad": (lambda held, _: held.requires_grad, lambda held: held.requires_grad_(True)),
@@ -108,6 +128,12 @@ READS: dict[str, tuple[Read, Change]] = {
     "numel in a partial": (lambda held, _: HELD_NUMEL(held), to_sizes),
     "numel as a key": (lambda held, _: max([torch.ones(2), held], key=torch.numel) is held, to_short),
     "numel in a groupby": (lambda held, _: next(itertools.groupby([held], torch.numel))[0], to_sizes),
+    "element type by the function of to": (lambda held, source: torch.Tensor.to(source, held).dtype, to_type),
+    "element type by to in a map": (lambda held, source: next(map(source.to, [held])).dtype, to_type),
+    "class of the element type in a map": (
+        lambda held, _: next(map(torch.FloatTensor.__instancecheck__, [held])), to_type),
+    "isinstance in a map": (lambda held, _: next(map(isinstance, [held], [torch.FloatTensor])), to_type),
+    "error of an index": (lambda held, _: by_error(held), to_sizes),
     "function with a later tensor": (lambda held, source: torch._C._any_requires_grad(source, held),
                                      lambda held: held.requires_grad_(True)),
 }
@@ -118,6 +144,10 @@ REFUSED: dict[str, Read] = {
     "__weakref__": lambda held, _: held.__weakref__ is None,
     "count of the weak references": lambda held, _: weakref.getweakrefcount(held),
     "weak references": lambda held, _: len(weakref.getweakrefs(held)),
+    "bytes of the storage": lambda held, _: torch._C._has_storage_data(held),
+    "sizes in a thread": lambda held, _: in_thread(lambda: held.shape),
+    "count of the writes in a thread": lambda held, _: in_thread(lambda: held._version),
+    "numbers in a thread": lambda held, _: in_thread(held.tolist),
 }
 
 

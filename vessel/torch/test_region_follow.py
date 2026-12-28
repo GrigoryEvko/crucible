@@ -170,10 +170,12 @@ program that ran it.
                   new __dict__ or a new class of a config object or of a
                   submodule.  A new default element type of torch gives
                   DISPATCH_STATE
-    thread        a change from another thread makes the next call STALE, and
-                  so does a change of a dict that a thread of the forward
-                  reads.  A forward that asks a serving thread through a
-                  queue refuses
+    thread        a change from another thread makes the next call STALE.  A
+                  forward that starts a thread refuses, also when the thread
+                  reads a plain number: the trace hears its own thread only,
+                  so it cannot tell that number from a fact of a tensor.  A
+                  forward that asks a serving thread through a queue refuses
+                  too
     schedule    ReplayFollow(first=2, every=4) follows the calls 0, 1, 4, 8,
                   and the session counts each follow.  ReplayFollow refuses 0
 
@@ -1771,10 +1773,10 @@ CASES = {
     "change from a thread": number_change(
         "self.config.scale", "writer = threading.Thread(target=setattr, args=(model.config, 'scale', 3.0)); "
         "writer.start(); writer.join()", "Holder()"),
-    "number that a thread reads": number_change(
-        "found[0]", "STATE['scale'] = 3.0", before="STATE = {'scale': 2.0}",
-        first="found = []; reader = threading.Thread(target=lambda: found.append(STATE['scale'])); "
-              "reader.start(); reader.join()"),
+    "number that a thread reads": state_refusal(
+        "found = []\nreader = threading.Thread(target=lambda: found.append(STATE['scale']))\nreader.start()\n"
+        "reader.join()\nreturn self.lin(x) * found[0]", "so start it outside of the forward",
+        "import threading\nSTATE = {'scale': 2.0}\nmodel = Net()"),
     "thread that answers": state_refusal("asks.put(1)\nreturn self.lin(x) * answers.get()", "SimpleQueue",
                                          SERVING_THREAD),
     "write of the class of an object": state_refusal(

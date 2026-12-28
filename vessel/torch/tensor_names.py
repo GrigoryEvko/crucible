@@ -90,7 +90,7 @@ KNOWN_FUNCTIONS = {
     "an op runs under the name of another operator": "dsmm hsmm saddmm spmm",
     "the tensor itself, or an op": "as_tensor asarray",
     "the plan compares the fact":
-        "_any_requires_grad _dispatch_isTensorSubclassLike _get_tensor_metadata _has_storage _has_storage_data "
+        "_any_requires_grad _dispatch_isTensorSubclassLike _get_tensor_metadata _has_storage "
         "_is_cow_tensor _is_fake_tensor _maybe_get_fake_mode _non_sym_sizes _parse_to",
     "the class of an object":
         "__instancecheck__ _has_torch_function _has_torch_function_unary _has_torch_function_variadic",

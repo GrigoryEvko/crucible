@@ -102,6 +102,7 @@ import sys
 import threading
 import types
 import weakref
+import _thread
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple, Self
 
@@ -178,8 +179,11 @@ _PURE_MODULES = frozenset({
     "numbers", "operator", "re", "statistics", "string", "struct", "textwrap", "types", "typing", "typing_extensions",
     "warnings", "weakref", "zlib"})
 # The calls of a thread and of a lock that give a forward no value of a state.
-# The walk follows the function that the thread runs.
 _THREAD_CALLS = frozenset({"Thread", "start", "join", "lock", "RLock", "__enter__", "__exit__"})
+# The functions of C that start a thread.  The trace hears its own thread only, so
+# it hears no read and no call of the other one.
+_THREAD_STARTS = tuple(getattr(_thread, name) for name in ("start_new_thread", "start_new", "start_joinable_thread")
+                       if hasattr(_thread, name))
 # The functions of numpy that read or change its settings, or give a value of
 # the build.
 _NUMPY_SETTINGS = frozenset({"get_printoptions", "set_printoptions", "printoptions", "geterr", "seterr", "errstate",
@@ -220,6 +224,13 @@ _DESCRIPTORS = (types.GetSetDescriptorType, types.MemberDescriptorType, types.Me
                 types.WrapperDescriptorType, types.ClassMethodDescriptorType)
 # The classes of a function of C and of a method of C.
 _READER_KINDS = (types.BuiltinFunctionType, types.MethodDescriptorType)
+# The function of Tensor.to, which can take the element type of a tensor after its first argument.
+_TO_OF_CLASS = torch.Tensor.to
+# The functions of C that tell a fact of a tensor when other code of C calls them.
+_HANDED_READERS = FACT_FUNCTIONS | {"__instancecheck__", "isinstance", "to"}
+# The instructions whose error tells no size of a tensor: the statement raise, and a name that is not there.
+_ERRORS_OF_NAMES = frozenset({"RAISE_VARARGS", "RERAISE", "LOAD_ATTR", "LOAD_SUPER_ATTR", "LOAD_GLOBAL", "LOAD_NAME",
+                              "IMPORT_NAME", "IMPORT_FROM"})
 # The objects of C that no code can change after they exist: the field of a
 # named tuple, the readers of the module operator, a compiled pattern and a
 # compiled function of torch.jit, whose ops go through the dispatcher.
@@ -1104,7 +1115,7 @@ class ForwardTrace:
         """The method for each event of the trace."""
         events = sys.monitoring.events
         return {events.PY_START: self._on_start, events.CALL: self._on_call, events.LINE: self._on_line,
-                events.PY_RETURN: self._on_return}
+                events.PY_RETURN: self._on_return, events.RAISE: self._on_raise}
 
     def _on_start(self, code: types.CodeType, _offset: int) -> None:
         """Keep the code object of a function that starts, and its globals, and the first hash of a tensor that a line
@@ -1139,6 +1150,16 @@ class ForwardTrace:
         if frame is not None:
             self._keep_line(frame.f_code, frame.f_lineno)
         return None
+
+    def _on_raise(self, code: types.CodeType, offset: int, _error: BaseException) -> None:
+        """Keep each held tensor when an instruction raises an error (_ERRORS_OF_NAMES).
+
+        An index past the end of a tensor, or an operand of another size, raises
+        one before an op runs.  A forward that catches it knows a size, and the
+        event does not tell the tensor.
+        """
+        if threading.get_ident() == self._thread and dis.opname[code.co_code[offset]] not in _ERRORS_OF_NAMES:
+            self.asked_tensors.update(self._held)
 
     def _keep_line(self, code: types.CodeType, line: int) -> None:
         """Keep a line with the count of the ops before it.
@@ -1237,8 +1258,9 @@ class ForwardTrace:
         inner = _inner_function(function)
         given = first if inner is function else inner
         is_reader = _is_a(given, _READER_KINDS) and (
-            given.__name__ in compared_names() or given.__name__ in FACT_FUNCTIONS)
-        if is_reader or (_is_a(inner, types.BuiltinFunctionType) and inner.__name__ in FACT_FUNCTIONS):
+            given.__name__ in compared_names() or given.__name__ in _HANDED_READERS)
+        if is_reader or inner is _TO_OF_CLASS or (
+                _is_a(inner, types.BuiltinFunctionType) and inner.__name__ in FACT_FUNCTIONS):
             self.asked_tensors.update(self._held)
 
     def _refuse_name(self, name: str, depth: int = 3) -> None:
@@ -1337,6 +1359,10 @@ class ForwardTrace:
         is_plain = kind is types.FunctionType or kind is types.BuiltinFunctionType or kind is types.MethodDescriptorType
         if not is_plain and self.hidden_ops is None and any(function is guard for guard in _KEY_GUARDS):
             self.hidden_ops = self._seen(f"torch._C.{function.__name__}")
+        if kind is types.BuiltinFunctionType and any(function is start for start in _THREAD_STARTS):
+            self.state_call = self.state_call or self._seen(
+                "threading.Thread.start, and no trace hears what another thread reads, so start it outside of the "
+                "forward")
         if self.state_call is None and is_program:
             self._keep_state_call(code, function, first)
         if not is_plain or issubclass(type(first), _DIRECT_KINDS):

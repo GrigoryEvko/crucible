@@ -150,14 +150,6 @@
 //     the memo of functools.lru_cache, the value of an enum.Enum, a
 //     collections.UserDict, an attribute that the program gave the module torch
 //     or a class of a library, such as nn.Linear.
-//   - A read of a tensor in another thread that the forward starts.  The trace
-//     hears the thread of the call only.
-//   - The answer of torch._C._has_storage_data after a resize of the storage of a
-//     tensor that no op takes, such as untyped_storage().resize_(0).
-//   - A fact of a tensor that no op takes and that no event tells: a later
-//     argument, as in torch.Tensor.to(state, table), the element type that
-//     map(torch.FloatTensor.__instancecheck__, tables) reads, and the size that
-//     an IndexError of table[4] tells before an op runs.
 //
 //   No follow finds this, because the bits of the result are equal:
 //   - A side effect of the forward, such as print.  Only an eager call has it.
