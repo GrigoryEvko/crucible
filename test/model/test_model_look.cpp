@@ -219,6 +219,25 @@ void run_child(model::Run run) noexcept {
     root.require_kept_heap();
 }
 
+// The first slow path of the thread that a fork left, beside two purgers of the child.  The second one
+// gets the claim of the purger after the end of the first one.
+template <Missing Rule>
+void run_child_with_two_purgers(model::Run run) noexcept {
+    Root<Rule> root{run, true};
+    Heap heap = heap_of_fork();
+    core::Atomic<std::uint32_t> is_claim_free{0};
+    run.threads([&]() noexcept { root.look(heap); },
+                [&]() noexcept {
+                    root.flip();
+                    is_claim_free.store_release(1);
+                },
+                [&]() noexcept {
+                    if (is_claim_free.load_acquire() != 0) root.flip();
+                });
+    root.require_step_of_last_flip(heap);
+    root.require_kept_heap();
+}
+
 // The purger of the child flips before the first slow path of the child.
 template <Missing Rule>
 void run_child_after_flip(model::Run run) noexcept {
@@ -307,6 +326,9 @@ int main() {
     expect_success("two looks beside two flips", run_flips<kWhole, 2>);
     expect_success("a look of a child after a flip", run_child_after_flip<kWhole>);
     expect_success("a look of a child beside a flip", run_child<kWhole>);
+    expect_success("a look of a child beside two purgers", run_child_with_two_purgers<kWhole>);
+    expect_failure("two purgers that only read a wiped word", kPassedOver,
+                   run_child_with_two_purgers<Missing::swap_a_wiped_word>);
     expect_success("a look and a claim of a child beside a flip", run_child_with_claim<kWhole>);
     expect_success("the end of a thread and a claim beside a flip", run_end_and_claim<kWhole>);
     expect_failure("a purger that tells the flip first", kPassedOver, run_flips<Missing::flip_first, 1>);

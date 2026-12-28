@@ -201,10 +201,11 @@
 //   with few slow paths starts a step at its first one after a flip, and not at its
 //   next tick.  A look costs two loads and one compare.
 //   A step runs in slices of kPageSlice, and the next slice comes kPageSliceGap slow
-//   paths later, so a refill waits for at most one decommit.  A step with a rest
-//   goes on through a flip, and the next step starts kPageSliceGap slow paths after
-//   its end.  A step reads the record of each chunk of the heap, and it walks only the
-//   chunks that can have a free page with a frame (the page sets of
+//   paths later.  A slow path that sees a flip runs the slice of its look, and it can
+//   have the turn of a later slice too.  So a refill waits for at most two decommits.
+//   A step with a rest goes on through a flip, and the next step starts kPageSliceGap
+//   slow paths after its end.  A step reads the record of each chunk of the heap, and it
+//   walks only the chunks that can have a free page with a frame (the page sets of
 //   foundation/alloc/Metadata.h).  So a heap that gives no block back has nothing to walk.
 //   A slow heap has too few slow paths for these slices.  A thread that gives a block back
 //   and takes one 100 times in a second has about 20 slow paths in that time.  So the look

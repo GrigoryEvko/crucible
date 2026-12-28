@@ -25,7 +25,9 @@
 //     aged     the page was free at the last step too, and no take touched it
 //              since then
 //     used     the page is not clean, so it can have a frame
-//   So a page that a heap uses again within one period stays.  The page sets of
+//   So a page that a heap uses again between two steps stays.  The two steps can lie
+//   closer than one period, because a step with a rest goes on through a flip, and the
+//   next one starts soon after its end.  The page sets of
 //   foundation/alloc/Metadata.h hold the last two facts.
 //   A step walks a chunk by its units, in the order of the addresses.  A run of due
 //   pages goes on over each slab and over each unit that no slab holds, and over the

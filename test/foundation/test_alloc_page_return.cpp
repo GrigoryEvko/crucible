@@ -23,7 +23,8 @@
 //   - A slice stops at a run in the middle of a chunk.  A page that is free for its first
 //     step keeps its frame up to the next step, before the stop and in the unit of the run.
 //   - A flip in the middle of a step starts the next step after the rest, with no tick.
-//   - A step on a host with pages of 16 KiB or of 64 KiB gives only whole ones back.
+//   - A step on a host with pages of 16 KiB or of 64 KiB gives only whole ones back.  A use of
+//     a part of such a page counts for the whole page.
 //   - The same Philox order of takes and releases gives the same addresses with
 //     steps and flips of the purge in the middle and with none, and each live block
 //     keeps its bytes.
@@ -67,6 +68,7 @@
 #include <fixy/check/Check.h>
 #include <fixy/os/ChunkSourceTesting.h>
 #include <fixy/os/Fs.h>
+#include <fixy/os/Pages.h>
 #include <fixy/os/Path.h>
 #include <fixy/os/Sched.h>
 #include <fixy/os/ThreadTasks.h>
@@ -76,6 +78,7 @@
 #include <foundation/effects/Effect.h>
 #include <foundation/os/PageSource.h>
 
+#include "../door_keys.h"
 #include "../scratch_dir.h"
 #include "test_purger.h"
 
@@ -339,27 +342,51 @@ public:
         return is_same;
     }
 
+    // Gives a frame to the page of a block that can be free, as a touch of another part of a larger
+    // page of the host does.  The kernel does it and no code writes the page, so a free block keeps
+    // its poison.
+    void give_frame(alloc::AddressWord block) const noexcept {
+        with_chunk_bytes(block, [](::fixy::View<std::uint8_t> bytes, std::uint64_t first) noexcept {
+            namespace pages = ::fixy::pages;
+            using ::crucible::test::DoorCall;
+            pages::PageRange const page =
+                pages::storage_of(bytes.window(first, kPageBytes).expect("a page lies in its chunk"));
+            pages::populate_pages(test_ctx(), ::crucible::test::door_key_v<DoorCall::madvise>,
+                                  ::crucible::test::door_key_v<DoorCall::mincore>, page)
+                .expect("the kernel gives a frame to a page of the heap");
+        });
+    }
+
 private:
-    // Calls visit with the first byte of the block, its last one, and the first
-    // byte of each page of it.  The bytes come from the test door of the source.
+    // Calls visit with the bytes of the chunk of the block, and with the place of the block in them.
+    // The bytes come from the test door of the source.
     template <class Visit>
-    void with_marked_bytes(alloc::SizeClass size_class, alloc::AddressWord block, Visit const& visit) const noexcept {
+    void with_chunk_bytes(alloc::AddressWord block, Visit const& visit) const noexcept {
         alloc::HeapId const self = alloc::heap_of(heap_.self()).expect("a claimed heap has the entry of a heap");
         alloc::OwnedChunk const chunk =
             alloc::OwnedChunk::check(heap_.chunk_map(), block, alloc::AddressWord{window_base()}, self)
                 .expect("the heap owns the chunk of its block");
         std::uint64_t const first = offset_of(block) & (alloc::kChunkBytes - 1);
-        std::uint64_t const last = first + alloc::slot_bytes(size_class).raw() - 1;
         RootTesting::with_host_source(
-            ::foundation::effects::testing::test(), [chunk, first, last, &visit](alloc::ChunkSource& source) noexcept {
-                ::fixy::View<std::uint8_t> const bytes =
-                    ::fixy::pages::bytes_of_chunk(test_ctx(), source, chunk).expect("an owned chunk is committed");
-                visit(*bytes.get(first).expect("a block lies in its chunk"));
-                for (std::uint64_t at = (first | (kPageBytes - 1)) + 1; at <= last; at += kPageBytes) {
-                    visit(*bytes.get(at).expect("a block lies in its chunk"));
-                }
-                visit(*bytes.get(last).expect("a block lies in its chunk"));
+            ::foundation::effects::testing::test(), [chunk, first, &visit](alloc::ChunkSource& source) noexcept {
+                visit(::fixy::pages::bytes_of_chunk(test_ctx(), source, chunk).expect("an owned chunk is committed"),
+                      first);
             });
+    }
+
+    // Calls visit with the first byte of the block, its last one, and the first
+    // byte of each page of it.
+    template <class Visit>
+    void with_marked_bytes(alloc::SizeClass size_class, alloc::AddressWord block, Visit const& visit) const noexcept {
+        std::uint64_t const slot = alloc::slot_bytes(size_class).raw();
+        with_chunk_bytes(block, [slot, &visit](::fixy::View<std::uint8_t> bytes, std::uint64_t first) noexcept {
+            std::uint64_t const last = first + slot - 1;
+            visit(*bytes.get(first).expect("a block lies in its chunk"));
+            for (std::uint64_t at = (first | (kPageBytes - 1)) + 1; at <= last; at += kPageBytes) {
+                visit(*bytes.get(at).expect("a block lies in its chunk"));
+            }
+            visit(*bytes.get(last).expect("a block lies in its chunk"));
+        });
     }
 
     // Three bins of the smallest class, so a round of the slow paths refills and
@@ -972,6 +999,20 @@ public:
         return found;
     }
 
+    // Takes a block of one page, writes it, and gives it back.  The block lies in the pages from first
+    // up to end, which the case gave back.
+    void use_one_of(std::size_t first, std::size_t end) noexcept {
+        alloc::AddressWord const block = heap_.take(page_class_of_test());
+        std::uint64_t const offset = TestHeap::offset_of(block);
+        std::size_t const page = alloc::ChunkPageIndex::mask(offset >> alloc::kPageShift).raw();
+        CRUCIBLE_TEST_ASSERT(test_ctx(), offset >> alloc::kChunkShift == chunk_ && page >= first && page < end);
+        heap_.write(page_class_of_test(), block, stamp_of(page));
+        heap_.release(page_class_of_test(), block);
+        heap_.flush();
+    }
+    // The kernel gives a frame to a page, and no code writes it.
+    void give_frame(std::size_t page) noexcept { heap_.give_frame(block_of(page)); }
+
     // Gives each other block back.
     void release_rest() noexcept {
         for (std::size_t index = 0; index < kBlocks; ++index) {
@@ -1095,6 +1136,35 @@ void step_gives_whole_pages_of_the_host(TestRunnerCtx const& test) {
         chunk.release_rest();
     });
     pass(test, "  step_gives_whole_pages_of_the_host: PASSED\n");
+}
+
+// A page of a host with pages of 64 KiB is free, and a take uses a part of it between two steps.  The
+// part counts for the whole page.  The step after the use gives no part of the page back.  After the
+// page went back, a touch of one part gives a frame to each part, and two steps give all of them back.
+void use_of_a_part_counts_for_the_host_page(TestRunnerCtx const& test) {
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
+        constexpr std::size_t kPages = 16;
+        constexpr std::size_t kFirst = 32;
+        constexpr std::size_t kEnd = kFirst + kPages;
+        alloc::HostPage const host{core::ByteCount{kPages * kPageBytes}};
+        FullChunk chunk{heap, notes};
+        chunk.release(kFirst, kEnd);
+        heap.step_on(host);
+        chunk.use_one_of(kFirst, kEnd);
+        heap.step_on(host);
+        CRUCIBLE_TEST_ASSERT(inner, chunk.count_frames(kFirst, kEnd) == kPages);
+        heap.step_on(host);
+        CRUCIBLE_TEST_ASSERT(inner, chunk.count_frames(kFirst, kEnd) == 0);
+        chunk.use_one_of(kFirst, kEnd);
+        chunk.give_frame(kEnd - 1);
+        CRUCIBLE_TEST_ASSERT(inner, chunk.count_frames(kEnd - 1, kEnd) == 1);
+        heap.step_on(host);
+        heap.step_on(host);
+        CRUCIBLE_TEST_ASSERT(inner, chunk.count_frames(kFirst, kEnd) == 0);
+        chunk.release_rest();
+    });
+    pass(test, "  use_of_a_part_counts_for_the_host_page: PASSED\n");
 }
 
 // Four heaps give pages back at the same time.  Their chunks lie in the first extent of the
@@ -1511,6 +1581,7 @@ int main() {
     stop_in_a_chunk_keeps_a_fresh_page(test);
     flip_inside_a_step_starts_the_next_one(test);
     step_gives_whole_pages_of_the_host(test);
+    use_of_a_part_counts_for_the_host_page(test);
     tick_steps_one_time_for_each_flip(test);
     end_of_a_task_starts_a_step(test);
     first_slow_path_after_a_flip_starts_a_step(test);
