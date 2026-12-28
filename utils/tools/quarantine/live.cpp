@@ -100,7 +100,8 @@
 // Ends
 //     These events end a loan:
 //       the end of the scope of its root
-//       the end of the full expression of a temporary that a move gave the owner
+//       the end of the full expression of a temporary, for a loan of its storage (the
+//           temporaries)
 //       an assignment of an object that has an owner of the route in its bytes, or
 //           a target in a member of a union
 //       a move of an object that has a target in its bytes, and a move of an
@@ -119,6 +120,26 @@
 //           elements (the displaced elements)
 //     A write through a borrow does not end that borrow.  A call through a
 //     reference does not end the object itself, and a target is no such object.
+//
+// Temporaries
+//     A temporary ends with its full expression, unless a name keeps it alive.  So a
+//     name that keeps a View of make().view() reads ended storage, and a read of that
+//     View in the same expression is correct.  Two facts must hold for the end of a loan
+//     that no move gave the temporary (ends_with_temporary).
+//     First, the call proves that its result names storage of its argument (is_lent):
+//     CRUCIBLE_LIFETIMEBOUND marks the parameter, or the call is a door of an object
+//     whose own borrows can name no target of the result (names_argument).  A value that
+//     a call takes proves nothing: a run can have the element type of the value that
+//     fills it, and an arena builds its own object from a value.  A door and a constructor
+//     carry the fact on, when the borrow can name a target of the next result
+//     (passed_loans).  Each other call drops it.
+//     Second, the storage ends with the temporary.  It is the own bytes of the
+//     temporary, or the storage of an owner in it.  A facade that holds only a borrow, as
+//     a CText or a View of a View, ends no storage.
+//     Limit: a function with no mark that is no member gives no proof, so a View that it
+//     takes from a temporary stays (fail open).  The rule lifetime-twin asks for the mark
+//     on such a parameter by a const reference.
+//     The unit temporaries of the control control-live-borrows pins the correct forms.
 //
 // Displaced elements
 //     A FixedList and a FixedText keep their elements in their own bytes.  A door such
@@ -1486,6 +1507,7 @@ struct Loan {
     bool is_class_borrow = false;  // a borrow class that a door gave, as a View or a Ref, and no reference
     bool is_self = false;  // a loan of an object that holds a borrow of itself (stores_own_part)
     bool is_guess = false;  // only the types tell that a call carried the borrow on (the borrows of a local)
+    bool is_lent = false;  // a call proves that its result names storage of its argument (the temporaries)
     unsigned closure = 0;  // the closure and the field of a capture
     unsigned field = 0;
     TypeSet route;
@@ -1497,7 +1519,7 @@ struct Loan {
 
     auto key(location_t location) const {
         return std::make_tuple(place, named, static_cast<int>(source), is_unique, is_erased, is_moved, is_class_borrow,
-                               is_guess, closure, field, route, direct, targets, types, store.tied(),
+                               is_guess, is_lent, closure, field, route, direct, targets, types, store.tied(),
                                static_cast<unsigned>(location));
     }
 };
@@ -2862,27 +2884,68 @@ private:
                 continue;
             }
             tree const argument = argument_at(call, index);
+            tree const held = lent_class(argument, parameter_type);
+            bool const is_lent = names_argument(callee, index, result, held);
             std::vector<int> const lent = loans_of_argument(
                 argument, parameter_type, result,
                 index == 0 && type != NULL_TREE && TREE_CODE(type) == METHOD_TYPE && FUNCTION_RVALUE_QUALIFIED(type),
-                index == 0 ? part : -1, !is_try_door(callee));
+                index == 0 ? part : -1, !is_try_door(callee), is_lent);
             bool const is_guess =
-                !lent.empty()
-                && guess_of_argument(callee, index, result, lent_class(argument, parameter_type), parameter_type)
-                       != Guess::none;
-            add_indices(found, is_guess ? guessed_loans(lent) : lent);
+                !lent.empty() && guess_of_argument(callee, index, result, held, parameter_type) != Guess::none;
+            // A door of an object and a constructor carry on the borrow that they get.  Of
+            // each other call, only a mark tells which argument its result names.
+            bool const is_carried = is_lent || is_constructor || is_door_object(callee, index);
+            add_indices(found, passed_loans(lent, result, is_guess, is_carried));
         }
         return found;
     }
 
-    // The loans LENT as guesses: only the types tell that the result of a call carries them
-    // (the borrows of a local).
-    std::vector<int> guessed_loans(const std::vector<int>& lent) {
+    // True when the argument at INDEX is the object of a member function CALLEE that is no
+    // constructor.
+    static bool is_door_object(tree callee, int index) {
+        return index == 0 && callee != NULL_TREE && DECL_OBJECT_MEMBER_FUNCTION_P(callee)
+            && !DECL_CONSTRUCTOR_P(callee);
+    }
+
+    // True when the RESULT of a call of CALLEE surely names storage of its argument at
+    // INDEX, of the class HELD (the temporaries): a lifetime mark says it, or the call is a
+    // door of an object whose own borrows can name no target of the result.  A byte borrow
+    // in the object can name each target, but a target in the own bytes of the object is
+    // the stronger fact.
+    static bool names_argument(tree callee, int index, tree result, tree held) {
+        if (callee == NULL_TREE || held == NULL_TREE) {
+            return false;
+        }
+        if (is_marked_argument(callee, static_cast<std::size_t>(index))) {
+            return true;
+        }
+        if (!is_door_object(callee, index)) {
+            return false;
+        }
+        TypeSet const& named = types_named_by(result);
+        TypeSet const& kept = types_named_by(held);
+        return !holds_borrow(held) || !can_name_one_object(named, kept)
+            || (have_common_type(named, inline_types(held)) && !have_common_type(named, kept));
+    }
+
+    // The loans LENT as the RESULT of a call carries them.  With IS_GUESS, only the types
+    // tell that it carries them (the borrows of a local).  Without IS_CARRIED, the result
+    // can name a different argument, so no loan keeps the fact is_lent.  A loan that can
+    // name no target of RESULT loses it too: a door of a Ref in a temporary gives the
+    // object behind the Ref, and no storage of the temporary.
+    std::vector<int> passed_loans(const std::vector<int>& lent, tree result, bool is_guess, bool is_carried) {
         std::vector<int> found;
         for (int source : lent) {
-            Loan guess = loans_[source];
-            guess.is_guess = true;
-            add_index(found, add_derived_loan(std::move(guess), source));
+            Loan passed = loans_[source];
+            bool const is_named = passed.types.empty() || can_name_one_object(types_named_by(result), passed.types);
+            bool const is_kept = is_carried && is_named;
+            if (!is_guess && (is_kept || !passed.is_lent)) {
+                add_index(found, source);
+                continue;
+            }
+            passed.is_guess = passed.is_guess || is_guess;
+            passed.is_lent = passed.is_lent && is_kept;
+            add_index(found, add_derived_loan(std::move(passed), source));
         }
         return found;
     }
@@ -2892,8 +2955,9 @@ private:
     // part of the object that a door of a part gives, or -1 (the parts).
     // IS_CONSUMING_CALL tells that the callee is no try_ door, so it consumes each
     // linear object that it takes by an rvalue reference.
+    // With IS_LENT, the result surely names storage of ARGUMENT (names_argument).
     std::vector<int> loans_of_argument(tree argument, tree parameter, tree result, bool is_consumed, long part,
-                                       bool is_consuming_call) {
+                                       bool is_consuming_call, bool is_lent = false) {
         if (is_body_argument(argument, result)) {
             return {};
         }
@@ -2945,6 +3009,7 @@ private:
             loan.targets = copy.targets;
             loan.types = types_named_by(result);
             loan.is_class_borrow = CLASS_TYPE_P(result);
+            loan.is_lent = is_lent;
             found.push_back(add_loan(std::move(loan)));
         }
         for (int source : loans_at(argument)) {
@@ -4546,13 +4611,25 @@ private:
         move_held(from, to);
     }
 
-    // The temporaries of a full expression end with it.  Only a loan of an owner that
-    // a move took into a temporary ends here.
+    // True when LOAN ends with the temporary at PLACE (the temporaries): a move took its
+    // owner into the temporary, or a call proves that it names storage of the temporary,
+    // which is its own bytes or the storage of an owner in it.  A temporary that only holds
+    // a borrow, as a View or a CText, ends no storage of a loan that goes on through it.
+    bool ends_with_temporary(int place, const Loan& loan) {
+        if (!places_.holds(place, loan.place)) {
+            return false;
+        }
+        return loan.is_moved
+            || (loan.is_lent && !has_dereference_below(loan.place, place)
+                && (names_own_bytes(place, loan) || have_common_type(loan.route, ended_parts(places_.type(place)))));
+    }
+
+    // The temporaries of a full expression end with it.
     void end_temporaries() {
         for (tree temporary : temporaries_) {
             int const place = places_.root(temporary);
             for (std::size_t index = 0; state_.is_reachable && index < loans_.size(); ++index) {
-                if (loans_[index].is_moved && places_.holds(place, loans_[index].place)) {
+                if (ends_with_temporary(place, loans_[index])) {
                     end_loan(static_cast<int>(index), make_end(EndKind::scope, place));
                 }
             }
@@ -5764,7 +5841,9 @@ private:
                     name_pointer_slot(TARGET_EXPR_SLOT(node), TARGET_EXPR_INITIAL(node));
                     end_trivial_move(TARGET_EXPR_INITIAL(node), places_.root(TARGET_EXPR_SLOT(node)));
                     transfer_temporary(TARGET_EXPR_INITIAL(node), places_.root(TARGET_EXPR_SLOT(node)));
-                    if (has_end(TREE_TYPE(TARGET_EXPR_SLOT(node)))) {
+                    // An empty object has no byte that a borrow can read.
+                    tree const type = TREE_TYPE(TARGET_EXPR_SLOT(node));
+                    if (has_end(type) || !is_empty_class(type)) {
                         temporaries_.push_back(TARGET_EXPR_SLOT(node));
                     }
                 }

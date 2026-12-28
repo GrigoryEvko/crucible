@@ -5991,6 +5991,17 @@ foundation_neg_compile_test(neg_core_view_past_a_door_of_a_handle
 foundation_neg_compile_test(neg_core_one_ref_gives_a_writer_and_a_reader
   "neg_core_one_ref_gives_a_writer_and_a_reader\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of \\*items in an argument of the call"
   "after a call of .*write_then_read with \\*items")
+# A temporary object ends with its full expression.  A borrow that surely names its
+# storage ends there too: a door of the object gives it, or a lifetime mark says so.
+foundation_neg_compile_test(neg_core_view_of_a_temporary_owner
+  "neg_core_view_of_a_temporary_owner\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of a temporary in kept"
+  "after the end of the scope of a temporary")
+foundation_neg_compile_test(neg_core_window_of_the_bytes_of_a_temporary
+  "neg_core_window_of_the_bytes_of_a_temporary\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of a temporary in kept"
+  "after the end of the scope of a temporary")
+foundation_neg_compile_test(neg_core_view_by_a_marked_function_of_a_temporary
+  "neg_core_view_by_a_marked_function_of_a_temporary\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of a temporary in kept"
+  "after the end of the scope of a temporary")
 # A call that stores a borrow of one argument into its object or into a
 # different argument gives that object a loan, so stale-borrow ends the borrow
 # at the end of the borrowed object.

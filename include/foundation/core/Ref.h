@@ -455,9 +455,10 @@ inline constexpr BrandStatement brand_statement_v =
 }  // namespace detail
 
 // The reason of the refused twin of a getter that lends a part of its object, such
-// as a View of a member.  The borrow check reads the borrow of a parameter, and the
-// object of a member function is no parameter.  So such a getter takes a named
-// object, and its twin for a temporary object is deleted.
+// as a View of a member.  A temporary object ends with its full expression, so a name
+// that keeps the result reads ended storage.  The borrow check ends such a loan too
+// (the temporaries of utils/tools/quarantine/live.cpp).  The deleted twin for a
+// temporary object gives the reason at the call.
 #define CRUCIBLE_TEMPORARY_LENDER_REFUSAL                                                                              \
     "this getter lends a part of its object, and a temporary object ends at the end of the full expression: name the " \
     "object first"

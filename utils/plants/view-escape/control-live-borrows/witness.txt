@@ -463,6 +463,18 @@ compile parameter_loans src/parameter_loans.cpp
 flag parameter_loans -freflection
 exit parameter_loans pass
 
+# In the unit temporaries no read of a borrow of a temporary comes after its full
+# expression.  The read stands in the same expression, also in a range loop, which keeps
+# its temporary, and in the initializer of a member.  A reference keeps the temporary or
+# the whole of its part alive.  A temporary that only holds a borrow, as a facade of a
+# View or of a text, a Ref and an Option, ends no storage of the longer lived object.  A
+# call that is no door names one of its arguments, and no fact tells which one.  The
+# pointer member is a quarantine line.
+compile temporaries src/temporaries.cpp
+flag temporaries -freflection
+exit temporaries pass
+finding temporaries quarantine raw-pointer-object src/temporaries.cpp:54:12 | items
+
 # The unit cures holds each form that a note of the kinds stale-borrow, stored-borrow,
 # sibling-borrow and two-names tells a person to write.  A comment before each form
 # quotes its note.  A form that gets a finding makes the note wrong.

@@ -1,0 +1,176 @@
+// No read of a borrow of a temporary comes after its full expression here: the read
+// stands in the same expression, a name keeps the temporary alive, the temporary only
+// holds a borrow of a longer lived object, or the result names a different object.
+#include <foundation/Lifetime.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Ref.h>
+#include <foundation/core/Region.h>
+#include <foundation/core/Text.h>
+#include <foundation/effects/Effect.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using ItemsView = fc::View<int const>;
+
+// An owner with a getter that has no deleted twin.
+class Table {
+public:
+    Table() noexcept = default;
+    explicit Table(Items items) noexcept : items_{std::move(items)} {}
+    ItemsView view() const noexcept { return items_.view(); }
+
+private:
+    Items items_{};
+};
+
+struct Whole {
+    Table part{};
+    int number = 3;
+};
+
+// A class that holds only a borrow.
+class Facade {
+public:
+    explicit Facade(ItemsView run) noexcept : run_{run} {}
+    ItemsView view() const noexcept { return run_; }
+    Facade narrow() const noexcept { return Facade{run_}; }
+
+private:
+    ItemsView run_;
+};
+
+struct Name {
+    fc::TextView text;
+    fc::TextView view() const noexcept { return text; }
+};
+
+struct Pointer {
+    Items* items;
+    Items* const& value() const noexcept { return items; }
+};
+
+static ItemsView choose_first(ItemsView one, ItemsView) noexcept { return one; }
+
+static ItemsView fill_of(Items const& room CRUCIBLE_LIFETIMEBOUND, int const&) noexcept { return room.view(); }
+void fill_of(Items const&&, int const&) = delete("the run stands in the room, so the room has a name");
+
+// ── The full expression ──
+
+unsigned long read_in_the_expression() noexcept { return Table{}.view().size(); }
+
+unsigned long read_after_a_comma() noexcept {
+    ItemsView run{};
+    unsigned long const size = (run = Table{}.view(), run.size());
+    return size;
+}
+
+int walk_of_a_temporary() noexcept {
+    int sum = 0;
+    for (int const value : Table{}.view())
+        sum += value;
+    return sum;
+}
+
+int walk_of_a_part() noexcept {
+    int sum = 0;
+    for (int const value : Whole{}.part.view())
+        sum += value;
+    return sum;
+}
+
+struct Counted {
+    unsigned long count;
+    Counted() noexcept : count{Table{}.view().size()} {}
+};
+
+struct Defaulted {
+    unsigned long count = Table{}.view().size();
+};
+
+unsigned long counts_of_members() noexcept { return Counted{}.count + Defaulted{}.count; }
+
+// ── A name that keeps the temporary ──
+
+unsigned long kept_by_a_reference() noexcept {
+    Table const& table = Table{};
+    ItemsView const run = table.view();
+    return run.size();
+}
+
+unsigned long kept_by_a_part() noexcept {
+    Table const& table = Whole{}.part;
+    ItemsView const run = table.view();
+    return run.size();
+}
+
+// ── A temporary that only holds a borrow ──
+
+unsigned long view_of_a_facade(Items const& items) noexcept {
+    ItemsView const run = Facade{items.view()}.narrow().view();
+    return run.size();
+}
+
+unsigned long text_of_a_facade() noexcept {
+    fc::TextView const text = Name{fc::TextView{"abc"}}.view();
+    return text.size();
+}
+
+unsigned long view_through_a_ref(Items& items) noexcept {
+    ItemsView const run = fc::to(items)->view();
+    return run.size();
+}
+
+unsigned long view_through_a_pointer(Items& items) noexcept {
+    Items const& same = *Pointer{&items}.value();
+    return same.size();
+}
+
+unsigned long view_out_of_an_option(Items const& items) noexcept {
+    ItemsView const run = fc::Option<ItemsView>::some(items.view()).value_or(Table{}.view());
+    return run.size();
+}
+
+// ── A result that names a different object ──
+
+unsigned long first_of_two(Items const& items) noexcept {
+    ItemsView const run = choose_first(items.view(), Table{}.view());
+    return run.size();
+}
+
+unsigned long window_of_the_first(Items const& items) noexcept {
+    ItemsView const run = choose_first(items.view(), Table{}.view()).window(0, 0).value_or(ItemsView{});
+    return run.size();
+}
+
+unsigned long run_with_a_fill_value(Items const& items) noexcept {
+    ItemsView const run = fill_of(items, 0);
+    return run.size();
+}
+
+unsigned long chained_assignment(Items const& items) noexcept {
+    ItemsView one{};
+    ItemsView two{};
+    one = two = ItemsView{};
+    unsigned long const empty = one.size() + two.size();
+    one = items.view();
+    return empty + one.size();
+}
+
+// ── Constant evaluation ──
+
+constexpr int sum_of(fc::FixedArray<int, 2> const& words) noexcept {
+    int sum = 0;
+    for (int const word : words.view())
+        sum += word;
+    return sum;
+}
+
+static_assert(sum_of(fc::FixedArray<int, 2>{3, 4}) == 7);
+
+}  // namespace planted
