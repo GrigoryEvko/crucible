@@ -692,6 +692,14 @@ CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::core::Immortal<std::vector<
     return item;
 }
 
+[[nodiscard]] static bool is_tuple(PyObject* item) noexcept { return PyTuple_Check(item) != 0; }
+
+// The status or the outcome of a call that gives no tensor, as an int of Python.
+static PyObject* outcome_object(uint32_t outcome) noexcept { return PyLong_FromUnsignedLong(outcome); }
+
+// The count of the items of a tuple.
+[[nodiscard]] static std::ptrdiff_t count_of(PyObject* tuple) noexcept { return PyTuple_GET_SIZE(tuple); }
+
 // The tuple of one part of a pinned state.
 [[nodiscard]] static PyObject* part_of(PyObject* pinned, PinnedPart part) noexcept {
     return item_of(pinned, place_of(part));
@@ -701,7 +709,7 @@ CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::core::Immortal<std::vector<
 // Linear in the tuple.
 template <class IsItem>
 [[nodiscard]] static ::fixy::Option<std::ptrdiff_t> place_of_item(PyObject* tuple, IsItem&& is_item) {
-    return find_place(PyTuple_GET_SIZE(tuple), [&](std::ptrdiff_t place) { return is_item(item_of(tuple, place)); });
+    return find_place(count_of(tuple), [&](std::ptrdiff_t place) { return is_item(item_of(tuple, place)); });
 }
 
 // True when is_item holds for an item of the tuple.  The walk stops at the
@@ -727,15 +735,15 @@ static void for_each_item(PyObject* tuple, Body&& body) {
     PyObject* const objects = part_of(tuple, PinnedPart::objects);
     PyObject* const sets = part_of(tuple, PinnedPart::sets);
     PinnedState pinned{.tuple = tuple, .cells = {}, .objects = {}, .sets = {}};
-    for_each_entry(PyTuple_GET_SIZE(cells), kCellItems, [&pinned, cells](std::ptrdiff_t place) {
+    for_each_entry(count_of(cells), kCellItems, [&pinned, cells](std::ptrdiff_t place) {
         pinned.cells.push_back(PinnedCell{.cell = item_of(cells, place), .content = item_of(cells, place + 1)});
     });
-    for_each_entry(PyTuple_GET_SIZE(objects), kObjectItems, [&pinned, objects](std::ptrdiff_t place) {
+    for_each_entry(count_of(objects), kObjectItems, [&pinned, objects](std::ptrdiff_t place) {
         pinned.objects.push_back(PinnedObject{.object = item_of(objects, place),
                                               .cls = item_of(objects, place + 1),
                                               .dict = item_of(objects, place + 2)});
     });
-    for_each_entry(PyTuple_GET_SIZE(sets), 1, [&pinned, sets](std::ptrdiff_t place) {
+    for_each_entry(count_of(sets), 1, [&pinned, sets](std::ptrdiff_t place) {
         pinned.sets.push_back(PinnedSet{.set = item_of(sets, place), .count = PySet_Size(item_of(sets, place))});
     });
     return pinned;
@@ -1012,7 +1020,7 @@ static PyObject* raise_status(uint32_t handle_status) {
         PyErr_Format(PyExc_RuntimeError, "the replay entry: PyTorch raised an error: %s", text.data());
         return nullptr;
     }
-    PyObject* const code = PyLong_FromUnsignedLong(handle_status);
+    PyObject* const code = outcome_object(handle_status);
     if (code != nullptr) {
         PyErr_SetObject(state.handle_status_error, code);
         Py_DECREF(code);
@@ -1033,8 +1041,8 @@ static PyObject* raise_status(uint32_t handle_status) {
 // TypeError, or the error of a failed isinstance of an item.  Linear in the
 // tuple.
 [[nodiscard]] static bool read_tensors(PyObject* tuple, std::vector<at::Tensor>& tensors) {
-    if (!PyTuple_Check(tuple)) return refuse_with_type_error("the tensors of a prepare come in a tuple");
-    for (Py_ssize_t position = 0; position < PyTuple_GET_SIZE(tuple); ++position) {
+    if (!is_tuple(tuple)) return refuse_with_type_error("the tensors of a prepare come in a tuple");
+    for (Py_ssize_t position = 0; position < count_of(tuple); ++position) {
         const bool is_tensor =
             crucible::vessel::read_thp_variable(item_of(tuple, position))
                 .match(
@@ -1053,7 +1061,7 @@ static PyObject* raise_status(uint32_t handle_status) {
 // with a TypeError that names what.
 template <class IsItem>
 [[nodiscard]] static bool is_tuple_of(PyObject* tuple, IsItem is_item, char const* what) {
-    if (!PyTuple_Check(tuple)) {
+    if (!is_tuple(tuple)) {
         PyErr_Format(PyExc_TypeError, "the %s come in a tuple", what);
         return false;
     }
@@ -1095,11 +1103,15 @@ static PyObject* refused_prepare_of(PyObject* plan, crucible::vessel::replay::Re
     return status.handle_status == CRUCIBLE_HANDLE_LIVE ? refused_prepare(status) : raise_status(status.handle_status);
 }
 
+// True when item is a tuple with a count of items.
+[[nodiscard]] static bool is_tuple_with(PyObject* item, std::ptrdiff_t count) {
+    return is_tuple(item) && count_of(item) == count;
+}
+
 // True when item is a pair of a dict and a frozenset: one entry of the
 // globals of a prepare.
 [[nodiscard]] static bool is_global_pair(PyObject* item) {
-    return PyTuple_Check(item) && PyTuple_GET_SIZE(item) == 2 && PyDict_Check(item_of(item, 0))
-        && PyFrozenSet_Check(item_of(item, 1));
+    return is_tuple_with(item, 2) && PyDict_Check(item_of(item, 0)) && PyFrozenSet_Check(item_of(item, 1));
 }
 
 // True for a type whose changes give no event, because CPython gives it no
@@ -1124,7 +1136,7 @@ static PyObject* refused_prepare_of(PyObject* plan, crucible::vessel::replay::Re
 // True when tuple is a flat tuple of entries with a count of items each.  Else
 // false with a TypeError that names what.
 [[nodiscard]] static bool is_flat_tuple(PyObject* tuple, std::ptrdiff_t entry_items, char const* what) {
-    if (PyTuple_Check(tuple) && PyTuple_GET_SIZE(tuple) % entry_items == 0) return true;
+    if (is_tuple(tuple) && count_of(tuple) % entry_items == 0) return true;
     PyErr_Format(PyExc_TypeError, "the %s come in a flat tuple with %zd items for each", what, entry_items);
     return false;
 }
@@ -1142,7 +1154,7 @@ static PyObject* refused_prepare_of(PyObject* plan, crucible::vessel::replay::Re
 // of the shape of PinnedPart, whose watched parts hold the types of it.  Else
 // false with a TypeError.
 [[nodiscard]] static bool is_pinned_state(PyObject* item) {
-    if (!PyTuple_Check(item) || PyTuple_GET_SIZE(item) != kPinnedParts)
+    if (!is_tuple_with(item, kPinnedParts))
         return refuse_with_type_error("the pinned state of a prepare is a tuple of seven tuples");
     return is_dict_tuple(part_of(item, PinnedPart::dicts))
         && is_tuple_of(part_of(item, PinnedPart::globals), is_global_pair, "globals")
@@ -1198,9 +1210,8 @@ static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t
         refused_prepare_of(plan, crucible::vessel::replay::ReplayStatus{.outcome = CRUCIBLE_REPLAY_NO_PLACE}));
     set_name(plan, name);
     const crucible::vessel::replay::ReplayStatus status = crucible::vessel::replay::prepare_replay(
-        handle, name.place, bound,
-        ::fixy::narrow<uint32_t>(PyTuple_GET_SIZE(args[3])).expect("the tensors of one forward"), call,
-        crucible::vessel::exact_tensor_of(args[5]),
+        handle, name.place, bound, ::fixy::narrow<uint32_t>(count_of(args[3])).expect("the tensors of one forward"),
+        call, crucible::vessel::exact_tensor_of(args[5]),
         args[6] == Py_True ? crucible::vessel::replay::ForwardDraws::some
                            : crucible::vessel::replay::ForwardDraws::none);
     if (status.handle_status != CRUCIBLE_HANDLE_LIVE || status.outcome != CRUCIBLE_REPLAY_DONE)
@@ -1253,9 +1264,9 @@ static PyObject* run_call(PyObject* const* args, Py_ssize_t nargs, crucible::ves
     const PlanName name = name_of(args[0]);
     PinnedState const& pinned = (*plan_pins.get())[name.place.raw()];
     if (!plan_table.admit(name, [&pinned] { return holds_references(pinned); }))
-        return PyLong_FromUnsignedLong(CRUCIBLE_REPLAY_STALE);
+        return outcome_object(CRUCIBLE_REPLAY_STALE);
     const std::size_t count = ::fixy::narrow<std::size_t>(nargs - 1).expect("a count of arguments of one call");
-    if (count > kMaxArgs) return PyLong_FromUnsignedLong(CRUCIBLE_REPLAY_BINDING);
+    if (count > kMaxArgs) return outcome_object(CRUCIBLE_REPLAY_BINDING);
     std::array<at::Tensor, kMaxArgs> tensors{};
     for (std::size_t position = 0; position < count; ++position) {
         PyObject* const argument = args[position + 1];
@@ -1265,18 +1276,18 @@ static PyObject* run_call(PyObject* const* args, Py_ssize_t nargs, crucible::ves
         // calls whose arguments are no pinned object.
         if (tensor == nullptr || crucible::vessel::has_own_attributes(argument)
             || !holds_every(pinned.objects, [argument](PinnedObject const& held) { return held.object != argument; }))
-            return PyLong_FromUnsignedLong(CRUCIBLE_REPLAY_BINDING);
+            return outcome_object(CRUCIBLE_REPLAY_BINDING);
         tensors[position] = *tensor;
     }
     if (parameters_of(count, [args](std::size_t position) { return args[position + 1]; })
         != state.parameter_arguments[name.place.raw()])
-        return PyLong_FromUnsignedLong(CRUCIBLE_REPLAY_BINDING);
+        return outcome_object(CRUCIBLE_REPLAY_BINDING);
     at::Tensor result;
     const PlanRun run{args[0]};
     const crucible::vessel::replay::ReplayStatus status = status_of_run(crucible::vessel::replay::run_replay(
         plan_table.handle_at(name.place), name.place, std::span<at::Tensor const>{tensors.data(), count}, use, result));
     if (status.handle_status != CRUCIBLE_HANDLE_LIVE) return raise_status(status.handle_status);
-    if (status.outcome != CRUCIBLE_REPLAY_DONE) return PyLong_FromUnsignedLong(status.outcome);
+    if (status.outcome != CRUCIBLE_REPLAY_DONE) return outcome_object(status.outcome);
     return THPVariable_Wrap(std::move(result));
 }
 
@@ -1322,7 +1333,7 @@ static PyObject* call_with_word(PyObject* const* args, Py_ssize_t nargs, char co
 static PyObject* mark_forward(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
     return call_with_word(
         args, nargs, "mark_forward takes a handle and the word of a mark",
-        [](CrucibleHandle handle, uint64_t word) { return PyLong_FromUnsignedLong(mark_by_word(handle, word)); });
+        [](CrucibleHandle handle, uint64_t word) { return outcome_object(mark_by_word(handle, word)); });
 }
 
 // The content hash of the region of a module, or the error of its handle status.
