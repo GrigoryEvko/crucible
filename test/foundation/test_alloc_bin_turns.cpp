@@ -193,8 +193,8 @@ void bins_follow_the_model(TestRunnerCtx const& test, Beside beside) {
             }
             CRUCIBLE_TEST_ASSERT(inner, heap.ticks().word() == model.slow_paths());
             for (ClassKey const other : core::IndexRange<alloc::kSizeClassCount>{})
-                CRUCIBLE_TEST_ASSERT(
-                    inner, heap.bin_blocks(alloc::SizeClass::of_key(other)).raw() == model.blocks_of(other));
+                CRUCIBLE_TEST_ASSERT(inner,
+                                     heap.bin_blocks(alloc::SizeClass::of_key(other)).raw() == model.blocks_of(other));
         }
         // A tick took blocks out of the bin of each class before the border, and a turn or a tick did
         // so for each class after it.
