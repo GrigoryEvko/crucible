@@ -23,7 +23,7 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from dataclasses import asdict
 from pathlib import Path
 from typing import NamedTuple
@@ -89,6 +89,8 @@ SCAN_STEP = "the scan of its build went on"
 READ_STEP, STRIP_STEP = "the read of a file went on", "the strip of its program went on"
 TURN_STEP, PIPE_STEP = "a file waited for the files before it", "a file was on its way"
 SEND_STEPS = (STRIP_STEP, READ_STEP, TURN_STEP, PIPE_STEP)
+# The key of the end of a session in the turn of the files.  No file has it.
+LAST_TURN = ("", (0, 0, 0, 0), False)
 # The most files that send_ahead() reads and sends at one time.  A test that waits for its own file has at most these
 # files before it.
 AHEAD_FILES = 32
@@ -158,6 +160,48 @@ async def receive(reader: asyncio.StreamReader) -> tuple[Head, bytes]:
     """Read one message of a stream of asyncio."""
     text, body = farm.lengths(await reader.readexactly(farm.HEAD.size))
     return json.loads(await reader.readexactly(text)), await reader.readexactly(body)
+
+
+class Turn[Key]:
+    """A lock with one key for each caller that waits.  The next turn goes to a wanted key, and else to the oldest one."""
+
+    def __init__(self) -> None:
+        """Hold a free lock."""
+        self.is_held = False
+        self.waiting: dict[Key, asyncio.Future[None]] = {}
+        # The keys that go first.  A key can get into this set while its caller waits.
+        self.wanted: set[Key] = set()
+
+    @contextlib.asynccontextmanager
+    async def held(self, key: Key) -> AsyncIterator[None]:
+        """Hold the lock for the block."""
+        if self.is_held:
+            turn = self.waiting[key] = asyncio.get_running_loop().create_future()
+            try:
+                await turn
+            except asyncio.CancelledError:
+                # The caller can end just after it got its turn.
+                if not turn.cancelled():
+                    self.give()
+                raise
+            finally:
+                self.waiting.pop(key, None)
+        self.is_held = True
+        try:
+            yield
+        finally:
+            self.give()
+
+    def give(self) -> None:
+        """Give the turn to the next caller, or free the lock.  Complexity: linear in the callers that wait.
+
+        The cancel of a caller ends its future at once, but its key stays until the caller runs again.  Such a caller
+        gets no turn.
+        """
+        live = [key for key, turn in self.waiting.items() if not turn.done()]
+        self.is_held = bool(live)
+        if live:
+            self.waiting.pop(next(filter(self.wanted.__contains__, live), live[0])).set_result(None)
 
 
 class Rounds[Item, Answer]:
@@ -256,7 +300,7 @@ class Near:
         self.sending: dict[tuple[str, tuple[int, int, int, int], bool], asyncio.Task[None]] = {}
         # The step of each such send at this moment (late_step()).
         self.steps: dict[tuple[str, tuple[int, int, int, int], bool], str] = {}
-        self.send_turn = asyncio.Lock()
+        self.send_turn: Turn[tuple[str, tuple[int, int, int, int], bool]] = Turn()
         # Each compile and each test that ended, in the sequence of the ends, and the read of the facts of the far host.
         self.ended: list[Compile] = []
         self.tests: list[tuple[str, bool]] = []
@@ -345,7 +389,7 @@ class Near:
             self.early.cancel()
         token = os.urandom(16).hex()
         with contextlib.suppress(FarmError, OSError, TimeoutError):
-            async with asyncio.timeout(ANSWER_S), self.scans.turn, self.send_turn:
+            async with asyncio.timeout(ANSWER_S), self.scans.turn, self.send_turn.held(LAST_TURN):
                 builds = sorted(self.inputs.listed - {""})
                 await self.ask({"kind": "keep-token", "token": token, "builds": builds})
                 if self.inputs.is_sent():
@@ -624,10 +668,12 @@ class Near:
         reply = {"place": "there", "exit": head["exit"], "cost": head["cost"], "out": head["out"]}
         return farm.encoded(reply, body[at:])
 
-    async def send_file(self, path: str, is_lean: bool) -> None:
+    async def send_file(self, path: str, is_lean: bool, is_wanted: bool = False) -> None:
         """Send a file that a test reads, when the far host does not have its state.  Each state goes over one time.
 
-        With `is_lean`, the file is the program of the test, and it goes over with no debug information.
+        With `is_lean`, the file is the program of the test, and it goes over with no debug information.  With
+        `is_wanted`, a test waits for the file now, so it goes before each file that goes ahead of its test.  On
+        2026-12-28, all of the 162 tests of a round that ran out of time waited for the files before their own one.
 
         The next file goes into the pipe only when the last one left the buffer (`send_turn`).  The buffer copies all
         of its bytes when it grows.  On 2026-12-26, with some hundred programs in it, those copies stopped the event
@@ -650,7 +696,7 @@ class Near:
             self.steps[key] = STRIP_STEP if is_lean else READ_STEP
             data = await asyncio.to_thread(farm.lean_bytes if is_lean else farm.read_file, path)
             self.steps[key] = TURN_STEP
-            async with self.send_turn:
+            async with self.send_turn.held(key):
                 self.steps[key] = PIPE_STEP
                 found = os.lstat(path)
                 if farm.signature(found) != state or self.writer is None:
@@ -671,8 +717,16 @@ class Near:
         if key not in self.sending:
             self.sending[key] = asyncio.create_task(deliver())
             # The states of the inputs tell what the far host has after the send, and a forgotten file goes over again.
-            self.sending[key].add_done_callback(lambda _: (self.sending.pop(key, None), self.steps.pop(key, None)))
+            self.sending[key].add_done_callback(lambda _: self.end_send(key))
+        if is_wanted:
+            self.send_turn.wanted.add(key)
         await asyncio.shield(self.sending[key])
+
+    def end_send(self, key: tuple[str, tuple[int, int, int, int], bool]) -> None:
+        """Forget the send of a file that ended."""
+        self.sending.pop(key, None)
+        self.steps.pop(key, None)
+        self.send_turn.wanted.discard(key)
 
     async def scanned(self, build: str) -> None:
         """Wait for a scan of a build that starts now, and count the build as scanned."""
@@ -765,8 +819,8 @@ class Near:
             async with asyncio.timeout(PREPARE_S):
                 await self.scan_for_test(build)
                 if job["program"]:
-                    await self.send_file(str(job["program"]), True)
-                await asyncio.gather(*(self.send_file(str(path), False) for path in job["needs"]))
+                    await self.send_file(str(job["program"]), True, is_wanted=True)
+                await asyncio.gather(*(self.send_file(str(path), False, is_wanted=True) for path in job["needs"]))
         except TimeoutError:
             step = self.late_step(build, {str(job["program"]), *map(str, job["needs"])})
             self.refuse(f"the files of a test were not there after {PREPARE_S:.0f} s: {step}")

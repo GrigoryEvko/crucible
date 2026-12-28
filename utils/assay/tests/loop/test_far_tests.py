@@ -6,6 +6,7 @@ The far process runs on this host with a tree of its own, and a shell script sta
 
 import asyncio
 import contextlib
+import io
 import json
 import os
 import resource
@@ -635,7 +636,7 @@ def state_cases(expect: testing.Expect) -> None:
 
             with mock.patch.object(farm_near, "PREPARE_S", SLOW_S / 10), mock.patch.object(farm, "lean_bytes", slow):
                 await owner.far_test(job)
-                async with owner.send_turn:
+                async with owner.send_turn.held(farm_near.LAST_TURN):
                     await asyncio.sleep(2 * SLOW_S)
                     await owner.far_test(job)
                 await asyncio.sleep(0)
@@ -671,7 +672,7 @@ def state_cases(expect: testing.Expect) -> None:
                 await owner.far_test(job)
                 await owner.scanning["build"]
             with mock.patch.object(owner, "ask", mock.AsyncMock(return_value=({}, b""))):
-                async with owner.send_turn:
+                async with owner.send_turn.held(("a file", (0, 0, 0, 0), False)):
                     closing = asyncio.create_task(owner.close())
                     await asyncio.sleep(SLOW_S)
                     is_waiting = not closing.done()
@@ -682,6 +683,79 @@ def state_cases(expect: testing.Expect) -> None:
         expect("the end of a session waits for a file that goes out", is_waiting)
         expect("a scan that is slower than the wait of a test counts for the next test", builds == {"build"})
         expect("a scan with earlier bytes of a file makes the file go over again", asyncio.run(overtaken(tree, work)))
+
+
+def turn_cases(expect: testing.Expect) -> None:
+    """Hold the sequence of the files on their way: the one that a test waits for goes before those that go ahead."""
+
+    async def sent(tree: Path, work: Path) -> list[str]:
+        """Queue five files ahead, ask for the fourth one and for a new one as a test does, and return the sequence."""
+        near = farm_near.Near("", str(tree), str(work / "near.socket"), lambda: 1000.0, f"{tree}.lock")
+        names: list[str] = []
+
+        def write(data: bytes) -> None:
+            """Hold the name of the file of a message."""
+            names.append(farm.read_message(io.BytesIO(data))[0]["entries"][0][0])
+
+        near.writer = mock.Mock(write=write, drain=mock.AsyncMock())
+        paths = [tree / "build" / f"ahead {number}" for number in range(5)]
+        for path in (*paths, tree / "build" / "wanted"):
+            path.write_text("a file\n", encoding="utf-8")
+        async with near.send_turn.held(farm_near.LAST_TURN):
+            ahead: list[asyncio.Task[None]] = []
+            # A thread reads each file, so the next one comes only when this one waits for its turn.
+            for path in paths:
+                ahead.append(asyncio.create_task(near.send_file(str(path), False)))
+                while len(near.send_turn.waiting) < len(ahead):
+                    await asyncio.sleep(0.001)
+            wanted = [paths[3], tree / "build" / "wanted"]
+            tests = [asyncio.create_task(near.send_file(str(path), False, is_wanted=True)) for path in wanted]
+            while len(near.send_turn.waiting) < len(paths) + 1:
+                await asyncio.sleep(0.001)
+        await asyncio.gather(*ahead, *tests)
+        left = (near.sending, near.steps, near.send_turn.wanted, near.send_turn.waiting)
+        expect("no file is left in the queue", not any(left) and not near.send_turn.is_held)
+        return [os.path.basename(name) for name in names]
+
+    async def ended() -> list[str]:
+        """End a caller that waits and one that just got its turn, and return the callers that held the lock."""
+        turn: farm_near.Turn[str] = farm_near.Turn()
+        held: list[str] = []
+
+        async def hold(name: str) -> None:
+            """Hold the lock for a moment."""
+            async with turn.held(name):
+                held.append(name)
+                await asyncio.sleep(0)
+
+        async with turn.held("first"):
+            tasks = {name: asyncio.create_task(hold(name)) for name in ("a", "b", "c")}
+            await asyncio.sleep(0)
+            tasks["a"].cancel()
+            await asyncio.sleep(0)
+        # The end of the block gave the turn to b, which did not run yet.
+        tasks["b"].cancel()
+        await asyncio.gather(*tasks.values(), return_exceptions=True)
+        async with turn.held("second"):
+            tasks = {name: asyncio.create_task(hold(name)) for name in ("d", "e")}
+            await asyncio.sleep(0)
+            # The end of the block comes in the same step as the cancel, before d takes its key out.
+            tasks["d"].cancel()
+        await asyncio.gather(*tasks.values(), return_exceptions=True)
+        async with turn.held("third"):
+            alone = asyncio.create_task(hold("f"))
+            await asyncio.sleep(0)
+            alone.cancel()
+        await asyncio.gather(alone, return_exceptions=True)
+        await hold("last")
+        return held
+
+    with planted_tree() as (tree, work):
+        found = asyncio.run(sent(tree, work))
+    sequence = ["ahead 3", "wanted", "ahead 0", "ahead 1", "ahead 2", "ahead 4"]
+    expect(f"a file that a test waits for goes first, also when it went ahead: {found}", found == sequence)
+    found = asyncio.run(asyncio.wait_for(ended(), WAIT_S))
+    expect(f"a caller that ends gives its turn to the next one: {found}", found == ["c", "e", "last"])
 
 
 async def overtaken(tree: Path, work: Path) -> bool:
@@ -897,6 +971,7 @@ def main(argv: Sequence[str]) -> int:
         process_cases,
         end_cases,
         state_cases,
+        turn_cases,
         near_cases,
         lean_cases,
         desk_cases,
