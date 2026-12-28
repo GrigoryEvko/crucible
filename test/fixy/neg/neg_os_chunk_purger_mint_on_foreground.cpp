@@ -1,5 +1,5 @@
-// The mint of the purger of the host takes a context that admits madvise and
-// owns Alloc.  A foreground context of the record path issues no system call,
+// The mint of the purger of the host takes a context that admits the two calls of
+// a purge and owns Alloc.  A foreground context of the record path issues no system call,
 // so no purge runs on the hot path.
 
 #include <fixy/os/ChunkPurger.h>

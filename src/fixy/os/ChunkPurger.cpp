@@ -1,7 +1,7 @@
 // The bodies of the purger of the host source (fixy/os/ChunkPurger.h): the
 // state of the period and the steps of the purge, which take no context.  The
 // gates of the doors stay in the header, and each caller shares one body.
-// The file issues no system call: the root issues the madvise of each run.
+// The file issues no system call: the root gives the pages back.
 
 #include <fixy/os/ChunkPurger.h>
 

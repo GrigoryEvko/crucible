@@ -2625,8 +2625,8 @@ fixy_neg_compile_test(neg_os_signal_key_without_context
 fixy_neg_compile_test(neg_os_signal_key_context_not_test
   "no matching function for call to .mint_test_signal_key\\("
   "required for the satisfaction of .CtxTestsSignals<Ctx>.")
-# The mint of the purger of the host takes a context that admits madvise and
-# owns Alloc, and a decay time of the type of nanoseconds.
+# The mint of the purger of the host takes a context that admits the two calls of a
+# purge and owns Alloc, and a decay time of the type of nanoseconds.
 fixy_neg_compile_test(neg_os_chunk_purger_mint_on_foreground
   "no matching function for call to .mint_host_chunk_purger\\("
   "required for the satisfaction of .CtxMintsChunkPurger<Ctx>.")

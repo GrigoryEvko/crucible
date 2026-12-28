@@ -223,6 +223,10 @@ enum class SyscallId : std::uint16_t {
     // The barrier on each running thread of the process, the heavy side of
     // the asymmetric fence of fixy/os/Membarrier.h.
     membarrier = 87,
+
+    // The advice for many ranges of the own process in one call, with which a
+    // purge of fixy/os/ChunkPurger.h gives its pages back.
+    process_madvise = 88,
 };
 
 }  // namespace fixy::atom::syscall
@@ -305,6 +309,7 @@ inline constexpr SyscallFamilyRow syscall_family_table[] = {
     {sc::SyscallId::munmap, sc::SyscallFamily::MemoryMapping},
     {sc::SyscallId::mprotect, sc::SyscallFamily::MemoryMapping},
     {sc::SyscallId::madvise, sc::SyscallFamily::MemoryMapping},
+    {sc::SyscallId::process_madvise, sc::SyscallFamily::MemoryMapping},
     // Page locking is an attribute of an existing mapping, so it is a
     // mapping call.
     {sc::SyscallId::mlock2, sc::SyscallFamily::MemoryMapping},
@@ -647,7 +652,8 @@ using syscall_call_atom_roster = Pack<
     syscall::per<sc::SyscallId::renameat>, syscall::per<sc::SyscallId::renameat2>,
     syscall::per<sc::SyscallId::unlinkat>, syscall::per<sc::SyscallId::statx>, syscall::per<sc::SyscallId::pipe2>,
     syscall::per<sc::SyscallId::dup3>, syscall::per<sc::SyscallId::close_range>, syscall::per<sc::SyscallId::getrlimit>,
-    syscall::per<sc::SyscallId::fstatfs>, syscall::per<sc::SyscallId::membarrier>>;
+    syscall::per<sc::SyscallId::fstatfs>, syscall::per<sc::SyscallId::membarrier>,
+    syscall::per<sc::SyscallId::process_madvise>>;
 
 // Every family, in the order of the chain.  The check file holds this
 // list to the enumerators of SyscallFamily in the same way.

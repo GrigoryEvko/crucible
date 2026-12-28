@@ -66,16 +66,17 @@
 //   decay times after the end of a purger.
 //
 // Context
-//   A purge issues madvise(MADV_DONTNEED), so purge and trim take a context
-//   that admits that call.  The mint also allocates the Box, so its context
-//   also owns Alloc.  The publish stage of the background thread
+//   A step gives its ranges back with one process_madvise, and a range that this
+//   call does not take goes back with a madvise of its own.  So purge and trim
+//   take a context that admits both calls.  The mint also allocates the Box, so
+//   its context also owns Alloc.  The publish stage of the background thread
 //   (src/BackgroundThread.cpp) holds the purger of the process.  It takes a
 //   step after each message and before each park, and it parks until the
 //   time of the next step, so an idle process returns its pages too.
 //
 // This header is in the layer X3_os of utils/rule-table.txt.  It issues no
-// system call itself: the root of foundation/alloc/Root.h issues the madvise
-// of each run through the page source.  It reads only the light header
+// system call itself: the root of foundation/alloc/Root.h gives the pages back
+// through the page source.  It reads only the light header
 // foundation/alloc/Purge.h of the allocator, and no header of the heap.
 // src/fixy/os/ChunkPurger.cpp holds the bodies of the period and the steps,
 // so each caller shares one body.
@@ -116,9 +117,10 @@ using MonotonicReading = ::fixy::MonotonicClockBytes<std::uint64_t>;
 // claim).
 struct HostChunkPurgerTag final {};
 
-// A context that purges: its row admits madvise.
+// A context that purges: its row admits the two calls of a step.
 template <class Ctx>
-concept CtxPurgesChunks = ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::madvise, Ctx>;
+concept CtxPurgesChunks = ::fixy::ContextAdmitsCallSet<Ctx, ::fixy::atom::syscall::SyscallId::process_madvise,
+                                                       ::fixy::atom::syscall::SyscallId::madvise>;
 
 // A context that mints a purger: it purges, and it owns Alloc for the Box.
 template <class Ctx>
