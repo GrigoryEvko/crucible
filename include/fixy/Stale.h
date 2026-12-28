@@ -26,13 +26,20 @@
 // weakest claim and needs no source.  weaken, advance_by and the
 // compositions only move a grade to a weaker claim, or keep the grade of
 // a value with that value.
+//
+// There is no peek_mut().  A mutable reference would let a caller put an
+// older value under the grade of a fresh one.  update and update_from
+// change the value in place, with a body that brings no value of its own.
+// A new value comes with its own grade, by an assignment of a Stale.
 
 #include <fixy/GradedFacade.h>
 #include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/algebra/Graded.h>
 #include <foundation/algebra/lattices/StalenessSemiring.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/reflect/Instance.h>
@@ -145,6 +152,22 @@ template <typename Ctx>
     return SequenceSource{};
 }
 
+// A body that changes a graded value of T in place: a class with no state that
+// takes the value and the inputs, throws nothing and gives nothing.  With no
+// state it brings no other value along, so each value that it writes comes from
+// its arguments.  It can still read an object of static storage, and no type
+// shows that.  T can keep no borrow, because the value outlives the body
+// (LentElement of foundation/core/CaptureStore.h).
+template <class Body, class T, class... Inputs>
+concept StaleUpdate = std::is_class_v<Body> && std::is_empty_v<Body> && ::foundation::core::LentElement<T>
+                   && ::foundation::linear::LentNothrowCall<Body&, T&, Inputs const&...>
+                   && std::is_void_v<::foundation::linear::lent_result_t<Body&, T&, Inputs const&...>>;
+
+// The reason of the refused twins of update and update_from.
+#define CRUCIBLE_STALE_UPDATE_REFUSAL                                                                             \
+    "the body holds a value whose age the grade does not know: give that value as a Stale to update_from, build " \
+    "a new Stale from its source, or keep it a constant of a body with no capture"
+
 template <typename T>
 class [[nodiscard]] Stale : public graded_facade<::foundation::algebra::ModalityKind::Absolute,
                                                  ::foundation::algebra::lattices::StalenessSemiring, T> {
@@ -252,9 +275,34 @@ public:
     [[nodiscard]] constexpr bool is_finite() const noexcept { return staleness().is_finite(); }
     [[nodiscard]] constexpr bool is_infinite() const noexcept { return staleness().is_infinite(); }
 
-    // Mutating the payload leaves the grade valid, because the grade
-    // records when the value was produced and not what it holds.
-    [[nodiscard]] constexpr T& peek_mut() & noexcept { return impl_.peek_mut(key_{}); }
+    // Changes the value in place.  The body gets the value and holds no
+    // state, so what it writes comes from this value, and the grade of
+    // this value stays true.  Complexity: O(1), and the cost of the body.
+    template <class Body>
+        requires StaleUpdate<Body, T>
+    constexpr void update(Body body) & noexcept {
+        ::foundation::linear::call_lent(body, impl_.peek_mut(key_{}));
+    }
+
+    // Changes the value in place from a second graded value.  The result
+    // comes from the two values, so its grade is the staler of the two
+    // grades, as the grade of combine_max.  Complexity: as update.
+    template <class Input, class Body>
+        requires StaleUpdate<Body, T, Input>
+    constexpr void update_from(Stale<Input> const& input, Body body) & noexcept {
+        staleness_t const joined = semiring_type::join(staleness(), input.staleness());
+        ::foundation::linear::call_lent(body, impl_.peek_mut(key_{}), input.peek());
+        impl_.set_grade(key_{}, joined);
+    }
+
+    // A body with a state binds to these two overloads, so the refusal
+    // gives its reason.
+    template <class Body>
+        requires(!std::is_empty_v<Body>)
+    void update(Body body) & = delete(CRUCIBLE_STALE_UPDATE_REFUSAL);
+    template <class Input, class Body>
+        requires(!std::is_empty_v<Body>)
+    void update_from(Stale<Input> const& input, Body body) & = delete(CRUCIBLE_STALE_UPDATE_REFUSAL);
 
     [[nodiscard]] constexpr bool fresher_than(Stale const& other) const noexcept {
         return semiring_type::leq(staleness(), other.staleness()) && !(staleness() == other.staleness());

@@ -2203,6 +2203,13 @@ fixy_neg_compile_test(neg_stale_at_in_place_from_a_number
 fixy_neg_compile_test(neg_stale_at_in_place_without_a_source
   "no matching function for call to .fixy::Stale<int>::at_in_place\\(const fixy::SequenceStamp&, int\\)."
   "cannot convert .sampled. \\(type .const fixy::SequenceStamp.\\) to type .const fixy::SequenceSource&.")
+# A change of the value in place brings no value of another age under the grade.
+fixy_neg_compile_test(neg_stale_older_value_through_a_reference
+  "has no member named .peek_mut."
+  "neg_stale_older_value_through_a_reference\\.cpp:11:[0-9]+: error")
+fixy_neg_compile_test(neg_stale_update_carries_an_older_value
+  "use of deleted function .void fixy::Stale<T>::update\\(Body\\) &"
+  "the body holds a value whose age the grade does not know")
 # A sequence source is minted only with a context that owns Init.
 fixy_neg_compile_test(neg_sequence_source_without_init
   "no matching function for call to .mint_sequence_source"

@@ -226,6 +226,28 @@ static_assert(swap_exchanges_both_components());
 }
 static_assert(free_swap_works());
 
+// A change in place keeps the grade, or takes the staler of two.  The body has no state,
+// takes the value by a reference that writes, and gives nothing.
+[[nodiscard]] consteval bool updates_keep_the_grade_true() noexcept {
+    S_i value = stale_at(10, 3);
+    value.update([](int& held) noexcept { held += 1; });
+    if (value.peek() != 11 || value.staleness().value != 3) return false;
+    value.update_from(stale_at(5, 8), [](int& held, int const& input) noexcept { held += input; });
+    if (value.peek() != 16 || value.staleness().value != 8) return false;
+    value.update_from(S_i::at_infinity(1), [](int& held, int const& input) noexcept { held -= input; });
+    return value.peek() == 15 && value.is_infinite();
+}
+static_assert(updates_keep_the_grade_true());
+
+using AddsOne = decltype([](int& held) noexcept { held += 1; });
+using AddsACapture = decltype([step = 1](int& held) noexcept { held += step; });
+using GivesTheValue = decltype([](int& held) noexcept { return held; });
+using CanThrow = decltype([](int& held) { held += 1; });
+using KeepsAView = decltype([](::foundation::core::View<int const>& held) noexcept { held = {}; });
+static_assert(StaleUpdate<AddsOne, int> && !StaleUpdate<AddsACapture, int> && !StaleUpdate<GivesTheValue, int>
+              && !StaleUpdate<CanThrow, int> && !StaleUpdate<void (*)(int&) noexcept, int>);
+static_assert(!StaleUpdate<KeepsAView, ::foundation::core::View<int const>>);
+
 struct payload {};
 using S_payload = Stale<payload>;
 

@@ -170,8 +170,16 @@ int check_semiring_at_runtime() {
     if (!stale_fresh(42).is_fresh()) return 34;
     if (stale_at(7, 100).staleness().value != 100) return 35;
 
-    chain.peek_mut() = 99;
-    if (chain.peek() != 99) return 36;
+    // A change in place keeps the grade, and a change that reads a second graded
+    // value takes the staler of the two grades.
+    chain.update([](int& value) noexcept { value = value * 9 + 9; });
+    if (chain.peek() != 99 || chain.staleness().value != 11) return 36;
+    chain.update_from(stale_at(1, 4), [](int& value, int const& step) noexcept { value += step; });
+    if (chain.peek() != 100 || chain.staleness().value != 11) return 42;
+    chain.update_from(stale_at(2, 20), [](int& value, int const& step) noexcept { value += step; });
+    if (chain.peek() != 102 || chain.staleness().value != 20) return 43;
+    chain.update_from(chain, [](int& value, int const& same) noexcept { value += same; });
+    if (chain.peek() != 204 || chain.staleness().value != 20) return 44;
 
     // The rvalue overloads carry the value out rather than copying it.
     Stale<int> moved = std::move(a).combine_max(b);
