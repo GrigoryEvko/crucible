@@ -1421,6 +1421,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::ErasedAddress,
      "the address of one object whose type a holder erases: it changes from run to run, so it is never a value in a "
      "kernel signature"},
+    {^^::foundation::core::ErasedCall,
+     "a frame and the function that reads it: it borrows the frame and changes from run to run, so it is never a "
+     "value in a kernel signature"},
     {^^::foundation::core::Address,
      "the address of one object for an alignment query: it changes from run to run, so it is never a value in a "
      "kernel signature"},

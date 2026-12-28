@@ -66,19 +66,17 @@ struct RecordObject {
     std::uint32_t value = 0;
 };
 
-// The call of a record: it adds 3 to the order.  The end word of each thread
-// of the thread door is the object of such a record, so each join of a test
-// of fixy/os/ThreadTasks.h reads that the call gets its object.
-void record_call(core::ErasedAddress /*argument*/) noexcept {
+// The call of a record: it adds the value of its object to the order.
+void record_call(RecordObject const& object) noexcept {
     static_cast<void>(runs.fetch_add_acq_rel(1));
-    order.store_release(order.load_acquire() * 10 + 3);
+    order.store_release(order.load_acquire() * 10 + object.value);
 }
 
 // The object and the record of the record hook.  Both have static storage,
 // so they outlive the thread, and the record is a constant that names only
 // that object.
-constinit RecordObject record_object{};
-constexpr os::ThreadExitRecord kRecord{&record_call, core::mint_erased_address(record_object)};
+constinit RecordObject record_object{.value = 3};
+constexpr core::ErasedCall kRecord = core::ErasedCall::of<&record_call>(record_object);
 
 // A record runs its call at the end of the thread, in the reverse order of
 // the registrations, among the plain hooks.

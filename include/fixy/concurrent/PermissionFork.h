@@ -303,10 +303,9 @@ class PermissionForkThreads final : ::foundation::NoObject<PermissionForkThreads
         // context of the fork, so each lives on the thread and ends there.
         // The value of the body goes into the slot of the child, which the
         // join orders before the read of the fork.  A body that moves
-        // storage: only this thread empties the erased frame.
-        [[= ::foundation::linear::moves_own_storage{}]] static void
-            run(::foundation::core::ErasedAddress frame) noexcept {
-            child_frame_ const& source = ::foundation::core::detail::restore_erased_<child_frame_>(frame);
+        // storage: only this thread empties the frame.
+        [[= ::foundation::linear::moves_own_storage{}]]
+            CRUCIBLE_INLINE static void run(child_frame_ const& source) noexcept {
             Body moved_body = std::move(*source.body);
             ChildCtx const child_ctx =
                 ::foundation::effects::detail::mint_thread_context_<::foundation::effects::brand_of_t<ChildCtx>>(
@@ -324,7 +323,7 @@ class PermissionForkThreads final : ::foundation::NoObject<PermissionForkThreads
     [[nodiscard]] static ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
     start_and_join_(::foundation::core::Alloc alloc, Frames... frames) noexcept {
         ::fixy::thread::detail::thread_task tasks[sizeof...(Frames)]{
-            ::fixy::thread::detail::thread_task{::foundation::core::mint_erased_address(frames), &Frames::run}...};
+            ::fixy::thread::detail::thread_task{::foundation::core::ErasedCall::of<&Frames::run>(frames)}...};
         return ::fixy::thread::detail::run_thread_tasks(::foundation::core::detail::view_of_array_(tasks),
                                                         ::fixy::thread::ThreadOptions{}, alloc);
     }

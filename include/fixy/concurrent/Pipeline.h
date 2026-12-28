@@ -1084,12 +1084,10 @@ private:
     // with the context of its own thread, which the thread mints from the
     // context of the run, and the stage mints the context of its body from
     // the context of the run.  A body that moves storage: only this thread
-    // empties the erased frame of the stage.
+    // empties the frame of the stage.
     template <class Stage, class Ctx>
-    [[= ::foundation::linear::moves_own_storage{}]] static void
-        run_threaded_stage_(::foundation::core::ErasedAddress frame) noexcept {
-        stage_frame_<Stage, Ctx> const& source =
-            ::foundation::core::detail::restore_erased_<stage_frame_<Stage, Ctx>>(frame);
+    [[= ::foundation::linear::moves_own_storage{}]]
+        CRUCIBLE_INLINE static void run_threaded_stage_(stage_frame_<Stage, Ctx> const& source) noexcept {
         Stage stage = std::move(*source.stage);
         if constexpr (std::is_same_v<stage_place_t<Stage>, NearItsFeeder>) {
             take_stage_masks(
@@ -1162,9 +1160,10 @@ private:
             frame_of_stage_<Is>(stages_.at(::foundation::core::index<Is>()), ctx, pins)...};
         // Each task holds the name of its stage, which lives in the frame of
         // the caller until the join.
-        ::fixy::thread::detail::thread_task tasks[sizeof...(Is)]{::fixy::thread::detail::thread_task{
-            ::foundation::core::mint_erased_address(frames.at(::foundation::core::index<Is>())),
-            &run_threaded_stage_<Stages, Ctx>, &names.at(::foundation::core::index<Is>())}...};
+        ::fixy::thread::detail::thread_task tasks[sizeof...(Is)]{
+            ::fixy::thread::detail::thread_task{::foundation::core::ErasedCall::of<&run_threaded_stage_<Stages, Ctx>>(
+                                                    frames.at(::foundation::core::index<Is>())),
+                                                &names.at(::foundation::core::index<Is>())}...};
         return ::fixy::thread::detail::run_thread_tasks(
             ::foundation::core::detail::view_of_array_(tasks), ::fixy::thread::ThreadOptions{},
             ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));

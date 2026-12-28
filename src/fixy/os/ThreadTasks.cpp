@@ -130,9 +130,7 @@ void cancel_started_tasks(::foundation::core::View<thread_task> started, ::found
 // before the exchange, and no code after the exchange reads a field of the
 // task: the wake takes only the address, and the kernel reads no memory
 // there (the wake at an address of fixy/os/Futex.h).
-void write_end_word(::foundation::core::ErasedAddress argument) noexcept {
-    ::fixy::futex::StateWord<EndState>& word =
-        ::foundation::core::detail::restore_erased_<::fixy::futex::StateWord<EndState>>(argument);
+CRUCIBLE_INLINE void write_end_word(::fixy::futex::StateWord<EndState>& word) noexcept {
     ::fixy::futex::WordAddress const address = ::fixy::futex::address_of_word(word);
     if (word.exchange_acq_rel(EndState::exited) != EndState::parked) return;
     static_cast<void>(::fixy::futex::detail::wake_at(gate_futex_key(), address, 1)
@@ -146,8 +144,7 @@ void write_end_word(::foundation::core::ErasedAddress argument) noexcept {
 // foundation/os/ThreadExit.h).  A refused registration ends the process,
 // because the joiner would wait for good.
 void register_end_of_thread(thread_task& task) noexcept {
-    task.end_record =
-        ::foundation::os::ThreadExitRecord{&write_end_word, ::foundation::core::mint_erased_address(task.end_word)};
+    task.end_record = ::foundation::core::ErasedCall::of<&write_end_word>(task.end_word);
     ::foundation::os::run_at_thread_exit(task.end_record)
         .match([](::foundation::core::Unit) noexcept {},
                [](::foundation::os::Errno error) noexcept {
@@ -174,7 +171,7 @@ void run_task_on_thread(thread_task& task) noexcept {
         name_calling_thread(*task.name);
     }
     ::foundation::alloc::ThreadHeapDuty heap_duty = ::foundation::alloc::begin_thread_heap();
-    task.run(task.frame);
+    task.work();
     static_cast<::foundation::alloc::ThreadHeapDuty&&>(heap_duty).end();
 }
 

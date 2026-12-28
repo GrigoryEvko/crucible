@@ -7,21 +7,21 @@
 //                               does not throw
 //   run_at_thread_exit(hook)    runs hook when the calling thread ends, or
 //                               gives the error of the C library
-//   ThreadExitRecord            a function of the base and the erased address
-//                               of the object that it takes
-//   run_at_thread_exit(record)  calls the function of record with its address
-//                               when the calling thread ends
+//   run_at_thread_exit(record)  calls record, an ErasedCall of
+//                               foundation/core/CallRef.h, when the calling
+//                               thread ends
 //
 // Record
 //   A hook with an object, such as the hook that writes the end word of a
-//   thread of fixy/os/ThreadTasks.h, keeps the object in a record that its
-//   owner holds, and not in a cell of thread storage, where a borrow would
+//   thread of fixy/os/ThreadTasks.h, is an ErasedCall that the owner of the
+//   object holds, and not a cell of thread storage, where a borrow would
 //   outlive its frame.  The owner keeps the record alive until the call
 //   begins.  The door gives the C library the address of the record, and the
-//   trampoline reads the function and the address before the call, so the
-//   call can end the record and its object, and no code reads the record
-//   after the call begins.  The C library keeps its own node of each
-//   registration, so it reads no byte of the record either.
+//   trampoline reads its two words before the call, so the call can end the
+//   record and its object, as the end word of a thread does when its joiner
+//   frees the task.  No code reads the record after the call begins.  The C
+//   library keeps its own node of each registration, so it reads no byte of
+//   the record either.
 //
 // Who uses it
 //   A thread of the thread door of fixy ends its own state in the door, after
@@ -59,24 +59,15 @@ namespace foundation::os {
 // A hook of the end of a thread.
 using ThreadExitHook = void (*)() noexcept;
 
-// A hook of the end of a thread with the object that it takes (the record).
-// The owner of the record keeps the record and its object alive from the
-// registration until the call begins.  The call itself can end both, as the
-// end word of a thread of the thread door does when its joiner frees the
-// task, because the door reads no field of the record after the call begins.
-struct ThreadExitRecord {
-    void (*call)(core::ErasedAddress argument) noexcept = nullptr;
-    core::ErasedAddress argument{};
-};
-
 // Runs hook when the calling thread ends (the order).  The hook runs on the
 // ending thread.  Complexity: one call of the C library, which allocates one
 // record.
 [[nodiscard]] core::Result<core::Unit, Errno> run_at_thread_exit(ThreadExitHook hook) noexcept;
 
-// Calls the function of record with its address when the calling thread ends
-// (the order, the record).  The call runs on the ending thread.  Complexity:
-// one call of the C library, which allocates one record.
-[[nodiscard]] core::Result<core::Unit, Errno> run_at_thread_exit(ThreadExitRecord const& record) noexcept;
+// Calls record when the calling thread ends (the order, the record).  The call
+// runs on the ending thread.  The owner of the record keeps the record and its
+// object alive from the registration until the call begins.  Complexity: one call
+// of the C library, which allocates one record.
+[[nodiscard]] core::Result<core::Unit, Errno> run_at_thread_exit(core::ErasedCall const& record) noexcept;
 
 }  // namespace foundation::os

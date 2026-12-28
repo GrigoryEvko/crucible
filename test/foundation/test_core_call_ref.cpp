@@ -131,6 +131,49 @@ void test_static_address_of_static_object() {
     CRUCIBLE_FATAL_INVARIANT(static_count == 12);
 }
 
+// A frame with the two functions that an erased call can take.  The second one ends
+// the call that runs it, as the thread of an owned frame does.
+struct CountingFrame {
+    std::uint32_t count = 0;
+    ::foundation::core::Option<::foundation::core::ErasedCall> held{};
+
+    static void add_one(CountingFrame& frame) noexcept { ++frame.count; }
+    static void end_the_call(CountingFrame& frame) noexcept {
+        frame.held = ::foundation::core::none;
+        ++frame.count;
+    }
+};
+struct CountingBase {
+    std::uint32_t count = 0;
+};
+struct DerivedFrame : CountingBase {};
+void add_to_base(CountingBase& frame) noexcept { ++frame.count; }
+void read_base(CountingBase const& /*frame*/) noexcept {}
+void can_throw(CountingBase& /*frame*/) {}
+
+using ::foundation::core::ErasedCall;
+using ::foundation::core::FrameFunction;
+static_assert(FrameFunction<&add_to_base, CountingBase> && FrameFunction<&read_base, CountingBase>);
+static_assert(!FrameFunction<&add_to_base, DerivedFrame> && !FrameFunction<&can_throw, CountingBase>);
+static_assert(sizeof(ErasedCall) == 2 * sizeof(void*) && !std::is_trivially_copyable_v<ErasedCall>);
+
+// A call runs its function on its frame each time, a call assigned over an empty one
+// runs too, and the function can end the call that runs it.
+void test_erased_call_of_a_frame() {
+    CountingFrame frame{};
+    ErasedCall call{};
+    CRUCIBLE_FATAL_INVARIANT(!call.holds_call());
+    call = ErasedCall::of<&CountingFrame::add_one>(frame);
+    CRUCIBLE_FATAL_INVARIANT(call.holds_call());
+    call();
+    call();
+    CRUCIBLE_FATAL_INVARIANT(frame.count == 2);
+    frame.held = ::foundation::core::some(ErasedCall::of<&CountingFrame::end_the_call>(frame));
+    for (ErasedCall const& held : frame.held)
+        held();
+    CRUCIBLE_FATAL_INVARIANT(frame.count == 3 && frame.held.is_none());
+}
+
 }  // namespace
 
 int main() {
@@ -142,5 +185,6 @@ int main() {
     test_walk_ends_on_a_cycle();
     test_walk_of_a_deep_chain();
     test_static_address_of_static_object();
+    test_erased_call_of_a_frame();
     return 0;
 }

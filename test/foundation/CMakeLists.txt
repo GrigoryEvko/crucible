@@ -5738,6 +5738,17 @@ foundation_neg_compile_test(neg_core_call_ref_wrong_signature
 foundation_neg_compile_test(neg_core_erased_address_member_restore
   ".const class foundation::core::ErasedAddress. has no member named .restore."
   "error: .const class foundation::core::ErasedAddress. has no member named")
+# An erased call takes a frame and a function of exactly that frame, and it borrows
+# the frame.
+foundation_neg_compile_test(neg_core_erased_call_of_another_frame
+  "no matching function for call to .foundation::core::ErasedCall::of<.*run_large.*>\\(.*SmallFrame&\\)."
+  "required for the satisfaction of .FrameFunction<Run, Frame>.")
+foundation_neg_compile_test(neg_core_erased_call_of_temporary
+  "use of deleted function .static void foundation::core::ErasedCall::of\\(Frame&&\\)"
+  "a call of a temporary frame dangles at the end of the full expression")
+foundation_neg_compile_test(neg_core_erased_call_outlives_its_frame
+  "this function gives back a borrow of the local frame, and that object ends with the frame of the function"
+  "neg_core_erased_call_outlives_its_frame\\.cpp:19:[0-9]+: error")
 # The mint of an erased address refuses an object of bytes and a const
 # object, so no erased address names bytes or writes a const object.
 foundation_neg_compile_test(neg_core_erased_address_of_bytes

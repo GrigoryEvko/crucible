@@ -571,25 +571,24 @@ enum class EndState : std::uint32_t {
     exited,
 };
 
-// One task.  The caller writes the frame and the function, and it can write
-// the name of the thread of the task.  The door writes the name of the
-// options into a task with no name, and it writes the start gate.  The
-// thread of the task writes its end word at its end.  The frame and the name
-// live in the frame of the caller, which waits in the door until each thread
-// has joined.  The frame is the erased address of the frame object
-// (foundation/core/CallRef.h), and the function reads it back as the type of
-// that object.  The gate and the end word are state words (StateWord of
-// fixy/os/Futex.h), so only a state reaches a word, and a task does not copy
-// or move: a caller builds each task in its place.
+// One task.  The caller writes the work, and it can write the name of the
+// thread of the task.  The door writes the name of the options into a task
+// with no name, and it writes the start gate.  The thread of the task writes
+// its end word at its end.  The work is the frame of the task with the
+// function that takes exactly that frame (ErasedCall of
+// foundation/core/CallRef.h).  The frame and the name live in the frame of the
+// caller, which waits in the door until each thread has joined.  The gate and
+// the end word are state words (StateWord of fixy/os/Futex.h), so only a state
+// reaches a word, and a task does not copy or move: a caller builds each task
+// in its place.
 struct thread_task {
-    ::foundation::core::ErasedAddress frame{};
-    void (*run)(::foundation::core::ErasedAddress frame) noexcept = nullptr;
+    ::foundation::core::ErasedCall work{};
     ThreadName const* name = nullptr;
     ::fixy::futex::StateWord<StartGate> start_gate{StartGate::run};
     ::fixy::futex::StateWord<EndState> end_word{EndState::running};
-    // The record of the hook that writes the end word, which the thread
-    // writes at its start (the end of a thread).
-    ::foundation::os::ThreadExitRecord end_record{};
+    // The hook that writes the end word, which the thread writes at its start
+    // (the end of a thread).
+    ::foundation::core::ErasedCall end_record{};
     // The pthread_t of the thread, which the start writes and the join gives
     // to pthread_join.  The source of fixy/os/RawThread.h holds that the two
     // types have one size.
@@ -616,8 +615,8 @@ start_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions co
 void join_thread_tasks(::foundation::core::View<thread_task> tasks, ::foundation::core::Alloc alloc) noexcept;
 
 // Starts one thread that runs the task with the options (the owned thread).
-// The caller writes the frame, the function and the name of the task, and
-// the task lives until join_thread_task returns for it.  A refused option or
+// The caller writes the work and the name of the task, and the task lives
+// until join_thread_task returns for it.  A refused option or
 // a start that fails is the error, with the error number of the call, and
 // then no thread runs.  Complexity: one start.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
@@ -691,19 +690,6 @@ using joined_result_t_ = ::foundation::core::body_value_t<raw_joined_result_t_<C
 template <typename Value>
 concept JoinedValue = ::foundation::transfer::Sendable<Value> && ::foundation::core::DroppablePayload<Value>
                    && ::foundation::core::BorrowsOnlyFromCalls<Value>;
-
-// The frame of one body of run_joined: the Option that holds the body, the
-// context of the call and the slot of the value of the body.  The Option and
-// the slot live in the frame of the door, which waits for each thread (the
-// context of a body, the bodies by move, the results).  The thread writes the
-// slot of the body and the slot of the value, so their addresses are erased
-// addresses.  The thread reads the context of the call only to mint the
-// context of its body, so its address is a pointer to const.
-struct joined_body_ {
-    ::foundation::core::ErasedAddress body{};
-    void const* ctx = nullptr;
-    ::foundation::core::ErasedAddress value{};
-};
 
 // True when a part of a call, a body or a continuation, holds a linear value
 // (the errors).
@@ -812,20 +798,29 @@ template <typename Ctx, typename BodyCtx, typename Body>
     }
 }
 
-// Takes the body out of its slot in the frame of the door, calls it one time,
-// and writes its value.  The slot is empty after the take, so the door reads
-// that the thread took the body (the bodies by move).  A body that moves
-// storage: only this thread empties the slot of the erased frame.
+// The frame of one body of run_joined: the slot that holds the body, the
+// context of the call and the slot of the value of the body.  The two slots live
+// in the frame of the door, which waits for each thread (the context of a body,
+// the bodies by move, the results).  The thread writes both.  It reads the
+// context of the call only to mint the context of its body, so its address is a
+// pointer to const.
 template <typename Ctx, typename BodyCtx, typename Body>
-[[= ::foundation::linear::moves_own_storage{}]] void
-    run_joined_body_(::foundation::core::ErasedAddress frame) noexcept {
-    using Value = joined_result_t_<BodyCtx, Body>;
-    joined_body_ const& joined = ::foundation::core::detail::restore_erased_<joined_body_>(frame);
-    ::foundation::core::detail::restore_erased_<::foundation::core::Option<Value>>(joined.value) =
-        ::foundation::core::Option<Value>::some(call_joined_body_<Ctx, BodyCtx, Body>(
-            std::move(::foundation::core::detail::restore_erased_<FrameSlot<Body>>(joined.body)).take(),
-            *static_cast<Ctx const*>(joined.ctx)));
-}
+struct joined_frame_ {
+    using Value = ::foundation::core::Option<joined_result_t_<BodyCtx, Body>>;
+
+    FrameSlot<Body>* body = nullptr;
+    Ctx const* ctx = nullptr;
+    Value* value = nullptr;
+
+    // Takes the body out of its slot, calls it one time, and writes its value.
+    // The slot is empty after the take, so the door reads that the thread took
+    // the body (the bodies by move).  A body that moves storage: only this thread
+    // empties the slot of its frame.
+    [[= ::foundation::linear::moves_own_storage{}]]
+        CRUCIBLE_INLINE static void run(joined_frame_ const& frame) noexcept {
+        *frame.value = Value::some(call_joined_body_<Ctx, BodyCtx, Body>(std::move(*frame.body).take(), *frame.ctx));
+    }
+};
 
 // Registers hook for the child of each fork (the fork hook), as one row of
 // the fork door of foundation/os/Fork.h, which makes the one registration of
@@ -924,11 +919,12 @@ run_joined_(Ctx const& ctx, ThreadOptions const& options, std::index_sequence<Is
     ::foundation::core::Record<FrameSlot<Bodies>...> owned{FrameSlot<Bodies>{static_cast<Bodies&&>(bodies)}...};
     ::foundation::core::Record<::foundation::core::Option<joined_result_t_<body_context_t<Ctx, Site, Is>, Bodies>>...>
         slots{};
-    joined_body_ joined[sizeof...(Bodies)]{
-        joined_body_{::foundation::core::mint_erased_address(owned.at(::foundation::core::index<Is>())), &ctx,
-                     ::foundation::core::mint_erased_address(slots.at(::foundation::core::index<Is>()))}...};
-    thread_task tasks[sizeof...(Bodies)]{thread_task{::foundation::core::mint_erased_address(joined[Is]),
-                                                     &run_joined_body_<Ctx, body_context_t<Ctx, Site, Is>, Bodies>}...};
+    ::foundation::core::Record<joined_frame_<Ctx, body_context_t<Ctx, Site, Is>, Bodies>...> frames{
+        joined_frame_<Ctx, body_context_t<Ctx, Site, Is>, Bodies>{&owned.at(::foundation::core::index<Is>()), &ctx,
+                                                                  &slots.at(::foundation::core::index<Is>())}...};
+    thread_task tasks[sizeof...(Bodies)]{
+        thread_task{::foundation::core::ErasedCall::of<&joined_frame_<Ctx, body_context_t<Ctx, Site, Is>, Bodies>::run>(
+            frames.at(::foundation::core::index<Is>()))}...};
     using Values = joined_values_t<Ctx, Site, Bodies...>;
     using Joined = ::foundation::core::Result<Values, start_error_t<Bodies...>>;
     ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> const started =
@@ -1115,11 +1111,9 @@ run_beside_(Ctx const& ctx, ThreadOptions const& options, Body body, Continuatio
     using Beside = ::foundation::core::Result<Values, start_error_t<Body, Continuation>>;
     FrameSlot<Body> owned{static_cast<Body&&>(body)};
     ::foundation::core::Option<joined_result_t_<BodyCtx, Body>> slot{};
-    joined_body_ joined{::foundation::core::mint_erased_address(owned), &ctx,
-                        ::foundation::core::mint_erased_address(slot)};
+    joined_frame_<Ctx, BodyCtx, Body> frame{&owned, &ctx, &slot};
     // The task names the name of the options, which live until the join.
-    thread_task task{::foundation::core::mint_erased_address(joined), &run_joined_body_<Ctx, BodyCtx, Body>,
-                     &options.name};
+    thread_task task{::foundation::core::ErasedCall::of<&joined_frame_<Ctx, BodyCtx, Body>::run>(frame), &options.name};
     // The start keeps a test and an expect.  The refusal gives the body and
     // the continuation back, and the join takes the task, each in this frame.
     // An arm of a match would move the two through its captures.
@@ -1254,10 +1248,8 @@ struct beside_frame_ {
 struct holds_nothing_ {};
 
 template <typename Body>
-void run_beside_each_body_(::foundation::core::ErasedAddress frame) noexcept {
-    beside_frame_<Body, holds_nothing_> const& source =
-        ::foundation::core::detail::restore_erased_<beside_frame_<Body, holds_nothing_>>(frame);
-    ::foundation::linear::call_lent(*source.shared, source.index);
+CRUCIBLE_INLINE void run_beside_each_body_(beside_frame_<Body, holds_nothing_> const& frame) noexcept {
+    ::foundation::linear::call_lent(*frame.shared, frame.index);
 }
 
 // The right of one thread of run_beside_rights, from the call of the door until
@@ -1293,12 +1285,10 @@ struct right_call_ {
 // exists only on this thread.  The proof that the body gives back holds no
 // byte, and its type did its work at the constraint of the door.
 template <typename Ctx, typename Body, typename Right>
-void run_beside_right_body_(::foundation::core::ErasedAddress frame) noexcept {
-    using Frame = beside_frame_<right_call_<Ctx, Body>, right_slot_<Right>>;
-    Frame& source = ::foundation::core::detail::restore_erased_<Frame>(frame);
+CRUCIBLE_INLINE void run_beside_right_body_(beside_frame_<right_call_<Ctx, Body>, right_slot_<Right>>& frame) noexcept {
     right_context_t_<Ctx> const own_ctx = ::foundation::effects::erase_thread(
-        ::foundation::effects::detail::mint_thread_context_<right_child_t_<Ctx>>(*source.shared->ctx));
-    static_cast<void>(::foundation::linear::call_lent(*source.shared->body, source.index, source.held.take(), own_ctx));
+        ::foundation::effects::detail::mint_thread_context_<right_child_t_<Ctx>>(*frame.shared->ctx));
+    static_cast<void>(::foundation::linear::call_lent(*frame.shared->body, frame.index, frame.held.take(), own_ctx));
 }
 
 // The proof that a right ended: its EndProof, or for a Record of rights a Record with the
@@ -1394,21 +1384,19 @@ public:
         frame_view_().at(slot).held.fill(static_cast<Right&&>(right));
     }
 
-    // Starts the threads of the first count slots, each with its frame.  The
-    // count is an index of the bound, so the prefix of the run of Bound tasks
-    // holds them with no check.  A task does not copy, so the loop writes the two
-    // parts of each task.
+    // Starts the threads of the first count slots, each with its frame, which Run
+    // takes.  The count is an index of the bound, so the prefix of the run of Bound
+    // tasks holds them with no check.  A task does not copy, so the loop writes the
+    // work of each task.
+    template <auto Run>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-    start(Shared const& shared, Slot count, void (*run)(::foundation::core::ErasedAddress frame) noexcept,
-          ThreadOptions const& options, ::foundation::core::Alloc alloc) noexcept {
+    start(Shared const& shared, Slot count, ThreadOptions const& options, ::foundation::core::Alloc alloc) noexcept {
         for (Slot const slot : ::foundation::core::IndexRange<Bound>{}) {
             if (slot.raw() >= count.raw()) break;
             Frame& frame = frame_view_().at(slot);
             frame.shared = &shared;
             frame.index = BesideIndex{::foundation::core::wrapping_narrow<std::uint32_t>(slot.raw())};
-            thread_task& task = task_view_().at(slot);
-            task.frame = ::foundation::core::mint_erased_address(frame);
-            task.run = run;
+            task_view_().at(slot).work = ::foundation::core::ErasedCall::of<Run>(frame);
         }
         return start_thread_tasks(task_view_().prefix(count), options, alloc);
     }
@@ -1462,7 +1450,7 @@ run_beside_each(Ctx const& ctx, ThreadOptions const& options, ::foundation::core
     ::foundation::core::Alloc const alloc =
         ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx);
     ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> started =
-        threads.start(body, count, &detail::run_beside_each_body_<Body>, options, alloc);
+        threads.template start<&detail::run_beside_each_body_<Body>>(body, count, options, alloc);
     if (started.is_err()) {
         ::foundation::os::Errno const error = std::move(started).err().expect("a refused start holds its error");
         // The body holds no linear value (beside_each_policy), so only the
@@ -1521,7 +1509,7 @@ run_beside_rights(Ctx const& ctx, ThreadOptions const& options, ::foundation::co
     ::foundation::core::Alloc const alloc =
         ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx);
     ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> started =
-        threads.start(call, count, &detail::run_beside_right_body_<Ctx, Body, Right>, options, alloc);
+        threads.template start<&detail::run_beside_right_body_<Ctx, Body, Right>>(call, count, options, alloc);
     if (started.is_err()) {
         ::foundation::os::Errno const error = std::move(started).err().expect("a refused start holds its error");
         return Continued{::foundation::core::err(RefusedStart<Rights, Continuation>{

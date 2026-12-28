@@ -1726,8 +1726,8 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
     // The entry of the thread of one worker: the work of its loop, at the
     // place of the worker in its frame.
     template <typename Loop, auto Work>
-    static void enter_worker_(::foundation::core::ErasedAddress frame) noexcept {
-        Work(::foundation::core::detail::restore_erased_<worker_frame_<Loop>>(frame));
+    CRUCIBLE_INLINE static void enter_worker_(worker_frame_<Loop> const& frame) noexcept {
+        Work(frame);
     }
 
     // Starts `threads` workers of a loop of Parts parts with the options, and
@@ -1747,10 +1747,8 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
             ::foundation::core::detail::view_of_array_(tasks).window(0, threads).expect("the threads fit the tasks");
         for (std::size_t worker = 0; worker < threads; ++worker) {
             frames[worker] = worker_frame_<Loop>{&loop, worker, threads};
-            // A task does not copy, so the loop writes the two parts of its
-            // task.
-            tasks[worker].frame = ::foundation::core::mint_erased_address(frames[worker]);
-            tasks[worker].run = &enter_worker_<Loop, Work>;
+            // A task does not copy, so the loop writes the work of its task.
+            tasks[worker].work = ::foundation::core::ErasedCall::of<&enter_worker_<Loop, Work>>(frames[worker]);
         }
         return ::fixy::thread::detail::run_thread_tasks(started, options,
                                                         eff::extract_bare_from_ctx<eff::Effect::Alloc>(ctx));

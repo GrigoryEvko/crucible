@@ -5,6 +5,7 @@
 #include <foundation/os/ThreadExit.h>
 
 #include <foundation/Platform.h>
+#include <foundation/core/CallRef.h>
 #include <foundation/core/Choice.h>
 #include <foundation/os/Errno.h>
 
@@ -27,16 +28,10 @@ namespace {
 // calls it on the ending thread.
 void run_registered_hook(void* hook) noexcept { __builtin_bit_cast(ThreadExitHook, hook)(); }
 
-// Calls the function of the record that the registration holds as its
-// object, with the address of the record (the record of
-// foundation/os/ThreadExit.h).  The two reads come before the call, so the
-// call can end the record.
-void run_registered_record(void* record) noexcept {
-    ThreadExitRecord const& held = *static_cast<ThreadExitRecord const*>(record);
-    void (*const call)(core::ErasedAddress argument) noexcept = held.call;
-    core::ErasedAddress const argument = held.argument;
-    call(argument);
-}
+// Calls the record that the registration holds as its object (the record of
+// foundation/os/ThreadExit.h).  An ErasedCall reads its two words before the call
+// begins, so the call can end the record.
+void run_registered_record(void* record) noexcept { (*static_cast<core::ErasedCall const*>(record))(); }
 
 // Registers the trampoline with its object.  The third argument names the
 // shared object of the trampoline, so the C library keeps this library
@@ -55,8 +50,8 @@ core::Result<core::Unit, Errno> run_at_thread_exit(ThreadExitHook hook) noexcept
     return register_trampoline(&run_registered_hook, __builtin_bit_cast(void*, hook));
 }
 
-core::Result<core::Unit, Errno> run_at_thread_exit(ThreadExitRecord const& record) noexcept {
-    CRUCIBLE_FATAL_INVARIANT(record.call != nullptr);
+core::Result<core::Unit, Errno> run_at_thread_exit(core::ErasedCall const& record) noexcept {
+    CRUCIBLE_FATAL_INVARIANT(record.holds_call());
     return register_trampoline(&run_registered_record, static_cast<void const*>(__builtin_addressof(record)));
 }
 

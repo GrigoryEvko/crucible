@@ -13,6 +13,9 @@
 //   mint_erased_address(object)
 //                       the erased address of an object, which a thunk of
 //                       its type reads back (the erased address)
+//   ErasedCall::of<&run>(frame)
+//                       a frame and the function that takes exactly that
+//                       frame, for the work of a thread (the erased call)
 //
 // Shape
 //     A CallRef is two words: the erased address of the callable, and a
@@ -87,6 +90,7 @@
 // scope brand reads the type by reflection.
 
 #include <foundation/ByteSeal.h>
+#include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/ScopeMint.h>
@@ -225,6 +229,67 @@ template <class T>
 }
 
 }  // namespace detail
+
+// A function that takes exactly the frame: void(Frame&) or void(Frame const&), which
+// throws nothing.  A function of a base class of the frame, or of a class that the
+// frame converts to, is none.
+template <auto Run, class Frame>
+concept FrameFunction =
+    __is_same(decltype(Run), void (*)(Frame&) noexcept) || __is_same(decltype(Run), void (*)(Frame const&) noexcept);
+
+// Erased call
+//   A frame and the function that reads it, for a call that comes later, such as the
+//   work of a thread.  of<&run>(frame) takes the two together, and it compiles only
+//   when run takes exactly that frame.  So no code names the type of the frame a
+//   second time, and no thread reads a frame as another type.
+//
+//   It is two words: the erased address of the frame, and a thunk that calls run on it.
+//   A run that always inlines leaves one function, as a function of the address would
+//   be.  A CallRef does not do this work.  It refuses a frame that holds a value of a
+//   scope, such as the end of a channel, and it has no empty state and no assignment.
+//   An array of tasks needs all three.
+//
+//   It borrows the frame as an erased address does, so the rule view-escape refuses one
+//   in static storage and one that leaves the scope of its frame.  It names no brand of
+//   that scope, because one door starts tasks of different frames through one type.
+//   The door that takes it keeps the frame alive until the call ended.
+class [[nodiscard]][[= ::foundation::transfer::refers{}]] ErasedCall final {
+public:
+    // The empty call, of a task that has no work yet.
+    constexpr ErasedCall() noexcept = default;
+
+    template <auto Run, class Frame>
+        requires ErasableObject<Frame> && FrameFunction<Run, Frame>
+    [[nodiscard]] static constexpr ErasedCall of(Frame& frame CRUCIBLE_LIFETIMEBOUND) noexcept {
+        return ErasedCall{mint_erased_address(frame), &call_<Run, Frame>};
+    }
+
+    template <auto Run, class Frame>
+        requires(!__is_reference(Frame))
+    static void
+    of(Frame&&) = delete("a call of a temporary frame dangles at the end of the full expression.  Give of a "
+                         "frame that a name holds");
+
+    // False for the empty call.
+    [[nodiscard]] constexpr bool holds_call() const noexcept { return thunk_ != nullptr; }
+
+    // Calls the function with its frame.  The call holds one.  It reads its two words
+    // before the function begins, so the function can end the object that holds it.
+    CRUCIBLE_INLINE void operator()() const noexcept { thunk_(frame_); }
+
+private:
+    using Thunk = void (*)(ErasedAddress frame) noexcept;
+
+    constexpr ErasedCall(ErasedAddress frame, Thunk thunk) noexcept : frame_{frame}, thunk_{thunk} {}
+
+    template <auto Run, class Frame>
+    static void call_(ErasedAddress frame) noexcept {
+        Run(detail::restore_erased_<Frame>(frame));
+    }
+
+    ErasedAddress frame_{};
+    Thunk thunk_ = nullptr;
+};
 
 template <class Signature>
 class CallRef;
