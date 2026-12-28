@@ -4217,6 +4217,15 @@ foundation_neg_compile_test(neg_core_record_hook_lvalue_call
 foundation_neg_compile_test(neg_core_record_hook_rvalue_call
   "neg_core_record_hook_rvalue_call\\.cpp:11:[0-9]+: error: this call names the hook .foundation::core::get. of a structured binding, and only a structured binding calls the hook"
   "a direct call is a second form of the access to a part, and a call on an rvalue moves one part out")
+# A Record that a declaration builds is one store for each cell, and each cell is
+# a member of a base.  The borrow check gives the loan of each such store to the
+# local, as for a member of a member of a plain struct.
+foundation_neg_compile_test(neg_core_record_keeps_a_view_past_its_owner
+  "neg_core_record_keeps_a_view_past_its_owner\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of items in kept"
+  "after an assignment of items")
+foundation_neg_compile_test(neg_core_nested_struct_keeps_a_view_past_its_owner
+  "neg_core_nested_struct_keeps_a_view_past_its_owner\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of items in kept"
+  "after an assignment of items")
 foundation_neg_compile_test(neg_core_pack_size_not_a_pack
   "use of invalid variable template .pack_size_v<foundation::core::Record<int, long int> >."
   "required for the satisfaction of .PackType<P>. \\[with P = foundation::core::Record<int, long int>\\]")

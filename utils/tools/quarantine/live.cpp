@@ -3094,18 +3094,30 @@ private:
         }
     }
 
+    // The local whose bytes hold the object of a member store: NODE itself, or the
+    // object that holds NODE as a member or a base at some depth.  A step through a
+    // pointer or a reference leaves the bytes of the local, so it gives no local.
+    static tree holder_of_member(tree node) {
+        for (int depth = 0; node != NULL_TREE && TREE_CODE(node) == COMPONENT_REF && depth < kTypeDepth; ++depth) {
+            node = strip_value(TREE_OPERAND(node, 0));
+        }
+        return node;
+    }
+
     // A store to a member of a local.  The front end gives an initializer that is
-    // no constant as one store for each member.
+    // no constant as one store for each member, also for a member of a member and
+    // of a base, as the cells of a Record.
     void store_member(tree target, tree value) {
-        tree object = strip_value(TREE_OPERAND(target, 0));
-        tree field = TREE_OPERAND(target, 1);
+        tree const owner = strip_value(TREE_OPERAND(target, 0));
+        tree const field = TREE_OPERAND(target, 1);
         store_member_loans(place_of_lvalue(target), field, value);
+        tree const object = holder_of_member(owner);
         if (object == NULL_TREE || !VAR_P(object) || DECL_HAS_VALUE_EXPR_P(object) || TREE_CODE(field) != FIELD_DECL
             || !holds_borrow(TREE_TYPE(object))) {
             return;
         }
         std::vector<int> const added =
-            loans_of_member(field, value, is_closure_type(TREE_TYPE(object)) ? TREE_TYPE(object) : NULL_TREE);
+            loans_of_member(field, value, is_closure_type(TREE_TYPE(owner)) ? TREE_TYPE(owner) : NULL_TREE);
         if (!added.empty()) {
             add_indices(state_.loans[static_cast<int>(DECL_UID(object))], added);
         }
