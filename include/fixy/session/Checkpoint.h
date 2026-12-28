@@ -1149,12 +1149,19 @@ public:
         return CheckpointDoor::template select<I>(std::move(*this), std::move(transport));
     }
 
+    // The handler stores no borrow outside its call, as in the branch of the
+    // inner handle.
     template <typename Transport, typename Handler, typename P = Head>
         requires is_offer_v<P> && ReadTransport<Transport, resource_t, LabelWord>
+              && ::foundation::core::StoresNoBorrowOutside<Handler>
     constexpr auto branch(Transport transport, Handler handler) && {
         ::foundation::linear::lend_kept(transport);
         return CheckpointDoor::branch(std::move(*this), std::move(transport), std::move(handler));
     }
+    template <typename Transport, typename Handler, typename P = Head>
+        requires is_offer_v<P> && ReadTransport<Transport, resource_t, LabelWord>
+                  && (!::foundation::core::StoresNoBorrowOutside<Handler>)
+    void branch(Transport, Handler) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     template <typename P = Head>
         requires std::is_same_v<P, End>

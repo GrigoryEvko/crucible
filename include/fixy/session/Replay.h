@@ -672,11 +672,16 @@ public:
         return ReplayDoor::select<I>(std::move(*this));
     }
 
+    // The handler stores no borrow outside its call, as in the branch of a
+    // live handle.
     template <typename Handler>
-        requires is_offer_v<protocol>
+        requires is_offer_v<protocol> && ::foundation::core::StoresNoBorrowOutside<Handler>
     constexpr auto branch(Handler handler) && {
         return ReplayDoor::branch(std::move(*this), std::move(handler));
     }
+    template <typename Handler>
+        requires is_offer_v<protocol> && (!::foundation::core::StoresNoBorrowOutside<Handler>)
+    void branch(Handler) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     [[nodiscard]] resource_type close() &&
         requires is_end_v<protocol>

@@ -2183,10 +2183,12 @@ public:
     // Word_Names_No_Branch (dispatch_ below).  The source of the read is the transport of the caller, or for a
     // pole of a channel the context of the step, and then the read of the
     // pole table moves the word.  A table that reads no word refuses a
-    // branch.
+    // branch.  The handler stores no borrow outside its call
+    // (StoresNoBorrowOutside of foundation/core/CaptureStore.h).  It can hold
+    // a linear value by move, because the step calls it one time.
     template <typename... Branches, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Transport, typename Handler>
-        requires BranchesOn<Resource, Transport>
+        requires BranchesOn<Resource, Transport> && ::foundation::core::StoresNoBorrowOutside<Handler>
     static constexpr auto branch(SessionHandle<Offer<Branches...>, Resource, LoopCtx, Policy, PS>&& handle,
                                  Transport transport, Handler handler) {
         return branch_<false>(std::move(handle), std::move(transport), std::move(handler));
@@ -2202,7 +2204,7 @@ public:
     // handler first, as std::integral_constant<std::size_t, I>.
     template <typename... Branches, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Transport, typename Handler>
-        requires BranchesOn<Resource, Transport>
+        requires BranchesOn<Resource, Transport> && ::foundation::core::StoresNoBorrowOutside<Handler>
     static constexpr auto branch_indexed(SessionHandle<Offer<Branches...>, Resource, LoopCtx, Policy, PS>&& handle,
                                          Transport transport, Handler handler) {
         return branch_<true>(std::move(handle), std::move(transport), std::move(handler));
@@ -3113,8 +3115,14 @@ public:
     //
     // A pole of a channel takes the context of the step, when its table
     // reads the word.
+    //
+    // A handler that stores a View of its own array in an object of the
+    // caller would leave a dangling View there.  So the step asks what each
+    // capture of the handler can keep (StoresNoBorrowOutside of
+    // foundation/core/CaptureStore.h).  A handler that ends a handle of its
+    // caller holds that handle by move and not by reference.
     template <typename Transport, typename Handler>
-        requires BranchesOn<Resource, Transport>
+        requires BranchesOn<Resource, Transport> && ::foundation::core::StoresNoBorrowOutside<Handler>
     constexpr auto branch(Transport transport, Handler handler) && {
         return HandleFactory::branch(std::move(*this), std::move(transport), std::move(handler));
     }
@@ -3124,10 +3132,19 @@ public:
     // branches can enter at the same handle type, and the index tells them
     // apart.
     template <typename Transport, typename Handler>
-        requires BranchesOn<Resource, Transport>
+        requires BranchesOn<Resource, Transport> && ::foundation::core::StoresNoBorrowOutside<Handler>
     constexpr auto branch_indexed(Transport transport, Handler handler) && {
         return HandleFactory::branch_indexed(std::move(*this), std::move(transport), std::move(handler));
     }
+
+    // A handler that stores a borrow outside its call binds to this overload
+    // of each step, so the refusal gives its reason.
+    template <typename Transport, typename Handler>
+        requires BranchesOn<Resource, Transport> && (!::foundation::core::StoresNoBorrowOutside<Handler>)
+    void branch(Transport, Handler) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+    template <typename Transport, typename Handler>
+        requires BranchesOn<Resource, Transport> && (!::foundation::core::StoresNoBorrowOutside<Handler>)
+    void branch_indexed(Transport, Handler) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     template <typename Transport, typename Handler>
         requires ChannelPole<Resource> && (!BranchesOnPole<Resource, Transport>)
@@ -3704,10 +3721,14 @@ using owned_head_t = first_handle_t<Proto, Resource, check::detail::owned_policy
 
 // The body of an owning entry point: the door gives it up to the once door
 // (OnceClosure of foundation/Linear.h), so it can hold a linear value, and
-// the session that it gives back closes in its session.
+// the session that it gives back closes in its session.  The body stores no
+// borrow outside its call (StoresNoBorrowOutside of
+// foundation/core/CaptureStore.h).  This gate comes first, so a refused body
+// gets no instance.
 template <typename Body, typename Proto, typename Resource, typename Policy, typename ThreadBrand>
 concept SessionBody =
-    ::foundation::linear::OnceClosure<Body, detail::owned_head_t<Proto, Resource, Policy, Body, ThreadBrand>>
+    ::foundation::core::StoresNoBorrowOutside<Body>
+    && ::foundation::linear::OnceClosure<Body, detail::owned_head_t<Proto, Resource, Policy, Body, ThreadBrand>>
     && ClosesInSessionOf<
         ::foundation::linear::once_result_t<Body, detail::owned_head_t<Proto, Resource, Policy, Body, ThreadBrand>>,
         Resource, Body>;

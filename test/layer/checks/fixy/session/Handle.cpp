@@ -209,4 +209,66 @@ static_assert(!factory_reads_v<KeepsAView> && factory_reads_v<ReadsOnly>);
 
 }  // namespace detail::read_body_self_test
 
+namespace detail::branch_handler_self_test {
+
+// The two steps of a choice, and the two steps of the factory, ask
+// StoresNoBorrowOutside of the handler.  A handler that captures by reference
+// an Option of a View can keep a View past the call, so each step refuses it.
+// A handler that holds a handle of its caller by move passes, because the step
+// calls it one time.
+struct BranchWire {
+    int count = 0;
+};
+using BranchHead =
+    SessionHandle<Offer<End, End>, BranchWire, void, check::Enforced, ::foundation::permissions::EmptyPermSet>;
+using EndHead = SessionHandle<End, BranchWire, void, check::Enforced, ::foundation::permissions::EmptyPermSet>;
+struct NamesNoWord {
+    ::fixy::Option<LabelWord> operator()(BranchWire&) const noexcept { return ::fixy::none; }
+};
+struct KeepsAView {
+    ::fixy::Option<::fixy::View<int const>>& kept;
+    template <class Next>
+    void operator()(Next next) const noexcept {
+        static_cast<void>(std::move(next).close());
+    }
+    template <class Index, class Next>
+    void operator()(Index /*index*/, Next next) const noexcept {
+        static_cast<void>(std::move(next).close());
+    }
+};
+struct HoldsAHandle {
+    EndHead other;
+    template <class Next>
+    void operator()(Next next) && noexcept {
+        static_cast<void>(std::move(next).close());
+        static_cast<void>(std::move(other).close());
+    }
+    template <class Index, class Next>
+    void operator()(Index /*index*/, Next next) && noexcept {
+        static_cast<void>(std::move(next).close());
+        static_cast<void>(std::move(other).close());
+    }
+};
+template <class Handler>
+inline constexpr bool handle_branches_v =
+    requires(BranchHead head, NamesNoWord read, Handler handler) { std::move(head).branch(read, std::move(handler)); };
+template <class Handler>
+inline constexpr bool handle_branches_indexed_v = requires(BranchHead head, NamesNoWord read, Handler handler) {
+    std::move(head).branch_indexed(read, std::move(handler));
+};
+template <class Handler>
+inline constexpr bool factory_branches_v = requires(BranchHead head, NamesNoWord read, Handler handler) {
+    HandleFactory::branch(std::move(head), read, std::move(handler));
+};
+template <class Handler>
+inline constexpr bool factory_branches_indexed_v = requires(BranchHead head, NamesNoWord read, Handler handler) {
+    HandleFactory::branch_indexed(std::move(head), read, std::move(handler));
+};
+static_assert(handle_branches_v<HoldsAHandle> && !handle_branches_v<KeepsAView>);
+static_assert(handle_branches_indexed_v<HoldsAHandle> && !handle_branches_indexed_v<KeepsAView>);
+static_assert(factory_branches_v<HoldsAHandle> && !factory_branches_v<KeepsAView>);
+static_assert(factory_branches_indexed_v<HoldsAHandle> && !factory_branches_indexed_v<KeepsAView>);
+
+}  // namespace detail::branch_handler_self_test
+
 }  // namespace fixy::session

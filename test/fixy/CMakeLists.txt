@@ -4268,7 +4268,7 @@ fixy_neg_compile_test(neg_sess_with_session_body_writes_a_view_into_the_resource
   "neg_sess_with_session_body_writes_a_view_into_the_resource\\.cpp:34:[0-9]+: error")
 fixy_neg_compile_test(neg_sess_branch_handler_writes_a_view_into_the_resource
   "binding reference of type .neg_sess_branch_handler_writes_a_view_into_the_resource_types::Wire&. to .fixy::session::ShownResource<.*const.* discards qualifiers"
-  "neg_sess_branch_handler_writes_a_view_into_the_resource\\.cpp:37:[0-9]+: error")
+  "neg_sess_branch_handler_writes_a_view_into_the_resource\\.cpp:36:[0-9]+: error")
 fixy_neg_compile_test(neg_sess_pin_body_writes_a_view_into_the_resource
   "binding reference of type .neg_sess_pin_body_writes_a_view_into_the_resource_types::Wire&. to .fixy::session::ShownResource<.*const.* discards qualifiers"
   "neg_sess_pin_body_writes_a_view_into_the_resource\\.cpp:35:[0-9]+: error")
@@ -4287,6 +4287,15 @@ fixy_neg_compile_test(neg_sess_detach_with_resource_dropped
 fixy_neg_compile_test(neg_sess_linear_resource_lost_after_detach_with_resource
   "a linear sum can end with a payload that no consumer took"
   "lose_a_ticket: held .foundation::core::Option<neg_sess_linear_resource_lost_after_detach_with_resource_types::Ticket>")
+# The handler of a branch and the body of with_session store no borrow outside
+# their call, as a transport does (StoresNoBorrowOutside of
+# foundation/core/CaptureStore.h).
+fixy_neg_compile_test(neg_sess_branch_handler_stores_a_view_in_a_capture
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Offer<.*>::branch\\(Transport, Handler\\) &&"
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_sess_with_session_body_stores_a_view_in_a_capture
+  "use of deleted function .void fixy::session::with_session\\("
+  "a body of a frame door stores no borrow outside the frame")
 fixy_neg_compile_test(neg_sess_token_send_holds_linear
   "use of deleted function .void fixy::session::SessionHandle<fixy::session::Send<T, R>, Resource, LoopCtx, Policy, PS>::send\\(Transport\\) &&"
   "the body holds a linear value by value, and the door calls it with no consume")

@@ -506,15 +506,16 @@ int run_loop_rollback() {
                     auto left_again = std::move(left_back).send(2, push_int);
                     auto [second, right_again] = std::move(right_next).recv(pop_int);
                     auto left_done = std::move(left_again).template select<2>(push_label);
-                    std::move(right_again).branch(pop_label, [&](auto right_end) {
-                        if constexpr (std::is_same_v<typename decltype(right_end)::protocol, s::End>) {
-                            (void)std::move(right_end).close();
-                            (void)std::move(left_done).close();
-                            rc = (first == 1 && second == 2 && records == 2) ? 0 : 1;
-                        } else {
-                            unreachable_branch("the last label of the loop");
-                        }
-                    });
+                    std::move(right_again)
+                        .branch(pop_label, [&, left_done = std::move(left_done)](auto right_end) mutable {
+                            if constexpr (std::is_same_v<typename decltype(right_end)::protocol, s::End>) {
+                                (void)std::move(right_end).close();
+                                (void)std::move(left_done).close();
+                                rc = (first == 1 && second == 2 && records == 2) ? 0 : 1;
+                            } else {
+                                unreachable_branch("the last label of the loop");
+                            }
+                        });
                 } else {
                     unreachable_branch("the label after the roll");
                 }

@@ -29,14 +29,13 @@ using Proto = s::Offer<s::End, s::End>;
 int main() {
     using namespace neg_sess_branch_handler_writes_a_view_into_the_resource_types;
     const auto ctx = ::foundation::effects::testing::foreground();
-    Wire back{};
-    std::move(s::mint_session<Proto>(ctx, Wire{}))
-        .branch([](Wire const&) noexcept { return ::fixy::some(s::LabelWord{0}); },
-                [&back](auto next) noexcept {
-                    ::fixy::FixedArray<int, 4> const local{7, 7, 7, 7};
-                    Wire& second = next.resource();
-                    second.note = local.view();
-                    back = std::move(next).close();
-                });
+    Wire const back = std::move(s::mint_session<Proto>(ctx, Wire{}))
+                          .branch([](Wire const&) noexcept { return ::fixy::some(s::LabelWord{0}); },
+                                  [](auto next) noexcept {
+                                      ::fixy::FixedArray<int, 4> const local{7, 7, 7, 7};
+                                      Wire& second = next.resource();
+                                      second.note = local.view();
+                                      return std::move(next).close();
+                                  });
     return static_cast<int>(back.note.size());
 }

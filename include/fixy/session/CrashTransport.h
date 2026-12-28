@@ -1634,11 +1634,19 @@ public:
     // branch can stand at the value step Recv<U, K> while another branch
     // with a payload of void continues with the same Recv<U, K> as a new
     // message.
+    //
+    // The handler stores no borrow outside its call, as in the branch of the
+    // inner handle.
     template <typename Poll, typename Handler, typename P = protocol>
         requires is_offer_v<P> && ::foundation::core::FrameGates<Poll>
+              && ::foundation::core::StoresNoBorrowOutside<Handler>
     constexpr auto branch(Poll poll, Handler handler) && {
         return CrashSessionDoor::branch(std::move(*this), std::move(poll), std::move(handler));
     }
+    template <typename Poll, typename Handler, typename P = protocol>
+        requires is_offer_v<P> && ::foundation::core::FrameGates<Poll>
+                  && (!::foundation::core::StoresNoBorrowOutside<Handler>)
+    void branch(Poll, Handler) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // The twins of the gates of the poll of the word, as for a reception.
     template <typename Poll, typename Handler, typename P = protocol>

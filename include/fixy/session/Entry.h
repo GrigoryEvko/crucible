@@ -168,4 +168,11 @@ template <typename Proto, AbandonmentPolicy Policy = DefaultAbandonmentPolicy, t
     requires RefusedForItsBorrow<Resource>
 void with_session(Ctx const&, Resource, Body, MintSite = {}) = delete(CRUCIBLE_RESOURCE_KEEPS_A_BORROW_REFUSAL);
 
+// A body that stores a borrow outside its call binds to this overload, so the
+// refusal gives its reason (SessionBody of fixy/session/Handle.h).
+template <typename Proto, AbandonmentPolicy Policy = DefaultAbandonmentPolicy, typename Ctx, typename Resource,
+          typename Body>
+    requires CtxFitsSession<Ctx, Proto, Resource> && (!::foundation::core::StoresNoBorrowOutside<Body>)
+void with_session(Ctx const&, Resource, Body, MintSite = {}) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
 }  // namespace fixy::session

@@ -972,14 +972,21 @@ public:
     // or a declared read of a word for a plain or checkpoint handle, and a
     // polling read for a crash-watched one.  The recorder hands the inner
     // handle a read of the same shape, keeps the word it read, and names
-    // the branch that the word names in the protocol of the wire.
+    // the branch that the word names in the protocol of the wire.  The
+    // handler stores no borrow outside its call, as in the branch of the
+    // inner handle.
     template <typename Reader, typename Handler>
         requires is_offer_v<protocol> && (!ChannelPole<resource_type>)
-              && ReadTransport<Reader, resource_type, LabelWord>
+              && ReadTransport<Reader, resource_type, LabelWord> && ::foundation::core::StoresNoBorrowOutside<Handler>
     constexpr auto branch(Reader reader, Handler handler) && {
         ::foundation::linear::lend_kept(reader);
         return RecordingDoor::branch(std::move(*this), std::move(reader), std::move(handler));
     }
+    template <typename Reader, typename Handler>
+        requires is_offer_v<protocol> && (!ChannelPole<resource_type>)
+                  && ReadTransport<Reader, resource_type, LabelWord>
+                  && (!::foundation::core::StoresNoBorrowOutside<Handler>)
+    void branch(Reader, Handler) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     template <typename Reader, typename Handler>
         requires is_offer_v<protocol> && ChannelPole<resource_type>
