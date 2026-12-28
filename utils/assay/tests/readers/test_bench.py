@@ -36,6 +36,13 @@ def read_cases(expect: testing.Expect) -> None:
         [item.name for item in found] == ["try_push", "try_pop"] and found[0].p50 == 7.0 and found[1].cv == 0.07,
     )
     expect("an output with no marker gives None", bench_reader.reports("try_push: p50=7 ns\n") is None)
+    row = "  try_push         p50=    7.0ns  p90=    8.2ns  p99=   10.5ns  p99.9= 12.01µs  n=1000"
+    windows = "     └─ [clean windows 252 of 256, 5848 us each, 0 judged threads] clean p50=7.0ns clean p99=10.5ns"
+    expect(
+        "each line with the text of a report is a row, and no other line that names a percentile is one",
+        bench_reader.printed_rows(f"{row}\n{windows}\n{row}\ntry_push: p50=7 ns\n") == 2
+        and bench_reader.printed_rows("") == 0,
+    )
     paused = json.dumps([dict(REPORT, pause_ns=2_400_000, thread_delay_ns=0, paused=1), REPORT])
     first, second = bench_reader.reports(f"{bench_reader.MARKER}\n{paused}\n") or (None, None)
     expect(

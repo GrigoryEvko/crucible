@@ -91,15 +91,24 @@ Report
     them is over the bound of the harness (the indirect branches of
     bench/bench_harness.h).  A host with no such counter gives zeros.
 
+Rows
+    The text of a report is one line, and it gives the percentiles in the
+    columns p50, p90 and p99 (print_text() of bench/bench_harness.h).
+    printed_rows() counts these lines, so a command can tell that a program
+    printed rows and gave no report.
+
 `guard selftest tests.readers.test_bench` does a test of the module.
 """
 
 import json
+import re
 from dataclasses import KW_ONLY, dataclass
 
 # The variable of the JSON tail, and the line before the tail (the output).
 JSON_VARIABLE = "CRUCIBLE_BENCH_JSON"
 MARKER = "=== json ==="
+# The columns that only the text of a report holds (the rows).
+ROW = re.compile(r"  p50= *\S+  p90= *\S+  p99=")
 # The fields of a report that the reader keeps, each a number (the report).
 NUMBERS = ("n", "p50", "p99", "max", "cv", "wall_ns", "drift_pct")
 # The optional fields of a report, each a number, and zero when the report does not give it (the report).
@@ -267,6 +276,14 @@ def report_of(value: object) -> Report:
         end_read=texts[END_READ],
         tick=texts[TICK],
     )
+
+
+def printed_rows(output: str) -> int:
+    """Return the count of the lines of an output that hold the text of a report (the rows).
+
+    Complexity: linear in the length of the output.
+    """
+    return sum(ROW.search(line) is not None for line in output.splitlines())
 
 
 def reports(output: str) -> tuple[Report, ...] | None:

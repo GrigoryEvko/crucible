@@ -42,7 +42,9 @@ Record
     reason.  The command writes the record of the run
     (assay.loop.bench_record) and prints its name, with "valid", "usable"
     or "NOT VALID", each reason and each note.  A run with no report never
-    reads as valid: its line says that no number of it is of record.  A form
+    reads as valid: its line says that no number of it is of record.  When
+    the program printed rows and the record holds no report, the last line of
+    the run gives the count of the lost rows.  A form
     --command writes the record of the target "command" with the words of
     the command, and it runs one time.  Its exit is the exit of the command,
     also when the command gives no report.
@@ -2138,19 +2140,24 @@ def announce(where: Placement) -> None:
         )
 
 
-def streamed(command: proc.Command) -> proc.Completed:
-    """Run a command, print each line of its output when it comes, up to the JSON tail, and return its result.
+def streamed(command: proc.Command) -> tuple[proc.Completed, str]:
+    """Run a command, print each line of its output when it comes, up to the JSON tail, and return its result with the
+    text of all its output.
+
+    The result of a streamed command holds only the lines that no loop read, so its own output is empty here.
 
     Raises:
         proc.ToolFailed: If the command cannot start, or if it runs past its limit
     """
     running = proc.start(command)
+    lines: list[str] = []
     is_tail = False
     for line in running:
+        lines.append(line)
         is_tail = is_tail or line.rstrip("\n") == bench_reader.MARKER
         if not is_tail:
             print(line, end="", flush=True)
-    return running.wait()
+    return running.wait(), "".join(lines)
 
 
 def run_placed(
@@ -2196,13 +2203,16 @@ def run_placed(
     with bench_scale.watched_host(read_host) if is_scale else contextlib.nullcontext() as foreign:
         host_before = loop_history.sample_host()
         started = time.monotonic()
-        completed = streamed(command) if is_scale else proc.run(command)
+        if is_scale:
+            completed, text = streamed(command)
+        else:
+            completed = proc.run(command)
+            text = completed.out
         wall_s = time.monotonic() - started
     others_pct = loop_history.others_share(host_before, loop_history.sample_host(), wall_s)
     after = read_steals(where.cores)
     clock_after = clock.read(where.cores) if clock is not None and clock_before is not None else None
     stolen, steal_source = steal_of_run(before, after, clock_before, clock_after)
-    text = completed.out
     marker_at = text.rfind(f"{bench_reader.MARKER}\n")
     if not is_scale:
         print(text if marker_at < 0 else text[:marker_at], end="", flush=True)
@@ -2261,6 +2271,12 @@ def run_placed(
     noted = f"; note: {'; '.join(judgment.notes)}" if judgment.notes else ""
     verdict = record.verdict()
     (log if verdict == "valid" else warn)(f"the run is recorded as {record.run} ({verdict}{noted})")
+    row_count = bench_reader.printed_rows(text)
+    if row_count > 0 and not record.reports:
+        warn(
+            f"no number of {record.run} is of record: the program printed {row_count} rows, and its record holds none "
+            "of them"
+        )
     return record
 
 

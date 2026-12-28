@@ -43,6 +43,8 @@ REPORT: dict[str, float | str] = {
     "wall_ns": 1e8,
     "drift_pct": 0,
 }
+# The text of that report, with the columns of the harness.
+PRINTED_ROW = "  row              p50=   10.0ns  p90=   11.0ns  p99=   12.0ns  max=    20.0ns  n=100"
 
 
 def report(**fields: float | str) -> bench_reader.Report:
@@ -333,11 +335,12 @@ def run_cases(expect: testing.Expect) -> None:
             """Return the threads of this process."""
             return bench_scale.read_threads(own_proc)
 
-        def ran(words: tuple[str, ...], limit_s: float = 60.0, read: bench_scale.HostRead = read_own) -> int:
-            """Run one program as a scale run on one CPU of the planted root."""
+        def ran(
+            words: tuple[str, ...], limit_s: float = 60.0, read: bench_scale.HostRead = read_own
+        ) -> tuple[int, str]:
+            """Run one program as a scale run on one CPU of the planted root, and give its exit and the printed text."""
             request = bench_scale.ScaleRequest(1, (), words, True, bounds=heavy.WindowBounds(5.0, 5.0), limit_s=limit_s)
-            status, _ = testing.captured(lambda: bench.run_scale(root, request, settings, records, read))
-            return status
+            return testing.captured(lambda: bench.run_scale(root, request, settings, records, read))
 
         def newest() -> bench_record.RunRecord:
             """Read the newest record of the case, and remove it."""
@@ -348,7 +351,7 @@ def run_cases(expect: testing.Expect) -> None:
 
         lock = heavy.lock_path(root)
         for exit_status, read in ((0, bench_scale.read_threads), (3, read_own)):
-            status = ran(("python3", "-c", program, str(lock), str(seen), str(exit_status)), read=read)
+            status, _ = ran(("python3", "-c", program, str(lock), str(seen), str(exit_status)), read=read)
             record = newest()
             is_right = status == exit_status if exit_status else record.exit == 0
             expect(
@@ -361,6 +364,26 @@ def run_cases(expect: testing.Expect) -> None:
                 and record.cores[0] in os.sched_getaffinity(0)
                 and not heavy.is_held(lock),
             )
+        tail = f"{bench_reader.MARKER}\n{json.dumps([REPORT])}"
+        # A busy host refuses a run, so these two cases do not read the exit.
+        _, printed = ran(("printf", "%s\n", PRINTED_ROW, tail))
+        record = newest()
+        expect(
+            f"a scale run writes the reports of the JSON tail into its record, and prints the text before the tail "
+            f"only: {record.reports}",
+            [item["name"] for item in record.reports] == ["row"]
+            and f"{PRINTED_ROW}\n" in printed
+            and bench_reader.MARKER not in printed
+            and "holds none of them" not in printed,
+        )
+        _, printed = ran(("printf", "%s\n", PRINTED_ROW, PRINTED_ROW))
+        record = newest()
+        last_line = printed.splitlines()[-1]
+        expect(
+            f"a run that prints rows and gives no report says in its last line that no number is of record: "
+            f"{last_line!r}",
+            record.reports == () and "the program printed 2 rows, and its record holds none of them" in last_line,
+        )
         shown = io.StringIO()
         slow = bench_scale.ScaleRequest(
             1, (), ("sh", "-c", "echo a row; sleep 60"), True, bounds=heavy.WindowBounds(5.0, 5.0), limit_s=2.0
