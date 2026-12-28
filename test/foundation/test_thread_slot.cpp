@@ -200,6 +200,13 @@ struct alignas(64) LineCell {
     ::fixy::FixedArray<std::uint64_t, 8> words{};
 };
 
+// A new cell holds zero bytes, so a cell takes no enumeration that does not name zero.
+enum class StartsAtOne : std::uint8_t {
+    first = 1,
+    second = 2
+};
+static_assert(::foundation::SlotCell<LineCell> && !::foundation::SlotCell<StartsAtOne>);
+
 // The offset of a counter of the tests of the cells, minted at its first use.
 [[nodiscard]] ::foundation::SlotOffset<std::uint64_t> const& counter_offset() noexcept {
     static ::foundation::SlotOffset<std::uint64_t> const offset = ::foundation::mint_slot_offset<std::uint64_t>();

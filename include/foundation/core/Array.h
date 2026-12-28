@@ -3878,8 +3878,8 @@ namespace detail {
 // start_as_array over bytes that the base wrote itself, for an element that
 // does not hold a value for each bit pattern, such as a bool or a pointer.
 // The caller proves that the bytes hold a value of each element: the base
-// stored a T there, or it zeroed the bytes and T{} is zero bytes.  The checks
-// are those of start_as_array below.
+// stored a T there, or it zeroed the bytes and its concept asks that zero bytes
+// are a value of T.  The checks are those of start_as_array below.
 template <ImplicitLifetimeThroughout T, typename Storage>
     requires(!std::is_volatile_v<Storage> && ::foundation::core::ViewElement<element_for_storage_t<Storage, T>>)
 [[nodiscard]] CRUCIBLE_INLINE element_for_storage_t<Storage, T>* start_over_own_bytes_(Storage* storage,

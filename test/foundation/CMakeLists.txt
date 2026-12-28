@@ -2813,6 +2813,9 @@ foundation_neg_compile_test(neg_swiss_table_buffer_proof_slot
 foundation_neg_compile_test(neg_swiss_table_buffer_overaligned_slot
   "template constraint failure for .template<class SlotPtr, class Place>  requires .SwissTableSlot<SlotPtr>. && .StoragePlace<Place>. class foundation::SwissTableBuffer."
   "the expression .alignof \\(SlotPtr\\) <= foundation::swiss_table_group_width \\[with SlotPtr = <unnamed>::WideSlot\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_swiss_table_buffer_slot_names_no_zero
+  "template constraint failure for .template<class SlotPtr, class Place>  requires .SwissTableSlot<SlotPtr>. && .StoragePlace<Place>. class foundation::SwissTableBuffer."
+  "required for the satisfaction of .ZeroBytesAreASlot<SlotPtr>. .with SlotPtr = <unnamed>::Weekday")
 foundation_neg_compile_test(neg_swiss_table_buffer_copied
   "use of deleted function .foundation::SwissTableBuffer<SlotPtr, Place>::SwissTableBuffer\\(const foundation::SwissTableBuffer<SlotPtr, Place>&\\) \\[with SlotPtr = const int\\*; Place = foundation::core::Alloc\\]."
   "SwissTableBuffer is move-only")

@@ -10,7 +10,7 @@
 // slot.  A new buffer holds the empty marker in each control byte and zero
 // bytes in each slot before ctrl() and slots() lend them, so a table reads
 // each slot as empty, and no read gives the bytes of an earlier owner of the
-// storage.
+// storage.  Zero bytes are a value of the slot type (ZeroBytesAreASlot).
 
 #include <foundation/AlignedBytes.h>
 #include <foundation/Lifetime.h>
@@ -19,11 +19,14 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/Scalar.h>
 #include <foundation/core/Storage.h>
+#include <foundation/reflect/ZeroImage.h>
 
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <meta>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -42,8 +45,16 @@ inline constexpr std::size_t swiss_table_max_capacity = std::size_t{1} << 30;
 // slot, and a new buffer fills each control byte with this marker.
 inline constexpr std::int8_t swiss_table_empty_control = std::int8_t{-128};
 
+// True when an object of zero bytes is a value of the slot: each bit pattern is a
+// value, or T{} is zero in each scalar part and each closed enumeration names zero.
 template <typename SlotPtr>
-concept SwissTableSlot = alignof(SlotPtr) <= swiss_table_group_width && lifetime::ImplicitLifetimeThroughout<SlotPtr>;
+concept ZeroBytesAreASlot = core::BitValid<SlotPtr>
+                         || ((std::is_scalar_v<SlotPtr> || ::foundation::reflect::ZeroImage<SlotPtr>)
+                             && core::detail::names_zero_throughout_at(^^SlotPtr));
+
+template <typename SlotPtr>
+concept SwissTableSlot = alignof(SlotPtr) <= swiss_table_group_width
+                      && lifetime::ImplicitLifetimeThroughout<SlotPtr> && ZeroBytesAreASlot<SlotPtr>;
 
 // True for zero, which is the empty table, and for a power of two in
 // [group width, max capacity].

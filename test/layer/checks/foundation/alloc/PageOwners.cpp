@@ -22,6 +22,11 @@ struct PaddedRow final {
 struct SevenRow final {
     std::uint64_t count = 7;
 };
+// T{} has zero bytes here, and no enumerator has the value zero.
+enum class StartsAtOne : std::uint8_t {
+    first = 1,
+    second = 2
+};
 
 // An object with a destructor, which the release of the pages would not run.
 struct EndsWithAReport final {
@@ -51,7 +56,8 @@ static_assert(!std::is_copy_constructible_v<PageBox<page_owners_check::ZeroRow>>
 static_assert(PageObject<page_owners_check::ZeroRow> && !PageObject<page_owners_check::EndsWithAReport>);
 
 // The zero mint starts each element over zero bytes, so it takes only a row
-// whose T{} has a zero in each byte.
+// whose T{} has a zero in each byte, and whose enumerations name zero.
+static_assert(!CanMintZeroPageArray<page_owners_check::StartsAtOne, 64>);
 static_assert(CanMintZeroPageArray<page_owners_check::ZeroRow, 64>);
 static_assert(!CanMintZeroPageArray<page_owners_check::PaddedRow, 64>);
 static_assert(!CanMintZeroPageArray<page_owners_check::SevenRow, 64>);

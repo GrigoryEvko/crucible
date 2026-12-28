@@ -85,11 +85,13 @@
 #include <foundation/core/Index.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/Scalar.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/PageSource.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <meta>
 #include <new>
 #include <type_traits>
 
@@ -106,9 +108,10 @@ template <class T, std::size_t N>
 concept PageArrayShape = PageObject<T> && core::IndexCount<N> && core::ViewExtent<T, N>;
 
 // The arguments of mint_zero_page_array: the value-initialized element has
-// a zero in each byte.
+// a zero in each byte, and each closed enumeration in it names zero.
 template <class T, std::size_t N>
-concept CanMintZeroPageArray = PageArrayShape<T, N> && ::foundation::lifetime::ValueInitIsZeroBytes<T>;
+concept CanMintZeroPageArray = PageArrayShape<T, N> && ::foundation::lifetime::ValueInitIsZeroBytes<T>
+                            && core::detail::names_zero_throughout_at(^^T);
 
 // The arguments of mint_page_box: a build that gives the T with no throw and
 // with no argument.  The result is a T, so the mint builds the object from it

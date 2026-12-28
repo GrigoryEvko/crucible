@@ -73,9 +73,11 @@
 #include <foundation/Transfer.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/Scalar.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <meta>
 #include <type_traits>
 
 namespace foundation {
@@ -97,10 +99,11 @@ class SlotCellDoor;
 
 // A type of a cell of the blocks: its lifetime starts over the zero bytes of a
 // free run with the value T{} (the zero bytes), and it fits one word of the
-// map.
+// map.  Each closed enumeration in it names zero, so the zero bytes are a value.
 template <class T>
-concept SlotCell = ::foundation::lifetime::ValueInitIsZeroBytes<T> && !std::is_const_v<T> && !std::is_volatile_v<T>
-                && sizeof(T) <= kMaxSlotCellBytes && alignof(T) <= kMaxSlotCellAlign;
+concept SlotCell = ::foundation::lifetime::ValueInitIsZeroBytes<T> && core::detail::names_zero_throughout_at(^^T)
+                && !std::is_const_v<T> && !std::is_volatile_v<T> && sizeof(T) <= kMaxSlotCellBytes
+                && alignof(T) <= kMaxSlotCellAlign;
 
 // The offset of one cell of T in each block.  Only mint_slot_offset makes
 // one.  It is pinned: no copy of it outlives release_slot_offset.

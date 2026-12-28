@@ -17,6 +17,30 @@ static_assert(std::is_nothrow_move_assignable_v<SwissTableBuffer<void*>>);
 static_assert(SwissTableSlot<const int*> && SwissTableSlot<std::uint64_t>);
 static_assert(!SwissTableSlot<HoldsProof>, "a slot type whose subobject cannot start its lifetime is refused");
 static_assert(!SwissTableSlot<int&>, "no lifetime start binds a reference slot");
+
+// A new buffer lends slots of zero bytes, so zero bytes are a value of the slot.
+enum class NamesZero : std::uint8_t {
+    empty,
+    full
+};
+enum class StartsAtOne : std::uint8_t {
+    first = 1,
+    second = 2
+};
+struct NamedSlot {
+    char const* name = nullptr;
+    NamesZero state = NamesZero::empty;
+};
+struct FullSlot {
+    char const* name = nullptr;
+    NamesZero state = NamesZero::full;
+};
+struct KindSlot {
+    std::uint8_t row = 0;
+    StartsAtOne kind{};
+};
+static_assert(SwissTableSlot<bool> && SwissTableSlot<NamesZero> && SwissTableSlot<NamedSlot>);
+static_assert(!SwissTableSlot<StartsAtOne> && !SwissTableSlot<FullSlot> && !SwissTableSlot<KindSlot>);
 static_assert(is_swiss_table_capacity(0) && is_swiss_table_capacity(16) && is_swiss_table_capacity(1024));
 static_assert(!is_swiss_table_capacity(8) && !is_swiss_table_capacity(24) && !is_swiss_table_capacity(1)
               && !is_swiss_table_capacity(swiss_table_max_capacity * 2));
