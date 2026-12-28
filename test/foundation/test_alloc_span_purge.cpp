@@ -446,8 +446,9 @@ struct TakerSpans final {
     [[nodiscard]] constexpr std::size_t takes() const noexcept { return kTakers * (rounds / 2) * (most + 1); }
 };
 // Spans of more than one step, and spans of which a step holds sixteen.  The time of a take grows with
-// the bytes of a span, mostly in a build with a sanitizer, so the large ones have fewer rounds.
-constexpr TakerSpans kLargeSpans{.bytes = 2 * kStepBytes, .most = 2, .rounds = 38};
+// the bytes of a span, mostly in a build with a sanitizer, so the large ones have fewer rounds.  A large
+// request has one unit more than a step.  Its span has the next class, so two steps give it back.
+constexpr TakerSpans kLargeSpans{.bytes = kStepBytes + kUnitBytes, .most = 2, .rounds = 38};
 constexpr TakerSpans kSmallSpans{.bytes = kStepBytes / 16, .most = 8, .rounds = 300};
 
 // Takes spans, reads the first byte of each unit as zero, writes a stamp there, and reads it
@@ -515,17 +516,23 @@ void require_each_span_purged(TestRunnerCtx const& test, alloc::SpanSource& sour
     CRUCIBLE_TEST_ASSERT(test, counts_of(source, spans.bytes) == StackCounts{.purged = counts.built_records});
 }
 
+// The case runs in a child.  ThreadSanitizer keeps two bytes of its own for each byte that a take cleared,
+// also after the purge of the span, and only the end of the process gives them back.
 void takes_and_gives_meet_the_purger(TestRunnerCtx const& test, TakerSpans const& spans) {
-    core::Immortal<alloc::SpanSource> held_source{};
-    auto const shared_source = held_source.fill(fresh_registry());
-    takers_left.store_release(kTakers);
-    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
-    ::fixy::thread::run_joined_raw_probe(
-        bg, test, "four threads and a purger share the stacks of one source on purpose",
-        ::fixy::thread::ThreadOptions{}, Taker{shared_source, spans, 1}, Taker{shared_source, spans, 2},
-        Taker{shared_source, spans, 3}, Taker{shared_source, spans, 4}, Purger{shared_source})
-        .expect("the host starts the threads of the case");
-    require_each_span_purged(test, *held_source.get(), spans);
+    auto const body = [&test, &spans] noexcept {
+        core::Immortal<alloc::SpanSource> held_source{};
+        auto const shared_source = held_source.fill(fresh_registry());
+        takers_left.store_release(kTakers);
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        ::fixy::thread::run_joined_raw_probe(
+            bg, test, "four threads and a purger share the stacks of one source on purpose",
+            ::fixy::thread::ThreadOptions{}, Taker{shared_source, spans, 1}, Taker{shared_source, spans, 2},
+            Taker{shared_source, spans, 3}, Taker{shared_source, spans, 4}, Purger{shared_source})
+            .expect("the host starts the threads of the case");
+        require_each_span_purged(test, *held_source.get(), spans);
+    };
+    require_clean_exit(
+        test, fp::wait(fp::spawn_child(test, body).expect("the test starts a child")).expect("the child ends"));
     pass(test, "  takes_and_gives_meet_the_purger: PASSED\n");
 }
 
@@ -537,6 +544,9 @@ constexpr bool kIsUnderEmulator = CRUCIBLE_TEST_UNDER_EMULATOR != 0;
 
 int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
+    // The cases with threads come first, so their children start with no memory of the other cases.
+    takes_and_gives_meet_the_purger(test, kLargeSpans);
+    takes_and_gives_meet_the_purger(test, kSmallSpans);
     idle_span_loses_its_pages_after_two_flips(test);
     used_span_keeps_its_pages(test);
     long_span_goes_back_in_parts(test);
@@ -549,8 +559,6 @@ int main() {
         refused_take_finds_the_aged_spans(test);
         refused_map_of_the_heads_moves_no_span(test);
     }
-    takes_and_gives_meet_the_purger(test, kLargeSpans);
-    takes_and_gives_meet_the_purger(test, kSmallSpans);
     pass(test, "test_alloc_span_purge: PASSED\n");
     return 0;
 }
