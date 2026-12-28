@@ -187,7 +187,7 @@ rule alloc-work
 - | work.give-instructions | 36 | pair-zeroed/1MiB/1MiB/1t | the measure of the landing gate
 - | work.give-instructions | 178 | pair-zeroed/4MiB/4MiB/1t | the measure of the landing gate
 - | work.give-instructions | 36 | pair-zeroed/64B/64B/1t | the measure of the landing gate
-- | work.give-instructions | 321 | pair/1073741825B/1073741825B/1t | the measure of the landing gate
+- | work.give-instructions | 311 | pair/1073741825B/1073741825B/1t | the measure of the landing gate
 - | work.give-instructions | 179 | pair/1GiB/1GiB/1t | the measure of the landing gate
 - | work.give-instructions | 36 | pair/1KiB/1KiB/1t | the measure of the landing gate
 - | work.give-instructions | 36 | pair/1MiB/1MiB/1t | the measure of the landing gate
@@ -259,7 +259,7 @@ rule alloc-work
 - | work.round-instructions | 102.24 | fresh/48B/12MiB/1t | the measure of the landing gate
 - | work.round-instructions | 774.89 | fresh/48KiB/65520KiB/1t | the measure of the landing gate
 - | work.round-instructions | 527.19 | fresh/4KiB/64MiB/1t | the measure of the landing gate
-- | work.round-instructions | 1270.94 | fresh/4MiB/64MiB/1t | the measure of the landing gate
+- | work.round-instructions | 1259.63 | fresh/4MiB/64MiB/1t | the measure of the landing gate
 - | work.round-instructions | 147.24 | fresh/512B/64MiB/1t | the measure of the landing gate
 - | work.round-instructions | 2563.69 | fresh/512KiB/64MiB/1t | the measure of the landing gate
 - | work.round-instructions | 787.42 | fresh/56KiB/65520KiB/1t | the measure of the landing gate
@@ -287,8 +287,8 @@ rule alloc-work
 - | work.round-instructions | 57455.34 | pair-zeroed/1MiB/1MiB/1t | the measure of the landing gate
 - | work.round-instructions | 229805.48 | pair-zeroed/4MiB/4MiB/1t | the measure of the landing gate
 - | work.round-instructions | 95.81 | pair-zeroed/64B/64B/1t | the measure of the landing gate
-- | work.round-instructions | 1493.33 | pair/1073741825B/1073741825B/1t | the measure of the landing gate
-- | work.round-instructions | 796.75 | pair/1GiB/1GiB/1t | the measure of the landing gate
+- | work.round-instructions | 1470.67 | pair/1073741825B/1073741825B/1t | the measure of the landing gate
+- | work.round-instructions | 791.75 | pair/1GiB/1GiB/1t | the measure of the landing gate
 - | work.round-instructions | 64.55 | pair/1KiB/1KiB/1t | the measure of the landing gate
 - | work.round-instructions | 65.25 | pair/1MiB/1MiB/1t | the measure of the landing gate
 - | work.round-instructions | 509.66 | pair/2097153B/2097153B/1t | the measure of the landing gate
@@ -298,9 +298,9 @@ rule alloc-work
 - | work.round-instructions | 688.16 | phase/16KiB/256MiB/1t | the measure of the landing gate
 - | work.round-instructions | 200.52 | phase/1KiB/256MiB/1t | the measure of the landing gate
 - | work.round-instructions | 877.45 | phase/256KiB/256MiB/1t | the measure of the landing gate
-- | work.round-instructions | 692.66 | phase/4MiB/256MiB/1t | the measure of the landing gate
+- | work.round-instructions | 690.09 | phase/4MiB/256MiB/1t | the measure of the landing gate
 - | work.round-instructions | 101.68 | phase/64B/16MiB/1t | the measure of the landing gate
-- | work.round-instructions | 732 | phase/64MiB/256MiB/1t | the measure of the landing gate
+- | work.round-instructions | 727.44 | phase/64MiB/256MiB/1t | the measure of the landing gate
 - | work.round-instructions | 533.48 | rolling/16MiB/256MiB/1t | the measure of the landing gate
 - | work.round-instructions | 169.92 | rolling/1MiB/256MiB/1t | the measure of the landing gate
 - | work.round-instructions | 309.73 | rolling/64KiB/256MiB/1t | the measure of the landing gate
@@ -312,7 +312,7 @@ rule alloc-work
 - | work.round-instructions | 241.31 | survivors/64KiB/256MiB/1t | the measure of the landing gate
 - | work.round-instructions | 688.25 | three-sizes/16KiB/256MiB/1t | the measure of the landing gate
 - | work.round-instructions | 1888.92 | three-sizes/1MiB/256MiB/1t | the measure of the landing gate
-- | work.round-instructions | 696.86 | three-sizes/8MiB/256MiB/1t | the measure of the landing gate
+- | work.round-instructions | 693.49 | three-sizes/8MiB/256MiB/1t | the measure of the landing gate
 - | work.system-calls | 43 | arena/4KiB/256MiB/1t | the measure of the landing gate
 - | work.system-calls | 37 | doubling/4KiB/192MiB/1t | the measure of the landing gate
 - | work.system-calls | 0 | fresh/10KiB/65530KiB/1t | the measure of the landing gate
@@ -461,7 +461,7 @@ rule alloc-work
 - | work.take-instructions | 1323 | fresh/448KiB/65408KiB/1t | the measure of the landing gate
 - | work.take-instructions | 28 | fresh/48B/12MiB/1t | the measure of the landing gate
 - | work.take-instructions | 333 | fresh/48KiB/65520KiB/1t | the measure of the landing gate
-- | work.take-instructions | 1055 | fresh/4MiB/64MiB/1t | the measure of the landing gate
+- | work.take-instructions | 1045 | fresh/4MiB/64MiB/1t | the measure of the landing gate
 - | work.take-instructions | 28 | fresh/512B/64MiB/1t | the measure of the landing gate
 - | work.take-instructions | 934 | fresh/512KiB/64MiB/1t | the measure of the landing gate
 - | work.take-instructions | 333 | fresh/56KiB/65520KiB/1t | the measure of the landing gate
@@ -489,7 +489,7 @@ rule alloc-work
 - | work.take-instructions | 57418 | pair-zeroed/1MiB/1MiB/1t | the measure of the landing gate
 - | work.take-instructions | 229850 | pair-zeroed/4MiB/4MiB/1t | the measure of the landing gate
 - | work.take-instructions | 59 | pair-zeroed/64B/64B/1t | the measure of the landing gate
-- | work.take-instructions | 1018 | pair/1073741825B/1073741825B/1t | the measure of the landing gate
+- | work.take-instructions | 1002 | pair/1073741825B/1073741825B/1t | the measure of the landing gate
 - | work.take-instructions | 306 | pair/1GiB/1GiB/1t | the measure of the landing gate
 - | work.take-instructions | 28 | pair/1KiB/1KiB/1t | the measure of the landing gate
 - | work.take-instructions | 28 | pair/1MiB/1MiB/1t | the measure of the landing gate

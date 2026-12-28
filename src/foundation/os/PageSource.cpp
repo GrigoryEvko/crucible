@@ -39,9 +39,12 @@ namespace foundation::os {
 namespace detail {
 
 struct PageSourceDoor {
+    // The reservation of bytes at first, in a map that still holds the edges.
     [[nodiscard]] static Reservation build(std::uint8_t* first, std::size_t bytes, std::size_t page_bytes,
-                                           ReserveAlignment alignment, ReserveAccess access) noexcept {
-        return Reservation{first, bytes, page_bytes, alignment, access};
+                                           MapEdges edges, ReserveAlignment alignment, ReserveAccess access) noexcept {
+        Reservation reservation{first, bytes, page_bytes, alignment, access};
+        reservation.edges_ = edges;
+        return reservation;
     }
 
     [[nodiscard]] static CommittedRange committed(ReservedRange const& range) noexcept { return CommittedRange{range}; }
@@ -221,47 +224,65 @@ enum class CommitCount : std::uint8_t {
                 bytes, static_cast<std::uint16_t>(error));
 }
 
-// The same unmap for an owner that can keep no range, so a refusal ends the
-// process.
-void unmap_or_end(std::uint8_t* first, std::size_t bytes) noexcept {
-    core::Result<core::Unit, Errno> const unmapped = unmap_mapped(first, bytes);
-    if (unmapped.is_err()) [[unlikely]] {
-        die_refused_unmap(bytes, unmapped.err().value_or(Errno::einval));
-    }
+// The pages of an edge that stay after a refused unmap, which is each page of it while the
+// process has its most mappings.  Each other refusal ends the process.
+[[nodiscard]] CRUCIBLE_COLD std::uint16_t keep_edge(std::size_t bytes, std::size_t page_bytes, Errno refused) noexcept {
+    if (refused != Errno::enomem) die_refused_unmap(bytes, refused);
+    return core::saturating_narrow<std::uint16_t>(bytes / page_bytes);
 }
 
-// The first byte of a map of bytes at the start of the rule, with the
-// protection: one map of the bytes and the period less one page, and an unmap
-// of the head and of the tail outside the bytes.  A map of the kernel starts at
-// a page, so the map holds exactly one start of the rule, and a period of one
-// page takes no more bytes.
-[[nodiscard]] core::Result<std::uint8_t*, Errno> map_at(std::size_t bytes, StartRule start, std::size_t page_bytes,
-                                                        int protection, CommitCount count) noexcept {
-    std::size_t const slack = start.period - page_bytes;
-    std::size_t total = 0;
-    if (__builtin_add_overflow(bytes, slack, &total)) return core::err(Errno::enomem);
-    CRUCIBLE_TRY(mapped, map_with(total, protection, count));
-    std::size_t const head = (start.offset - word_of(mapped)) & (start.period - 1);
-    std::size_t const tail = slack - head;
-    if (head != 0) unmap_or_end(mapped, head);
-    if (tail != 0) unmap_or_end(mapped + head + bytes, tail);
-    return mapped + head;
+// Unmaps an edge of a map, and gives the pages of it that stay mapped.
+[[nodiscard]] std::uint16_t unmap_edge(std::uint8_t* first, std::size_t bytes, std::size_t page_bytes) noexcept {
+    if (bytes == 0) return 0;
+    core::Result<core::Unit, Errno> const unmapped = unmap_mapped(first, bytes);
+    if (unmapped.is_ok()) [[likely]] {
+        return 0;
+    }
+    return keep_edge(bytes, page_bytes, unmapped.err().value_or(Errno::einval));
 }
 
 }  // namespace
 
+core::Result<core::Unit, Errno> Reservation::give_edges_back_() noexcept {
+    std::size_t const head = edges_.head_pages * page_bytes_;
+    edges_.head_pages = unmap_edge(first_ - head, head, page_bytes_);
+    edges_.tail_pages = unmap_edge(first_ + bytes_, edges_.tail_pages * page_bytes_, page_bytes_);
+    if (edges_.is_empty()) return core::Unit{};
+    return core::err(Errno::enomem);
+}
+
+core::Result<core::Unit, Errno> Reservation::unmap_whole_() const noexcept {
+    std::uint8_t* first = first_;
+    std::size_t bytes = bytes_;
+    if (!edges_.is_empty()) [[unlikely]] {
+        std::size_t const head = edges_.head_pages * page_bytes_;
+        first -= head;
+        bytes += head + edges_.tail_pages * page_bytes_;
+    }
+    return unmap_mapped(first, bytes);
+}
+
 namespace {
 
 // A reservation of bytes at the alignment, mapped with the access and the
-// count.
+// count: one map of the bytes and the period of the rule less one page, whose edges
+// then go back.  A map of the kernel starts at a page, so the map holds exactly one
+// start of the rule, and a period of one page takes no more bytes.  An edge whose unmap
+// the kernel refuses stays with the reservation (the refused unmaps).
 [[nodiscard]] core::Result<Reservation, Errno> reserve_with(ByteCount bytes, ReserveAlignment alignment,
                                                             ReserveAccess access, CommitCount count) noexcept {
     if (bytes.raw() == 0) return core::err(Errno::einval);
     std::size_t const page_bytes = read_page_bytes();
     CRUCIBLE_TRY(size, whole_pages(bytes.raw(), page_bytes).ok_or(Errno::enomem));
     int const protection = access == ReserveAccess::read_write ? kProtectReadWrite : kProtectNone;
-    CRUCIBLE_TRY(first, map_at(size, start_rule_of(alignment, size, page_bytes), page_bytes, protection, count));
-    return detail::PageSourceDoor::build(first, size, page_bytes, alignment, access);
+    StartRule const start = start_rule_of(alignment, size, page_bytes);
+    std::size_t const slack = start.period - page_bytes;
+    CRUCIBLE_TRY(total, core::checked_add(size, slack).ok_or(Errno::enomem));
+    CRUCIBLE_TRY(mapped, map_with(total, protection, count));
+    std::size_t const head = (start.offset - word_of(mapped)) & (start.period - 1);
+    detail::MapEdges const edges{.head_pages = unmap_edge(mapped, head, page_bytes),
+                                 .tail_pages = unmap_edge(mapped + head + size, slack - head, page_bytes)};
+    return detail::PageSourceDoor::build(mapped + head, size, page_bytes, edges, alignment, access);
 }
 
 }  // namespace
@@ -333,14 +354,16 @@ core::Result<core::Unit, Errno> sleep_for(RefusalSleepKey /*key*/, Nanoseconds d
                                Word{static_cast<void const*>(&request)}, Word{}));
 }
 
-Reservation::~Reservation() {
-    if (first_ == nullptr) return;
-    unmap_or_end(first_, bytes_);
+void Reservation::end_() noexcept {
+    core::Result<core::Unit, Errno> const unmapped = unmap_whole_();
+    if (unmapped.is_err()) [[unlikely]] {
+        die_refused_unmap(bytes_, unmapped.err().value_or(Errno::einval));
+    }
 }
 
 core::Result<core::Unit, Errno> Reservation::try_unmap() noexcept {
     if (first_ == nullptr) return core::Unit{};
-    CRUCIBLE_TRY(unmapped, unmap_mapped(first_, bytes_));
+    CRUCIBLE_TRY(unmapped, unmap_whole_());
     static_cast<void>(unmapped);
     first_ = nullptr;
     bytes_ = 0;
@@ -695,6 +718,8 @@ core::Result<NumaNodeId, Errno> Reservation::node_of_first_page(CommittedRange c
 }
 
 core::Result<core::Unit, Errno> Reservation::grow(ByteCount bytes) noexcept {
+    // A reservation that holds no range has no edge, whatever its count tells.
+    if (first_ == nullptr) return core::err(Errno::einval);
     CRUCIBLE_TRY(size, whole_pages(bytes.raw(), page_bytes_).ok_or(Errno::enomem));
     if (size < bytes_) return core::err(Errno::einval);
     if (size == bytes_) return core::Unit{};
@@ -704,31 +729,35 @@ core::Result<core::Unit, Errno> Reservation::grow(ByteCount bytes) noexcept {
         bytes_ = size;
         return core::Unit{};
     }
+    // The move takes the range and no edge of it, so the edges go back first.
+    CRUCIBLE_TRY(trimmed, give_edges_back_());
+    static_cast<void>(trimmed);
     // A move of the kernel keeps only the alignment of a page.  So the door
     // maps an aligned place of the new size, and the move replaces that place
-    // with the map of the reservation, which keeps its own count.
-    CRUCIBLE_TRY(place, map_at(size, start_rule_of(alignment_, size, page_bytes_), page_bytes_, kProtectNone,
-                               CommitCount::none));
+    // with the map of the reservation, which keeps its own count.  The place goes
+    // back at each return before the move.
+    CRUCIBLE_TRY(place, reserve(ByteCount{size}, alignment_));
+    // A process with no mapping left for an edge has none left for the move.
+    if (!place.edges_.is_empty()) return core::err(Errno::enomem);
     // The mark needs one page with access.  No huge page fits in it, so its
     // write takes one page of the base size.
-    core::Result<core::Unit, Errno> const opened =
-        unit_of(raw_syscall(key_of<Syscall::mprotect>(), place, page_bytes_, kProtectReadWrite));
-    if (opened.is_err()) [[unlikely]] {
-        unmap_or_end(place, size);
-        return opened;
-    }
-    PlaceMark const mark{*this, word_of(place)};
+    CRUCIBLE_TRY(opened,
+                 unit_of(raw_syscall(key_of<Syscall::mprotect>(), place.first_, page_bytes_, kProtectReadWrite)));
+    static_cast<void>(opened);
+    PlaceMark const mark{*this, word_of(place.first_)};
     mark.write();
-    core::Result<std::uint64_t, Errno> moved =
-        result_of(raw_syscall(key_of<Syscall::mremap>(), first_, bytes_, size, kRemapMayMove | kRemapFixed, place));
+    core::Result<std::uint64_t, Errno> moved = result_of(
+        raw_syscall(key_of<Syscall::mremap>(), first_, bytes_, size, kRemapMayMove | kRemapFixed, place.first_));
     if (moved.is_err()) [[unlikely]] {
         // A refused move leaves the reservation as it was.  The kernel can have
         // ended the map of the place, and another thread can have a map there
         // since.  So the door unmaps only a place that holds its mark.
-        if (mark.is_there()) unmap_or_end(place, size);
+        if (!mark.is_there()) place.first_ = nullptr;
         return core::err(moved.err().value_or(Errno::enomem));
     }
-    first_ = place;
+    // The map at the place belongs to this reservation now.
+    first_ = place.first_;
+    place.first_ = nullptr;
     bytes_ = size;
     return core::Unit{};
 }

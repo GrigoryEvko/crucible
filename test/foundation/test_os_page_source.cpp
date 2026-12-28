@@ -24,7 +24,9 @@
 // byte.  It unmaps the new place when the place kept its map, and it leaves a map
 // that another thread put there.  A refused unmap keeps the range and each byte of
 // a reservation whose owner asked for it, and it ends the process at the end of a
-// reservation.  The question for a commit keeps no map.
+// reservation.  An edge of a map whose unmap the kernel refuses goes back with its
+// range, and ten thousand such maps in a row leave no address space behind.  The
+// question for a commit keeps no map.
 //
 // The ranges of one call: a decommit of many ranges makes one call, also with a
 // lock on a part of a range.  A process that refuses the call takes one call for
@@ -55,6 +57,7 @@
 #include <fixy/os/Pages.h>
 #include <fixy/os/Process.h>
 #include <fixy/os/SpanCensus.h>
+#include <fixy/os/ThreadTasks.h>
 #include <foundation/Quarantine.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Auxiliary.h>
@@ -1198,22 +1201,141 @@ void test_old_name_of_a_reservation_holds_no_range(::fixy::TestRunnerCtx const& 
     ::fixy::check::pass(test, "the old name of a moved reservation has no range, and an old range ends the process\n");
 }
 
-// The resident pages of the process: the second field of /proc/self/statm.
-[[nodiscard]] std::uint64_t resident_pages(::fixy::TestRunnerCtx const& test) noexcept {
+// A count of /proc/self/statm, by its place in the line.
+enum class PageCount : std::uint8_t {
+    // The pages of the address space that the process mapped.
+    mapped = 0,
+    // The pages with a frame.
+    resident = 1,
+};
+
+// The pages of the process of the count.
+[[nodiscard]] std::uint64_t count_pages(::fixy::TestRunnerCtx const& test, PageCount count) noexcept {
     ::foundation::core::FixedText<256> text{};
     CRUCIBLE_TEST_ASSERT(test, os::read_file(test.cap().io, test.cap().block, "/proc/self/statm", text).is_ok());
-    std::uint64_t resident = 0;
+    std::uint64_t pages = 0;
     std::uint32_t field = 0;
     for (char const character : text.view()) {
         if (character == ' ') {
             ++field;
             continue;
         }
-        if (field == 1 && character >= '0' && character <= '9') {
-            resident = resident * 10 + static_cast<std::uint64_t>(character - '0');
+        if (field == static_cast<std::uint32_t>(count) && character >= '0' && character <= '9') {
+            pages = pages * 10 + static_cast<std::uint64_t>(character - '0');
         }
     }
-    return resident;
+    return pages;
+}
+
+// A process with its most mappings refuses the unmap of an edge.  The filter gives enomem to each unmap
+// from 16 MiB up to 32 MiB.  The two edges of a map at a place of a span have a period of 32 MiB less one
+// page together, so the larger one meets the filter.  Each range of the cases below is larger than a
+// period.  An unmap of a signal stack or of a sanitizer is smaller, so the kernel still takes it.
+constexpr std::uint32_t kLargerEdge = std::uint32_t{16} << 20;
+constexpr ::crucible::test::FilteredCall kRefusedEdges{.call = ::crucible::test::FilteredSyscall::munmap,
+                                                       .argument = ::crucible::test::CallArgument::second,
+                                                       .mask = 0xFF000000,
+                                                       .value = kLargerEdge,
+                                                       .error = ::fixy::some(os::Errno::enomem)};
+constexpr ByteCount kEdgedRange{64 * kMebibyte};
+constexpr ByteCount kGrown{128 * kMebibyte};
+
+// The edges stay mapped, and no range of the reservation reaches them.  A grow needs a place with no
+// edge, so it is refused and keeps each byte.  The end of the reservation unmaps the edges too, also
+// after a move of the object.
+void test_refused_edges_stay_with_the_range(::fixy::TestRunnerCtx const& test) {
+    auto const body = [test]() noexcept {
+        std::uint64_t const page = host_page_bytes();
+        os::Reservation trimmed = reserve_or_end(kEdgedRange, os::ReserveAlignment::span_place);
+        os::CommittedRange const trimmed_range = commit_whole(trimmed);
+        write_each_page(trimmed.bytes_of(trimmed_range), 0x35);
+        if (!::crucible::test::filter_call(kRefusedEdges)) return false;
+        std::uint64_t const before = count_pages(test, PageCount::mapped);
+        {
+            os::Reservation edged = reserve_or_end(kEdgedRange, os::ReserveAlignment::span_place);
+            std::uint64_t const taken = (count_pages(test, PageCount::mapped) - before) * page;
+            CRUCIBLE_TEST_ASSERT(test, taken >= kEdgedRange.raw() + kLargerEdge);
+            CRUCIBLE_TEST_ASSERT(test, edged.size() == kEdgedRange);
+            CRUCIBLE_TEST_ASSERT(test, edged.address_of(edged.whole()) % ::foundation::core::kHugePageBytes.raw() == 0);
+            CRUCIBLE_TEST_ASSERT(test, edged.range(start_at(kEdgedRange.raw()), ByteCount{page}).is_none());
+            os::CommittedRange const committed = commit_whole(edged);
+            write_each_page(edged.bytes_of(committed), 0x36);
+            // The first grow meets the edges of the reservation, and the second one those of its new place.
+            CRUCIBLE_TEST_ASSERT(test, edged.grow(kGrown).err() == ::fixy::some(os::Errno::enomem));
+            CRUCIBLE_TEST_ASSERT(test, trimmed.grow(kGrown).err() == ::fixy::some(os::Errno::enomem));
+            CRUCIBLE_TEST_ASSERT(test, holds_each_page(edged.bytes_of(committed), 0x36));
+            CRUCIBLE_TEST_ASSERT(test, holds_each_page(trimmed.bytes_of(trimmed_range), 0x35));
+            os::Reservation const target{std::move(edged)};
+            CRUCIBLE_TEST_ASSERT(test, target.size() == kEdgedRange);
+        }
+        std::uint64_t const after = count_pages(test, PageCount::mapped);
+        CRUCIBLE_TEST_ASSERT(test, after < before + ::foundation::core::kHugePageBytes.raw() / page);
+        return true;
+    };
+    CRUCIBLE_LET_ELSE(report, report_of_filtered_child(test, body), );
+    ::crucible::test::require_clean_exit(test, report);
+    ::fixy::check::pass(test, "an edge that the kernel keeps goes back with the range\n");
+}
+
+// A thread at the limit makes a reservation, and its larger edge stays.  The thread of the case has no
+// filter.  So its grow gives the edge back before the move, and the end leaves no part of the first map
+// behind.  A reservation that gave its range back has no edge, and its grow is refused.
+void test_grow_gives_the_kept_edges_back(::fixy::TestRunnerCtx const& test) {
+    auto const body = [test]() noexcept {
+        ::fixy::Option<os::Reservation> held{};
+        ::fixy::Option<os::Reservation> ended{};
+        bool is_filtered = false;
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        ::fixy::thread::run_joined_raw_probe(
+            bg, test, "a thread with a filter of its unmaps makes the reservations of the case",
+            ::fixy::thread::ThreadOptions{},
+            [&held, &ended, &is_filtered] noexcept {
+                is_filtered = ::crucible::test::filter_call(kRefusedEdges);
+                if (!is_filtered) return;
+                held.fill(reserve_or_end(kEdgedRange, os::ReserveAlignment::span_place));
+                ended.fill(reserve_or_end(kEdgedRange, os::ReserveAlignment::span_place));
+            })
+            .expect("the host starts the thread of the case");
+        if (!is_filtered) return false;
+        os::Reservation emptied = std::move(ended).expect("the thread made two reservations");
+        CRUCIBLE_TEST_ASSERT(test, emptied.try_unmap().is_ok() && emptied.grow(kGrown).is_err());
+        std::uint64_t const page = host_page_bytes();
+        std::uint64_t const before = count_pages(test, PageCount::mapped);
+        {
+            os::Reservation grown = std::move(held).expect("the thread made two reservations");
+            write_each_page(grown.bytes_of(commit_whole(grown)), 0x37);
+            CRUCIBLE_TEST_ASSERT(test, grown.grow(kGrown).is_ok());
+            ::fixy::View<std::uint8_t> const bytes = grown.bytes_of(commit_whole(grown));
+            ::fixy::View<std::uint8_t> const old = bytes.window(0, kEdgedRange.raw()).expect("the first half");
+            CRUCIBLE_TEST_ASSERT(test, holds_each_page(old, 0x37));
+        }
+        std::uint64_t const given = (before - count_pages(test, PageCount::mapped)) * page;
+        CRUCIBLE_TEST_ASSERT(test, given >= kEdgedRange.raw() + kLargerEdge);
+        return true;
+    };
+    CRUCIBLE_LET_ELSE(report, report_of_filtered_child(test, body), );
+    ::crucible::test::require_clean_exit(test, report);
+    ::fixy::check::pass(test, "a grow gives the kept edges back before its move\n");
+}
+
+// Ten thousand reservations at the limit, each with its edges, leave no address space behind.  The
+// owner of each second one asks for the unmap, and the others end.
+void test_rounds_at_the_limit_keep_the_address_space(::fixy::TestRunnerCtx const& test) {
+    constexpr std::uint32_t kRounds = 10000;
+    auto const body = [test]() noexcept {
+        if (!::crucible::test::filter_call(kRefusedEdges)) return false;
+        std::uint64_t const before = count_pages(test, PageCount::mapped);
+        for (std::uint32_t round = 0; round < kRounds; ++round) {
+            os::Reservation edged = reserve_or_end(kEdgedRange, os::ReserveAlignment::span_place);
+            if (round % 2 == 0) CRUCIBLE_TEST_ASSERT(test, edged.try_unmap().is_ok());
+        }
+        std::uint64_t const after = count_pages(test, PageCount::mapped);
+        CRUCIBLE_TEST_ASSERT(test, after < before + ::foundation::core::kHugePageBytes.raw() / host_page_bytes());
+        return true;
+    };
+    CRUCIBLE_LET_ELSE(report, report_of_filtered_child(test, body), );
+    ::crucible::test::require_clean_exit(test, report);
+    ::fixy::check::pass(test, "ten thousand reservations at the limit of the mappings leave no map\n");
 }
 
 // The end of a reservation of 2 GiB with no commit writes no shadow of a
@@ -1223,12 +1345,12 @@ void test_end_of_a_large_reservation_writes_no_shadow(::fixy::TestRunnerCtx cons
     constexpr std::size_t kLargeBytes = std::size_t{2} << 30;
     constexpr std::uint64_t kLimitBytes = std::uint64_t{16} << 20;
     std::uint64_t const page = host_page_bytes();
-    std::uint64_t const before = resident_pages(test);
+    std::uint64_t const before = count_pages(test, PageCount::resident);
     {
         os::Reservation const large = reserve_or_end(ByteCount{kLargeBytes}, os::ReserveAlignment::huge_page);
         static_cast<void>(large.size());
     }
-    std::uint64_t const after = resident_pages(test);
+    std::uint64_t const after = count_pages(test, PageCount::resident);
     std::uint64_t const grown = after > before ? (after - before) * page : 0;
     if (grown > kLimitBytes) {
         ::fixy::report(::fixy::Sink::Err, "the end of a reservation of 2 GiB grew the resident bytes by {}\n", grown);
@@ -1539,6 +1661,9 @@ int main() {
     test_refused_move_of_a_grow(test);
     test_try_unmap_ends_the_range(test);
     test_refused_unmap_keeps_the_range(test);
+    test_refused_edges_stay_with_the_range(test);
+    test_grow_gives_the_kept_edges_back(test);
+    test_rounds_at_the_limit_keep_the_address_space(test);
     test_decommit_all_takes_one_call(test);
     test_decommit_all_learns_a_refused_call(test);
     test_decommit_all_asks_again_after_a_lack_of_memory(test);

@@ -46,6 +46,7 @@
 //     source.held_on(node, class)  the spans on one stack, for a test
 //     source.aged_on(node, class, stack)
 //                                  the spans on one aged stack, for a test
+//     source.kept()                the kept spans, for a test
 //     source.stack_head(node, class), source.try_take_from(node, class, head)
 //                                  the one step of a take from a stack, from
 //                                  a head that the caller read (the testing
@@ -70,10 +71,10 @@
 //   class, and the request sees only its own bytes.  A span past 1 GiB, a
 //   span of an interleaved placement, and a span of a node past the
 //   kNodeStackCount nodes with stacks are one mapping of their own bytes,
-//   which the give unmaps.  A fresh span is a reservation at the next place of
-//   a span, so the starts of the spans that follow each other share no way tag
-//   of a first cache of AMD (the places of spans of
-//   foundation/os/PageSource.h).  It is bound to its node, committed, and
+//   which the give unmaps (the kept spans tell of a refused unmap).  A fresh
+//   span is a reservation at the next place of a span, so the starts of the
+//   spans that follow each other share no way tag of a first cache of AMD (the
+//   places of spans of foundation/os/PageSource.h).  It is bound to its node, committed, and
 //   advised MADV_NOHUGEPAGE: no fault of a client in the span compacts, and
 //   khugepaged does not collapse it.  The kernel counts the bytes at the
 //   commit (reserve_counted of the page door).  So a request of more bytes
@@ -103,9 +104,9 @@
 //   program changes its sizes, and when the host moves a thread to another node.  So a
 //   refused mapping goes on in these steps:
 //     1. The smallest free span that fits serves the request, from the stacks, the aged
-//        stacks and the huge stacks of any node.  A far span or a longer one is better than a refusal.
-//        Its give puts it back onto its own stack.  A request with no stack goes on with
-//        step 2
+//        stacks and the huge stacks of any node, and then from the kept spans.  A far span or a
+//        longer one is better than a refusal.  Its give puts it back onto its own stack.  A
+//        request with no stack looks at the kept spans alone
 //     2. The take waits for its turn, and it searches the stacks after each sleep of the
 //        wait.  Then it searches them and maps again, because the take before it can have
 //        made the room, and another thread can have given a span that fits.  A request of
@@ -144,8 +145,26 @@
 //     The kernel refuses the unmap of a span that lies inside one mapping, when the process
 //     has its most mappings (the refused unmaps of foundation/os/PageSource.h).  The span
 //     then goes back onto its stack with its entry of the unit table, and the take gives its
-//     error.  A span with no stack cannot go back, so such a refusal at its give ends the
-//     process.
+//     error.  A span with no stack becomes a kept span.
+//
+// Kept spans
+//   The give of a span with no stack unmaps it.  When the kernel refuses that unmap at the
+//   most mappings of the process, the source keeps the span as a free one.  Its pages go back
+//   with a decommit, which needs no mapping more, so a kept span costs address space alone.
+//   When the kernel refuses the decommit too, the pages stay with the span.
+//     - A later take with no stack gets the smallest kept span that holds its bytes, and it
+//       maps a fresh one only when none does.  So a program that takes and gives such a span
+//       in turns keeps one range, also while the kernel refuses each unmap.
+//     - A take of any class whose mapping the kernel refused gets such a span too, after each
+//       free span of the stacks (the refusals).
+//     - Each later unmap of a span with no stack, each flip of the purge and each refused take
+//       tries the unmaps again, up to the first one that the kernel refuses.  So one of them
+//       makes at most one call in vain.
+//   Spans of up to 32 MiB with no stack lie side by side, and the kernel joins them.  A longer
+//   span has a gap beside it (the places of spans of foundation/os/PageSource.h), so its
+//   unmap needs no mapping more.
+//   A take looks for the smallest span with the whole chain in its hand.  A take of another
+//   thread in that time finds no kept span, and it maps a fresh one.
 //
 // Huge stacks and demand
 //   Each node also has one huge stack for each class of 1 to 64 units: the
@@ -166,7 +185,7 @@
 //   No byte cap bounds the stacks.  A free span of a class serves the next
 //   request of its class on its node, so the free spans of a class on a node
 //   are at most the peak of its live spans.  The purge gives the pages of a free
-//   span back, and only a refused take unmaps one (the refusals).
+//   span back, and only a refused take unmaps one of a stack (the refusals).
 //
 // Purge
 //   A free span keeps its pages on the node stack.  So a program that takes and gives
@@ -949,8 +968,9 @@ public:
     // The proof of the record of the span whose first byte is first, with the
     // generation of the record at the call, or none when no span of the
     // source starts there (the unit table).  A span on a stack keeps its
-    // range until a refused take unmaps it, so its address still names its
-    // record there.  Complexity: O(1), three acquire loads.
+    // range until a refused take unmaps it, and a kept span until the kernel
+    // takes its unmap, so its address still names its record there.
+    // Complexity: O(1), three acquire loads.
     [[nodiscard]] ::foundation::core::Option<SpanChecked> record_at(AddressWord first) const noexcept;
 
     // True after the first span of the source, which reserves the unit table.
@@ -966,6 +986,9 @@ public:
     // The same count for one aged stack of the class on the node (the purge).
     [[nodiscard]] ::foundation::core::ElementCount aged_on(NodeStackIndex node, SpanClass span_class,
                                                            AgedStack stack) const noexcept;
+
+    // The same count for the kept spans.
+    [[nodiscard]] ::foundation::core::ElementCount kept() const noexcept;
 
     // One step of the purge (the purge): it gives back the pages of the spans of the
     // older stacks, at most kSpanPurgeBytesPerStep bytes.  Its progress is carried when
@@ -1045,7 +1068,7 @@ private:
 
     // The two arms of a give: the span of the record onto one of its stacks,
     // or the unmap of the span and the record onto the stack of free records.
-    // An unmap that the kernel refuses ends the process there.  The unmap stays
+    // A span whose unmap the kernel refuses is then a kept span.  The unmap stays
     // out of line, because each give onto a stack would pay for its frame.
     void hold_on_stack_(SpanBuilt record, SpanStack stack) noexcept;
     [[gnu::noinline]] void unmap_span_(SpanBuilt record) noexcept;
@@ -1053,6 +1076,25 @@ private:
     // the record onto the stack of free records.  False when the kernel refused
     // it: the span is then on its stack again, with its entry of the unit table.
     [[nodiscard]] bool try_unmap_span_(SpanBuilt record) noexcept;
+    // The unmap of the range of a record that the caller holds alone.  False when the
+    // kernel refused it at the most mappings of the process: the record then holds its
+    // range and its entry of the unit table as before.  Each other error is a defect, and
+    // it ends the process.
+    [[nodiscard]] bool try_end_range_(SpanBuilt record) noexcept;
+
+    // The pieces of the kept spans.  keep_span_ takes a span whose unmap the kernel just
+    // refused, and it gives the pages back.  hold_kept_ is the push of such a span with its
+    // poison.  unmap_kept_ tries each unmap again, up to the first refusal.  Complexity: one
+    // unmap for each kept span.  pop_kept_ gives the smallest kept span that holds the bytes,
+    // or none.  Complexity: linear in the kept spans.
+    [[gnu::cold, gnu::noinline]] void keep_span_(SpanBuilt record) noexcept;
+    void hold_kept_(SpanBuilt record) noexcept;
+    [[gnu::cold, gnu::noinline]] void unmap_kept_() noexcept;
+    [[nodiscard, gnu::cold, gnu::noinline]] ::foundation::core::Option<FreeSpan>
+    pop_kept_(::foundation::core::ByteCount wanted) noexcept;
+    // The policy of a request on the range of a record whose pages went back.  A refused bind
+    // keeps the policy that the range has (the fallbacks of foundation/os/PageSource.h).
+    void bind_range_(SpanBuilt record, ::foundation::os::Placement const& placement) noexcept;
     // The bytes of the span that the kernel did not get back.
     [[nodiscard]] ::foundation::core::ByteCount held_bytes_of_(SpanBuilt record) const noexcept;
     // Empties the entry of the unit table of the span of the record, and then lets end unmap the
@@ -1147,9 +1189,11 @@ private:
     [[nodiscard, gnu::cold, gnu::noinline]] ::foundation::core::Result<UnwrittenSpan, AllocError>
     take_again_(SpanRequest const& request) noexcept;
     // The smallest free span of the class or of a larger one, from the stacks, the aged stacks
-    // and the huge stacks of any node, or none.  A request with no stack gets none.
+    // and the huge stacks of any node, then the smallest kept span that holds the bytes, or none.
+    // A request with no stack gets only a kept span.
     [[nodiscard]] ::foundation::core::Option<FreeSpan>
-    pop_from_each_node_(::foundation::core::Option<SpanStack> const& stack) noexcept;
+    pop_from_each_node_(::foundation::core::Option<SpanStack> const& stack,
+                        ::foundation::core::ByteCount wanted) noexcept;
     [[nodiscard]] ::foundation::core::Option<FreeSpan> pop_fitting_(SpanClass span_class) noexcept;
     [[nodiscard]] ::foundation::core::Option<FreeSpan> pop_of_class_(SpanClass span_class) noexcept;
     // False when the kernel would refuse a mapping of the bytes also after the unmap of each free
@@ -1220,6 +1264,8 @@ private:
     ::foundation::core::Atomic<AgedStacks*> aged_first_{nullptr};
     ::foundation::core::Atomic<std::uint32_t> aged_nodes_{0U};
     ::foundation::core::Atomic<std::uint32_t> next_record_{0U};
+    // The kept spans, which no other stack holds.
+    ::foundation::core::Atomic<StackHead> kept_{};
     ::foundation::core::CacheLine<SpanTallies> tallies_{};
     // The word on which a broker that feeds the source parks.  A miss of a
     // huge stack wakes it after it raised a demand word (the demand).  The

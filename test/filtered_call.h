@@ -69,9 +69,10 @@ enum class CallArgument : std::uint8_t {
 // The calls that a filter answers, and its answer.
 struct FilteredCall final {
     FilteredSyscall call = FilteredSyscall::madvise;
-    // The argument that the filter compares, and the value of a call that it
-    // answers.
+    // The argument that the filter compares, the bits of it that count, and their value in a
+    // call that the filter answers.
     CallArgument argument = CallArgument::first;
+    std::uint32_t mask = 0xFFFFFFFF;
     std::uint32_t value = 0;
     // The error of each such call, or none for a success with no effect.
     ::fixy::Option<::foundation::os::Errno> error{};
@@ -157,13 +158,14 @@ namespace crucible::test {
     std::uint32_t const place = kFirstArgument + kArgumentBytes * static_cast<std::uint32_t>(call.argument);
     ::sock_filter filter[] = {
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(::seccomp_data, nr)),
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, number, 0, 3),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, number, 0, 4),
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, place),
+        BPF_STMT(BPF_ALU | BPF_AND | BPF_K, call.mask),
         BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, call.value, 0, 1),
         BPF_STMT(BPF_RET | BPF_K, answer),
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
     };
-    return install_filter(::sock_fprog{.len = 6, .filter = filter});
+    return install_filter(::sock_fprog{.len = 7, .filter = filter});
 }
 
 [[nodiscard]] inline bool filter_call(FilteredCall const& call) noexcept {

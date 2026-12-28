@@ -98,6 +98,13 @@
 //   that could keep its range, so a refusal there ends the process.  An owner that
 //   can keep the range asks try_unmap() first.
 //
+//   A map at an alignment takes more bytes than its range, and the door unmaps the
+//   edges: the head before the range and the tail after it.  An edge whose unmap the
+//   kernel refuses stays mapped, and the reservation counts its pages.  So the end of
+//   the reservation gives the range and its edges back in one call.  No range of a
+//   reservation reaches an edge, size() counts none, and no code touches a page of
+//   one.
+//
 // Spans
 //   A span is a reservation of whole 2 MiB units at the alignment of a unit,
 //   one mapping of its own.  book_span makes one with huge pages where the
@@ -117,7 +124,8 @@
 //   2 MiB that no mapping holds for each 32 MiB of spans.  A span larger than
 //   32 MiB counts as 32 MiB, and a reservation of any other count of bytes counts
 //   its whole units of 2 MiB.  The map takes the room of one period more, and
-//   the door gives the room back at once.  For spans of a power of two of
+//   the door gives the room back at once, or with the span when the kernel
+//   refuses that (the refused unmaps).  For spans of a power of two of
 //   units, or of more than a period, two spans in a row have different places.
 //   So has each two of 15 such spans of one size in a row.  Both hold for each
 //   address that the kernel gives.
@@ -637,6 +645,22 @@ enum class DecommitAdmission : std::uint8_t {
     refused_by_test,
 };
 
+namespace detail {
+
+// The edges of the map of a reservation that are still mapped (the refused unmaps), in
+// pages of the host.  A map takes at most one period of 32 MiB less one page more than
+// its range, so each count fits.
+struct MapEdges final {
+    // The pages before the first byte of the range.
+    std::uint16_t head_pages = 0;
+    // The pages after its last byte.
+    std::uint16_t tail_pages = 0;
+
+    [[nodiscard]] constexpr bool is_empty() const noexcept { return head_pages == 0 && tail_pages == 0; }
+};
+
+}  // namespace detail
+
 // The owner of one range of address space (the reservation).
 class [[nodiscard]] Reservation final {
 public:
@@ -645,9 +669,11 @@ public:
           first_{other.first_},
           bytes_{other.bytes_},
           page_bytes_{other.page_bytes_},
+          edges_{other.edges_},
           alignment_{other.alignment_},
           access_{other.access_},
-          decommit_admission_{other.decommit_admission_} {
+          decommit_admission_{other.decommit_admission_},
+          padding_{other.padding_} {
         other.first_ = nullptr;
         other.bytes_ = 0;
     }
@@ -657,13 +683,15 @@ public:
     Reservation&
     operator=(Reservation&&) = delete("a reservation owns one range for its life and takes no other range");
 
-    // Unmaps the whole range, which resets its shadow in a build with a
-    // sanitizer (the sanitizers).  A reservation that moved holds no range and
-    // unmaps nothing.  An unmap that the kernel refuses ends the process (the
-    // refused unmaps).
-    ~Reservation();
+    // Unmaps the whole range with its edges, which resets its shadow in a build with
+    // a sanitizer (the sanitizers).  A reservation that moved holds no range and
+    // unmaps nothing, with no call.  An unmap that the kernel refuses ends the
+    // process (the refused unmaps).
+    ~Reservation() {
+        if (first_ != nullptr) end_();
+    }
 
-    // Unmaps the whole range now, and the reservation then holds none.  The error
+    // Unmaps the whole range with its edges now, and the reservation then holds none.  The error
     // is the refusal of the kernel, and the reservation then keeps its range with
     // each byte and each access of it (the refused unmaps).  A reservation that
     // holds no range gives no error.  Complexity: one unmap of the range.
@@ -810,10 +838,13 @@ public:
     // pages, and keeps the bytes and the access of each page.  The new pages
     // take the access of the map: read and write when each page of the
     // reservation is committed, and no access when none is.  A reservation of
-    // two kinds of access gives efault, and a smaller count gives einval.
+    // two kinds of access gives efault, and a smaller count gives einval.  So
+    // does a reservation that holds no range.
     // The first byte can move, and a reservation of the alignment of a huge
     // page keeps its alignment.  A refusal leaves the reservation as it was, and
-    // it ends no map of another thread (src/foundation/os/PlaceMark.h).
+    // it ends no map of another thread (src/foundation/os/PlaceMark.h).  While the
+    // kernel refuses the unmap of an edge, of the reservation or of its new place,
+    // the grow gives enomem.
     // Complexity: one move of the page table entries, and no copy of a byte.  A
     // move to an aligned place also takes one page fault.
     [[nodiscard]] core::Result<core::Unit, Errno> grow(ByteCount bytes) noexcept;
@@ -821,6 +852,7 @@ public:
 private:
     friend struct detail::PageSourceDoor;
 
+    // The reservation of a map with no edge.  The door writes an edge that stayed after it.
     Reservation(std::uint8_t* first, std::size_t bytes, std::size_t page_bytes, ReserveAlignment alignment,
                 ReserveAccess access) noexcept
         : identity_{core::mint_identity()},
@@ -829,6 +861,17 @@ private:
           page_bytes_{page_bytes},
           alignment_{alignment},
           access_{access} {}
+
+    // Unmaps each edge that is still mapped.  The error is enomem while the kernel
+    // refuses one, and that edge then stays with the reservation (the refused
+    // unmaps).  Complexity: one call for each edge.
+    [[nodiscard, gnu::cold]] core::Result<core::Unit, Errno> give_edges_back_() noexcept;
+
+    // Unmaps the range and its edges in one call, or gives the refusal of the kernel.
+    [[nodiscard]] core::Result<core::Unit, Errno> unmap_whole_() const noexcept;
+
+    // The end of a reservation that holds a range.
+    void end_() noexcept;
 
     // A range of this reservation at offset of bytes.
     [[nodiscard]] ReservedRange range_at_(std::size_t offset, std::size_t bytes) const noexcept;
@@ -845,9 +888,13 @@ private:
     std::uint8_t* first_ = nullptr;
     std::size_t bytes_ = 0;
     std::size_t page_bytes_ = 0;
+    // The edges of a reservation that holds a range.  They and the four bytes after them are one
+    // word, so a move copies them with one load.
+    detail::MapEdges edges_{};
     ReserveAlignment alignment_ = ReserveAlignment::page;
     ReserveAccess access_ = ReserveAccess::none;
     DecommitAdmission decommit_admission_ = DecommitAdmission::admitted;
+    std::uint8_t padding_ = 0;
 };
 
 // Reserves bytes of address space at the alignment (the reservation).

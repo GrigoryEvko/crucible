@@ -559,6 +559,13 @@ core::Result<UnwrittenSpan, AllocError> SpanSource::take_fresh_(SpanRequest cons
     core::Option<SpanStack> const stack = stack_of(span_class_of(units), node);
     SpanRequest const placed{request.bytes, fresh_placement_of(request.placement, node)};
     core::ByteCount const mapped_bytes = mapped_bytes_of(stack, units.raw());
+    // A request with no stack takes a kept span before it maps, so the kept spans stay few.
+    if (stack.is_none() && !kept_.load_acquire().link().is_none()) [[unlikely]] {
+        for (FreeSpan const free : pop_kept_(request.bytes)) {
+            bind_range_(free.record, placed.placement);
+            return reused_span_of_(free, request.bytes);
+        }
+    }
     // The bytes count before the map, because after it they would cost a saved register.  A span of
     // no class does not count (the held memory of foundation/alloc/HeldMemory.h).
     if (stack.is_some()) process_held_memory.note_mapped(mapped_bytes);
@@ -681,7 +688,7 @@ core::Result<UnwrittenSpan, AllocError> SpanSource::serve_refused_(SpanRequest c
                                                                    core::ByteCount mapped_bytes,
                                                                    core::Option<SpanStack> const& stack,
                                                                    os::Nanoseconds longest_wait) noexcept {
-    for (FreeSpan const free : pop_from_each_node_(stack))
+    for (FreeSpan const free : pop_from_each_node_(stack, request.bytes))
         return reused_span_of_(free, request.bytes);
     if (is_past_host(mapped_bytes)) return core::err(AllocError::out_of_memory);
     detail::RefusalTurn turn{refusal_turn_, longest_wait};
@@ -689,15 +696,17 @@ core::Result<UnwrittenSpan, AllocError> SpanSource::serve_refused_(SpanRequest c
         TurnWait const step = turn.wait_one_step();
         if (step == TurnWait::over) break;
         if (step == TurnWait::paused) continue;
-        for (FreeSpan const free : pop_from_each_node_(stack))
+        for (FreeSpan const free : pop_from_each_node_(stack, request.bytes))
             return reused_span_of_(free, request.bytes);
     }
+    // No kept span holds the bytes, and the unmap of one can make the room.
+    if (!kept_.load_acquire().link().is_none()) unmap_kept_();
     // The unmaps that the take can still do.  The first refusal in the turn asks for them.
     bool has_asked = false;
     std::uint32_t left = 0;
     for (;;) {
         // Another thread can have given a span that fits since the last search.
-        for (FreeSpan const free : pop_from_each_node_(stack))
+        for (FreeSpan const free : pop_from_each_node_(stack, request.bytes))
             return reused_span_of_(free, request.bytes);
         core::Result<SpanBuilt, AllocError> fresh = map_fresh_(request.placement, mapped_bytes, stack);
         if (fresh.is_ok()) {
@@ -722,10 +731,14 @@ core::Result<UnwrittenSpan, AllocError> SpanSource::take_again_(SpanRequest cons
     return serve_refused_(placed, mapped_bytes_of(stack, units.raw()), stack, os::Nanoseconds{std::uint64_t{0}});
 }
 
-core::Option<SpanSource::FreeSpan> SpanSource::pop_from_each_node_(core::Option<SpanStack> const& stack) noexcept {
-    for (SpanStack const own : stack)
-        return pop_fitting_(own.span_class);
-    return core::none;
+core::Option<SpanSource::FreeSpan> SpanSource::pop_from_each_node_(core::Option<SpanStack> const& stack,
+                                                                   core::ByteCount wanted) noexcept {
+    for (SpanStack const own : stack) {
+        for (FreeSpan const free : pop_fitting_(own.span_class))
+            return core::some(free);
+    }
+    if (kept_.load_acquire().link().is_none()) return core::none;
+    return pop_kept_(wanted);
 }
 
 core::Option<SpanSource::FreeSpan> SpanSource::pop_fitting_(SpanClass span_class) noexcept {
@@ -961,6 +974,9 @@ bool SpanSource::decommit_part_(SpanBuilt record, core::ByteCount offset, core::
 void SpanSource::flip_() noexcept {
     detail::RefusalTurn turn{refusal_turn_, os::Nanoseconds{std::uint64_t{0}}};
     static_cast<void>(turn.try_take());
+    if (!kept_.load_acquire().link().is_none()) [[unlikely]] {
+        unmap_kept_();
+    }
     bool is_flipping = false;
     for (NodeStackIndex const node : core::IndexRange<kNodeStackCount>{}) {
         for (SpanClass const span_class : core::IndexRange<kSpanClassCount>{}) {
@@ -1048,33 +1064,109 @@ void SpanSource::return_to_stack_(SpanBuilt record, SpanStack stack) noexcept {
 }
 
 void SpanSource::unmap_span_(SpanBuilt record) noexcept {
-    // The end of the reservation unmaps the span, before the record goes to
-    // the stack of free records.  A span of no class does not count as held.
-    end_range_(record, [](core::Option<os::Reservation>& range) noexcept {
-        core::Option<os::Reservation> const ended = range.take();
-        static_cast<void>(ended);
-    });
+    // A span of no class does not count as held.
+    if (!try_end_range_(record)) [[unlikely]] {
+        keep_span_(record);
+        return;
+    }
     free_record_(record);
+    // The kernel took this unmap, so it can take the refused ones too.
+    if (!kept_.load_acquire().link().is_none()) [[unlikely]] {
+        unmap_kept_();
+    }
 }
 
-bool SpanSource::try_unmap_span_(SpanBuilt record) noexcept {
+bool SpanSource::try_end_range_(SpanBuilt record) noexcept {
     bool const is_unmapped = end_range_(record, [](core::Option<os::Reservation>& range) noexcept {
         os::Reservation held = range.take().expect("the record of a mapped span holds its reservation");
-        if (held.try_unmap().is_ok()) return true;
+        // The end of the reservation asks the kernel again after each other error, and it ends the
+        // process with the text of the page source.
+        if (held.try_unmap().err() != core::some(os::Errno::enomem)) return true;
         range.fill(std::move(held));
         return false;
     });
+    // The range stayed mapped, so no other span has its entry.
     if (!is_unmapped) [[unlikely]] {
-        // The range stayed mapped, so no other span has its entry.
-        auto kept = records_.view().at(record);
-        units_.enter_(word_of(kept->first_), record);
-        core::Option<SpanStack> own = kept->stack_;
+        units_.enter_(word_of(records_.view().at(record)->first_), record);
+    }
+    return is_unmapped;
+}
+
+bool SpanSource::try_unmap_span_(SpanBuilt record) noexcept {
+    if (!try_end_range_(record)) [[unlikely]] {
+        core::Option<SpanStack> own = records_.view().at(record)->stack_;
         return_to_stack_(record, std::move(own).expect("a span of a stack holds the name of its stack"));
         return false;
     }
     process_held_memory.note_returned(held_bytes_of_(record));
     free_record_(record);
     return true;
+}
+
+void SpanSource::keep_span_(SpanBuilt record) noexcept {
+    auto kept = records_.view().at(record);
+    core::ByteCount const mapped = kept->mapped_bytes_;
+    bool const is_returned = decommit_part_(record, core::ByteCount{std::size_t{0}}, mapped);
+    kept->purged_bytes_ = is_returned ? mapped : core::ByteCount{std::size_t{0}};
+    hold_kept_(record);
+}
+
+void SpanSource::hold_kept_(SpanBuilt record) noexcept {
+    auto const kept = records_.view().at(record);
+    os::poison_bytes(bytes_at(kept->first_), kept->mapped_bytes_.raw());
+    push_(kept_, record);
+}
+
+void SpanSource::unmap_kept_() noexcept {
+    for (;;) {
+        core::Option<SpanBuilt> popped = pop_(kept_);
+        if (popped.is_none()) return;
+        SpanBuilt const record = std::move(popped).expect("the test above found a record");
+        if (!try_end_range_(record)) {
+            hold_kept_(record);
+            return;
+        }
+        // A free record holds no purged byte.
+        records_.view().at(record)->purged_bytes_ = core::ByteCount{std::size_t{0}};
+        free_record_(record);
+    }
+}
+
+core::Option<SpanSource::FreeSpan> SpanSource::pop_kept_(core::ByteCount wanted) noexcept {
+    core::Option<SpanBuilt> best{core::none};
+    std::size_t best_bytes = ~std::size_t{0};
+    // The chain is in the hand of this thread, so it reads each record and pushes the others back.
+    core::Option<SpanBuilt> next = detach_chain_(kept_).built();
+    while (next.is_some()) {
+        SpanBuilt const record = std::move(next).expect("the test above found a record");
+        auto const free = records_.view().at(record);
+        next = free->link_.load_acquire().built();
+        std::size_t const bytes = free->mapped_bytes_.raw();
+        if (bytes < wanted.raw() || bytes >= best_bytes) {
+            push_(kept_, record);
+            continue;
+        }
+        for (SpanBuilt const longer : best)
+            push_(kept_, longer);
+        best = core::Option<SpanBuilt>::some(record);
+        best_bytes = bytes;
+    }
+    for (SpanBuilt const record : best) {
+        auto taken = records_.view().at(record);
+        core::ByteCount const written{best_bytes - taken->purged_bytes_.raw()};
+        taken->purged_bytes_ = core::ByteCount{std::size_t{0}};
+        tallies_->stack_takes.add(1U);
+        return core::some(FreeSpan{record, written});
+    }
+    return core::none;
+}
+
+void SpanSource::bind_range_(SpanBuilt record, os::Placement const& placement) noexcept {
+    if (placement.kind() == os::PlacementKind::unknown) return;
+    auto held = records_.view().at(record);
+    os::Reservation range = held->reservation_.take().expect("the record of a mapped span holds its reservation");
+    static_cast<void>(range.bind(range.whole(), placement));
+    held->reservation_.fill(std::move(range));
 }
 
 core::ByteCount SpanSource::held_bytes_of_(SpanBuilt record) const noexcept {
@@ -1127,6 +1219,8 @@ core::ElementCount SpanSource::aged_on(NodeStackIndex node, SpanClass span_class
     return core::ElementCount{
         count_from_(stack == AgedStack::older ? aged.older[span_class.raw()] : aged.purged[span_class.raw()])};
 }
+
+core::ElementCount SpanSource::kept() const noexcept { return core::ElementCount{count_from_(kept_)}; }
 
 StackHead SpanSource::stack_head(NodeStackIndex node, SpanClass span_class) const noexcept {
     return nodes_[node.raw()].heads[span_class.raw()].load_acquire();

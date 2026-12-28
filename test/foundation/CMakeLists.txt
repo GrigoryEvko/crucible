@@ -4516,6 +4516,12 @@ target_link_libraries(test_alloc_spans PRIVATE fixy)
 foundation_test(test_alloc_span_purge)
 target_link_libraries(test_alloc_span_purge PRIVATE fixy)
 crucible_test_reads_emulator(test_alloc_span_purge)
+# The spans with no stack whose unmap the kernel refuses: a give goes on, a later take gets
+# the span, a later unmap or a flip ends it, and four threads share such spans beside a
+# purger.  The tsan preset runs it with no suppression.
+foundation_test(test_alloc_kept_spans)
+target_link_libraries(test_alloc_kept_spans PRIVATE fixy)
+crucible_test_reads_emulator(test_alloc_kept_spans)
 foundation_neg_compile_test(neg_node_span_copy
   "use of deleted function .*NodeSpan::NodeSpan\\(const foundation::alloc::NodeSpan&\\)"
   "neg_node_span_copy\\.cpp:[0-9]+:[0-9]+: error:")
