@@ -8,6 +8,8 @@
 //     whole chunk.  The census after each step agrees with the blocks.
 //   - A run that a flush gives back is the next run that a refill of its
 //     class takes, so the blocks pack toward the low units.
+//   - A refill takes its run from the lowest chunk that holds one, also when the
+//     longest free run of a higher chunk is shorter and still holds it.
 //   - A run behind a run of another class starts at a whole count of its
 //     step, so the block lies at the alignment of its class.  A hole that
 //     holds the units and no such start gives no block of the class.
@@ -221,6 +223,38 @@ void freed_run_is_taken_first(TestRunnerCtx const& test) {
     });
     CRUCIBLE_TEST_ASSERT(test, is_sound);
     pass(test, "  freed_run_is_taken_first: PASSED\n");
+}
+
+// Eight runs of the class 56, 8 units each, fill two chunks.  A flush then leaves 16 free units in a row in
+// the lower chunk and 8 in the higher one.  The next run of the class takes the lower chunk, although the free
+// run of the higher one has just its length.
+void lowest_chunk_with_a_longer_run_comes_first(TestRunnerCtx const& test) {
+    bool const is_sound = on_other_thread([] noexcept {
+        core::Box<Held> held = core::mint_box<Held>(::foundation::effects::testing::test().alloc);
+        [[maybe_unused]] auto [sound_run, scratch] = core::with_mut(std::move(held), [](Held& blocks) noexcept {
+            alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
+            alloc::SizeClass const eight_units = class_of(56);
+            constexpr std::size_t kInChunk = 4;
+            for (std::size_t step = 0; step < 2 * kInChunk; ++step)
+                blocks.blocks.set(held_at(step), allocate_raw(heap, eight_units));
+            std::uint64_t const lower = chunk_of(blocks.blocks.at(held_at(0)));
+            std::uint64_t const higher = chunk_of(blocks.blocks.at(held_at(kInChunk)));
+            bool sound = lower < higher;
+            for (std::size_t const step : core::FixedArray<std::size_t, 3>{0, 1, kInChunk})
+                release_raw(heap, eight_units, blocks.blocks.at(held_at(step)));
+            heap.flush_bins();
+            alloc::AddressWord const next = allocate_raw(heap, eight_units);
+            sound = sound && chunk_of(next) == lower && unit_of(next) == 0;
+            sound = sound && is_census_sound(heap, core::ElementCount{2 * kInChunk - 2});
+            release_raw(heap, eight_units, next);
+            for (std::size_t const step : core::FixedArray<std::size_t, 5>{2, 3, 5, 6, 7})
+                release_raw(heap, eight_units, blocks.blocks.at(held_at(step)));
+            return sound && is_empty_after_flush(heap);
+        });
+        return sound_run;
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_sound);
+    pass(test, "  lowest_chunk_with_a_longer_run_comes_first: PASSED\n");
 }
 
 // True when the first byte of the block lies at the largest power of two that
@@ -468,6 +502,7 @@ int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
     each_class_fills_its_chunk(test);
     freed_run_is_taken_first(test);
+    lowest_chunk_with_a_longer_run_comes_first(test);
     each_run_starts_at_its_step(test);
     sequence_is_the_same_on_two_heaps(test);
     bad_releases_die_at_the_flush(test);
