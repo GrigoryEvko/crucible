@@ -15,8 +15,8 @@ closed gate an op takes the path of a program with no session.
     replays    the gate is closed between the calls of a loop, also when the
                loop enters inference_mode for each batch, and a body of
                unrecorded() still records nothing
-    refused    a refused model runs with a closed gate, and the log says that
-               the session finds no new region of it
+    refused    a refused model runs with a closed gate but for its rare tries,
+               and the log says that the session tries again
     unanswered a call with a keyword argument, and one under autocast, run with
                a closed gate, and later plain calls of the model replay
     training   the first iteration of a training loop after an evaluation loop
@@ -297,15 +297,17 @@ def judge_refused() -> list[str]:
                     problems.append("a call of the refused model gives a wrong result")
                 ctx.flush()
             gates = model.gates
-            if ctx.replay_refusal is None or not gates[0] or any(gates[-LATE_CALLS:]):
+            # The refusal comes in the first calls, and the tries 2, 4, 8 and 16 calls after one another.  So the late
+            # calls hold one try, and the session records no other one of them.
+            if ctx.replay_refusal is None or not gates[0] or sum(gates[-LATE_CALLS:]) > 1:
                 problems.append(f"the refusal is {ctx.replay_refusal!r}, and the gates are {gates}")
             model(source=INPUTS[0])
             if model.gates[-1]:
                 problems.append("a call with a keyword opens the gate")
     finally:
         log.removeHandler(handler)
-    if not any("finds no new region" in record.getMessage() for record in records):
-        problems.append("the log does not say that the session records the model no more")
+    if not any("tries calls like this one again less and less often" in record.getMessage() for record in records):
+        problems.append("the log does not say that the session tries the calls again")
     return problems
 
 

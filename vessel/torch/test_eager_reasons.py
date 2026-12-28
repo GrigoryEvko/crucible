@@ -12,8 +12,9 @@ crucible_native.py).  Each case runs a loop that some program could hold.
                nor one that runs other ops between two calls, with a record of
                them or with none
     pace       the verifies of a model that gets no plan become rarer, also when
-               its sizes take turns, and one size alone replays again after them
-               (VerifyPace), and a model whose cause goes away replays again
+               its sizes take turns after each two calls, and one size alone
+               replays again after them (VerifyPace), and a model whose cause goes
+               away replays again
 """
 
 from __future__ import annotations
@@ -39,13 +40,13 @@ from replay_pins import ForwardTrace
 WIDTH = 8
 SEED = 11
 # The calls of a case: some iterations that give the first region, and enough
-# calls in a row after them for a reason that can pass.  With two sizes in turns
-# not each call finds a region.  The region of a forward can come one forward
-# later (note_exit of BackgroundThread.h), and then only each sixth call runs on
-# the region of the other size.
+# calls in a row after them for a reason that can pass.  With two sizes in rows of
+# two calls not each call finds a region.  The region of a forward can come one
+# forward later (note_exit of BackgroundThread.h).
 CALLS = 8 * CALLS_TO_REASON
 INPUTS = [torch.randn(4, WIDTH, generator=torch.Generator().manual_seed(SEED + call)) for call in range(CALLS)]
 SIZED = [torch.ones(1 + call % 2, WIDTH) for call in range(CALLS)]
+ROWS_OF_TWO = [torch.ones(1 + call // 2 % 2, WIDTH) for call in range(CALLS)]
 
 # The call with this index on a model, in a session.
 Body = Callable[[CrucibleNative, nn.Module, int], Any]
@@ -150,7 +151,8 @@ CASES: dict[str, Case] = {
     "argmax after the call": Case(None, call_with_argmax),
     "random input": Case(None, lambda _ctx, model, _call: model(torch.randn(4, WIDTH))),
     "argmax with no record": Case(None, call_with_unrecorded_argmax),
-    "two sizes in turns": Case("other ops", lambda _ctx, model, call: model(SIZED[call])),
+    "two sizes in rows of two": Case("other ops", lambda _ctx, model, call: model(ROWS_OF_TWO[call])),
+    "two sizes in turns": Case("alone", lambda _ctx, model, call: model(SIZED[call])),
     "write before each call": Case("STALE", call_after_write(1)),
     "write from time to time": Case(None, call_after_write(CALLS // 4)),
 }
@@ -240,7 +242,8 @@ def judge_turns() -> list[str]:
 
 
 def judge_sizes_in_turn() -> list[str]:
-    """Count the traces of a model whose sizes take turns, and then wait for the replay of one size."""
+    """Count the traces of a model whose sizes take turns after each two calls, and then wait for the replay of one
+    size.  Two sizes that take turns after each call give one of them a plan (InputHistory)."""
     torch.manual_seed(SEED)
     model, traces, wrong = Net().eval(), [0], 0
     plain = ForwardTrace.__enter__
@@ -255,7 +258,7 @@ def judge_sizes_in_turn() -> list[str]:
         with CrucibleNative() as ctx, torch.no_grad():
             ctx.enable_region_replay(model)
             for call in range(1000):
-                source = torch.rand(4 + call % 2, WIDTH)
+                source = torch.rand(4 + call // 2 % 2, WIDTH)
                 result = model(source)
                 with ctx.unrecorded():
                     wrong += int(not torch.equal(result, Net.forward(model, source)))

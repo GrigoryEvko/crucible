@@ -364,12 +364,46 @@ class Seen(NamedTuple):
     place: str | None
 
 
+class RefusalReach(enum.Enum):
+    """What a refusal proves, and thus which calls it stops.
+
+    Each member stands for some reasons.  A reason that proves nothing about one
+    input belongs to the model.
+
+    INPUT: The ops of this forward or its result.  Another input can run other
+        ops, such as a mask for a short batch.
+        - An op that a replay refuses (REFUSED_OP_REASONS)
+        - Three results in a row that no replay gives (OUTPUT)
+    CODE: The code of this forward.  Another input can take another branch, and
+        each plan has a trace of its own, which looks for the same again.  But
+        most often each input runs this code, so no text promises a replay.
+        - A read on the host, of a fact, of an identity, of a flag or of a state
+        - A call that gives another value at each call
+        - A write of a watched state
+        - Code or a value that the walk of the pins did not reach
+        - A function that the forward gives to code of C
+    MODEL: Something that the pins and the trace missed, or that no input changes.
+        - Three divergent follows in a row.  A state is hidden from the pins, and
+          two follows can agree by chance, so no later follow is a proof
+        - Another state of the generator after a follow.  The draw is hidden from
+          the trace, or another thread draws
+        - A class that gives no event for a change, which the walk of the model finds
+        - No free tool id of sys.monitoring, no place for a plan or for a model
+        - Some refused inputs, and no answer of a plan (MOST_REFUSED_INPUTS)
+    """
+
+    INPUT = "input"
+    CODE = "code"
+    MODEL = "model"
+
+
 class Refusal(NamedTuple):
-    """Why a module runs eagerly for the rest of the session: a sentence with no period, and the line of the program
-    to change, or None when no line is known."""
+    """Why calls of a module run eagerly: a sentence with no period, the line of the program to change, or None when no
+    line is known, and the calls that it stops."""
 
     reason: str
     place: str | None = None
+    reach: RefusalReach = RefusalReach.CODE
 
 
 class ProgramLine(NamedTuple):
@@ -2210,7 +2244,7 @@ class ReplayPins:
         """
         if not trace.is_active:
             return Refusal("the forward ran with no trace, because other tools hold each free tool id of "
-                           "sys.monitoring")
+                           "sys.monitoring", reach=RefusalReach.MODEL)
         if trace.host_read is not None:
             return Refusal(f"the forward reads the value or the address of a tensor on the host with "
                            f"{trace.host_read.function}", trace.host_read.place)

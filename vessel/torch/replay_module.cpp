@@ -49,9 +49,11 @@
 //       The same forward for a compare with the eager one.  It runs on each
 //       input, and input bytes that differ from those of the prepare make the
 //       plan a proven one.  The caller drops the plan when the compare fails.
-//   is_plain_call(*args) -> bool
-//       Whether a replay can stand for a forward of these arguments on the
-//       calling thread: the class of each argument is torch.Tensor or
+//   input_of(*args) -> int
+//       The input of a plain call: a word of the sizes and the element types of
+//       the arguments, which is never 0 (fold_argument).  0 tells that no replay
+//       can stand for a forward of these arguments on the calling thread.  In a
+//       plain call, the class of each argument is torch.Tensor or
 //       torch.nn.Parameter itself, no argument holds an attribute that Python
 //       code gave it, and no mode, no autocast and no transform changes the
 //       ops of the thread (has_plain_dispatch_state).  A verify of another
@@ -173,6 +175,7 @@
 #include "name_reader.h"
 #include "places.h"
 #include "replay_api.h"
+#include "tensor_kind.h"
 #include "thp_variable.h"
 #include "vessel_api.h"
 #include "vigil_handles.h"
@@ -180,6 +183,7 @@
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
 #include <foundation/core/Immortal.h>
+#include <foundation/reflect/Mix.h>
 #include <fixy/Core.h>
 
 #include <algorithm>
@@ -537,6 +541,41 @@ template <class Body>
 constexpr void for_each_entry(std::ptrdiff_t size, std::ptrdiff_t step, Body&& body) {
     for (std::ptrdiff_t place = 0; place < size; place += step)
         body(place);
+}
+
+// The word of the arguments of a call after one more tensor: word, folded with
+// the sizes and the element type of the tensor.  So two calls with other sizes or
+// other element types have two words, but for one chance in 2^63.  A tensor whose
+// sizes no noexcept path can read, such as a nested one, folds its kind.  The kind
+// stands above the rank and the element type of the others, so the two never give
+// one step.  Linear in the rank.
+[[nodiscard]] inline uint64_t fold_argument(uint64_t word,
+                                            ::fixy::Result<SupportedTensor, TensorKind> const& argument) noexcept {
+    const auto fold_kind = [word](TensorKind kind) noexcept {
+        return ::foundation::reflect::combine_ids(word, (uint64_t{1} << 32) | ::fixy::bit_cast<uint64_t>(kind));
+    };
+    return argument.match(
+        [word, &fold_kind](SupportedTensor const& tensor) noexcept {
+            if (!tensor.is_defined()) return fold_kind(tensor.kind());
+            const uint64_t header = (uint64_t{tensor.rank()} << 8) | ::fixy::bit_cast<uint8_t>(tensor.scalar_type());
+            uint64_t folded = ::foundation::reflect::combine_ids(word, header);
+            for (int64_t const size : tensor.sizes())
+                folded = ::foundation::reflect::combine_ids(folded, ::fixy::bit_cast<uint64_t>(size));
+            return folded;
+        },
+        fold_kind);
+}
+
+// The input of a call with this count of arguments, or 0 for a call that is not
+// plain.  fold(word, position) folds one argument into the word, and gives false
+// for one that is not plain.  The low bit of the input of a plain call is 1, so no
+// plain call gives 0.  Linear in the arguments.
+template <typename Fold>
+[[nodiscard]] inline uint64_t fold_call(std::ptrdiff_t count, Fold&& fold) noexcept {
+    uint64_t word = ::fixy::bit_cast<uint64_t>(count);
+    const bool has_plain_arguments =
+        holds_each(count, [&fold, &word](std::ptrdiff_t position) noexcept { return fold(word, position); });
+    return has_plain_arguments && replay::has_plain_dispatch_state() ? word | 1 : 0;
 }
 
 }  // namespace crucible::vessel::replay_module
@@ -1251,12 +1290,15 @@ static PyObject* follow(PyObject* /*module*/, PyObject* const* args, Py_ssize_t 
     return run_call(args, nargs, crucible::vessel::replay::ReplayUse::compare);
 }
 
-// is_plain_call(*args) -> bool.  Linear in the arguments.
-static PyObject* is_plain_call(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
-    const bool has_plain_arguments = holds_each(nargs, [args](std::ptrdiff_t position) {
-        return !is_subclass_tensor(args[position]) && !crucible::vessel::has_own_attributes(args[position]);
-    });
-    return PyBool_FromLong(has_plain_arguments && crucible::vessel::replay::has_plain_dispatch_state() ? 1 : 0);
+// input_of(*args) -> int.  Linear in the arguments and their ranks.
+static PyObject* input_of(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
+    const auto fold = [args](uint64_t& word, std::ptrdiff_t position) noexcept {
+        if (is_subclass_tensor(args[position]) || crucible::vessel::has_own_attributes(args[position])) return false;
+        word = crucible::vessel::replay_module::fold_argument(
+            word, crucible::vessel::mint_supported_tensor(*crucible::vessel::plain_tensor_of(args[position])));
+        return true;
+    };
+    return PyLong_FromUnsignedLongLong(crucible::vessel::replay_module::fold_call(nargs, fold));
 }
 
 // has_plain_classes(*tensors) -> bool.  Linear in the tensors.
@@ -1393,8 +1435,8 @@ CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 13> methods{{
      "Run one forward through the plan: the output tensor, or the outcome that refused the call."},
     {"follow", _PyCFunction_CAST(follow), METH_FASTCALL,
      "Run one forward through the plan for a compare with the eager forward, which proves the plan."},
-    {"is_plain_call", _PyCFunction_CAST(is_plain_call), METH_FASTCALL,
-     "Whether a replay can stand for a forward of the arguments on the calling thread."},
+    {"input_of", _PyCFunction_CAST(input_of), METH_FASTCALL,
+     "The word of the sizes and the element types of the arguments, or 0 for a call that no replay can stand for."},
     {"has_plain_classes", _PyCFunction_CAST(has_plain_classes), METH_FASTCALL,
      "Whether the class of each tensor is torch.Tensor or torch.nn.Parameter itself."},
     {"mark_forward", _PyCFunction_CAST(mark_forward), METH_FASTCALL,

@@ -105,7 +105,7 @@ program that ran it.
                   change of the gradient state alone is such a change too
     warning       the first plan of a session writes one warning to the log
     eager after   when each follow diverges, the third divergence in a row
-                  sets the module eager for the rest of the session
+                  refuses the input, and few later calls try again
     number        a forward with Python numbers (x * 2.5 + 1 > 0.5) replays,
                   and gives the bits of eager: the replay builds each wrapped
                   number from its scalar slot
@@ -261,7 +261,7 @@ def refusal_of(ctx, model, inputs):
 
 def is_reported(text):
     # The refusal ends with a line of the program, and one warning holds it.
-    warnings = [found for level, found in records.found if level == "WARNING" and "run eagerly for the rest" in found]
+    warnings = [found for level, found in records.found if level == "WARNING" and "like this one, with" in found]
     return re.search(r", at .+ \\(.+:\\d+\\)$", str(text)) is not None and len(warnings) == 1 and text in warnings[0]
 
 class Linear(nn.Module):
@@ -1449,17 +1449,17 @@ follow = ReplayFollow(first=1, every=1)
 with CrucibleNative() as ctx:
     wrap_and_verify(ctx, model, inputs, follow)
     crucible_native.same_bits = lambda left, right: False
+    before = done(ctx)
     for _ in range(32):
         with torch.no_grad():
             model(inputs)
-    counts = ctx.replay_counts()
-    before = done(ctx)
-    for _ in range(8):
-        with torch.no_grad():
-            model(inputs)
-    print(f"three divergences in a row: {counts['follow_divergences'] == 3}", flush=True)
-    print(f"the module then runs eagerly: {done(ctx) == before and ctx.replay_counts() == counts}", flush=True)
-    print(f"the reason counts the follows: {str(ctx.replay_refusal).startswith('3 follows in a row')}", flush=True)
+    # Three divergences refuse the input.  Each try after 2, 4, 8 and 16 calls
+    # gives a plan, whose first follow diverges and refuses the input again.
+    divergences = ctx.replay_counts()["follow_divergences"]
+    print(f"few follows diverge: {3 <= divergences <= 7} {divergences}", flush=True)
+    print(f"no call gets a replay: {done(ctx) == before}", flush=True)
+    text = str(ctx.replay_refusal)
+    print(f"the reason counts the follows: {f'{divergences} follows in a row' in text} {text}", flush=True)
 print("the child ended", flush=True)
 """
 
@@ -1713,7 +1713,7 @@ CASES = {
                        "model.lin(inputs).sigmoid()"), GAP_LINES),
     "gap in the gradient": (gap_source("self.lin(x).relu().requires_grad_(decimal.DefaultContext.prec <= 20)",
                                        "model.lin(inputs).relu().requires_grad_()"), GAP_LINES),
-    "eager after": (EAGER_AFTER, ("three divergences in a row: True", "the module then runs eagerly: True",
+    "eager after": (EAGER_AFTER, ("few follows diverge: True", "no call gets a replay: True",
                                   "the reason counts the follows: True")),
     "line of an operator": refused_line("y = y * 2.0\nif y.sum() > 0:\n    y = y + 1.0", 3),
     "line after a call of the program": refused_line("y = double(y) + double(y).mean().item()", 2),

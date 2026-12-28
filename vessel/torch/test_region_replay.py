@@ -38,11 +38,12 @@ the same order on one thread:
                tail holds the scalars past the entry and the lengths of the
                lists, so the replay gives the bits of the eager forward
     refused    a view to twenty dimensions gives a tensor that no record
-               describes.  One prepare gives the outcome ARGUMENT_KIND, and the
+               describes.  A prepare gives the outcome ARGUMENT_KIND, and the
                forward runs eagerly from then on
     refused first
                the same for the first op of a forward: the region starts at it,
-               so one prepare refuses it, and not one for each call
+               so a prepare refuses it.  The next prepares come after 2, 4, 8 and
+               16 calls, and not one for each call
     storage    a parameter whose storage changes after the verify (.data of a
                copy) gives BINDING, and the forward runs eagerly with the new
                weights
@@ -292,7 +293,8 @@ with CrucibleNative() as ctx:
     wrap_and_verify(ctx, model, inputs)
     with torch.no_grad():
         result = model(inputs)
-    print(f"one prepare gives ARGUMENT_KIND: {ctx.prepare_outcomes[ReplayOutcome.ARGUMENT_KIND] == 1}", flush=True)
+    prepares = {outcome.name for outcome, count in ctx.prepare_outcomes.items() if count}
+    print(f"each prepare gives ARGUMENT_KIND: {prepares == {'ARGUMENT_KIND'}}", flush=True)
     text = str(ctx.replay_refusal)
     line = Wide.forward.__code__.co_firstlineno + 2
     is_named = 'a tensor that the record cannot describe' in text and text.endswith(f'(<string>:{line})')
@@ -304,9 +306,10 @@ print("the child ended", flush=True)
 
 # The first op of the forward makes a tensor that no record describes, so the
 # region holds an op with no name in its place.  That op takes the mark of the
-# entry of the forward, so the region starts at the forward, and one prepare
+# entry of the forward, so the region starts at the forward, and a prepare
 # refuses it.  With the mark on the op after it, each call would run a traced
-# forward and a prepare for nothing.
+# forward and a prepare for nothing.  The first refusal and the tries after 2, 4,
+# 8 and 16 calls are at most five prepares in 32 calls.
 REFUSED_FIRST = PRELUDE + """
 class Late(nn.Module):
     def __init__(self):
@@ -325,7 +328,8 @@ with CrucibleNative() as ctx:
             model(inputs)
         ctx.flush()
     prepares = {outcome.name: count for outcome, count in ctx.prepare_outcomes.items() if count}
-    print(f"one prepare refuses the first op: {prepares == {'ARGUMENT_KIND': 1}} {prepares}", flush=True)
+    is_rare = set(prepares) == {'ARGUMENT_KIND'} and prepares['ARGUMENT_KIND'] <= 5
+    print(f"few prepares refuse the first op: {is_rare} {prepares}", flush=True)
     line = Late.forward.__code__.co_firstlineno + 1
     text = str(ctx.replay_refusal)
     print(f"the reason names its line: {text.endswith(f'(<string>:{line})')} {text}", flush=True)
@@ -695,10 +699,10 @@ CASES = {
                               "the replay gives the bits of eager: True")),
     "overflow": (OVERFLOW, ("the session replays: True", "the outcome is DONE: True",
                             "the replay gives the bits of eager: True")),
-    "refused": (REFUSED, ("one prepare gives ARGUMENT_KIND: True", "the reason names the tensor and the line: True",
+    "refused": (REFUSED, ("each prepare gives ARGUMENT_KIND: True", "the reason names the tensor and the line: True",
                           "no replay ran: True",
                           "the refused region gives the eager result: True")),
-    "refused first": (REFUSED_FIRST, ("one prepare refuses the first op: True", "the reason names its line: True")),
+    "refused first": (REFUSED_FIRST, ("few prepares refuse the first op: True", "the reason names its line: True")),
     "storage": (STORAGE, ("the outcome is BINDING: True", "no replay ran: True",
                           "the new weights give the eager result: True")),
     "swap": (SWAP, ("the watch and the owners pin refuse: True", "no replay ran: True",

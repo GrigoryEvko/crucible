@@ -64,7 +64,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple
 import torch
 from torch.optim.optimizer import register_optimizer_step_post_hook
 
-from replay_pins import ForwardTrace, NameRecorder, Refusal, ReplayPins, place_of, place_of_name
+from replay_pins import ForwardTrace, NameRecorder, Refusal, RefusalReach, ReplayPins, place_of, place_of_name
 
 if TYPE_CHECKING:
     import torch.nn as nn
@@ -672,8 +672,8 @@ MOST_WRAPPED_MODELS = 255
 REPLAY_OUTCOMES: tuple[ReplayOutcome, ...] = tuple(sorted(ReplayOutcome))
 
 # What an op does that a replay cannot repeat, for each outcome of a prepare
-# that names an op.  The same op refuses each later prepare too, so the wrap
-# runs the module eagerly for the rest of the session.
+# that names an op.  The same op refuses the next prepare for the same input too, so
+# the wrap runs the calls with that input eagerly (RefusalReach).
 REFUSED_OP_REASONS: dict[ReplayOutcome, str] = {
     ReplayOutcome.ARGUMENT_KIND: "has an argument or a result that a replay cannot give, such as a tensor that is not "
                                  "on the CPU",
@@ -758,10 +758,22 @@ class GeneratorLoan:
 # replay and a compare at each call.
 FOLLOW_DIVERGENCES_TO_EAGER = 3
 
-# The prepares in a row with the outcome OUTPUT before the wrap runs the module
-# eagerly for the rest of the session.  A forward that returns a tuple returns
-# one at each call, and each verify of it would cost a traced forward.
+# The prepares in a row with the outcome OUTPUT for one input before the wrap runs
+# the calls with that input eagerly (InputHistory).  A forward that returns a tuple
+# returns one at each such call, and each verify of it would cost a traced forward.
 UNKNOWN_RESULTS_TO_EAGER = 3
+
+# The recorded calls with one input that came alone between two calls with one other
+# input, before the session leaves out the next one (InputHistory).  A region needs two
+# calls in a row, so an input that comes alone forms none.  Each recorded call of it
+# takes the region from the model, and the next usual calls then run eagerly up to a
+# new plan.
+ROWS_OF_ONE_TO_ALONE = 3
+
+# The most recorded calls of one try of a refused input (InputHistory): two that
+# form a region, one that verifies, and one more for a background thread that gives
+# the region late.
+TRY_CALLS = 4
 
 # The calls in a row before the log names a reason that can pass, such as a
 # region that is new, and the calls before it names a session with no region.
@@ -778,6 +790,22 @@ CALLS_BETWEEN_VERIFIES = 1024
 # count that the other ones share, which is the content hash of no region.
 REGIONS_WITH_A_PACE = 16
 OTHER_REGIONS = -1
+
+# The most calls from one try of a refused input to the next one (InputHistory).
+# A try costs a traced forward and a prepare, about as much as 70 calls of a small
+# model.  So the tries of a model that is always refused cost less than 1% of its
+# time.
+CALLS_BETWEEN_TRIES = 16384
+
+# A model with this count of refused inputs and no answer of a plan runs eagerly for
+# the rest of the session.  Each refused input cost one traced forward or more, and
+# gave nothing, so the next one would likely cost the same.
+MOST_REFUSED_INPUTS = 8
+
+# The last inputs of a model that have a record (InputHistory).  A program has few
+# shapes that each come back: the usual batch, the last batch of an epoch, one input
+# of a check, and some lengths of a sequence.
+INPUTS_WITH_A_RECORD = 16
 
 
 class EagerReason(NamedTuple):
@@ -822,8 +850,11 @@ EAGER_REASONS: dict[str, EagerReason] = {
                                "name the full buffer", CALLS_TO_REASON),
     "other ops": EagerReason("one call is not one iteration of the recorded region. The calls have different sizes, "
                              "run different ops or read their tensors in different ways, and a session replays calls "
-                             "of one size and one sequence of ops. So calls whose sizes take turns get no replay",
+                             "of one size and one sequence of ops that come in a row",
                              CALLS_TO_REASON),
+    # Most of these calls take the short way of the wrap, which counts none of them here.
+    "alone": EagerReason("a call has another input than the usual calls and comes alone between them, so it forms no "
+                         "region, and the session leaves it out. The usual calls can still replay"),
     "NO_REGION": EagerReason("the compiled region has no memory plan", CALLS_TO_REASON),
     "BINDING": EagerReason("a tensor of the call has other sizes, another storage or another view than the recorded "
                            "one, or the forward reads a tensor that is no parameter, no buffer and no argument",
@@ -953,6 +984,263 @@ class VerifyPace:
     def note_answered(self, region: int) -> None:
         """Let the next calls under a region verify again, after a plan of it that answered calls."""
         self._counts.pop(self._key_of(region), None)
+
+
+class InputRecord:
+    """What the calls with one input showed (InputHistory).
+
+    Attributes:
+        unknown_results: The prepares in a row with the outcome OUTPUT
+        to_skip: The calls of a refused input up to its next try
+        left_out: The calls that the session left out since the last wrong guess
+    """
+
+    __slots__ = ("unknown_results", "to_skip", "left_out", "_was_refused", "_distance", "_tried", "_rows_of_one",
+                 "_needed")
+
+    def __init__(self) -> None:
+        """Start with no refusal and no row."""
+        self.unknown_results = 0
+        self.to_skip = 0
+        self.left_out = 0
+        self._was_refused = False
+        # The calls from one try to the next one after a refusal, or 0 with no refusal, and the calls that a try took.
+        self._distance = 0
+        self._tried = 0
+        # The rows of one call, one after the other, and the count of them that leaves a call out.
+        self._rows_of_one = 0
+        self._needed = ROWS_OF_ONE_TO_ALONE
+
+    @property
+    def is_refused(self) -> bool:
+        """True after a refusal, until a follow finds a good plan for this input."""
+        return self._distance != 0
+
+    def refuse(self) -> bool:
+        """Put the next try two times as many calls away as the last one, at most CALLS_BETWEEN_TRIES.
+
+        Returns:
+            True for the first refusal of this input, also when a good plan lifted an earlier one
+        """
+        is_first, self._was_refused = not self._was_refused, True
+        self._distance = min(max(2 * self._distance, 2), CALLS_BETWEEN_TRIES)
+        self.to_skip = self._distance - 1
+        self._tried = 0
+        return is_first
+
+    def should_try(self, is_next: bool) -> bool:
+        """Count a call with a refused input, and tell whether the session records it as a part of a try.
+
+        Only calls in a row form a region, so a try starts at a call whose
+        input is the one of the call before.  It ends with the next refusal or
+        with a good plan.  With neither, it ends after TRY_CALLS calls, or when
+        another input comes between.
+
+        Args:
+            is_next: True when the call before had the same input
+        """
+        if self.to_skip > 0:
+            self.to_skip -= 1
+            return False
+        if is_next and self._tried < TRY_CALLS:
+            self._tried += 1
+            return True
+        if self._tried > 0:
+            self.refuse()
+        return False
+
+    def note_row_of_one(self) -> None:
+        """Count a recorded call that came alone between two calls with one other input."""
+        self._rows_of_one += 1
+
+    def note_row(self) -> None:
+        """Start the count again, after two calls in a row."""
+        self._rows_of_one = 0
+
+    def comes_alone(self) -> bool:
+        """Tell whether the last rows of this input say that the next call comes alone too, and count the call as left
+        out then."""
+        if self._rows_of_one < self._needed:
+            return False
+        self.left_out += 1
+        return True
+
+    def note_wrong_guess(self) -> None:
+        """Start the rows again, after a call that was left out and that began a row.
+
+        A wrong guess costs one call, and a right one saves the calls up to
+        the next plan of the model.  When no right one came before, the next
+        guess needs two times as many rows, so an order of calls that defeats
+        the guess costs few calls.
+        """
+        if self.left_out < 2:
+            self._needed *= 2
+        self._rows_of_one = self.left_out = 0
+
+    def note_good_plan(self) -> None:
+        """Lift the refusal, after a follow that says nothing against the plan of this input."""
+        self._distance = self.to_skip = self._tried = self.unknown_results = 0
+
+
+class InputHistory:
+    """The inputs of the last calls of one model: which ones a replay refused, and which ones come alone.
+
+    The input of a call is the shape and the element type of each argument, as
+    one word that input_of of the replay module gives.
+
+    A refused input runs the forward alone, with no record.  A forward can run
+    other ops for another input, such as a mask for a short batch, so a refusal
+    stops the calls with its input only (RefusalReach).  They try again after 2,
+    4, 8 and so on of them, up to CALLS_BETWEEN_TRIES.  A try takes one call when
+    the model has a region of these ops, and at most TRY_CALLS.  So an input whose
+    reason goes away waits for its next try at most two more calls than it ran
+    before, and never more than CALLS_BETWEEN_TRIES calls.
+
+    An input that comes alone between the calls with another one forms no region.
+    But the record of such a call takes the region from the model, and the usual
+    calls run eagerly up to a new plan.  So after ROWS_OF_ONE_TO_ALONE calls that
+    each came alone, the session leaves the next one out, and the plan of the usual
+    input stays.  A call counts only when the calls before and after it have one
+    input.  In another order no usual input gains from the guess.  A second call in a
+    row proves the guess wrong.  It is recorded at once, and the input starts again,
+    so the guess cost one call.  The inputs with no record share one count: many
+    lengths that each come one time are left out too.
+
+    The last INPUTS_WITH_A_RECORD inputs have a record.  An older one takes the way
+    of a new input again: a refused one costs one more verify, at the pace of its
+    region (VerifyPace).
+
+    A model whose usual input is refused must cost almost nothing.  So the wrap
+    compares the input of each call with alone_input and takes one call from
+    alone_record itself, and it calls no function of this class for that.  It does
+    the same for a call that the plan of the usual input refuses, when that plan
+    answered calls since last_calls.  Such a call is no second one in a row, so it
+    starts no try and proves no guess wrong.
+
+    The thread of the session is the one reader and writer.  A call of another
+    thread can take one call from alone_record, and then the next try comes one
+    call sooner.
+
+    Attributes:
+        alone_input: The input of the last call when that call ran alone, or -1.  No input is negative
+        alone_record: The record that counts the calls with that input
+        last_calls: The calls of the plan before the last call that no plan answered
+    """
+
+    def __init__(self) -> None:
+        """Start with no call."""
+        # The record of each input, the last one that changed at the end, and the one that all other inputs share.
+        self._records: dict[int, InputRecord] = {}
+        self._strangers = InputRecord()
+        self.alone_input = -1
+        self.alone_record = self._strangers
+        # The last row: the input of the last calls that the session recorded or that a plan answered, whether it is
+        # one call so far, and the input of the row before it.
+        self._row_input = -1
+        self._is_row_of_one = False
+        self._input_before = -1
+        # The input of the last call that no plan answered.
+        self._last_input = -1
+        self.last_calls = 0
+        self._refused_inputs = 0
+        self._has_answered = False
+
+    def record_of(self, call_input: int) -> InputRecord:
+        """The record of an input as the last one that changed, a new one for an input with none.  A new one can take the
+        place of the oldest."""
+        record = self._records.pop(call_input, None)
+        if record is None:
+            record = InputRecord()
+            if len(self._records) >= INPUTS_WITH_A_RECORD:
+                del self._records[next(iter(self._records))]
+        self._records[call_input] = record
+        return record
+
+    def should_run_alone(self, call_input: int, calls: int) -> bool:
+        """Take a call that no plan answers, and tell whether the forward runs alone, with no record.
+
+        Args:
+            call_input: The input of the call
+            calls: The calls since the prepare of the plan, which tell whether a plan answered calls in between
+        """
+        is_next = call_input == (self._last_input if calls == self.last_calls else self._row_input)
+        self._last_input, self.last_calls = call_input, calls
+        self.alone_input = -1
+        record = self._records.get(call_input)
+        if record is not None and record.is_refused:
+            if not record.should_try(is_next):
+                self.alone_input, self.alone_record = call_input, record
+                return True
+        elif call_input != self._row_input:
+            guess = self._strangers if record is None else record
+            if is_next:
+                # The call before was left out.
+                guess.note_wrong_guess()
+            elif guess.comes_alone():
+                self.alone_input, self.alone_record = call_input, guess
+                return True
+        self._note_recorded(call_input, is_next)
+        # The verify of a recorded call starts the count of the calls again.
+        self.last_calls = 0
+        return False
+
+    def _note_recorded(self, call_input: int, is_next: bool) -> None:
+        """Take a call that the session records into the last row, or start a row with it."""
+        if call_input == self._row_input:
+            is_next = True
+        else:
+            if self._is_row_of_one and call_input == self._input_before:
+                if self._row_input not in self._records:
+                    self._strangers.note_row_of_one()
+                self.record_of(self._row_input).note_row_of_one()
+            self._input_before, self._row_input, self._is_row_of_one = self._row_input, call_input, True
+        if is_next and self._is_row_of_one:
+            self._is_row_of_one = False
+            self._records.get(call_input, self._strangers).note_row()
+
+    def is_refused(self, call_input: int) -> bool:
+        """True for an input with a refusal, whose recorded calls are the ones of a try."""
+        record = self._records.get(call_input)
+        return record is not None and record.is_refused
+
+    def refuse(self, call_input: int) -> bool:
+        """Refuse an input, and tell whether the log names it: at the first refusal of an input, and for the first
+        MOST_REFUSED_INPUTS ones."""
+        is_first = self.record_of(call_input).refuse()
+        self._refused_inputs += is_first
+        return is_first and self._refused_inputs <= MOST_REFUSED_INPUTS
+
+    def note_answered(self) -> None:
+        """Keep the model for good, after a plan that answered calls."""
+        self._has_answered = True
+
+    def note_known_result(self, call_input: int) -> None:
+        """Start the count of the unknown results of an input again, after a prepare that knew the result."""
+        record = self._records.get(call_input)
+        if record is not None:
+            record.unknown_results = 0
+
+    def note_good_follow(self, call_input: int) -> None:
+        """Keep an input as a good one, after a follow that says nothing against its plan."""
+        self.record_of(call_input).note_good_plan()
+
+    def ends_model(self) -> bool:
+        """True after MOST_REFUSED_INPUTS refused inputs when no plan of the model ever answered a call."""
+        return not self._has_answered and self._refused_inputs >= MOST_REFUSED_INPUTS
+
+
+def sizes_of(args: tuple[Any, ...]) -> str:
+    """The sizes of the tensor arguments of a call, for a text of the log.
+
+    A nested tensor has no plain shape, and PyTorch raises an error for a read of it.
+    """
+    texts = []
+    for argument in args:
+        try:
+            texts.append(str(list(argument.shape)))
+        except RuntimeError:
+            texts.append("of a tensor with no plain shape")
+    return ", ".join(texts) or "of no argument"
 
 
 def reason_of_mode() -> str:
@@ -3183,8 +3471,7 @@ class CrucibleNative:
         # The counts of the replays of the session, over each wrapped model:
         # each outcome of the replays and of the prepares, and the calls that
         # each reason of EAGER_REASONS sent to the eager path.  Then the reason
-        # why the last refused model runs eagerly for the rest of the session,
-        # or None.
+        # of the last refusal of an input or of a model, or None.
         self.replay_outcomes: dict[ReplayOutcome, int] = {outcome: 0 for outcome in ReplayOutcome}
         self.prepare_outcomes: dict[ReplayOutcome, int] = {outcome: 0 for outcome in ReplayOutcome}
         self.replay_refusals: dict[str, int] = {}
@@ -3419,13 +3706,22 @@ class CrucibleNative:
         its tensor arguments and the watched state below.  The wrap closes
         each road around the contract that it can see.  A forward that breaks
         the contract gets a refusal: each call gives the eager result and
-        raises no error, the module runs eagerly for the rest of the session,
-        and one warning in the log names the op or the read, and the line of
-        the program that ran it.  replay_refusal holds that text for a program
-        that asks, and None while the module can replay.  The session records
-        no later call of a refused model under no_grad, so such a call costs
-        about what it costs with no session: 2 us more in a test with a
-        small model.  The wrap refuses:
+        raises no error, and one warning in the log names the op or the read,
+        and the line of the program that ran it.  replay_refusal holds the text
+        of the last refusal for a program that asks, or None.
+
+        A refusal stops the calls that its reason says something about
+        (RefusalReach).  Most reasons say something about the input of the call,
+        which is the shape and the element type of each argument.  A forward can
+        run other ops for a short batch, and the usual batch still replays.  The
+        calls with a refused input run eagerly.  They try again after 2, 4, 8 and
+        so on of them, up to one time in CALLS_BETWEEN_TRIES, and the session
+        records no other one of them under no_grad (InputHistory).  A model with
+        MOST_REFUSED_INPUTS refused inputs and no answer of a plan runs eagerly
+        for the rest of the session, and so does a model with a reason that no
+        input changes.  A call that comes alone between the usual ones is no
+        reason for a refusal.  After some of them, the session leaves the next one
+        out, so the usual input keeps its plan.  The wrap refuses:
 
         - a branch or a Python number from a tensor value, which needs a read
           of the value on the host.  The prepare finds a read that runs an op,
@@ -3480,7 +3776,7 @@ class CrucibleNative:
         the ops: under a mode of __torch_function__ or of __torch_dispatch__,
         such as the default device of torch.set_default_device, under
         autocast, a transform of functorch or a tracer, and with an argument
-        of a subclass of torch.Tensor (is_plain_call of the replay module).
+        of a subclass of torch.Tensor (input_of of the replay module).
         So does a call with an argument that holds an attribute of Python
         code, such as mask.is_causal = True, because no watch sees it.  Such
         a call keeps the plan, so the next plain call replays.
@@ -3530,7 +3826,7 @@ class CrucibleNative:
         verified forward returned.  So a forward that returns a tuple, a dict,
         a parameter or a tensor that no op of the forward gave has the outcome
         OUTPUT and no plan, and after UNKNOWN_RESULTS_TO_EAGER of them in a
-        row the module runs eagerly for the rest of the session.  So does one
+        row the calls with that input run eagerly.  So do the calls of one
         that returns a tensor that requires a gradient, or a view of a weight
         or of an argument, because a replay gives a tensor with no link to
         autograd.  So does one that makes its result under an inference mode of
@@ -3577,7 +3873,7 @@ class CrucibleNative:
         module = dispatch.replay_module()
         replay = module.replay
         mark_forward = module.mark_forward
-        is_plain_call = module.is_plain_call
+        input_of = module.input_of
         handle_status_error = module.HandleStatusError
         # A second call for one model starts its replay again.
         self.disable_region_replay(model)
@@ -3621,8 +3917,11 @@ class CrucibleNative:
         pace_of_misses, has_missed = VerifyPace(), [False]
         done = ReplayOutcome.DONE
         self.replay_refusal = None
-        # True once a refusal makes this model run eagerly for the rest of the
-        # session.  replay_refusal can hold the reason of another model.
+        # The inputs that a replay refused, and the ones that come alone.
+        history = InputHistory()
+        # True once this model runs eagerly for the rest of the session: no place
+        # is left for it, or each of its inputs is refused.  replay_refusal can
+        # hold the reason of another model.
         is_refused: list[bool] = [False]
         # The calls since the build of the plan, which the schedule of the
         # follow reads, and the divergent follows in a row.
@@ -3637,8 +3936,6 @@ class CrucibleNative:
         has_collected: list[bool] = [False]
         # True for a plan with an op that can draw random numbers.
         can_draw: list[bool] = [False]
-        # The prepares in a row that did not know the returned object.
-        unknown_results_in_row: list[int] = [0]
         # The names that the forward computed for getattr in its traced runs,
         # which the next walk of the pins follows (NameRecorder).
         learned: set[str] = set()
@@ -3686,8 +3983,9 @@ class CrucibleNative:
         def run_refused(*args: Any, **kwargs: Any) -> Any:
             """Run a call under no_grad that no replay can answer: the forward alone while the thread records nothing.
 
-            Such a call is one of a refused model, one with a keyword argument,
-            or one whose arguments or whose thread are not plain.  The exit of
+            Such a call is one of a refused model or with a refused input, one
+            with a keyword argument, or one whose arguments or whose thread are
+            not plain.  The exit of
             an eager forward closed the gate of the record, so these calls cost
             what they cost with no session.
             With an open gate the ops can belong to the iteration of a training
@@ -3705,9 +4003,10 @@ class CrucibleNative:
             return original(*args)
 
         def run_unplain(*args: Any) -> Any:
-            """Run a call eagerly whose thread or whose arguments are not plain (is_plain_call), and note the reason."""
+            """Run a call eagerly whose thread or whose arguments are not plain (input_of), and note the reason."""
             if not is_refused[0]:
-                reasons.note(reason_of_arguments(args) if is_plain_call() else reason_of_mode(), is_verify=False)
+                # A call with no argument is plain exactly when the thread is.
+                reasons.note(reason_of_arguments(args) if input_of() != 0 else reason_of_mode(), is_verify=False)
             return run_refused(*args)
 
         def has_generator_state(state: torch.Tensor) -> bool:
@@ -3715,26 +4014,59 @@ class CrucibleNative:
             with self.unrecorded():
                 return same_bits(read_generator(), state)
 
-        def refuse(refusal: Refusal) -> None:
-            """Run the module eagerly for the rest of the session, and keep and log the reason and the line.
-
-            A refusal with no line of the program names the first line of the
-            forward.  No refusal raises an error, because the eager forward
-            that found it gave the right result.
-            """
-            place = refusal.place
-            code = getattr(getattr(original, "__func__", original), "__code__", None)
-            if place is None and code is not None:
-                place = place_of(code, code.co_firstlineno)
+        def end_replay(reason: str) -> None:
+            """Run the module eagerly for the rest of the session, and log the reason."""
             is_refused[0] = True
-            self.replay_refusal = refusal.reason if place is None else f"{refusal.reason}, at {place}"
             end_of_record = "" if self._is_attached else (
                 " The session records them no more outside a training loop, so it finds no new region of the model when "
                 "the forward changes.")
             log.warning(
                 "the calls of %s run eagerly for the rest of the session: %s.%s A replay needs a forward that is a pure "
                 "function of its parameters, its buffers, its tensor arguments and the state that the session watches "
-                "(enable_region_replay)", type(model).__name__, self.replay_refusal, end_of_record)
+                "(enable_region_replay)", type(model).__name__, reason, end_of_record)
+
+        def refuse(refusal: Refusal, args: tuple[Any, ...]) -> None:
+            """Run the calls that a refusal stops eagerly (RefusalReach), and keep and log the reason and the line.
+
+            A refusal with no line of the program names the first line of the
+            forward.  No refusal raises an error, because the eager forward
+            that found it gave the right result.  args are the arguments of the
+            call.  The log names some refused inputs one time each
+            (InputHistory.refuse), and it promises a replay of other calls only
+            when the reason is about the ops of this one.
+            """
+            place = refusal.place
+            code = getattr(getattr(original, "__func__", original), "__code__", None)
+            if place is None and code is not None:
+                place = place_of(code, code.co_firstlineno)
+            self.replay_refusal = refusal.reason if place is None else f"{refusal.reason}, at {place}"
+            if refusal.reach is RefusalReach.MODEL:
+                end_replay(self.replay_refusal)
+                return
+            is_told = history.refuse(input_of(*args))
+            if history.ends_model():
+                end_replay(f"calls with {MOST_REFUSED_INPUTS} different inputs got no replay, and no call got one. The "
+                           f"last reason is that {self.replay_refusal}")
+            elif is_told:
+                promise = " Calls with other sizes can still replay." if refusal.reach is RefusalReach.INPUT else ""
+                log.warning(
+                    "calls of %s like this one, with the sizes %s, run eagerly: %s.%s The session tries calls like this "
+                    "one again less and less often, up to one time in %d calls. A replay needs a forward that is a pure "
+                    "function of its parameters, its buffers, its tensor arguments and the state that the session "
+                    "watches (enable_region_replay)", type(model).__name__, sizes_of(args), self.replay_refusal, promise,
+                    CALLS_BETWEEN_TRIES)
+
+        def runs_alone(call_input: int, calls: int) -> bool:
+            """Take a plain call with no answer of a plan, and tell whether it runs alone (InputHistory.should_run_alone).
+
+            Another thread than the one of the session gets False, and the
+            verify sends its call elsewhere.
+            """
+            if threading.get_ident() != self._thread or not history.should_run_alone(call_input, calls):
+                return False
+            if not history.alone_record.is_refused:
+                reasons.note("alone", is_verify=False)
+            return True
 
         def verify(*args: Any) -> Any:
             """Run the forward eagerly, and prepare a plan when the forward is one iteration of the region.
@@ -3743,8 +4075,8 @@ class CrucibleNative:
             traced: the module watches the pinned dicts across it, and the
             trace keeps what the forward ran.  A forward that writes a pinned
             dict, such as self.calls += 1, would replay with a stale state, so
-            the module is refused for good.  So is a forward that reads a
-            value that the pins cannot hold (ReplayPins.refusal_of).
+            the input of the call is refused.  So is the input of a forward that
+            reads a value that the pins cannot hold (ReplayPins.refusal_of).
 
             A forward that computes a name for getattr runs with a recorder
             of these names.  A name that the pins do not know gives no plan
@@ -3771,15 +4103,19 @@ class CrucibleNative:
             if since_prepare[0] > follow.first + 1:
                 reasons.note_answered()
                 pace.note_answered(plan_region[0])
+                history.note_answered()
             since_prepare[0] = 0
             before = vessel.status(self._handle)
+            call_input = input_of(*args)
             # The region of this model, or 0.  The Vigil can replay the region of
             # another model up to the entry of the forward.
             region = module.region_of(self._handle, model_number)
-            if region != 0 and not pace.should_verify(region):
-                return run_eagerly(*args)
-            if has_missed[0] and not pace_of_misses.should_verify(0):
-                return run_eagerly(*args)
+            # A try of a refused input has a pace of its own.
+            if not history.is_refused(call_input):
+                if region != 0 and not pace.should_verify(region):
+                    return run_eagerly(*args)
+                if has_missed[0] and not pace_of_misses.should_verify(0):
+                    return run_eagerly(*args)
             session_hooks = frozenset(handle.id for handle in self._hook_handles)
             pins = ReplayPins(model, session_hooks, frozenset(learned)) if region != 0 else None
             if pins is not None and not module.has_plain_classes(*pins.bound):
@@ -3834,7 +4170,7 @@ class CrucibleNative:
                 if written is not None:
                     owner, key = written
                     refuse(Refusal(f"the forward wrote {pins.owner_name(owner)}[{key!r}], which a replay does not run",
-                                   place_of_name(trace.program_codes(), str(key), is_write=True)))
+                                   place_of_name(trace.program_codes(), str(key), is_write=True)), args)
                     return result
             after = vessel.status(self._handle)
             if pins is None:
@@ -3855,7 +4191,7 @@ class CrucibleNative:
                 return result
             refusal = pins.refusal_of(trace, asked, asked_of_tensors, args)
             if refusal is not None:
-                refuse(refusal)
+                refuse(refusal, args)
                 return result
             if trace.missed_names:
                 reasons.note("missed names")
@@ -3872,30 +4208,31 @@ class CrucibleNative:
             outcome = prepared.outcome
             prepares[outcome] += 1
             if outcome == ReplayOutcome.OUTPUT:
-                unknown_results_in_row[0] += 1
-                if unknown_results_in_row[0] >= UNKNOWN_RESULTS_TO_EAGER:
+                record = history.record_of(call_input)
+                record.unknown_results += 1
+                if record.unknown_results >= UNKNOWN_RESULTS_TO_EAGER:
                     refuse(Refusal(f"the forward returns an object of {type(result).__name__}, and a replay gives one "
                                    f"tensor of the class torch.Tensor with no attribute and no gradient, which one of "
                                    f"its ops gave in the grad mode and the inference mode of the caller and which is "
-                                   f"no view of a weight or of an argument"))
+                                   f"no view of a weight or of an argument", reach=RefusalReach.INPUT), args)
             else:
-                unknown_results_in_row[0] = 0
+                history.note_known_result(call_input)
             if outcome in REFUSED_OP_REASONS:
                 # A region holds an op with no name in the place of an op with
                 # a tensor that no record describes, such as one of more than
                 # eight dimensions.
                 name = prepared.refused_op or "an op with a tensor that the record cannot describe"
                 refuse(Refusal(f"{name} {REFUSED_OP_REASONS[outcome]} ({outcome.name})",
-                               trace.place_of_op(prepared.op_index)))
+                               trace.place_of_op(prepared.op_index), RefusalReach.INPUT), args)
             elif outcome == ReplayOutcome.SILENT_TYPE:
                 silent = pins.types[prepared.op_index]
                 refuse(Refusal(f"Python gives no event for a change of the class {silent.__qualname__}, because the "
                                f"program wrote it too often or because its metaclass has an own mro(), so keep a "
-                               f"counter in a global of a module and not in the class", None))
+                               f"counter in a global of a module and not in the class", None, RefusalReach.MODEL), args)
             elif outcome == ReplayOutcome.NO_PLACE:
                 if has_collected[0]:
                     refuse(Refusal(f"the process holds 256 plans of other wrapped models, {MODELS_ARE_FULL}",
-                                   "enable_region_replay"))
+                                   "enable_region_replay", RefusalReach.MODEL), args)
                 else:
                     # A dropped model holds its plan up to the next collection.
                     has_collected[0] = True
@@ -3970,7 +4307,13 @@ class CrucibleNative:
             if outcome == ReplayOutcome.PHASE:
                 return run_in_iteration(*args)
             error = dispatch.last_error_text() if outcome == ReplayOutcome.KERNEL_ERROR else None
-            is_plain = is_plain_call(*args)
+            call_input = input_of(*args)
+            is_plain = call_input != 0
+            if error is None and is_plain and runs_alone(call_input, since_prepare[0] - 1):
+                # The plan of another input stays.  The call was no follow and no answer of it, so it takes no place in
+                # the schedule of the follows.
+                since_prepare[0] -= 1
+                return run_refused(*args)
             if is_plain and since_prepare[0] <= follow.first + 1 and outcome.name in EAGER_REASONS:
                 reasons.note(outcome.name)
             result = verify(*args) if is_plain else run_unplain(*args)
@@ -4028,7 +4371,7 @@ class CrucibleNative:
                 planned[0] = None
                 dispatch.replay_drop(plan)
                 refuse(Refusal("the forward draws random numbers and puts the state of the generator back, which a "
-                               "replay does not do"))
+                               "replay does not do", reach=RefusalReach.MODEL), args)
                 return result
             is_same = (isinstance(result, torch.Tensor) and has_same_kind(result, replayed)
                        and keeps_plan(region, before, vessel.status(self._handle)))
@@ -4037,6 +4380,7 @@ class CrucibleNative:
                     is_same = same_bits(replayed, result)
             if is_same:
                 divergences_in_row[0] = 0
+                history.note_good_follow(input_of(*args))
                 return result
             follows["follow_divergences"] += 1
             divergences_in_row[0] += 1
@@ -4059,7 +4403,8 @@ class CrucibleNative:
             planned[0] = None
             dispatch.replay_drop(plan)
             if divergences_in_row[0] >= FOLLOW_DIVERGENCES_TO_EAGER:
-                refuse(Refusal(f"{divergences_in_row[0]} follows in a row gave another result than the replay"))
+                refuse(Refusal(f"{divergences_in_row[0]} follows in a row gave another result than the replay",
+                               reach=RefusalReach.MODEL), args)
             return result
 
         def forward(*args: Any, **kwargs: Any) -> Any:
@@ -4079,14 +4424,24 @@ class CrucibleNative:
             if pins is None:
                 if is_refused[0]:
                     return run_refused(*args)
-                return verify(*args) if is_plain_call(*args) else run_unplain(*args)
+                call_input = input_of(*args)
+                if call_input == history.alone_input and history.alone_record.to_skip > 0:
+                    # Most calls of a model whose usual input is refused end here, so they pay no frame of run_refused
+                    # and no call of InputHistory.
+                    history.alone_record.to_skip -= 1
+                    return run_eagerly(*args) if is_recording() else original(*args)
+                if call_input == 0:
+                    return run_unplain(*args)
+                if runs_alone(call_input, since_prepare[0]):
+                    return run_refused(*args)
+                return verify(*args)
             calls = since_prepare[0]
             if follow.is_follow(calls):
                 # An eager call is no follow, so the next call is the follow
                 # of this place in the schedule.
                 if threading.get_ident() != self._thread:
                     return run_elsewhere(*args)
-                if not is_plain_call(*args):
+                if input_of(*args) == 0:
                     return run_unplain(*args)
                 since_prepare[0] = calls + 1
                 return follow_call(False, *args)
@@ -4101,6 +4456,18 @@ class CrucibleNative:
             if type(result) is not int:
                 outcomes[done] += 1
                 return result
+            if (result == ReplayOutcome.BINDING and calls != history.last_calls
+                    and input_of(*args) == history.alone_input):
+                # Most calls that come alone between the usual ones end here, with no frame of run_after_refusal.  The
+                # plan stays, and the call takes no place in the schedule of the follows.
+                outcomes[ReplayOutcome.BINDING] += 1
+                since_prepare[0] = history.last_calls = calls
+                record = history.alone_record
+                if record.to_skip > 0:
+                    record.to_skip -= 1
+                else:
+                    record.left_out += 1
+                return run_eagerly(*args) if is_recording() else original(*args)
             if result == ReplayOutcome.UNPROVEN:
                 outcomes[ReplayOutcome.UNPROVEN] += 1
                 return follow_call(True, *args)
@@ -4110,7 +4477,7 @@ class CrucibleNative:
         self._session_forwards.append(weakref.ref(entry))
         if model_number == MOST_WRAPPED_MODELS:
             refuse(Refusal(f"the session wraps {MOST_WRAPPED_MODELS} other models, {MODELS_ARE_FULL}",
-                           "enable_region_replay"))
+                           "enable_region_replay", RefusalReach.MODEL), ())
 
     def disable_region_replay(self, model: "nn.Module") -> None:
         """End the replay of a model of enable_region_replay now, and give the model its forward back.
