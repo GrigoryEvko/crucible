@@ -206,9 +206,10 @@ public:
             return load_after_a_wait_();
         }
         // The lifetime start is the type-system step alone and says nothing
-        // about the data race.  The buffer is a local, so its address is not
-        // null and the checks of the start fold away.
-        return *::foundation::lifetime::start_as_array<T>(buf.data(), 1);
+        // about the data race.  The buffer holds the bytes of a T that a
+        // publish stored, and it is a local, so its address is not null and
+        // the checks of the start fold away.
+        return *::foundation::lifetime::detail::start_over_own_bytes_<T>(buf.data(), 1);
     }
 
     // Never blocks.  A write in flight and a torn read both give no
@@ -227,7 +228,7 @@ public:
         if (pre != post) {
             return ::fixy::none;
         }
-        return ::fixy::some(*::foundation::lifetime::start_as_array<T>(buf.data(), 1));
+        return ::fixy::some(*::foundation::lifetime::detail::start_over_own_bytes_<T>(buf.data(), 1));
     }
 
     // Counts completed publishes, and never wraps at this width.  A

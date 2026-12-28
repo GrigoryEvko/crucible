@@ -252,8 +252,10 @@
 //                       the View of count objects of T whose lifetime starts
 //                       over the bytes at storage, with no constructor.  T is
 //                       an implicit-lifetime type throughout, the concept of
-//                       foundation/Lifetime.h.  This header includes that
-//                       header and the View, so the door stands here
+//                       foundation/Lifetime.h, and each bit pattern of T is a
+//                       value (BitValid of foundation/core/Scalar.h).  This
+//                       header includes the two and the View, so the door
+//                       stands here
 //   lifetime::start_as_array<T>(bytes)
 //                       the same door over the bytes of a View of unsigned
 //                       char or std::byte: the View of the objects of T that
@@ -3871,8 +3873,31 @@ void with_mut(Owner&& owner, Body&& body) = delete(CRUCIBLE_NAMED_OWNER_REFUSAL)
 
 namespace foundation::lifetime {
 
+namespace detail {
+
+// start_as_array over bytes that the base wrote itself, for an element that
+// does not hold a value for each bit pattern, such as a bool or a pointer.
+// The caller proves that the bytes hold a value of each element: the base
+// stored a T there, or it zeroed the bytes and T{} is zero bytes.  The checks
+// are those of start_as_array below.
+template <ImplicitLifetimeThroughout T, typename Storage>
+    requires(!std::is_volatile_v<Storage> && ::foundation::core::ViewElement<element_for_storage_t<Storage, T>>)
+[[nodiscard]] CRUCIBLE_INLINE element_for_storage_t<Storage, T>* start_over_own_bytes_(Storage* storage,
+                                                                                       std::size_t count) noexcept {
+    using Element = element_for_storage_t<Storage, T>;
+    CRUCIBLE_FATAL_INVARIANT((__builtin_bit_cast(std::uintptr_t, storage) & (alignof(Element) - 1)) == 0);
+    CRUCIBLE_FATAL_INVARIANT(count <= ::foundation::core::max_view_count(sizeof(Element)));
+    CRUCIBLE_FATAL_INVARIANT(storage != nullptr || count == 0);
+    return start_storage_<T>(storage, count);
+}
+
+}  // namespace detail
+
 // Starts the lifetime of count objects of type T over the storage, and gives
-// the address of the first object.  The storage must hold count * sizeof(T)
+// the address of the first object.  The bytes can come from outside the
+// program, so each bit pattern of T is a value (BitValid of
+// foundation/core/Scalar.h): no bool, no closed enumeration and no pointer.
+// The storage must hold count * sizeof(T)
 // bytes aligned for T.  The element is const when the storage or T is const.
 // The address is no View: a View of the objects comes from the form of
 // start_as_array over a View of bytes (foundation/core/Region.h), or from the
@@ -3898,14 +3923,15 @@ namespace foundation::lifetime {
 // pointer to volatile, which is an implicit conversion.  An array type T is
 // refused for the same reason: a caller starts the lifetime of its elements.
 template <ImplicitLifetimeThroughout T, typename Storage>
-    requires(!std::is_volatile_v<Storage> && ::foundation::core::ViewElement<element_for_storage_t<Storage, T>>)
+    requires(!std::is_volatile_v<Storage> && ::foundation::core::ViewElement<element_for_storage_t<Storage, T>>
+             && ::foundation::core::BitValid<T>)
 [[nodiscard]] CRUCIBLE_INLINE element_for_storage_t<Storage, T>* start_as_array(Storage* storage,
                                                                                 std::size_t count) noexcept {
-    using Element = element_for_storage_t<Storage, T>;
-    CRUCIBLE_FATAL_INVARIANT((__builtin_bit_cast(std::uintptr_t, storage) & (alignof(Element) - 1)) == 0);
-    CRUCIBLE_FATAL_INVARIANT(count <= ::foundation::core::max_view_count(sizeof(Element)));
-    CRUCIBLE_FATAL_INVARIANT(storage != nullptr || count == 0);
-    return detail::start_storage_<T>(storage, count);
+    return detail::start_over_own_bytes_<T>(storage, count);
 }
+
+template <ImplicitLifetimeThroughout T, typename Storage>
+    requires(!::foundation::core::BitValid<T>)
+void start_as_array(Storage* storage, std::size_t count) = delete(CRUCIBLE_CHECKED_BITS_REFUSAL);
 
 }  // namespace foundation::lifetime

@@ -136,7 +136,8 @@ public:
         // byte type is an implicit-lifetime type.  The slots start their
         // lifetime through the checked start, over the zero bytes, and the
         // state keeps the first slot that it gives.
-        slot_type* const slots = lifetime::start_as_array<slot_type>(block.others.at(core::index<0>()), capacity);
+        slot_type* const slots =
+            lifetime::detail::start_over_own_bytes_<slot_type>(block.others.at(core::index<0>()), capacity);
 
         return SwissTableBuffer{State{ctrl, slots, capacity}};
     }

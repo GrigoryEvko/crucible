@@ -1050,6 +1050,25 @@ static_assert(!can_start_as<unsigned char, HoldsProof> && !can_start_as<const vo
               "the checked start refuses a proof subobject through every storage qualifier");
 static_assert(ImplicitLifetimeThroughout<std::uint32_t[4]> && !can_start_as<unsigned char, std::uint32_t[4]>,
               "a View holds no array element, so the start refuses an array type that the concept accepts");
+// The bytes can come from outside the program, so each bit pattern of T is a value.  The
+// base starts any implicit-lifetime type over bytes that it wrote itself.
+enum class Closed : std::uint8_t {
+    first,
+    second
+};
+struct HoldsAFlag {
+    std::uint32_t count = 0;
+    bool is_last = false;
+};
+template <typename T>
+concept can_start_over_own = requires(unsigned char* storage) {
+    { detail::start_over_own_bytes_<T>(storage, 1) } -> std::same_as<T*>;
+};
+static_assert(!can_start_as<unsigned char, bool> && !can_start_as<unsigned char, Closed>
+              && !can_start_as<unsigned char, HoldsAFlag> && !can_start_as<unsigned char, int const*>);
+static_assert(can_start_as<unsigned char, std::uint64_t> && can_start_as<unsigned char, float>);
+static_assert(can_start_over_own<bool> && can_start_over_own<HoldsAFlag> && can_start_over_own<int const*>
+              && !can_start_over_own<HoldsProof>);
 
 }  // namespace detail::array_start_checks
 

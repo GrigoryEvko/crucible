@@ -173,8 +173,9 @@ template <SlotCell T>
 // The cell of T at the offset in the block of the calling thread.  The
 // calling thread is the one writer of its cell.  The first call of a thread
 // claims its slot.  The lifetime of the cell starts over its bytes at each
-// call (start_as_array of foundation/core/Array.h), so the cell holds the
-// value that the bytes hold, and the call emits no instruction for it.
+// call (start_over_own_bytes_ of foundation/core/Array.h), so the cell holds the
+// value that the bytes hold, and the call emits no instruction for it.  The
+// bytes hold a T: a block starts as zero bytes, and T{} is zero bytes.
 // Complexity: one load of the thread storage and one add after the claim.
 template <SlotCell T>
 [[nodiscard, gnu::always_inline]] inline T& own_slot_cell(SlotOffset<T> const& offset) noexcept {
@@ -183,7 +184,7 @@ template <SlotCell T>
     // run, so the checks of the start fold.
     void* const cell = __builtin_assume_aligned(&block->bytes[offset.byte_offset()], alignof(T));
     [[assume(cell != nullptr)]];
-    return *::foundation::lifetime::start_as_array<T>(static_cast<unsigned char*>(cell), 1);
+    return *::foundation::lifetime::detail::start_over_own_bytes_<T>(static_cast<unsigned char*>(cell), 1);
 }
 
 // Gives the run of the offset back: the cell holds T{} again in each block,
@@ -208,8 +209,8 @@ void for_each_slot_cell(SlotOffset<T> const& offset, Body&& body) noexcept {
         void const* const cell =
             __builtin_assume_aligned(&detail::thread_slot_blocks[slot].bytes[offset.byte_offset()], alignof(T));
         [[assume(cell != nullptr)]];
-        ::foundation::linear::call_lent(
-            body, *::foundation::lifetime::start_as_array<T>(static_cast<unsigned char const*>(cell), 1));
+        ::foundation::linear::call_lent(body, *::foundation::lifetime::detail::start_over_own_bytes_<T>(
+                                                  static_cast<unsigned char const*>(cell), 1));
     }
 }
 
@@ -244,7 +245,7 @@ public:
         detail::SlotBlock* const block = detail::ThreadSlotDoor::own_block();
         void* const cell = __builtin_assume_aligned(&block->bytes[taken - 1], alignof(T));
         [[assume(cell != nullptr)]];
-        return *::foundation::lifetime::start_as_array<T>(static_cast<unsigned char*>(cell), 1);
+        return *::foundation::lifetime::detail::start_over_own_bytes_<T>(static_cast<unsigned char*>(cell), 1);
     }
 
 private:

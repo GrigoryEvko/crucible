@@ -3880,6 +3880,10 @@ objects_over_bytes_(::foundation::core::View<Byte, Extent> bytes) noexcept {
 // makes the View of the objects over the same run, and no other door does.
 // The function always inlines, as the asm statement of the start does.
 //
+// The bytes can come from a file, a peer or the kernel, and no T of the program
+// wrote them.  So each bit pattern of T is a value (BitValid of
+// foundation/core/Scalar.h): no bool, no closed enumeration and no pointer.
+//
 // The bytes must be aligned for T, and the start ends the process for bytes
 // that are not, in each build and under each contract semantic.  The count of
 // a View of bytes is at most max_view_count(1), so the count of objects is at
@@ -3893,10 +3897,21 @@ objects_over_bytes_(::foundation::core::View<Byte, Extent> bytes) noexcept {
 template <ImplicitLifetimeThroughout T, StorageByte Byte, std::size_t Extent>
     requires ::foundation::core::ViewElement<element_for_storage_t<Byte, T>>
           && (Extent == ::foundation::core::dynamic_extent || Extent % sizeof(T) == 0)
+          && ::foundation::core::BitValid<T>
 [[nodiscard]]
 CRUCIBLE_INLINE ::foundation::core::View<element_for_storage_t<Byte, T>, detail::started_extent_v<T, Extent>>
 start_as_array(::foundation::core::View<Byte, Extent> bytes) noexcept {
     return detail::objects_over_bytes_<T>(bytes);
 }
+
+// The reason of the refused twin of each start over bytes.
+#define CRUCIBLE_CHECKED_BITS_REFUSAL                                                                                \
+    "some bytes are no value of this type, such as a bool of the byte 7, an enumeration with no such enumerator or " \
+    "a pointer that a file gave: start an integer or a class of integers over the bytes, and make the value with "   \
+    "decode or enum_from of foundation/core/Scalar.h"
+
+template <ImplicitLifetimeThroughout T, StorageByte Byte, std::size_t Extent>
+    requires(!::foundation::core::BitValid<T>)
+void start_as_array(::foundation::core::View<Byte, Extent> bytes) = delete(CRUCIBLE_CHECKED_BITS_REFUSAL);
 
 }  // namespace foundation::lifetime

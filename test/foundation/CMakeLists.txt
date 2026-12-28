@@ -3874,6 +3874,14 @@ foundation_neg_compile_test(neg_core_option_plain_lifetime_start
 foundation_neg_compile_test(neg_core_option_member_lifetime_start
   "no matching function for call to .start_as_array<Record>"
   "required for the satisfaction of .ImplicitLifetimeThroughout<T>. \\[with T = Record\\]")
+# Bytes from outside the program give no object of a type with a bit pattern that is no
+# value of it (BitValid of foundation/core/Scalar.h).
+foundation_neg_compile_test(neg_core_start_over_checked_bits
+  "use of deleted function .void foundation::lifetime::start_as_array\\(foundation::core::View<Element, Count>\\)"
+  "some bytes are no value of this type, such as a bool of the byte 7")
+foundation_neg_compile_test(neg_core_start_over_pointer_bits
+  "use of deleted function .void foundation::lifetime::start_as_array\\(Storage\\*, std::size_t\\)"
+  "some bytes are no value of this type, such as a bool of the byte 7")
 # A linear class, alone and as a member, has no lifetime start over bytes.
 foundation_neg_compile_test(neg_core_linear_class_lifetime_start
   "no matching function for call to .start_as_array<Token>"

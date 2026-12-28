@@ -375,7 +375,7 @@ template <class T, std::size_t N>
 [[nodiscard]] core::Result<PageArray<T, N>, os::Errno> mint_zero_page_array(core::Alloc /*allocation*/,
                                                                             os::ReserveAlignment alignment) noexcept {
     CRUCIBLE_TRY(span, detail::PageOwnerBuild::take_zeroed(detail::PageOwnerBuild::key_of(N * sizeof(T), alignment)));
-    T* const first = ::foundation::lifetime::start_as_array<T>(detail::first_byte_(span), N);
+    T* const first = ::foundation::lifetime::detail::start_over_own_bytes_<T>(detail::first_byte_(span), N);
     return detail::PageOwnerBuild::array<T, N>(static_cast<ResidentSpan&&>(span), first);
 }
 
