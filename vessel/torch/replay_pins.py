@@ -107,8 +107,8 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Self
 
 import torch
 
-from tensor_names import (AUTOGRAD_CALLS, FACT_CALLS, HOST_READS, TENSOR_FACTS, known_functions, known_tensor_names,
-                          refused_names)
+from tensor_names import (AUTOGRAD_CALLS, FACT_CALLS, FACT_FUNCTIONS, HOST_READS, TENSOR_FACTS, compared_names,
+                          known_functions, known_tensor_names, refused_names)
 
 if TYPE_CHECKING:
     from torch import nn
@@ -218,6 +218,8 @@ _FORWARDING = (types.MethodType, types.ModuleType, weakref.ProxyType, weakref.Ca
 # The classes of the descriptors of C.
 _DESCRIPTORS = (types.GetSetDescriptorType, types.MemberDescriptorType, types.MethodDescriptorType,
                 types.WrapperDescriptorType, types.ClassMethodDescriptorType)
+# The classes of a function of C and of a method of C.
+_READER_KINDS = (types.BuiltinFunctionType, types.MethodDescriptorType)
 # The objects of C that no code can change after they exist: the field of a
 # named tuple, the readers of the module operator, a compiled pattern and a
 # compiled function of torch.jit, whose ops go through the dispatcher.
@@ -258,6 +260,8 @@ _CONTAINERS = (dict, list, set, bytearray, collections.deque)
 # The functions that give the identity of an object.  hash() of a tensor runs the
 # Python code of Tensor.__hash__, also when a dict or a set asks for it.
 _IDENTITY_FUNCTIONS = (id, object.__hash__, object.__repr__)
+# The functions that read the weak references of an object.
+_WEAK_READERS = (weakref.getweakrefcount, weakref.getweakrefs)
 _TENSOR_HASH = torch.Tensor.__hash__.__code__
 
 # The value of a name that a namespace does not bind, and of an empty cell.
@@ -794,11 +798,13 @@ def _is_reader(function: Any) -> bool:
 
 
 @functools.lru_cache(maxsize=1024)
-def _names_a_tensor(name: str, text: str) -> bool:
-    """True when the signature of a function of C with this name and this text names a tensor among the arguments.
-    pybind11 writes the signature of each of its functions into the text of the function.  The cache holds texts and
-    no function, because a function can hold the object that it is bound to.  Linear in the text."""
-    return any("Tensor" in arguments for arguments in re.findall(re.escape(name) + r"\((.*)\) ->", text))
+def _can_take_a_tensor(name: str, text: str) -> bool:
+    """True when the signature of a function of C with this name and this text names a tensor among the arguments, or
+    when the text has no signature.  pybind11 writes the signature of each of its functions into the text of the
+    function.  The cache holds texts and no function, because a function can hold the object that it is bound to.
+    Linear in the text."""
+    signatures = re.findall(re.escape(name) + r"\((.*)\) ->", text)
+    return not signatures or any("Tensor" in arguments for arguments in signatures)
 
 
 @functools.lru_cache(maxsize=1024)
@@ -855,6 +861,12 @@ def _is_library_file(name: str) -> bool:
     if path.startswith(packages) or path in _VESSEL_FILES:
         return True
     return path.startswith(_STANDARD_DIRECTORY) and "-packages" + os.sep not in path
+
+
+@functools.lru_cache(maxsize=1024)
+def _is_vessel_file(name: str) -> bool:
+    """True for a file of the session.  The real path asks the file system, so the cache keeps each answer."""
+    return os.path.realpath(name) in _VESSEL_FILES
 
 
 def is_library_code(code: types.CodeType) -> bool:
@@ -946,6 +958,8 @@ class ForwardTrace:
             (tensor_names.py), or None
         attribute_names: The names that code asked of a tensor and that its class
             does not have, or that the program gave the tensor
+        asked_tensors: Each held tensor that code asked for a fact which the plan
+            compares, by its id
         reads_names: True when the reader of names saw the forward
         hands_functions: True when the forward called a function of C that can
             call another one than its first argument, which no event tells
@@ -970,18 +984,21 @@ class ForwardTrace:
         namespaces: The globals of each function that ran, by its code object
     """
 
-    __slots__ = ("is_active", "codes", "host_read", "refused_name", "attribute_names", "reads_names", "missed_names",
-                 "hands_functions",
-                 "identity", "impure_call", "flag_read", "state_call", "hidden_ops", "namespaces", "_module",
-                 "_is_open", "_tool_name", "_thread", "_read_ops", "_lines")
+    __slots__ = ("is_active", "codes", "host_read", "refused_name", "attribute_names", "asked_tensors", "reads_names",
+                 "hands_functions", "missed_names", "identity", "impure_call", "flag_read", "state_call", "hidden_ops",
+                 "namespaces", "_module", "_held", "_is_open", "_tool_name", "_thread", "_read_ops", "_lines")
 
     # The traces that run.
     _running: set[Self] = set()
 
-    def __init__(self, read_ops: Callable[[], int], module: Any = None) -> None:
-        """Make a trace of no forward.  read_ops gives the count of the ops of the region that the Vigil passed, and
-        module is the replay module, which holds the reader of names, or None for a trace with no reader."""
+    def __init__(self, read_ops: Callable[[], int], module: Any = None,
+                 held: Mapping[int, torch.Tensor] = types.MappingProxyType({})) -> None:
+        """Make a trace of no forward.  read_ops gives the count of the ops of the region that the Vigil passed, module
+        is the replay module, which holds the reader of names, or None for a trace with no reader, and held gives the
+        tensors that the program holds, by their id."""
         self._module = module
+        self._held = held
+        self.asked_tensors: dict[int, torch.Tensor] = {}
         self.is_active = False
         self.codes: set[types.CodeType] = set()
         self.host_read: Seen | None = None
@@ -1006,7 +1023,7 @@ class ForwardTrace:
     def __enter__(self) -> Self:
         """Take a tool id and start the events, or stay inactive when each id is in use."""
         # The first call of each function fills its table, which must stay out of the trace.
-        known = known_tensor_names()
+        silent = known_tensor_names() - compared_names()
         known_functions()
         monitoring = sys.monitoring
         self._thread = threading.get_ident()
@@ -1029,7 +1046,7 @@ class ForwardTrace:
         try:
             if self._module is not None and self._module.reads_names:
                 gc.callbacks.append(self._on_collect)
-                self.reads_names = self._module.read_names(id(self), known, self._on_name)
+                self.reads_names = self._module.read_names(id(self), silent, self._on_name)
         except BaseException:
             self.end()
             raise
@@ -1183,16 +1200,23 @@ class ForwardTrace:
             self.state_call = self._seen(f"{_module_of(function)}.{name}, {text}", 3)
 
     def _on_name(self, tensor: torch.Tensor, name: str) -> None:
-        """Judge a name that code asks of a tensor and that is no known one (read_names of replay_module.cpp).
+        """Judge a name that code asks of a tensor: one that is no known one, or one whose answer the plan compares
+        (read_names of replay_module.cpp).
 
         The answer for a name that the class does not have, and for one that the
         program gave the tensor, can change later.  The pins watch the tensors of
         the model for these names.  A name of the session itself is none.
         """
+        is_known = name in known_tensor_names()
+        if is_known and id(tensor) not in self._held:
+            return
         asker = sys._getframe(1)
         if asker.f_code.co_qualname == "NameRecorder._recording.<locals>.read":
             asker = asker.f_back
-        if asker is None or os.path.realpath(asker.f_code.co_filename) in _VESSEL_FILES:
+        if asker is None or _is_vessel_file(asker.f_code.co_filename):
+            return
+        self._note_held(tensor)
+        if is_known:
             return
         # A name of the metaclass, such as __name__, is none of the tensor.
         if name in object.__getattribute__(tensor, "__dict__") or not any(
@@ -1200,6 +1224,22 @@ class ForwardTrace:
             self.attribute_names.add(name)
         elif name not in TENSOR_FACTS or TENSOR_FACTS[name].has_fact(tensor):
             self._refuse_name(name)
+
+    def _note_held(self, tensor: torch.Tensor) -> None:
+        """Keep a held tensor that code asks for a fact, whose place each replay then compares."""
+        if id(tensor) in self._held:
+            self.asked_tensors[id(tensor)] = tensor
+
+    def _note_hidden_reads(self, function: Any, first: Any) -> None:
+        """Keep each held tensor when a call can read a fact of one that no event tells: a function of C gets a reader
+        of facts as its first argument, as map(torch.numel, tables) does, a partial calls one, or a reader of facts
+        takes a tensor after its first argument."""
+        inner = _inner_function(function)
+        given = first if inner is function else inner
+        is_reader = _is_a(given, _READER_KINDS) and (
+            given.__name__ in compared_names() or given.__name__ in FACT_FUNCTIONS)
+        if is_reader or (_is_a(inner, types.BuiltinFunctionType) and inner.__name__ in FACT_FUNCTIONS):
+            self.asked_tensors.update(self._held)
 
     def _refuse_name(self, name: str, depth: int = 3) -> None:
         """Keep the first read of a tensor by a name that is no known one.  depth is the count of the frames from
@@ -1228,9 +1268,12 @@ class ForwardTrace:
                 name = given.__name__ if value is first or given is not function else _name_of_field(first)
             else:
                 name = _name_of_descriptor(given)
+            if name in compared_names():
+                # The event does not tell the tensor, so each held one can be it.
+                self.asked_tensors.update(self._held)
             if name is not None and name not in known_tensor_names() and (
                     name not in TENSOR_FACTS or not _is_a(first, torch.Tensor)
-                    or TENSOR_FACTS[name].has_fact(first)) and os.path.realpath(code.co_filename) not in _VESSEL_FILES:
+                    or TENSOR_FACTS[name].has_fact(first)) and not _is_vessel_file(code.co_filename):
                 self._refuse_name(name, 4)
 
     @staticmethod
@@ -1238,7 +1281,7 @@ class ForwardTrace:
         """The name that super() reads from an object of a class of tensors, "super" for an object that a variable
         holds, or None for an object of another class.  A class of tensors can derive from the class of the call."""
         name = _names_of_super(code).get(offset, "super")
-        if name in known_tensor_names():
+        if name in known_tensor_names() and name not in compared_names():
             return None
         cls = first if _is_a(first, type) else sys._getframe(3).f_locals.get("__class__")
         is_of_tensor = any(cls is base for tensor in _classes_of_tensors() for base in _class_field(tensor, "__mro__"))
@@ -1248,6 +1291,8 @@ class ForwardTrace:
         """Keep the first call that gives the identity of a tensor, and the first one of a method or of a function of
         torch that is no known one.  A call of the session itself is none."""
         name = function.__name__
+        if any(function is reader for reader in _WEAK_READERS):
+            self._refuse_name("__weakref__")
         is_identity = any(function is known for known in _IDENTITY_FUNCTIONS)
         owner = _read_attribute(function, "__self__", None)
         if _is_a(owner, torch.Generator):
@@ -1263,7 +1308,7 @@ class ForwardTrace:
             module = _module_of(function)
             is_of_torch = _is_a(function, _C_CALLABLES) and (module == "torch" or module.startswith("torch._C"))
             is_known = not is_of_torch or name in known_functions()
-        if (is_known and not is_identity) or os.path.realpath(code.co_filename) in _VESSEL_FILES:
+        if (is_known and not is_identity) or _is_vessel_file(code.co_filename):
             return
         if not is_identity:
             self.refused_name = self.refused_name or self._seen(name, 3)
@@ -1271,13 +1316,14 @@ class ForwardTrace:
             self.identity = self.identity or self._seen(name, 3)
 
     def _judge_other_function(self, code: types.CodeType, function: Any) -> None:
-        """Keep the first call of a function of C of torch that is no known one, that takes a tensor by its signature,
-        and whose first argument is none.  It can have a tensor in a list or after that argument, and no event tells
-        it."""
-        if type(function.__doc__) is str and (
-                _names_a_tensor(function.__name__, function.__doc__)
-                and function.__name__ not in known_functions() and _module_of(function).startswith("torch")
-                and os.path.realpath(code.co_filename) not in _VESSEL_FILES):
+        """Keep the first call of a function of C of torch that is no known one, that can take a tensor
+        (_can_take_a_tensor), and whose first argument is none.  It can have a tensor in a list, after that argument or
+        by a keyword, and no event tells it."""
+        text = function.__doc__
+        if _can_take_a_tensor(function.__name__, text if type(text) is str else "") and (
+                function.__name__ not in known_functions() and function.__name__ not in _HELD_FLAGS
+                and _module_of(function).startswith("torch")
+                and not _is_vessel_file(code.co_filename)):
             self._refuse_name(function.__name__)
 
     def _on_call(self, code: types.CodeType, offset: int, function: Any, first: Any) -> None:
@@ -1297,6 +1343,8 @@ class ForwardTrace:
             self._judge_direct_read(code, offset, function, first)
         if kind is not types.FunctionType and not self.hands_functions:
             self.hands_functions = _is_handing_call(code, offset, function)
+        if kind is not types.FunctionType:
+            self._note_hidden_reads(function, first)
         inner = function
         while type(inner) is types.MethodType:
             inner = inner.__func__
@@ -1312,8 +1360,8 @@ class ForwardTrace:
         tensors = [value for value in (first, owner) if value is not None and _is_a(value, torch.Tensor)]
         for tensor in tensors:
             self._judge_function(code, function, tensor)
-        if not tensors and kind is types.BuiltinFunctionType and first is not sys.monitoring.MISSING:
-            self._judge_other_function(code, function)
+            if kind is not types.FunctionType:
+                self._note_held(tensor)
         if self.impure_call is None and is_program:
             module = _module_of(function)
             if (module in _IMPURE_MODULES or module.startswith(_IMPURE_PACKAGE)
@@ -1326,6 +1374,10 @@ class ForwardTrace:
                 self.flag_read = self._seen(f"torch.Generator.{name}")
             elif function.__module__ in _FLAG_MODULES and (reads_flag or not has_argument):
                 self.flag_read = self._seen(f"{function.__module__}.{name}")
+        # A call with keywords alone has no first argument for the event.
+        has_other_argument = first is not sys.monitoring.MISSING or dis.opname[code.co_code[offset]] != "CALL"
+        if kind is types.BuiltinFunctionType and self.flag_read is None and not tensors and has_other_argument:
+            self._judge_other_function(code, function)
 
 
 class NameRecorder:
@@ -1765,7 +1817,8 @@ class ReplayPins:
 
     __slots__ = ("owners", "sizes", "modules", "training", "hooks", "bound", "dicts", "names", "globals", "types",
                  "functions", "codes", "unwatched", "bindings", "cells", "objects", "computes_names", "known",
-                 "attribute_dicts", "asked_attributes", "readers", "reached", "libraries", "plan")
+                 "attribute_dicts", "asked_attributes", "held_tensors", "asked_tensors", "readers", "reached",
+                 "libraries", "plan")
 
     def __init__(self, model: nn.Module, session_hooks: frozenset[int], learned: frozenset[str] = frozenset()) -> None:
         """Pin the state of model, with the ids of the scope hooks that the session owns, and the names that the
@@ -1862,6 +1915,10 @@ class ReplayPins:
         # by "is", so the replay module takes no pinned object as an argument.
         names = {id(tensor): name for _, name, tensor in self.owners}
         tensors = {id(tensor): (names[id(tensor)], tensor) for tensor in self.bound} | walk.tensors
+        # The tensors that the program holds, for the trace of the forward.
+        self.held_tensors = {key: tensor for key, (_, tensor) in tensors.items()}
+        # Those that the forward asked for a fact (hold_library_names).
+        self.asked_tensors: tuple[torch.Tensor, ...] = ()
         self.objects: tuple[ObjectPin, ...] = (
             *walk.objects.values(),
             *(ObjectPin(f"the tensor {name}", tensor, type(tensor), vars(tensor))
@@ -1936,6 +1993,11 @@ class ReplayPins:
         ran, and in the names for each module and each class.
         """
         self.asked_attributes = frozenset(trace.attribute_names)
+        # With no reader of names, or with a function that code of C calls with no event, the trace does not tell which
+        # tensor the forward asked, so each one counts.  A held tensor with no place, such as a sparse one, then gives
+        # no replay, also when the forward never asks it: no compare could tell a change of the answer.
+        is_told = trace.reads_names and not trace.hands_functions
+        self.asked_tensors = tuple((trace.asked_tensors if is_told else self.held_tensors).values())
         watched = {id(owner): (owner, set(names)) for owner, names in self.globals}
         in_builtins = watched.setdefault(id(vars(builtins)), (vars(builtins), set()))[1]
         classes = dict.fromkeys((*self.types, torch.Tensor))

@@ -1,11 +1,13 @@
 // The CPython module _crucible_replay: the hot entries of the replay of a
 // region (replay_api.h), called from Python with no ctypes.
 //
-//   prepare(handle, pinned, bound, args, returned, has_drawn)
+//   prepare(handle, pinned, bound, asked, args, returned, has_drawn)
 //           -> (int, str | None, int, bool, Plan | None)
 //       The plan of the replayed region of the Vigil of handle for the
 //       parameters and the buffers bound, the tensor arguments args and the
-//       object returned that the last followed forward gave.  A returned
+//       object returned that the last followed forward gave.  asked holds the
+//       tensors that the program holds and that the forward asked for a fact,
+//       such as its sizes, and each replay compares these facts.  A returned
 //       object that is no tensor of the class torch.Tensor, or that no op of
 //       the armed forward gave, gives OUTPUT.  So does a tensor that requires a
 //       gradient, a view of a tensor of bound or of args, and a tensor that the
@@ -144,9 +146,18 @@
 //   - A fact of a tensor that C code reads through a bound method, such as
 //     operator.call(x.is_inference).  The pins know the function of the class,
 //     such as the one of map(torch.Tensor.is_inference, rows).
-//   - A fact of a tensor that the program holds and that no op of the forward
-//     takes, such as the sizes of a buffer or requires_grad of a parameter,
-//     after a change in place.  The plan compares the tensors of its ops only.
+//   - A fact of a tensor in a holder that the walk of the pins does not follow:
+//     the memo of functools.lru_cache, the value of an enum.Enum, a
+//     collections.UserDict, an attribute that the program gave the module torch
+//     or a class of a library, such as nn.Linear.
+//   - A read of a tensor in another thread that the forward starts.  The trace
+//     hears the thread of the call only.
+//   - The answer of torch._C._has_storage_data after a resize of the storage of a
+//     tensor that no op takes, such as untyped_storage().resize_(0).
+//   - A fact of a tensor that no op takes and that no event tells: a later
+//     argument, as in torch.Tensor.to(state, table), the element type that
+//     map(torch.FloatTensor.__instancecheck__, tables) reads, and the size that
+//     an IndexError of table[4] tells before an op runs.
 //
 //   No follow finds this, because the bits of the result are equal:
 //   - A side effect of the forward, such as print.  Only an eager call has it.
@@ -1133,8 +1144,8 @@ template <class ArgumentAt>
 }
 
 static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
-    if (nargs != 6 || !PyBool_Check(args[5]))
-        return raise_type_error("prepare takes a handle, the tuple of the pinned state, two tuples of tensors, the "
+    if (nargs != 7 || !PyBool_Check(args[6]))
+        return raise_type_error("prepare takes a handle, the tuple of the pinned state, three tuples of tensors, the "
                                 "object that the forward returned, and a bool that tells whether the forward drew "
                                 "random numbers");
     CRUCIBLE_LET_ELSE(handle, handle_of(args[0]), nullptr);
@@ -1143,11 +1154,11 @@ static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t
     if (!holds_cells_and_sets(pinned)) return nullptr;
     std::vector<at::Tensor> bound;
     std::vector<at::Tensor> call;
-    if (!read_tensors(args[2], bound) || !read_tensors(args[3], call)) return nullptr;
+    if (!read_tensors(args[2], bound) || !read_tensors(args[3], bound) || !read_tensors(args[4], call)) return nullptr;
     if (!holds_references(pinned))
         return refused_prepare(crucible::vessel::replay::ReplayStatus{.outcome = CRUCIBLE_REPLAY_STALE});
     if (has_item(args[2], is_subclass_tensor) || has_item(args[3], is_subclass_tensor)
-        || has_item(args[3], crucible::vessel::has_own_attributes))
+        || has_item(args[4], is_subclass_tensor) || has_item(args[4], crucible::vessel::has_own_attributes))
         return refused_prepare(crucible::vessel::replay::ReplayStatus{.outcome = CRUCIBLE_REPLAY_BINDING});
     // The object owns the place of its plan, so each error below ends the plan.
     PyObject* const plan = plan_type.tp_alloc(&plan_type, 0);
@@ -1157,14 +1168,16 @@ static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t
         refused_prepare_of(plan, crucible::vessel::replay::ReplayStatus{.outcome = CRUCIBLE_REPLAY_NO_PLACE}));
     set_name(plan, name);
     const crucible::vessel::replay::ReplayStatus status = crucible::vessel::replay::prepare_replay(
-        handle, name.place, bound, call, crucible::vessel::exact_tensor_of(args[4]),
-        args[5] == Py_True ? crucible::vessel::replay::ForwardDraws::some
+        handle, name.place, bound,
+        ::fixy::narrow<uint32_t>(PyTuple_GET_SIZE(args[3])).expect("the tensors of one forward"), call,
+        crucible::vessel::exact_tensor_of(args[5]),
+        args[6] == Py_True ? crucible::vessel::replay::ForwardDraws::some
                            : crucible::vessel::replay::ForwardDraws::none);
     if (status.handle_status != CRUCIBLE_HANDLE_LIVE || status.outcome != CRUCIBLE_REPLAY_DONE)
         return refused_prepare_of(plan, status);
     Py_INCREF(pinned.tuple);
     (*plan_pins.get())[name.place.raw()] = std::move(pinned);
-    state.parameter_arguments[name.place.raw()] = parameters_of(call.size(), [items = args[3]](std::size_t position) {
+    state.parameter_arguments[name.place.raw()] = parameters_of(call.size(), [items = args[4]](std::size_t position) {
         return item_of(items, ::fixy::narrow<Py_ssize_t>(position).expect("a position of one call"));
     });
     add_watches(args[1], name.place);

@@ -121,7 +121,7 @@ def prepare_region(region: Region) -> tuple[ReplayOutcome, str | None]:
                 break
         else:
             raise RuntimeError(f"the loop of {region} does not replay after {MAX_ITERATIONS} iterations")
-        prepared = module.prepare(ctx._handle, NO_PINS, (), (), None, False)
+        prepared = module.prepare(ctx._handle, NO_PINS, (), (), (), None, False)
         return ReplayOutcome(prepared[0]), prepared[1]
 
 

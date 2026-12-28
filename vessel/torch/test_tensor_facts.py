@@ -115,8 +115,45 @@ def judge_census() -> list[str]:
     problems += [f"{name} is a known and a refused name" for name in sorted(refused_names() & {*listed, *functions})]
     problems += [f"torch.Tensor has no name {name}" for name in sorted(listed) if not hasattr(torch.Tensor, name)]
     problems += [f"torch has no function {name}" for name in sorted(functions)
-                 if not any(hasattr(owner, name) for owner in (torch, torch._C, torch._C._nn))]
+                 if not any(hasattr(owner, name) for owner in (torch, torch._C, torch._C._nn,
+                                                               torch._C._dynamo.eval_frame, type))]
     return problems
+
+
+def judge_no_signature() -> list[str]:
+    """Call each known function with no signature with a tensor of each kind, and look for an answer that differs."""
+    forms: dict[str, Callable[[Callable[..., Any], torch.Tensor], Any]] = {
+        "alone": lambda function, tensor: function(tensor),
+        "in a list": lambda function, tensor: function([tensor]),
+        "in a tuple": lambda function, tensor: function((tensor,)),
+        "in a dict": lambda function, tensor: function({"value": tensor}),
+        "as a key": lambda function, tensor: function({tensor: 1}),
+        "after a text": lambda function, tensor: function("text", tensor),
+        "after a number": lambda function, tensor: function(0, [tensor]),
+        "after a function": lambda function, tensor: function(len, (tensor,)),
+        "before a bool": lambda function, tensor: function(tensor, True),
+        "in a list before a bool": lambda function, tensor: function([tensor], True),
+        "by a keyword": lambda function, tensor: function(enabled=tensor),
+        "by another keyword": lambda function, tensor: function(True, tensor=tensor),
+    }
+    functions = {"__instancecheck__": type.__instancecheck__.__get__(torch.nn.Linear),
+                 "_set_grad_enabled": torch._C._set_grad_enabled,
+                 "_log_api_usage_once": torch._C._log_api_usage_once,
+                 "set_eval_frame": torch._C._dynamo.eval_frame.set_eval_frame}
+    problems = []
+    for name, function in functions.items():
+        for form, call in forms.items():
+            answers = set()
+            for make in KINDS.values():
+                tensor = make()
+                try:
+                    answers.add(repr(call(function, tensor)))
+                except TypeError:
+                    answers.add("an error")
+            if answers != {"an error"} and (name != "__instancecheck__" or answers != {"False"}):
+                problems.append(f"{name} with a tensor {form} gives {sorted(answers)}")
+    listed = {name for names in KNOWN_FUNCTIONS.values() for name in names.split()}
+    return problems + [f"{name} is no known function" for name in functions if name not in listed]
 
 
 def in_mode(mode: Callable[[], Any], make: Callable[[], torch.Tensor]) -> torch.Tensor:
@@ -241,6 +278,12 @@ REFUSES: dict[str, tuple[str, str, str, Callable[[torch.Tensor], Any]]] = {
     "output_nr": ("output_nr", "first of two results", "second of two results", lambda tensor: tensor.output_nr),
     "_base": ("_base", "view", "view of another base", lambda tensor: tensor._base.shape),
     "_base is None": ("_base", "plain", "view", lambda tensor: tensor._base is None),
+    "_view_func": ("_view_func", "plain", "view", lambda tensor: tensor._view_func(torch.ones(SIZE)) is None),
+    "_view_func_unsafe": ("_view_func_unsafe", "plain", "view",
+                          lambda tensor: tensor._view_func_unsafe(torch.ones(SIZE)) is None),
+    "_rev_view_func_unsafe": ("_rev_view_func_unsafe", "view", "view of another base",
+                              lambda tensor: tensor._rev_view_func_unsafe is None),
+    "__weakref__": ("__weakref__", "plain", "view", lambda tensor: tensor.__weakref__ is None),
     "_is_view": ("_is_view", "plain", "view", lambda tensor: tensor._is_view()),
     "_is_view by C code": ("_is_view", "plain", "view",
                            lambda tensor: next(iter(map(torch.Tensor._is_view, [tensor])))),
@@ -399,6 +442,7 @@ def judge_replayed() -> list[str]:
 
 CASES: dict[str, Callable[[], list[str]]] = {
     "census": judge_census,
+    "no signature": judge_no_signature,
     "compared": judge_compared,
     "refused": judge_refused,
     "identity": judge_identity,

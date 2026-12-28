@@ -3,20 +3,15 @@
 A replay runs no Python of the forward.  A name that a forward asks of a tensor
 keeps its meaning in a replay when an op runs, when the plan compares the fact
 (TensorPlace of crucible_fallback.cpp), or when the answer is the same for each
-tensor.  These are the known names.  The prepare refuses a forward that asks for
-each other name (ForwardTrace of replay_pins.py), so a name that a new PyTorch
-adds needs no list to be refused.
+tensor.  The plan compares the facts of each tensor that an op takes, and of each
+tensor that the program holds and that the forward asked (compared_names).  These
+are the known names.  The prepare refuses a forward that asks for each other name
+(ForwardTrace of replay_pins.py), so a name that a new PyTorch adds needs no list
+to be refused.
 
-The plan compares the facts of the tensors that an op takes.  For a tensor that
-the program holds and that no op takes, such as a parameter whose requires_grad
-the forward asks, a replay gives the answer of the prepare, also after a change
-in place.
-
-The same holds for a function of C of torch that takes a tensor as its first
-argument.  For one that takes its tensors in a list or after another argument,
-the trace goes by the signature that pybind11 writes.  A function with no
-signature, such as torch._C._increment_version, gives no fact of such a tensor
-in PyTorch 2.16, and a new one needs a look here.
+The same holds for a function of C of torch that takes a tensor, also in a list or
+after another argument.  The signature that pybind11 writes tells if it can take
+one, and a function with no signature counts as one that can (KNOWN_FUNCTIONS).
 
 The refused names here give the log a better text than "not known":
 
@@ -54,13 +49,12 @@ KNOWN_NAMES = {
         "is_shared share_memory_ storage_type",
     "the identity of the object, whose forms the trace sees": "__hash__",
     "another tensor object, whose bytes a later call reads":
-        "__array_wrap__ __new__ _dtensor__new__ _make_subclass _make_wrapper_subclass _rev_view_func_unsafe "
-        "_view_func _view_func_unsafe as_subclass new",
+        "__array_wrap__ __new__ _dtensor__new__ _make_subclass _make_wrapper_subclass as_subclass new",
     "a method that only raises an error in PyTorch 2.16": "cholesky eig lstsq qr solve symeig",
     "a part of the class":
         "__annotate_func__ __array_priority__ __class__ __dict__ __dir__ __dlpack_c_exchange_api__ __doc__ "
         "__firstlineno__ __init_subclass__ __module__ __static_attributes__ __subclasshook__ __torch_dispatch__ "
-        "__torch_function__ __weakref__ _clear_non_serializable_cached_data _fix_weakref",
+        "__torch_function__ _clear_non_serializable_cached_data _fix_weakref",
     "the plan compares the device":
         "__dlpack_device__ device get_device is_cpu is_cuda is_ipu is_maia is_meta is_mps is_mtia is_vulkan is_xla "
         "is_xpu",
@@ -82,16 +76,31 @@ KNOWN_NAMES = {
         "__and__ __iand__ __ilshift__ __ior__ __irshift__ __ixor__ __lshift__ __or__ __rshift__ __xor__",
 }
 
-# The known functions of C of torch that can take a tensor first, by the reason.
-# Each function with the name of an operator of ATen is a known one too.
+# The known functions of C of torch that can take a tensor, by the reason.  Each
+# function with the name of an operator of ATen is a known one too.
+#
+# Four of them have no signature: __instancecheck__, _set_grad_enabled,
+# _log_api_usage_once and set_eval_frame.  test_tensor_facts.py calls each one
+# with a tensor alone, in a list, a tuple and a dict, before and after another
+# argument, and by a keyword.  The first one tells the class of the object, and
+# the one of a class such as torch.FloatTensor also the element type, which the
+# plan compares for the first argument of a call.  The other three raise an error
+# for each form, so they give no fact.
 KNOWN_FUNCTIONS = {
     "an op runs under the name of another operator": "dsmm hsmm saddmm spmm",
     "the tensor itself, or an op": "as_tensor asarray",
     "the plan compares the fact":
         "_any_requires_grad _dispatch_isTensorSubclassLike _get_tensor_metadata _has_storage _has_storage_data "
         "_is_cow_tensor _is_fake_tensor _maybe_get_fake_mode _non_sym_sizes _parse_to",
-    "the class of an object": "_has_torch_function _has_torch_function_unary _has_torch_function_variadic",
+    "the class of an object":
+        "__instancecheck__ _has_torch_function _has_torch_function_unary _has_torch_function_variadic",
+    "a mode of the thread, which the plan compares": "_set_grad_enabled",
+    "a text for the log of PyTorch": "_log_api_usage_once",
+    "a hook of torch.compile": "set_eval_frame",
 }
+
+# The known functions that give a fact which the plan compares.
+FACT_FUNCTIONS = frozenset(KNOWN_FUNCTIONS["the plan compares the fact"].split())
 
 # The methods and the functions that give the numbers, the memory or the address
 # of a tensor to Python and run no op of the dispatcher, so the scan of the
@@ -157,6 +166,10 @@ TENSOR_FACTS = {
     "_version": TensorFact("the count of the writes"),
     "_cdata": TensorFact("the address of the object"),
     "_base": TensorFact("the base"),
+    "_view_func": TensorFact("the function of a view"),
+    "_view_func_unsafe": TensorFact("the function of a view"),
+    "_rev_view_func_unsafe": TensorFact("the function of a view"),
+    "__weakref__": TensorFact("the weak references"),
     "grad_fn": TensorFact("the node of the gradient", _has_node),
     "_grad_fn": TensorFact("the node of the gradient", _has_node),
     "output_nr": TensorFact("the node of the gradient", _has_node),
@@ -180,6 +193,15 @@ def known_tensor_names() -> frozenset[str]:
     """Each name that a forward can ask of a tensor in a replay."""
     listed = (name for names in KNOWN_NAMES.values() for name in names.split())
     return (_operator_names() | frozenset(listed)) - refused_names()
+
+
+@functools.cache
+def compared_names() -> frozenset[str]:
+    """Each known name whose answer is a fact that the plan compares, for a tensor of the call and for one that the
+    program holds.  No op runs for such a name, or none for a tensor that has the asked fact already.  data gives
+    another object with the same facts."""
+    return frozenset(name for reason, names in KNOWN_NAMES.items() for name in names.split()
+                     if reason.startswith(("the plan compares", "the tensor itself"))) | {"data", "type", "type_as"}
 
 
 @functools.cache

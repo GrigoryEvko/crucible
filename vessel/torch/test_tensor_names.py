@@ -27,7 +27,8 @@ known names.
                one, because another thread can make a class of tensors
     new name   a forward that asks for a name that no table holds gets a refusal
                with the name and the line, and so does one that gives a tensor to
-               such a function in a list.  A name of the metaclass is no such name
+               such a function in a list or by a keyword, also when the function has
+               no signature.  A name of the metaclass is no such name
     recorder   the questions of the trace itself do not count as reads of the
                forward
     fallback   with no reader, the names in the code of the program decide
@@ -698,10 +699,16 @@ def judge_new_name() -> list[str]:
     is_right = replays == 0 and "fact_of_a_new_version" in refusal and "test_tensor_names.py:" in refusal
     problems = [] if is_right else [f"{replays} calls replay, and the refusal is {refusal!r}"]
     anchor, guards = torch.ones(4), torch._C._dynamo.guards
-    replays, refusal = refusal_of(
-        Asking(lambda source: len(guards.compute_overlapping_tensors([source, anchor], False))), (4, WIDTH))
-    if replays != 0 or "compute_overlapping_tensors" not in refusal:
-        problems.append(f"a function with a list: {replays} calls replay, and the refusal is {refusal!r}")
+    functions: dict[str, Callable[[torch.Tensor], Any]] = {
+        "compute_overlapping_tensors": lambda source: len(guards.compute_overlapping_tensors([source, anchor], False)),
+        "compute_overlapping_tensors by keywords": lambda source: len(
+            guards.compute_overlapping_tensors(**{"tensors": [source, anchor], "symbolic": False})),
+        "_increment_version with no signature": lambda source: torch._C._increment_version([source]) is None,
+    }
+    for name, read in functions.items():
+        replays, refusal = refusal_of(Asking(read), (4, WIDTH))
+        if replays != 0 or name.partition(" ")[0] not in refusal:
+            problems.append(f"{name}: {replays} calls replay, and the refusal is {refusal!r}")
     return problems
 
 

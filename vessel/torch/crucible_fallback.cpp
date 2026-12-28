@@ -2008,17 +2008,30 @@ inline constexpr uint8_t HAS_TANGENT = 1 << 2;
 }  // namespace grad_state
 
 // The source of the tensor of an external slot at each call: the tensor at
-// position in the block of the call.  A position below n_bound is a
-// parameter or a buffer of the bound module, and each other position a tensor
-// argument of the forward.  place is the place of the tensor at the prepare.
-// storage is the storage of a bound source at the prepare, and an argument
-// has none.
+// position in the block of the call.  A position below n_bound is a tensor that
+// the program holds, and each other position a tensor argument of the forward.
+// place is the place of the tensor at the prepare.  storage is the storage of a
+// bound source at the prepare, and an argument has none.  An asked tensor has
+// none either, because no op reads its bytes (CallTensors).
 struct SlotSource {
     // The value of the slot that the tensor is (RegionValues).
     uint32_t value = 0;
     uint32_t position = 0;
     TensorPlace place{};
     ::fixy::Option<::fixy::AddressKey> storage{::fixy::none};
+};
+
+// The counts of the tensors of a call (CallTensors): the tensors that the
+// program holds, the asked ones among them, which come last, and all of them.
+struct CallCounts {
+    uint32_t bound = 0;
+    uint32_t asked = 0;
+    uint32_t tensors = 0;
+
+    // True for the position of an asked tensor.
+    [[nodiscard]] constexpr bool is_asked(uint32_t position) const noexcept {
+        return position < bound && position >= bound - asked;
+    }
 };
 
 // Values of one op: at most its inputs and its outputs.
@@ -2957,26 +2970,34 @@ static void list_released_values(CopiedRegion const& region, BoundSources& sourc
 // of a replay has a counter of its own, so autograd would not see a later write
 // into the base.
 //
+// An asked tensor that no op takes has a source too, with a value that no op
+// reads, because the forward read a fact of it, such as its sizes, and each
+// replay compares its place.  A tensor that a record cannot describe has no place
+// and gives BINDING.
+//
 // live_key_of gives the key of the address that the Vigil gives for a slot,
-// storage_at the storage key of the tensor at a position of the call, and
-// facts_at its facts.  The call holds n_bound parameters and buffers, then its
-// arguments, n_tensors in all.  Linear in the inputs of the ops times the
-// tensors of the call and the views of one slot.
-template <class LiveKeyOf, class StorageAt, class FactsAt>
+// storage_at the storage key of the tensor at a position of the call, facts_at
+// its facts, and are_same tells whether two positions hold one tensor.  counts
+// tells how the positions of the call divide (CallTensors).  Linear in the inputs
+// of the ops times the tensors of the call and the views of one slot, and in the
+// asked tensors times the sources.
+template <class LiveKeyOf, class StorageAt, class FactsAt, class AreSame>
 [[nodiscard]] static uint32_t
-bind_sources_with(CopiedRegion const& region, uint32_t n_bound, uint32_t n_tensors, ReturnedTensor const& returned,
-                  crucible::Vigil& vigil, crucible::VigilFgCtx const& fg, ::foundation::effects::Alloc alloc,
-                  BoundSources& out, LiveKeyOf&& live_key_of, StorageAt&& storage_at, FactsAt&& facts_at) {
+bind_sources_with(CopiedRegion const& region, CallCounts counts, ReturnedTensor const& returned, crucible::Vigil& vigil,
+                  crucible::VigilFgCtx const& fg, ::foundation::effects::Alloc alloc, BoundSources& out,
+                  LiveKeyOf&& live_key_of, StorageAt&& storage_at, FactsAt&& facts_at, AreSame&& are_same) {
     uint32_t input_total = 0;
     uint32_t output_total = 0;
     for (RecordedOpPod const& pod : region.ops) {
         input_total += pod.num_inputs;
         output_total += pod.num_outputs;
     }
-    // A returned tensor of the call adds one source and one value.
+    // A returned tensor of the call adds one source and one value, and so does each
+    // asked tensor.
+    const uint32_t more = 1 + counts.asked;
     BoundSources bound{
         .sources =
-            ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<SlotSource>::of_width(input_total + 1), SlotSource{}),
+            ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<SlotSource>::of_width(input_total + more), SlotSource{}),
         .ops = ::fixy::mint_heap_array(
             alloc, ::fixy::HeapCount<OpValues>::expect_fits(region.ops.size(), "the values of the ops fit a layout"),
             OpValues{}),
@@ -2984,12 +3005,12 @@ bind_sources_with(CopiedRegion const& region, uint32_t n_bound, uint32_t n_tenso
         .value_count = 0,
         .result_value = 0,
         .result_slot = returned.slot};
-    RegionValues values{alloc, region.slot_count, input_total + output_total + 1};
+    RegionValues values{alloc, region.slot_count, input_total + output_total + more};
     // True when the returned tensor views the storage of a tensor of the call.
     bool is_returned_outside = false;
     // The source that is the returned tensor itself.
     ::fixy::Option<SlotSource> returned_source{};
-    const uint32_t n_args = n_tensors - n_bound;
+    const uint32_t n_args = counts.tensors - counts.bound;
     ::fixy::HeapArray<uint8_t> is_arg_used =
         ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<uint8_t>::of_width(n_args), uint8_t{0});
     std::size_t op_index = 0;
@@ -3012,7 +3033,8 @@ bind_sources_with(CopiedRegion const& region, uint32_t n_bound, uint32_t n_tenso
             const ::fixy::AddressKey live_key = live_key_of(live);
             uint32_t matches = 0;
             uint32_t found = 0;
-            for (uint32_t candidate = 0; candidate < n_tensors; ++candidate) {
+            for (uint32_t candidate = 0; candidate < counts.tensors; ++candidate) {
+                if (counts.is_asked(candidate)) continue;
                 const ::fixy::Option<::fixy::AddressKey> key = storage_at(candidate);
                 const bool is_match =
                     key.is_some_and([&live_key](::fixy::AddressKey const& held) noexcept { return held == live_key; });
@@ -3025,8 +3047,8 @@ bind_sources_with(CopiedRegion const& region, uint32_t n_bound, uint32_t n_tenso
             const CallTensorFacts facts = facts_at(found);
             if (!facts.is_described || !has_same_view(facts.layout, view)) return CRUCIBLE_REPLAY_BINDING;
             if ((facts.place.scalars.grad_bits & grad_state::HAS_TANGENT) != 0) return CRUCIBLE_REPLAY_BINDING;
-            const bool is_bound = found < n_bound;
-            if (!is_bound) is_arg_used.set(found - n_bound, uint8_t{1});
+            const bool is_bound = found < counts.bound;
+            if (!is_bound) is_arg_used.set(found - counts.bound, uint8_t{1});
             is_returned_outside = is_returned_outside || returned.slot == ::fixy::some(crucible::SlotId{slot});
             const uint32_t value = values.add(slot, view);
             op_values.inputs.set(tensor_index(position), value);
@@ -3047,6 +3069,17 @@ bind_sources_with(CopiedRegion const& region, uint32_t n_bound, uint32_t n_tenso
     }
     for (uint8_t const is_used : is_arg_used) {
         if (is_used == 0) return CRUCIBLE_REPLAY_BINDING;
+    }
+    for (uint32_t position = counts.bound - counts.asked; position < counts.bound; ++position) {
+        bool is_source = false;
+        for (SlotSource const& source : bound.sources.view().window(0, bound.count).expect("the sources so far"))
+            is_source = is_source || are_same(source.position, position);
+        if (is_source) continue;
+        const CallTensorFacts facts = facts_at(position);
+        if (!facts.is_described) return CRUCIBLE_REPLAY_BINDING;
+        bound.sources.set(bound.count,
+                          SlotSource{.value = values.add_hidden(), .position = position, .place = facts.place});
+        ++bound.count;
     }
     if (returned.call_position.is_some()) {
         // An op can make a view with the view of its argument, which takes the
@@ -3280,13 +3313,15 @@ template <class Body>
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[replay-calls-aten]: the replay calls the ATen kernels of a region through the dispatcher of PyTorch")
 
 // The tensors of one call of a plan by their position: first the parameters
-// and the buffers of the bound module, then the tensor arguments of the
-// forward.  The caller holds each tensor for the call.  returned is the tensor
-// that the followed forward of a prepare returned.  It is undefined for a
-// result that is no plain tensor, and for a call that a replay answers.
+// and the buffers of the bound module, then the n_asked tensors that the forward
+// asked for a fact, and then its tensor arguments.  The caller holds each tensor
+// for the call.  returned is the tensor that the followed forward of
+// a prepare returned.  It is undefined for a result that is no plain tensor, and
+// for a call that a replay answers.
 struct CallTensors {
     std::span<at::Tensor const> bound;
     std::span<at::Tensor const> args;
+    uint32_t n_asked = 0;
     at::Tensor returned{};
 
     [[nodiscard]] uint32_t n_bound() const noexcept {
@@ -3297,10 +3332,18 @@ struct CallTensors {
     }
 };
 
-// The tensor at position of a call.
+// The tensor at position of a call.  The position after the last one gives the
+// returned tensor.
 [[nodiscard]] static at::Tensor const& tensor_of_call(CallTensors const& call, uint32_t position) {
-    CRUCIBLE_FATAL_INVARIANT(position < call.n_tensors());
-    return position < call.bound.size() ? call.bound[position] : call.args[position - call.bound.size()];
+    CRUCIBLE_FATAL_INVARIANT(position <= call.n_tensors());
+    return position < call.bound.size() ? call.bound[position]
+         : position == call.n_tensors() ? call.returned
+                                        : call.args[position - call.bound.size()];
+}
+
+// True when two positions of a call hold the same tensor object.
+[[nodiscard]] static bool are_same_at(CallTensors const& call, uint32_t one, uint32_t other) {
+    return tensor_of_call(call, one).is_same(tensor_of_call(call, other));
 }
 
 // The record of the tensor at position of a call, into meta.  False for a
@@ -3919,7 +3962,7 @@ static void drop_plan(PlanPlace place) noexcept {
                                                        crucible::VigilFgCtx const& fg) {
     // Each tensor of a call is defined, so no position holds an undefined result.
     ReturnedTensor facts{.call_position = find_position(call.n_tensors(), [&call](uint32_t position) {
-                             return tensor_of_call(call, position).is_same(call.returned);
+                             return are_same_at(call, position, call.n_tensors());
                          })};
     const bool is_plain =
         mint_supported_tensor(call.returned)
@@ -3939,7 +3982,8 @@ static void drop_plan(PlanPlace place) noexcept {
                                            crucible::VigilFgCtx const& fg, ::foundation::effects::Alloc alloc,
                                            BoundSources& out) {
     return bind_sources_with(
-        region, block.n_bound(), block.n_tensors(), returned_tensor_of(block, vigil, fg), vigil, fg, alloc, out,
+        region, CallCounts{.bound = block.n_bound(), .asked = block.n_asked, .tensors = block.n_tensors()},
+        returned_tensor_of(block, vigil, fg), vigil, fg, alloc, out,
         [](crucible::TensorData const& live) noexcept { return key_of(live); },
         [&block](uint32_t position) noexcept { return storage_key_at(block, position); },
         [&block](uint32_t position) noexcept {
@@ -3947,7 +3991,8 @@ static void drop_plan(PlanPlace place) noexcept {
             facts.is_described =
                 fill_meta_at(facts.layout, block, position) && fill_place_at(facts.place, block, position);
             return facts;
-        });
+        },
+        [&block](uint32_t one, uint32_t other) noexcept { return are_same_at(block, one, other); });
 }
 
 // The plan of the active region for the tensors of one call (prepare_replay)
@@ -4044,11 +4089,11 @@ static void drop_plan(PlanPlace place) noexcept {
     if (state.is_recording && !plan.state.is_recording && !vigil.can_hold_ops()) set_record_gate(RecordGate::closed);
     const ::fixy::View<SlotSource const> sources =
         plan.sources.sources.view().window(0, plan.sources.count).expect("the sources of the plan");
-    const CallTensors call{.bound = plan.kernels.bound, .args = args};
     // The tensor of each value of the call (RegionValues).  It ends with the
     // call on each path, so the plan holds no tensor of a call.
     std::vector<at::Tensor> table(plan.sources.value_count);
-    if (!bind_call_sources(table, sources, call)) return CRUCIBLE_REPLAY_BINDING;
+    if (!bind_call_sources(table, sources, CallTensors{.bound = plan.kernels.bound, .args = args}))
+        return CRUCIBLE_REPLAY_BINDING;
     return run_on_inputs(
         plan.warm_inputs.empty(), use,
         [&warm_inputs = plan.warm_inputs, args] { return has_warm_inputs(warm_inputs, args); },
@@ -4142,15 +4187,16 @@ template <class Body>
     return status;
 }
 
-ReplayStatus prepare_replay(CrucibleHandle handle, PlanPlace place, std::span<at::Tensor const> bound,
+ReplayStatus prepare_replay(CrucibleHandle handle, PlanPlace place, std::span<at::Tensor const> bound, uint32_t n_asked,
                             std::span<at::Tensor const> args, at::Tensor const& returned, ForwardDraws draws) noexcept {
     ReplayStatus prepared{};
     const ReplayStatus status = enter_replay(
         handle,
-        [handle, place, bound, args, &returned, draws, &prepared](crucible::Vigil& vigil,
-                                                                  crucible::VigilFgCtx const& fg) -> uint32_t {
+        [handle, place, bound, n_asked, args, &returned, draws, &prepared](crucible::Vigil& vigil,
+                                                                           crucible::VigilFgCtx const& fg) -> uint32_t {
             return prepare_entry(vigil, fg, PlanKey{.handle = handle, .place = place},
-                                 CallTensors{.bound = bound, .args = args, .returned = returned}, draws, prepared);
+                                 CallTensors{.bound = bound, .args = args, .n_asked = n_asked, .returned = returned},
+                                 draws, prepared);
         });
     return ReplayStatus{.handle_status = status.handle_status,
                         .outcome = status.outcome,

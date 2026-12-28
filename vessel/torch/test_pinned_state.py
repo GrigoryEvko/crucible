@@ -70,7 +70,7 @@ WRONG = (
 def error_of_prepare(module: ModuleType, parts: dict[str, object]) -> BaseException | None:
     """Return the error of a prepare with the pinned state of parts and no tensor, or None when it gives an outcome."""
     try:
-        module.prepare(0, tuple(parts.values()), (), (), None, False)
+        module.prepare(0, tuple(parts.values()), (), (), (), None, False)
     except Exception as error:  # noqa: BLE001 - the test judges each error
         return error
     return None

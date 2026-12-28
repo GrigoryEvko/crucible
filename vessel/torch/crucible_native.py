@@ -2918,6 +2918,7 @@ class _DispatchLib:
     def replay_prepare(self, handle: int, pins: ReplayPins, args: tuple[Any, ...], returned: Any,
                        has_drawn: bool) -> PrepareResult:
         """Build the plan of the replayed region for the bound tensors of pins and args, and watch the state of pins.
+        Each replay compares the facts of the tensors that the forward asked (pins.asked_tensors), such as their sizes.
 
         The Vigil followed the last forward eagerly between arm and disarm of
         the module, so each external slot of its region holds the storage of
@@ -2938,8 +2939,8 @@ class _DispatchLib:
         """
         module = self.replay_module()
         try:
-            code, name, index, can_draw, plan = module.prepare(handle, pins.pinned_state(), tuple(pins.bound), args,
-                                                               returned, has_drawn)
+            code, name, index, can_draw, plan = module.prepare(handle, pins.pinned_state(), tuple(pins.bound),
+                                                               pins.asked_tensors, args, returned, has_drawn)
         except module.HandleStatusError as error:
             check_handle_status(error.args[0], "_crucible_replay.prepare")
             raise
@@ -3783,7 +3784,8 @@ class CrucibleNative:
             if is_known_argument and has_traced_known[0]:
                 reasons.note("known argument")
                 return run_eagerly(*args)
-            trace = ForwardTrace(lambda: vessel.status(self._handle).replay_cursor, module)
+            trace = ForwardTrace(lambda: vessel.status(self._handle).replay_cursor, module,
+                                 {} if pins is None else pins.held_tensors)
             asked: frozenset[str] = frozenset()
             asked_of_tensors: frozenset[str] = frozenset()
             has_drawn = True
