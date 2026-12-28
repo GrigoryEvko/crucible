@@ -614,6 +614,7 @@ def judge_many_rare() -> list[str]:
                 for _ in range(4):
                     if not torch.equal(model(usual), torch.relu(usual) * 2.0):
                         problems.append("a usual call gives a wrong result")
+                    ctx.flush()
                 for _ in range(2 if round_ == 0 else 1):
                     model(torch.ones(rows, 2))
                     ctx.flush()
