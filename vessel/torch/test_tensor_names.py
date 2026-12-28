@@ -11,7 +11,9 @@ known names.
     interrupted an error at each call of the start and the end of a trace, as one of a
                signal handler, leaves no part behind, and the next calls are right
     no code    a trace runs no code of the program: no attribute, no compare and no
-               hash of its objects and of its classes
+               hash of its objects and of its classes, and no __torch_function__ of
+               a class of tensors and of a mode, for a tensor that the pins hold,
+               for one that they do not hold and for one that the forward makes
     modules    the trace knows the module of a function of each kind
     kept       a traced forward leaves no tensor alive in a cache
     pace       a forward that makes a class in each call and changes its sizes in turn
@@ -67,7 +69,7 @@ from torch import nn
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from case_runner import run_cases
-from crucible_native import CrucibleNative, ReplayOutcome, VerifyPace
+from crucible_native import CrucibleNative, ReplayOutcome, VerifyPace, _DispatchLib
 from replay_pins import ForwardTrace, NameRecorder, ReplayPins, _module_of
 from test_name_reader import CALLS, CLASSES, WIDTH, fields_of, module, warm_classes
 
@@ -290,15 +292,30 @@ class Watched(metaclass=Watching):
 
 
 class Owned(torch.Tensor):
-    """A class of tensors that keeps each name that code asks."""
+    """A class of tensors that keeps each name that code asks, and each function of torch that takes a tensor."""
 
     def __getattribute__(self, name: str) -> Any:
         """Keep the name."""
         note(f"tensor {name}")
         return super().__getattribute__(name)
 
+    @classmethod
+    def __torch_function__(cls, function: Any, kinds: Any, args: Any = (), kwargs: Any = None) -> Any:
+        """Keep the function."""
+        note(f"function {getattr(function, '__name__', function)}")
+        return super().__torch_function__(function, kinds, args, kwargs or {})
 
-HELD, OWNED = Watched(), torch.ones(2).as_subclass(Owned)
+
+class Noting(torch.overrides.TorchFunctionMode):
+    """A mode that keeps each function of torch."""
+
+    def __torch_function__(self, function: Any, kinds: Any, args: Any = (), kwargs: Any = None) -> Any:
+        """Keep the function."""
+        note(f"mode {getattr(function, '__name__', function)}")
+        return function(*args, **(kwargs or {}))
+
+
+HELD, OWNED, PINNED = Watched(), torch.ones(2).as_subclass(Owned), torch.ones(2).as_subclass(Owned)
 
 
 def use_objects() -> float:
@@ -314,16 +331,21 @@ def use_objects() -> float:
     with torch._C.DisableTorchFunctionSubclass():
         OWNED.grad_fn, getattr(OWNED, "of_no_one", None)
         hash(nn.Parameter(torch.ones(1)))
+    for tensor in (OWNED, PINNED, torch.ones(2).as_subclass(Owned)):
+        tensor.shape, torch.numel(tensor)
+    with Noting():
+        OWNED.shape, torch.numel(PINNED), OWNED.grad_fn
     return HELD(HELD.scale)
 
 
 def judge_no_code() -> list[str]:
     """Count the code of the program that runs with no trace, in a trace, and in one with a recorder of names."""
-    rows = []
+    rows, problems = [], []
     for has_recorder in (None, False, True):
         RAN.clear()
         recorder = NameRecorder(frozenset({id(HELD)}))
-        trace = contextlib.nullcontext() if has_recorder is None else ForwardTrace(lambda: 0, module())
+        trace = contextlib.nullcontext() if has_recorder is None else ForwardTrace(
+            lambda: 0, module(), {id(PINNED): PINNED}, (), _DispatchLib().generation_at)
         if has_recorder:
             recorder.install()
         try:
@@ -332,8 +354,12 @@ def judge_no_code() -> list[str]:
         finally:
             recorder.remove()
         rows.append(sorted(RAN))
+        if has_recorder is not None and (trace.unheld_read is None or id(PINNED) not in trace.asked_tensors):
+            problems.append(f"the trace misses a tensor: {trace.unheld_read}, {len(trace.asked_tensors)}")
     more = [[name for name in set(row) if row.count(name) > rows[0].count(name)] for row in rows[1:]]
-    return [] if more == [[], []] else [f"a trace runs {more[0]} of the program, and with a recorder {more[1]}"]
+    if more != [[], []]:
+        problems.append(f"a trace runs {more[0]} of the program, and with a recorder {more[1]}")
+    return problems
 
 
 class Asking(nn.Module):

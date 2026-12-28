@@ -226,8 +226,16 @@ _DESCRIPTORS = (types.GetSetDescriptorType, types.MemberDescriptorType, types.Me
 _READER_KINDS = (types.BuiltinFunctionType, types.MethodDescriptorType)
 # The function of Tensor.to, which can take the element type of a tensor after its first argument.
 _TO_OF_CLASS = torch.Tensor.to
+# The storage of a tensor, and the address of the StorageImpl of a storage.
+_STORAGE_OF_CLASS = torch.Tensor.untyped_storage
+_ADDRESS_OF_STORAGE = torch._C.StorageBase._cdata
+# The most storages that one forward can make, for the test whether a storage is older than the forward.  The word of
+# a generation holds the low 31 bits of one count of the process, so the count of an old storage can be the same as
+# the one of a new storage only after about 2^31 storages more (storage_generation.h).
+_MOST_NEW_STORAGES = 1 << 24
+_GENERATION_COUNT = 1 << 31
 # The functions of C that tell a fact of a tensor when other code of C calls them.
-_HANDED_READERS = FACT_FUNCTIONS | {"__instancecheck__", "isinstance", "to"}
+_HANDED_READERS = FACT_FUNCTIONS | {"__instancecheck__", "isinstance"}
 # The instructions whose error tells no size of a tensor: the statement raise, and a name that is not there.
 _ERRORS_OF_NAMES = frozenset({"RAISE_VARARGS", "RERAISE", "LOAD_ATTR", "LOAD_SUPER_ATTR", "LOAD_GLOBAL", "LOAD_NAME",
                               "IMPORT_NAME", "IMPORT_FROM"})
@@ -936,6 +944,22 @@ def _functions_of_class(cls: type) -> list[Any]:
     return found
 
 
+@functools.lru_cache(maxsize=1024)
+def _names_in_library_class(cls: type) -> frozenset[str]:
+    """Each attribute name that the Python functions of a class of a library read, such as data for
+    collections.UserDict.  Linear in the instructions of the functions."""
+    codes = [code for function in _functions_of_class(cls) if inspect.isfunction(function)
+             for code in nested_codes(function.__code__)]
+    return frozenset(read.name for code in codes for read in reads_of(code) if read.kind is ReadKind.ATTRIBUTE)
+
+
+def _names_in_library(cls: type) -> set[str]:
+    """Each attribute name that the functions of the library classes among a class and its bases read.  Linear in the
+    bases."""
+    return {name for base in _class_field(cls, "__mro__") if base.__flags__ & _HEAP_CLASS and _is_library(base)
+            for name in _names_in_library_class(base)}
+
+
 def _has_only_dict_state(cls: type) -> bool:
     """True when the __dict__ of an object of a class holds its whole state.
 
@@ -971,6 +995,9 @@ class ForwardTrace:
             does not have, or that the program gave the tensor
         asked_tensors: Each held tensor that code asked for a fact which the plan
             compares, by its id
+        unheld_read: The first name that code asked of a tensor which lived
+            before the forward and which neither the pins nor the call hold, such
+            as one in the memo of functools.lru_cache, or None
         reads_names: True when the reader of names saw the forward
         hands_functions: True when the forward called a function of C that can
             call another one than its first argument, which no event tells
@@ -995,21 +1022,32 @@ class ForwardTrace:
         namespaces: The globals of each function that ran, by its code object
     """
 
-    __slots__ = ("is_active", "codes", "host_read", "refused_name", "attribute_names", "asked_tensors", "reads_names",
+    __slots__ = ("is_active", "codes", "host_read", "refused_name", "attribute_names", "asked_tensors", "unheld_read",
+                 "reads_names",
                  "hands_functions", "missed_names", "identity", "impure_call", "flag_read", "state_call", "hidden_ops",
-                 "namespaces", "_module", "_held", "_is_open", "_tool_name", "_thread", "_read_ops", "_lines")
+                 "namespaces", "_module", "_held", "_given", "_generation_at", "_first_new", "_storages", "_is_open",
+                 "_tool_name", "_thread", "_read_ops", "_lines")
 
     # The traces that run.
     _running: set[Self] = set()
 
     def __init__(self, read_ops: Callable[[], int], module: Any = None,
-                 held: Mapping[int, torch.Tensor] = types.MappingProxyType({})) -> None:
+                 held: Mapping[int, torch.Tensor] = types.MappingProxyType({}), given: tuple[Any, ...] = (),
+                 generation_at: Callable[[int], int] | None = None) -> None:
         """Make a trace of no forward.  read_ops gives the count of the ops of the region that the Vigil passed, module
-        is the replay module, which holds the reader of names, or None for a trace with no reader, and held gives the
-        tensors that the program holds, by their id."""
+        is the replay module, which holds the reader of names, or None for a trace with no reader, held gives the
+        tensors that the program holds, by their id, and given the arguments of the forward.  generation_at gives the
+        generation of the storage at an address (the method of the dispatch library), or None for a trace that finds
+        no unheld tensor."""
         self._module = module
         self._held = held
+        self._given = given
+        self._generation_at = generation_at
+        # The generation of a storage that the start of the trace makes, and the addresses of the known storages.
+        self._first_new = 0
+        self._storages: frozenset[int] | None = None
         self.asked_tensors: dict[int, torch.Tensor] = {}
+        self.unheld_read: Seen | None = None
         self.is_active = False
         self.codes: set[types.CodeType] = set()
         self.host_read: Seen | None = None
@@ -1038,6 +1076,9 @@ class ForwardTrace:
         known_functions()
         monitoring = sys.monitoring
         self._thread = threading.get_ident()
+        if self._generation_at is not None:
+            storage = torch.UntypedStorage(0)
+            self._first_new = self._generation_at(storage._cdata)
         self._is_open = True
         self._running.add(self)
         for tool in _TOOL_IDS:
@@ -1229,14 +1270,14 @@ class ForwardTrace:
         the model for these names.  A name of the session itself is none.
         """
         is_known = name in known_tensor_names()
-        if is_known and id(tensor) not in self._held:
+        if is_known and id(tensor) not in self._held and not self._is_unheld(tensor):
             return
         asker = sys._getframe(1)
         if asker.f_code.co_qualname == "NameRecorder._recording.<locals>.read":
             asker = asker.f_back
         if asker is None or _is_vessel_file(asker.f_code.co_filename):
             return
-        self._note_held(tensor)
+        self._note_held(tensor, name)
         if is_known:
             return
         # A name of the metaclass, such as __name__, is none of the tensor.
@@ -1246,10 +1287,47 @@ class ForwardTrace:
         elif name not in TENSOR_FACTS or TENSOR_FACTS[name].has_fact(tensor):
             self._refuse_name(name)
 
-    def _note_held(self, tensor: torch.Tensor) -> None:
-        """Keep a held tensor that code asks for a fact, whose place each replay then compares."""
+    def _note_held(self, tensor: torch.Tensor, name: str) -> None:
+        """Keep a held tensor that code asks for a fact by a name, whose place each replay then compares, or the first
+        read of an unheld one."""
         if id(tensor) in self._held:
             self.asked_tensors[id(tensor)] = tensor
+        elif self.unheld_read is None and self._is_unheld(tensor):
+            self.unheld_read = self._seen(name, 3)
+
+    def _is_unheld(self, tensor: torch.Tensor) -> bool:
+        """True for a tensor that no pin holds, whose storage is older than the forward and is none of an argument or
+        of a held tensor.
+
+        An object that the walk does not follow holds such a tensor.  A change of
+        it, or another tensor in its place, would give no sign.  A tensor that the
+        forward made has a new storage, and a view of a known tensor has the
+        storage of that one.  A tensor with no storage, such as a sparse one, is
+        an unheld one too, because nothing tells its age.
+        """
+        if self._generation_at is None or any(tensor is argument for argument in self._given):
+            return False
+        found = self._storage_key(tensor)
+        if found is None:
+            return True
+        address, generation = found
+        if (generation - self._first_new) % _GENERATION_COUNT < _MOST_NEW_STORAGES:
+            return False
+        if self._storages is None:
+            known = (self._storage_key(value) for value in (*self._given, *self._held.values())
+                     if _is_a(value, torch.Tensor))
+            self._storages = frozenset(key[0] for key in known if key is not None)
+        return address not in self._storages
+
+    def _storage_key(self, tensor: torch.Tensor) -> tuple[int, int] | None:
+        """The address and the generation of the storage of a tensor, or None for a tensor with no storage.  The read
+        runs no __torch_function__ of the class of the tensor and of a mode that the forward entered."""
+        try:
+            with torch._C.DisableTorchFunction():
+                address = _ADDRESS_OF_STORAGE.__get__(_STORAGE_OF_CLASS(tensor))
+        except (RuntimeError, NotImplementedError):
+            return None
+        return address, self._generation_at(address)
 
     def _note_hidden_reads(self, function: Any, first: Any) -> None:
         """Keep each held tensor when a call can read a fact of one that no event tells: a function of C gets a reader
@@ -1386,8 +1464,8 @@ class ForwardTrace:
         tensors = [value for value in (first, owner) if value is not None and _is_a(value, torch.Tensor)]
         for tensor in tensors:
             self._judge_function(code, function, tensor)
-            if kind is not types.FunctionType:
-                self._note_held(tensor)
+            if kind is not types.FunctionType and not _is_vessel_file(code.co_filename):
+                self._note_held(tensor, name)
         if self.impure_call is None and is_program:
             module = _module_of(function)
             if (module in _IMPURE_MODULES or module.startswith(_IMPURE_PACKAGE)
@@ -1650,6 +1728,11 @@ class _PinWalk:
         if cls.__dictoffset__ != 0:
             self._pin_object(value, place)
             self._hold(value, vars(value), place)
+            # The walk takes no code of a library, but a method of a library class reads the object of the program.
+            # A log changes no result, so the filters of a handler do not count.
+            names = set() if _is_a(value, logging.Filterer) else _names_in_library(cls)
+            for name in sorted(names & vars(value).keys()):
+                self._follow(vars(value)[name], reader, f"{place}.{name}")
         if is_constant(value):
             return
         if isinstance(value, (tuple, frozenset)):
@@ -2144,6 +2227,10 @@ class ReplayPins:
                            f"of a replay sees", trace.flag_read.place)
         if trace.state_call is not None:
             return Refusal(f"the forward calls {trace.state_call.function}", trace.state_call.place)
+        if trace.unheld_read is not None:
+            return Refusal(f"the forward asks a tensor for {trace.unheld_read.function}, and the walk of its Python "
+                           f"state did not find that tensor, so keep it in an attribute or a buffer of the module",
+                           trace.unheld_read.place)
         if trace.hidden_ops is not None:
             return Refusal(f"the forward enters {trace.hidden_ops.function}, whose body can run ops that the record "
                            f"does not hold", trace.hidden_ops.place)

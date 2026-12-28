@@ -146,10 +146,9 @@
 //   - A fact of a tensor that C code reads through a bound method, such as
 //     operator.call(x.is_inference).  The pins know the function of the class,
 //     such as the one of map(torch.Tensor.is_inference, rows).
-//   - A fact of a tensor in a holder that the walk of the pins does not follow:
-//     the memo of functools.lru_cache, the value of an enum.Enum, a
-//     collections.UserDict, an attribute that the program gave the module torch
-//     or a class of a library, such as nn.Linear.
+//   - A fact of a tensor in a holder that the walk of the pins does not follow,
+//     such as the memo of functools.lru_cache, that code of C reads with no event
+//     for the tensor, as map(torch.numel, tables) does.
 //
 //   No follow finds this, because the bits of the result are equal:
 //   - A side effect of the forward, such as print.  Only an eager call has it.

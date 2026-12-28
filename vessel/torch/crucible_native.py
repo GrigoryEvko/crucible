@@ -2889,6 +2889,11 @@ class _DispatchLib:
                                "object by its address.  Use an interpreter with the GIL")
         return self._gil_lib.crucible_dispatch_storage_generation(ctypes.c_void_p(tensor.untyped_storage()._cdata))
 
+    def generation_at(self, address: int) -> int:
+        """The word of the generation of the StorageImpl at an address (storage_generation).  The caller holds the
+        storage."""
+        return self._gil_lib.crucible_dispatch_storage_generation(address)
+
     @property
     def mode_op(self) -> Any:
         """The entry crucible_dispatch_mode_op, which takes a pointer to a CrucibleModeOpArgs block.
@@ -3785,7 +3790,7 @@ class CrucibleNative:
                 reasons.note("known argument")
                 return run_eagerly(*args)
             trace = ForwardTrace(lambda: vessel.status(self._handle).replay_cursor, module,
-                                 {} if pins is None else pins.held_tensors)
+                                 {} if pins is None else pins.held_tensors, args, dispatch.generation_at)
             asked: frozenset[str] = frozenset()
             asked_of_tensors: frozenset[str] = frozenset()
             has_drawn = True

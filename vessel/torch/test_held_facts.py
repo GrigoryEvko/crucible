@@ -13,8 +13,17 @@ replay compares its place (CallTensors of crucible_fallback.cpp).
     place NAME   the same for each place that can hold a tensor, with two forms
     refused NAME a fact that no plan compares, and a read in another thread, give
                  no replay
+    unheld NAME  a tensor in an object that the walk does not follow gives no
+                 replay.  It lived before the forward, and no pin holds it
+    made         a tensor that the forward makes, a view of an argument and a view
+                 of a parameter are no unheld ones, so the calls replay
+    number       a plain number in a collections.UserDict ends the plan when it
+                 changes
     same object  a forward asks if a method gives the tensor itself back.  After the
                  change the method runs an op, which only a buffer can go to
+    error of an index
+                 a forward catches the error of an index past the end, which comes
+                 before an op.  After the change the index runs an op
     used         the weight of a layer, which an op takes and which the forward asks,
                  ends the plan when the state of its gradient changes
     many         a forward that hides which tensor it asks still replays with many
@@ -29,6 +38,8 @@ Exit 0 when each case passes, 1 otherwise.
 
 from __future__ import annotations
 
+import collections
+import enum
 import functools
 import itertools
 import operator
@@ -58,6 +69,21 @@ Change = Callable[[torch.Tensor], Any]
 
 TABLE = torch.ones(SIZE)
 HOLDER = types.SimpleNamespace(table=torch.ones(SIZE))
+BOX = collections.UserDict(table=torch.ones(SIZE), scale=2.0)
+
+
+class Tables(enum.Enum):
+    """The tables of a program."""
+
+    FIRST = torch.ones(SIZE)
+
+
+@functools.lru_cache
+def cached_table() -> torch.Tensor:
+    """Make a table one time."""
+    return torch.ones(SIZE)
+
+
 SHAPE_OF, SHAPE_GET, HELD_NUMEL = operator.attrgetter("shape"), torch.Tensor.shape.__get__, functools.partial(torch.numel)
 
 
@@ -133,7 +159,6 @@ READS: dict[str, tuple[Read, Change]] = {
     "class of the element type in a map": (
         lambda held, _: next(map(torch.FloatTensor.__instancecheck__, [held])), to_type),
     "isinstance in a map": (lambda held, _: next(map(isinstance, [held], [torch.FloatTensor])), to_type),
-    "error of an index": (lambda held, _: by_error(held), to_sizes),
     "function with a later tensor": (lambda held, source: torch._C._any_requires_grad(source, held),
                                      lambda held: held.requires_grad_(True)),
 }
@@ -178,6 +203,14 @@ PLACES: dict[str, Callable[[Asking], torch.Tensor]] = {
     "dict": lambda model: model.names["table"],
     "global": lambda _model: TABLE,
     "namespace": lambda _model: HOLDER.table,
+    "mapping of a library": lambda _model: BOX["table"],
+    "enum": lambda _model: Tables.FIRST.value,
+}
+# The places that the walk does not follow.
+UNHELD: dict[str, Callable[[Asking], torch.Tensor]] = {
+    "memo": lambda _model: cached_table(),
+    "module of torch": lambda _model: torch.table_of_test,
+    "class of torch": lambda model: model.lin.table_of_test,
 }
 
 
@@ -194,7 +227,7 @@ def is_right(ctx: CrucibleNative, model: nn.Module) -> bool:
 def judge_read(read: Read, change: Change, find: Callable[[Asking], torch.Tensor]) -> list[str]:
     """Replay a forward that reads a fact, change the fact in place, and replay again."""
     torch.manual_seed(1)
-    for tensor in (TABLE, HOLDER.table):
+    for tensor in (TABLE, HOLDER.table, BOX["table"], Tables.FIRST.value):
         tensor.requires_grad_(False)
         tensor.data = torch.ones(SIZE)
     model = Asking(read, find)
@@ -222,15 +255,68 @@ def judge_place(find: Callable[[Asking], torch.Tensor]) -> list[str]:
     return [f"{name}: {problem}" for name in ("requires_grad", "shape") for problem in judge_read(*READS[name], find)]
 
 
-def judge_refused(read: Read) -> list[str]:
-    """Call a forward that reads a fact which no plan compares."""
-    model = Asking(read, PLACES["buffer"])
+def judge_refused(read: Read, find: Callable[[Asking], torch.Tensor] = PLACES["buffer"], text: str = "") -> list[str]:
+    """Call a forward that reads a fact which no plan compares, and look for a text in the refusal."""
+    model = Asking(read, find)
     with CrucibleNative() as ctx, torch.no_grad():
         ctx.enable_region_replay(model)
         wrong = [call for call in range(CALLS) if not is_right(ctx, model)]
         replays, refusal = ctx.replay_outcomes[ReplayOutcome.DONE], ctx.replay_refusal
-    is_refused = replays == 0 and refusal is not None and not wrong
+    is_refused = replays == 0 and refusal is not None and text in refusal and not wrong
     return [] if is_refused else [f"{replays} calls replay, the calls {wrong} are wrong, and the refusal is {refusal!r}"]
+
+
+def judge_unheld(find: Callable[[Asking], torch.Tensor]) -> list[str]:
+    """Ask a tensor of an unknown place for its sizes, by a name and by a call of a function of C."""
+    cached_table()
+    torch.table_of_test = nn.Linear.table_of_test = torch.ones(SIZE)
+    try:
+        return [f"{name}: {problem}" for name in ("shape", "numel")
+                for problem in judge_refused(READS[name][0], find, "the walk of its Python state did not find")]
+    finally:
+        del torch.table_of_test, nn.Linear.table_of_test
+
+
+class Making(nn.Module):
+    """A layer times the sizes of tensors that the forward makes or views."""
+
+    def __init__(self) -> None:
+        """Make the layer."""
+        super().__init__()
+        self.lin = nn.Linear(SIZE, SIZE)
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """Run the layer."""
+        made = (torch.zeros(3), source.data, source.view(2, 2), self.lin.weight.data, self.lin.weight.detach(), source * 2.0)
+        return self.lin(source) * float(sum(tensor.shape[0] + torch.numel(tensor) for tensor in made))
+
+
+class Numbered(nn.Module):
+    """A layer times a number in a mapping of a library."""
+
+    def __init__(self) -> None:
+        """Make the layer."""
+        super().__init__()
+        self.lin = nn.Linear(SIZE, SIZE)
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """Run the layer."""
+        return self.lin(source) * BOX["scale"]
+
+
+def judge_number(model: nn.Module, change: Callable[[], None]) -> list[str]:
+    """Replay a model, change something, and replay it again."""
+    problems = []
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        for name in ("before", "after"):
+            before = ctx.replay_outcomes[ReplayOutcome.DONE]
+            wrong = [call for call in range(CALLS) if not is_right(ctx, model)]
+            if wrong or ctx.replay_outcomes[ReplayOutcome.DONE] == before:
+                problems.append(f"{name} the change, the calls {wrong} are wrong, or no call replays: "
+                                f"{ctx.replay_refusal!r}")
+            change()
+    return problems
 
 
 class Used(nn.Module):
@@ -305,7 +391,11 @@ CASES: dict[str, Callable[[], list[str]]] = {
     **{f"read {name}": functools.partial(judge_each_place, *row) for name, row in READS.items()},
     **{f"place {name}": functools.partial(judge_place, find) for name, find in PLACES.items()},
     **{f"refused {name}": functools.partial(judge_refused, read) for name, read in REFUSED.items()},
+    **{f"unheld {name}": functools.partial(judge_unheld, find) for name, find in UNHELD.items()},
+    "made": lambda: judge_number(Making(), lambda: None),
+    "number": lambda: judge_number(Numbered(), lambda: BOX.update(scale=BOX["scale"] + 1.0)),
     "same object": lambda: judge_read(lambda held, _: held.contiguous() is held, to_stride, PLACES["buffer"]),
+    "error of an index": lambda: judge_read(lambda held, _: by_error(held), to_sizes, PLACES["buffer"]),
     "used": judge_used,
     "many": judge_many,
     "fallback": judge_fallback,

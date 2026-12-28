@@ -148,8 +148,8 @@ class TensorFact(NamedTuple):
 
 def _has_node(tensor: torch.Tensor) -> bool:
     """True for a tensor with a node of the gradient, which the place of a tensor holds as HAS_GRAD_FN.  The read runs
-    no __getattribute__ and no __torch_function__ of the class of the tensor."""
-    with torch._C.DisableTorchFunctionSubclass():
+    no __getattribute__ of the class of the tensor, and no __torch_function__ of it and of a mode."""
+    with torch._C.DisableTorchFunction():
         return torch._C.TensorBase.grad_fn.__get__(tensor) is not None
 
 
