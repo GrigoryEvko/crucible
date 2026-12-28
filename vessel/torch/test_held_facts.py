@@ -205,10 +205,10 @@ PLACES: dict[str, Callable[[Asking], torch.Tensor]] = {
     "namespace": lambda _model: HOLDER.table,
     "mapping of a library": lambda _model: BOX["table"],
     "enum": lambda _model: Tables.FIRST.value,
+    "memo": lambda _model: cached_table(),
 }
 # The places that the walk does not follow.
 UNHELD: dict[str, Callable[[Asking], torch.Tensor]] = {
-    "memo": lambda _model: cached_table(),
     "module of torch": lambda _model: torch.table_of_test,
     "class of torch": lambda model: model.lin.table_of_test,
 }
@@ -268,7 +268,6 @@ def judge_refused(read: Read, find: Callable[[Asking], torch.Tensor] = PLACES["b
 
 def judge_unheld(find: Callable[[Asking], torch.Tensor]) -> list[str]:
     """Ask a tensor of an unknown place for its sizes, by a name and by a call of a function of C."""
-    cached_table()
     torch.table_of_test = nn.Linear.table_of_test = torch.ones(SIZE)
     try:
         return [f"{name}: {problem}" for name in ("shape", "numel")

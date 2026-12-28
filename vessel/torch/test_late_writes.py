@@ -23,6 +23,8 @@ tell the name.
                     changes the class, the flags of it or the __dict__ of an object
     dict ...        the write reaches the number by another change of a dict
     model ...       the model itself holds the number
+    silent ...      a change with no event: a register() of abc, a new name of a class or
+                    of a function, and the end of the entries of a memo
 
 Usage:
     python test_late_writes.py [CASE ...]
@@ -437,6 +439,32 @@ CASES: dict[str, Case] = {
         "2.0 if isinstance(thing, HasRate) else 3.0", "setattr(Kind, 'ra' + 'te', lambda self: 1.0)"),
     "class of an enum": Case("class Mode(enum.Enum):\n    FIRST = 2.0", "Mode.FIRST.value",
                              "setattr(Mode.FIRST, '_value_', 5.0)"),
+    "silent register of a class": Case(
+        "class Rated(abc.ABC):\n    pass", "2.0 if isinstance(config, Rated) else 3.0", "Rated.register(Config)"),
+    "silent register of a class below": Case(
+        "class Rated(abc.ABC):\n    pass\nclass Child(Rated):\n    pass", "2.0 if isinstance(config, Rated) else 3.0",
+        "Child.register(Config)"),
+    "silent register of a class in a pattern": Case(
+        "class Rated(abc.ABC):\n    pass\ndef choose():\n    match config:\n        case Rated():\n            return 2.0\n"
+        "    return 3.0", "choose()", "Rated.register(Config)"),
+    "silent name of a class": Case("first = 'Config'", "2.0 if type(config).__name__ == first else 3.0",
+                                   "setattr(Config, '__na' + 'me__', 'Other')"),
+    "silent name of a nested class": Case("first = 'Config'", "2.0 if type(config).__qualname__ == first else 3.0",
+                                          "setattr(Config, '__qualna' + 'me__', 'Other')"),
+    "silent name of a function": Case(
+        "def helper():\n    return 1.0", "2.0 if helper.__name__ == 'helper' else 3.0", "setattr(helper, '__na' + 'me__', 'x')"),
+    "silent end of a memo": Case(
+        "@functools.lru_cache\ndef recall(_key):\n    return config.scale\nrecall(0)\nconfig.scale = 5.0", "recall(0)",
+        "recall.cache_clear()"),
+    "silent end of a memo with no bound": Case(
+        "@functools.cache\ndef recall(_key):\n    return config.scale\nrecall(0)\nconfig.scale = 5.0", "recall(0)",
+        "recall.cache_clear()"),
+    "silent write of a list in a memo": Case(
+        "@functools.lru_cache\ndef recall(_key):\n    return [config.scale]\nrecall(0)", "recall(0)[0]",
+        "recall(0).__setitem__(0, 5.0)", has_plan=False),
+    "silent write of a list in a memo with no bound": Case(
+        "@functools.cache\ndef recall(_key):\n    return [config.scale]\nrecall(0)", "recall(0)[0]",
+        "recall(0).__setitem__(0, 5.0)", has_plan=False),
     "dict that is another one": Case("", "config.scale", "setattr(config, '__dict__', {'scale': 5.0, 'other': 1.0})"),
     "dict that is cleared": Case("", "config.scale", "vars(config).clear(), vars(config).update(Config(5.0).__dict__)"),
     "dict that grows": Case("", "config.scale", "vars(config).update({f'name{index}': index for index in range(200)}), "
