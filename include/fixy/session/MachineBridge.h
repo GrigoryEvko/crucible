@@ -157,6 +157,9 @@ public:
         static_cast<void>(with_session<Proto, DefaultAbandonmentPolicy, Ctx, lease_type>(ctx, lease_type{machine_},
                                                                                          static_cast<Body&&>(body)));
     }
+    template <typename Ctx, typename Body>
+        requires RefusedForItsBorrow<MachineLease<State, Edges>>
+    void with_view(Ctx const&, Body) & = delete(CRUCIBLE_RESOURCE_KEEPS_A_BORROW_REFUSAL);
 
     [[nodiscard]] static constexpr ::foundation::core::TextView protocol_name() noexcept {
         return type_display_text_v<Proto>;

@@ -1287,6 +1287,11 @@ void liveness_and_cancel_run(::fixy::TestRunnerCtx const& test) {
     std::move(detached).detach(s::detach_reason::TestInstrumentation{});
     if (!live_count_is(baseline, "a detach")) return 1;
 
+    auto stopped = s::mint_session<Once>(ctx, ValueWire{.last_sent = 5});
+    const ValueWire given = std::move(stopped).detach_with_resource(s::detach_reason::TestInstrumentation{});
+    if (given.last_sent != 5) return 1;
+    if (!live_count_is(baseline, "a detach that gives the Resource back")) return 1;
+
     auto cancelled = s::mint_session<Once, s::check::Cancel>(ctx, CancelWire{});
     std::move(cancelled).cancel();
     if (!live_count_is(baseline, "a cancel")) return 1;

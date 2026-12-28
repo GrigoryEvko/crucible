@@ -260,7 +260,7 @@ static_assert(::foundation::transfer::Sendable<LeftEnd> && ::foundation::transfe
 // The left end can cancel: it tells the right end through the pipe.  The
 // end of a handle that gave its end away holds no pipe, and then the cancel
 // has no one to tell.
-void cancel_session(LeftEnd& end) noexcept {
+void cancel_session(LeftEnd const& end) noexcept {
     for (const ::fixy::Ref<Pipe, PipeBrand>& pipe : end.pipe)
         pipe->left_cancelled.store_release(true);
 }

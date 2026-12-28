@@ -98,6 +98,26 @@ static_assert(::foundation::linear::LinearValue<HandleAt<Select<Owes, End>, chec
 static_assert(!::foundation::linear::LinearValue<HandleAt<End, check::Enforced>>);
 static_assert(!::foundation::linear::LinearValue<HandleAt<Owes, check::Off>>);
 
+// detach_with_resource gives the Resource itself, so a linear Resource stays
+// linear in the result.  It takes only a handle that the call consumes.
+class [[nodiscard]][[= ::foundation::linear::linear{}]] LinearWire final {
+public:
+    constexpr LinearWire(LinearWire&&) noexcept = default;
+    constexpr LinearWire& operator=(LinearWire&&) noexcept { return *this; }
+    LinearWire(LinearWire const&) = delete("a linear wire has one holder");
+    LinearWire& operator=(LinearWire const&) = delete("a linear wire has one holder");
+    constexpr ~LinearWire() = default;
+};
+template <typename Handle>
+using detached_t =
+    decltype(std::declval<Handle>().detach_with_resource(std::declval<detach_reason::TestInstrumentation>()));
+template <typename Handle>
+concept GivesItsResource = requires { typename detached_t<Handle>; };
+static_assert(std::is_same_v<detached_t<SessionHandle<Owes, LinearWire>>, LinearWire>
+              && ::foundation::linear::LinearValue<detached_t<SessionHandle<Owes, LinearWire>>>);
+static_assert(GivesItsResource<HandleAt<Owes, check::Enforced>> && !GivesItsResource<HandleAt<Owes, check::Enforced>&>
+              && !GivesItsResource<HandleAt<Owes, check::Enforced> const&>);
+
 }  // namespace detail::linear_handle_self_test
 
 namespace detail::pin_body_self_test {

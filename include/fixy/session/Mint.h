@@ -74,6 +74,12 @@ template <typename Proto, AbandonmentPolicy Policy = DefaultAbandonmentPolicy, t
         ctx, std::forward<Resource>(resource), std::move(hold), site);
 }
 
+template <typename Proto, AbandonmentPolicy Policy = DefaultAbandonmentPolicy, typename Ctx, typename Resource,
+          typename... Tokens>
+    requires RefusedForItsBorrow<Resource>
+void mint_permissioned_session(Ctx const&, Resource, PermHold<::foundation::permissions::PermSet<Tokens...>>,
+                               MintSite = {}) = delete(CRUCIBLE_RESOURCE_KEEPS_A_BORROW_REFUSAL);
+
 // ── Channels ─────────────────────────────────────────────────────────
 //
 // A channel has two endpoints.  If one thread holds the two endpoints, it
@@ -173,5 +179,11 @@ template <typename Proto, AbandonmentPolicy Policy = DefaultAbandonmentPolicy, t
     return detail::late_door_t<SessionMintDoor, Proto>::template open_test_channel<Proto, Policy>(
         ctx, std::forward<ResourceA>(resource_a), std::forward<ResourceB>(resource_b), site);
 }
+
+template <typename Proto, AbandonmentPolicy Policy = DefaultAbandonmentPolicy, typename Ctx, typename ResourceA,
+          typename ResourceB>
+    requires(RefusedForItsBorrow<ResourceA> || RefusedForItsBorrow<ResourceB>)
+void mint_test_channel(Ctx const&, ResourceA, ResourceB,
+                       MintSite = {}) = delete(CRUCIBLE_RESOURCE_KEEPS_A_BORROW_REFUSAL);
 
 }  // namespace fixy::session

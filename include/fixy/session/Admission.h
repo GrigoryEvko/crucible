@@ -781,6 +781,20 @@ template <typename Resource>
 using LentResource = std::conditional_t<LentForWriting<Resource>, std::remove_reference_t<Resource>,
                                         std::remove_reference_t<Resource> const>;
 
+// True when a handle shows its Resource for writing.  The code that holds a
+// handle, such as the body of with_session, the handler of a branch or the body
+// of a pin, can end before the Resource, as a transport does.  So the rule is
+// the rule of the loan.  A pole is const here, because no caller writes one.
+template <typename Resource>
+concept ShownForWriting =
+    (!ChannelPole<Resource>) && ::foundation::core::LentElement<std::remove_reference_t<Resource>>;
+
+// The form in which resource() of a handle gives the Resource, and in which
+// cancel_session gets it.
+template <typename Resource>
+using ShownResource = std::conditional_t<ShownForWriting<Resource>, std::remove_reference_t<Resource>,
+                                         std::remove_reference_t<Resource> const>;
+
 // True for a Resource in the form of the loan.  Each function that calls a
 // transport asks it, and each closure that calls one names the form as its
 // parameter.  So a step that forgets the form does not compile.
@@ -792,6 +806,12 @@ concept IsLentForm = std::same_as<Resource, LentResource<Resource>>;
 template <typename Resource>
 concept KeepsNoLentBorrow = ::foundation::core::LentElement<std::remove_reference_t<Resource> const>
                          && ::foundation::core::ReachesNoErasedObject<Resource>;
+
+// True for a Resource that a mint refuses because it can keep a borrow.  A
+// deleted twin of a mint asks it, and gives the reason below.
+template <typename Resource>
+concept RefusedForItsBorrow =
+    SessionResource<Resource> && (!ReachesAChannelPole<Resource>) && (!KeepsNoLentBorrow<Resource>);
 
 // The reason of the deleted twin of a mint, for a Resource that can keep a
 // borrow.

@@ -1168,8 +1168,10 @@ public:
         std::move(inner_).detach(reason);
     }
 
-    [[nodiscard]] constexpr resource_t& resource() & noexcept { return inner_.resource(); }
-    [[nodiscard]] constexpr const resource_t& resource() const& noexcept { return inner_.resource(); }
+    [[nodiscard]] constexpr ShownResource<resource_t>& resource() & noexcept { return inner_.resource(); }
+    [[nodiscard]] constexpr std::remove_reference_t<resource_t> const& resource() const& noexcept {
+        return inner_.resource();
+    }
 };
 
 // ── The mint ─────────────────────────────────────────────────────────
@@ -1185,6 +1187,11 @@ template <typename Proto, typename PeerProto, AbandonmentPolicy Policy = Default
 [[nodiscard]] constexpr auto mint_checkpoint_session(Ctx const& ctx, Resource resource, MintSite site = {}) noexcept {
     return CheckpointDoor::open<Proto, PeerProto, Policy, WorkBound>(ctx, std::forward<Resource>(resource), site);
 }
+
+template <typename Proto, typename PeerProto, AbandonmentPolicy Policy = DefaultAbandonmentPolicy,
+          std::size_t WorkBound = checkpoint_work_bound, typename Ctx, typename Resource>
+    requires RefusedForItsBorrow<Resource>
+void mint_checkpoint_session(Ctx const&, Resource, MintSite = {}) = delete(CRUCIBLE_RESOURCE_KEEPS_A_BORROW_REFUSAL);
 
 }  // namespace fixy::session
 

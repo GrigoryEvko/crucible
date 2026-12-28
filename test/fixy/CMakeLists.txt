@@ -4259,6 +4259,34 @@ fixy_neg_compile_test(neg_sess_resource_hands_a_view_to_a_callback
   "use of deleted function .void fixy::session::mint_session\\(const Ctx&, Resource, MintSite\\)"
   "or behind an erased object, such as a CallRef or a pointer to void"
   "Resource = neg_sess_resource_hands_a_view_to_a_callback_types::Port")
+# A handle shows such a Resource as const to the code that holds the handle, and
+# cancel_session gets it as const too (ShownResource of
+# fixy/session/Admission.h).  detach_with_resource gives the Resource out only
+# from a handle that the call consumes, and its caller keeps the result.
+fixy_neg_compile_test(neg_sess_with_session_body_writes_a_view_into_the_resource
+  "binding reference of type .neg_sess_with_session_body_writes_a_view_into_the_resource_types::Wire&. to .fixy::session::ShownResource<.*const.* discards qualifiers"
+  "neg_sess_with_session_body_writes_a_view_into_the_resource\\.cpp:34:[0-9]+: error")
+fixy_neg_compile_test(neg_sess_branch_handler_writes_a_view_into_the_resource
+  "binding reference of type .neg_sess_branch_handler_writes_a_view_into_the_resource_types::Wire&. to .fixy::session::ShownResource<.*const.* discards qualifiers"
+  "neg_sess_branch_handler_writes_a_view_into_the_resource\\.cpp:37:[0-9]+: error")
+fixy_neg_compile_test(neg_sess_pin_body_writes_a_view_into_the_resource
+  "binding reference of type .neg_sess_pin_body_writes_a_view_into_the_resource_types::Wire&. to .fixy::session::ShownResource<.*const.* discards qualifiers"
+  "neg_sess_pin_body_writes_a_view_into_the_resource\\.cpp:35:[0-9]+: error")
+fixy_neg_compile_test(neg_sess_cancel_session_writes_a_view_into_a_pinned_resource
+  "no matching function for call to .fixy::session::SessionHandle<.*neg_sess_cancel_session_writes_a_view_into_a_pinned_resource_types::Storage&.*>::cancel\\(\\)"
+  "satisfaction of .CancellableResource<")
+fixy_neg_compile_test(neg_sess_const_handle_shows_a_pinned_resource_for_writing
+  "binding reference of type .neg_sess_const_handle_shows_a_pinned_resource_for_writing_types::Storage&. to .*const.* discards qualifiers"
+  "neg_sess_const_handle_shows_a_pinned_resource_for_writing\\.cpp:36:[0-9]+: error")
+fixy_neg_compile_test(neg_sess_detach_with_resource_of_a_live_handle
+  "no matching function for call to .fixy::session::SessionHandle<.*neg_sess_detach_with_resource_of_a_live_handle_types::Wire.*>::detach_with_resource\\("
+  "derived_from<")
+fixy_neg_compile_test(neg_sess_detach_with_resource_dropped
+  "ignoring return value of .constexpr Resource fixy::session::detail::handle_core<.*>::detach_with_resource\\("
+  "the Resource leaves the session here, and it ends when the caller drops it")
+fixy_neg_compile_test(neg_sess_linear_resource_lost_after_detach_with_resource
+  "a linear sum can end with a payload that no consumer took"
+  "lose_a_ticket: held .foundation::core::Option<neg_sess_linear_resource_lost_after_detach_with_resource_types::Ticket>")
 fixy_neg_compile_test(neg_sess_token_send_holds_linear
   "use of deleted function .void fixy::session::SessionHandle<fixy::session::Send<T, R>, Resource, LoopCtx, Policy, PS>::send\\(Transport\\) &&"
   "the body holds a linear value by value, and the door calls it with no consume")

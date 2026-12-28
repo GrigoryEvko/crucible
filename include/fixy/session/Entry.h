@@ -80,7 +80,7 @@ template <typename Proto, AbandonmentPolicy Policy = DefaultAbandonmentPolicy, t
 // A Resource that can keep a borrow of a local of its transport gets no
 // session (KeepsNoLentBorrow of fixy/session/Admission.h).
 template <typename Proto, AbandonmentPolicy Policy = DefaultAbandonmentPolicy, typename Ctx, typename Resource>
-    requires SessionResource<Resource> && (!ReachesAChannelPole<Resource>) && (!KeepsNoLentBorrow<Resource>)
+    requires RefusedForItsBorrow<Resource>
 void mint_session(Ctx const&, Resource, MintSite = {}) = delete(CRUCIBLE_RESOURCE_KEEPS_A_BORROW_REFUSAL);
 
 // A carrier that states no reach gets no session, and a carrier that leaves
@@ -162,5 +162,10 @@ with_session(Ctx const& ctx, Resource resource, Body body, MintSite site = {}) n
     return SessionMintDoor::run<Proto, Policy, Ctx, Resource>(ctx, std::forward<Resource>(resource), std::move(body),
                                                               site);
 }
+
+template <typename Proto, AbandonmentPolicy Policy = DefaultAbandonmentPolicy, typename Ctx, typename Resource,
+          typename Body>
+    requires RefusedForItsBorrow<Resource>
+void with_session(Ctx const&, Resource, Body, MintSite = {}) = delete(CRUCIBLE_RESOURCE_KEEPS_A_BORROW_REFUSAL);
 
 }  // namespace fixy::session

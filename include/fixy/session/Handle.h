@@ -561,12 +561,14 @@ using Handle = SessionHandle<Proto, Resource, LoopCtx, Policy, PS>;
 // A Resource that can tell the peer that this endpoint stops before the
 // protocol ends.  The customization point is a noexcept function
 // cancel_session(Resource&) that argument-dependent lookup finds.  For a
-// pointer Resource, lookup reads the namespace of the pointee.
+// pointer Resource, lookup reads the namespace of the pointee.  A Resource with
+// a borrow slot comes as const (ShownResource of fixy/session/Admission.h), so
+// its function takes Resource const&.
 //
 // check::Cancel requires this concept.  The explicit cancel() operation
 // requires it too.
 template <typename Resource>
-concept CancellableResource = requires(std::remove_reference_t<Resource>& resource) {
+concept CancellableResource = requires(ShownResource<Resource>& resource) {
     { cancel_session(resource) } noexcept;
 };
 
@@ -878,7 +880,7 @@ namespace detail {
 // Sends the cancellation through the Resource.  The call is unqualified,
 // so argument-dependent lookup finds the Resource's own function.
 template <typename Resource>
-constexpr void cancel_resource(std::remove_reference_t<Resource>& resource) noexcept {
+constexpr void cancel_resource(ShownResource<Resource>& resource) noexcept {
     cancel_session(resource);
 }
 
@@ -2303,7 +2305,8 @@ class handle_core : public SessionHandleBase<Proto, SessionHandle<Proto, Resourc
                   "fixy::session::diagnostic [Cancel_Needs_A_Channel]: check::Cancel sends a cancellation to the "
                   "peer from the destructor, and this Resource has no way to send one.  Give the Resource a "
                   "noexcept function cancel_session(Resource&) that argument-dependent lookup finds, or use "
-                  "check::Enforced.");
+                  "check::Enforced.  A Resource that has a borrow slot comes as const, so its function takes "
+                  "Resource const& (ShownResource of fixy/session/Admission.h).");
 
 public:
     // True when the handle keeps the count of the iterations of its loops: a
@@ -2467,6 +2470,23 @@ public:
         self.mark_consumed_();
     }
 
+    // Detaches as detach does, and gives the Resource back by move.  The call
+    // consumes the handle, so no live handle stands beside the Resource.  The
+    // crash door of fixy/session/CrashTransport.h takes the Resource out with
+    // it, and so does a caller that keeps a part of the Resource, such as the
+    // writer of a lease.
+    template <typename Self, typename Reason>
+        requires std::derived_from<Self, handle_core> && DetachReason<Reason>
+    [[= ::foundation::linear::detach_door{}]] [[nodiscard(
+        "the Resource leaves the session here, and it ends when the caller drops it")]] constexpr Resource
+        detach_with_resource(this Self&& self,
+                             Reason /*reason_tag*/) noexcept(std::is_nothrow_move_constructible_v<Resource>) {
+        self.require_live_();
+        self.release_endpoint_();
+        self.mark_consumed_();
+        return std::forward<Resource>(self.resource_);
+    }
+
     // The deleted overload outranks the templated one for a zero-arg
     // call, so the diagnostic is this string rather than a
     // compiler-version-specific "no matching function" message.
@@ -2479,11 +2499,14 @@ public:
                               "(bridge/wrapper destructor).  The tag names the audit class so "
                               "each class of abandonment stays separately greppable.");
 
-    [[nodiscard]] constexpr Resource& resource() & noexcept {
+    // The Resource of a live handle.  A Resource with a borrow slot comes as
+    // const, and a const handle gives each Resource as const, also one that the
+    // session holds by reference.
+    [[nodiscard]] constexpr ShownResource<Resource>& resource() & noexcept {
         this->require_live_();
         return resource_;
     }
-    [[nodiscard]] constexpr const Resource& resource() const& noexcept {
+    [[nodiscard]] constexpr std::remove_reference_t<Resource> const& resource() const& noexcept {
         this->require_live_();
         return resource_;
     }

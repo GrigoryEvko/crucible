@@ -1017,8 +1017,10 @@ public:
         return std::move(inner_).crash(cause);
     }
 
-    [[nodiscard]] constexpr resource_type& resource() & noexcept { return inner_.resource(); }
-    [[nodiscard]] constexpr const resource_type& resource() const& noexcept { return inner_.resource(); }
+    [[nodiscard]] constexpr ShownResource<resource_type>& resource() & noexcept { return inner_.resource(); }
+    [[nodiscard]] constexpr std::remove_reference_t<resource_type> const& resource() const& noexcept {
+        return inner_.resource();
+    }
 };
 
 // ── The mint ─────────────────────────────────────────────────────────

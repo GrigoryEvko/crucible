@@ -77,6 +77,14 @@ static_assert(std::is_same_v<LentResource<NamesWords>, NamesWords const>);
 static_assert(std::is_same_v<LentResource<PinnedNote&>, PinnedNote const>);
 // Only the pole table of the base gets a pole, and it moves the place of it.
 static_assert(std::is_same_v<LentResource<Pole>, Pole>);
+// A handle shows its Resource by the same rule, and it shows a pole as const,
+// because no caller writes one.
+static_assert(std::is_same_v<ShownResource<Counts>, Counts>
+              && std::is_same_v<ShownResource<PinnedCounts&>, PinnedCounts>);
+static_assert(std::is_same_v<ShownResource<HoldsAView>, HoldsAView const>
+              && std::is_same_v<ShownResource<NamesWords>, NamesWords const>
+              && std::is_same_v<ShownResource<PinnedNote&>, PinnedNote const>);
+static_assert(std::is_same_v<ShownResource<Pole>, Pole const>);
 // The form of the loan is its own form, so a function that takes it can ask it.
 static_assert(IsLentForm<Counts> && IsLentForm<HoldsAView const> && !IsLentForm<HoldsAView>);
 

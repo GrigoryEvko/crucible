@@ -88,8 +88,9 @@ using ModeTransition = typename detail::mode_transition<From, To>::type;
 //
 // A session that detaches drops its lease, and the writer goes with it.  The
 // cell then has no writer for the rest of its life, and each write of the
-// owner ends the process.  Before a detach, take the writer back with
-// return_writer() of resource() of the handle.
+// owner ends the process.  A session that must stop before its end calls
+// detach_with_resource() of its handle.  The call gives the lease back, and
+// return_writer() of the lease gives the writer back.
 class [[nodiscard]] ModeLease {
     ModeCell* cell_ = nullptr;
     ModeWriter writer_;

@@ -43,11 +43,25 @@ void the_owner_cannot_write_while_the_writer_is_lent(::fixy::TestRunnerCtx const
     CRUCIBLE_TEST_ASSERT(test, s::atomic_machine_state(cell) == vm::Mode::COMPILED);
 }
 
+// A session that stops before its end gives the lease back, so the owner gets
+// its writer and writes again.
+void a_session_that_stops_early_gives_the_writer_back(::fixy::TestRunnerCtx const& test) {
+    vm::ModeWriter writer = vm::mint_mode_writer();
+    vm::ModeCell cell{writer};
+    const BgCtx ctx{eff::testing::bg()};
+    auto session = vm::mint_vigil_mode_bridge(ctx, cell, std::move(writer));
+    const vm::ModeWriter returned =
+        std::move(session).detach_with_resource(s::detach_reason::AsyncCancellation{}).return_writer();
+    cell.publish_compiled(returned);
+    CRUCIBLE_TEST_ASSERT(test, s::atomic_machine_state(cell) == vm::Mode::COMPILED);
+}
+
 }  // namespace
 
 int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
     the_owner_cannot_write_while_the_writer_is_lent(test);
+    a_session_that_stops_early_gives_the_writer_back(test);
     ::fixy::check::pass(test, "test_session_vigil_mode_writer_lent: PASSED\n");
     return 0;
 }

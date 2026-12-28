@@ -1044,8 +1044,7 @@ public:
     crash(CrashWatched<Handle, Self, Peer, Reliable, Ctx, Position>&& watched, CrashCause cause) noexcept {
         CRUCIBLE_PRE(static_cast<std::uint8_t>(cause) <= crash_cause_top_value);
         using Resource = typename Handle::resource_type;
-        Resource resource = std::forward<Resource>(watched.inner_.resource());
-        std::move(watched.inner_).detach(detach_reason::LocalCrashStop{});
+        Resource resource = std::move(watched.inner_).detach_with_resource(detach_reason::LocalCrashStop{});
         static_cast<void>(watched.frame_.own_cell->publish_(cause));
         if (watched.frame_.third_cell != nullptr) static_cast<void>(watched.frame_.third_cell->publish_(cause));
         return std::forward<Resource>(resource);
@@ -1690,8 +1689,10 @@ public:
         std::move(inner_).detach(reason);
     }
 
-    [[nodiscard]] constexpr resource_type& resource() & noexcept { return inner_.resource(); }
-    [[nodiscard]] constexpr const resource_type& resource() const& noexcept { return inner_.resource(); }
+    [[nodiscard]] constexpr ShownResource<resource_type>& resource() & noexcept { return inner_.resource(); }
+    [[nodiscard]] constexpr std::remove_reference_t<resource_type> const& resource() const& noexcept {
+        return inner_.resource();
+    }
 };
 
 // ── The mint ─────────────────────────────────────────────────────────
@@ -1712,6 +1713,14 @@ template <typename Proto, typename Self, typename Peer, typename Reliable = NoRe
     return CrashSessionDoor::open<Proto, Self, Peer, Reliable, Policy>(ctx, std::forward<Resource>(resource), peer_cell,
                                                                        std::move(own), std::move(third), site);
 }
+
+template <typename Proto, typename Self, typename Peer, typename Reliable = NoReliableRoles,
+          AbandonmentPolicy Policy = DefaultAbandonmentPolicy, typename Ctx, typename Resource,
+          typename Third = NoThirdRole>
+    requires RefusedForItsBorrow<Resource>
+void mint_crash_session(Ctx const&, Resource, const CrashCell<Peer, Self>&, CrashWriter<Self, Peer>,
+                        CrashWriter<Self, Third> = {},
+                        MintSite = {}) = delete(CRUCIBLE_RESOURCE_KEEPS_A_BORROW_REFUSAL);
 
 // The decorator keeps the cell's address, so a temporary cell would
 // dangle before the first step.
