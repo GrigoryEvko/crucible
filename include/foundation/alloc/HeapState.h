@@ -917,8 +917,9 @@ private:
     // steps).  Each slow path calls it after the look.  It counts the paths to the
     // next event down, so one word holds the count and its test.  Complexity: O(1)
     // between two events.
-    // The class of the slow path, a refill or a flush of its bin, is active
-    // in the period of the tick.  A post names no class.
+    // The class of the slow path, a refill or a flush of its bin, is active up to the
+    // end of the period of its class: the period of the tick, or kIdleBinPeriod slow
+    // paths from kFirstIdleClass on.  A post names no class.
     void count_slow_path_(::foundation::core::Option<SizeClass> active) noexcept {
         note_active_(active);
         if (--front_.paths_left_ == 0) [[unlikely]] {
@@ -933,9 +934,10 @@ private:
         front_.event_tick_ = next;
     }
 
-    // The event at the count of the slow paths (Remote.cpp): the tick when its
-    // period is over, then the slice of its drain at each whole count of
-    // kDrainSliceGap, and then the next slice of the page step.
+    // The event at the count of the slow paths (Remote.cpp): the turn of the idle bins
+    // at each whole count of kIdleBinPeriod, then the tick when its period is over, then
+    // the slice of its drain at each whole count of kDrainSliceGap, and then the next
+    // slice of the page step.
     [[gnu::cold, gnu::noinline]] void run_event_(::foundation::core::Option<SizeClass> active) noexcept;
 
     // One slice of the drain of a tick (Remote.cpp, the ticks), or nothing when no
@@ -959,9 +961,9 @@ private:
         }
     }
 
-    // The turn of the idle bins (Flush.cpp, the idle bins of large blocks): when a class from
-    // kFirstIdleClass on was active in the period before this one and not in this one, it gives
-    // each block of each such bin with no active class back to its chunk.  Then a new period
+    // The turn of the idle bins (Flush.cpp, the idle bins of large blocks): at each tick, and when
+    // a class from kFirstIdleClass on was active in the period before this one and not in this one,
+    // it gives each block of each such bin with no active class back to its chunk.  Then a new period
     // starts for these classes with the active class alone.  Complexity: O(1), and at such a
     // turn one read of each bin and O(m) for m blocks.
     void run_idle_turn_(::foundation::core::Option<SizeClass> active) noexcept;
