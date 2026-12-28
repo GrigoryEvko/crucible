@@ -232,8 +232,9 @@ public:
     [[nodiscard]] std::uint64_t load(Address cell, WordSize size, Order order, Site site) noexcept {
         Operation const operation = arrive_(cell, size, Kind::load, order, site);
         MessageIndex const message = pick_message_(memory_.readable(current_, operation.location, order));
-        // The order of the seq_cst operations can hide the message that the thread knows.
-        if (probe_.is_passing() && message != memory_.seen_by(current_, operation.location)) stop_repeat_();
+        // The order of the seq_cst operations can hide the message that the thread knows, and the
+        // view can hold a message that the thread did not read.
+        if (probe_.is_passing() && message != memory_.touched_by(current_, operation.location)) stop_repeat_();
         memory_.load(current_, operation.location, message, order);
         note_loaded_(operation.location);
         note_("load", site, operation, message);

@@ -90,6 +90,9 @@ public:
         fresh.count = 1;
         locations_.set(location, fresh);
         first_of_.set(location, raw_(message));
+        TouchedBy no_thread{};
+        no_thread.fill(kNoMessage);
+        touched_.set(location, no_thread);
         return ::fixy::some(location);
     }
 
@@ -100,9 +103,13 @@ public:
 
     // Starts child with the knowledge of parent.  child did no fence, so a relaxed
     // store of it passes nothing on.  The count of child goes on from the thread
-    // that had its index before, whose end parent knows.
+    // that had its index before, whose end parent knows.  child touched no location yet.
     void start_thread(ThreadIndex parent, ThreadIndex child) noexcept {
         threads_.set(child, ThreadMemory{.now = threads_.at(parent).now});
+        for (LocationIndex const location : touched_.indices()) {
+            if (location.raw() >= location_count_) break;
+            set_touched_(child, location, kNoMessage);
+        }
         step_(child);
         step_(parent);
     }
@@ -169,6 +176,7 @@ public:
     // Thread reads message, one of readable().
     void load(ThreadIndex thread, LocationIndex location, MessageIndex message, Order order) noexcept {
         see(thread, location, message);
+        set_touched_(thread, location, raw_(message));
         take_(thread, messages_.at(message).knowledge, order);
         add_access_(thread, location, message, true, order);
         step_(thread);
@@ -209,9 +217,16 @@ public:
     [[nodiscard]] MessageIndex seen_by(ThreadIndex thread, LocationIndex location) const noexcept {
         return newest_of_(threads_.at(thread).now.view, location);
     }
-    // True when location has a message after the one that the view of thread holds.
+    // The last message of location that thread read or stored, or the one of its view when it did
+    // neither.  The view can be newer: an acquire of a different location after that load raises
+    // it.  The thread did not read the value of the newer message, so its next load gives
+    // something new.
+    [[nodiscard]] MessageIndex touched_by(ThreadIndex thread, LocationIndex location) const noexcept {
+        return MessageIndex::check(touched_.at(location).at(thread)).value_or(seen_by(thread, location));
+    }
+    // True when location has a message after the last one that thread touched.
     [[nodiscard]] bool has_news(ThreadIndex thread, LocationIndex location) const noexcept {
-        return seen_by(thread, location) != newest(location);
+        return touched_by(thread, location) != newest(location);
     }
 
 private:
@@ -233,6 +248,12 @@ private:
         std::uint32_t count = 0;
     };
 
+    // For one location, the last message that each thread touched.  No message has the number
+    // of a thread that touched none.
+    using TouchedBy = ::fixy::FixedArray<std::uint16_t, kThreads>;
+    static constexpr std::uint16_t kNoMessage = ::fixy::max_of<std::uint16_t>;
+    static_assert(kMessages <= kNoMessage);
+
     [[nodiscard]] static std::uint16_t raw_(MessageIndex message) noexcept {
         return ::fixy::saturating_narrow<std::uint16_t>(message.raw());
     }
@@ -251,6 +272,13 @@ private:
     }
     [[nodiscard]] MessageIndex newest_of_(View const& view, LocationIndex location) const noexcept {
         return index_of_(::fixy::max(view.newest.at(location), first_of_.at(location)));
+    }
+
+    // Thread read the message with the number raw of location, or stored it.
+    void set_touched_(ThreadIndex thread, LocationIndex location, std::uint16_t raw) noexcept {
+        TouchedBy of_threads = touched_.at(location);
+        of_threads.set(thread, raw);
+        touched_.set(location, of_threads);
     }
 
     // The first position that thread can read, which is also the position before
@@ -325,6 +353,7 @@ private:
         positions_.set(message, place);
 
         see(thread, location, message);
+        set_touched_(thread, location, raw_(message));
         Knowledge passed = releases(order) ? threads_.at(thread).now : threads_.at(thread).on_release;
         for (MessageIndex const before : read)
             join_(passed, messages_.at(before).knowledge);
@@ -338,6 +367,8 @@ private:
     Positions positions_{};
     ::fixy::FixedArray<Location, kLocations> locations_{};
     ::fixy::FixedArray<ThreadMemory, kThreads> threads_{};
+    // The last message of each location that each thread read or stored (touched_by).
+    ::fixy::FixedArray<TouchedBy, kLocations> touched_{};
     // The first message of each location.
     ::fixy::FixedArray<std::uint16_t, kLocations> first_of_{};
     SeqCst seq_cst_{};

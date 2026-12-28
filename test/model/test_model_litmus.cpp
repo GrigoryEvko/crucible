@@ -390,6 +390,39 @@ void run_spin_with_a_store(model::Run run) noexcept {
         });
 }
 
+// The first thread stores two cells.  A turn of the second thread can read the old value of
+// the first cell and then the new value of the second one, which also tells it the new value of
+// the first cell.  Its next look finds that value, so the thread goes on, and then the third
+// thread does too.  With Stores, the turn that finds the second value also stores, one time, so
+// the turn is a step of the program.
+template <bool Stores>
+void run_spin_that_learns_in_its_turn(model::Run run) noexcept {
+    Cell first{};
+    Cell second{};
+    Cell taken{};
+    Cell end{};
+    run.threads(
+        [&]() noexcept {
+            first.store<relaxed>(1);
+            second.store<release>(1);
+        },
+        [&]() noexcept {
+            bool has_taken = !Stores;
+            while (first.load<relaxed>() == 0) {
+                if (second.load<acquire>() != 0 && !has_taken) {
+                    taken.store<relaxed>(1);
+                    has_taken = true;
+                }
+                CRUCIBLE_SPIN_PAUSE;
+            }
+            end.store<relaxed>(1);
+        },
+        [&]() noexcept {
+            while (end.load<relaxed>() == 0)
+                CRUCIBLE_SPIN_PAUSE;
+        });
+}
+
 // An addition of one to the largest word gives zero, and a subtraction of one from zero
 // gives the largest word.  A compare-and-swap that expects the wrapped value finds it.
 template <class Word>
@@ -427,6 +460,26 @@ void run_counted_spin(model::Run run) noexcept {
             gave_up.store<relaxed>(1);
         });
     run.require(seen == 0, "the first thread saw that the second one gave up");
+}
+
+// A spin of a second group gives up after one turn and then reads a cell.  A thread of the first
+// group with the same index read that cell in the same line, before its store.  The thread of
+// the second group knows the store from its start, so its read gives no new message.
+void run_counted_spin_of_second_group(model::Run run) noexcept {
+    Cell flag{};
+    Cell stored_between{};
+    bool is_second_group = false;
+    auto body = [&]() noexcept {
+        if (is_second_group) {
+            if (flag.load<relaxed>() == 1) return;
+            CRUCIBLE_SPIN_PAUSE;
+        }
+        static_cast<void>(stored_between.load<relaxed>());
+    };
+    run.threads([]() noexcept {}, body);
+    stored_between.store<relaxed>(1);
+    is_second_group = true;
+    run.threads([&]() noexcept { flag.store<relaxed>(1); }, body);
 }
 
 // The second thread sees 1 and then 3 only when the two threads take turns: one step of
@@ -512,12 +565,16 @@ void check_failures() noexcept {
     expect_failure("a spin with no store", "a spin waits for a store that no thread does", run_spin<false, 1>);
     expect_failure("a back-off with no store", "a spin waits for a store that no thread does", run_spin<false, 3>);
     expect_failure("a spin with a store", "the other thread saw two turns of the spin", run_spin_with_a_store);
+    model::explore("a spin that learns in its turn", model::Limits{}, run_spin_that_learns_in_its_turn<false>);
+    model::explore("a spin that learns and stores", model::Limits{}, run_spin_that_learns_in_its_turn<true>);
     model::explore("at most two preemptions", {.preemptions = 2}, run_three_preemptions);
     expect_failure("three preemptions", "the threads took turns", run_three_preemptions, {.preemptions = 3});
     expect_failure("no bound of the preemptions", "the threads took turns", run_three_preemptions);
     // With no count, the thread that gives up runs last, so the search says that it has
     // no such execution.  With the count, it has the one where the other thread sees it.
     expect_failure("a counted spin with no count", "a spin ends after 3 pauses with no new message", run_counted_spin);
+    expect_failure("a counted spin of a second group", "a spin ends after 1 pauses with no new message",
+                   run_counted_spin_of_second_group);
     expect_failure("a counted spin", "the first thread saw that the second one gave up", run_counted_spin,
                    {.idle_pauses = 3});
 }
