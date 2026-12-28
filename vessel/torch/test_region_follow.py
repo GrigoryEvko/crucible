@@ -1321,7 +1321,7 @@ inputs = torch.randn(8, 16)
 RECORDER_SESSIONS = RECORDER + """
 with CrucibleNative() as ctx:
     wrap_and_verify(ctx, Plain().eval(), inputs)
-    print(f"a constant name takes no place: {plans(ctx) == 1 and places == []}", flush=True)
+    print(f"a constant name replays too: {plans(ctx) == 1 and places != [] and all(places)}", flush=True)
 
 with CrucibleNative() as ctx:
     model = Named("scale").eval()
@@ -1671,7 +1671,7 @@ CASES = {
     "computed number": computed_case("return x * getattr(self, f'{self.kind}_scaling')", "model.low_scaling = 3.0"),
     "submodule by a path": computed_case("return self.get_submodule('inner.0')(x)", "model.inner[0].scale = 3.0"),
     "recorder in sessions": (RECORDER_SESSIONS, (
-        "a constant name takes no place: True", "a computed name replays: True",
+        "a constant name replays too: True", "a computed name replays: True",
         "the originals are back after a forward: True", "the originals are back after an exception: True",
         "the refusal names the deque: True", "the originals are back after a refusal: True",
         "a taken place gives no plan: True", "the originals are back after both threads: True",

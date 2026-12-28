@@ -4206,16 +4206,18 @@ class CrucibleNative:
             if pins is None:
                 result = run_eagerly(*args)
             else:
-                recorder = NameRecorder() if pins.computes_names or needs_recorder[0] else None
+                recorder = NameRecorder()
                 armed = pins.dicts + pins.attribute_dicts
                 # A signal handler can raise an error after each call and at the
                 # start of each function.  So each part has an end that also
                 # takes a start that did not return, and the end of a part of
                 # Python code stands two times.
                 try:
-                    if recorder is not None and not recorder.install():
-                        reasons.note("recorder")
-                        return run_eagerly(*args)
+                    if not recorder.install():
+                        recorder = None
+                        if pins.computes_names or needs_recorder[0]:
+                            reasons.note("recorder")
+                            return run_eagerly(*args)
                     generator_before = read_generator()
                     module.arm(self._handle, armed)
                     with trace:
@@ -4260,7 +4262,7 @@ class CrucibleNative:
             if ReplayPins.has_foreign_hooks(model, session_hooks):
                 reasons.note("hooks")
                 return result
-            if not asked <= pins.known:
+            if not pins.learn(asked):
                 reasons.note("getattr")
                 return result
             refusal = pins.refusal_of(trace, asked, asked_of_tensors, args)

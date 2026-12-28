@@ -1398,23 +1398,25 @@ class ForwardTrace:
         return {events.PY_START: self._on_start, events.CALL: self._on_call, events.LINE: self._on_line,
                 events.PY_RETURN: self._on_return, events.RAISE: self._on_raise}
 
-    def _on_start(self, code: types.CodeType, _offset: int) -> None:
+    def _on_start(self, code: types.CodeType, _offset: int) -> Any:
         """Keep the code object of a function that starts, and its globals, and the first hash of a tensor that a line
-        of the program asks for.
+        of the program asks for.  The code of this file, such as the recorder of the names, gives no event again.
 
         Only the lines and the returns of the program count, so only its code
         objects get these two events.  CPython then puts no line event into the
         code of a library, which most of the code of a forward is.
         """
+        if code.co_filename == __file__:
+            return sys.monitoring.DISABLE
         if threading.get_ident() != self._thread:
-            return
+            return None
         if code is _TENSOR_HASH and self.identity is None:
             started = sys._getframe(1)
             is_asked = started.f_back is not None and not is_library_code(started.f_back.f_code)
             if is_asked and not _is_parameter(started.f_locals["self"]):
                 self.identity = self._seen("hash")
         if code in self.codes:
-            return
+            return None
         self.codes.add(code)
         if not is_library_code(code):
             events = sys.monitoring.events
@@ -1424,6 +1426,7 @@ class ForwardTrace:
             self.hidden_ops = self.hidden_ops or self._seen(code.co_qualname)
         # The caller of this function is the frame that starts.
         self.namespaces[code] = sys._getframe(1).f_globals
+        return None
 
     def _on_line(self, code: types.CodeType, line: int) -> None:
         """Keep a line of the program that starts."""
@@ -1671,16 +1674,19 @@ class ForwardTrace:
                 and not _is_vessel_file(code.co_filename)):
             self._refuse_name(function.__name__)
 
-    def _on_call(self, code: types.CodeType, offset: int, function: Any, first: Any) -> None:
-        """Judge a call of the forward.  A call of the session itself is none.
+    def _on_call(self, code: types.CodeType, offset: int, function: Any, first: Any) -> Any:
+        """Judge a call of the forward.  A call of the session itself is none, and the code of this file gives no event
+        again.
 
         Most calls of a forward are ones in which no judge finds anything, such
         as len() in code of torch.  _is_quiet knows many of these at once.
         """
-        if threading.get_ident() != self._thread or _is_vessel_file(code.co_filename):
-            return
-        if not self._is_quiet(code, offset, function, first):
+        if code.co_filename == __file__:
+            return sys.monitoring.DISABLE
+        is_judged = threading.get_ident() == self._thread and not _is_vessel_file(code.co_filename)
+        if is_judged and not self._is_quiet(code, offset, function, first):
             self._judge_call(code, offset, function, first)
+        return None
 
     def _is_quiet(self, code: types.CodeType, offset: int, function: Any, first: Any) -> bool:
         """True for a call in which _judge_call finds nothing but a held or an unheld tensor, which this function keeps
@@ -1808,7 +1814,8 @@ class NameRecorder:
     - remove() puts each original back, but it leaves a function that another
       tool put over the recorder in the meantime.  Such a function goes on to
       call the one of the recorder, which then only calls the original.
-    - After remove() the recorder holds no object, only names.
+    - After remove() the recorder holds no object, only names.  Its functions
+      hold the recorder, so it drops them, and no cycle waits for the collector.
     """
 
     __slots__ = ("names", "tensor_names", "_thread", "_readers")
@@ -1822,7 +1829,7 @@ class NameRecorder:
         self.names: set[str] = set()
         self.tensor_names: set[str] = set()
         self._thread = 0
-        self._readers = {name: self._recording(original) for name, original in _ATTRIBUTE_READERS.items()}
+        self._readers: dict[str, Callable[..., Any]] = {}
 
     def _recording(self, original: Callable[..., Any]) -> Callable[..., Any]:
         """A function that keeps the name of a call and then calls the original."""
@@ -1850,6 +1857,7 @@ class NameRecorder:
             self.remove()
             return False
         self._thread = threading.get_ident()
+        self._readers.update((name, self._recording(original)) for name, original in _ATTRIBUTE_READERS.items())
         vars(builtins).update(self._readers)
         return True
 
@@ -1859,9 +1867,10 @@ class NameRecorder:
         if self._standing.get("builtins") is not self:
             return
         for name, original in _ATTRIBUTE_READERS.items():
-            if vars(builtins)[name] is self._readers[name]:
+            if vars(builtins)[name] is self._readers.get(name):
                 vars(builtins)[name] = original
         self._thread = 0
+        self._readers.clear()
         self._standing.pop("builtins", None)
 
 
@@ -1936,22 +1945,23 @@ class _PinWalk:
         # The parameters and the buffers of the tree, which the pins hold.
         self._bound = {id(tensor) for module in modules for owner in (module._parameters, module._buffers)
                        for tensor in owner.values()}
-        # Each attribute name that the walked code reads.
-        self.names: set[str] = set(learned)
+        # Each attribute name that the walked code reads.  The functions of
+        # dataclasses ask each class for its fields.
+        self.names: set[str] = {"__dataclass_fields__", *learned}
         # Whether the walked code of the program computes a name for getattr,
         # and whether it reads a whole namespace by a computed key.
         self.computes_names = False
         self.reads_namespaces = reads_namespaces
         self._tree = {id(module) for module in modules}
         self._pending: list[Any] = []
-        self._holders: list[_Holder] = []
+        self.holders: list[_Holder] = []
         self._held: set[int] = set()
         self._seen: set[tuple[int, Read | types.CodeType]] = set()
         for module in modules:
             place = places[id(module)]
             self._add_class(type(module))
             self.objects[id(module)] = ObjectPin(place, module, type(module), module.__dict__)
-            self._holders.append(_Holder(module.__dict__, place, _MODULE_FIELDS, set(), None))
+            self.holders.append(_Holder(module.__dict__, place, _MODULE_FIELDS, set(), None))
             for owner in (module._parameters, module._buffers):
                 for name, tensor in owner.items():
                     if tensor is not None:
@@ -1979,13 +1989,13 @@ class _PinWalk:
                 if name.startswith("__") and callable(value) and not isinstance(
                         value, (type, types.FunctionType, *_C_CALLABLES)):
                     self._follow(value, Read(ReadKind.ATTRIBUTE, name), f"{base.__qualname__}.{name}")
-            self._holders.append(_Holder(vars(base), base.__qualname__, frozenset(), set(), None))
+            self.holders.append(_Holder(vars(base), base.__qualname__, frozenset(), set(), None))
 
     def _follow_holders(self) -> bool:
         """Follow each name of the walked code that a namespace binds and that the walk did not follow yet, and return
         True when there was one."""
         found = False
-        for holder in list(self._holders):
+        for holder in list(self.holders):
             wanted = [(name, read) for name in holder.namespace if name not in holder.skipped
                       for read in self._reads_of_name(name) if (name, read) not in holder.followed]
             if wanted and holder.lazy is not None:
@@ -2008,7 +2018,7 @@ class _PinWalk:
         """Read the names of the walked code in the namespace of a value."""
         if id(value) not in self._held:
             self._held.add(id(value))
-            self._holders.append(_Holder(namespace, place, frozenset(), set(), value if is_lazy else None))
+            self.holders.append(_Holder(namespace, place, frozenset(), set(), value if is_lazy else None))
 
     def _hold_lazily(self, value: Any, place: str) -> None:
         """Hold the __dict__ of a tensor or of a function, and pin it only when the walked code reads a name of it.
@@ -2289,7 +2299,7 @@ class ReplayPins:
 
     __slots__ = ("owners", "sizes", "modules", "training", "hooks", "bound", "dicts", "names", "globals", "types",
                  "functions", "codes", "unwatched", "bindings", "cells", "objects", "computes_names", "known",
-                 "attribute_dicts", "asked_attributes", "held_tensors", "asked_tensors",
+                 "spaces", "module_spaces", "attribute_dicts", "asked_attributes", "held_tensors", "asked_tensors",
                  "readers", "getters",
                  "memos", "held_lists", "lists", "token", "probes", "read_names", "names_of", "has_library_read",
                  "libraries", "plan")
@@ -2369,6 +2379,11 @@ class ReplayPins:
         # needs a recorder, and the names that the walk followed.
         self.computes_names = walk.computes_names
         self.known: frozenset[str] = frozenset(walk.names)
+        # The namespaces that the walk reached, each with the names that the pins hold
+        # in another way, and the ids of those of modules (learn).
+        self.spaces: tuple[tuple[Mapping[str, Any], frozenset[str]], ...] = tuple(
+            (holder.namespace, holder.skipped) for holder in walk.holders)
+        self.module_spaces = frozenset(walk.namespaces)
         # The modules and the classes of a library whose names the program can
         # read (hold_library_names).
         self.libraries: tuple[Any, ...] = tuple(walk.libraries.values())
@@ -2457,6 +2472,24 @@ class ReplayPins:
         """
         holders = {id(pin.holder) for pin in self.objects}
         return any(id(argument) in holders for argument in arguments)
+
+    def learn(self, asked: frozenset[str]) -> bool:
+        """Take the names that a forward computed and that the walk did not know, or return False when one of them has a
+        value that only another walk follows.
+
+        A name with a constant, or with no value in the namespaces of the walk,
+        needs none, such as getattr(self, "weight_ih_l0") of a layer of torch, whose
+        parameters the pins hold.  A later write of the name ends the plan.  Linear in
+        the namespaces for each name.
+        """
+        new = asked - self.known
+        if any(name not in skipped and not is_constant(space.get(name)) for name in new for space, skipped in self.spaces):
+            return False
+        if new:
+            self.known |= new
+            self.globals = tuple((owner, names | new if id(owner) in self.module_spaces else names)
+                                 for owner, names in self.globals)
+        return True
 
     @staticmethod
     def misses_names(trace: ForwardTrace) -> bool:

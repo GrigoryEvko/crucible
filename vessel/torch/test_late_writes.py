@@ -35,6 +35,7 @@ Exit 0 when each case passes, 1 otherwise.
 from __future__ import annotations
 
 import functools
+import gc
 import sys
 import types
 from pathlib import Path
@@ -585,13 +586,14 @@ def make_space(case: Case) -> dict[str, Any]:
 
 
 def judge_first_plan() -> list[str]:
-    """Count the calls before the first replay of a dropout and of an identity.
+    """Count the calls before the first replay of three layers.
 
-    Code of torch computes a name for the dropout, in a module of C.  So its first
-    plan waits for no recorder.
+    Code of torch computes a name for a dropout, in a module of C, and the names
+    of the parameters for a weight norm.  No plan waits for another walk by that.
     """
     counts = []
-    for layer in (torch.nn.Identity(), torch.nn.Dropout()):
+    for layer in (torch.nn.Identity(), torch.nn.Dropout(),
+                  torch.nn.utils.parametrizations.weight_norm(torch.nn.Linear(WIDTH, WIDTH))):
         model = torch.nn.Sequential(torch.nn.Linear(WIDTH, WIDTH), layer).eval()
         with CrucibleNative() as ctx, torch.no_grad():
             ctx.enable_region_replay(model)
@@ -616,6 +618,33 @@ def judge_first_plan() -> list[str]:
     finally:
         other.remove()
     return problems + ([] if replays else ["a dropout gets no plan beside another recorder"])
+
+
+def judge_garbage() -> list[str]:
+    """End the plan of a model again and again, and look that no prepare leaves an object for the garbage collector.
+
+    A collection stops the forward for some milliseconds, and it comes the
+    sooner the more objects wait for one.
+    """
+    model = torch.nn.Sequential(torch.nn.Linear(WIDTH, WIDTH))
+    model.register_buffer("rate", torch.ones(1))
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        for _ in range(CALLS_BEFORE):
+            model(torch.rand(4, WIDTH))
+            ctx.flush()
+        gc.collect()
+        gc.disable()
+        try:
+            for _ in range(10):
+                model.rate = torch.ones(1)
+                for _ in range(8):
+                    model(torch.rand(4, WIDTH))
+                ctx.flush()
+            found = gc.collect()
+        finally:
+            gc.enable()
+    return [f"ten prepares leave {found} objects for the garbage collector"] if found else []
 
 
 def judge_unread_list() -> list[str]:
@@ -683,6 +712,7 @@ def main(names: list[str]) -> int:
     torch.set_num_threads(1)
     cases = {name: functools.partial(judge, name) for name in CASES}
     return run_cases("test_late_writes", {**cases, "first plan of a dropout": judge_first_plan,
+                                          "garbage of a prepare": judge_garbage,
                                           "list that nobody reads": judge_unread_list}, names)
 
 
