@@ -8736,6 +8736,34 @@ foundation_neg_compile_test(neg_core_branded_scope_names_brand
 foundation_neg_compile_test(neg_core_branded_index_of_other_scope
   "cannot convert .BrandedIndex<foundation::core::<lambda\\(\\)>>. to .BrandedIndex<foundation::core::<lambda\\(\\)>>."
   "initializing argument 1 of .constexpr T& foundation::core::BrandedView<T, Brand>::at\\(foundation::core::BrandedIndex<Brand>\\) const \\[with T = const int; Brand = foundation::core::<lambda\\(\\)>\\].")
+# The scope over a ViewMut proves each write.  An index of another scope writes
+# nothing, and no index leaves the scope.  The writer is the one writer of the
+# run: the mint takes the ViewMut by move, and the writer does not copy.  The mint
+# has the gates of the scope over a View.
+foundation_neg_compile_test(neg_core_branded_writes_index_of_other_scope
+  "no matching function for call to .foundation::core::BrandedViewMut<int, foundation::core::<lambda\\(\\)> >::set\\("
+  "no known conversion for argument 1 from .BrandedIndex<foundation::core::<lambda\\(\\)>>. to .BrandedIndex<foundation::core::<lambda\\(\\)>>.")
+foundation_neg_compile_test(neg_core_branded_writes_gives_index
+  "no matching function for call to .mint_branded_scope\\(std::remove_reference<foundation::core::ViewMut<int, main\\(\\)::<lambda\\(\\)>, 4>&>::type, "
+  "required for the satisfaction of .LeavesScope<")
+foundation_neg_compile_test(neg_core_branded_writes_by_value
+  "use of deleted function .foundation::core::BrandedViewMut<T, Brand>::BrandedViewMut\\(const foundation::core::BrandedViewMut<T, Brand>&\\)"
+  "a BrandedViewMut is the one writer of its run: a body takes it by reference")
+foundation_neg_compile_test(neg_core_branded_writes_named_run
+  "no matching function for call to .mint_branded_scope\\(foundation::core::ViewMut<int, main\\(\\)::<lambda\\(\\)>, 4>&, "
+  "cannot bind rvalue reference of type .foundation::core::ViewMut<int, main\\(\\)::<lambda\\(\\)>, 4>&&. to lvalue of type")
+foundation_neg_compile_test(neg_core_branded_writes_keeps_a_view
+  "use of deleted function .void foundation::core::mint_branded_scope\\(ViewMut<T, Brand, Extent>&&, Body&&\\)"
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_core_branded_writes_element_keeps_a_view
+  "use of deleted function .void foundation::core::mint_branded_scope\\(ViewMut<T, Brand, Extent>&&, Body&&\\)"
+  "a body of a frame door stores no borrow outside the frame.*lends no element that can keep a borrow of a local")
+foundation_neg_compile_test(neg_core_branded_writes_element_frees_storage
+  "use of deleted function .void foundation::core::BrandedViewMut<T, Brand>::set\\(foundation::core::BrandedIndex<Brand>, T\\) & "
+  "its set takes no element whose end can free storage")
+foundation_neg_compile_test(neg_core_branded_writes_linear_capture
+  "use of deleted function .void foundation::core::mint_branded_scope\\(ViewMut<T, Brand, Extent>&&, Body&&\\)"
+  "the body holds a linear value by value, and the door calls it with no consume")
 
 # The brand of a branded scope is a scope brand, so no value of it outlives a
 # call of the mint: the rule brand-escape refuses a static local of the body

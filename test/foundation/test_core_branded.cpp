@@ -1,8 +1,9 @@
 // Tests of the branded scope of the Region family: index, at, indices,
 // enumerate and parallel of the BrandedView that mint_branded_scope gives its
-// body.  The property of fixy/check/Property.h compares the scope with the
-// reads of the same run through a proven Index of the array, and shrinks a
-// failure to a small run and a small window.
+// body, and the writes of the BrandedViewMut of a scope over a ViewMut.  The
+// properties of fixy/check/Property.h compare the scope with the reads of the
+// same run through a proven Index of the array, and shrink a failure to a small
+// run and a small window.
 
 #include <foundation/core/Branded.h>
 
@@ -39,6 +40,10 @@ using ::foundation::core::View;
 constexpr std::size_t run_size = 64;
 
 using Run = FixedArray<std::uint64_t, run_size>;
+
+[[nodiscard]] ::foundation::effects::Alloc allocation() noexcept {
+    return ::foundation::effects::testing::test().alloc;
+}
 
 // The element at a position below the size of the run.
 [[nodiscard]] std::uint64_t element_at(Run const& run, std::size_t position) {
@@ -158,6 +163,48 @@ void test_scope_agrees_with_the_index_model(PropertyPlan const& plan) {
     });
 }
 
+// The property: for random runs of a HeapArray, a scope over its ViewMut writes
+// each element at the position of its index, and it writes no other element.  A
+// read run of the same count takes the brand, and a run of a different count
+// gives no value.
+void test_writes_agree_with_the_index_model(PropertyPlan const& plan) {
+    property(kTest, plan, "the writer of a branded scope agrees with the index model", RunCount{512},
+             [](Draw& draw) noexcept {
+                 Run model{};
+                 Run added{};
+                 for (auto const index : model.indices()) {
+                     model.set(index, draw.word());
+                     added.set(index, draw.word());
+                 }
+                 std::size_t const size = draw.integer<std::size_t>(0, run_size);
+                 std::size_t const skipped = draw.integer<std::size_t>(0, run_size);
+                 View<std::uint64_t const> const steps = added.view().window(0, size).expect("the prefix fits");
+                 auto written = ::foundation::core::mint_heap_array_copy<std::uint64_t>(
+                     allocation(), model.view().window(0, size).expect("the prefix fits"));
+                 auto [count, held] = ::foundation::core::with_mut(std::move(written), [&](auto run) noexcept {
+                     return mint_branded_scope(std::move(run), [&](auto& writer) noexcept {
+                         auto const own = writer.view();
+                         auto const other = own.parallel(steps).expect("the two runs have one count");
+                         std::size_t turns = 0;
+                         for (auto const index : writer.indices()) {
+                             if (index.raw() != skipped) writer.set(index, own.at(index) + other.at(index));
+                             ++turns;
+                         }
+                         bool const is_apart = own.parallel(added.view()).is_some() == (size == run_size);
+                         return is_apart ? turns : run_size + 1;
+                     });
+                 });
+                 bool equal = count == size && held.size() == size;
+                 std::size_t position = 0;
+                 for (std::uint64_t const& element : held.view()) {
+                     std::uint64_t const step = position == skipped ? 0 : element_at(added, position);
+                     equal = equal && element == element_at(model, position) + step;
+                     ++position;
+                 }
+                 return equal && position == size;
+             });
+}
+
 // take_next of a kept cursor of indices() and of enumerate() gives each index
 // and each pair one time, in order, and no value at the end, also for a second
 // call.  The Ref of a pair reads a const element of the run.
@@ -247,6 +294,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPl
     test_scope_past_32_bits();
     test_parallel_view_shares_the_index();
     test_scope_agrees_with_the_index_model(plan);
+    test_writes_agree_with_the_index_model(plan);
     test_take_next_of_a_scope();
     test_cursors_at_the_end_abort(test);
     ::fixy::check::pass(kTest, "test_core_branded: all tests passed\n");

@@ -153,6 +153,88 @@ struct KeepsByReference final {
 static_assert(!CanMintBrandedScope<int, KeepsByReference<Option<View<int const>>>, CheckBrand>);
 static_assert(CanMintBrandedScope<int, KeepsByReference<std::size_t>, CheckBrand>);
 
+// The writer of a scope is the one writer of its run: it does not copy and does
+// not move, and no code outside the mint builds one.  A const writer writes
+// nothing, and the view of a writer gives const elements.
+using Writer = BrandedViewMut<int, CheckBrand>;
+static_assert(!std::is_copy_constructible_v<Writer> && !std::is_move_constructible_v<Writer>);
+static_assert(!std::is_copy_assignable_v<Writer> && !std::is_move_assignable_v<Writer>);
+static_assert(!std::is_constructible_v<Writer, View<int>>);
+static_assert(sizeof(Writer) == sizeof(View<int>));
+template <class Held, class Index>
+concept SetsAt = requires(Held writer, Index index) { writer.set(index, 1); };
+static_assert(SetsAt<Writer&, BrandedIndex<CheckBrand>>);
+static_assert(!SetsAt<Writer const&, BrandedIndex<CheckBrand>>);
+static_assert(!SetsAt<Writer&, BrandedIndex<OtherBrand>> && !SetsAt<Writer&, std::size_t>);
+
+// set takes no element whose end can free storage, because a View of that storage
+// can live beside the writer.
+template <class T>
+concept SetsElement = requires(BrandedViewMut<T, CheckBrand>& writer, BrandedIndex<CheckBrand> index, T value) {
+    writer.set(index, static_cast<T&&>(value));
+};
+static_assert(SetsElement<FixedArray<int, 4>>);
+static_assert(!SetsElement<HeapArray<int>>);
+static_assert(std::is_same_v<decltype(std::declval<Writer&>().view()), BrandedView<int const, CheckBrand>>);
+
+// The gates of the scope over a ViewMut: the body takes the writer by reference
+// and gives a value that does not hold the brand.
+struct CountsWrites final {
+    template <class Brand>
+    constexpr std::size_t operator()(BrandedViewMut<int, Brand>& writer) const noexcept {
+        return writer.size();
+    }
+};
+struct GivesWrittenIndex final {
+    template <class Brand>
+    constexpr Option<BrandedIndex<Brand>> operator()(BrandedViewMut<int, Brand>& writer) const noexcept {
+        return writer.view().index(0);
+    }
+};
+struct TakesTheWriterByValue final {
+    template <class Brand>
+    constexpr std::size_t operator()(BrandedViewMut<int, Brand> writer) const noexcept {
+        return writer.size();
+    }
+};
+static_assert(CanMintBrandedWrites<int, CountsWrites, CheckBrand>);
+static_assert(!CanMintBrandedWrites<int, GivesWrittenIndex, CheckBrand>);
+static_assert(!CanMintBrandedWrites<int, TakesTheWriterByValue, CheckBrand>);
+
+// The body gives set() a value of its own, so the mint takes no element that can
+// keep a borrow of a local of the body.
+struct CountsEachWrite final {
+    constexpr std::size_t operator()(auto& writer) const noexcept { return writer.size(); }
+};
+static_assert(CanMintBrandedWrites<int, CountsEachWrite, CheckBrand>);
+static_assert(!CanMintBrandedWrites<KeepsNote, CountsEachWrite, CheckBrand>);
+
+// A scope over a ViewMut in a constant evaluation: one index reads a parallel
+// run and writes the run of the scope.
+[[nodiscard]] consteval int scope_writes() noexcept {
+    auto values = mint_keyed(fixed_array_owner<int, 4>, FixedArray<int, 4>{1, 2, 3, 4});
+    FixedArray<int, 4> const factors{10, 20, 30, 40};
+    std::size_t const written = values.with_mut([&factors](auto run) noexcept {
+        return mint_branded_scope(std::move(run), [&factors](auto& writer) noexcept {
+            auto const held = writer.view();
+            auto const factor = held.parallel(factors.view()).expect("the two runs have one count");
+            for (auto const index : writer.indices()) {
+                writer.set(index, held.at(index) + factor.at(index));
+            }
+            return writer.size();
+        });
+    });
+    int const total = values.with_view([](auto run) noexcept {
+        int sum = 0;
+        for (int const& value : run) {
+            sum = sum * 100 + value;
+        }
+        return sum;
+    });
+    return written == 4 ? total : -1;
+}
+static_assert(scope_writes() == 11223344);
+
 }  // namespace detail::branded_checks
 
 }  // namespace foundation::core

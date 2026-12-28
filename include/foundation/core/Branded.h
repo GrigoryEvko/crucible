@@ -30,6 +30,20 @@
 //                       compare.  Each index of the scope then reads each
 //                       parallel array with no check
 //
+// Writes
+//   mint_branded_scope(std::move(run), body)
+//                       the scope over a ViewMut, the unique borrow of a run
+//                       that a frame door gives (foundation/core/Frame.h).
+//                       body gets the BrandedViewMut of the run by reference
+//   writer.set(index, value)
+//                       the element at a BrandedIndex<Brand> becomes value,
+//                       with no check.  The element has a trivial destructor
+//   writer.size(), writer.indices()
+//                       as for a BrandedView
+//   writer.view()       the BrandedView of the const elements.  parallel() of
+//                       it gives each read run of the same count the brand, so
+//                       one index reads those runs and writes this one
+//
 // The brand of a scope proves a position and not a life.  The view can be a
 // run of any owner, and parallel() takes a run of an owner that can end before
 // the scope.  So a Ref of an element has the brand BrandedElement<Brand>, which
@@ -83,6 +97,9 @@ class BrandedIndex;
 
 template <class T, ::foundation::brand::IsBrand Brand>
 class BrandedView;
+
+template <class T, ::foundation::brand::IsBrand Brand>
+class BrandedViewMut;
 
 namespace detail {
 
@@ -407,11 +424,12 @@ mint_branded_scope(View<T, Extent> view, Body&& body) noexcept;
 
 // The View of one branded scope.  It comes only from mint_branded_scope,
 // and its count never changes, so each BrandedIndex<Brand> stays below it.
-// It holds the View that the mint took.  The three friends that build a
+// It holds the View that the mint took.  The four friends that build a
 // BrandedView are the mint, with the fresh brand of its instance, parallel()
-// of a BrandedView of the same brand, from a View of the same count, and the
-// rows of a scope over columns (ColumnRows of foundation/core/Columns.h), from
-// the Views of columns of one count with the fresh brand of the scope.
+// of a BrandedView of the same brand, from a View of the same count, the rows
+// of a scope over columns (ColumnRows of foundation/core/Columns.h), from the
+// Views of columns of one count with the fresh brand of the scope, and the
+// writer of a scope (BrandedViewMut below), from its own run.
 template <class T, ::foundation::brand::IsBrand Brand>
 class BrandedView final {
     View<T> run_{};
@@ -424,6 +442,8 @@ class BrandedView final {
     friend class BrandedView;
     template <::foundation::brand::IsBrand OtherBrand, class... Columns>
     friend class ColumnRows;
+    template <class U, ::foundation::brand::IsBrand OtherBrand>
+    friend class BrandedViewMut;
 
     constexpr explicit BrandedView(View<T> run) noexcept : run_{run} {}
 
@@ -513,5 +533,114 @@ template <class... Refused, class T, std::size_t Extent, class Body,
     requires(sizeof...(Refused) == 0)
              && StoringBody<Body> && ::foundation::linear::LentCall<Body&&, BrandedView<T, Fresh>>
 void mint_branded_scope(View<T, Extent> view, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
+// The arguments of mint_branded_scope over a ViewMut: a body that takes the
+// BrandedViewMut of the scope by reference, under the rules of
+// CanMintBrandedScope.  The body gives set() a value that it can build from its
+// own locals, so the mint takes no element that can keep a borrow of a local
+// (LentElement of foundation/core/CaptureStore.h).
+template <class T, class Body, class Brand>
+concept CanMintBrandedWrites =
+    ::foundation::brand::IsBrand<Brand> && (std::is_const_v<T> || LentElement<T>)
+    && ::foundation::linear::LentNothrowCall<Body&&, BrandedViewMut<T, Brand>&> && FrameGates<Body>
+    && !std::is_void_v<::foundation::linear::lent_result_t<Body&&, BrandedViewMut<T, Brand>&>>
+    && LeavesScope<::foundation::linear::lent_result_t<Body&&, BrandedViewMut<T, Brand>&>, Brand>;
+
+namespace detail {
+
+// The result of mint_branded_scope over a ViewMut: the result of the body, as
+// a value.
+template <class Body, class T, class Brand>
+using branded_writes_result_t = std::decay_t<::foundation::linear::lent_result_t<Body&&, BrandedViewMut<T, Brand>&>>;
+
+}  // namespace detail
+
+template <class... Refused, class T, ::foundation::brand::IsBrand Frame, std::size_t Extent, class Body,
+          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires(sizeof...(Refused) == 0 && CanMintBrandedWrites<T, Body, Fresh>)
+[[nodiscard]] constexpr scope_result_t<Fresh, detail::branded_writes_result_t<Body, T, Fresh>>
+mint_branded_scope(ViewMut<T, Frame, Extent>&& run, Body&& body) noexcept;
+
+// The writer of the run of one branded scope.  It comes only from
+// mint_branded_scope, which takes the unique borrow of the run.  So it is the
+// one writer of the run while the scope lasts, and it does not copy.  It does
+// not move, because a writer that gave its run up would hold no element for an
+// index of the scope.  A body takes it by reference.
+template <class T, ::foundation::brand::IsBrand Brand>
+class BrandedViewMut final {
+    BrandedView<T, Brand> run_;
+
+    template <class... Refused, class U, ::foundation::brand::IsBrand Frame, std::size_t Extent, class Body,
+              ::foundation::brand::IsBrand Fresh>
+        requires(sizeof...(Refused) == 0 && CanMintBrandedWrites<U, Body, Fresh>)
+    friend constexpr scope_result_t<Fresh, detail::branded_writes_result_t<Body, U, Fresh>>
+    mint_branded_scope(ViewMut<U, Frame, Extent>&& run, Body&& body) noexcept;
+
+    constexpr explicit BrandedViewMut(View<T> run) noexcept : run_{run} {}
+
+public:
+    BrandedViewMut(BrandedViewMut const&) = delete("a BrandedViewMut is the one writer of its run: a body takes it by "
+                                                   "reference");
+    BrandedViewMut& operator=(BrandedViewMut const&) = delete("a BrandedViewMut is the one writer of its run: a body "
+                                                              "takes it by reference");
+    ~BrandedViewMut() = default;
+
+    // The count of the elements, which never changes.
+    [[nodiscard]] constexpr std::size_t size() const noexcept { return run_.size(); }
+
+    // Each index of the run, in order.
+    [[nodiscard]] constexpr BrandedIndexRange<Brand> indices() const noexcept { return run_.indices(); }
+
+    // The element at an index of the scope becomes value, with no check (at of a
+    // BrandedView).  The door ends the old value, so the element is one that a
+    // holder can drop, as for set of a FixedArray.  It gives no reference to an
+    // element, so no code writes the run past the writer.
+    //
+    // view() lends the elements beside the writer, so a body can hold a View of
+    // the storage of the old element across the call.  An owner frees its
+    // storage in its destructor.  So the element has a trivial destructor, and
+    // its end frees nothing that such a View names.
+    constexpr void set(BrandedIndex<Brand> index, T value) & noexcept
+        requires std::is_nothrow_move_assignable_v<T> && DroppablePayload<T> && std::is_trivially_destructible_v<T>
+    {
+        run_.at(index) = static_cast<T&&>(value);
+    }
+    void set(BrandedIndex<Brand> index, T value) &
+        requires(!std::is_trivially_destructible_v<T>)
+    = delete("the scope lends its elements beside the writer, so its set takes no element whose end can free storage: "
+             "write such an element through set or exchange of the owner of the run, outside its frame");
+
+    // The run for a read, with the brand of the scope.  Its index() proves a
+    // number, and its parallel() gives a read run of the same count the brand.
+    [[nodiscard]] constexpr BrandedView<T const, Brand> view() const& noexcept {
+        return BrandedView<T const, Brand>{run_.view()};
+    }
+};
+
+// Calls body with the writer of run, with the fresh brand of the instance of
+// the mint, and gives the result of body.  The door takes the ViewMut, so the
+// caller keeps no writer of the run.  The owner of the run stays in the frame
+// that gave the ViewMut (foundation/core/Frame.h).
+template <class... Refused, class T, ::foundation::brand::IsBrand Frame, std::size_t Extent, class Body,
+          ::foundation::brand::IsBrand Fresh>
+    requires(sizeof...(Refused) == 0 && CanMintBrandedWrites<T, Body, Fresh>)
+constexpr scope_result_t<Fresh, detail::branded_writes_result_t<Body, T, Fresh>>
+mint_branded_scope(ViewMut<T, Frame, Extent>&& run, Body&& body) noexcept {
+    BrandedViewMut<T, Fresh> writer{View<T>{detail::take_run_(run)}};
+    return ::foundation::linear::call_lent(static_cast<Body&&>(body), writer);
+}
+
+// The refused twins of the door over a ViewMut, as for a View.  The store twin
+// also takes an element that can keep a borrow (StoringElementOf of
+// foundation/core/DoorGates.h).
+template <class... Refused, class T, ::foundation::brand::IsBrand Frame, std::size_t Extent, class Body,
+          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires(sizeof...(Refused) == 0) && LinearBody<Body>
+void mint_branded_scope(ViewMut<T, Frame, Extent>&& run, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+template <class... Refused, class T, ::foundation::brand::IsBrand Frame, std::size_t Extent, class Body,
+          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires(sizeof...(Refused) == 0)
+             && StoringElementOf<Body, T> && ::foundation::linear::LentCall<Body&&, BrandedViewMut<T, Fresh>&>
+void mint_branded_scope(ViewMut<T, Frame, Extent>&& run, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 }  // namespace foundation::core

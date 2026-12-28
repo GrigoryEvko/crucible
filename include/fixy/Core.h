@@ -287,6 +287,7 @@ using ::foundation::core::BitId;
 using ::foundation::core::BitSet;
 using ::foundation::core::BrandedIndex;
 using ::foundation::core::BrandedView;
+using ::foundation::core::BrandedViewMut;
 using ::foundation::core::ByteImageable;
 using ::foundation::core::bytes;
 using ::foundation::core::build_fixed_array;

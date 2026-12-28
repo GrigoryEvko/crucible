@@ -1765,6 +1765,7 @@ witness <foundation/core/Paired.h> private | foundation::core::ValueSource<int, 
 # mint_branded_scope, so no number becomes an index of a scope.
 witness <foundation/core/Branded.h> private | foundation::core::BrandedIndex<forge::brand> | foundation::core::BrandedIndex<forge::brand>{forge::rvalue<unsigned int>()}
 witness <foundation/core/Branded.h> private | foundation::core::BrandedView<int, forge::brand> | foundation::core::BrandedView<int, forge::brand>{forge::rvalue<foundation::core::View<int>>()}
+witness <foundation/core/Branded.h> private | foundation::core::BrandedViewMut<int, forge::brand> | foundation::core::BrandedViewMut<int, forge::brand>{forge::rvalue<foundation::core::View<int>>()}
 witness <foundation/core/Branded.h> private | foundation::core::detail::BrandedIndexRange<forge::brand> | foundation::core::detail::BrandedIndexRange<forge::brand>{forge::rvalue<unsigned long>()}
 witness <foundation/core/Branded.h> private | foundation::core::detail::BrandedIndexCursor<forge::brand> | foundation::core::detail::BrandedIndexCursor<forge::brand>{forge::rvalue<unsigned long>(), forge::rvalue<unsigned long>()}
 witness <foundation/core/Branded.h> private | foundation::core::detail::BrandedEnumerateRange<int, forge::brand> | foundation::core::detail::BrandedEnumerateRange<int, forge::brand>{forge::rvalue<int*>(), forge::rvalue<unsigned long>()}
