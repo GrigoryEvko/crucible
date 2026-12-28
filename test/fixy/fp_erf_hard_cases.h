@@ -1,0 +1,89 @@
+#pragma once
+
+// The hard inputs of erf(double), with the correctly rounded result of the
+// pinned CORE-MATH (cr_erf of utils/pins.txt), for test_fp_erf_double.
+//
+// The list has three parts:
+//   - the 40 inputs of the list erf.wc of CORE-MATH that are closest to a
+//     midpoint, closest first.  The first one is 2^-61.65 units in the last
+//     place from it, the hardest input of the whole list.
+//   - the closest inputs of the exact scan of the tiny range of fixy/fp/Erf.h:
+//     the two significands of the normal results in the binade of 2^-61 and
+//     the first one in the binade of 2^-1000, and the closest subnormal input.
+//   - the edges of the paths: 2^-61, 1/16 and 1/8 with their lower
+//     neighbors, the largest subnormal input, the smallest normal input, the
+//     value below the edge to 1, and two negated inputs.
+
+#include <fixy/Core.h>
+
+#include <cstdint>
+
+namespace test_fp_erf {
+
+// One input and its correctly rounded result, as bits.
+struct HardCase {
+    std::uint64_t input = 0;
+    std::uint64_t expected = 0;
+};
+
+// clang-format off
+inline constexpr ::fixy::FixedArray<HardCase, 55> kErfHardCases{
+    HardCase{0x3DB51F3182EDB17AULL, 0x3DB7D55D48A2FD8DULL},
+    HardCase{0x3F952B76545CC8EFULL, 0x3F97E25651027283ULL},
+    HardCase{0x3E22759B6D41C68EULL, 0x3E24D446D224328AULL},
+    HardCase{0x3DC4CCFC024723E7ULL, 0x3DC77899FA23C477ULL},
+    HardCase{0x3EF4142994626B71ULL, 0x3EF6A80D5C52842CULL},
+    HardCase{0x3FF3A013A3C71E92ULL, 0x3FED59AD1787A7D4ULL},
+    HardCase{0x3FAA9FACA76C6E89ULL, 0x3FAE03BD2B7239DDULL},
+    HardCase{0x3D32112A62300ADFULL, 0x3D3462F0C23064E4ULL},
+    HardCase{0x3F74EDBD3445930DULL, 0x3F779D82303B86DEULL},
+    HardCase{0x3F8E4BCAA3D6AE35ULL, 0x3F91176AEAF6975DULL},
+    HardCase{0x3D819FCB5F9E8A8BULL, 0x3D83E303CC7538C8ULL},
+    HardCase{0x3F7FACA4F384EBF2ULL, 0x3F81DEB8B33F42A7ULL},
+    HardCase{0x3ED3C47AE82DEC8EULL, 0x3ED64E23EC6BDACEULL},
+    HardCase{0x3F6E502A7E284EBFULL, 0x3F711A2F51480873ULL},
+    HardCase{0x3D456BE406619561ULL, 0x3D482BE875AFAE59ULL},
+    HardCase{0x3D7612E04869B7D0ULL, 0x3D78E854B411D770ULL},
+    HardCase{0x3D1A4A858CF5ABEEULL, 0x3D1DAA94985B8DBAULL},
+    HardCase{0x3E41300FE61AE34EULL, 0x3E4364F03BD6B650ULL},
+    HardCase{0x3D91F8B186638AD9ULL, 0x3D9447539F64F2FFULL},
+    HardCase{0x3CB2540DC10AB6A0ULL, 0x3CB4AE6A69C249B2ULL},
+    HardCase{0x3CE9730CE1D0F154ULL, 0x3CECB7727228D5E1ULL},
+    HardCase{0x3F4A3255878A6E14ULL, 0x3F4D8F493C183F9EULL},
+    HardCase{0x3F7AC278D915CAB6ULL, 0x3F7E31D1EA9B72F5ULL},
+    HardCase{0x3FF9A3A5F5F28F30ULL, 0x3FEF3FFDF9ED22A4ULL},
+    HardCase{0x3CF102B75EEF9D2DULL, 0x3CF331C5699F2483ULL},
+    HardCase{0x3FEBC466342A2296ULL, 0x3FE8F7AB15EB5BABULL},
+    HardCase{0x3D9C1D49DE9B3462ULL, 0x3D9FB9453D0B9393ULL},
+    HardCase{0x3F764E31E0B34471ULL, 0x3F792B3381D8C41AULL},
+    HardCase{0x3E04A20177CD7994ULL, 0x3E07481AF06C259EULL},
+    HardCase{0x3D64C822C62AD162ULL, 0x3D67732164C3A687ULL},
+    HardCase{0x3E746F709BCA3E15ULL, 0x3E770F0C3ABD8CC9ULL},
+    HardCase{0x3FD01831BB6574A2ULL, 0x3FD1C8F7E62949D0ULL},
+    HardCase{0x3E697CFD7313C193ULL, 0x3E6CC2A9AECC8293ULL},
+    HardCase{0x3EBD7B759E111966ULL, 0x3EC0A232B022044BULL},
+    HardCase{0x3CC297915BAE1881ULL, 0x3CC4FA98DF32D595ULL},
+    HardCase{0x3D5B6E3BEA04D597ULL, 0x3D5EF3BE1AD20999ULL},
+    HardCase{0x3F66510FFBD4C5B7ULL, 0x3F692E7C146A232FULL},
+    HardCase{0x3FF589BBD3AE5489ULL, 0x3FEE2D7B84EBF6DBULL},
+    HardCase{0x3EEB9879B524B7CDULL, 0x3EEF236829F57843ULL},
+    HardCase{0x3E0EF8EAD3C787D3ULL, 0x3E1179699C9EC73FULL},
+    HardCase{0x3C22108A266754BFULL, 0x3C24623BF451BDCDULL},  // the scan, alpha m below 2^53
+    HardCase{0x3C2FE8DAA2988B6EULL, 0x3C3200C848CD5EADULL},  // the scan, alpha m from 2^53
+    HardCase{0x0172108A266754BFULL, 0x0174623BF451BDCDULL},  // the first one in the binade of 2^-1000
+    HardCase{0x0005EF022E96A64AULL, 0x0006B2047FA065F8ULL},  // the scan, a result below 2^-1021
+    HardCase{0x3C20000000000000ULL, 0x3C220DD750429B6DULL},  // 2^-61
+    HardCase{0x3C1FFFFFFFFFFFFFULL, 0x3C220DD750429B6DULL},
+    HardCase{0x3FB0000000000000ULL, 0x3FB207D480E90658ULL},  // 1/16
+    HardCase{0x3FAFFFFFFFFFFFFFULL, 0x3FB207D480E90658ULL},
+    HardCase{0x3FC0000000000000ULL, 0x3FC1F5E1A35C3B89ULL},  // 1/8
+    HardCase{0x3FBFFFFFFFFFFFFFULL, 0x3FC1F5E1A35C3B89ULL},
+    HardCase{0x000FFFFFFFFFFFFFULL, 0x00120DD750429B6CULL},  // the largest subnormal input
+    HardCase{0x0010000000000000ULL, 0x00120DD750429B6DULL},  // the smallest normal input
+    HardCase{0x4017AFB48DC96626ULL, 0x3FEFFFFFFFFFFFFFULL},  // below the edge to 1
+    HardCase{0xBDB51F3182EDB17AULL, 0xBDB7D55D48A2FD8DULL},
+    HardCase{0xBFF3A013A3C71E92ULL, 0xBFED59AD1787A7D4ULL},
+};
+// clang-format on
+
+}  // namespace test_fp_erf

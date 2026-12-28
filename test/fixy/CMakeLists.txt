@@ -10775,6 +10775,12 @@ fixy_test(test_fp_exp_double)
 # log and through the slow path again.
 fixy_test(test_fp_log_double)
 
+# test_fp_erf_double checks the correct round of erf(double): the hard inputs
+# of fp_erf_hard_cases.h through erf and through the slow path on its own,
+# and a sample of 2^16 inputs against the pinned digest of CORE-MATH, through
+# erf and through the slow path again.
+fixy_test(test_fp_erf_double)
+
 # fp_tables_erf_scan checks the exact scan of utils/tools/fp_tables.py for the
 # input of the tiny range of erf(double) that is closest to a midpoint of two
 # doubles.  Its self-test compares min_linear_mod with a loop.  Its control
