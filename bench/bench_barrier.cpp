@@ -2,8 +2,9 @@
 // barrier and the barrier of one central counter.
 //
 // Rows
-//   Each row runs N threads through kEpisodes episodes of one barrier, and
-//   the main thread is one of them.  A sample is the time of one episode on
+//   Each row runs N threads through kEpisodes episodes of a barrier for each
+//   line of the walk (the line of a barrier), and the main thread is one of
+//   them.  A sample is the time of one episode on
 //   the main thread: from its exit of the episode before to its exit of this
 //   one.  So a sample holds the arrival of each thread and the release of
 //   each one.  Each line gives the p50, the p99 and the most time of the
@@ -20,6 +21,15 @@
 //   Thread k runs on the CPU of slot k of the spread of the run (the spread
 //   of a run of bench/bench_harness.h).  The main thread is slot 0.
 //
+// Line of a barrier
+//   The line of the object moves a row by up to 20 ns at the p50 and by 10 to 50
+//   ns at the p99, with a period of 8 lines.  The address of a line picks its
+//   slice of the L3 cache, and the slices have different distances to the cores
+//   of the threads.  So a compare of two versions needs both objects at the same
+//   lines.  A mint builds its barrier in a frame, whose line changes from run to
+//   run.  So each row walks its barrier over the 8 lines of the period, and it
+//   takes the same count of samples at each line.
+//
 // Commands
 //   The rows of 2 and 4 threads on a claim of 5 cores:
 //       python3 utils/bin/loop bench bench_barrier
@@ -30,9 +40,11 @@
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
+#include <fixy/Predicates.h>
 #include <fixy/concurrent/Barrier.h>
 #include <fixy/os/Args.h>
 #include <fixy/os/ThreadTasks.h>
+#include <foundation/Platform.h>
 #include <foundation/effects/Ctx.h>
 
 #include <cstdint>
@@ -49,9 +61,11 @@ using RowCtx =
     eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Block, eff::Effect::Nondet>>;
 
 constexpr std::size_t kMostThreads = 512;
+// The lines of 64 bytes in one period of the walk (the line of a barrier).
+constexpr std::size_t kLines = 8;
 constexpr std::size_t kSamples = 4000;
 constexpr std::size_t kWarmup = 200;
-constexpr std::size_t kEpisodes = kWarmup + kSamples;
+constexpr std::size_t kEpisodes = kWarmup + kSamples / kLines;
 constexpr std::size_t kMostRows = 16;
 // The threads of one group of the tree barrier.
 constexpr std::uint32_t kGroupThreads = 8;
@@ -80,24 +94,25 @@ using RowReports = ::fixy::FixedList<bench::Report, 2 * kMostRows>;
 }
 
 // Runs the body in the scope of a barrier of the form Kind, with the sizes of its
-// groups.
+// groups, and gives the value of the body.
 template <Form Kind, class Body>
-void with_barrier(::fixy::View<std::uint32_t const> sizes, Body const& body) noexcept {
+[[nodiscard]] bool with_barrier(::fixy::View<std::uint32_t const> sizes, Body const& body) noexcept {
     if constexpr (Kind == Form::tree) {
-        static_cast<void>(cc::mint_tree_barrier<cc::Spin, kMostThreads>(sizes, body));
+        return cc::mint_tree_barrier<cc::Spin, kMostThreads>(sizes, body);
     } else {
-        static_cast<void>(cc::mint_central_barrier<cc::Spin, kMostThreads>(sizes, body));
+        return cc::mint_central_barrier<cc::Spin, kMostThreads>(sizes, body);
     }
 }
 
-// One row of a barrier of the form Kind: count threads, and the samples of
-// slot 0.
+// The episodes of one barrier of the form Kind with count threads.  It adds the
+// samples of slot 0, and it tells whether the barrier stands at the first line of
+// the period.
 template <Form Kind>
-[[nodiscard]] Samples run_form(ThreadCount count, bench::Spread const& spread) noexcept {
+[[nodiscard]] CRUCIBLE_NOINLINE bool sample_form(ThreadCount count, bench::Spread const& spread,
+                                                 Samples& samples) noexcept {
     ::fixy::FixedList<std::uint32_t, kMostThreads> const sizes = groups_of(count);
-    Samples samples{};
     RowCtx const ctx{eff::testing::bg()};
-    with_barrier<Kind>(sizes.view(), [&ctx, &spread, &samples](auto& /*barrier*/, auto seats) noexcept {
+    return with_barrier<Kind>(sizes.view(), [&ctx, &spread, &samples](auto& barrier, auto seats) noexcept -> bool {
         auto worker = [spread](::fixy::thread::BesideIndex, auto seat, auto const& own_ctx) noexcept {
             bench::ThreadSlot const slot{seat.slot().raw()};
             bench::pin_calling_thread_to(spread.of_slot(slot).expect("a slot of the row"))
@@ -130,7 +145,30 @@ template <Form Kind>
             .match([](::fixy::Unit) noexcept {},
                    [](auto /*refusal*/) noexcept { ::fixy::fatal("the bench starts the threads of the row"); });
         std::move(seats).expect_empty("each seat of the row left the list");
+        return ::fixy::Aligned<64 * kLines>{}(__builtin_addressof(barrier));
     });
+}
+
+// sample_form from a frame that is Line lines longer, so the barrier stands at a
+// line of its own for each Line.
+template <Form Kind, std::size_t Line>
+[[nodiscard]] CRUCIBLE_NOINLINE bool sample_at_line(ThreadCount count, bench::Spread const& spread,
+                                                    Samples& samples) noexcept {
+    ::fixy::FixedArray<std::uint8_t, 64 * (Line + 1)> room{};
+    bench::do_not_optimize(room);
+    bool const is_at_first_line = sample_form<Kind>(count, spread, samples);
+    bench::do_not_optimize(room);
+    return is_at_first_line;
+}
+
+// The samples of one row at each line of the period (the line of a barrier).  One
+// barrier of the walk stands at the first line, or the walk missed a line.
+template <Form Kind, std::size_t... Lines>
+[[nodiscard]] Samples run_form(ThreadCount count, bench::Spread const& spread,
+                               std::index_sequence<Lines...> /*lines*/) noexcept {
+    Samples samples{};
+    std::uint32_t const at_first_line = (0U + ... + (sample_at_line<Kind, Lines>(count, spread, samples) ? 1U : 0U));
+    if (at_first_line != 1) ::fixy::fatal("the walk put {} barriers at the first line of the period", at_first_line);
     return samples;
 }
 
@@ -195,8 +233,9 @@ int main() {
     ::fixy::FixedList<ThreadCount, kMostRows> const counts = counts_of(::fixy::os::args(), spread);
     RowReports reports{};
     for (ThreadCount const count : counts) {
-        keep_row(reports, count, Form::tree, run_form<Form::tree>(count, spread));
-        keep_row(reports, count, Form::central, run_form<Form::central>(count, spread));
+        std::make_index_sequence<kLines> const lines{};
+        keep_row(reports, count, Form::tree, run_form<Form::tree>(count, spread, lines));
+        keep_row(reports, count, Form::central, run_form<Form::central>(count, spread, lines));
     }
     bench::emit_reports_json(reports.view(), bench::env_json());
     return 0;
