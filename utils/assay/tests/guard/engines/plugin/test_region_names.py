@@ -26,6 +26,8 @@ LEDGER_HEAD = "# A planted ledger.\nformat 1\nrule quarantine\n"
 DIRECTORY = "test/"
 SPENT = "PROBE[spent-handle]"
 NAMED = f"{SPENT}(moved-use)"
+# The configuration that the landing gate builds only with --v4.
+RELEASE = gate.BY_NAME["release"].configuration_name
 
 
 def key(kind: str, entity: str) -> rule_ledger.Key:
@@ -243,17 +245,21 @@ def reduce_cases(expect: testing.Expect) -> None:
     renamed = rows.partition("test/b/")[0] + f"test/ | region | 1 | {SPENT} | -\n"
     plain = {key(REGION, SPENT): 1}
     old = {key(REGION, NAMED): 1}
-    status, printed, after = reduced(renamed, {"default": plain, "bench-fuzz": plain}, {"kept-release": old})
+    status, printed, after = reduced(renamed, {"default": plain, "bench-fuzz": plain}, {RELEASE: old})
     expect(
-        f"a change that corrects the code and removes the name passes, when only old kept counts hold the region with "
-        f"the name: {status} {printed}",
-        status == 0 and "opted-out" not in after and f"test/ | region | 1 | {SPENT} | -" in after,
+        f"a change that corrects the code and removes the name passes with no line, when only old kept counts hold the "
+        f"region with the name: {status} {printed}",
+        status == 0
+        and "opted-out" not in after
+        and f"test/ | region | 1 | {SPENT} | -" in after
+        and runner.NOTE not in printed,
     )
     status, printed, after = reduced(renamed, {"default": plain, "release": plain})
     expect(
         f"the same change in a round that builds each configuration removes the row of the old region: {after}",
         status == 0 and after.splitlines() == [f"test/ | region | 1 | {SPENT} | -"],
     )
+    release_cases(expect, rows.partition("test/b/")[0])
     built = [item.name for item in gate.CONFIGURATIONS if item.name != "bench-fuzz"]
     with tempfile.TemporaryDirectory(prefix="region-names-") as work:
         root = Path(work)
@@ -261,6 +267,46 @@ def reduce_cases(expect: testing.Expect) -> None:
     expect(
         f"a round with no build and no kept counts of bench-fuzz gets no reduce, so no row falls: {reason}",
         words == [] and "did not build bench-fuzz" in reason,
+    )
+
+
+def release_cases(expect: testing.Expect, rows: str) -> None:
+    """Check a name that only release can judge, in a round that left release out and in one that built it.
+
+    `rows` holds the row of the region with its name, and the row of its finding.
+    """
+    named, use = key(REGION, NAMED), key(OPTED_OUT, NAMED)
+    status, printed, _ = reduced(rows, {"default": {named: 1}}, {RELEASE: {named: 1, use: 1}})
+    expect(
+        f"a finding that stands only in the kept counts of release keeps its name, and the line names --v4: {printed}",
+        status == 0 and printed.count(runner.NOTE) == 1 and f"counts of {RELEASE}" in printed and "--v4" in printed,
+    )
+    status, printed, _ = reduced(rows, {"default": {}}, {RELEASE: {named: 1, use: 1}})
+    line = f"{runner.NOTE}quarantine: the region {NAMED} of test/ stands only in the kept counts of {RELEASE}"
+    expect(
+        f"a region that only release compiles gets one line in a round with no release, and it names --v4: {printed}",
+        status == 0 and printed.count(runner.NOTE) == 1 and line in printed and "--v4" in printed,
+    )
+    status, printed, _ = reduced(rows, {"default": {}}, {"kept-tsan": {named: 1, use: 1}, RELEASE: {named: 1, use: 1}})
+    expect(
+        f"a region that the kept counts of a different configuration hold too gets no such line: {printed}",
+        status == 0 and runner.NOTE not in printed,
+    )
+    status, printed, _ = reduced(rows, {"default": {named: 1}}, {RELEASE: {}})
+    expect(
+        f"a name whose finding can stand only in the release that the round left out is refused, and the text names "
+        f"release and --v4: {printed}",
+        status == 1 and f"did not build {RELEASE}" in printed and "land with --v4" in printed,
+    )
+    status, printed, _ = reduced(rows, {"default": {named: 1}, "tsan": {named: 1}})
+    expect(
+        f"a dead name of a round that left no such configuration out is refused with no word of --v4: {printed}",
+        status == 1 and "--v4" not in printed,
+    )
+    status, printed, after = reduced(rows, {"default": {named: 1}, "release": {named: 1, use: 1}})
+    expect(
+        f"the same name passes with no line in a round that built release: {printed}",
+        status == 0 and runner.NOTE not in printed and f"test/ | opted-out | 1 | {NAMED} | -" in after,
     )
 
 

@@ -86,7 +86,10 @@ Named kinds
     can also hold a finding that the change corrected, and the name then stays
     with no error.  The reduce writes a line for each name of a region of the
     round whose finding no build of the round counts (kept_names()), and the gate
-    prints the line.
+    prints the line.  The gate builds release only with --v4, so a name that needs
+    release has no judge in a different round.  A region that only release compiles
+    gets a line (unjudged_regions()).  A name with no finding and no kept counts is
+    an error, and its text names --v4 (on_request_advice() of the runner).
 
 Kinds of a probe
     In the census of a fixture, the rule also counts the kinds detail-use,
@@ -524,7 +527,7 @@ def unused_rows(ledger: rule_ledger.Ledger, per_build: runner.BuildCounts) -> st
     return (
         f"a region names a kind, and no build of the write and no row gives a finding of the kind: "
         f"{', '.join(unused)}.  Remove the name from the region.  When only a different build shows the finding, "
-        f"write that build too"
+        f"write that build too{runner.on_request_advice(per_build)}"
         if unused
         else ""
     )
@@ -534,10 +537,12 @@ def kept_names(ledger: rule_ledger.Ledger, per_build: runner.BuildCounts) -> lis
     """Return a text for each name of a region of the builds that has a row and no finding in a build (named kinds).
 
     The text names the configuration of each counts file that gives the finding.  With no such file, the row stays
-    because its directory holds a unit that the write did not read in full (the unread units of the runner).
+    because its directory holds a unit that the write did not read in full (the unread units of the runner).  A region
+    that only an unbuilt configuration on request counts gets a text too (unjudged_regions()).
     """
     expected = ledger.expected()
-    texts = []
+    unbuilt = runner.unbuilt_on_request(per_build)
+    texts = unjudged_regions(per_build, unbuilt)
     for region, name in unused_names(rule_ledger.largest_counts(item.counts for item in per_build.read)):
         row = named_row(region, name)
         if expected.get(row, 0) == 0:
@@ -548,11 +553,35 @@ def kept_names(ledger: rule_ledger.Ledger, per_build: runner.BuildCounts) -> lis
             if holders
             else "no counts give a finding of it, and its row stays because the directory holds an unread unit"
         )
+        advice = ".  To judge the name, land with --v4" if set(holders) & set(unbuilt) else ""
         texts.append(
             f"the region {region.entity} of {region.path} names the kind {name}, and {source}.  If the change corrected "
-            f"the code, remove the name"
+            f"the code, remove the name{advice}"
         )
     return texts
+
+
+def unjudged_regions(per_build: runner.BuildCounts, unbuilt: Sequence[str]) -> list[str]:
+    """Return a text for each region with a name that only the kept counts of a configuration of `unbuilt` hold.
+
+    No build of the round compiled such a region, so the round judges no name of it.  A region whose tag stands in a
+    build of the round, or in the kept counts of a different configuration, is no such region: its key changed, or
+    these counts judge it.  Complexity: O(k log k) for k keys.
+    """
+    old = [item for item in per_build.stored if item.configuration in unbuilt]
+    judged = {
+        (key.path, base_key(key.entity))
+        for item in (*per_build.read, *per_build.stored)
+        if item.configuration not in unbuilt
+        for key, count in item.counts.items()
+        if key.kind == REGION and count > 0
+    }
+    return [
+        f"the region {key.entity} of {key.path} stands only in the kept counts of {', '.join(unbuilt)}, which this round "
+        f"did not build, so the round judges no name of it.  To judge its names, land with --v4"
+        for key in sorted(rule_ledger.largest_counts(item.counts for item in old))
+        if key.kind == REGION and names_in(key.entity) and (key.path, base_key(key.entity)) not in judged
+    ]
 
 
 def evaluate(

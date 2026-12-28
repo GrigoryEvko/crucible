@@ -53,6 +53,7 @@ from assay.core import registry as rule_registry
 from assay.core import report as check_report
 from assay.guard import counts_file
 from assay.guard.engines.plugin import counted, fixtures, quarantine, runner
+from assay.loop import gate
 from assay.readers import cmake, compdb, elf
 from assay.readers import sections as quarantine_sections
 
@@ -1526,9 +1527,13 @@ def written_cases(expect: testing.Expect, scratch: Scratch, work: Path, same: Pa
     base_file = work / "base-ledger.txt"
     base_file.write_text(scratch.ledger.read_text(encoding="utf-8"), encoding="utf-8")
 
-    def written_write() -> tuple[int, str]:
-        """Run a reduce of the build and the counts file with the base ledger, and return the status and its text."""
-        request = runner.WriteRequest(scratch.root, scratch.build, stored=(same,), written_since=base_file)
+    release = work / "release.json"
+    of_release = gate.BY_NAME["release"].configuration_name
+    counts_file.written(release, replace(counts_file.read(same, RULE), configuration=of_release))
+
+    def written_write(stored: Path = same) -> tuple[int, str]:
+        """Run a reduce of the build and a counts file with the base ledger, and return the status and its text."""
+        request = runner.WriteRequest(scratch.root, scratch.build, stored=(stored,), written_since=base_file)
         with (
             check_report.github_actions(False),
             contextlib.redirect_stderr(io.StringIO()) as said,
@@ -1544,7 +1549,16 @@ def written_cases(expect: testing.Expect, scratch: Scratch, work: Path, same: Pa
     status, said = written_write()
     expect(
         f"a reduce refuses a row that the change writes and that no build gives, and the ledger stays: {said.strip()}",
-        status == 1 and "src/no-such-folder/" in said and scratch.ledger.read_text(encoding="utf-8") == before,
+        status == 1
+        and "src/no-such-folder/" in said
+        and "--v4" not in said
+        and scratch.ledger.read_text(encoding="utf-8") == before,
+    )
+    status, said = written_write(release)
+    expect(
+        f"the refusal names --v4 when the round left release out, because only release can give the finding: "
+        f"{said.strip()}",
+        status == 1 and f"did not build {of_release}" in said and "land with --v4" in said,
     )
     reasoned = replace(ledger, base={**ledger.base, key: replace(ledger.base[key], reason="a new planted reason")})
     rule_ledger.store(reasoned, scratch.root)

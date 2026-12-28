@@ -1007,7 +1007,7 @@ def counts_of_builds(
     found = BuildCounts(stored, read)
     if request.written_since is not None:
         try:
-            refusal = written_refusal(rule_id, request, found.counts)
+            refusal = written_refusal(rule_id, request, found)
         except (rule_ledger.LedgerError, rows_grammar.RowsError, BuildError, OSError, ValueError) as problem:
             refusal = f"the rows that the change writes cannot be read: {problem}"
         if refusal:
@@ -1029,7 +1029,29 @@ def counts_of_builds(
     return found
 
 
-def written_refusal(rule_id: str, request: WriteRequest, found: Sequence[Mapping[rule_ledger.Key, int]]) -> str:
+def unbuilt_on_request(per_build: BuildCounts) -> tuple[str, ...]:
+    """Return the configuration of each counts file that the landing gate builds only on request, such as release.
+
+    The gate builds each other configuration that a change can change, so the kept counts of such a one are those of the
+    tree of the write.  Only the kept counts of a configuration on request can be older than the change.
+    """
+    from assay.loop import gate
+
+    names = {gate.BY_NAME[name].configuration_name for name in gate.ON_REQUEST}
+    return tuple(sorted(item.configuration for item in per_build.stored if item.configuration in names))
+
+
+def on_request_advice(per_build: BuildCounts) -> str:
+    """Return the end of a refusal that names each unbuilt configuration on request and its option, or an empty text."""
+    unbuilt = unbuilt_on_request(per_build)
+    return (
+        f".  This round did not build {', '.join(unbuilt)}.  When only that build gives the finding, land with --v4"
+        if unbuilt
+        else ""
+    )
+
+
+def written_refusal(rule_id: str, request: WriteRequest, per_build: BuildCounts) -> str:
     """Return why a reduce refuses the rows that a change writes, or "" (the written rows).
 
     A row that the change writes is a row of the ledger of the tree that the ledger of WriteRequest.written_since does
@@ -1058,7 +1080,7 @@ def written_refusal(rule_id: str, request: WriteRequest, found: Sequence[Mapping
         old = base.base.get(key)
         return old is None or (old.value, old.reason) != (entry.value, entry.reason)
 
-    counts = rule_ledger.largest_counts(found)
+    counts = rule_ledger.largest_counts(per_build.counts)
     is_kept = kept_test(request)
     stale = sorted(
         key
@@ -1070,7 +1092,7 @@ def written_refusal(rule_id: str, request: WriteRequest, found: Sequence[Mapping
     first = stale[0]
     return (
         f"the change writes {len(stale)} rows that no build gives, such as {first.path} "
-        f"({rule_ledger.described(first)}).  Remove each such row, or correct its key"
+        f"({rule_ledger.described(first)}).  Remove each such row, or correct its key{on_request_advice(per_build)}"
     )
 
 
