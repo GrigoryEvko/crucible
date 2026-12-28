@@ -1265,6 +1265,10 @@ private:
     // Asks the drain stage after a refused op, when no op of the ring brings the gap to
     // the detect stage (BackgroundThread::ask_drain_at_gap).  The refused ops of one
     // gap ask one time, so the asks are at most as many as the recorded ops.
+    //
+    // The store of the gap and the look at the size of the ring can pass each other,
+    // also on x86, so one ask can be missing.  The next refused op then asks, because
+    // asked_gap_ moves only with an ask.
     void ask_drain_at_gap_() noexcept {
         const uint64_t gap = ring_total_produced();
         if (gap == asked_gap_ || ring_size().peek() != 0) return;
