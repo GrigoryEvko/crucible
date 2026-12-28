@@ -380,7 +380,7 @@ class Far:
     # ── The load ──
 
     def look(self, head: Head) -> Head:
-        """Return the load of this host, its free disk, the facts that decide a result, and what it has of a tree."""
+        """Return the load of this host, its free memory and disk, the facts that decide a result, and its tree."""
         busy, cpus = busy_cpus()
         tree, build = str(head["tree"]), str(head["build"])
         return {
@@ -388,6 +388,7 @@ class Far:
             "host": os.uname().nodename,
             "busy": busy,
             "cpus": cpus,
+            "free_mb": farm.free_memory_mb(),
             "disk_mb": free_disk_mb(tree),
             "has_build": os.path.isfile(os.path.join(tree, build, CACHE_FILE)),
             "facts": host_facts([str(path) for path in head["paths"]]),

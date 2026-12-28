@@ -29,6 +29,8 @@ from assay.loop.away_far import AwayError
 # The most seconds that a case waits for a different process.  Such a wait ends only when the event never comes.
 WAIT_S = 300.0
 FAR = "planted"
+# The free memory of a planted host in MB, which holds each job of a call.
+FREE_MB = 150 << 10
 IDENTITY = {
     "GIT_AUTHOR_NAME": "A",
     "GIT_AUTHOR_EMAIL": "a@example.com",
@@ -246,6 +248,10 @@ def verdict_cases(expect: testing.Expect) -> None:
         full = "echo 'fatal error: a.o: No space left on device'"
         expect("a red run that names a full disk gives no verdict", host.run(f"{full}; exit 1") is None)
         expect("a green run that names one keeps its verdict", host.run(f"{full}; exit 0") == 0)
+        red = host.call(f"{full}; exit 1")
+        with environment(host.work), away.called(red, FAR, (), [host.host()]) as code:
+            held = away.reserved_slots(cache.work_root() / away.WORK_NAME / "calls")
+        expect("a call with no verdict there holds its slots here", code is None and held == {away.HERE: red.jobs})
         mark = testing.environment_variable("CRUCIBLE_PLANTED_MARK", "kept")
         with mark, testing.environment_variable("PLANTED_API_KEY", "a secret"):
             code = host.run('test "$CRUCIBLE_PLANTED_MARK" = kept && test -z "$PLANTED_API_KEY"')
@@ -380,15 +386,15 @@ def share_cases(expect: testing.Expect) -> None:
             second.join()
         expect("a call that names the host waits for the first one", is_waiting and codes == {"first": 5, "second": 6})
 
-    idle, busy = away.Look(away.HERE, 0.0, 224, True), away.Look(away.HERE, 200.0, 224, True)
-    far, cold = away.Look(FAR, 0.0, 224, True), away.Look(FAR, 0.0, 224, False)
+    idle, busy = away.Look(away.HERE, 0.0, 224, FREE_MB, True), away.Look(away.HERE, 200.0, 224, FREE_MB, True)
+    far, cold = away.Look(FAR, 0.0, 224, FREE_MB, True), away.Look(FAR, 0.0, 224, FREE_MB, False)
     with tempfile.TemporaryDirectory(prefix="away-choice-") as folder_text, environment(Path(folder_text)):
         folder = Path(folder_text) / "calls"
 
         def chosen(looks: Sequence[away.Look]) -> str:
             """Return the host that a call of 64 slots gets."""
-            with away.reserved(folder, looks, 64) as name:
-                return name
+            with away.reserved(folder, looks, 64) as place:
+                return place.name
 
         with mock.patch.object(away, "leased_slots", lambda: 0):
             expect("with two idle hosts, the call runs here", chosen([idle, far]) == away.HERE)
@@ -396,12 +402,20 @@ def share_cases(expect: testing.Expect) -> None:
             few = replace(idle, busy=20.0)
             expect("a small load does not pay for a first build", chosen([few, cold]) == away.HERE)
             with away.reserved(folder, [idle, far], 64) as one, away.reserved(folder, [idle, far], 64) as two:
-                expect("of two calls that start together, each gets a host of its own", {one, two} == {away.HERE, FAR})
+                is_split = {one.name, two.name} == {away.HERE, FAR}
+                expect("of two calls that start together, each gets a host of its own", is_split)
                 expect("their slots count while they run", away.reserved_slots(folder) == {away.HERE: 64, FAR: 64})
-            third = away.Look("third", 0.0, 224, True)
+                (two if two.name == FAR else one).move(away.HERE)
+                expect("the slots of a call that moves count here", away.reserved_slots(folder) == {away.HERE: 128})
+            short = replace(idle, free_mb=25 << 10)
+            expect("a host whose memory holds few of the jobs gives the call away", chosen([short, cold]) == FAR)
+            shorter = replace(far, free_mb=15 << 10)
+            expect("with two such hosts, the one with more memory wins", chosen([shorter, short]) == away.HERE)
+            third = away.Look("third", 0.0, 224, FREE_MB, True)
             held = [away.reserved(folder, [idle, far, third], 64) for _ in range(3)]
             with held[0] as one, held[1] as two, held[2] as three:
-                expect("three hosts share three calls", {one, two, three} == {away.HERE, FAR, "third"})
+                names = {one.name, two.name, three.name}
+                expect("three hosts share three calls", names == {away.HERE, FAR, "third"})
             expect("no slot counts after the calls", away.reserved_slots(folder) == {})
             (folder / "1-dead.call").write_text(f"{FAR} 64\n", encoding="utf-8")
             expect("the file of a call that ended does not count, and it goes", away.reserved_slots(folder) == {})

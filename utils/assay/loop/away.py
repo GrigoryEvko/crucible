@@ -19,7 +19,11 @@ Choice
     plus the load of the host for each of its CPUs.  The load is the larger of two numbers: the CPUs that work now, and
     the slots of the calls and of the leases that run there.  A call that just started uses no CPU yet, but its slots
     count at once.  Each call holds a file with its host and its slots until its end (reserved()), and one lock lets
-    one call choose at a time.  So two calls that start together do not both see an idle host.
+    one call choose at a time.  So two calls that start together do not both see an idle host.  A call that gets no
+    verdict on its host moves its slots here before it runs again.
+
+    The free memory counts too.  When it holds only some of the jobs of the call (heavy.jobs_for_memory()), the leases
+    of the call wait there, and the cost grows by the count of its jobs divided by that of the jobs that fit.
 
     These calls always run here:
       * a call in a different heavy step, such as a step of a landing or a command of `loop heavy`
@@ -91,6 +95,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TextIO
 
 from assay.core import cache, git, jobserver
 from assay.core import record as cost_record
@@ -172,11 +177,12 @@ class Host:
 
 @dataclass(frozen=True, slots=True)
 class Look:
-    """What a call knows of one host: the CPUs that work, the CPUs that it has, and if it has the build directory."""
+    """What a call knows of one host: the CPUs that work, its CPUs, its free memory, and if it has the build directory."""
 
     name: str
     busy: float
     cpus: int
+    free_mb: int
     has_build: bool
 
 
@@ -211,10 +217,17 @@ def hosts(work: Path) -> list[Host]:
 # ── The choice ─────────────────────────────────────────────────────
 
 
-def cost(look: Look, slots: int) -> float:
-    """Return the expected seconds of a call on a host whose calls and leases have some slots (the choice)."""
+def cost(look: Look, held: int, jobs: int) -> float:
+    """Return the expected seconds of a call of some jobs on a host (the choice).
+
+    Args:
+        look: What the call knows of the host
+        held: The slots of the calls and of the leases that run there
+        jobs: The most jobs of the call
+    """
     first_s = 0.0 if look.has_build else FIRST_S
-    return (USUAL_S + first_s) * (1.0 + max(look.busy, float(slots)) / look.cpus)
+    fitting = heavy.jobs_for_memory(jobs, lambda: look.free_mb / heavy.MB_PER_GB)
+    return (USUAL_S + first_s) * (1.0 + max(look.busy, float(held)) / look.cpus) * jobs / fitting
 
 
 def is_live(path: Path) -> bool:
@@ -246,31 +259,59 @@ def leased_slots() -> int:
 
 
 @contextlib.contextmanager
-def reserved(folder: Path, looks: Sequence[Look], slots: int) -> Iterator[str]:
-    """Choose the host with the smallest cost, hold the slots of the call there for the block, and give its name.
+def choosing(folder: Path) -> Iterator[None]:
+    """Hold the lock of the files of the calls for the block, so that one call at a time reads or writes them."""
+    with open(folder / "choice.lock", "a", encoding="ascii") as turn:
+        fcntl.flock(turn, fcntl.LOCK_EX)
+        yield
+
+
+@dataclass(slots=True)
+class Place:
+    """The host of a call, and the open file that holds the slots of the call there."""
+
+    folder: Path
+    file: TextIO
+    slots: int
+    name: str = ""
+
+    def write(self, name: str) -> None:
+        """Write the host and the slots.  The caller holds the lock of the files."""
+        self.name = name
+        self.file.seek(0)
+        self.file.truncate()
+        self.file.write(f"{name} {self.slots}\n")
+        self.file.flush()
+
+    def move(self, name: str) -> None:
+        """Hold the slots of the call on a different host from now on."""
+        with choosing(self.folder):
+            self.write(name)
+
+
+@contextlib.contextmanager
+def reserved(folder: Path, looks: Sequence[Look], jobs: int) -> Iterator[Place]:
+    """Choose the host with the smallest cost, and hold the slots of the call there for the block.
 
     With equal costs, the first look wins.  The kernel frees the lock of the file with this process.
     """
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{os.getpid()}-{secrets.token_hex(4)}.call"
-    with open(folder / "choice.lock", "a", encoding="ascii") as turn:
-        fcntl.flock(turn, fcntl.LOCK_EX)
+    with choosing(folder):
         held = reserved_slots(folder)
         held[HERE] = max(held.get(HERE, 0), leased_slots())
-        costs = {look.name: cost(look, held.get(look.name, 0)) for look in looks}
-        name = min(costs, key=lambda each: costs[each])
+        costs = {look.name: cost(look, held.get(look.name, 0), jobs) for look in looks}
         # The file gets its lock before its name, so no other call removes it.
         fresh = path.with_suffix(".new")
-        handle = open(fresh, "w", encoding="utf-8")  # noqa: SIM115
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        handle.write(f"{name} {slots}\n")
-        handle.flush()
+        place = Place(folder, open(fresh, "w", encoding="utf-8"), jobs)  # noqa: SIM115
+        fcntl.flock(place.file, fcntl.LOCK_EX)
+        place.write(min(costs, key=lambda each: costs[each]))
         os.replace(fresh, path)
     try:
-        yield name
+        yield place
     finally:
         path.unlink(missing_ok=True)
-        handle.close()
+        place.file.close()
 
 
 # ── The connection ─────────────────────────────────────────────────
@@ -784,7 +825,7 @@ class Search:
         least = FREE_MB if far["has_build"] else FIRST_FREE_MB
         if far["disk_mb"] < least:
             raise AwayError(f"{host.name} has {far['disk_mb'] >> 10} GB of free disk, and a run needs {least >> 10} GB")
-        look = Look(host.name, float(far["busy"]), int(far["cpus"]), bool(far["has_build"]))
+        look = Look(host.name, float(far["busy"]), int(far["cpus"]), int(far["free_mb"]), bool(far["has_build"]))
         return Candidate(line, look, str(taken["given"]))
 
     def close(self) -> None:
@@ -837,9 +878,12 @@ def called(
         has_build = Path(call.tree, call.build, away_far.CACHE_FILE).is_file()
         looks = [candidate.look for candidate in found.values()]
         if on == AUTO or not looks:
-            looks.insert(0, Look(HERE, *busy.result(), has_build))
-        name = stack.enter_context(reserved(work / "calls", looks, call.jobs))
-        loads = ", ".join(f"{look.name} {look.busy:.0f} of {look.cpus} CPUs busy" for look in looks)
+            looks.insert(0, Look(HERE, *busy.result(), farm.free_memory_mb(), has_build))
+        place = stack.enter_context(reserved(work / "calls", looks, call.jobs))
+        name = place.name
+        loads = ", ".join(
+            f"{look.name} {look.busy:.0f} of {look.cpus} CPUs busy and {look.free_mb >> 10} GB free" for look in looks
+        )
         check_report.write_line(f"{call.title}: this call runs {'here' if name == HERE else f'on {name}'} ({loads})")
         code: int | None = None
         if name != HERE:
@@ -853,7 +897,9 @@ def called(
                 check_report.write_line(
                     f"{call.title}: {problem}.  So the call has no result of {name}, and it runs here"
                 )
-        kept.last[call.build] = HERE if code is None else name
+        if code is None:
+            place.move(HERE)
+        kept.last[call.build] = place.name
         kept.save()
         search.close()
         search.lines.clear()
