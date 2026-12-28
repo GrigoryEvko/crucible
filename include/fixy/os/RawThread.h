@@ -13,6 +13,8 @@
 //                    starts one thread
 //   try_join_thread(key, handle)
 //                    one try of the join, which never blocks
+//   join_thread(key, handle)
+//                    the join, which sleeps until the thread ended
 //
 // Attributes
 //   The attributes hold a type of <pthread.h>, whose size is not the same on
@@ -113,5 +115,11 @@ using AttributesCall = ::foundation::core::CallRef<int(StartAttributes&) noexcep
 // kernel cleared the thread id of the thread, and the C library frees the
 // thread then.  EBUSY tells that the thread still runs.
 [[nodiscard]] int try_join_thread(RawThreadKey key, std::uint64_t handle) noexcept;
+
+// The join of a thread.  The calling thread sleeps in the kernel until the
+// kernel cleared the thread id of the thread, and the C library frees the thread
+// then.  The sleep has no limit, and it is no cancellation point.  The code is 0,
+// or the error of a handle that names no thread to join.
+[[nodiscard]] int join_thread(RawThreadKey key, std::uint64_t handle) noexcept;
 
 }  // namespace fixy::thread::detail

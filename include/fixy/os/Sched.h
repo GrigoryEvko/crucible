@@ -159,8 +159,8 @@ sched_setattr_sys(::fixy::GrantKey<sc::SyscallId::sched_setattr> key,
 sched_getattr_sys(::fixy::GrantKey<sc::SyscallId::sched_getattr> key) noexcept;
 
 // Gives the CPU of the calling thread to another thread that can run there,
-// such as the thread that a cold wait waits for (the join of
-// fixy/os/ThreadTasks.h).
+// such as the thread that a cold wait waits for.  A thread that is alone on its
+// CPU returns at once, so a loop of yields holds the CPU as a spin does.
 void sched_yield_sys(::fixy::GrantKey<sc::SyscallId::sched_yield> key) noexcept;
 
 // The attributes of the policy SCHED_DEADLINE, with its budget in

@@ -131,4 +131,17 @@ int start_thread(StartAttributes const& attributes, std::uint64_t& handle, void*
 
 int try_join_thread(RawThreadKey, std::uint64_t handle) noexcept { return ::pthread_tryjoin_np(handle, nullptr); }
 
+// pthread_join is a cancellation point, and a host can cancel a thread of its
+// own that waits here.  The C library then unwinds the frames of the caller.
+// The frames of the base have no cleanup, so the joined thread would run on
+// with borrows of frames that ended.  With the cancellation off, the join
+// returns first, and the thread ends at its next cancellation point.
+int join_thread(RawThreadKey, std::uint64_t handle) noexcept {
+    int state = PTHREAD_CANCEL_ENABLE;
+    static_cast<void>(::pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &state));
+    int const code = ::pthread_join(handle, nullptr);
+    static_cast<void>(::pthread_setcancelstate(state, nullptr));
+    return code;
+}
+
 }  // namespace fixy::thread::detail

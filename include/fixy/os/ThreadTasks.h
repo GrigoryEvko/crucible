@@ -7,10 +7,10 @@
 // on its thread, and joins each thread before it returns.  The door calls
 // pthread_create through fixy/os/RawThread.h, whose source is the one owner
 // of <pthread.h>, and it joins through the end word of each task and
-// pthread_tryjoin_np (the end of a thread).  It uses no std::thread, no
-// mutex, no condition variable, no cancellation, no pthread_join and no
-// thread key, so no call of the door is a cancellation point.  The list of
-// the caller holds each task, so the door allocates nothing.
+// pthread_join (the end of a thread).  It uses no std::thread, no mutex, no
+// condition variable and no thread key.  It joins with the cancellation of
+// the calling thread off, so no call of the door is a cancellation point.  The
+// list of the caller holds each task, so the door allocates nothing.
 //
 // Options
 //     Each thread of one call gets the options of the call: the size of its
@@ -120,24 +120,28 @@
 //
 //     That code is the tail of the thread: the destructors of the thread keys,
 //     such as the end of a thread of ThreadSanitizer, and the exit of the
-//     thread in the kernel.  The process holds the thread until the tail
-//     ends, so a fork in the tail is the fork of a process of two threads,
-//     and /proc/self/task, the count of RLIMIT_NPROC and the stack cache of
-//     glibc still hold the thread.  So the join waits for the tail too: after
-//     the end word, it calls pthread_tryjoin_np until the call gives 0.  The
-//     call never blocks and is no cancellation point.  It gives 0 only after
-//     the kernel cleared the thread id of the thread at its exit, as
-//     pthread_join waits for, and it then frees the record of the thread and
+//     thread in the kernel.  A fork in those destructors is the fork of a
+//     process of two threads for the sanitizer, and the stack cache of glibc
+//     still holds the stack of the thread.  So the join waits for the tail
+//     too: after the end word, it calls pthread_join.  The call sleeps until
+//     the kernel clears the thread id of the thread at its exit and wakes the
+//     futex of that word, so a slow destructor costs the joiner no CPU time.
+//     The sleep has no limit.  The call then frees the record of the thread and
 //     puts its stack into the stack cache of glibc.  The cache takes a stack
 //     for a new thread only after the kernel cleared the thread id of the
 //     ended one, so no new thread runs on a stack that an old thread still
 //     uses.  It holds at most the tunable glibc.pthread.stack_cache_size,
 //     40 MiB, and glibc unmaps the stacks past it.
 //
+//     The join does not give a process of one thread.  The kernel clears the
+//     thread id before it takes the thread out of the process, so
+//     /proc/self/task and the count of RLIMIT_NPROC can hold the thread for
+//     some time after the join.
+//
 //     When the base starts its threads with a clone of its own, the kernel
 //     clears a thread id word of the base at the exit of a thread and wakes
 //     its futex.  That form needs neither glibc nor a pidfd, and it replaces
-//     the wait on pthread_tryjoin_np then.
+//     the sleep in pthread_join then.
 //
 // Wait of the caller
 //     A start calls pthread_create.  A join spins by the wait budget of the
@@ -145,19 +149,14 @@
 //     ended costs no call of the kernel.  Then it posts the open envelopes of
 //     its heap, because the sleep can last for the life of the other thread,
 //     and a freed block in an open envelope would wait as long
-//     (foundation/alloc/Outbox.h).  It moves the end word from
-//     running to parked and sleeps on it with a futex wait (fixy/os/Futex.h)
-//     until the hook of the end wakes it.  The wait for the tail spins by the
-//     same budget on pthread_tryjoin_np, and then yields the CPU between two
-//     tries, so a tail on the CPU of the joiner runs.  A tail past
-//     kTailYields yields ends the process with the name of the thread.  A
-//     tail takes some microseconds, and the bound is some seconds of yields
-//     at the least.  run_joined holds the caller from
-//     the first start to the last join.  So the caller
-//     cannot open a gate of its bodies between the starts and the joins, and
-//     bodies that wait for each other need a wait of their own.  run_beside
-//     and run_beside_each run a continuation on the caller between the starts
-//     and the joins.
+//     (foundation/alloc/Outbox.h).  It moves the end word from running to
+//     parked and sleeps on it with a futex wait (fixy/os/Futex.h) until the
+//     hook of the end wakes it.  It then sleeps in pthread_join until the tail
+//     ends, with no spin before that sleep.  run_joined holds the caller from
+//     the first start to the last join.  So the caller cannot open a gate of
+//     its bodies between the starts and the joins, and bodies that wait for
+//     each other need a wait of their own.  run_beside and run_beside_each run
+//     a continuation on the caller between the starts and the joins.
 //
 //     A spin of a body is correct only when each body has a CPU of its own,
 //     such as through OneCpuEach over one CPU for each body.  On a CPU that
@@ -585,8 +584,8 @@ struct thread_task {
     // writes at its start (the end of a thread).
     ::foundation::os::ThreadExitRecord end_record{};
     // The pthread_t of the thread, which the start writes and the join gives
-    // to pthread_tryjoin_np.  The source of fixy/os/RawThread.h holds that the
-    // two types have one size.
+    // to pthread_join.  The source of fixy/os/RawThread.h holds that the two
+    // types have one size.
     std::uint64_t handle = 0;
 };
 

@@ -595,8 +595,10 @@ C_ALLOCATOR_WORDS = ("asan", TSAN_WORD)
 #   * The thread door of fixy/os/ThreadTasks.h starts each thread with the attributes of the call, through the raw
 #     start and the raw join of fixy/os/RawThread.h, whose member holds the calls.  The C library
 #     starts the thread and holds its TLS.  The door joins through an end word of its own and then through
-#     pthread_tryjoin_np, which never blocks, so it calls no pthread_join.  The C library frees the stack of the
-#     thread at that join.
+#     pthread_join, which sleeps until the kernel ended the thread.  pthread_join is a cancellation point, so the
+#     door turns the cancellation of its caller off for the call with pthread_setcancelstate.  The memory helper of
+#     fixy/os/MemoryHelper.h joins with pthread_tryjoin_np, which never blocks.  The C library frees the stack of
+#     the thread at its join.
 #   * The fork door of foundation/os/Fork.h makes the one registration of the base with pthread_atfork, and runs
 #     the hooks of its owners at each fork, the fork hook of the thread door among them.  The C library keeps the
 #     list of the fork handlers of the process, and runs them under its own lock around fork.
@@ -631,6 +633,8 @@ DOOR_CALLS = (
         DoorCall(symbol, FIXY, "RawThread.cpp.o")
         for symbol in (
             "pthread_create",
+            "pthread_join",
+            "pthread_setcancelstate",
             "pthread_tryjoin_np",
             "pthread_attr_init",
             "pthread_attr_destroy",

@@ -14,6 +14,7 @@
 #include <fixy/os/Sched.h>
 #include <fixy/os/Signal.h>
 #include <fixy/os/ThreadTasks.h>
+#include <fixy/os/Time.h>
 
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
@@ -25,10 +26,15 @@
 #include <foundation/core/BumpArena.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Link.h>
+#include <foundation/core/Parse.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
+#include <foundation/core/Text.h>
+#include <foundation/core/TextJoin.h>
 #include <foundation/effects/Ctx.h>
+#include <foundation/os/Directory.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/File.h>
 #include <foundation/os/PageSource.h>
 #include <foundation/os/PathText.h>
 #include <foundation/os/SchedWords.h>
@@ -97,6 +103,38 @@ ThreadFacts read_calling_thread_facts() noexcept {
 [[nodiscard, gnu::noinline]] std::uint64_t frame_address() noexcept {
     return __builtin_bit_cast(std::uint64_t, __builtin_frame_address(0));
 }
+
+}  // namespace
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[join-of-a-slow-tail]: a destructor of a thread key holds the tail of a thread, and a host cancels the thread that joins it")
+#include <pthread.h>
+
+namespace {
+
+// The tail of the thread that took one: it runs, and it can end.
+constinit ::foundation::core::Atomic<bool> has_tail_begun{false};
+constinit ::foundation::core::Atomic<bool> can_tail_end{false};
+
+// The destructor of a thread key.  The C library calls it after the hook that writes the end
+// word of the thread.
+void hold_the_tail(void* /*value*/) noexcept {
+    has_tail_begun.store_release(true);
+    while (!can_tail_end.load_acquire())
+        CRUCIBLE_SPIN_PAUSE;
+}
+
+// Gives the calling thread a tail that runs until can_tail_end.  The key lives as long as the
+// process.
+[[nodiscard]] bool take_a_held_tail() noexcept {
+    ::pthread_key_t key{};
+    return ::pthread_key_create(&key, &hold_the_tail) == 0 && ::pthread_setspecific(key, &can_tail_end) == 0;
+}
+
+// The id of a thread of the C library is a word of 64 bits on x86_64 and aarch64.
+[[nodiscard]] std::uint64_t calling_thread() noexcept { return ::pthread_self(); }
+
+[[nodiscard]] bool cancel_thread(std::uint64_t thread) noexcept { return ::pthread_cancel(thread) == 0; }
 
 }  // namespace
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
@@ -302,6 +340,92 @@ void test_starts_and_joins_past_the_count_of_the_slots() {
                       }).expect("the host starts the thread of the round");
         CRUCIBLE_FATAL_INVARIANT(slot < ::foundation::kMaxThreadSlots);
     }
+}
+
+// qemu user mode gives the call of the emulator in /proc/self/task/ID/syscall, and its
+// arguments are the ones of the emulator.
+constexpr bool kIsUnderEmulator = CRUCIBLE_TEST_UNDER_EMULATOR != 0;
+
+// True when the kernel holds the thread in a futex wait with no deadline.  The file syscall of
+// a sleeping thread gives the number of its call and then the arguments, and the fourth
+// argument of a futex wait is the address of the deadline.  The file of a thread that runs
+// holds "running".
+[[nodiscard]] bool sleeps_with_no_deadline(std::uint32_t thread) noexcept {
+    ::foundation::core::FixedText<256> call{};
+    auto read_call = [&call, thread](::foundation::os::DirectoryEntry const& entry) noexcept {
+        if (::foundation::core::parse<std::uint32_t>(entry.name().view()).value_or(0) != thread)
+            return ::foundation::os::Visit::proceed;
+        auto const path =
+            ::foundation::os::join_absolute_path<320>(::foundation::core::TextLiteral{"proc/self/task/"}, entry.name(),
+                                                      ::foundation::core::TextLiteral{"/syscall"});
+        static_cast<void>(
+            ::foundation::os::read_file(kTestRunner.cap().io, kTestRunner.cap().block, path.c_text(), call));
+        return ::foundation::os::Visit::stop;
+    };
+    static_cast<void>(::foundation::os::for_each_entry(kTestRunner.cap().io, kTestRunner.cap().block,
+                                                       kTestRunner.cap().nondet, "/proc/self/task", read_call));
+    std::uint32_t word = 0;
+    ::foundation::core::FixedText<32> deadline{};
+    for (char const character : call.view()) {
+        if (character == ' ')
+            ++word;
+        else if (word == 4)
+            static_cast<void>(deadline.append(character));
+    }
+    return deadline.view() == ::foundation::core::TextView{"0x0"};
+}
+
+// A joiner sleeps in the kernel while the tail of the thread runs, and it uses no CPU time
+// there.  The sleep has no deadline, so no length of a tail ends the wait or the process.
+// The tail here is the destructor of a thread key.  The hook of the end word ran before it,
+// so a sleep of the joiner behind its begin is the sleep for the tail.
+//
+// The join is no cancellation point either.  A host that cancels the joiner in the sleep gets
+// the return of the join first.  A cancelled join would unwind the frames of the caller while
+// the joined thread still runs with their borrows.
+void test_a_joiner_sleeps_through_a_slow_tail_and_a_cancellation() {
+    // A joiner that sleeps passes the first try after it went to sleep.  The bound of the tries
+    // ends the test for a joiner that never sleeps.
+    constexpr std::uint32_t kRestTries = 1000;
+    constexpr std::uint64_t kPauseNanos = 10000000;
+    Atomic<std::uint64_t> joiner{0};
+    Atomic<std::uint32_t> joiner_id{0};
+    Atomic<bool> has_returned{false};
+    auto joins = [&joiner, &joiner_id, &has_returned](auto const& thread_ctx) noexcept {
+        joiner_id.store_release(std::to_underlying(::fixy::process::current_thread(kTestRunner)));
+        joiner.store_release(calling_thread());
+        CRUCIBLE_FATAL_INVARIANT(::fixy::thread::run_joined(thread_ctx, ThreadOptions{}, []() noexcept {
+                                     CRUCIBLE_FATAL_INVARIANT(take_a_held_tail());
+                                 }).is_ok());
+        has_returned.store_release(true);
+    };
+    auto watches = [&joiner, &joiner_id]() noexcept {
+        auto const pause = ::fixy::time::mint_bounded_sleep<kPauseNanos>(kTestRunner);
+        auto clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::ThreadCpu>(kTestRunner);
+        while (!has_tail_begun.load_acquire())
+            CRUCIBLE_SPIN_PAUSE;
+        std::uint32_t const thread = joiner_id.load_acquire();
+        auto const used = [&clock, thread]() noexcept {
+            return clock.read_of(kTestRunner.cap().nondet, ::fixy::process::ThreadId{thread})
+                .expect("the kernel gives the CPU time of a thread that runs");
+        };
+        bool has_rested = false;
+        for (std::uint32_t tries = 0; tries < kRestTries && !has_rested; ++tries) {
+            bool const was_asleep = sleeps_with_no_deadline(thread);
+            auto const before = used();
+            CRUCIBLE_FATAL_INVARIANT(pause.sleep_for(kPauseNanos).is_ok());
+            has_rested = was_asleep && used() == before && sleeps_with_no_deadline(thread);
+        }
+        CRUCIBLE_FATAL_INVARIANT(cancel_thread(joiner.load_acquire()));
+        can_tail_end.store_release(true);
+        return has_rested;
+    };
+    auto [joined, has_rested] =
+        ::fixy::thread::run_beside(WorkerCtx{eff::testing::bg()}, ThreadOptions{}, std::move(joins), watches)
+            .expect("the host starts the thread of the joiner");
+    static_cast<void>(joined);
+    CRUCIBLE_FATAL_INVARIANT(has_rested && "the joiner sleeps with no deadline and uses no CPU time for the tail");
+    CRUCIBLE_FATAL_INVARIANT(has_returned.load_acquire() && "a join is no cancellation point");
 }
 
 // The join of a thread of the door frees its stack into the stack cache of
@@ -1045,11 +1169,12 @@ void test_an_ordinary_starter_keeps_its_policy() {
 // returned at the end word found the tail of the thread in most rounds.
 constexpr std::uint32_t kTailRounds = 64;
 
-// A fork right after a join forks a process of one thread, because the join
-// waits for the tail of the thread (the end of a thread of
-// fixy/os/ThreadTasks.h).  Each child starts a thread.  ThreadSanitizer ends
-// that start with the exit code 66 in the child of a process that held two
-// threads at its fork.
+// The destructors of a thread have ended when its join returns, because the
+// join waits for the tail of the thread (the end of a thread of
+// fixy/os/ThreadTasks.h).  So ThreadSanitizer counts one thread at a fork
+// right after the join.  Each child starts a thread.  The sanitizer ends that
+// start with the exit code 66 in the child of a process where it counted two
+// threads at the fork.
 void test_a_fork_after_a_join_holds_no_ended_thread() {
     for (std::uint32_t round = 0; round < kTailRounds; ++round) {
         CRUCIBLE_FATAL_INVARIANT(
@@ -1116,6 +1241,7 @@ int main() {
     test_a_join_returns_after_the_slot_of_the_thread_is_free();
     test_starts_and_joins_past_the_count_of_the_slots();
     test_the_stacks_of_ended_threads_are_freed();
+    if (!kIsUnderEmulator) test_a_joiner_sleeps_through_a_slow_tail_and_a_cancellation();
     test_a_fork_after_a_join_holds_no_ended_thread();
     test_a_join_frees_the_stack_for_the_next_start();
     return 0;

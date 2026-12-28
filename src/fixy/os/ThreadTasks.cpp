@@ -33,13 +33,12 @@ namespace fixy::thread::detail {
 
 // The calls that the door issues with no context: the read of the policy of
 // the starter at each start, the wait and the wake of a start gate (the wait
-// at a start gate of fixy/os/ThreadTasks.h), the yield of the wait for the
-// tail of a thread (the end of a thread), and the name of a thread at its
-// start.  The keys come from this grant set.
+// at a start gate of fixy/os/ThreadTasks.h), the wait and the wake of an end
+// word (the end of a thread), and the name of a thread at its start.  The keys
+// come from this grant set.
 using start_syscall_atoms =
     ::foundation::reflect::Pack<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getattr>,
                                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::futex>,
-                                ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_yield>,
                                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::prctl>>;
 
 }  // namespace fixy::thread::detail
@@ -293,55 +292,23 @@ start_thread_task(thread_task& task, ThreadOptions const& options) noexcept {
 
 namespace {
 
-// The most yields of the wait for the tail of one thread (the end of a
-// thread of fixy/os/ThreadTasks.h).  A yield is a system call of 100 ns or
-// more, so the bound is 6 s or more of yields, and a tail takes some
-// microseconds.
-constexpr std::uint64_t kTailYields = std::uint64_t{1} << 26U;
-
-// The wait for the tail of the thread of task, after its end word: the
-// joiner spins by the wait budget of the process on pthread_tryjoin_np, which
-// never blocks, and then yields the CPU between two tries, so a tail on the
-// CPU of the joiner runs.  The call gives 0 after the kernel cleared the
-// thread id of the thread, and it frees the thread then.  EBUSY tells that
-// the tail runs.  Each other code, and a tail past kTailYields yields, end
-// the process with the name of the thread.
-void wait_for_tail(thread_task& task) noexcept {
-    std::uint64_t const handle = task.handle;
+// The wait for the tail of the thread of task, after its end word: the join of
+// the C library, which sleeps until the kernel clears the thread id of the
+// thread, and then frees the thread.  The wait has no limit, because a
+// destructor of a thread key can take any time.  An error of the join ends the
+// process with the name of the thread.
+void wait_for_tail(thread_task const& task) noexcept {
+    int const code = join_thread(ThreadDoorKey::make(), task.handle);
+    if (code == 0) return;
     ::foundation::core::TextView const name =
         task.name == nullptr || !task.name->is_named()
             ? ::foundation::core::TextView{"(no name)"}
             : ::foundation::core::mint_foreign_text(task.name->c_str(),
                                                     ::foundation::core::ElementCount{task.name->visible_length()})
                   .characters();
-    bool is_joined = false;
-    auto const has_exited = [handle, name, &is_joined]() noexcept {
-        if (is_joined) return true;
-        int const code = try_join_thread(ThreadDoorKey::make(), handle);
-        if (code == 0) {
-            is_joined = true;
-            return true;
-        }
-        if (error_of(code) != ::foundation::os::Errno::ebusy) [[unlikely]] {
-            ::foundation::core::fatal("the join of the thread {} of the thread door failed with the error {} of "
-                                      "pthread_tryjoin_np after its end word",
-                                      name, code);
-        }
-        return false;
-    };
-    std::uint64_t yields = 0;
-    auto const yield = [&yields, name]() noexcept {
-        if (++yields > kTailYields) [[unlikely]] {
-            ::foundation::core::fatal("the thread {} of the thread door wrote its end word, but the kernel did not end "
-                                      "the thread after {} yields of its joiner",
-                                      name, kTailYields);
-        }
-        ::fixy::sched::detail::sched_yield_sys(
-            ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_yield, start_syscall_atoms>());
-        return ::foundation::os::ParkOutcome::woke;
-    };
-    static_cast<void>(::foundation::os::WaitEngine::spin_then_park(
-        ::foundation::os::detail::process_wait_facts.read_budget(), has_exited, yield));
+    ::foundation::core::fatal("the join of the thread {} of the thread door failed with the error {} of pthread_join "
+                              "after its end word",
+                              name, code);
 }
 
 }  // namespace

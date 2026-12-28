@@ -11009,6 +11009,9 @@ fixy_test(test_unique_view_moves)
 # that starts one thread per child.  test_core_atomic runs the Atomic family
 # of foundation alone and on four threads, which the fork starts.
 fixy_test(test_os_thread_tasks)
+# qemu user mode reports the calls of the emulator for a thread that sleeps, so
+# the test that looks for a joiner asleep does not run under the emulator.
+crucible_test_reads_emulator(test_os_thread_tasks)
 # test_os_thread_rights starts a thread for each right of a list, and each body gives back the
 # proof that its right ended.
 fixy_test(test_os_thread_rights)
