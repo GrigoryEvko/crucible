@@ -468,7 +468,8 @@ exit parameter_loans pass
 # its temporary, and in the initializer of a member.  A reference keeps the temporary or
 # the whole of its part alive.  A temporary that only holds a borrow, as a facade of a
 # View or of a text, a Ref and an Option, ends no storage of the longer lived object.  A
-# call that is no door names one of its arguments, and no fact tells which one.  The
+# call that is no door names one of its arguments, and no fact tells which one.  A mark on
+# the second parameter alone lets a temporary stand in the place of the first.  The
 # pointer member is a quarantine line.
 compile temporaries src/temporaries.cpp
 flag temporaries -freflection

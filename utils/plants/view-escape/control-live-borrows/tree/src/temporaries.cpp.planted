@@ -57,6 +57,13 @@ struct Pointer {
 
 static ItemsView choose_first(ItemsView one, ItemsView) noexcept { return one; }
 
+// The mark stands on the second parameter alone, so the result names nothing of the first.
+static ItemsView choose_second(ItemsView, ItemsView other CRUCIBLE_LIFETIMEBOUND) noexcept { return other; }
+static ItemsView view_of_second(Table const&, Table const& other CRUCIBLE_LIFETIMEBOUND) noexcept {
+    return other.view();
+}
+void view_of_second(Table const&, Table const&&) = delete("the run stands in the second table, so it has a name");
+
 static ItemsView fill_of(Items const& room CRUCIBLE_LIFETIMEBOUND, int const&) noexcept { return room.view(); }
 void fill_of(Items const&&, int const&) = delete("the run stands in the room, so the room has a name");
 
@@ -145,6 +152,17 @@ unsigned long first_of_two(Items const& items) noexcept {
 
 unsigned long window_of_the_first(Items const& items) noexcept {
     ItemsView const run = choose_first(items.view(), Table{}.view()).window(0, 0).value_or(ItemsView{});
+    return run.size();
+}
+
+unsigned long second_of_two(Items const& items) noexcept {
+    ItemsView const run = choose_second(Table{}.view(), items.view());
+    ItemsView const part = choose_second(Table{}.view(), items.view()).window(0, 0).value_or(ItemsView{});
+    return run.size() + part.size();
+}
+
+unsigned long view_of_the_second(Table const& table) noexcept {
+    ItemsView const run = view_of_second(Table{}, table);
     return run.size();
 }
 
