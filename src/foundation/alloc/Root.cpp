@@ -99,7 +99,7 @@ struct HeapStateDoor {
         heap.flush_bins();
         give_empty_chunks(heap, source);
         // No take waits for the slice at the end of a thread.
-        heap.run_page_slice_(kPageSlice);
+        heap.run_page_slice_(HeapPace::slow);
     }
 
     // Frees the holder of a heap that the calling thread emptied (the life of a
@@ -120,7 +120,7 @@ struct HeapStateDoor {
         heap.front_.ticks_ = HeapTick{};
         heap.front_.next_event_ = std::uint32_t{kHeapTickPeriod};
         heap.look_tick_ = core::none;
-        heap.is_busy_ = true;
+        heap.pace_ = HeapPace::busy;
         heap.active_classes_.clear();
     }
 
@@ -598,6 +598,8 @@ struct RootDoor {
         PurgeStep const chunks = root.host_source_.get()->purge_step(chunk_writer);
         if (chunks.progress == PurgeProgress::flipped) {
             root.spans_.get()->flip(span_writer);
+            // One thread with a filter can have refused the call for many ranges for each thread.
+            os::ask_again_for_ranges();
             tell_flip(root, chunk_writer);
         }
         return PurgeStep{.census = add_census(spans.census, chunks.census), .progress = chunks.progress};

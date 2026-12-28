@@ -210,11 +210,15 @@
 //   A busy heap has the turn of a slice many times in that period, so its slices are
 //   smaller, kBusyPageSlice, and each wait is shorter.  A heap is busy when it had
 //   kBusyHeapPaths or more slow paths between the last two looks that found a flip.  Before
-//   the second such look, a thread knows no such count, and its heap counts as busy.
+//   the second such look, a thread knows no such count, and its heap counts as busy.  The
+//   count is no rate.  A look comes at a repair after a fork and at a second flip of one trim
+//   too.  Such a short period makes a busy heap slow, and its slices are large, up to the
+//   next flip.
 //   A kernel before Linux 6.15 has no call for many runs, and a filter of system calls can
 //   refuse it (has_call_for_ranges of foundation/os/PageSource.h).  Each run then costs a
-//   call, so a slice is kSingleRunSlice there.  Behind a filter, the first slice of the
-//   process learns that, and it alone makes a call for each of its runs.
+//   call, so a slice of a busy heap is kSingleRunSlice there, and one of a slow heap
+//   kSplitPageSlice.  Behind a filter, the first slice of the process learns that, and it
+//   alone makes a call for each of up to 64 runs.
 //   A step with a rest goes on through a flip, and the next step starts kPageSliceGap
 //   slow paths after its end.  A step reads the record of each chunk of the heap, and it
 //   walks only the chunks that can have a free page with a frame (the page sets of
@@ -365,8 +369,18 @@ inline constexpr std::uint64_t kPageSliceGap = 4;
 inline constexpr PageSliceBound kBusyPageSlice{.map_entries = 512, .chunks = 1, .runs = 16, .pages = kPagesPerChunk};
 inline constexpr std::uint32_t kBusyHeapPaths = 4096;
 
-// The most work of one slice in a process with no call for many ranges (the page steps).
+// The most work of one slice in a process with no call for many ranges (the page steps), for a
+// slow heap and for a busy one.  Each run costs a call.  With one run in a slice, a slow heap of
+// 256 MiB with a live block in each 64 KiB would need more than 600 flips.
+inline constexpr PageSliceBound kSplitPageSlice{
+    .map_entries = kPageSlice.map_entries, .chunks = kPageSlice.chunks, .runs = 16, .pages = kPageSlice.pages};
 inline constexpr PageSliceBound kSingleRunSlice{.map_entries = 512, .chunks = 1, .runs = 1, .pages = kPagesPerChunk};
+
+// The pace of a heap, which chooses its slices (the page steps).
+enum class HeapPace : std::uint8_t {
+    slow,
+    busy
+};
 
 // The waiting envelopes that one slice of the drain of a tick gives home, the slow
 // paths from one slice to the next, and the value of the cursor of a drain when no
@@ -893,13 +907,8 @@ private:
     // rest, else the next slice of a rest, else nothing.  Then it sets the next
     // event: the next whole count of the smallest gap that has a rest, or the next
     // tick.  A flip in the middle of a step counts as a rest too.  So a flip of the
-    // epoch moves no turn of a drain.  With no call for many ranges, the slice is
-    // kSingleRunSlice in place of the bound.  Complexity: the bound.
-    [[gnu::cold, gnu::noinline]] void run_page_slice_(PageSliceBound const& bound) noexcept;
-
-    // The bound of a slice for which a take or the end of a task waits (the page steps).
-    // Complexity: O(1).
-    [[nodiscard]] PageSliceBound const& slice_bound_() const noexcept { return is_busy_ ? kBusyPageSlice : kPageSlice; }
+    // epoch moves no turn of a drain.  Complexity: the bound of the slice for the pace.
+    [[gnu::cold, gnu::noinline]] void run_page_slice_(HeapPace pace) noexcept;
 
     // Puts the class, when there is one, into the active classes of the
     // period, at its key.  Complexity: O(1).
@@ -1189,9 +1198,9 @@ private:
     // (the ticks).  Past kLastWaitingClass, only the list at the index 0 is left.
     std::uint32_t drain_class_ = kNoDrain;
     // The low 32 bits of the count of the slow paths at the last look of the thread that found
-    // a flip, or none before the first one, and whether the heap is busy (the page steps).
+    // a flip, or none before the first one, and the pace of the heap (the page steps).
     ::foundation::core::Option<std::uint32_t> look_tick_{};
-    bool is_busy_ = true;
+    HeapPace pace_ = HeapPace::busy;
     // The bytes to the end of the last cache line.
     std::uint8_t tail_spare_[3]{};
 };

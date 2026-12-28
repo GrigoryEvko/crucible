@@ -35,6 +35,9 @@ static_assert(kBusyPageSlice.chunks == 1 && kBusyPageSlice.map_entries != 0);
 static_assert(kBusyPageSlice.runs > 1 && kBusyPageSlice.runs < kPageSlice.runs);
 static_assert(kBusyPageSlice.pages == kPagesPerChunk && kSingleRunSlice.pages == kPagesPerChunk);
 static_assert(kSingleRunSlice.chunks == 1 && kSingleRunSlice.map_entries != 0 && kSingleRunSlice.runs == 1);
+// Where each run costs a call, a slow heap has fewer runs in a slice, and it walks as far.
+static_assert(kSplitPageSlice.runs > 1 && kSplitPageSlice.runs < kPageSlice.runs);
+static_assert(kSplitPageSlice.chunks == kPageSlice.chunks && kSplitPageSlice.pages == kPageSlice.pages);
 // A heap keeps two empty chunks, and one for each eight chunks from 24 on (the
 // empty chunks).
 static_assert(kept_empty_chunks(0) == 2 && kept_empty_chunks(23) == 2);

@@ -172,7 +172,9 @@
 //                 of system calls refuses the call.  The door keeps that fact
 //                 for the process when the call refused the first range and a
 //                 decommit of that range alone works.  So one refused range
-//                 does not end the one call for the process
+//                 does not end the one call for the process.  A filter belongs
+//                 to a thread, and one such thread decides for each other one.
+//                 So ask_again_for_ranges lets the next list ask again
 //     bind        a refused mbind keeps the policy of the thread, and the
 //                 result is the unknown placement
 //     advise_huge a refused advice keeps the pages of the base size
@@ -558,10 +560,15 @@ using DecommitRanges = core::FixedList<CommittedRange, kMaxDecommitRanges>;
 using DecommitRangeSet = core::BitSet<kMaxDecommitRanges>;
 
 // True while the process can give many ranges back in one call.  It is false on a kernel before
-// 6.15, and for good after a refusal of the call itself (the fallbacks).  Then decommit_all
-// takes one call for each range.  A caller that waits for that work then asks for fewer ranges.
-// Complexity: O(1), with no call.
+// 6.15, and after a refusal of the call itself until a later list goes back in one call (the
+// fallbacks).  Then decommit_all takes one call for each range.  A caller that waits for that
+// work then asks for fewer ranges.  Complexity: O(1), with no call.
 [[nodiscard]] bool has_call_for_ranges() noexcept;
+
+// Lets the next list of two ranges or more ask for the one call again after a refusal of it.
+// The purger of the host calls it at each flip, so a process whose filter refuses the call
+// makes about one such call in a period.  Complexity: O(1), with no call.
+void ask_again_for_ranges() noexcept;
 
 // The census of a committed range of whole 2 MiB units (the spans): the
 // Identity of its reservation and the start of the range, the count of its

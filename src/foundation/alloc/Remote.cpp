@@ -151,7 +151,7 @@ struct RemoteDoor {
             return;
         }
         heap.run_look_();
-        heap.run_page_slice_(heap.slice_bound_());
+        heap.run_page_slice_(heap.pace_);
     }
 
     // Posts the open envelope of the slot of the heap to the inbox of its
@@ -392,9 +392,11 @@ void HeapState::run_look_() noexcept {
     // the other way round.  So the slice sees each flip whose word the heap keeps.
     seen_look_ = alloc_root_.live_look(claimed_());
     std::uint32_t const now = core::wrapping_narrow<std::uint32_t>(front_.ticks_.word());
-    is_busy_ = look_tick_.match(
-        [now](std::uint32_t before) noexcept { return core::wrapping_sub(now, before) >= kBusyHeapPaths; },
-        []() noexcept { return true; });
+    pace_ = look_tick_.match(
+        [now](std::uint32_t before) noexcept {
+            return core::wrapping_sub(now, before) >= kBusyHeapPaths ? HeapPace::busy : HeapPace::slow;
+        },
+        []() noexcept { return HeapPace::busy; });
     look_tick_ = core::some(now);
     front_.next_event_ = core::wrapping_add(now, std::uint32_t{1});
 }
@@ -404,7 +406,7 @@ void HeapState::run_event_(core::Option<SizeClass> active) noexcept {
     // The drain gives its blocks home first, so the slice of the page step sees their
     // pages free.
     if (front_.ticks_.word() % kDrainSliceGap == 0) run_drain_slice_();
-    run_page_slice_(slice_bound_());
+    run_page_slice_(pace_);
 }
 
 void HeapState::run_drain_slice_() noexcept {

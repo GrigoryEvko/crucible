@@ -28,6 +28,8 @@
 //     spans take more steps than the chunks.
 //   - The purger in the frame of a call takes a step with no look at the
 //     period.  The call does nothing while another purger lives.
+//   - A thread with a filter refuses the call for many ranges for the process.  After a
+//     flip of the purger, a list of another thread finds the call again.
 //
 // The readings come from a reader of CLOCK_MONOTONIC.  Each check reads
 // only whether a purge ran, so no check waits for the clock.
@@ -39,6 +41,7 @@
 #include <fixy/check/Check.h>
 #include <fixy/os/ClockSource.h>
 #include <fixy/os/Process.h>
+#include <fixy/os/ThreadTasks.h>
 #include <fixy/os/Time.h>
 #include <foundation/alloc/Purge.h>
 #include <foundation/alloc/Root.h>
@@ -47,7 +50,10 @@
 #include <foundation/core/Convert.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/heap/RootTesting.h>
+#include <foundation/os/Errno.h>
 #include <foundation/os/PageSource.h>
+
+#include "../filtered_call.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -347,6 +353,51 @@ void purger_in_a_frame_takes_a_step(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, !pages::with_host_chunk_purger(test, take_step) && flips == 2);
     pass(test, "  purger_in_a_frame_takes_a_step: PASSED\n");
 }
+
+// Gives two pages of a reservation back in one list.
+void give_two_ranges_back() noexcept {
+    TestRunnerCtx const test{::foundation::effects::testing::test()};
+    std::size_t const page = os::host_page_bytes().raw();
+    os::Reservation reservation =
+        os::reserve(::fixy::ByteCount{4 * page}, os::ReserveAlignment::page).expect("the host reserves four pages");
+    os::CommittedRange const whole = reservation.commit(reservation.whole()).expect("the host commits four pages");
+    os::DecommitRanges ranges{};
+    for (std::size_t const start : ::fixy::FixedArray<std::size_t, 2>{0, 2 * page}) {
+        os::RangeStart const first{::fixy::ByteCount{start}};
+        static_cast<void>(
+            ranges.append(reservation.part_of(whole, first, ::fixy::ByteCount{page}).expect("a page of the range"))
+                .expect("the list has room for two ranges"));
+    }
+    CRUCIBLE_TEST_ASSERT(test, reservation.decommit_all(ranges).is_empty());
+}
+
+// A thread with a filter refuses the call for many ranges, and then no thread of the process asks for it.
+// After a flip of the purger, the next list of a thread with no filter finds the call again.
+void flip_lets_the_next_list_ask_again(TestRunnerCtx const& test) {
+    if (!os::has_call_for_ranges()) return;
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    auto const refused =
+        ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, []() noexcept {
+            if (!::crucible::test::filter_call({.call = ::crucible::test::FilteredSyscall::process_madvise,
+                                                .mask = 0,
+                                                .error = ::fixy::some(os::Errno::eperm)})) {
+                return false;
+            }
+            give_two_ranges_back();
+            return true;
+        }).expect("the host starts the thread of the case");
+    if (!refused.at(::fixy::index<0>())) {
+        ::fixy::report(::fixy::Sink::Err, "[skipped] the host refuses a filter of the system calls of a thread\n");
+        return;
+    }
+    give_two_ranges_back();
+    CRUCIBLE_TEST_ASSERT(test, !os::has_call_for_ranges());
+    ::fixy::Box<pages::HostChunkPurger> purger = mint_or_end(test, kNoDecay);
+    static_cast<void>(purger->trim(test));
+    give_two_ranges_back();
+    CRUCIBLE_TEST_ASSERT(test, os::has_call_for_ranges());
+    pass(test, "  flip_lets_the_next_list_ask_again: PASSED\n");
+}
 }  // namespace
 
 int main() {
@@ -369,6 +420,7 @@ int main() {
     long_generation_carries_its_steps(test);
     spans_and_chunks_flip_together(test);
     purger_in_a_frame_takes_a_step(test);
+    flip_lets_the_next_list_ask_again(test);
     pass(test, "test_os_chunk_purger: PASSED\n");
     return 0;
 }

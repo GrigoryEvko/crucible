@@ -37,8 +37,10 @@
 //     path gives back exactly the runs of one slice, also when a flip comes before each one.
 //   - A heap with kBusyHeapPaths slow paths between two looks that find a flip gives back the
 //     runs of a smaller slice of one chunk, and a heap with one slow path less does not.  The
-//     heap of a thread before its second such look counts as busy.
-//   - In a process with no call for many ranges, each slice gives one run back.
+//     heap of a thread before its second such look counts as busy.  The end of a task runs
+//     the slice for the pace of the heap, and the end of a thread runs a large one.
+//   - In a process with no call for many ranges, a slice gives fewer runs back, and one of a
+//     busy heap gives one.  The next list after ask_again_for_ranges finds the call again.
 //   - Threads that each end before their first tick give the free pages of their
 //     heap back, one slice at the end of each thread.
 //   - A tick gives the empty chunks past the kept ones to the source, the highest
@@ -181,6 +183,8 @@ struct Notes final {
     core::FixedArray<alloc::AddressWord, kMostBlocks> blocks{};
     core::FixedArray<std::uint8_t, kMostBlocks> classes{};
     core::FixedArray<std::uint8_t, kMostBlocks> stamps{};
+    // The blocks of the PageRuns of the notes.
+    std::size_t taken = 0;
     PageUses uses{};
     core::FixedArray<std::uint8_t, alloc::kLargestSlotBytes> more_than_a_slot{};
 };
@@ -449,6 +453,26 @@ void run_with_notes(Body body, ::fixy::thread::ThreadOptions options = {}) {
         return true;
     });
     CRUCIBLE_TEST_ASSERT(test_ctx(), ended.is_ok());
+}
+
+// Runs the two bodies one after the other, each on a thread of its own on one CPU.  They share the
+// notes, and the second thread adopts the heap of the first one.
+template <class First, class Second>
+void run_two_owners(First const& first, Second const& second) {
+    ::fixy::thread::ThreadOptions const one_cpu = options_on_this_cpu();
+    core::Box<Notes> held = core::mint_box<Notes>(::foundation::effects::testing::test().alloc);
+    held = core::with_mut(std::move(held), [&one_cpu, &first, &second](Notes& notes) noexcept {
+        auto const run_on_one_cpu = [&one_cpu, &notes](auto const& body) noexcept {
+            ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+            static_cast<void>(::fixy::thread::run_joined(bg, one_cpu, [&notes, &body]() noexcept {
+                                  TestHeap heap{};
+                                  body(heap, notes);
+                                  return true;
+                              }).expect("the host starts the thread of the test"));
+        };
+        run_on_one_cpu(first);
+        run_on_one_cpu(second);
+    });
 }
 
 // The stamp of the block of an index: 1 to 251, so no stamp is the zero of a fresh
@@ -883,8 +907,11 @@ public:
             notes.stamps.set(block_at(index), stamp);
             notes.uses.mark(offset, kPageBytes, !is_free);
         }
+        notes.taken = count_;
         release_(true);
     }
+    // The runs that an earlier owner of the heap made with the notes.
+    PageRuns(TestHeap& heap, Notes& notes) noexcept : heap_{heap}, notes_{notes}, count_{notes.taken} {}
 
     // Requires the bytes of each live block, and gives them back.
     void end() noexcept {
@@ -899,10 +926,21 @@ public:
 
     [[nodiscard]] bool has_each_frame() const noexcept { return frames_agree(notes_.uses, true); }
 
-    // The most of these runs that one slow path gives back, over enough slow paths for some slices.
+    // The free runs that still have their frame.
+    [[nodiscard]] std::size_t count_left() const noexcept {
+        std::size_t live = 0;
+        for (std::size_t index = 0; index < count_; ++index)
+            live += notes_.stamps.at(block_at(index)) != 0 ? 1U : 0U;
+        return count_used_frames(notes_.uses) - live;
+    }
+
+    // The most of these runs that the end of a task and each slow path after it give back, over enough
+    // slow paths for some slices.
     [[nodiscard]] std::size_t most_of_a_slice() noexcept {
-        std::size_t most = 0;
         std::size_t before = count_used_frames(notes_.uses);
+        TestHeap::end_task();
+        std::size_t most = before - count_used_frames(notes_.uses);
+        before -= most;
         for (std::uint64_t path = 0; path < 16 * alloc::kPageSliceGap; ++path) {
             heap_.run_flushed_slow_path();
             std::size_t const left = count_used_frames(notes_.uses);
@@ -973,28 +1011,71 @@ void first_look_of_a_thread_runs_a_small_slice(TestRunnerCtx const& test) {
     pass(test, "  first_look_of_a_thread_runs_a_small_slice: PASSED\n");
 }
 
-// A filter refuses the call for many ranges.  The first slice learns that, and each later one gives
-// back one run, so a slow path makes one call.  The process keeps the fact, so this case is the last one
-// of the test.
-void slices_with_no_call_for_ranges_give_one_run(TestRunnerCtx const& test) {
+// No take waits for the slice at the end of a thread, so it is a large one, also for a thread whose heap
+// counts as busy.
+void end_of_a_thread_runs_a_large_slice(TestRunnerCtx const& test) {
+    if (!has_large_slices()) return;
+    core::Atomic<std::size_t> made{0};
+    run_two_owners(
+        [&made](TestHeap& heap, Notes& notes) noexcept {
+            heap.settle();
+            PageRuns const runs{heap, notes, RunPlaces::each_second_page};
+            heap.step();
+            made.store_release(runs.count_left());
+            TestPurger::flip();
+        },
+        [&made](TestHeap& heap, Notes& notes) noexcept {
+            PageRuns runs{heap, notes};
+            CRUCIBLE_TEST_ASSERT(test_ctx(), made.load_acquire() - runs.count_left() > alloc::kBusyPageSlice.runs);
+            runs.end();
+        });
+    pass(test, "  end_of_a_thread_runs_a_large_slice: PASSED\n");
+}
+
+// A filter refuses the call for many ranges.  The first slice learns that.  Each later slice of a slow
+// heap gives back fewer runs, and one of a busy heap gives back one.  The process keeps the fact, and a
+// thread with no filter finds the call again.  This case is the last one of the test.
+void slices_with_no_call_for_ranges_have_few_runs(TestRunnerCtx const& test) {
     if (!has_large_slices()) return;
     run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        TestRunnerCtx const inner = test_ctx();
         heap.settle_slow();
         PageRuns runs{heap, notes, RunPlaces::each_second_page};
         heap.step();
-        if (::crucible::test::filter_call({.call = ::crucible::test::FilteredSyscall::process_madvise,
+        bool const is_filtered =
+            ::crucible::test::filter_call({.call = ::crucible::test::FilteredSyscall::process_madvise,
                                            .mask = 0,
-                                           .error = ::fixy::some(os::Errno::eperm)})) {
-            TestPurger::flip();
-            for (std::uint64_t path = 0; path <= 4 * alloc::kPageSliceGap && os::has_call_for_ranges(); ++path)
-                heap.run_flushed_slow_path();
-            CRUCIBLE_TEST_ASSERT(test_ctx(), !os::has_call_for_ranges() && runs.most_of_a_slice() == 1);
-        } else {
+                                           .error = ::fixy::some(os::Errno::eperm)});
+        if (!is_filtered) {
             core::report(core::Sink::Err, "[skipped] the host refuses a filter of the system calls of a thread\n");
+            runs.end();
+            return;
         }
+        TestPurger::flip();
+        for (std::uint64_t path = 0; path <= 4 * alloc::kPageSliceGap && os::has_call_for_ranges(); ++path)
+            heap.run_flushed_slow_path();
+        CRUCIBLE_TEST_ASSERT(inner, !os::has_call_for_ranges());
+        CRUCIBLE_TEST_ASSERT(inner, runs.most_of_a_slice() == alloc::kSplitPageSlice.runs);
+        runs.end();
+        PageRuns of_busy{heap, notes, RunPlaces::each_second_page};
+        heap.step();
+        heap.run_to_slow_path(heap.count_slow_paths() + alloc::kBusyHeapPaths);
+        TestPurger::flip();
+        CRUCIBLE_TEST_ASSERT(inner, of_busy.most_of_a_slice() == 1);
+        of_busy.end();
+    });
+    run_with_notes([](TestHeap& heap, Notes& notes) noexcept {
+        heap.settle_slow();
+        bool const has_call = os::has_call_for_ranges();
+        os::ask_again_for_ranges();
+        CRUCIBLE_TEST_ASSERT(test_ctx(), os::has_call_for_ranges() == has_call);
+        PageRuns runs{heap, notes, RunPlaces::each_second_page};
+        heap.step();
+        heap.step();
+        CRUCIBLE_TEST_ASSERT(test_ctx(), os::has_call_for_ranges() && runs.count_left() == 0);
         runs.end();
     });
-    pass(test, "  slices_with_no_call_for_ranges_give_one_run: PASSED\n");
+    pass(test, "  slices_with_no_call_for_ranges_have_few_runs: PASSED\n");
 }
 
 // A block of one page that stays live after its thread, and the free ones behind it.
@@ -1166,19 +1247,9 @@ struct RunsOfTwoSizes final {
 // They ask for no page that went back, so a new frame of such a page stays.
 void refused_run_of_a_list_goes_back_later(TestRunnerCtx const& test) {
     using Runs = RunsOfTwoSizes;
-    ::fixy::thread::ThreadOptions const one_cpu = options_on_this_cpu();
     core::Atomic<std::uint32_t> has_filter{0};
-    core::Box<Notes> held = core::mint_box<Notes>(::foundation::effects::testing::test().alloc);
-    held = core::with_mut(std::move(held), [&one_cpu, &has_filter](Notes& notes) noexcept {
-        auto const run_on_one_cpu = [&one_cpu, &notes](auto const& body) noexcept {
-            ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
-            static_cast<void>(::fixy::thread::run_joined(bg, one_cpu, [&notes, &body]() noexcept {
-                                  TestHeap heap{};
-                                  body(heap, notes);
-                                  return true;
-                              }).expect("the host starts the thread of the test"));
-        };
-        run_on_one_cpu([&has_filter](TestHeap& heap, Notes& own) noexcept {
+    run_two_owners(
+        [&has_filter](TestHeap& heap, Notes& own) noexcept {
             alloc::SizeClass const page_class = page_class_of_test();
             heap.settle();
             for (std::size_t index = 0; index < Runs::kBlocks; ++index) {
@@ -1197,8 +1268,8 @@ void refused_run_of_a_list_goes_back_later(TestRunnerCtx const& test) {
                 bool const stays = Runs::is_live(block) || Runs::is_alone(block);
                 CRUCIBLE_TEST_ASSERT(test_ctx(), Runs::has_frame(block) == stays);
             });
-        });
-        run_on_one_cpu([&has_filter](TestHeap& heap, Notes& own) noexcept {
+        },
+        [&has_filter](TestHeap& heap, Notes& own) noexcept {
             alloc::SizeClass const page_class = page_class_of_test();
             Runs::visit_blocks(own, [&heap](std::size_t, alloc::AddressWord block) noexcept {
                 if (!Runs::is_live(block) && !Runs::is_alone(block)) heap.give_frame(block);
@@ -1215,7 +1286,6 @@ void refused_run_of_a_list_goes_back_later(TestRunnerCtx const& test) {
             };
             Runs::visit_blocks(own, look);
         });
-    });
     if (has_filter.load_acquire() == 0) {
         core::report(core::Sink::Err, "[skipped] the host refuses a filter of the system calls of a thread\n");
         return;
@@ -1881,13 +1951,14 @@ int main() {
     slow_path_runs_one_slice(test);
     busy_heap_runs_smaller_slices(test);
     first_look_of_a_thread_runs_a_small_slice(test);
+    end_of_a_thread_runs_a_large_slice(test);
     short_threads_give_the_free_pages_back(test);
     tick_gives_the_surplus_chunks_back(test);
     frames_of_the_last_owner_go_back(test);
     open_scope_keeps_its_heap_over_a_step(test);
     ended_phase_goes_back_in_three_flips(test);
     heaps_give_pages_of_one_extent_back(test);
-    slices_with_no_call_for_ranges_give_one_run(test);
+    slices_with_no_call_for_ranges_have_few_runs(test);
     pass(test, "test_alloc_page_return: PASSED\n");
     return 0;
 }

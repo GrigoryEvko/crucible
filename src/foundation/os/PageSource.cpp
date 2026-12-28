@@ -97,11 +97,13 @@ CRUCIBLE_PROCESS_WIDE inline constinit core::Atomic<std::uint64_t> span_place_by
 enum class RangesCall : std::uint8_t {
     possible,
     refused,
+    // Refused before, and the next list of ranges asks again.
+    asked_again,
 };
 
-// The one fact of the process, which its libraries share.  Its one change goes
-// from possible to refused.  A thread that reads the old value makes one more call
-// that the kernel refuses.
+// The one fact of the process, which its libraries share.  A refusal makes it refused,
+// ask_again_for_ranges makes it asked_again, and a list that the kernel then takes makes it
+// possible.  A thread that reads an old value makes one more call that the kernel refuses.
 CRUCIBLE_PROCESS_WIDE inline constinit core::Atomic<RangesCall> ranges_call_{RangesCall::possible};
 
 }  // namespace detail
@@ -469,6 +471,11 @@ bool has_call_for_ranges() noexcept {
         && detail::ranges_call_.load_acquire() == detail::RangesCall::possible;
 }
 
+void ask_again_for_ranges() noexcept {
+    if (detail::ranges_call_.load_acquire() == detail::RangesCall::refused)
+        detail::ranges_call_.store_release(detail::RangesCall::asked_again);
+}
+
 namespace {
 
 // The answer of one process_madvise: the bytes that it went through from the first byte
@@ -481,11 +488,18 @@ struct RangesAnswer final {
 // The answer for the ranges.  A process that has no such call gets the answer of zero
 // bytes, with no call.
 [[nodiscard]] RangesAnswer release_in_one_call(KernelRange const* ranges, std::size_t count) noexcept {
-    if (!has_call_for_ranges()) return RangesAnswer{};
-    return result_of(raw_syscall(key_of<Syscall::process_madvise>(), kCallingThread, static_cast<void const*>(ranges),
-                                 count, kAdviseDontNeedLocked, 0))
-        .match([](std::uint64_t bytes) noexcept { return RangesAnswer{.bytes = bytes}; },
-               [](Errno refused) noexcept { return RangesAnswer{.reach = reach_of_ranges_refusal(refused)}; });
+    detail::RangesCall const state = detail::ranges_call_.load_acquire();
+    bool const can_ask = mint_flag_admitted<KernelFlag::advise_ranges>(running_kernel()).is_some()
+                      && state != detail::RangesCall::refused;
+    if (!can_ask) return RangesAnswer{};
+    RangesAnswer const answer =
+        result_of(raw_syscall(key_of<Syscall::process_madvise>(), kCallingThread, static_cast<void const*>(ranges),
+                              count, kAdviseDontNeedLocked, 0))
+            .match([](std::uint64_t bytes) noexcept { return RangesAnswer{.bytes = bytes}; },
+                   [](Errno refused) noexcept { return RangesAnswer{.reach = reach_of_ranges_refusal(refused)}; });
+    if (answer.bytes != 0 && state == detail::RangesCall::asked_again)
+        detail::ranges_call_.store_release(detail::RangesCall::possible);
+    return answer;
 }
 
 }  // namespace
