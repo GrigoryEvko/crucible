@@ -1,7 +1,7 @@
 // Negative compile test.  This file must fail to compile.
 //
 // An Immortal never ends its object, so no code consumes a permission in it, and the
-// permission is lost in silence.  fill refuses a linear type (DroppablePayload of
+// permission is lost in silence.  fill refuses a linear type (HoldsNoLinearValue of
 // foundation/Linear.h).
 
 #include <foundation/core/Immortal.h>

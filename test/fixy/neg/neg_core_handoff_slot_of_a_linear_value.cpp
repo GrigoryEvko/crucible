@@ -2,7 +2,7 @@
 //
 // The end of a full slot ends the value in it with no consume, so a permission that no
 // thread took would be lost in silence.  fill refuses a linear value
-// (DroppablePayload of foundation/Linear.h).
+// (HoldsNoLinearValue of foundation/Linear.h).
 
 #include <foundation/SoleWriterProof.h>
 #include <foundation/core/HandoffSlot.h>

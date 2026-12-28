@@ -1,7 +1,7 @@
 // Negative compile test.  This file must fail to compile.
 //
 // A Lazy lends its value and never gives it out, so no code can consume a linear value
-// in it.  get_or_init refuses a gate of a linear type (DroppablePayload of
+// in it.  get_or_init refuses a gate of a linear type (HoldsNoLinearValue of
 // foundation/Linear.h).
 
 #include <fixy/Ctx.h>

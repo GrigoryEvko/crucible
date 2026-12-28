@@ -2,7 +2,7 @@
 //
 // The end of a page box releases its pages with no call for its object.  A permission
 // has a trivial destructor, so the box would lose it in silence, and the owner of the
-// pages refuses it (DroppablePayload of foundation/Linear.h).
+// pages refuses it (HoldsNoLinearValue of foundation/Linear.h).
 
 #include <foundation/alloc/PageOwners.h>
 #include <foundation/effects/Effect.h>
