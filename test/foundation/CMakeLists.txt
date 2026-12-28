@@ -9112,6 +9112,9 @@ foundation_neg_compile_test(neg_core_walk_chain_step_keeps_a_link
 foundation_neg_compile_test(neg_core_reduce_combine_counts_its_calls
   "use of deleted function .void foundation::core::reduce_by_tree\\(View<T, Extent>, Combine\\)"
   "the call of the combine is not const, so a call can change the next one")
+foundation_neg_compile_test(neg_core_reduce_combine_writes_in_its_noexcept_call
+  "use of deleted function .void foundation::core::reduce_by_tree\\(View<T, Extent>, Combine\\)"
+  "make the noexcept call operator const")
 foundation_neg_compile_test(neg_core_scan_combine_draws_a_number
   "use of deleted function .void foundation::core::scan_inclusive\\(View<const T>, ViewMut<T, Brand, Extent>, Combine\\)"
   "the call of the combine is not const, so a call can change the next one")

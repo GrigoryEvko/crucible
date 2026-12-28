@@ -125,9 +125,10 @@
 //   So a combine gives a value that depends only on its two operands.  Each
 //   door calls the combine as const and refuses one that has only a call that
 //   is not const, so no call changes a plain member or a value capture of the
-//   combine (WritingTreeCombine).  Two states stay open, because the type of
-//   the combine does not show them: a mutable member, and an object behind a
-//   reference or a pointer of the combine.  A result must not depend on them.
+//   combine (WritingTreeCombine).  Three states stay open, because the type of
+//   the combine does not show them: a mutable member, an object behind a
+//   reference or a pointer of the combine, and an object of static or thread
+//   storage that the call names.  A result must not depend on them.
 //
 // Target
 //   sum_by_tree, sum_by_tree_in_lanes, sum_runs_by_tree, sum_segments_by_tree and
@@ -189,17 +190,21 @@ concept LinearTreeCombine = LinearBody<Combine>;
 template <class Combine, class T>
 concept StoringTreeCombine = StoringBody<Combine> && ::foundation::linear::LentCall<Combine&, T const&, T const&>;
 
-// A combine that passes the gates of a body and has only a call that is not
-// const: the write twin of each door of a tree and of a scan binds to it.
+// A combine that passes the gates of a body, and whose call that is not const
+// does what no const call of it does: it takes the operands, or it does so with no
+// throw.  The write twin of each door of a tree and of a scan binds to it.
 template <class Combine, class T>
-concept WritingTreeCombine = FrameGates<Combine> && ::foundation::linear::LentCall<Combine&, T const&, T const&>
-                          && !::foundation::linear::LentCall<Combine const&, T const&, T const&>;
+concept WritingTreeCombine = FrameGates<Combine>
+                          && ((::foundation::linear::LentCall<Combine&, T const&, T const&>
+                               && !::foundation::linear::LentCall<Combine const&, T const&, T const&>)
+                              || (::foundation::linear::LentNothrowCall<Combine&, T const&, T const&>
+                                  && !::foundation::linear::LentNothrowCall<Combine const&, T const&, T const&>));
 
 // The reason of each write twin.
 #define CRUCIBLE_WRITING_COMBINE_REFUSAL                                                                               \
     "the call of the combine is not const, so a call can change the next one, and the tree states no sequence of its " \
-    "calls: make the call operator const, and drop the mutable of a lambda.  A state that each element adds to is a "  \
-    "part of the value of the tree"
+    "calls: make the noexcept call operator const, and drop the mutable of a lambda.  A state that each element adds " \
+    "to is a part of the value of the tree"
 
 // An element of sum_by_tree: a float or a double.
 template <class T>

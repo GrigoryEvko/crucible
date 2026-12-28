@@ -214,6 +214,16 @@ struct CombineWithAMutableMember {
         return left + right;
     }
 };
+// Its const call can throw, so only the call that writes has no throw.
+struct CombineThatWritesWithNoThrow {
+    int calls = 0;
+    [[nodiscard]] constexpr int operator()(int const& left, int const& right) noexcept {
+        return left + right + calls++;
+    }
+    [[nodiscard]] constexpr int operator()(int const& left, int const& right) const { return left + right; }
+};
+static_assert(WritingTreeCombine<CombineThatWritesWithNoThrow, int> && !reduces_with<CombineThatWritesWithNoThrow>);
+static_assert(!WritingTreeCombine<ThrowingCombine, int> && !WritingTreeCombine<CombineWithTwoCalls, int>);
 static_assert(WritingTreeCombine<CombineThatCounts, int> && !TreeCombine<CombineThatCounts, int>);
 static_assert(!WritingTreeCombine<CombinesWithToken, int> && !WritingTreeCombine<CombinesWithNoToken, int>);
 static_assert(!reduces_with<CombineThatCounts> && reduces_with<CombineWithTwoCalls>);
