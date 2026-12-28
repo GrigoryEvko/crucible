@@ -112,43 +112,121 @@ void run_a_consumer_that_closes(model::Run run) noexcept {
     });
 }
 
-// The consumer parks at once.  The producer notifies after its push, and after its close or not.
-template <bool NotifiesTheEnd>
-void run_a_parked_consumer(model::Run run) noexcept {
-    with_broadcast<1, 1>(run, [run](auto&, auto producer, auto consumers) noexcept {
-        auto consumer = consumers.take_last().expect("the channel has one consumer");
-        cc::EventCount events{};
-        model::run_owning_threads(
-            run,
-            [run, &events, own = std::move(producer)]() mutable noexcept {
-                WaitCtx const ctx{eff::testing::bg()};
-                run.require(own.try_push(0), "the ring has room");
-                events.notify_all(ctx);
-                static_cast<void>(std::move(own).close());
-                if constexpr (NotifiesTheEnd) events.notify_all(ctx);
-            },
-            [run, &events, own = std::move(consumer)]() mutable noexcept {
-                WaitCtx const ctx{eff::testing::bg()};
-                Item count = 0;
-                for (bool has_ended = false; !has_ended;)
-                    own.template receive_waiting<cc::SpinThenPark<0>>(ctx, events)
-                        .match([&count](Item item) noexcept { count += item + 1; },
-                               [&has_ended](cc::StreamEnded) noexcept { has_ended = true; });
-                run.require(count == 1, "the consumer gets the item 0 and then the end");
-                static_cast<void>(std::move(own).close());
-            });
-        std::move(consumers).expect_empty("the channel has one consumer");
+// Parks at once in each wait, up to the end of the stream.
+template <class Consumer>
+void take_parked(model::Run run, Consumer consumer, cc::GroupEventCount& events) noexcept {
+    WaitCtx const ctx{eff::testing::bg()};
+    Item count = 0;
+    for (bool has_ended = false; !has_ended;)
+        consumer.template receive_waiting<cc::SpinThenPark<0>>(ctx, events)
+            .match([&count](Item item) noexcept { count += item + 1; },
+                   [&has_ended](cc::StreamEnded) noexcept { has_ended = true; });
+    run.require(count == 1, "the consumer gets the item 0 and then the end");
+    static_cast<void>(std::move(consumer).close());
+}
+
+// One or two consumers park on one event count.  The producer notifies after its push, and after
+// its close or not.
+template <std::int64_t Consumers, bool NotifiesTheEnd>
+void run_parked_consumers(model::Run run) noexcept {
+    with_broadcast<Consumers, 1>(run, [run](auto&, auto producer, auto consumers) noexcept {
+        cc::GroupEventCount events{};
+        auto send = [run, &events, own = std::move(producer)]() mutable noexcept {
+            WaitCtx const ctx{eff::testing::bg()};
+            run.require(own.try_push(0), "the ring has room");
+            events.notify_all(ctx);
+            static_cast<void>(std::move(own).close());
+            if constexpr (NotifiesTheEnd) events.notify_all(ctx);
+        };
+        auto last = consumers.take_last().expect("the channel has a consumer");
+        auto take = [run, &events, own = std::move(last)]() mutable noexcept {
+            take_parked(run, std::move(own), events);
+        };
+        if constexpr (Consumers == 1) {
+            model::run_owning_threads(run, std::move(send), std::move(take));
+        } else {
+            auto first = consumers.take_last().expect("the channel has two consumers");
+            model::run_owning_threads(run, std::move(send), std::move(take),
+                                      [run, &events, own = std::move(first)]() mutable noexcept {
+                                          take_parked(run, std::move(own), events);
+                                      });
+        }
+        std::move(consumers).expect_empty("each consumer has a thread");
     });
+}
+
+// Holds an end for a different thread.  The caller orders the two calls.
+template <class End>
+class[[= ::foundation::linear::scope_end_door{}]] HandOver final {
+    ::fixy::Option<End> end_{::fixy::none};
+
+public:
+    HandOver() noexcept = default;
+    HandOver(HandOver const&) = delete("two threads share one place");
+    HandOver& operator=(HandOver const&) = delete("two threads share one place");
+    ~HandOver() { std::move(end_).expect_none("the other thread took the end"); }
+    void give(End end) noexcept { end_.fill(std::move(end)); }
+    [[nodiscard]] End take() noexcept { return end_.take().expect("the mint gave the end"); }
+};
+
+// No join comes before the end of the channel.  The body waits only until the look finds the end
+// of each side, and then the ring goes away beside the two threads.  So the orders of the look
+// alone put each access of the two threads before that.  A consumer that reads the end passes
+// on what the producer did.  One that closes at once does not, so there the look needs the end
+// of the producer itself.
+template <bool ClosesAtOnce>
+void run_with_no_join(model::Run run) noexcept {
+    using Channel = cc::BroadcastOf<Item, cc::LaneCells{1}, cc::LaneCount{2}>::channel<model::ModelBrand>;
+    HandOver<Channel::ProducerEnd> sender{};
+    HandOver<Channel::ConsumerEnd> receiver{};
+    ::fixy::Atomic<Item> is_open{0};
+    auto const wait_for_the_ends = [&is_open]() noexcept {
+        while (is_open.load_acquire() == 0)
+            CRUCIBLE_SPIN_PAUSE;
+    };
+    run.threads(
+        [&]() noexcept {
+            with_broadcast<1, 1>(run, [&](auto& channel, auto producer, auto consumers) noexcept {
+                sender.give(std::move(producer));
+                receiver.give(consumers.take_last().expect("the channel has one consumer"));
+                std::move(consumers).expect_empty("the channel has one consumer");
+                is_open.store_release(1);
+                while (!channel.has_each_side_ended())
+                    CRUCIBLE_SPIN_PAUSE;
+            });
+        },
+        [&]() noexcept {
+            wait_for_the_ends();
+            auto producer = sender.take();
+            // With no consumer left, a loop of the push has no end.
+            if constexpr (ClosesAtOnce) static_cast<void>(producer.try_push(0));
+            send_and_close(std::move(producer), ClosesAtOnce ? 0 : 2);
+        },
+        [&]() noexcept {
+            wait_for_the_ends();
+            take_and_close(run, receiver.take(), ClosesAtOnce ? 0 : 2, !ClosesAtOnce);
+        });
+}
+void run_each_with_no_join(model::Run run) noexcept {
+    return run.pick(2) == 0 ? run_with_no_join<false>(run) : run_with_no_join<true>(run);
 }
 
 }  // namespace
 
 int main() {
+    if (model::is_part_run("orders")) {
+        // test_model_broadcast_ring takes each other order of the file.
+        model::expect_orders("BroadcastRing.h", "", run_each_with_no_join, model::Limits{},
+                             {.from = "has_each_side_ended", .until = "walk_"});
+        return 0;
+    }
     model::expect_success("two consumers, one cell", run_stream<1, 2, 2>);
     model::expect_success("one consumer closes early", run_stream<1, 3, 1>);
     model::expect_success("two channels of one type", run_two_channels);
     model::expect_success("sends to a consumer that closes", run_a_consumer_that_closes);
-    model::expect_success("a consumer that parks", run_a_parked_consumer<true>);
-    model::expect_failure("a close with no notify", "no thread can take a step", run_a_parked_consumer<false>);
+    model::expect_success("a consumer that parks", run_parked_consumers<1, true>);
+    model::expect_failure("a close with no notify", "no thread can take a step", run_parked_consumers<1, false>);
+    model::expect_success("two consumers that park", run_parked_consumers<2, true>, {.preemptions = 1});
+    model::expect_success("a channel that ends with no join", run_each_with_no_join);
     return 0;
 }

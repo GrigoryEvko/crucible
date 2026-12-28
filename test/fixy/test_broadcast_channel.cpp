@@ -200,7 +200,7 @@ using RaceShape = c::BroadcastOf<Item, c::LaneCells{8}, c::LaneCount{kMostConsum
 
 // Receives until the stream ended or until count items came, and gives the count of the items.
 template <Receive How, class Consumer, class Ctx>
-[[nodiscard]] Item receive_up_to(Consumer& consumer, Ctx const& ctx, c::EventCount& events, Item count) noexcept {
+[[nodiscard]] Item receive_up_to(Consumer& consumer, Ctx const& ctx, c::GroupEventCount& events, Item count) noexcept {
     Item next = 0;
     bool has_ended = false;
     auto const take = [&next](Item item) noexcept {
@@ -248,7 +248,7 @@ void run_race(WorkerCtx const& ctx, std::uint32_t consumer_count, ReceiveBody co
 template <Receive How>
 void race_the_stream(std::uint32_t consumer_count, bool has_early_ends) noexcept {
     WorkerCtx const ctx{eff::testing::bg()};
-    c::EventCount events{};
+    c::GroupEventCount events{};
     auto const receive = [&events, has_early_ends](::fixy::thread::BesideIndex index, auto consumer,
                                                    auto const& own_ctx) noexcept {
         // The first consumer stays to the end.
@@ -272,7 +272,7 @@ void race_the_stream(std::uint32_t consumer_count, bool has_early_ends) noexcept
 template <Receive How>
 void race_the_close(std::uint32_t consumer_count) noexcept {
     WorkerCtx const ctx{eff::testing::bg()};
-    c::EventCount events{};
+    c::GroupEventCount events{};
     auto const receive = [&events](::fixy::thread::BesideIndex index, auto consumer, auto const& own_ctx) noexcept {
         Item const wanted = 5 + Item{index.raw()};
         CRUCIBLE_TEST_ASSERT(kTest, receive_up_to<How>(consumer, own_ctx, events, wanted) == wanted);

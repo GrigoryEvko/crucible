@@ -72,6 +72,11 @@
 //   blocks, so the policy needs a context that owns Nondet and Block.  A
 //   context of the hot path owns neither, so it cannot take the policy.
 //
+// Group
+//   GroupEventCount is for waiters that each wait for the same event, such as the consumers of a
+//   broadcast.  notify_one is wrong there: two calls of it can both wake one waiter, and a
+//   different one then sleeps for ever.  So the class has the one wake notify_all.
+//
 // Row
 //   EventCountRow<Count> holds one event count for each index.  A FixedArray
 //   lends an element that its holder writes only in a body, and a body that
@@ -518,5 +523,31 @@ template <class Policy, class Ctx, class Condition>
     requires CtxFitsWaitPolicy<Ctx, Policy> && (Policy::should_park) && ::foundation::core::LinearBody<Condition>
 void wait_for(Ctx const& ctx, EventCount& events, Condition&& condition,
               ::fixy::futex::Deadline const& deadline) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+// The event count of waiters that each wait for the same event (the group).
+class GroupEventCount : ::foundation::Pinned<GroupEventCount> {
+public:
+    constexpr GroupEventCount() noexcept = default;
+
+    // Wakes each waiter, after the store of the condition of the caller.
+    template <class Ctx>
+        requires ::fixy::futex::CtxMayUseFutex<Ctx>
+    void notify_all(Ctx const& ctx) noexcept {
+        events_.notify_all(ctx);
+    }
+    void notify_one(auto const& ctx) = delete("each waiter of a group waits for the same event, so a wake of one of "
+                                              "them can leave a different one asleep for ever.  Call notify_all");
+
+    // The wait of wait_for with no deadline.
+    template <class Policy, class Ctx, class Condition>
+        requires CtxFitsWaitPolicy<Ctx, Policy> && WaitCondition<Condition>
+              && ::foundation::linear::HoldsNoLinearValue<Condition>
+    friend void wait_for(Ctx const& ctx, GroupEventCount& events, Condition&& condition) noexcept {
+        wait_for<Policy>(ctx, events.events_, static_cast<Condition&&>(condition));
+    }
+
+private:
+    EventCount events_{};
+};
 
 }  // namespace fixy::concurrent

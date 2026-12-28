@@ -7337,6 +7337,10 @@ fixy_neg_compile_test(neg_event_count_wait_condition_holds_a_linear_value
 fixy_neg_compile_test(neg_event_count_notify_from_the_foreground
   "no matching function for call to .*notify_one"
   "required for the satisfaction of .CtxMayUseFutex<Ctx>.")
+# Each waiter of a group waits for the same event, so its count has no wake for one of them.
+fixy_neg_compile_test(neg_group_event_count_wakes_one
+  "use of deleted function .void fixy::concurrent::GroupEventCount::notify_one"
+  "a wake of one of them can leave a different one asleep for ever.  Call notify_all")
 # The sleep is a door of the entry, so no wait pairs the entry of one count
 # with another count, and the entry of a temporary has no sleep door.
 fixy_neg_compile_test(neg_event_count_commit_wait_on_another_count

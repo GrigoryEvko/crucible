@@ -2673,6 +2673,7 @@ inline constexpr StatedZero kZeros[] = {
 
     {^^::fixy::concurrent::EventCount, kDescriptor},
     {^^::fixy::concurrent::EventCountRow, kDescriptor},
+    {^^::fixy::concurrent::GroupEventCount, kDescriptor},
     {^^::fixy::concurrent::AsymmetricFence, kDescriptor},
     {^^::fixy::concurrent::ParkSeed, kDescriptor},
     {^^::fixy::concurrent::WordParker, kDescriptor},

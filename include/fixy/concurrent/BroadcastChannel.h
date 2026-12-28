@@ -250,12 +250,12 @@ public:
     }
 
     // Waits by Policy until a receive gives an item or the end of the stream.  A producer that
-    // calls notify_all of events after each push and after its close loses no wake.  With
-    // notify_one, each wake can go to one consumer, and a different one sleeps for ever.
+    // notifies events after each push and after its close loses no wake.  Each consumer waits for
+    // the same event, so the one wake of events goes to all of them.
     template <WaitPolicy Policy, class Ctx>
         requires CtxFitsWaitPolicy<Ctx, Policy>
-    [[nodiscard]] ::foundation::core::OneOf<item_type, StreamEnded> receive_waiting(Ctx const& ctx,
-                                                                                    EventCount& events) & noexcept {
+    [[nodiscard]] ::foundation::core::OneOf<item_type, StreamEnded>
+    receive_waiting(Ctx const& ctx, GroupEventCount& events) & noexcept {
         return receive_by_waiting<Policy, item_type>(ctx, events, [this]() noexcept { return try_receive(); });
     }
 
