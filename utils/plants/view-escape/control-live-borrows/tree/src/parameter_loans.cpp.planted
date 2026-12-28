@@ -1,0 +1,104 @@
+// A body that gets a borrow class as a parameter reads no ended storage here: each View
+// comes before the change and is read before it, comes after the change, or names a
+// different object.
+#include <foundation/core/Array.h>
+#include <foundation/core/Frame.h>
+#include <foundation/core/Ref.h>
+#include <foundation/core/Region.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using ItemsView = fc::View<int const>;
+struct RunBrand final {};
+struct OtherBrand final {};
+using ItemsRef = fc::Ref<Items, RunBrand>;
+using ItemsWriter = fc::RefMut<Items, RunBrand>;
+using Run = fc::ViewMut<Items, RunBrand>;
+
+static void renew(ItemsRef items) noexcept { *items = Items{}; }
+
+static void renew_by_writer(ItemsWriter items) noexcept { *items = Items{}; }
+
+// ── The run of a ViewMut ──
+
+unsigned long read_before_the_walk(Run run) noexcept {
+    unsigned long const size = run.view().get(0).expect("the run holds an element")->view().size();
+    for (Items& part : run)
+        part = Items{};
+    return size;
+}
+
+unsigned long view_of_the_run_after_the_walk(Run run) noexcept {
+    fc::View<Items const> const whole = run.view();
+    for (Items& part : run)
+        part = Items{};
+    return whole.get(0).expect("the run holds an element")->view().size();
+}
+
+unsigned long view_of_a_different_run(Run run, fc::View<Items const> other) noexcept {
+    ItemsView const kept = other.get(0).expect("the run holds an element")->view();
+    for (Items& part : run)
+        part = Items{};
+    return kept.size();
+}
+
+// ── The object of a Ref ──
+
+unsigned long read_before_the_helper(ItemsRef items) noexcept {
+    ItemsRef const copy = items;
+    unsigned long const size = copy->view().size();
+    renew(items);
+    return size;
+}
+
+unsigned long view_after_the_helper(ItemsRef items) noexcept {
+    renew(items);
+    ItemsView const fresh = items->view();
+    return fresh.size();
+}
+
+unsigned long read_before_the_moved_writer(ItemsWriter items) noexcept {
+    ItemsWriter writer = std::move(items);
+    unsigned long const size = writer->view().size();
+    renew_by_writer(std::move(writer));
+    return size;
+}
+
+unsigned long view_of_a_different_object(ItemsRef items, fc::Ref<Items, OtherBrand> other) noexcept {
+    ItemsView const kept = other->view();
+    renew(items);
+    return kept.size();
+}
+
+unsigned long store_after_a_move(ItemsRef items) noexcept {
+    Items const taken = std::move(*items);
+    *items = Items{};
+    return items->size() + taken.size();
+}
+
+// ── A parameter with a different borrow ──
+
+unsigned long view_of_the_next_run(fc::View<Items> run, fc::View<Items> next) noexcept {
+    fc::View<Items> const first = run;
+    run = next;
+    ItemsView const kept = run.get(0).expect("the run holds an element")->view();
+    for (Items& part : first)
+        part = Items{};
+    return kept.size();
+}
+
+unsigned long steps_of_a_view(ItemsView view) noexcept {
+    unsigned long sum = 0;
+    while (view.size() != 0) {
+        sum += static_cast<unsigned long>(*view.begin());
+        view = view.suffix_after(1);
+    }
+    return sum;
+}
+
+}  // namespace planted

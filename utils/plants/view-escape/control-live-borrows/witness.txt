@@ -453,6 +453,16 @@ finding session_ends quarantine raw-pointer-object src/session_ends.cpp:17:32 | 
 finding session_ends quarantine raw-pointer-object src/session_ends.cpp:35:14 | out_
 finding session_ends quarantine raw-pointer-object src/session_ends.cpp:36:14 | in_
 
+# In the unit parameter_loans a body gets a Ref, a RefMut, a View or a ViewMut as a
+# parameter, and no read is stale.  A read comes before the walk that writes the run or
+# before the helper that renews the object, also through a copy of the Ref and through a
+# moved RefMut.  A View comes after the change, names a different run or a different
+# object, or names the run that the body gave the parameter later.  A store through the
+# Ref after a move builds the object again.
+compile parameter_loans src/parameter_loans.cpp
+flag parameter_loans -freflection
+exit parameter_loans pass
+
 # The unit cures holds each form that a note of the kinds stale-borrow, stored-borrow,
 # sibling-borrow and two-names tells a person to write.  A comment before each form
 # quotes its note.  A form that gets a finding makes the note wrong.

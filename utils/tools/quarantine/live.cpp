@@ -82,6 +82,21 @@
 //     constant indices name two objects, and an index that the unit does not know
 //     matches each of them (fail closed).
 //
+// Loans of a parameter
+//     A parameter of a borrow class, as a Ref or a ViewMut, names an object of the
+//     caller that has no name in the body.  A value that the body copies or derives
+//     from the parameter holds a loan of that object, at the place behind the
+//     parameter (loans_of_name).  So two references out of one ViewMut name one run,
+//     and a copy of a Ref names the object of the Ref.
+//     The name of the parameter itself holds no loan, as the name of a parameter by a
+//     reference holds none.  So a store through a Ref after a move builds the object
+//     again, and it is no use of the moved object.
+//     After the body gives the parameter a different borrow, a value of the name holds
+//     only the loans of that store.  A path that does so counts for the joined path
+//     too (fail open).  A borrow class that states no target, as a ViewCursor, gives
+//     no loan (fail open).  The unit parameter_loans of the control
+//     control-live-borrows pins the correct forms.
+//
 // Ends
 //     These events end a loan:
 //       the end of the scope of its root
@@ -586,11 +601,11 @@
 //     gives the objects of its own two parameters to such a callee has the fact too.
 //     A call that gives an owner and a borrow of an element of it is a use of a stale
 //     borrow at the call (the ends beside a borrow), with no fact.
-//     Limits: a callee with no body in the unit gives no fact (fail open).  A caller that
-//     takes a Ref by value has no loan of its object, so one such Ref in the holders of
-//     the two parameters is no finding (fail open).  A body that compares the two
-//     addresses first still has the fact, so a call with one object is a finding,
-//     although it does nothing (fail closed).
+//     A caller that takes a Ref by value has a loan of its object (the loans of a
+//     parameter), so one such Ref that gives both objects is a finding too.
+//     Limits: a callee with no body in the unit gives no fact (fail open).  A body that
+//     compares the two addresses first still has the fact, so a call with one object is
+//     a finding, although it does nothing (fail closed).
 //     The units owners of the plant plant-two-names and of the control
 //     control-two-names pin these forms.
 //
@@ -1528,6 +1543,7 @@ struct FlowState {
     std::set<int> taken_out;  // the places whose owner each path moved to a local
     std::map<int, int> moved_from;  // the head of the history of each place that a path can leave moved from
     std::set<int> built;  // the places that the path stores whole after their last event
+    std::set<int> replaced;  // the parameters that a path gave a different borrow (the loans of a parameter)
     bool is_reachable = true;
 };
 
@@ -2231,8 +2247,44 @@ private:
         if (dereferences != 0) {
             return {};
         }
-        auto found = state_.loans.find(static_cast<int>(DECL_UID(places_.root_decl(place))));
-        return found != state_.loans.end() ? found->second : std::vector<int>{};
+        return loans_of_name(places_.root_decl(place));
+    }
+
+    // The loans of a value that the body takes from the name DECL (the loans of a
+    // parameter).
+    std::vector<int> loans_of_name(tree decl) {
+        int const id = static_cast<int>(DECL_UID(decl));
+        auto const known = state_.loans.find(id);
+        if (known != state_.loans.end()) {
+            return known->second;
+        }
+        tree const type = TREE_TYPE(decl);
+        tree const target =
+            TREE_CODE(decl) == PARM_DECL && state_.replaced.count(id) == 0 ? borrow_target(type) : NULL_TREE;
+        if (target == NULL_TREE) {
+            return {};
+        }
+        const BorrowRoute& route = borrow_route(type, target);
+        Loan loan;
+        loan.place = places_.dereference(places_.root(decl));
+        loan.named = loan.place;
+        loan.source = LoanSource::call;
+        loan.is_unique = !CP_TYPE_CONST_P(target);
+        loan.is_erased = route.is_erased;
+        loan.is_class_borrow = true;
+        loan.route = route.route;
+        loan.direct = route.direct;
+        loan.targets = route.targets;
+        loan.types = types_named_by(type);
+        return {add_loan(std::move(loan))};
+    }
+
+    // The body gives the parameter of ID a different borrow, so a value of the name
+    // holds only what the store gave it.
+    void note_replaced(int id) {
+        if (parameters_.count(id) != 0) {
+            state_.replaced.insert(id);
+        }
     }
 
     // The loans of the object at the address NODE.
@@ -2316,8 +2368,7 @@ private:
                 if (DECL_HAS_VALUE_EXPR_P(node)) {
                     return loans_of_value(DECL_VALUE_EXPR(node));
                 }
-                auto known = state_.loans.find(static_cast<int>(DECL_UID(node)));
-                std::vector<int> found = known != state_.loans.end() ? known->second : std::vector<int>{};
+                std::vector<int> found = loans_of_name(node);
                 // A reference as a value is the address of its object.
                 if (TREE_CODE(TREE_TYPE(node)) == REFERENCE_TYPE) {
                     int const place = place_of_pointee(node);
@@ -2977,6 +3028,7 @@ private:
             }
         }
         std::vector<int> loans = loans_of_value(value);
+        note_replaced(id);
         if (!loans.empty()) {
             state_.loans.emplace(id, std::move(loans));
         }
@@ -4799,6 +4851,7 @@ private:
         for (int place : object.places) {
             if (places_.depth(place) == 0) {
                 state_.loans.erase(root_id(place));
+                note_replaced(root_id(place));
             }
         }
     }
@@ -5391,6 +5444,7 @@ private:
                 }
             }
         }
+        into.replaced.insert(other.replaced.begin(), other.replaced.end());
         keep_common(into.moved, other.moved);
         keep_common(into.taken_out, other.taken_out);
         // An object that one path leaves moved from stays moved from: the joined
@@ -7070,26 +7124,7 @@ private:
         add_parameters_of(argument.node, parameters);
         for (int place : parameters) {
             note_taking(place, taking_of_parameter(facts.callee, index, argument.held));
-            end_object_behind(facts, argument, index, place);
         }
-    }
-
-    // The borrow at PLACE is a parameter that names one object of the caller, as a
-    // Ref or a RefMut, and the call takes it by value.  The object has no name in the
-    // body, so ARGUMENT holds no loan of it.  Each loan that the body took through the
-    // borrow ends when a body that the call reaches ends a class of the loan.  A View
-    // through a local that copies the borrow names a different place, so it stays
-    // (fail open).
-    void end_object_behind(const CallFacts& facts, const Argument& argument, std::size_t index, int place) {
-        if (!state_.is_reachable || !names_one_object(places_.type(place))) {
-            return;
-        }
-        int const object = places_.dereference(place);
-        End end = make_end(EndKind::call, object);
-        end.callee = facts.callee;
-        end.taking = taking_of_parameter(facts.callee, index, argument.held);
-        end.is_body_only = true;
-        end_other_loans(argument, object, end);
     }
 
     // A call that consumes an owner runs a closure that holds a loan of the owner.
@@ -7601,6 +7636,7 @@ private:
         int const id = root_id(place);
         if (places_.depth(place) == 0 && facts.is_copy) {
             state_.loans.erase(id);
+            note_replaced(id);
         }
         if (!arguments[1].loans.empty()) {
             add_indices(state_.loans[id], arguments[1].loans);

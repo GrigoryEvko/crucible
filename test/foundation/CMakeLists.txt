@@ -5970,6 +5970,27 @@ foundation_neg_compile_test(neg_core_view_past_a_helper_of_a_ref_by_value
 foundation_neg_compile_test(neg_core_view_past_a_helper_of_a_ref_mut_by_value
   "neg_core_view_past_a_helper_of_a_ref_mut_by_value\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of \\*items in old"
   "after a call of .*replace_items with \\*items")
+# Each value that a body takes from a parameter of a borrow class names the object or
+# the run of that parameter.  So two references out of one ViewMut, a copy of a Ref, a
+# moved RefMut and a handle with a Ref all name one place.
+foundation_neg_compile_test(neg_core_view_past_a_walk_of_its_run
+  "neg_core_view_past_a_walk_of_its_run\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of \\*run in old"
+  "after an assignment of \\*run")
+foundation_neg_compile_test(neg_core_view_past_a_writer_of_its_element
+  "neg_core_view_past_a_writer_of_its_element\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of \\*run in old"
+  "after an assignment of \\*run")
+foundation_neg_compile_test(neg_core_view_of_a_copied_ref_past_a_helper
+  "neg_core_view_of_a_copied_ref_past_a_helper\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of \\*items in old"
+  "after a call of .*renew_items with \\*items")
+foundation_neg_compile_test(neg_core_view_of_a_moved_ref_mut_past_a_helper
+  "neg_core_view_of_a_moved_ref_mut_past_a_helper\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of \\*items in old"
+  "after a call of .*renew_items with \\*items")
+foundation_neg_compile_test(neg_core_view_past_a_door_of_a_handle
+  "neg_core_view_past_a_door_of_a_handle\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of \\*rows in old"
+  "after a call of .*Handle::drop_rows with \\*rows")
+foundation_neg_compile_test(neg_core_one_ref_gives_a_writer_and_a_reader
+  "neg_core_one_ref_gives_a_writer_and_a_reader\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of \\*items in an argument of the call"
+  "after a call of .*write_then_read with \\*items")
 # A call that stores a borrow of one argument into its object or into a
 # different argument gives that object a loan, so stale-borrow ends the borrow
 # at the end of the borrowed object.
