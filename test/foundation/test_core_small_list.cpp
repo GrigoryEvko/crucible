@@ -283,7 +283,7 @@ constexpr ::foundation::core::TextView kLentChange{
 // captures a writer of the list, so the body reaches it through a static.
 // The death runs in a child, which makes its own list.
 [[nodiscard]] SmallList<std::uint64_t, 4>& static_list() noexcept {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[list]: an oracle of the order of an owner: its element reaches it through a static")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[list](loan-key-static): an oracle of the order of an owner: its element reaches it through a static")
     static SmallList<std::uint64_t, 4> list = list_of_two();
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return list;

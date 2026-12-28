@@ -109,7 +109,7 @@ int main() {
     // The ledger entry reproduces: the address escapes through an object of
     // static storage duration, which the body does not capture.  It is never
     // used after the door returns.
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[main-attack-carries-view-out]: an attack carries a view out of its door in a std type or a raw address")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[main-attack-carries-view-out](stored-borrow): an attack carries a view out of its door in a std type or a raw address")
     static void const* leaked = nullptr;
     auto back = fp::with_read_view(std::move(source), [](auto const& view) noexcept { leaked = &view; });
     expect(leaked != nullptr,

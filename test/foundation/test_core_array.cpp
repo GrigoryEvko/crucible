@@ -516,7 +516,7 @@ private:
     std::size_t place_ = kIdentities;
 };
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[order-owner-element]: an oracle of the order of an owner: its element reaches it through a static")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[order-owner-element](loan-key-static): an oracle of the order of an owner: its element reaches it through a static")
 constinit FixedArray<Watched, 3> watched_array{};
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 

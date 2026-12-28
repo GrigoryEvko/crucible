@@ -196,7 +196,7 @@ void test_spend_of_a_spent_hole(::fixy::TestRunnerCtx const& test) {
         CountedHole hole = mint_hole<sizeof(Counted), alignof(Counted)>(::foundation::effects::testing::test().alloc);
         std::size_t const gives = heap_gives();
         consume_two_times(hole);
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[second-spend-moved]: a second spend of a moved-from Hole gives nothing")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[second-spend-moved](moved-use): a second spend of a moved-from Hole gives nothing")
         std::move(hole).consume();
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         CRUCIBLE_FATAL_INVARIANT(heap_gives() == gives + 1);
@@ -207,7 +207,7 @@ void test_spend_of_a_spent_hole(::fixy::TestRunnerCtx const& test) {
             CountedHole hole =
                 mint_hole<sizeof(Counted), alignof(Counted)>(::foundation::effects::testing::test().alloc);
             build_in_spent_hole(hole);
-            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[spend-moved-aborts]: a second spend of a moved-from Hole aborts")
+            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[spend-moved-aborts](moved-use): a second spend of a moved-from Hole aborts")
             std::move(hole).consume();
             CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         },

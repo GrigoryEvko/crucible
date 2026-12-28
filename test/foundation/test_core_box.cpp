@@ -185,7 +185,7 @@ void test_self_move_assignment_keeps_the_object() {
         Box<CountedObject> held = mint_box<CountedObject>(alloc, 7);
         move_into(held, held);
         CRUCIBLE_FATAL_INVARIANT(live_objects == 1);
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[move-object-itself]: a move of an object into itself through two names keeps the object")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[move-object-itself](moved-use): a move of an object into itself through two names keeps the object")
         CRUCIBLE_FATAL_INVARIANT(held->label() == 7);
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     }
@@ -273,7 +273,7 @@ void test_borrow_of_moved_from_aborts(::fixy::TestRunnerCtx const& test) {
         Box<int> source = mint_box<int>(::foundation::effects::testing::test().alloc, 2);
         Box<int> const& fixed_source = source;
         Box<int> const target{std::move(source)};
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[consume-borrow-moved]: consume() and a borrow of a moved-from Box abort")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[consume-borrow-moved](moved-use): consume() and a borrow of a moved-from Box abort")
         keep_read(::foundation::core::with_view(fixed_source, [](int const& object) noexcept { return object; }));
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     });
@@ -281,7 +281,7 @@ void test_borrow_of_moved_from_aborts(::fixy::TestRunnerCtx const& test) {
         Box<int> source = mint_box<int>(::foundation::effects::testing::test().alloc, 2);
         Box<int> const& fixed_source = source;
         Box<int> const target{std::move(source)};
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[borrow-moved-aborts]: consume() and a borrow of a moved-from Box abort")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[borrow-moved-aborts](moved-use): consume() and a borrow of a moved-from Box abort")
         keep_read(*fixed_source);
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     });

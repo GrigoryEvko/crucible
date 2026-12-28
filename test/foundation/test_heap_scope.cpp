@@ -162,7 +162,7 @@ void old_name_of_a_block_ends_the_process(TestRunnerCtx const& test) {
             static_cast<void>(
                 heap::mint_heap_scope(::foundation::effects::testing::test().alloc, [](auto& scope) noexcept -> int {
                     auto block = scope.template allocate<alloc::SizeClass::constant<4>()>();
-                    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[parameters-get-block]: two parameters get one block, so a release ends the process")
+                    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[parameters-get-block](two-names): two parameters get one block, so a release ends the process")
                     release_twice(scope, block, block);
                     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
                 }));
@@ -174,7 +174,7 @@ void old_name_of_a_block_ends_the_process(TestRunnerCtx const& test) {
             static_cast<void>(
                 heap::mint_heap_scope(::foundation::effects::testing::test().alloc, [](auto& scope) noexcept -> int {
                     auto block = scope.template allocate<alloc::SizeClass::constant<4>()>();
-                    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[old-name-block-ends-process]: two parameters get one block, so a release ends the process")
+                    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[old-name-block-ends-process](two-names): two parameters get one block, so a release ends the process")
                     release_the_old_name(scope, block, block);
                     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
                 }));
@@ -187,7 +187,7 @@ void old_name_of_a_block_ends_the_process(TestRunnerCtx const& test) {
                 void>(heap::mint_heap_scope(::foundation::effects::testing::test().alloc, [](auto& scope) noexcept -> int {
                 auto block = scope.template allocate<alloc::SizeClass::constant<4>()>();
                 auto target = scope.template allocate<alloc::SizeClass::constant<4>()>();
-                CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[heap-scope-parameters-get-block]: two parameters get one block, so a release ends the process")
+                CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[heap-scope-parameters-get-block](two-names): two parameters get one block, so a release ends the process")
                 release_the_old_name_after_an_assignment(scope, block, block, target);
                 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
             }));

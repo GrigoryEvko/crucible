@@ -218,7 +218,7 @@ void test_owning_assignment() {
         target = static_cast<Option<CountedOwner>&&>(source);
         CRUCIBLE_FATAL_INVARIANT(live_owners == 1 && source.is_none() && handle_of(target) == 22);
         move_into(target, target);
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[owning-assignment]: a move of an object into itself through two names keeps the object")
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[owning-assignment](moved-use): a move of an object into itself through two names keeps the object")
         CRUCIBLE_FATAL_INVARIANT(live_owners == 1 && handle_of(target) == 22);
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         Option<CountedOwner> empty{};
@@ -491,7 +491,7 @@ void test_forged_tag_by_memcpy() {
     }
     Option<std::uint64_t> forged{};
     ForgedWords const words{};
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[copy-bytes-writes]: a copy of bytes writes a tag that names no alternative of an Option")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[copy-bytes-writes](forged-tag): a copy of bytes writes a tag that names no alternative of an Option")
     __builtin_memcpy(static_cast<void*>(&forged), &words, sizeof(words));
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     expect_dies(test_context(), [&forged] noexcept { static_cast<void>(forged.is_some()); }, kForgedTag);
@@ -504,7 +504,7 @@ void test_forged_tag_by_union_member() {
         CRUCIBLE_FATAL_INVARIANT(real.is_some());
         return;
     }
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[union-member-reads]: a union member reads the bytes of a different member as an Option")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[union-member-reads](forged-tag): a union member reads the bytes of a different member as an Option")
     union Punned {
         ForgedWords words;
         Option<std::uint64_t> option;
@@ -532,7 +532,7 @@ void test_forged_result_tag_by_memcpy() {
     }
     Word forged{std::uint64_t{1}};
     ForgedWords const words{};
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forged-result-tag-memcpy]: a copy of bytes writes a tag that names no alternative of a Result")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forged-result-tag-memcpy](forged-tag): a copy of bytes writes a tag that names no alternative of a Result")
     __builtin_memcpy(static_cast<void*>(&forged), &words, sizeof(words));
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     expect_dies(test_context(), [&forged] noexcept { static_cast<void>(forged.is_ok()); }, kForgedTag);
@@ -591,14 +591,14 @@ void replace_result(BoxedResult& target) noexcept { target = BoxedResult{::found
 // sum, so an arm of a death reaches its sum through a static.  Each death runs
 // in a child, which makes its own sum, and the parent makes none.
 [[nodiscard]] Option<Handle>& static_handle() noexcept {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[static-handle]: an oracle of the order of an owner: its element reaches it through a static")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[static-handle](loan-key-static): an oracle of the order of an owner: its element reaches it through a static")
     static Option<Handle> held = Option<Handle>::some(Handle{71});
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return held;
 }
 
 [[nodiscard]] BoxedResult& static_result() noexcept {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[static-result]: an oracle of the order of an owner: its element reaches it through a static")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[static-result](loan-key-static): an oracle of the order of an owner: its element reaches it through a static")
     static BoxedResult held = box_handle(75);
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return held;
@@ -819,7 +819,7 @@ private:
 }
 
 ReachedResult& reached_result() noexcept {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[reached-result]: an oracle of the order of an owner: its element reaches it through a static")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[reached-result](loan-key-static): an oracle of the order of an owner: its element reaches it through a static")
     static ReachedResult held{err(Refusal::full)};
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return held;
@@ -1474,7 +1474,7 @@ void test_expect_none() {
 // consumer took.  The rule must-consume refuses each such end at compile time,
 // and the drop door refuses a class that holds such a sum, so only this region
 // reaches the run-time end.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[ends-linear-sum]: the test ends a linear sum that no consumer took")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[ends-linear-sum](option-unconsumed): the test ends a linear sum that no consumer took")
 // A full Option of a linear payload.
 void end_full_linear_option() noexcept {
     Option<CountedToken> const held = Option<CountedToken>::some(CountedToken{82});
