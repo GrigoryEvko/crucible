@@ -25,6 +25,7 @@ tell the name.
     model ...       the model itself holds the number
     silent ...      a change with no event: a register() of abc, a new name of a class or
                     of a function, and the end of the entries of a memo
+    memo ...        the program fills a memo with a bound that the forward calls
 
 Usage:
     python test_late_writes.py [CASE ...]
@@ -584,6 +585,15 @@ CASES: dict[str, Case] = {
         MANY_FUNCTIONS + DEEP, "None", "setattr(read, '__na' + 'me__', 'x')", "Deep()"),
     "silent name of one of too many functions": Case(
         MANY_FUNCTIONS.replace("1000", "4200") + DEEP, "None", "setattr(read, '__na' + 'me__', 'x')", "Deep()", has_plan=False),
+    "memo that is full": Case(
+        "@functools.lru_cache(maxsize=2)\ndef recall(_key):\n    return config.scale\nrecall(0), recall(1)", "recall(0)",
+        "setattr(config, LATE, 5.0), recall(1), recall(2)", has_plan=False),
+    "memo that gets full": Case(
+        "@functools.lru_cache(maxsize=2)\ndef recall(_key):\n    return config.scale\nrecall(0)", "recall(0)",
+        "recall(1), setattr(config, LATE, 5.0), recall(2)"),
+    "memo of one entry": Case(
+        "@functools.lru_cache(maxsize=1)\ndef recall(_key):\n    return config.scale\nrecall(0)", "recall(0)",
+        "setattr(config, LATE, 5.0), recall(1)"),
     "silent end of a memo with no bound": Case(
         "@functools.cache\ndef recall(_key):\n    return config.scale\nrecall(0)\nconfig.scale = 5.0", "recall(0)",
         "recall.cache_clear()"),
@@ -945,6 +955,18 @@ def judge_handler_with_no_code() -> list[str]:
         signal.signal(signal.SIGUSR2, before)
 
 
+def judge_two_keys() -> list[str]:
+    """Let the forward give a memo of one entry two keys, which pushes one out at each call, and look at the refusal."""
+    space = make_space(Case("@functools.lru_cache(maxsize=1)\ndef recall(key): return key + 1.0", "recall(0) * recall(1)", "None"))
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(space["model"])
+        for _ in range(CALLS_BEFORE):
+            space["model"](torch.rand(4, WIDTH))
+            ctx.flush()
+        refusal, stale = str(ctx.replay_refusal), ctx.replay_outcomes[ReplayOutcome.STALE]
+    return [] if "a memo that is full" in refusal and not stale else [f"{stale} calls find another state: {refusal}"]
+
+
 def judge_unread_memo() -> list[str]:
     """Let the program fill a memo that the forward names and does not call, and look that the plan stays."""
     space = make_space(Case("@functools.lru_cache(maxsize=None)\ndef recall(key): return [key]",
@@ -999,6 +1021,7 @@ def main(names: list[str]) -> int:
                                           "error of the program in a step": judge_late_errors,
                                           "code with no path": judge_no_path,
                                           "handler with no code": judge_handler_with_no_code,
+                                          "two keys of a memo with one entry": judge_two_keys,
                                           "list that nobody reads": judge_unread_list,
                                           "memo that nobody calls": judge_unread_memo}, names)
 

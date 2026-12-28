@@ -174,6 +174,10 @@
 //     property(operator.attrgetter("rates")).
 //   - The text, the module and the annotations of a function or of a class, and
 //     what inspect gives of a function or of a frame.
+//   - The order of the entries of a memo of functools.lru_cache.  A replay makes no
+//     hit, so the entry of the forward gets old there.  A full memo gives no plan.
+//     But a program that fills a memo and pushes an entry out between two calls can
+//     push out another one than with an eager forward.
 //   - A list that only code of torch reads, such as nn.Upsample(size=[16]).size.
 //
 //   No follow finds this, because the bits of the result are equal:

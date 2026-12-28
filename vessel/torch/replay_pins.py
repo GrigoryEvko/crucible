@@ -405,16 +405,24 @@ class HeldList(NamedTuple):
 
 
 class HeldMemo(NamedTuple):
-    """A memo of functools.lru_cache that the walk reached, its place, and its counts of hits and misses before the
-    forward."""
+    """A memo of functools.lru_cache that the walk reached, its place, and its counts of hits, misses and entries before
+    the forward."""
 
     value: Any
     place: str
-    counts: tuple[int, int]
+    counts: tuple[int, int, int]
 
     def has_calls(self) -> bool:
         """True when something called the memo since the walk, also code of C with no event."""
-        return self.value.cache_info()[:2] != self.counts
+        return self.value.cache_info()[:2] != self.counts[:2]
+
+    def is_full(self) -> bool:
+        """True when the next new key pushes the oldest of some entries out.  A replay makes no hit, so it does not keep
+        the entry of the forward fresh.  One entry alone goes with each forward, but not when the forward gives the memo
+        two keys and pushes an entry out itself."""
+        _, misses, bound, count = self.value.cache_info()
+        has_pushed = misses - self.counts[1] > count - self.counts[2]
+        return bool(bound) and count >= bound and (bound > 1 or has_pushed)
 
 
 class Written(NamedTuple):
@@ -1101,6 +1109,12 @@ def _lists_in(value: Any) -> tuple[tuple[list[Any], tuple[Any, ...]], ...] | Non
         if not _PLAIN_CONSTANTS.issuperset(map(type, items)):
             pending.extend(items)
     return tuple(parts)
+
+
+def _counts_of(memo: Any) -> tuple[int, int, int]:
+    """The hits, the misses and the entries of a memo."""
+    hits, misses, _, count = memo.cache_info()
+    return hits, misses, count
 
 
 def _results_of(memo: Any) -> tuple[dict[Any, Any], list[Any]] | None:
@@ -2219,7 +2233,7 @@ class _PinWalk:
                 self._follow(part, reader, place)
         elif isinstance(value, functools._lru_cache_wrapper):
             self._follow(value.__wrapped__, reader, place)
-            self.memos.setdefault(id(value), HeldMemo(value, place, value.cache_info()[:2]))
+            self.memos.setdefault(id(value), HeldMemo(value, place, _counts_of(value)))
         elif isinstance(value, types.BuiltinFunctionType) and isinstance(value.__self__, _CONTAINERS):
             # A stored method of a dict, such as vars(config).get, reads each key of it.
             self._follow(value.__self__, reader, place)
@@ -2852,7 +2866,12 @@ class ReplayPins:
                            f"and each replay would compare them")
         # A hit runs no code, so a result can be older than each watched value.  Each new entry and cache_clear() write
         # the dict of the memo, and a hit does not.
-        found = [(memo.place, _results_of(memo.value)) for memo in self.held_memos if memo.has_calls()]
+        called = [memo for memo in self.held_memos if memo.has_calls()]
+        full = next((memo.place for memo in called if memo.is_full()), None)
+        if full is not None:
+            return Refusal(f"the forward reads {full}, a memo that is full, and a replay does not keep its entry there, "
+                           f"so give the memo a larger maxsize")
+        found = [(memo.place, _results_of(memo.value)) for memo in called]
         for place, parts in found:
             if parts is None or any(_lists_in(result) != () for result in parts[1]):
                 return Refusal(f"the forward reads {place}, a memo with a result that can change or with more than "
