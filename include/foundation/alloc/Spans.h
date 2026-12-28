@@ -1121,6 +1121,16 @@ private:
         units_.clear_(AddressWord{std::uint64_t{held->first_}}, record);
         return ::foundation::linear::call_lent(end, held->reservation_);
     }
+    // Runs body with the reservation of the span of a record that the caller holds, and puts the
+    // reservation back into the record.
+    template <class Body>
+    void with_reservation_(SpanBuilt record, Body const& body) noexcept {
+        auto held = records_.view().at(record);
+        ::foundation::os::Reservation span =
+            held->reservation_.take().expect("the record of a mapped span holds its reservation");
+        body(span);
+        held->reservation_.fill(static_cast<::foundation::os::Reservation&&>(span));
+    }
     // The push of a give and of a refused unmap, with no count.
     void return_to_stack_(SpanBuilt record, SpanStack stack) noexcept;
     // The record of an unmapped span onto the stack of free records.

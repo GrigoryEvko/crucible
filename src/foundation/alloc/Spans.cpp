@@ -951,22 +951,17 @@ PurgeProgress SpanSource::pop_parts_(PurgeParts& parts) noexcept {
 }
 
 void SpanSource::give_parts_back_(PurgeParts const& parts, PurgeCensus& census) noexcept {
-    os::DecommitOwners owners{};
     os::DecommitRanges ranges{};
     for (PurgePart const& part : parts) {
-        os::Reservation range = records_.view()
-                                    .at(part.record)
-                                    ->reservation_.take()
-                                    .expect("the record of a mapped span holds its reservation");
-        static_cast<void>(
-            ranges.append(committed_part(range, part.kept, part.bytes)).expect("one call takes the parts of a step"));
-        static_cast<void>(owners.append(std::move(range)).expect("one call takes the parts of a step"));
+        with_reservation_(part.record, [&ranges, &part](os::Reservation& span) noexcept {
+            static_cast<void>(ranges.append(committed_part(span, part.kept, part.bytes))
+                                  .expect("one call takes the parts of a step"));
+        });
     }
-    os::DecommitRangeSet const refused = os::decommit_each(owners, ranges);
-    for (std::size_t rank = parts.size(); rank-- > 0;) {
-        SpanBuilt const record = parts.get(rank).expect("a rank below the size holds a part")->record;
-        records_.view().at(record)->reservation_.fill(owners.take_last().expect("each part has its reservation"));
-    }
+    auto owners = [this, &parts](std::size_t rank, os::DecommitUse const& use) noexcept {
+        with_reservation_(parts.get(rank).expect("each range has its part")->record, use);
+    };
+    os::DecommitRangeSet const refused = os::decommit_each(ranges, os::DecommitOwners{owners});
     std::size_t rank = 0;
     for (PurgePart const& part : parts) {
         settle_part_(part, refused.test(core::Index<os::kMaxDecommitRanges>::mask(rank)), census);
@@ -1134,11 +1129,11 @@ bool SpanSource::try_unmap_span_(SpanBuilt record) noexcept {
 void SpanSource::keep_span_(SpanBuilt record) noexcept {
     auto kept = records_.view().at(record);
     core::ByteCount const mapped = kept->mapped_bytes_;
-    os::Reservation range = kept->reservation_.take().expect("the record of a mapped span holds its reservation");
-    bool const is_returned =
-        range.decommit(committed_part(range, core::ByteCount{std::size_t{0}}, mapped), os::PurgeKind::dont_need)
-            .is_ok();
-    kept->reservation_.fill(std::move(range));
+    bool is_returned = false;
+    with_reservation_(record, [mapped, &is_returned](os::Reservation& span) noexcept {
+        os::CommittedRange const whole = committed_part(span, core::ByteCount{std::size_t{0}}, mapped);
+        is_returned = span.decommit(whole, os::PurgeKind::dont_need).is_ok();
+    });
     kept->purged_bytes_ = is_returned ? mapped : core::ByteCount{std::size_t{0}};
     hold_kept_(record);
 }
@@ -1195,10 +1190,9 @@ core::Option<SpanSource::FreeSpan> SpanSource::pop_kept_(core::ByteCount wanted)
 
 void SpanSource::bind_range_(SpanBuilt record, os::Placement const& placement) noexcept {
     if (placement.kind() == os::PlacementKind::unknown) return;
-    auto held = records_.view().at(record);
-    os::Reservation range = held->reservation_.take().expect("the record of a mapped span holds its reservation");
-    static_cast<void>(range.bind(range.whole(), placement));
-    held->reservation_.fill(std::move(range));
+    with_reservation_(record, [&placement](os::Reservation& span) noexcept {
+        static_cast<void>(span.bind(span.whole(), placement));
+    });
 }
 
 core::ByteCount SpanSource::held_bytes_of_(SpanBuilt record) const noexcept {

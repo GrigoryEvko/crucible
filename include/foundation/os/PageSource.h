@@ -62,9 +62,9 @@
 //                          one process_madvise of the own process, which
 //                          passes MADV_DONTNEED_LOCKED.  That advice takes a
 //                          range with a lock and one with none
-//   decommit_each(owners, ranges)
-//                          the same call for one range of each of some
-//                          reservations
+//   decommit_each(ranges, owners)
+//                          the same call for ranges of more than one
+//                          reservation
 //   bind(range, placement) mbind with MPOL_PREFERRED for one node or
 //                          MPOL_INTERLEAVE for a set of nodes
 //   advise_huge(range)     MADV_HUGEPAGE
@@ -218,6 +218,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/core/AllocTag.h>
 #include <foundation/core/BitSet.h>
+#include <foundation/core/CallRef.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
 #include <foundation/core/Id.h>
@@ -298,10 +299,12 @@ enum class ReserveAlignment : std::uint8_t {
 // The period of the places of spans: 16 places, one for each huge page.
 inline constexpr ByteCount kSpanPlacePeriod{16 * core::kHugePageBytes.raw()};
 
-// The access that each page of a reservation has: none for sure, as reserve
-// gives, or reads and writes, as reserve_read_write and commit_once give.
+// What a reservation knows about the access of its pages.
 enum class ReserveAccess : std::uint8_t {
+    // The map gave no access.  A commit can have opened some parts since then, and the
+    // reservation does not know which ones, so each commit asks the kernel.
     none,
+    // Each page has read and write access, as reserve_read_write and commit_once give.
     read_write,
 };
 
@@ -496,6 +499,7 @@ namespace detail {
 // The one builder of a reservation over a map.  src/foundation/os/PageSource.cpp
 // defines it, so only the door makes a reservation.
 struct PageSourceDoor;
+struct WholeCommitDoor;
 
 }  // namespace detail
 
@@ -873,6 +877,7 @@ public:
 
 private:
     friend struct detail::PageSourceDoor;
+    friend struct detail::WholeCommitDoor;
 
     // The reservation of a map with no edge.  The door writes an edge that stayed after it.
     Reservation(std::uint8_t* first, std::size_t bytes, std::size_t page_bytes, ReserveAlignment alignment,
@@ -919,19 +924,41 @@ private:
     std::uint8_t padding_ = 0;
 };
 
-// The reservations of the ranges of one decommit_each.
-using DecommitOwners = core::FixedList<Reservation, kMaxDecommitRanges>;
+// The reservations of the ranges of one decommit_each, which the caller keeps.  owners(place, use)
+// calls use with the reservation of the range at the place of the list.
+using DecommitUse = core::CallRef<void(Reservation&) noexcept>;
+using DecommitOwners = core::CallRef<void(std::size_t, DecommitUse const&) noexcept>;
 
-// The decommit_all for one range of each of some reservations: the range at a place of the
-// list is one of the reservation at the same place of owners.  Lists of different lengths
-// end the process.  Complexity: as decommit_all.
-[[nodiscard]] DecommitRangeSet decommit_each(DecommitOwners& owners, DecommitRanges const& ranges) noexcept;
+// The decommit_all for ranges of more than one reservation.  The door compares each range with
+// its own reservation, as each door of a reservation does.  It asks for each reservation one time
+// before the call, and one time more for a range that the call did not give back.
+// decommit_all is this door with one reservation.  Complexity: as decommit_all.
+[[nodiscard]] DecommitRangeSet decommit_each(DecommitRanges const& ranges, DecommitOwners const& owners) noexcept;
+
+inline DecommitRangeSet Reservation::decommit_all(DecommitRanges const& ranges) noexcept {
+    auto owner = [this](std::size_t /*place*/, DecommitUse const& use) noexcept { use(*this); };
+    return decommit_each(ranges, DecommitOwners{owner});
+}
+
+namespace detail {
+
+// The writer of the access of a reservation after its map.  Only commit_once calls it.
+struct WholeCommitDoor final {
+    static void note(Reservation& reservation) noexcept { reservation.access_ = ReserveAccess::read_write; }
+};
+
+}  // namespace detail
 
 // Gives the whole range read and write access, and gives the reservation back with that
 // fact, so each later commit issues no call.  The reservation comes by value, so no other
 // thread commits a part of it in that time.  A refusal of the kernel ends the reservation.
 // A range that the reservation made before stays one of it.  Complexity: one call.
-[[nodiscard]] core::Result<Reservation, Errno> commit_once(Reservation reservation) noexcept;
+[[nodiscard]] inline core::Result<Reservation, Errno> commit_once(Reservation reservation) noexcept {
+    CRUCIBLE_TRY(committed, reservation.commit(reservation.whole()));
+    static_cast<void>(committed);
+    detail::WholeCommitDoor::note(reservation);
+    return reservation;
+}
 
 // Reserves bytes of address space at the alignment (the reservation).
 [[nodiscard]] core::Result<Reservation, Errno> reserve(ByteCount bytes, ReserveAlignment alignment) noexcept;

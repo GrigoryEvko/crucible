@@ -1053,8 +1053,8 @@ void test_decommit_all_goes_on_after_a_stop(::fixy::TestRunnerCtx const& test) {
 }
 
 // A reservation of some pages that is committed whole, with each page written.
-[[nodiscard]] os::Reservation written_reservation(std::size_t place) noexcept {
-    ByteCount const bytes{(8 + place) * host_page_bytes()};
+[[nodiscard]] os::Reservation written_reservation() noexcept {
+    ByteCount const bytes{8 * host_page_bytes()};
     os::Reservation written =
         os::commit_once(reserve_or_end(bytes, os::ReserveAlignment::page)).expect("the host commits some pages");
     write_each_page(written.bytes_of(commit_whole(written)), kWritten);
@@ -1067,7 +1067,7 @@ void test_whole_commit_is_the_last_one(::fixy::TestRunnerCtx const& test) {
     auto const body = [test]() noexcept {
         ByteCount const part{3 * host_page_bytes()};
         std::uint32_t const bytes = ::fixy::narrow<std::uint32_t>(part.raw()).expect("three pages fit a word");
-        os::Reservation reservation = written_reservation(0);
+        os::Reservation reservation = written_reservation();
         if (!::crucible::test::end_process_at({.call = ::crucible::test::FilteredSyscall::mprotect,
                                                .argument = ::crucible::test::CallArgument::second,
                                                .value = bytes})) {
@@ -1091,30 +1091,38 @@ void test_decommit_each_takes_one_call(::fixy::TestRunnerCtx const& test) {
     auto const body = [test]() noexcept {
         constexpr std::size_t kOwners = 3;
         std::size_t const page = host_page_bytes();
-        os::DecommitOwners owners{};
+        os::Reservation first = written_reservation();
+        os::Reservation second = written_reservation();
+        os::Reservation third = written_reservation();
+        auto owners = [&first, &second, &third](std::size_t place, os::DecommitUse const& use) noexcept {
+            use(place == 0 ? first : place == 1 ? second : third);
+        };
         os::DecommitRanges ranges{};
         for (std::size_t place = 0; place < kOwners; ++place) {
-            os::Reservation owner = written_reservation(place);
-            os::CommittedRange const whole = commit_whole(owner);
-            static_cast<void>(
-                ranges
-                    .append(owner.part_of(whole, start_at((place + 1) * page), ByteCount{2 * page}).expect("two pages"))
-                    .expect("the list has room for each range"));
-            static_cast<void>(owners.append(std::move(owner)).expect("the list has room for each reservation"));
+            auto add = [&ranges, place, page](os::Reservation& owner) noexcept {
+                static_cast<void>(
+                    ranges
+                        .append(owner.part_of(commit_whole(owner), start_at((place + 1) * page), ByteCount{2 * page})
+                                    .expect("two pages"))
+                        .expect("the list has room for each range"));
+            };
+            owners(place, os::DecommitUse{add});
         }
         if (!::crucible::test::end_process_at(one_range_call())) return false;
-        CRUCIBLE_TEST_ASSERT(test, os::decommit_each(owners, ranges).is_empty());
-        for (std::size_t place = kOwners; place-- > 0;) {
-            os::Reservation owner = owners.take_last().expect("the list holds each reservation");
+        CRUCIBLE_TEST_ASSERT(test, os::decommit_each(ranges, os::DecommitOwners{owners}).is_empty());
+        for (std::size_t place = 0; place < kOwners; ++place) {
             os::CommittedRange const given = *ranges.get(place).expect("the list holds each range");
-            CRUCIBLE_TEST_ASSERT(test, reads_zero(owner.bytes_of(given)));
-            os::CommittedRange const whole = commit_whole(owner);
-            os::CommittedRange const before =
-                owner.part_of(whole, start_at(0), ByteCount{(place + 1) * page}).expect("the first pages");
-            os::CommittedRange const after =
-                owner.part_of(whole, start_at((place + 3) * page), ByteCount{page}).expect("a later page");
-            CRUCIBLE_TEST_ASSERT(test, holds_each_page(owner.bytes_of(before), kWritten));
-            CRUCIBLE_TEST_ASSERT(test, holds_each_page(owner.bytes_of(after), kWritten));
+            auto look = [&test, &given, place, page](os::Reservation& owner) noexcept {
+                CRUCIBLE_TEST_ASSERT(test, reads_zero(owner.bytes_of(given)));
+                os::CommittedRange const whole = commit_whole(owner);
+                os::CommittedRange const before =
+                    owner.part_of(whole, start_at(place * page), ByteCount{page}).expect("the page before the range");
+                os::CommittedRange const after =
+                    owner.part_of(whole, start_at((place + 3) * page), ByteCount{page}).expect("the page after it");
+                CRUCIBLE_TEST_ASSERT(test, holds_each_page(owner.bytes_of(before), kWritten));
+                CRUCIBLE_TEST_ASSERT(test, holds_each_page(owner.bytes_of(after), kWritten));
+            };
+            owners(place, os::DecommitUse{look});
         }
         return true;
     };
@@ -1128,13 +1136,12 @@ void test_decommit_each_refuses_a_foreign_range(::fixy::TestRunnerCtx const& tes
     ::fixy::check::expect_dies(
         test,
         [] noexcept {
-            os::Reservation first = written_reservation(0);
-            os::Reservation second = written_reservation(0);
+            os::Reservation first = written_reservation();
+            os::Reservation second = written_reservation();
             os::DecommitRanges ranges{};
             static_cast<void>(ranges.append(commit_whole(second)).expect("an empty list has room"));
-            os::DecommitOwners owners{};
-            static_cast<void>(owners.append(std::move(first)).expect("an empty list has room"));
-            static_cast<void>(os::decommit_each(owners, ranges));
+            auto owners = [&first](std::size_t /*place*/, os::DecommitUse const& use) noexcept { use(first); };
+            static_cast<void>(os::decommit_each(ranges, os::DecommitOwners{owners}));
         },
         "a range of a different reservation reached the reservation");
 }

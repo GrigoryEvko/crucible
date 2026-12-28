@@ -97,24 +97,23 @@ void refused_ranges_are_in_the_set(TestRunnerCtx const& test) {
 // With one range of each of two reservations, the set names the one that refuses, and the other range
 // goes back.
 void refused_reservation_is_in_the_set(TestRunnerCtx const& test) {
-    os::DecommitOwners owners{};
+    os::Reservation refusing = reserve_or_end();
+    os::Reservation other = reserve_or_end();
+    os::CommittedRange const kept = commit_whole(refusing);
+    os::CommittedRange const given = commit_whole(other);
+    write_mark(refusing, kept);
+    write_mark(other, given);
+    pages::refuse_decommits(test, refusing);
     os::DecommitRanges ranges{};
-    for (bool const is_refusing : ::fixy::FixedArray<bool, 2>{true, false}) {
-        os::Reservation owner = reserve_or_end();
-        os::CommittedRange const committed = commit_whole(owner);
-        write_mark(owner, committed);
-        if (is_refusing) pages::refuse_decommits(test, owner);
-        static_cast<void>(ranges.append(committed).expect("the list has room for two ranges"));
-        static_cast<void>(owners.append(std::move(owner)).expect("the list has room for two reservations"));
-    }
-    os::DecommitRangeSet const refused = os::decommit_each(owners, ranges);
+    static_cast<void>(ranges.append(kept).expect("the list has room for two ranges"));
+    static_cast<void>(ranges.append(given).expect("the list has room for two ranges"));
+    auto owners = [&refusing, &other](std::size_t place, os::DecommitUse const& use) noexcept {
+        use(place == 0 ? refusing : other);
+    };
+    os::DecommitRangeSet const refused = os::decommit_each(ranges, os::DecommitOwners{owners});
     CRUCIBLE_TEST_ASSERT(test, refused.size() == 1 && refused.test(::fixy::index<0>()));
-    for (std::size_t place = owners.size(); place-- > 0;) {
-        os::Reservation owner = owners.take_last().expect("the list holds each reservation");
-        os::CommittedRange const range = *ranges.get(place).expect("the list holds each range");
-        CRUCIBLE_TEST_ASSERT(test, first_byte(owner, range) == (place == 0 ? kMark : std::uint8_t{0}));
-        pages::admit_decommits(test, owner);
-    }
+    CRUCIBLE_TEST_ASSERT(test, first_byte(refusing, kept) == kMark && first_byte(other, given) == 0);
+    pages::admit_decommits(test, refusing);
     pass(test, "  refused_reservation_is_in_the_set: PASSED\n");
 }
 

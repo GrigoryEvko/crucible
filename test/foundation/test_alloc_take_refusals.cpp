@@ -65,8 +65,8 @@
 //   - A child of a fork does not wait for the flip of its parent.
 //   - A take whose span is on the older stack does not wait.
 //
-// The wrappers of decommit_each and of Reservation::decommit_all hold the decommit of the spans or
-// of the chunks of a step, or lose a half of the one of a span.
+// The wrapper of decommit_each holds the decommit of the spans or of the chunks of a step, or loses
+// a half of the one of a span.
 //   - Three takes while the purger has the three free spans of a step in its hand get fresh
 //     spans, and the decommit changes no byte of them.
 //   - After an error of the kernel in the middle of a decommit, each byte of the span counts
@@ -372,8 +372,8 @@ constexpr std::size_t kFlippedBytes = 4 * kMiB;
 // The bytes of the chunks that one full step of the purge gives back in one run.
 constexpr std::size_t kChunkStepBytes = alloc::kChunkPurgeBytesPerStep.raw();
 
-// What the wrappers of decommit_each and of Reservation::decommit_all do with the next list of
-// ranges that hold planned_bytes together.  Each other list goes to the kernel.
+// What the wrapper of decommit_each does with the next list of ranges that hold planned_bytes
+// together.  Each other list goes to the kernel.
 enum class DecommitPlan : std::uint8_t {
     // Asks the kernel.
     kernel,
@@ -399,10 +399,9 @@ void stop_until_released() noexcept {
     wait_for(is_purger_released);
 }
 
-// owner is the reservation of the first range, which is the one range of a list that loses a half.
 template <class Ask>
-[[nodiscard]] os::DecommitRangeSet answer_decommit_all(os::Reservation const& owner, os::DecommitRanges const& ranges,
-                                                       Ask ask) noexcept {
+[[nodiscard]] os::DecommitRangeSet answer_decommit(os::DecommitRanges const& ranges, os::DecommitOwners const& owners,
+                                                   Ask ask) noexcept {
     std::size_t bytes = 0;
     for (os::CommittedRange const& range : ranges)
         bytes += range.size().raw();
@@ -416,9 +415,12 @@ template <class Ask>
     CRUCIBLE_FATAL_INVARIANT(ranges.size() == 1);
     os::CommittedRange const range = *ranges.get(0).expect("the one range of the list");
     os::DecommitRanges half{};
-    static_cast<void>(
-        half.append(owner.part_of(range, range.start(), core::ByteCount{bytes / 2}).expect("half of the range"))
-            .expect("an empty list has room for a range"));
+    auto cut = [&range, &half, bytes](os::Reservation& owner) noexcept {
+        static_cast<void>(
+            half.append(owner.part_of(range, range.start(), core::ByteCount{bytes / 2}).expect("half of the range"))
+                .expect("an empty list has room for a range"));
+    };
+    owners(0, os::DecommitUse{cut});
     static_cast<void>(ask(half));
     os::DecommitRangeSet refused{};
     refused.set(core::index<0>());
@@ -500,14 +502,9 @@ core::Result<core::Unit, os::Errno> __real__ZN10foundation2os11Reservation19advi
 int __real___cxa_thread_atexit_impl(void (*destructor)(void*), std::uintptr_t object,
                                     std::uintptr_t object_symbol) noexcept;
 core::Result<core::Unit, os::Errno> __real__ZN10foundation2os11Reservation9try_unmapEv(os::Reservation& self) noexcept;
-core::Result<os::Reservation, os::Errno>
-__real__ZN10foundation2os11commit_onceENS0_11ReservationE(os::Reservation reservation) noexcept;
 os::DecommitRangeSet
-__real__ZN10foundation2os13decommit_eachERNS_4core9FixedListINS0_11ReservationELm64EEERKNS2_INS0_14CommittedRangeELm64EEE(
-    os::DecommitOwners& owners, os::DecommitRanges const& ranges) noexcept;
-os::DecommitRangeSet
-__real__ZN10foundation2os11Reservation12decommit_allERKNS_4core9FixedListINS0_14CommittedRangeELm64EEE(
-    os::Reservation& self, os::DecommitRanges const& ranges) noexcept;
+__real__ZN10foundation2os13decommit_eachERKNS_4core9FixedListINS0_14CommittedRangeELm64EEERKNS1_7CallRefIDoFvmRKNS7_IDoFvRNS0_11ReservationEEEEEEE(
+    os::DecommitRanges const& ranges, os::DecommitOwners const& owners) noexcept;
 os::MonotonicStamp __real__ZN10foundation2os21monotonic_nanosecondsEv() noexcept;
 core::Result<core::Unit, os::Errno>
 __real__ZN10foundation2os9sleep_forENS0_15RefusalSleepKeyENS_4core8QuantityINS2_4unit10NanosecondEmEE(
@@ -533,14 +530,9 @@ core::Result<core::Unit, os::Errno> __wrap__ZN10foundation2os11Reservation19advi
 int __wrap___cxa_thread_atexit_impl(void (*destructor)(void*), std::uintptr_t object,
                                     std::uintptr_t object_symbol) noexcept;
 core::Result<core::Unit, os::Errno> __wrap__ZN10foundation2os11Reservation9try_unmapEv(os::Reservation& self) noexcept;
-core::Result<os::Reservation, os::Errno>
-__wrap__ZN10foundation2os11commit_onceENS0_11ReservationE(os::Reservation reservation) noexcept;
 os::DecommitRangeSet
-__wrap__ZN10foundation2os13decommit_eachERNS_4core9FixedListINS0_11ReservationELm64EEERKNS2_INS0_14CommittedRangeELm64EEE(
-    os::DecommitOwners& owners, os::DecommitRanges const& ranges) noexcept;
-os::DecommitRangeSet
-__wrap__ZN10foundation2os11Reservation12decommit_allERKNS_4core9FixedListINS0_14CommittedRangeELm64EEE(
-    os::Reservation& self, os::DecommitRanges const& ranges) noexcept;
+__wrap__ZN10foundation2os13decommit_eachERKNS_4core9FixedListINS0_14CommittedRangeELm64EEERKNS1_7CallRefIDoFvmRKNS7_IDoFvRNS0_11ReservationEEEEEEE(
+    os::DecommitRanges const& ranges, os::DecommitOwners const& owners) noexcept;
 os::MonotonicStamp __wrap__ZN10foundation2os21monotonic_nanosecondsEv() noexcept;
 core::Result<core::Unit, os::Errno>
 __wrap__ZN10foundation2os9sleep_forENS0_15RefusalSleepKeyENS_4core8QuantityINS2_4unit10NanosecondEmEE(
@@ -601,28 +593,12 @@ int __wrap___cxa_thread_atexit_impl(void (*destructor)(void*), std::uintptr_t ob
 core::Result<core::Unit, os::Errno> __wrap__ZN10foundation2os11Reservation9try_unmapEv(os::Reservation& self) noexcept {
     return answer_unmap([&self] noexcept { return __real__ZN10foundation2os11Reservation9try_unmapEv(self); });
 }
-// A refusal ends the reservation, as the one of the door does.
-core::Result<os::Reservation, os::Errno>
-__wrap__ZN10foundation2os11commit_onceENS0_11ReservationE(os::Reservation reservation) noexcept {
-    return answer(commit_request(reservation, reservation.whole()), os::Errno::enomem, [&reservation] noexcept {
-        return __real__ZN10foundation2os11commit_onceENS0_11ReservationE(std::move(reservation));
-    });
-}
 os::DecommitRangeSet
-__wrap__ZN10foundation2os13decommit_eachERNS_4core9FixedListINS0_11ReservationELm64EEERKNS2_INS0_14CommittedRangeELm64EEE(
-    os::DecommitOwners& owners, os::DecommitRanges const& ranges) noexcept {
-    return answer_decommit_all(
-        *owners.get(0).expect("a step has a span"), ranges, [&owners](os::DecommitRanges const& asked) noexcept {
-            return __real__ZN10foundation2os13decommit_eachERNS_4core9FixedListINS0_11ReservationELm64EEERKNS2_INS0_14CommittedRangeELm64EEE(
-                owners, asked);
-        });
-}
-os::DecommitRangeSet
-__wrap__ZN10foundation2os11Reservation12decommit_allERKNS_4core9FixedListINS0_14CommittedRangeELm64EEE(
-    os::Reservation& self, os::DecommitRanges const& ranges) noexcept {
-    return answer_decommit_all(self, ranges, [&self](os::DecommitRanges const& asked) noexcept {
-        return __real__ZN10foundation2os11Reservation12decommit_allERKNS_4core9FixedListINS0_14CommittedRangeELm64EEE(
-            self, asked);
+__wrap__ZN10foundation2os13decommit_eachERKNS_4core9FixedListINS0_14CommittedRangeELm64EEERKNS1_7CallRefIDoFvmRKNS7_IDoFvRNS0_11ReservationEEEEEEE(
+    os::DecommitRanges const& ranges, os::DecommitOwners const& owners) noexcept {
+    return answer_decommit(ranges, owners, [&owners](os::DecommitRanges const& asked) noexcept {
+        return __real__ZN10foundation2os13decommit_eachERKNS_4core9FixedListINS0_14CommittedRangeELm64EEERKNS1_7CallRefIDoFvmRKNS7_IDoFvRNS0_11ReservationEEEEEEE(
+            asked, owners);
     });
 }
 os::MonotonicStamp __wrap__ZN10foundation2os21monotonic_nanosecondsEv() noexcept {
