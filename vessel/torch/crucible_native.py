@@ -64,7 +64,8 @@ from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple
 import torch
 from torch.optim.optimizer import register_optimizer_step_post_hook
 
-from replay_pins import ForwardTrace, NameRecorder, Refusal, RefusalReach, ReplayPins, place_of, place_of_name
+from replay_pins import (ForwardTrace, NameRecorder, Refusal, RefusalReach, ReplayPins, is_library_code, place_of,
+                         place_of_name)
 
 if TYPE_CHECKING:
     import torch.nn as nn
@@ -857,6 +858,7 @@ EAGER_REASONS: dict[str, EagerReason] = {
     # Most of these calls take the short way of the wrap, which counts none of them here.
     "alone": EagerReason("a call has another input than the usual calls and comes alone between them, so it forms no "
                          "region, and the session leaves it out. The usual calls can still replay"),
+    "own error": EagerReason("a step of the session itself raised an error, which the log holds", CALLS_TO_REASON),
     "NO_REGION": EagerReason("the compiled region has no memory plan", CALLS_TO_REASON),
     "BINDING": EagerReason("a tensor of the call has other sizes, another storage or another view than the recorded "
                            "one, or the forward reads a tensor that is no parameter, no buffer and no argument",
@@ -935,6 +937,15 @@ class EagerReasons:
     def note_answered(self) -> None:
         """Start each count of calls in a row again, after a plan that answered calls."""
         self._in_row.clear()
+
+
+def is_error_of_session(error: BaseException) -> bool:
+    """True when the last line that raised an error is code of the session or of a library, and not of the program.  A
+    handler of a signal can raise an error at any line, and that error belongs to the program."""
+    trace = error.__traceback__
+    while trace is not None and trace.tb_next is not None:
+        trace = trace.tb_next
+    return trace is not None and is_library_code(trace.tb_frame.f_code)
 
 
 class VerifyPace:
@@ -4000,8 +4011,9 @@ class CrucibleNative:
         # True once code of a library computed a name with no recorder, and once such code read a whole namespace.
         needs_recorder: list[bool] = [False]
         needs_namespaces: list[bool] = [False]
-        # True once the first plan of the session wrote its warning.
+        # True once the first plan of the session wrote its warning, and once an error of the session did.
         is_announced: list[bool] = [False]
+        has_told_error: list[bool] = [False]
         follows = self.follow_counts
 
         def make_eager(entry_word: int) -> Callable[..., Any]:
@@ -4130,7 +4142,52 @@ class CrucibleNative:
             return True
 
         def verify(*args: Any) -> Any:
-            """Run the forward eagerly, and prepare a plan when the forward is one iteration of the region.
+            """Run a call, and prepare a plan when the forward allows one (verify_traced).
+
+            No error of a step of the session comes out of the call: it drops the
+            plan, and the call gives the result of the forward.  An error of the
+            forward comes out as it is.  So does an error of the program at another
+            place, such as one of a handler of a signal (is_error_of_session).
+            """
+            if threading.get_ident() != self._thread:
+                return run_elsewhere(*args)
+            planned[0] = None
+            if is_refused[0]:
+                return run_refused(*args)
+            results: list[Any] = []
+            raised: list[BaseException] = []
+
+            def run(*args: Any) -> Any:
+                """Run the forward eagerly, and keep its result or its error."""
+                try:
+                    results.append(run_eagerly(*args))
+                except BaseException as error:
+                    raised.append(error)
+                    raise
+                return results[0]
+
+            try:
+                return verify_traced(run, *args)
+            except BaseException as error:
+                # A step after the forward can raise an error of its own over the one of the forward.
+                is_own = isinstance(error, Exception) and (
+                    raised[0] is not error if raised else is_error_of_session(error))
+                if not is_own:
+                    # An error holds the frames, and so the list itself.
+                    raised.clear()
+                    raise
+                planned[0] = None
+                reasons.note("own error")
+                if not has_told_error[0]:
+                    has_told_error[0] = True
+                    log.error("a step of the session raised an error in a call of %s, so the call ran eagerly. That is a "
+                              "defect of the session (enable_region_replay)", type(model).__name__, exc_info=error)
+            if raised:
+                raise raised.pop()
+            return results[0] if results else run_eagerly(*args)
+
+        def verify_traced(run: Callable[..., Any], *args: Any) -> Any:
+            """Run the forward with run, and prepare a plan when the forward is one iteration of the region.
 
             When the Vigil replays a region, the forward runs armed and
             traced: the module watches the pinned dicts across it, and the
@@ -4156,11 +4213,6 @@ class CrucibleNative:
             After some verifies in a row that gave no gain, a call can run
             with no verify (VerifyPace).
             """
-            if threading.get_ident() != self._thread:
-                return run_elsewhere(*args)
-            planned[0] = None
-            if is_refused[0]:
-                return run_refused(*args)
             if since_prepare[0] > follow.first + 1:
                 reasons.note_answered()
                 pace.note_answered(plan_region[0])
@@ -4173,7 +4225,7 @@ class CrucibleNative:
             region = module.region_of(self._handle, model_number)
             can_run = region == 0 or region_inputs.can_run(region, call_input)
             if not can_run and not region_inputs.should_trace(call_input):
-                result = run_eagerly(*args)
+                result = run(*args)
                 after = vessel.status(self._handle)
                 if is_one_iteration(before, after):
                     region_inputs.note_iteration(region, call_input)
@@ -4183,19 +4235,19 @@ class CrucibleNative:
             # A try of a refused input has a pace of its own.
             if not history.is_refused(call_input):
                 if region != 0 and can_run and not pace.should_verify(region):
-                    return run_eagerly(*args)
+                    return run(*args)
                 if has_missed[0] and not pace_of_misses.should_verify(0):
-                    return run_eagerly(*args)
+                    return run(*args)
             session_hooks = frozenset(handle.id for handle in self._hook_handles)
             pins = (ReplayPins(model, session_hooks, frozenset(learned), needs_namespaces[0]) if region != 0
                     else None)
             if pins is not None and not module.has_plain_classes(*pins.bound):
                 reasons.note("subclass")
-                return run_eagerly(*args)
+                return run(*args)
             is_known_argument = pins is not None and pins.holds_any(args)
             if is_known_argument and has_traced_known[0]:
                 reasons.note("known argument")
-                return run_eagerly(*args)
+                return run(*args)
             if pins is not None:
                 region_inputs.note_trace(call_input)
             trace = ForwardTrace(lambda: vessel.status(self._handle).replay_cursor, module,
@@ -4204,7 +4256,7 @@ class CrucibleNative:
             asked_of_tensors: frozenset[str] = frozenset()
             has_drawn = True
             if pins is None:
-                result = run_eagerly(*args)
+                result = run(*args)
             else:
                 recorder = NameRecorder()
                 armed = pins.dicts + pins.attribute_dicts
@@ -4217,11 +4269,11 @@ class CrucibleNative:
                         recorder = None
                         if pins.computes_names or needs_recorder[0]:
                             reasons.note("recorder")
-                            return run_eagerly(*args)
+                            return run(*args)
                     generator_before = read_generator()
                     module.arm(self._handle, armed)
                     with trace:
-                        result = run_eagerly(*args)
+                        result = run(*args)
                 finally:
                     try:
                         trace.end()

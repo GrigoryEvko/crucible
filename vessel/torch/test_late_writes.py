@@ -36,6 +36,8 @@ from __future__ import annotations
 
 import functools
 import gc
+import logging
+import statistics
 import sys
 import types
 from pathlib import Path
@@ -46,8 +48,8 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from case_runner import run_cases
-from crucible_native import CrucibleNative, ReplayFollow, ReplayOutcome
-from replay_pins import _MOST_ITEMS, NameRecorder, ReplayPins, _lists_in
+from crucible_native import CrucibleNative, ReplayFollow, ReplayOutcome, _DispatchLib
+from replay_pins import _MOST_ITEMS, ForwardTrace, NameRecorder, ReplayPins, _lists_in
 
 WIDTH = 8
 # The name of the module of the program of a case.
@@ -695,6 +697,98 @@ def judge_garbage() -> list[str]:
     return [f"ten prepares leave {found} objects for the garbage collector"] if found else []
 
 
+RUNS = logging.getLogger("runs of Failing")
+
+
+class Failing(torch.nn.Module):
+    """A net that computes a name, reads a list and a memo, and can raise an error."""
+
+    def __init__(self) -> None:
+        """Make the layer, the list and the memo."""
+        super().__init__()
+        self.lin, self.rates, self.part, self.fails = torch.nn.Linear(WIDTH, WIDTH), [2.0], "rate", False
+        self.recall = functools.lru_cache(lambda place: float(place))
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """Run the layer times some numbers, or raise the error of the program."""
+        # The walk leaves a logger out, so the forward can count its runs there.
+        RUNS.level += 1
+        if self.fails:
+            raise KeyError("the error of the program")
+        return self.lin(source) * getattr(self, f"{self.part}s")[0] * self.recall(3)
+
+
+STEPS = ((ReplayPins, ("__init__", "holds_any", "learn", "refusal_of", "misses_names", "misses_namespaces", "has_foreign_hooks",
+                       "hold_library_names", "pinned_state")),
+         (ForwardTrace, ("__init__", "__enter__", "end", "program_codes")),
+         (NameRecorder, ("__init__", "install", "remove")), (_DispatchLib, ("replay_prepare",)))
+
+
+FAILING = Failing()
+FAILING.fails = True
+
+
+def judge_step(owner: type, name: str, fails: bool) -> list[str]:
+    """Let one step of a verify raise an error one time in each call, and look at the results and at what stays."""
+    model, original, wrong, calls = Failing(), vars(owner)[name], [], [0]
+    step = original.__func__ if isinstance(original, staticmethod) else original
+
+    def fail(*args: Any, **options: Any) -> Any:
+        """Raise an error of a library at the first call of the step, and run it at the others."""
+        calls[0] += 1
+        return statistics.mean([]) if calls[0] == 1 else step(*args, **options)
+
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        for call in range(CALLS_BEFORE):
+            calls[0], source = 0, torch.rand(4, WIDTH)
+            is_failing = 2 <= call < 8
+            if fails and call in (2, 8):
+                model.fails = is_failing
+            setattr(owner, name, (staticmethod(fail) if step is not original else fail) if is_failing else original)
+            RUNS.level = 0
+            try:
+                result = model(source)
+                if RUNS.level > 1:
+                    wrong.append(f"the forward runs {RUNS.level} times in the call {call}")
+                expected = "an error" if model.fails else Failing.forward(model, source)
+                is_right = not model.fails and torch.equal(result, expected)
+            except KeyError:
+                is_right = model.fails and RUNS.level == 1
+            except statistics.StatisticsError as error:
+                is_right = False
+                wrong.append(f"the call raises {error!r}")
+            finally:
+                setattr(owner, name, original)
+            wrong += [] if is_right else [f"the call {call} is wrong"]
+            ctx.flush()
+        replays = ctx.replay_outcomes[ReplayOutcome.DONE]
+    if type(getattr) is not types.BuiltinFunctionType:
+        wrong.append("the recorder stays in the builtins")
+    return wrong + ([] if replays else ["no call replays after the errors"])
+
+
+def judge_steps() -> list[str]:
+    """Let each step of a verify fail, with a forward that gives a result and with one that raises an error."""
+    problems = [f"{owner.__name__}.{name}, {'an error' if fails else 'a result'}: {problem}" for owner, names in STEPS
+                for name in names for fails in (False, True) for problem in judge_step(owner, name, fails)[:2]]
+    # An error of the program inside of a step, as a handler of a signal raises one, must come out.
+    original, ReplayPins.learn = ReplayPins.learn, lambda _pins, _asked: Failing.forward(FAILING, None)
+    try:
+        with CrucibleNative() as ctx, torch.no_grad():
+            model = Failing()
+            ctx.enable_region_replay(model)
+            for _ in range(CALLS_BEFORE):
+                model(torch.rand(4, WIDTH))
+                ctx.flush()
+        problems.append("an error of the program inside of a step stays inside")
+    except KeyError:
+        pass
+    finally:
+        ReplayPins.learn = original
+    return problems
+
+
 def judge_unread_list() -> list[str]:
     """Let another method of the model grow a list that the forward does not read, and look what the plan compares."""
     case = in_model("config.scale", "model.count()")
@@ -779,6 +873,7 @@ def main(names: list[str]) -> int:
     cases = {name: functools.partial(judge, name) for name in CASES}
     return run_cases("test_late_writes", {**cases, "first plan of a dropout": judge_first_plan,
                                           "garbage of a prepare": judge_garbage,
+                                          "error of a step": judge_steps,
                                           "list that nobody reads": judge_unread_list,
                                           "memo that nobody calls": judge_unread_memo}, names)
 
