@@ -424,15 +424,15 @@ void test_switch_refuses_a_slot_that_an_op_wrote_over() {
         });
 }
 
-// Holds the calling thread on the CPU where it runs.
+// Holds the calling thread on the CPU where it runs, for the rest of the thread.
 void stay_on_this_cpu() noexcept {
     const ::fixy::CpuIndex cpu =
         ::fixy::sched::read_current_cpu(kTest).expect("the kernel names the CPU of the calling thread");
-    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::sched::apply_affinity_to_cpu(
-                                    ::fixy::BgLoadCtx{::foundation::effects::testing::bg()},
-                                    crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>,
-                                    crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>, cpu)
-                                    .is_ok());
+    ::fixy::sched::apply_affinity_to_cpu(::fixy::BgLoadCtx{::foundation::effects::testing::bg()},
+                                         crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>,
+                                         crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>, cpu)
+        .expect("the kernel pins the thread to the CPU where it runs")
+        .keep();
 }
 
 // True when the process has room for one block of a pool, and for no second one

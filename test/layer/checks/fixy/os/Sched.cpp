@@ -93,6 +93,20 @@ static_assert(!std::is_default_constructible_v<PriorAffinity> && !std::is_copy_c
               "a prior affinity mask comes only from apply_affinity_to_mask, and one mask is restored at most once");
 static_assert(!std::is_trivially_copyable_v<PriorAffinity> && !std::is_implicit_lifetime_v<PriorAffinity>,
               "std::bit_cast and std::start_lifetime_as must not build a prior affinity mask");
+// It is linear, so it ends through restore(), hold() or keep(), and no assignment puts a
+// second mask over the first one.
+static_assert(::foundation::linear::is_linear_v<PriorAffinity> && !std::is_move_assignable_v<PriorAffinity>);
+template <class Mask>
+concept EndsAsNamedValue = requires(Mask& mask) { mask.keep(); } || requires(Mask& mask) { mask.restore(); };
+static_assert(!EndsAsNamedValue<PriorAffinity> && std::is_void_v<decltype(std::declval<PriorAffinity>().keep())>);
+// The held pin comes only from hold().  It is not linear, because its end gives the mask
+// back, and it stays on the thread of the pin.
+static_assert(std::is_same_v<decltype(std::declval<PriorAffinity>().hold()), HeldAffinity>);
+static_assert(!std::is_default_constructible_v<HeldAffinity> && !std::is_copy_constructible_v<HeldAffinity>
+              && std::is_nothrow_move_constructible_v<HeldAffinity> && !std::is_move_assignable_v<HeldAffinity>);
+static_assert(!std::is_trivially_copyable_v<HeldAffinity> && !std::is_implicit_lifetime_v<HeldAffinity>
+              && !std::is_constructible_v<HeldAffinity, detail::ReplacedMask>);
+static_assert(!::foundation::linear::is_linear_v<HeldAffinity> && !::foundation::transfer::Sendable<HeldAffinity>);
 // The two runtime doors and the restore give the error of the kernel in the
 // one error form of the base.
 static_assert(std::is_same_v<decltype(apply_affinity_to_mask(

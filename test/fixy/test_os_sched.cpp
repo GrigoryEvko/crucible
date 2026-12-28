@@ -123,11 +123,23 @@ static_assert(can_read_current_cpu<fixy::InitLoadCtx>);
 static_assert(!can_read_current_cpu<fixy::HotFgCtx>);
 static_assert(!can_read_current_cpu<int>);
 
-// True when the result of a pin holds the mask that the pin replaced.
-[[nodiscard]] bool
-holds_prior_mask(foundation::core::Result<fixy::sched::PriorAffinity, foundation::os::Errno> const& result) noexcept {
-    return result.match([](fixy::sched::PriorAffinity const& prior) noexcept { return prior.is_held(); },
-                        [](foundation::os::Errno const&) noexcept { return false; });
+// The prior mask of a pin, or none for a pin that failed or that holds no mask, with
+// a line for the reader.
+[[nodiscard]] foundation::core::Option<fixy::sched::PriorAffinity>
+held_mask_of(foundation::core::Result<fixy::sched::PriorAffinity, foundation::os::Errno> pinned, int cpu) noexcept {
+    using Held = foundation::core::Option<fixy::sched::PriorAffinity>;
+    return std::move(pinned).match(
+        [cpu](fixy::sched::PriorAffinity prior) noexcept -> Held {
+            if (prior.is_held()) return Held::some(std::move(prior));
+            fixy::report(fixy::Sink::Err, "the pin to CPU {} holds no prior mask\n", cpu);
+            std::move(prior).keep();
+            return foundation::core::none;
+        },
+        [cpu](foundation::os::Errno error) noexcept -> Held {
+            fixy::report(fixy::Sink::Err, "the pin to CPU {} failed (errno {})\n", cpu,
+                         foundation::os::error_number(error));
+            return foundation::core::none;
+        });
 }
 
 // The highest CPU in the set, or -1 for an empty set.
@@ -155,16 +167,29 @@ holds_prior_mask(foundation::core::Result<fixy::sched::PriorAffinity, foundation
 
     // An empty mask asks for no pin.  The call succeeds, holds no mask and
     // changes nothing.
-    auto no_pin = fixy::sched::apply_affinity_to_mask(bg, kReadAffinity, kSetAffinity, ml::AffinityMask{});
-    if (no_pin.is_err() || std::move(no_pin).expect("the test above found a prior mask").is_held()) {
+    const bool is_no_pin = fixy::sched::apply_affinity_to_mask(bg, kReadAffinity, kSetAffinity, ml::AffinityMask{})
+                               .match(
+                                   [](fixy::sched::PriorAffinity prior) noexcept {
+                                       const bool is_held = prior.is_held();
+                                       std::move(prior).keep();
+                                       return !is_held;
+                                   },
+                                   [](foundation::os::Errno) noexcept { return false; });
+    if (!is_no_pin) {
         std::fprintf(stderr, "an empty mask did not give a result that holds no mask\n");
         return 1;
     }
 
     // An index past the kernel set is refused before the system call.
-    auto past_the_set =
-        fixy::sched::apply_affinity_to_cpu(bg, kReadAffinity, kSetAffinity, fixy::CpuIndex{CPU_SETSIZE});
-    if (past_the_set.err().value_or(foundation::os::Errno::eio) != foundation::os::Errno::einval) {
+    const foundation::os::Errno past_the_set =
+        fixy::sched::apply_affinity_to_cpu(bg, kReadAffinity, kSetAffinity, fixy::CpuIndex{CPU_SETSIZE})
+            .match(
+                [](fixy::sched::PriorAffinity prior) noexcept {
+                    std::move(prior).keep();
+                    return foundation::os::Errno::eio;
+                },
+                [](foundation::os::Errno error) noexcept { return error; });
+    if (past_the_set != foundation::os::Errno::einval) {
         std::fprintf(stderr, "a pin to a CPU past the kernel set was not refused with EINVAL\n");
         return 1;
     }
@@ -178,25 +203,24 @@ holds_prior_mask(foundation::core::Result<fixy::sched::PriorAffinity, foundation
         return 0;
     }
 
-    auto pinned_mask = fixy::sched::apply_affinity_to_mask(
-        bg, kReadAffinity, kSetAffinity, ml::AffinityMask::single(static_cast<std::uint16_t>(highest)));
-    if (!holds_prior_mask(pinned_mask)) {
-        std::fprintf(stderr, "the mask door did not pin the thread to CPU %d (errno %d)\n", highest,
-                     foundation::os::error_number_of(pinned_mask));
-        return 1;
-    }
-    fixy::sched::PriorAffinity prior = std::move(pinned_mask).expect("the test above found the pin");
+    CRUCIBLE_LET_ELSE(
+        prior,
+        held_mask_of(fixy::sched::apply_affinity_to_mask(bg, kReadAffinity, kSetAffinity,
+                                                         ml::AffinityMask::single(static_cast<std::uint16_t>(highest))),
+                     highest),
+        1);
     ::cpu_set_t pinned;
     CPU_ZERO(&pinned);
-    if (::sched_getaffinity(0, sizeof(pinned), &pinned) != 0 || CPU_COUNT(&pinned) != 1
-        || !CPU_ISSET(static_cast<std::size_t>(highest), &pinned) || ::sched_getcpu() != highest) {
-        std::fprintf(stderr, "the kernel does not report the pin to CPU %d\n", highest);
-        return 1;
-    }
+    const bool is_pin_reported = ::sched_getaffinity(0, sizeof(pinned), &pinned) == 0 && CPU_COUNT(&pinned) == 1
+                              && CPU_ISSET(static_cast<std::size_t>(highest), &pinned) && ::sched_getcpu() == highest;
 
     // The restore gives the thread its whole set back.
     if (std::move(prior).restore().is_err()) {
         std::fprintf(stderr, "the restore of the prior mask failed\n");
+        return 1;
+    }
+    if (!is_pin_reported) {
+        std::fprintf(stderr, "the kernel does not report the pin to CPU %d\n", highest);
         return 1;
     }
     ::cpu_set_t after;
@@ -209,14 +233,16 @@ holds_prior_mask(foundation::core::Result<fixy::sched::PriorAffinity, foundation
     // The one-CPU door gets to the same CPU through the mask door.
     fixy::CpuIndex const highest_index{
         fixy::narrow<std::uint32_t>(highest).expect("the highest CPU of a set is no negative id")};
-    auto pinned_cpu = fixy::sched::apply_affinity_to_cpu(bg, kReadAffinity, kSetAffinity, highest_index);
-    if (!holds_prior_mask(pinned_cpu) || ::sched_getcpu() != highest) {
-        std::fprintf(stderr, "the one-CPU door did not pin the thread to CPU %d\n", highest);
-        return 1;
-    }
-    fixy::sched::PriorAffinity again = std::move(pinned_cpu).expect("the test above found the pin");
+    CRUCIBLE_LET_ELSE(
+        again,
+        held_mask_of(fixy::sched::apply_affinity_to_cpu(bg, kReadAffinity, kSetAffinity, highest_index), highest), 1);
+    const int cpu_of_the_pin = ::sched_getcpu();
     if (std::move(again).restore().is_err()) {
         std::fprintf(stderr, "the restore after the one-CPU pin failed\n");
+        return 1;
+    }
+    if (cpu_of_the_pin != highest) {
+        std::fprintf(stderr, "the one-CPU door did not pin the thread to CPU %d\n", highest);
         return 1;
     }
     return 0;
@@ -255,14 +281,13 @@ holds_prior_mask(foundation::core::Result<fixy::sched::PriorAffinity, foundation
         const bool is_chosen = position % 8 == 0 || is_last;
         ++position;
         if (!is_chosen) continue;
-        auto pinned = fixy::sched::apply_affinity_to_cpu(bg, kReadAffinity, kSetAffinity, fixy::CpuIndex{cpu});
-        if (!holds_prior_mask(pinned)) {
-            fixy::report(Sink::Err, "the one-CPU door did not pin the thread to CPU {}\n", cpu);
-            return 1;
-        }
+        CRUCIBLE_LET_ELSE(
+            prior,
+            held_mask_of(fixy::sched::apply_affinity_to_cpu(bg, kReadAffinity, kSetAffinity, fixy::CpuIndex{cpu}), cpu),
+            1);
         const std::int64_t read = door_cpu(test);
         const std::int64_t oracle = oracle_cpu();
-        if (std::move(pinned).expect("the test above found the pin").restore().is_err()) {
+        if (std::move(prior).restore().is_err()) {
             fixy::report(Sink::Err, "the restore after the pin to CPU {} failed\n", cpu);
             return 1;
         }
@@ -493,9 +518,12 @@ holds_prior_mask(foundation::core::Result<fixy::sched::PriorAffinity, foundation
     }
 
     // A pin through the runtime door records a new pin event, so the proof
-    // above stops being in force.
-    if (fixy::sched::apply_affinity_to_cpu(bg, kReadAffinity, kSetAffinity, fixy::CpuIndex{0}).is_ok()
-        && earned.is_in_force()) {
+    // above stops being in force.  The thread keeps this pin.
+    CRUCIBLE_LET_ELSE(
+        prior, held_mask_of(fixy::sched::apply_affinity_to_cpu(bg, kReadAffinity, kSetAffinity, fixy::CpuIndex{0}), 0),
+        1);
+    std::move(prior).keep();
+    if (earned.is_in_force()) {
         std::fprintf(stderr, "a pin proof stayed in force after its thread pinned again\n");
         return 1;
     }
@@ -569,10 +597,53 @@ void attribute_doors_read_and_put_back_the_attributes() {
     }
 }
 
+// A held pin gives the thread its mask back at the end of its scope.  Two held pins
+// end in the reverse order, so the first mask comes back last.  A move takes the pin
+// along, and the end of the source changes nothing.
+[[nodiscard]] int a_held_pin_ends_with_its_scope() {
+    BgWitness bg{eff::testing::bg()};
+    const auto read_mask = [&bg]() noexcept {
+        return fixy::sched::read_affinity(bg, kReadAffinity).expect("the thread reads its affinity");
+    };
+    const auto hold_on = [&bg](std::uint16_t cpu) noexcept {
+        return fixy::sched::apply_affinity_to_cpu(bg, kReadAffinity, kSetAffinity, fixy::CpuIndex{cpu})
+            .expect("a thread can run on a CPU of its own mask")
+            .hold();
+    };
+    const auto fail = [](fixy::TextView what) noexcept {
+        fixy::report(fixy::Sink::Err, "a held pin: {}\n", what);
+        return 1;
+    };
+    const ml::AffinityMask before = read_mask();
+    std::uint16_t first = ml::AffinityMask::kMaxCore;
+    std::uint16_t last = 0;
+    for (std::uint32_t core = 0; core <= ml::AffinityMask::kMaxCore; ++core) {
+        const auto cpu = static_cast<std::uint16_t>(core);
+        if (!before.contains(cpu)) continue;
+        first = cpu < first ? cpu : first;
+        last = cpu;
+    }
+    {
+        fixy::sched::HeldAffinity outer = hold_on(first);
+        {
+            const fixy::sched::HeldAffinity inner = hold_on(last);
+            if (read_mask() != ml::AffinityMask::single(last)) return fail("the inner pin is not in force");
+        }
+        if (read_mask() != ml::AffinityMask::single(first)) return fail("the end of the inner pin lost the outer one");
+        const fixy::sched::HeldAffinity moved{std::move(outer)};
+        if (read_mask() != ml::AffinityMask::single(first)) return fail("a move ended the pin");
+    }
+    if (read_mask() != before) return fail("the end of the scope did not give the first mask back");
+    fixy::sched::HeldAffinity early = hold_on(first);
+    if (early.restore().is_err() || read_mask() != before) return fail("an early restore gave no mask back");
+    return 0;
+}
+
 }  // namespace
 
 int main() {
     if (const int rc = mask_door_pins_to_the_highest_allowed_cpu(); rc != 0) return rc;
+    if (const int rc = a_held_pin_ends_with_its_scope(); rc != 0) return rc;
     if (const int rc = current_cpu_door_reads_the_cpu_of_each_pin(); rc != 0) return rc;
     if (const int rc = change_with_no_prior_mask_sets_the_mask(); rc != 0) return rc;
     if (const int rc = pin_proof_round_trips_through_an_earned_pin(); rc != 0) return rc;

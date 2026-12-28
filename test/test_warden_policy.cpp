@@ -204,15 +204,20 @@ void test_allowed_cpus_reads_the_calling_thread() {
     if (allowed.popcount() < 2) return;
 
     // The worker narrows its affinity through the gated door.  It ends
-    // after the read, so it drops the prior affinity and does not restore.
+    // after the read, so it keeps the pin and does not restore.
     const ::fixy::CpuIndex chosen_cpu = allowed.last().expect("the set holds two CPUs");
     bool is_narrowed = false;
     ::fixy::AffinityMask worker_allowed{};
     std::jthread worker{[&is_narrowed, &worker_allowed, chosen_cpu] {
-        const auto prior = ::fixy::sched::apply_affinity_to_cpu(
-            kStartup, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>,
-            crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>, chosen_cpu);
-        is_narrowed = prior.is_ok();
+        is_narrowed = ::fixy::sched::apply_affinity_to_cpu(
+                          kStartup, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>,
+                          crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>, chosen_cpu)
+                          .match(
+                              [](::fixy::sched::PriorAffinity prior) noexcept {
+                                  std::move(prior).keep();
+                                  return true;
+                              },
+                              [](::foundation::os::Errno) noexcept { return false; });
         worker_allowed = allowed_cpus(kStartup).expect("the test host has no CPU past the capacity");
     }};
     worker.join();

@@ -9141,6 +9141,22 @@ fixy_neg_compile_test(neg_os_sched_mint_priority_test_ctx
   "required for the satisfaction of .CtxFitsRuntimeAffinity<Ctx>. .with Ctx = foundation::effects::Ctx<foundation::effects::Test, foundation::effects::Row<foundation::effects::Effect::Test, "
   "Es = \\{foundation::effects::Effect::Bg, foundation::effects::Effect::Init\\}\\]. evaluated to .false.")
 
+# The prior mask of a pin ends through restore(), hold() or keep().  An assignment
+# would lose the first mask of a thread that pins two times, and a dropped one keeps the
+# pin with no word of the caller.
+fixy_neg_compile_test(neg_os_sched_prior_mask_replaced
+  "use of deleted function .fixy::sched::PriorAffinity& fixy::sched::PriorAffinity::operator=\\(fixy::sched::PriorAffinity&&\\)"
+  "an assignment would lose the mask that this object holds: end it with restore\\(\\), hold\\(\\) or keep\\(\\) first")
+fixy_neg_compile_test(neg_os_sched_prior_mask_forgotten
+  "a linear sum can end with a payload that no consumer took: .*is_pinned: pinned"
+  "neg_os_sched_prior_mask_forgotten\\.cpp:14:[0-9]+: error")
+# A held pin ends on its own thread, and no second pin takes its name.
+fixy_neg_compile_test(neg_os_sched_held_pin_crosses_to_a_thread
+  "run_joined: the body captures .held."
+  "HeldAffinity")
+fixy_neg_compile_test(neg_os_sched_held_pin_replaced
+  "use of deleted function .fixy::sched::HeldAffinity& fixy::sched::HeldAffinity::operator=\\(fixy::sched::HeldAffinity&&\\)"
+  "an assignment would leave the thread on the mask between two pins: give each pin a holder of its own")
 # A scheduling proof exists only inside the frame of its mint.  A body that
 # gives the proof back by value needs the copy that the proof deletes, and a
 # body that gives the borrow back binds to the deleted overload of a frame.

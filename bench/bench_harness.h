@@ -1207,10 +1207,10 @@ fan_out_core(::fixy::Side<side::AllowedCpus, ::fixy::AffinityMask> const& allowe
 [[nodiscard]] inline ::fixy::Result<::fixy::Unit, ::foundation::os::Errno>
 pin_calling_thread_to(::fixy::CpuIndex core) noexcept {
     const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
-    // A drop of the prior mask keeps the pin.
     return ::fixy::sched::apply_affinity_to_cpu(startup, detail::affinity_read_key, detail::affinity_set_key, core)
         .match(
-            [](::fixy::sched::PriorAffinity) noexcept -> ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> {
+            [](::fixy::sched::PriorAffinity prior) noexcept -> ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> {
+                std::move(prior).keep();
                 return ::fixy::Unit{};
             },
             [](::foundation::os::Errno error) noexcept -> ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> {
@@ -1229,37 +1229,31 @@ pin_calling_thread_to(::fixy::CpuIndex core) noexcept {
 // although the flag of the Option keeps each read on the full arm.
 class CoreHold {
 public:
-    // A hold of no core, which pin() can give one.
-    CoreHold() noexcept = default;
-
     explicit CoreHold(::fixy::CpuIndex core) noexcept : CoreHold{::fixy::Option<::fixy::CpuIndex>::some(core)} {}
 
-    explicit CoreHold(::fixy::Option<::fixy::CpuIndex> core) noexcept { pin(core); }
-
-    // Pins the thread to the core, for a hold that has none.  No core changes
-    // nothing.
-    [[gnu::noinline]] void pin(::fixy::Option<::fixy::CpuIndex> core) noexcept {
-        CRUCIBLE_PRE(prior_.is_none());
+    [[gnu::noinline]] explicit CoreHold(::fixy::Option<::fixy::CpuIndex> core) noexcept {
         for (::fixy::CpuIndex const held : core) {
             const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
-            prior_ = ::fixy::some(
+            prior_.fill(
                 ::fixy::sched::apply_affinity_to_cpu(startup, detail::affinity_read_key, detail::affinity_set_key, held)
-                    .expect("the pin of a thread to a core of the claim of its run"));
+                    .expect("the pin of a thread to a core of the claim of its run")
+                    .hold());
         }
     }
 
     [[gnu::noinline]] explicit CoreHold(::fixy::AffinityMask const& cores) noexcept {
         if (cores.is_empty()) return;
         const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
-        prior_ = ::fixy::some(
+        prior_.fill(
             ::fixy::sched::apply_affinity_to_mask(startup, detail::affinity_read_key, detail::affinity_set_key, cores)
-                .expect("the pin of a thread to the cores of the claim of its run"));
+                .expect("the pin of a thread to the cores of the claim of its run")
+                .hold());
     }
 
     [[gnu::noinline]] ~CoreHold() {
-        std::move(prior_).match(
-            [](::fixy::sched::PriorAffinity held) noexcept {
-                std::move(held).restore().expect("the restore of the affinity of a thread after a hold of one core");
+        prior_.take().match(
+            [](::fixy::sched::HeldAffinity held) noexcept {
+                held.restore().expect("the restore of the affinity of a thread after a hold of one core");
             },
             []() noexcept {});
     }
@@ -1270,7 +1264,7 @@ public:
     CoreHold& operator=(CoreHold&&) = delete("a hold ends in the scope of the thread that pinned");
 
 private:
-    ::fixy::Option<::fixy::sched::PriorAffinity> prior_{};
+    ::fixy::Option<::fixy::sched::HeldAffinity> prior_{};
 };
 
 // Calls fn with the calling thread on one core, and then gives the thread back
@@ -1321,23 +1315,27 @@ public:
             { load() } noexcept -> std::same_as<Held>;
         }
     [[gnu::noinline]] HeldOnSetupCore(::fixy::Option<::fixy::CpuIndex> setup, Load const& load) noexcept
-        : setup_{setup}, held_{run_on_core(setup, load)} {}
+        : setup_{setup},
+          held_{::fixy::mint_box_built<Held>(::foundation::effects::testing::test().alloc,
+                                             [setup, &load]() noexcept { return run_on_core(setup, load); })} {}
 
-    // The move to the setup core.  held_ ends after this body, and end_hold_,
-    // which stands before it, ends last and gives the thread its affinity back.
-    [[gnu::noinline]] ~HeldOnSetupCore() { end_hold_.pin(setup_); }
+    // The value ends before the hold of the setup core, because the locals of the
+    // body end in the reverse order.
+    [[gnu::noinline]] ~HeldOnSetupCore() {
+        CoreHold const hold{setup_};
+        ::fixy::Box<Held> const ended{std::move(held_)};
+    }
 
     HeldOnSetupCore(HeldOnSetupCore const&) = delete("the value ends one time, on the setup core");
     HeldOnSetupCore& operator=(HeldOnSetupCore const&) = delete("the value ends one time, on the setup core");
 
     // The value, for the life of the holder.
-    [[nodiscard]] ::fixy::Ref<Held const> value() const& noexcept { return ::fixy::erase_brand(::fixy::to(held_)); }
+    [[nodiscard]] ::fixy::Ref<Held const> value() const& noexcept { return ::fixy::erase_brand(::fixy::to(*held_)); }
     void value() const&& = delete("a reference into a temporary holder dangles at the end of the full expression");
 
 private:
     ::fixy::Option<::fixy::CpuIndex> setup_{};
-    CoreHold end_hold_{};
-    Held held_;
+    ::fixy::Box<Held> held_;
 };
 
 }  // namespace detail
@@ -4748,21 +4746,22 @@ public:
     // thread and its workers could use, and 0 when no affinity was set.
     // prior holds the replaced affinity while a pin to one CPU holds.
     // restore() gives it back to the thread, and changes nothing when
-    // prior is empty or on a thread that did not pin.
+    // prior is empty or on a thread that did not pin.  The end of the result
+    // restores too.
     struct PinResult {
         ::fixy::Option<::fixy::CpuIndex> cpu{};
         size_t cpu_count = 0;
-        ::fixy::Option<::fixy::sched::PriorAffinity> prior{};
+        ::fixy::Option<::fixy::sched::HeldAffinity> prior{};
 
         [[nodiscard]] static PinResult one(::fixy::Option<::fixy::CpuIndex> pinned) noexcept {
             return PinResult{.cpu = pinned, .cpu_count = pinned.is_some() ? size_t{1} : size_t{0}};
         }
 
-        // A restore takes the mask from prior, so a second restore changes
-        // nothing.
+        // A second restore changes nothing.  A restore that another thread
+        // refuses leaves the mask in prior.
         [[nodiscard]] ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> restore() noexcept {
-            return std::move(prior).match(
-                [](::fixy::sched::PriorAffinity held) noexcept { return std::move(held).restore(); },
+            return prior.with_mut(
+                [](auto held) noexcept { return held->restore(); },
                 []() noexcept -> ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> { return ::fixy::Unit{}; });
         }
     };
@@ -4916,7 +4915,7 @@ private:
     // What open_ holds for the whole measurement: the policy guard, which
     // reverts the policy when the measurement ends, and the pin.
     struct MeasureOpening {
-        crucible::warden::AppliedPolicy hardening_guard;
+        crucible::warden::AppliedPolicy hardening_guard{};
         PinResult pin{};
     };
 
@@ -5021,18 +5020,18 @@ private:
         // the caches of the measuring core after the move back.
         static_cast<void>(detail::senses_instance());
 #endif
-        MeasureOpening opening{};
         // The bench applies a policy at the start of a measurement, which is
         // startup work, so it holds the startup load context.
         const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
         ::fixy::Option<crucible::warden::Policy> policy = have_hardening_ ? ::fixy::some(hardening_) : env_hardening_();
-        std::move(policy).match(
-            [&opening, &startup](crucible::warden::Policy chosen) noexcept {
-                opening.hardening_guard = crucible::warden::mint_hardening(startup, detail::harness_topology(), chosen);
-                opening.pin = PinResult::one(opening.hardening_guard.pinned_cpu());
+        return std::move(policy).match(
+            [&startup](crucible::warden::Policy chosen) noexcept {
+                crucible::warden::AppliedPolicy guard =
+                    crucible::warden::mint_hardening(startup, detail::harness_topology(), chosen);
+                ::fixy::Option<::fixy::CpuIndex> const pinned = guard.pinned_cpu();
+                return MeasureOpening{.hardening_guard = std::move(guard), .pin = PinResult::one(pinned)};
             },
-            [this, &opening]() noexcept { opening.pin = pin_(); });
-        return opening;
+            [this]() noexcept { return MeasureOpening{.hardening_guard = {}, .pin = pin_()}; });
     }
 
     [[nodiscard, gnu::noinline]] static SampleWindow start_window_(::fixy::Option<::fixy::CpuIndex> pinned_cpu,
@@ -5546,11 +5545,11 @@ private:
         CRUCIBLE_LET_ELSE(target, (::fixy::Option<::fixy::CpuIndex>{of_run.is_some() ? of_run : detail::calling_cpu()}),
                           PinResult{});
 
-        ::fixy::Result<::fixy::sched::PriorAffinity, ::foundation::os::Errno> prior =
-            ::fixy::sched::apply_affinity_to_cpu(startup, detail::affinity_read_key, detail::affinity_set_key, target);
-        if (prior.is_err()) {
-            return PinResult{};  // fail loudly, not silently
-        }
+        // A failed pin gives an empty result: fail loudly, not silently.
+        CRUCIBLE_LET_ELSE(
+            prior,
+            ::fixy::sched::apply_affinity_to_cpu(startup, detail::affinity_read_key, detail::affinity_set_key, target),
+            PinResult{});
         // Re-read — scheduler may not have migrated us yet. This is a
         // benign race: `sched_getcpu()` reads the currently-executing
         // CPU, which, having just been restricted to {target} by
@@ -5560,9 +5559,9 @@ private:
         // that inaccuracy rather than giving the kernel scheduler a vote and
         // burning a context switch inside every .measure().
         const ::fixy::Option<::fixy::CpuIndex> actual = detail::calling_cpu();
-        PinResult pinned = PinResult::one(actual.is_some() ? actual : ::fixy::Option<::fixy::CpuIndex>::some(target));
-        pinned.prior = std::move(prior).ok();
-        return pinned;
+        return PinResult{.cpu = actual.is_some() ? actual : ::fixy::Option<::fixy::CpuIndex>::some(target),
+                         .cpu_count = 1,
+                         .prior = ::fixy::some(std::move(prior).hold())};
 #else
         return PinResult{};
 #endif
@@ -5611,10 +5610,11 @@ private:
             start_cpu = crucible::warden::select_hot_cpu(startup, detail::harness_topology(), selector, isolated);
         }
         CRUCIBLE_LET_ELSE(start, std::move(start_cpu).filter(is_free), PinResult{});
-        ::fixy::Result<::fixy::sched::PriorAffinity, ::foundation::os::Errno> prior =
-            ::fixy::sched::apply_affinity_to_cpu(startup, detail::affinity_read_key, detail::affinity_set_key, start);
-        if (prior.is_err()) return PinResult{};
-        if (std::move(prior).expect("the test above found the pin").restore().is_err()) {
+        CRUCIBLE_LET_ELSE(
+            prior,
+            ::fixy::sched::apply_affinity_to_cpu(startup, detail::affinity_read_key, detail::affinity_set_key, start),
+            PinResult{});
+        if (std::move(prior).restore().is_err()) {
             // The thread keeps the pin to the start CPU, and the body runs
             // on that one CPU.
             return PinResult::one(::fixy::Option<::fixy::CpuIndex>::some(start));
@@ -5643,13 +5643,13 @@ private:
                           detail::fan_out_core(::fixy::side_as<side::AllowedCpus>(allowed),
                                                ::fixy::side_as<side::IsolatedCpus>(isolated), order),
                           PinResult{});
-        ::fixy::Result<::fixy::sched::PriorAffinity, ::foundation::os::Errno> prior =
-            ::fixy::sched::apply_affinity_to_cpu(startup, detail::affinity_read_key, detail::affinity_set_key,
-                                                 measuring);
-        if (prior.is_err()) return PinResult{};
-        PinResult pinned{.cpu = ::fixy::Option<::fixy::CpuIndex>::some(measuring), .cpu_count = cores.count()};
-        pinned.prior = std::move(prior).ok();
-        return pinned;
+        CRUCIBLE_LET_ELSE(prior,
+                          ::fixy::sched::apply_affinity_to_cpu(startup, detail::affinity_read_key,
+                                                               detail::affinity_set_key, measuring),
+                          PinResult{});
+        return PinResult{.cpu = ::fixy::Option<::fixy::CpuIndex>::some(measuring),
+                         .cpu_count = cores.count(),
+                         .prior = ::fixy::some(std::move(prior).hold())};
     }
 #endif
 

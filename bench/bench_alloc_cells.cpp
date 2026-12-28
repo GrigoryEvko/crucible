@@ -199,10 +199,10 @@ constexpr int kUsage = 2;
     ::fixy::NumaNodeId const node = std::move(found).expect("the test above found a node");
     ::fixy::AffinityMask const cpus = read_cpus_of(node);
     if (cpus.popcount() == 0) return false;
-    static_cast<void>(::fixy::sched::apply_affinity_to_mask(::fixy::InitLoadCtx{eff::testing::init()},
-                                                            bench::detail::affinity_read_key,
-                                                            bench::detail::affinity_set_key, cpus)
-                          .expect("a thread can run on fewer of the CPUs of its process"));
+    ::fixy::sched::apply_affinity_to_mask(::fixy::InitLoadCtx{eff::testing::init()}, bench::detail::affinity_read_key,
+                                          bench::detail::affinity_set_key, cpus)
+        .expect("a thread can run on fewer of the CPUs of its process")
+        .keep();
     ::fixy::numa::set_thread_memory_policy(
         kCtx, ::fixy::numa::ThreadMemoryPolicy{.kind = ::fixy::numa::ThreadPolicyKind::preferred,
                                                .nodes = ::fixy::numa_node_set_of(node)})

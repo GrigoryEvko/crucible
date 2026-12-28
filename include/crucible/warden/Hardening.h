@@ -216,10 +216,9 @@ private:
         }
         prior_sched_ = ::fixy::none;
         // The restore goes through the affinity door, so a pin proof of the
-        // hot CPU stops being in force.  The match leaves the Option empty.
-        std::move(prior_affinity_)
-            .match([](::fixy::sched::PriorAffinity prior) noexcept { (void)std::move(prior).restore(); },
-                   []() noexcept {});
+        // hot CPU stops being in force.  The take leaves the Option empty.
+        prior_affinity_.take().match(
+            [](::fixy::sched::HeldAffinity prior) noexcept { static_cast<void>(prior.restore()); }, []() noexcept {});
         for (::fixy::pages::PageRange const range : locked_) {
             static_cast<void>(::fixy::pages::unlock_pages(ctx, hardening_key_v<HardeningCall::munlock>, range));
         }
@@ -248,7 +247,11 @@ private:
         reports_ = source.reports_;
         take_option_(undo_ctx_, source.undo_ctx_);
         take_option_(prior_sched_, source.prior_sched_);
-        take_option_(prior_affinity_, source.prior_affinity_);
+        // The held pin takes no assignment.  Each caller reverts this handle
+        // first or builds it, so the Option is empty.
+        source.prior_affinity_.take().match(
+            [this](::fixy::sched::HeldAffinity prior) noexcept { prior_affinity_.fill(std::move(prior)); },
+            []() noexcept {});
         take_option_(prior_thp_, source.prior_thp_);
         pinned_cpu_ = source.pinned_cpu_;
         locked_ = std::move(source.locked_);
@@ -264,8 +267,8 @@ private:
     ::fixy::Option<UndoCtx> undo_ctx_{};
     // The scheduling attributes that the real-time class of apply replaced.
     ::fixy::Option<::foundation::os::KernelSchedAttr> prior_sched_{};
-    // The mask that the pin of apply replaced, held while the pin stays.
-    ::fixy::Option<::fixy::sched::PriorAffinity> prior_affinity_{};
+    // The pin of apply, with the mask that it replaced.
+    ::fixy::Option<::fixy::sched::HeldAffinity> prior_affinity_{};
     // The THP setting of the process before apply refused THP.
     ::fixy::Option<::fixy::pages::ThpSetting> prior_thp_{};
     ::fixy::Option<::fixy::CpuIndex> pinned_cpu_{};
@@ -303,16 +306,16 @@ public:
             // this thread stops being in force.  The door reads the prior
             // mask first, and revert puts it back through the same door.
             for (::fixy::CpuIndex const cpu : select_hot_cpu(ctx, topology, p.hot_core)) {
-                ::fixy::Result<::fixy::sched::PriorAffinity, ::foundation::os::Errno> prior =
-                    ::fixy::sched::apply_affinity_to_cpu(ctx, hardening_key_v<HardeningCall::sched_getaffinity>,
-                                                         hardening_key_v<HardeningCall::sched_setaffinity>, cpu);
-                for (::foundation::os::Errno const error : prior.err()) {
-                    detail::warn(p.skipped_knob_reports, "sched_getaffinity or sched_setaffinity", error);
-                }
-                if (prior.is_ok()) {
-                    g.pinned_cpu_ = ::fixy::some(cpu);
-                }
-                g.prior_affinity_ = std::move(prior).ok();
+                ::fixy::sched::apply_affinity_to_cpu(ctx, hardening_key_v<HardeningCall::sched_getaffinity>,
+                                                     hardening_key_v<HardeningCall::sched_setaffinity>, cpu)
+                    .match(
+                        [&g, cpu](::fixy::sched::PriorAffinity prior) noexcept {
+                            g.pinned_cpu_ = ::fixy::some(cpu);
+                            g.prior_affinity_.fill(std::move(prior).hold());
+                        },
+                        [&p](::foundation::os::Errno error) noexcept {
+                            detail::warn(p.skipped_knob_reports, "sched_getaffinity or sched_setaffinity", error);
+                        });
             }
         }
 

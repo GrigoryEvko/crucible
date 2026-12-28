@@ -27,6 +27,7 @@
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
+#include <foundation/Transfer.h>
 #include <foundation/algebra/Graded.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/CaptureStore.h>
@@ -575,6 +576,81 @@ apply_sched_attributes(Ctx const&, ::fixy::GrantKey<sc::SyscallId::sched_setattr
     return detail::sched_setattr_sys(key, attributes);
 }
 
+namespace detail {
+
+// The mask that one pin replaced, or no mask: the state of a PriorAffinity and of
+// a HeldAffinity.
+class ReplacedMask final {
+public:
+    // Holds no mask: the call asked for no pin.
+    explicit ReplacedMask(::fixy::GrantKey<sc::SyscallId::sched_setaffinity> set_key) noexcept : set_key_{set_key} {}
+    ReplacedMask(::fixy::GrantKey<sc::SyscallId::sched_setaffinity> set_key, AffinityMask const& mask) noexcept
+        : mask_{mask}, owner_{::foundation::core::calling_thread_identity()}, is_held_{true}, set_key_{set_key} {}
+
+    [[nodiscard]] bool is_held() const noexcept { return is_held_; }
+
+    void forget() noexcept { is_held_ = false; }
+
+    // The state for a new holder.  This one holds no mask after the call, so one
+    // pin is restored at most one time.
+    [[nodiscard]] ReplacedMask take() noexcept {
+        ReplacedMask const taken{*this};
+        forget();
+        return taken;
+    }
+
+    // Gives the thread its mask back.  The body is in src/fixy/os/Sched.cpp, so a
+    // caller pays one call and holds no copy of the mask or of the door.
+    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> restore() noexcept;
+
+private:
+    AffinityMask mask_{};
+    // The identity of the thread that pinned (foundation/core/Atomic.h), or
+    // no thread.
+    ::foundation::core::ThreadIdentity owner_ = ::foundation::core::ThreadIdentity::no_thread;
+    bool is_held_ = false;
+    // The grant key of the pin, which restore() gives to the recording door.
+    // Each constructor sets it from the key of the door that pinned.
+    ::fixy::GrantKey<sc::SyscallId::sched_setaffinity> set_key_;
+};
+
+}  // namespace detail
+
+// A pin that lasts as long as a scope: its end gives the thread the mask that the
+// pin replaced.  Only PriorAffinity::hold() builds one.  It is not linear, because
+// its end has a meaning, so a class can keep it as a member and an Option can hold
+// it.  A holder that moves empties its source.
+//
+// The pin belongs to the thread that made it, so the class states thread_bound{} of
+// foundation/Transfer.h, and no body of a thread door takes it to another thread.  An
+// end on another thread, which only raw code reaches, changes nothing and tells
+// nobody: the recording door sets the mask of the calling thread only.  restore()
+// gives the mask back earlier and gives the error.
+//
+// Two pins of one scope end in the reverse order, so the first mask comes back last.
+// There is no assignment: it would give back the first mask, and the end would then
+// set the mask between the two pins.
+class [[nodiscard]][[= ::foundation::transfer::thread_bound{}]] HeldAffinity final {
+public:
+    HeldAffinity(const HeldAffinity&) = delete("a copy would restore one prior mask two times");
+    HeldAffinity& operator=(const HeldAffinity&) = delete("a copy would restore one prior mask two times");
+    HeldAffinity& operator=(HeldAffinity&&) =
+        delete("an assignment would leave the thread on the mask between two pins: give each pin a holder of its own");
+    HeldAffinity(HeldAffinity&& other) noexcept : replaced_{other.replaced_.take()} {}
+    ~HeldAffinity() { static_cast<void>(replaced_.restore()); }
+
+    // A second restore changes nothing.
+    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> restore() noexcept {
+        return replaced_.restore();
+    }
+
+private:
+    explicit HeldAffinity(detail::ReplacedMask const& replaced) noexcept : replaced_{replaced} {}
+    friend class PriorAffinity;
+
+    detail::ReplacedMask replaced_;
+};
+
 class PriorAffinityDoor;
 
 // The affinity mask that one pin of apply_affinity_to_mask replaced, and the
@@ -585,57 +661,49 @@ class PriorAffinityDoor;
 //
 // The mask belongs to the thread that pinned.  restore() on another thread
 // changes nothing and returns EPERM, because the recording door sets the
-// mask of the calling thread only.  A drop keeps the pin.  A move takes the
-// mask from the source, so one pin is restored at most one time.
-class [[nodiscard]] PriorAffinity final {
+// mask of the calling thread only.  A move takes the mask from the source, so
+// one pin is restored at most one time.
+//
+// The class is linear, and it ends through one of three doors: restore() gives the
+// thread its mask back, hold() gives it back at the end of a scope, and keep() lets
+// the pin stay and forgets the mask.  A drop would keep the pin with no word of the
+// caller.  An assignment over a held mask would lose the first mask of the thread, so
+// there is none.
+class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]] PriorAffinity final {
 public:
     PriorAffinity(const PriorAffinity&) = delete("a copy would restore one prior mask two times");
     PriorAffinity& operator=(const PriorAffinity&) = delete("a copy would restore one prior mask two times");
-    PriorAffinity(PriorAffinity&& other) noexcept
-        : mask_{other.mask_},
-          owner_{other.owner_},
-          is_held_{std::exchange(other.is_held_, false)},
-          set_key_{other.set_key_} {}
-    PriorAffinity& operator=(PriorAffinity&& other) noexcept {
-        mask_ = other.mask_;
-        owner_ = other.owner_;
-        is_held_ = std::exchange(other.is_held_, false);
-        set_key_ = other.set_key_;
-        return *this;
-    }
+    PriorAffinity& operator=(PriorAffinity&&) = delete(
+        "an assignment would lose the mask that this object holds: end it with restore(), hold() or keep() first, "
+        "and give the new mask a name of its own");
+    PriorAffinity(PriorAffinity&& other) noexcept : replaced_{other.replaced_.take()} {}
     ~PriorAffinity() = default;
 
     // False for a call that asked for no pin, and after a move or a restore.
-    [[nodiscard]] bool is_held() const noexcept { return is_held_; }
+    [[nodiscard]] bool is_held() const noexcept { return replaced_.is_held(); }
 
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> restore() && noexcept {
-        return restore_mask_();
+        return replaced_.restore();
     }
 
-private:
-    // The body of restore().  It is in src/fixy/os/Sched.cpp, so a caller
-    // pays one call and holds no copy of the mask or of the door.
-    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-    restore_mask_() noexcept;
+    // The pin stays until the end of the HeldAffinity.
+    [[nodiscard]] HeldAffinity hold() && noexcept { return HeldAffinity{replaced_.take()}; }
 
+    // The pin stays for the rest of the thread, and the prior mask is forgotten.
+    void keep() && noexcept { replaced_.forget(); }
+
+private:
     // Holds no mask: the call asked for no pin.
-    explicit PriorAffinity(::fixy::GrantKey<sc::SyscallId::sched_setaffinity> set_key) noexcept : set_key_{set_key} {}
+    explicit PriorAffinity(::fixy::GrantKey<sc::SyscallId::sched_setaffinity> set_key) noexcept : replaced_{set_key} {}
     PriorAffinity(::fixy::GrantKey<sc::SyscallId::sched_setaffinity> set_key, AffinityMask const& mask) noexcept
-        : mask_{mask}, owner_{::foundation::core::calling_thread_identity()}, is_held_{true}, set_key_{set_key} {}
+        : replaced_{set_key, mask} {}
 
     // The door below is the one friend.  A friend function with a result of
     // this class would name the class before it is complete, and the Result
     // of the base needs a complete payload.
     friend class PriorAffinityDoor;
 
-    AffinityMask mask_{};
-    // The identity of the thread that pinned (foundation/core/Atomic.h), or
-    // no thread.
-    ::foundation::core::ThreadIdentity owner_ = ::foundation::core::ThreadIdentity::no_thread;
-    bool is_held_ = false;
-    // The grant key of the pin, which restore() gives to the recording door.
-    // Each constructor sets it from the key of the door that pinned.
-    ::fixy::GrantKey<sc::SyscallId::sched_setaffinity> set_key_;
+    detail::ReplacedMask replaced_;
 };
 
 template <eff::IsCtx Ctx>

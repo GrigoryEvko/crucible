@@ -93,22 +93,26 @@ int main() {
             "a pin proof stayed in force after AppliedPolicy::revert restored the mask");
 
     // A restore on another thread changes nothing and says so.
-    auto prior = fixy::sched::apply_affinity_to_cpu(
-        background, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>,
-        crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>, fixy::CpuIndex{0});
-    require(prior.is_ok(), "the runtime pin to CPU 0 succeeds");
-    if (prior.is_ok()) {
+    fixy::Option<fixy::sched::PriorAffinity> prior =
+        fixy::sched::apply_affinity_to_cpu(
+            background, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>,
+            crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>, fixy::CpuIndex{0})
+            .ok();
+    require(prior.is_some(), "the runtime pin to CPU 0 succeeds");
+    if (prior.is_some()) {
         fixy::sched::PriorAffinity source = std::move(prior).expect("the test above found the pin");
         require(source.is_held(), "the runtime pin holds the prior mask");
         fixy::sched::PriorAffinity moved{std::move(source)};
         require(moved.is_held(), "a move gives the prior mask to its target");
+        fixy::sched::HeldAffinity held = std::move(moved).hold();
         int restore_errno = 0;
         {
-            std::jthread other{[&moved, &restore_errno]() noexcept {
-                restore_errno = foundation::os::error_number_of(std::move(moved).restore());
+            std::jthread other{[&held, &restore_errno]() noexcept {
+                restore_errno = foundation::os::error_number_of(held.restore());
             }};
         }
         require(restore_errno == EPERM, "a restore on another thread is refused with EPERM");
+        require(held.restore().is_ok(), "the refused restore keeps the mask for the thread of the pin");
     }
 
     if (failures != 0) return EXIT_FAILURE;

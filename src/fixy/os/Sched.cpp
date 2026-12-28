@@ -74,15 +74,11 @@ setpriority_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::setpriority> 
         ::fixy::granted_call(key), ::foundation::os::kPriorityOfThread, kCallingThread, nice));
 }
 
-}  // namespace fixy::sched::detail
-
-namespace fixy::sched {
-
 // A holder with no mask changes nothing.  The affinity door sets the mask of
 // the calling thread only, so a holder of a different thread refuses with
 // EPERM and keeps its mask.  The holder is empty before the door call, so a
 // refused call of the kernel restores nothing a second time.
-::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> PriorAffinity::restore_mask_() noexcept {
+::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> ReplacedMask::restore() noexcept {
     if (!is_held_) {
         return ::foundation::core::Unit{};
     }
@@ -93,4 +89,4 @@ namespace fixy::sched {
     return ::foundation::os::unit_of(::fixy::detail::sched_setaffinity_sys(set_key_, mask_));
 }
 
-}  // namespace fixy::sched
+}  // namespace fixy::sched::detail

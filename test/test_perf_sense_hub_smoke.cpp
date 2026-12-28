@@ -276,15 +276,17 @@ template <class Round>
                       report_failure("the kernel gave no current CPU of the loading thread"));
     CRUCIBLE_LET_ELSE(mask, ::foundation::algebra::lattices::mask_of_cpu(cpu),
                       report_failure("the current CPU of the loading thread has no affinity mask"));
-    auto pinned = ::fixy::sched::apply_affinity_to_cpu(
-        background, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>,
-        crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>, cpu);
-    if (pinned.is_err()) {
-        ::fixy::report(::fixy::Sink::Err, "perf::SenseHub: the pin to CPU {} failed with the errno {}\n", cpu.raw(),
-                       ::foundation::os::error_number_of(pinned));
-        return 1;
-    }
-    ::fixy::sched::PriorAffinity prior = std::move(pinned).expect("the test above found the pin");
+    CRUCIBLE_LET_ELSE(
+        prior,
+        (::fixy::sched::apply_affinity_to_cpu(
+             background, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>,
+             crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>, cpu)
+             .or_else([cpu](::foundation::os::Errno error) noexcept {
+                 ::fixy::report(::fixy::Sink::Err, "perf::SenseHub: the pin to CPU {} failed with the errno {}\n",
+                                cpu.raw(), ::foundation::os::error_number(error));
+                 return ::fixy::Result<::fixy::sched::PriorAffinity, ::foundation::os::Errno>{::fixy::err(error)};
+             })),
+        1);
 
     may_competitor_stop.store_release(false);
     auto started =
@@ -295,6 +297,7 @@ template <class Round>
     if (started.is_err()) {
         ::fixy::report(::fixy::Sink::Err, "perf::SenseHub: the start of the busy thread failed with the errno {}\n",
                        ::foundation::os::error_number_of(started));
+        static_cast<void>(std::move(prior).restore());
         return 1;
     }
     ::fixy::thread::OwnedThread competitor = std::move(started).expect("the test above found the busy thread");

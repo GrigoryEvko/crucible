@@ -963,6 +963,13 @@ void test_fan_out_keeps_the_worker_affinity() {
         CHECK(held.restore().is_ok());
     }
     CHECK(affinity_cpu_count() == unpinned_count);
+
+    // The end of a result restores a pin that no code restored.
+    {
+        const bench::Run::PinResult ended = bench::Run("pin of a scope").pin_calling_thread();
+        if (ended.cpu.is_some()) CHECK(affinity_cpu_count() == 1u);
+    }
+    CHECK(affinity_cpu_count() == unpinned_count);
 }
 
 // The core of a run stays in the affinity of the process.  Two benches that
