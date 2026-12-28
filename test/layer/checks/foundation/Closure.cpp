@@ -290,6 +290,73 @@ static_assert(check_closure(^^CapturesErased, closed_here_policy, "closed here")
 static_assert(check_closure(^^CapturesErased, walk_policy, "walk").is_admitted());
 static_assert(holds_erased_call(^^Erased&) && holds_erased_call(^^CapturesErased) && !holds_erased_call(^^HoldsView));
 
+// Rule 13: at a door that refuses a wait, no field reaches an object that two threads
+// can write.  The route does not matter: a borrow, a borrow that only reads, a pointer, a
+// member at a depth, an owner on the heap, a View, or a class that hides what it reaches.
+inline constexpr DoorPolicy in_turn_policy{
+    .crossing = Crossing::SameThread, .calls = QttGrade::One, .stores = asked, .waits = SiblingWaits::Refused};
+template <class Body>
+consteval Refusal refusal_in_turn() {
+    return check_closure(^^Body, in_turn_policy, "in turn").reason();
+}
+struct ReadsOneCell {
+    Atomic<int> const& cell;
+    void operator()() const noexcept {}
+};
+struct PartWithACell {
+    int before = 0;
+    ::foundation::core::FixedArray<Atomic<int>, 2> cells{};
+};
+struct ReadsPartWithACell {
+    PartWithACell const& part;
+    void operator()() const noexcept {}
+};
+struct OwnsCellOnTheHeap {
+    ::foundation::core::Box<Atomic<int>> cell;
+    void operator()() const noexcept {}
+};
+struct HoldsOptionOfCellRef {
+    ::foundation::core::Option<::foundation::core::Ref<Atomic<int>, HeldBrand>> cell;
+    void operator()() const noexcept {}
+};
+struct[[= ::foundation::transfer::synchronized{}]] StatesTwoWriters {};
+struct WritesTheStatedClass {
+    StatesTwoWriters& object;
+    void operator()() const noexcept {}
+};
+struct OnlyDeclared;
+struct ReadsTheDeclaredClass {
+    OnlyDeclared const& object;
+    void operator()() const noexcept {}
+};
+static_assert(refusal_in_turn<AddsToCell>() == Refusal::SharedCell);
+static_assert(refusal_in_turn<ReadsOneCell>() == Refusal::SharedCell);
+static_assert(::foundation::transfer::first_shared_cell(^^Atomic<int>*) == ^^Atomic<int>);
+static_assert(refusal_in_turn<ReadsPartWithACell>() == Refusal::SharedCell);
+static_assert(refusal_in_turn<OwnsCellOnTheHeap>() == Refusal::SharedCell);
+static_assert(refusal_in_turn<HoldsOptionOfCellRef>() == Refusal::SharedCell);
+static_assert(refusal_in_turn<HoldsCellView>() == Refusal::SharedCell);
+static_assert(refusal_in_turn<WritesTheStatedClass>() == Refusal::SharedCell);
+static_assert(refusal_in_turn<ReadsTheDeclaredClass>() == Refusal::SharedCell);
+static_assert(refusal_in_turn<CapturesErased>() == Refusal::SharedCell);
+static_assert(refusal_in_turn<HoldsOnlyABitField>() == Refusal::Unreadable);
+static_assert(check_closure(^^AddsToCell, walk_policy, "walk").is_admitted());
+
+// A body that shares only objects that nobody writes, and a body that owns its state,
+// have nothing to wait on.
+struct OwnsItsBox {
+    ::foundation::core::Box<int> value;
+    void operator()() const noexcept {}
+};
+struct WritesItsOwnRun {
+    ::foundation::core::ViewMut<int, HeldBrand> run;
+    void operator()() const noexcept {}
+};
+static_assert(refusal_in_turn<ReadsLimit>() == Refusal::None && refusal_in_turn<HoldsView>() == Refusal::None);
+static_assert(refusal_in_turn<OwnsCount>() == Refusal::None && refusal_in_turn<OwnsCounts>() == Refusal::None);
+static_assert(refusal_in_turn<OwnsItsBox>() == Refusal::None && refusal_in_turn<WritesItsOwnRun>() == Refusal::None);
+static_assert(refusal_in_turn<HoldsRef>() == Refusal::None && refusal_in_turn<HoldsOptionOfView>() == Refusal::None);
+
 // The escape rule reads an owner of the base by its type arguments
 // (holds_borrow_ of foundation/core/Choice.h).  A body that owns a Box of an
 // int by value owns the object of the Box, so it escapes.  A body that owns a

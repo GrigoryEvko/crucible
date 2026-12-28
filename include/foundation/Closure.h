@@ -66,6 +66,11 @@
 //                  door takes the reason in words and a context that owns Test.
 //                  The field has no preset answer: its initializer refuses, so a
 //                  policy that does not state its answer does not compile
+//     waits        what the door does about a body that can wait for a sibling
+//                  body.  Open: the door gives each body a thread of its own, or
+//                  it takes one body.  Refused: the door can run its bodies one
+//                  after another on one thread, where such a wait never ends
+//                  (rule 13)
 //
 // Rules (check_closure)
 //     1. A body that owns a linear value (is_linear_type of
@@ -127,6 +132,15 @@
 //        CallRef erases the type of its callable, so no check reads which
 //        borrows that callable keeps.  The rule reads the body and its own
 //        fields, and not the parts of a field.
+//    13. At a door whose policy refuses a wait, no field reaches an object that
+//        two threads can write, by value or by a borrow and at each depth
+//        (first_shared_cell of foundation/Transfer.h).  Such an object is an
+//        Atomic, a channel or an end of one.  Two bodies that share only objects
+//        that nobody writes have nothing to wait on.  The rule reads types, so it
+//        also refuses a body that only adds to a counter and never waits.  Such a
+//        body gives its count back as its value.  Limit: the rule does not see an
+//        object of static storage, a file, a socket and other state of the kernel.
+//        A body can wait on each of them.
 //     The properties are those of foundation/Transfer.h.
 //
 // Cost
@@ -203,6 +217,15 @@ enum class BodyStores : unsigned char {
     OpenToAProbe = 3,
 };
 
+// What a door does about a body that can wait for a sibling body (the policy of a
+// door).
+enum class SiblingWaits : unsigned char {
+    // Each body has a thread of its own, or the door takes one body.
+    Open = 0,
+    // The door can run its bodies one after another on one thread.
+    Refused = 1,
+};
+
 // The initializer of the field stores of a policy that does not state its
 // answer.  It ends the constant evaluation with its reason, and the compiler
 // evaluates it only for such a policy.
@@ -225,6 +248,7 @@ struct DoorPolicy {
     bool asks_transfer_facts = true;
     RunLoan lends_runs = RunLoan::None;
     ReadRuns read_runs = ReadRuns::InReads;
+    SiblingWaits waits = SiblingWaits::Open;
 };
 
 // The reason of a refusal (the rules).
@@ -242,6 +266,7 @@ enum class Refusal : unsigned char {
     KeepsBorrow = 10,
     NotSynchronizedBeside = 11,
     ErasedCall = 12,
+    SharedCell = 13,
 };
 
 // The most fields that closure_facts reads.  A class with more is unreadable.
@@ -554,6 +579,12 @@ private:
                         "The body can take that borrow and read its object while the caller or a second body writes "
                         "it.  Keep a value there that owns its parts, or a borrow of an Atomic or a channel");
                 break;
+            case Refusal::SharedCell:
+                append_("The door can run its bodies one after another on one thread, and a body that waits there for "
+                        "a sibling never ends.  Two threads can write this object, so a body can wait on it.  Give a "
+                        "count or a sum back as the value of the body, or state WaitOnEachOther at the door, which "
+                        "gives each body a thread of its own");
+                break;
             // A field with no refusal, a field that the walk cannot read, and
             // a linear field take no explanation of a transfer.
             case Refusal::None:
@@ -600,6 +631,7 @@ namespace detail {
         case Refusal::ScopeBrand:
         case Refusal::KeepsBorrow:
         case Refusal::ErasedCall:
+        case Refusal::SharedCell:
         default:
             return std::meta::info{};
     }
@@ -698,11 +730,16 @@ struct FieldRefusal {
     return std::meta::has_template_arguments(bare) && std::meta::template_of(bare) == ^^::foundation::core::CallRef;
 }
 
-// The refusal of one field: the rules 2 to 10, and then rules 12 and 11.
+// The refusal of one field: the rules 2 to 10, and then the rules 13, 12 and 11.
 [[nodiscard]] consteval FieldRefusal refusal_of_field(CaptureFact const& fact, DoorPolicy policy,
                                                       ::foundation::core::detail::StoreRegion region) {
     const FieldRefusal refusal = transfer_refusal_of_field(fact, policy);
-    if (refusal.reason != Refusal::None || policy.stores != BodyStores::Refused) return refusal;
+    if (refusal.reason != Refusal::None) return refusal;
+    if (policy.waits == SiblingWaits::Refused) {
+        const std::meta::info cell = ::foundation::transfer::first_shared_cell(fact.target);
+        if (cell != std::meta::info{}) return FieldRefusal{Refusal::SharedCell, cell};
+    }
+    if (policy.stores != BodyStores::Refused) return FieldRefusal{};
     if (is_erased_call(fact.target)) return FieldRefusal{Refusal::ErasedCall};
     return keeps_borrow_of_frame(fact.field, region) ? FieldRefusal{Refusal::KeepsBorrow} : FieldRefusal{};
 }
@@ -747,8 +784,10 @@ consteval void check_stated_stores(DoorPolicy policy, std::meta::info answers) {
     detail::check_stated_stores(policy, ^^BodyStores);
     ClosureVerdict verdict;
     const ClosureFacts facts = closure_facts(callable);
-    // Rules 3 and 11, a body that the door cannot read.
-    if (!facts.is_readable() && (policy.crossing != Crossing::SameThread || policy.stores == BodyStores::Refused)) {
+    // Rules 3, 11 and 13, a body that the door cannot read.
+    if (!facts.is_readable()
+        && (policy.crossing != Crossing::SameThread || policy.stores == BodyStores::Refused
+            || policy.waits == SiblingWaits::Refused)) {
         verdict.reason_ = Refusal::Unreadable;
         verdict.append_(door);
         verdict.append_(": the body has state that reflection does not show.  A lambda with captures needs the sixth "

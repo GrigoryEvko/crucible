@@ -112,25 +112,17 @@ namespace {
     auto whole = perm::mint_permission_root<Whole>();
     using WholeBrand = ::foundation::brand::brand_of_t<decltype(whole)>;
 
-    ::fixy::Atomic<int> ran{0};
-
     // Each body borrows its child under the brand of the parent, and a
-    // body may spell that brand.
+    // body may spell that brand.  Independent bodies share no cell, so each one
+    // gives its part back as its value.
     auto started = spawn::mint_spawn<spawn::BodyCoupling::Independent, Left, Right>(
         ctx, dram_bound_budget(), std::move(whole),
-        [&ran](perm::WriteView<Left, WholeBrand> const&, auto const&) noexcept {
-            static_cast<void>(ran.fetch_add_acq_rel(1));
-        },
-        [&ran](perm::WriteView<Right, WholeBrand> const&, auto const&) noexcept {
-            static_cast<void>(ran.fetch_add_acq_rel(2));
-        });
-    auto rebuilt = std::move(started).expect("the spawn starts its bodies");
-
-    // 1 from the left body and 2 from the right: a total of 3 says both
-    // ran, and says which one is missing if they did not.
-    if (const int total = ran.load_acquire(); total != 3) {
-        ::fixy::report(::fixy::Sink::Err,
-                       "mint_spawn: child bodies contributed {}, want 3 (1 = left only, 2 = right only)\n", total);
+        [](perm::WriteView<Left, WholeBrand> const&, auto const&) noexcept { return 1; },
+        [](perm::WriteView<Right, WholeBrand> const&, auto const&) noexcept { return 2; });
+    auto [from_left, from_right, rebuilt] = std::move(started).expect("the spawn starts its bodies");
+    if (from_left != 1 || from_right != 2) {
+        ::fixy::report(::fixy::Sink::Err, "mint_spawn: the bodies gave {} and {}, want 1 and 2\n", from_left,
+                       from_right);
         return 1;
     }
 
@@ -294,23 +286,61 @@ constexpr fixy::concurrent::HostFacts kHugeCaches{
     }
     for (fixy::concurrent::HostFacts const& host :
          ::fixy::FixedArray<fixy::concurrent::HostFacts, 2>{kHugeCaches, kTinyCaches}) {
-        ::fixy::Atomic<int> bodies_on_main{0};
+        auto const runs_on_main = [](auto const&, auto const&) noexcept { return is_main_thread ? 1 : 0; };
         auto started = spawn::mint_spawn_on_host<spawn::BodyCoupling::Independent, Left, Right>(
-            ctx, test_ctx, host, one_mib, perm::mint_permission_root<Whole>(),
-            [&bodies_on_main](auto const&, auto const&) noexcept {
-                if (is_main_thread) static_cast<void>(bodies_on_main.fetch_add_acq_rel(1));
-            },
-            [&bodies_on_main](auto const&, auto const&) noexcept {
-                if (is_main_thread) static_cast<void>(bodies_on_main.fetch_add_acq_rel(1));
-            });
-        auto rebuilt = std::move(started).expect("the spawn starts its bodies");
+            ctx, test_ctx, host, one_mib, perm::mint_permission_root<Whole>(), runs_on_main, runs_on_main);
+        auto [left_on_main, right_on_main, rebuilt] = std::move(started).expect("the spawn starts its bodies");
         ::foundation::linear::drop(std::move(rebuilt));
         int const want =
             spawn::choose_spawn_arm(spawn::BodyCoupling::Independent, host, one_mib) == spawn::SpawnArm::Inline ? 2 : 0;
-        if (bodies_on_main.load_acquire() != want) {
+        if (int const bodies_on_main = left_on_main + right_on_main; bodies_on_main != want) {
             ::fixy::report(::fixy::Sink::Err,
                            "mint_spawn_on_host ran {} independent bodies on the calling thread, want {}\n",
-                           bodies_on_main.load_acquire(), want);
+                           bodies_on_main, want);
+            ++failures;
+        }
+    }
+    return failures;
+}
+
+// Independent bodies share data that nobody writes, and each one owns the objects that it
+// writes: a Box and a half of a run.  The sum of each body comes back as its value, so no
+// body shares a cell.  Both arms give the same values.
+[[nodiscard]] int independent_bodies_share_only_what_nobody_writes() noexcept {
+    BgCtx const ctx{eff::testing::bg()};
+    const eff::Ctx<eff::Test, eff::Row<eff::Effect::Test>> test_ctx{eff::testing::test()};
+    constexpr fixy::concurrent::WorkBudget one_mib{.read_bytes = 1 * MiB};
+    ::fixy::FixedArray<int, 4> const factors{1, 2, 3, 4};
+    int failures = 0;
+    for (fixy::concurrent::HostFacts const& host :
+         ::fixy::FixedArray<fixy::concurrent::HostFacts, 2>{kHugeCaches, kTinyCaches}) {
+        int total = 0;
+        ::fixy::FixedArray<int, 8> const products =
+            ::foundation::core::build_fixed_array<int, 8>([&](auto whole) noexcept {
+                auto [low, high] = split_at<4>(std::move(whole));
+                auto const scale_half = [&factors](auto half, int first) noexcept {
+                    auto start = ::fixy::mint_box<int>(eff::testing::test().alloc, first);
+                    return [run = std::move(half), shared = factors.view(),
+                            start = std::move(start)](auto const&, auto const&) mutable noexcept {
+                        int sum = 0;
+                        std::size_t place = 0;
+                        for (int& product : run) {
+                            product = *start * *shared.get(place).expect("the run holds 4 factors");
+                            sum += product;
+                            ++place;
+                        }
+                        return sum;
+                    };
+                };
+                auto started = spawn::mint_spawn_on_host<spawn::BodyCoupling::Independent, Left, Right>(
+                    ctx, test_ctx, host, one_mib, perm::mint_permission_root<Whole>(), scale_half(std::move(low), 1),
+                    scale_half(std::move(high), 10));
+                auto [low_sum, high_sum, rebuilt] = std::move(started).expect("the spawn starts its bodies");
+                ::foundation::linear::drop(std::move(rebuilt));
+                total = low_sum + high_sum;
+            });
+        if (total != 110 || products != ::fixy::FixedArray<int, 8>{1, 2, 3, 4, 10, 20, 30, 40}) {
+            ::fixy::report(::fixy::Sink::Err, "independent bodies gave the sum {}, want 110, or a wrong run\n", total);
             ++failures;
         }
     }
@@ -760,6 +790,7 @@ int main() {
     if (const int rc = spawn_runs_every_child_and_returns_the_parent(); rc != 0) return rc;
     if (const int rc = spawn_arm_follows_the_budget(); rc != 0) return rc;
     if (const int rc = spawn_exchange_ends_under_each_budget(); rc != 0) return rc;
+    if (const int rc = independent_bodies_share_only_what_nobody_writes(); rc != 0) return rc;
     if (const int rc = parallel_for_barrier_ends_under_each_budget(); rc != 0) return rc;
     if (const int rc = parallel_for_prices_independent_units_at_a_pool_join(); rc != 0) return rc;
     if (const int rc = parallel_for_of_waiting_shards_dies_when_no_worker_starts(); rc != 0) return rc;

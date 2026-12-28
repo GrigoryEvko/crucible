@@ -2178,34 +2178,55 @@ consteval void push_held_parts(std::meta::info type, GoalList& pending) {
     if (target.is_found) pending.push(Goal{target.node.type});
 }
 
-// The first class that states thread_bound{} and that a part of the root
-// reaches, or a null reflection (the check of a statement of sendable{}).  The
-// walk honors no statement: it reads each base, each member, the target of a
-// reference and of a pointer, the element of an array and each type argument
-// that a mark names as an object (push_held_parts), at each depth, so a part of
-// another class that states sendable{} counts too.  A class that is only
-// declared shows no part.  Limit: a class that keeps a value of its type
-// argument in raw bytes and states no mark of an owner hides that argument from
-// the walk.  The fail-closed test of such storage (holds_raw_words_ of
+// The first class that is_sought admits and that a goal of the list reaches, or a
+// null reflection.  The walk honors no statement: it reads each base, each member,
+// the target of a reference and of a pointer, the element of an array and each type
+// argument that a mark names as an object (push_held_parts), at each depth, so a
+// part of another class that states sendable{} counts too.  A class that is only
+// declared shows no part, and is_sought gets it too.  Limit: a class that keeps a
+// value of its type argument in raw bytes and states no mark of an owner hides that
+// argument from the walk.  The fail-closed test of such storage (holds_raw_words_ of
 // foundation/core/TypeParts.h) is in a higher layer, which this header cannot
 // include.  Outside the base such storage is a finding of the rule quarantine.
 // Complexity: linear in the distinct types that the walk reaches, times the
 // scan of the visited list.
-[[nodiscard]] consteval std::meta::info first_bound_part(std::meta::info root) {
+[[nodiscard]] consteval std::meta::info first_reached_class(GoalList& pending,
+                                                            bool (*is_sought)(std::meta::info type)) {
     namespace refl = ::foundation::reflect;
-    GoalList pending;
-    push_held_parts(root, pending);
     GoalList visited;
     while (!pending.is_empty()) {
         std::meta::info type = refl::bare_type(pending.pop().type);
         if (std::meta::is_pointer_type(type)) type = refl::bare_type(std::meta::remove_pointer(type));
         if (std::meta::is_array_type(type)) type = refl::bare_type(std::meta::remove_all_extents(type));
-        if (!is_class_or_union(type) || !std::meta::is_complete_type(type) || visited.holds(Goal{type})) continue;
+        if (!is_class_or_union(type) || visited.holds(Goal{type})) continue;
         visited.push(Goal{type});
-        if (states(type, ^^thread_bound)) return type;
-        push_held_parts(type, pending);
+        if (is_sought(type)) return type;
+        if (std::meta::is_complete_type(type)) push_held_parts(type, pending);
     }
     return std::meta::info{};
+}
+
+// The first class that states thread_bound{} and that a part of the root
+// reaches, or a null reflection (the check of a statement of sendable{}).
+// Complexity: the walk of first_reached_class.
+[[nodiscard]] consteval std::meta::info first_bound_part(std::meta::info root) {
+    GoalList pending;
+    push_held_parts(root, pending);
+    return first_reached_class(pending, [](std::meta::info type) consteval {
+        return std::meta::is_complete_type(type) && states(type, ^^thread_bound);
+    });
+}
+
+// True for a class that a thread can wait on, because a second thread can write
+// it: a cell of a payload, such as an Atomic, and a class that states
+// synchronized{}, such as a channel.  A class that hides what it reaches counts
+// too: a class that is only declared, and a borrow that names no target, such as
+// the erased address of a CallRef.
+[[nodiscard]] consteval bool is_shared_cell(std::meta::info type) {
+    if (!std::meta::is_complete_type(type)) return true;
+    if (states(type, ^^synchronized) || states(type, ^^payload_cell)) return true;
+    const bool is_borrow = states(type, ^^refers) || states(type, ^^refers_unique) || states(type, ^^refers_deep);
+    return is_borrow && !borrow_target_of(type).is_found;
 }
 
 // The refusal of a statement of sendable{} over a part that reaches a class
@@ -2449,6 +2470,19 @@ consteval void check_sendable_statement(std::meta::info type) {
 [[nodiscard]] consteval std::meta::info first_synchronized_beside_refusal(std::meta::info type) {
     detail::GoalList open;
     return detail::first_shared_write_refusal(type, Property::SendBeside, open);
+}
+
+// The first class that two threads can write at the same time and that a value of the
+// type reaches, or a null reflection (is_shared_cell).  The value reaches the objects
+// that it owns, the targets of its borrows and the type itself, at each depth.  An
+// object of static storage, a file, a socket and other state of the kernel are no part
+// of a type, so the walk does not see them.  Complexity: the walk of
+// first_reached_class.
+[[nodiscard]] consteval std::meta::info first_shared_cell(std::meta::info type) {
+    detail::GoalList pending;
+    pending.push(detail::Goal{type});
+    return detail::first_reached_class(
+        pending, [](std::meta::info reached) consteval { return detail::is_shared_cell(reached); });
 }
 
 // A value of T can move to another thread.

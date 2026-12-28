@@ -11838,6 +11838,19 @@ fixy_neg_compile_test(neg_spawn_mint_spawn_ctx_lacks_bg
   "no matching function for call to .mint_spawn<fixy::spawn::BodyCoupling::Independent, \\{anonymous\\}::Left, \\{anonymous\\}::Right>\\("
   "required for the satisfaction of .CtxFitsSpawn<Ctx, Parent, Brand, foundation::reflect::Pack<[A-Za-z_]+ \\.\\.\\.>")
 
+# The inline arm runs independent bodies one after another, so a body that waits there for
+# a sibling never ends.  A spawn refuses each body that reaches an object that two threads
+# can write, and it names the capture and the cures.  A body that owns the end of a channel
+# is refused with each coupling.
+fixy_neg_compile_test(neg_spawn_independent_body_captures_an_atomic
+  "mint_spawn: the body captures `ping` .field __ping, type foundation::core::Atomic<int>&.*a body that waits there for a sibling never ends"
+  "Give a count or a sum back as the value of the body, or state WaitOnEachOther at the door")
+fixy_neg_compile_test(neg_spawn_independent_body_captures_a_holder_of_an_atomic
+  "mint_spawn: the body captures `signals` .field __signals, type .*Signals&"
+  "The first part that refuses it: foundation::core::Atomic<int>")
+fixy_neg_compile_test(neg_spawn_bodies_own_the_ends_of_a_channel
+  "use of deleted function .void fixy::spawn::mint_spawn\\("
+  "a body of a spawn holds a linear value by value, such as the end of a channel, and a spawn calls its bodies with no consume")
 # The arm of a spawn changes with the budget and with the caches of the host,
 # so a spawn states whether its bodies wait on each other, with no default.
 fixy_neg_compile_test(neg_spawn_mint_spawn_no_coupling

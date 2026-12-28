@@ -67,6 +67,12 @@
 //     of a channel, always get one thread each: on one thread the first
 //     wait never ends, because the other body runs only after it returns.
 //     Their liveness then does not change with the budget or with the host.
+//     The gate of independent bodies refuses each body that reaches an object
+//     that two threads can write, such as an Atomic or a channel (rule 13 of
+//     foundation/Closure.h).  Such a body could wait there for a sibling that
+//     runs after it.  A count or a sum comes back as the value of its body.
+//     The gate reads types, so it does not see a wait on an object of static
+//     storage, a file, a socket or other state of the kernel.
 //     For independent bodies, fixy/concurrent/ParallelismRule.h chooses
 //     from the budget: a working set in the private cache of one core runs
 //     inline, and a larger one starts one thread per child.  The context
@@ -425,6 +431,25 @@ namespace detail {
 template <typename... Callables>
 inline constexpr bool no_callable_throws_v = !(::fixy::type_tree_contains_throws_v<std::decay_t<Callables>> || ...);
 
+// The policy of a body of a spawn of independent bodies (design note 4).  The inline
+// arm runs the bodies one after another on the calling thread, so no body can wait for
+// a sibling.  The arm of threads asks its own policy, and the store gate of each arm
+// is in the constraint of its mint.
+inline constexpr ::foundation::closure::DoorPolicy independent_body_policy{
+    .crossing = ::foundation::closure::Crossing::SameThread,
+    .calls = ::foundation::closure::QttGrade::One,
+    .stores = ::foundation::closure::BodyStores::AskedByTheDoor,
+    .waits = ::foundation::closure::SiblingWaits::Refused};
+
+// The check of one body of a spawn of independent bodies, as a static_assert whose
+// message is the verdict.
+template <typename Body>
+consteval void check_independent_body_() noexcept {
+    constexpr ::foundation::closure::ClosureVerdict verdict =
+        ::foundation::closure::check_closure(^^Body, independent_body_policy, "mint_spawn");
+    static_assert(verdict.is_admitted(), verdict);
+}
+
 }  // namespace detail
 
 // The two substrate gates are folded into one concept so the declaration
@@ -448,7 +473,8 @@ concept CtxFitsSpawnOnHost =
 // caller states (design note 4).
 enum class BodyCoupling : std::uint8_t {
     // No body waits on another body of the call.  The bodies can run one
-    // after another on one thread, and the budget chooses the arm.
+    // after another on one thread, and the budget chooses the arm.  mint_spawn
+    // holds the statement: a body reaches no object that two threads can write.
     Independent = 0,
     // A body can wait on another body of the call, for example on a message
     // through a channel.  Each body runs on a thread of its own.
@@ -725,6 +751,7 @@ spawn_on_host_(Ctx const& ctx, SpawnArm arm, perm::Permission<Parent, Brand>&& p
         "mint_spawn: the value of a body crosses from the thread of the body to the caller.  So each borrow in "
         "it is a loan of a call, an Option takes it by assignment, and it is Sendable (foundation/Transfer.h).");
     if constexpr (Coupling == BodyCoupling::Independent) {
+        (check_independent_body_<std::decay_t<Callables>>(), ...);
         if (arm == SpawnArm::Inline) {
             // The inline arm starts no thread, so it has no refusal.
             return ::fixy::concurrent::thread_fork_result_t<Ctx, Parent, Brand, perm::detail::fork_pack_<Children...>,
@@ -759,6 +786,21 @@ mint_spawn(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget, perm::Permissi
     return detail::spawn_on_host_<Coupling, Children...>(ctx, spawn_arm_on_this_host(Coupling, budget),
                                                          std::move(parent), std::forward<Callables>(callables)...);
 }
+
+// A spawn with a body that holds a linear value by value binds to this overload, so the
+// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).  No arm calls
+// a body with a consume, so no coupling takes such a body.  The overload tests no call
+// of a body, as the twins of the two forks do.
+template <BodyCoupling Coupling, typename... Children, typename Ctx, typename Parent, typename Brand,
+          typename... Callables>
+    requires(::foundation::core::LinearBody<std::decay_t<Callables>> || ...)
+             && ::fixy::concurrent::CtxFitsPermissionFork<Ctx, Parent, Children...>
+             && (sizeof...(Children) == sizeof...(Callables))
+void mint_spawn(Ctx const& ctx, ::fixy::concurrent::WorkBudget budget, perm::Permission<Parent, Brand>&& parent,
+                Callables&&... callables) =
+    delete("a body of a spawn holds a linear value by value, such as the end of a channel, and a spawn calls its "
+           "bodies with no consume.  Give the two bodies to run_joined of fixy/os/ThreadTasks.h, which gives each body "
+           "a thread of its own and calls it one time, or keep the linear value a local of the caller");
 
 // mint_spawn on the facts of a host that a test gives, for a test (design
 // note 4).  The test context is the authority of the facts.
