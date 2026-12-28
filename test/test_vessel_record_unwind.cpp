@@ -26,6 +26,7 @@
 #include <c10/util/Exception.h>
 
 #include <cstdint>
+#include <utility>
 
 namespace {
 
@@ -38,6 +39,15 @@ constexpr uint32_t kSlots = 4;
 // The depth of an op at the top, and of an op inside it.
 constexpr crucible::OpDepth kTop{uint16_t{0}};
 constexpr crucible::OpDepth kChild{uint16_t{1}};
+
+// A named operator name lends its C text, and a temporary name does not.
+template <class Name>
+concept LendsCText = requires { std::declval<Name>().c_text(); };
+template <class Name>
+concept LendsCStr = requires { std::declval<Name>().c_str(); };
+using OpName = crucible::vessel::QualifiedOpName;
+static_assert(LendsCText<OpName const&> && !LendsCText<OpName>);
+static_assert(LendsCStr<OpName const&> && !LendsCStr<OpName>);
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[unwind-raises-pytorch]: the test raises an error of PyTorch through the record of one op and catches it")
 

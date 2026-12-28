@@ -740,9 +740,10 @@ public:
     }
 
     // The events in the order of their slots in the ring.
-    [[nodiscard]] constexpr ::fixy::View<HealthDeltaEvent const> transition_events() const noexcept {
+    [[nodiscard]] constexpr ::fixy::View<HealthDeltaEvent const> transition_events() const& noexcept {
         return events_.view().window(0, event_count_).value_or(::fixy::View<HealthDeltaEvent const>{});
     }
+    void transition_events() const&& = delete(CRUCIBLE_TEMPORARY_LENDER_REFUSAL);
 
     [[nodiscard]] constexpr std::uint16_t transition_event_count() const noexcept { return event_count_; }
 

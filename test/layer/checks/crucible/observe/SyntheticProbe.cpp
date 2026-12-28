@@ -55,4 +55,9 @@ static_assert(CtxFitsSyntheticProbeMint<::fixy::ColdInitCtx>);
 static_assert(!CtxFitsSyntheticProbeRecord<::fixy::HotFgCtx>);
 static_assert(CtxFitsSyntheticProbeRecord<::fixy::BgDrainCtx>);
 
+// A named runner lends its peers, and a temporary one does not.
+template <class Owner>
+concept LendsPeers = requires { std::declval<Owner>().peers(); };
+static_assert(LendsPeers<SyntheticProbeRunner<1> const&> && !LendsPeers<SyntheticProbeRunner<1>>);
+
 }  // namespace crucible::observe

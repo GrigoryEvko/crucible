@@ -132,6 +132,11 @@ static_assert(clears_with<TableReopen<SchemaTable>>);
 static_assert(!clears_with<::foundation::effects::Test const&>);
 static_assert(!clears_with<TableReopen<LateSchemaTable>>);
 
+// A named table lends its entries, and a temporary table does not.
+template <class Table>
+concept lends_entries = requires { std::declval<Table>().entries(); };
+static_assert(lends_entries<SchemaTable const&> && !lends_entries<SchemaTable>);
+
 // The test context that lets a test reopen a table it reuses.
 static ::foundation::effects::Test test_ctx() { return ::foundation::effects::testing::test(); }
 

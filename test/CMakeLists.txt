@@ -5651,6 +5651,14 @@ crucible_neg_compile_test(neg_federation_deserialize_without_permission
 crucible_neg_compile_test(neg_federation_deserialize_wrong_org_permission
     "no matching function for call to .deserialize_federation_entry<OrgB>\\(foundation::permissions::Permission<foundation::permissions::tag::FederatedPeer<OrgA>,"
     "mismatched types .OrgB. and .OrgA.")
+# A getter that lends a part of its object takes a named object, so no View and
+# no Ref names a part of a temporary object that has ended.
+crucible_neg_compile_test(neg_federation_key_digest_of_a_temporary
+    "use of deleted function .void crucible::cipher::federation::FederationKey::digest\\(\\) const &&"
+    "this getter lends a part of its object, and a temporary object ends at the end of the full expression: name the object first")
+crucible_neg_compile_test(neg_perf_senses_hub_of_a_temporary
+    "use of deleted function .void crucible::perf::Senses::sense_hub\\(\\) const &&"
+    "this getter lends a part of its object, and a temporary object ends at the end of the full expression: name the object first")
 
 crucible_neg_compile_test(neg_vigil_copy_attempt
     "use of deleted function .crucible::Vigil::Vigil\\(const crucible::Vigil&\\)."

@@ -454,6 +454,14 @@ inline constexpr BrandStatement brand_statement_v =
 
 }  // namespace detail
 
+// The reason of the refused twin of a getter that lends a part of its object, such
+// as a View of a member.  The borrow check reads the borrow of a parameter, and the
+// object of a member function is no parameter.  So such a getter takes a named
+// object, and its twin for a temporary object is deleted.
+#define CRUCIBLE_TEMPORARY_LENDER_REFUSAL                                                                              \
+    "this getter lends a part of its object, and a temporary object ends at the end of the full expression: name the " \
+    "object first"
+
 // The brand of a borrow of an object whose class states the scope brand Scope,
 // when no proof tells the place of the object.  The brand names the scope in its
 // argument, so the borrow does not leave the scope and has no erasure (LeavesScope

@@ -601,11 +601,12 @@ public:
     // the probe refuses the facts of the packages: an L3 group or a NUMA
     // node with the CPUs of a package that the CPUs do not name, or more
     // than package_capacity packages.
-    [[nodiscard]] View<Package const> packages() const noexcept {
+    [[nodiscard]] View<Package const> packages() const& noexcept {
         return ::foundation::core::detail::view_of_array_(packages_)
             .window(0, package_count_)
             .expect("the probe keeps at most package_capacity packages");
     }
+    void packages() const&& = delete(CRUCIBLE_TEMPORARY_LENDER_REFUSAL);
 
     // The capacity of the text of the summary.  The summary of each host
     // fits it, and a report writes a text of this size with one system call.

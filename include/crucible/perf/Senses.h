@@ -86,14 +86,22 @@ public:
     // Each accessor gives a borrow of its facade, or none when the facade
     // did not load, when the Senses is moved from, or in a build with no
     // BPF substrate.  The borrow lives as long as this Senses.
-    [[nodiscard]] ::fixy::Option<::fixy::Ref<SenseHub const>> sense_hub() const noexcept;
-    [[nodiscard]] ::fixy::Option<::fixy::Ref<SchedSwitch const>> sched_switch() const noexcept;
-    [[nodiscard]] ::fixy::Option<::fixy::Ref<PmuSample const>> pmu_sample() const noexcept;
-    [[nodiscard]] ::fixy::Option<::fixy::Ref<LockContention const>> lock_contention() const noexcept;
-    [[nodiscard]] ::fixy::Option<::fixy::Ref<SyscallLatency const>> syscall_latency() const noexcept;
-    [[nodiscard]] ::fixy::Option<::fixy::Ref<SchedTpBtf const>> sched_tp_btf() const noexcept;
-    [[nodiscard]] ::fixy::Option<::fixy::Ref<SyscallTpBtf const>> syscall_tp_btf() const noexcept;
-    [[nodiscard]] ::fixy::Option<::fixy::Ref<StealClock const>> steal_clock() const noexcept;
+    [[nodiscard]] ::fixy::Option<::fixy::Ref<SenseHub const>> sense_hub() const& noexcept;
+    [[nodiscard]] ::fixy::Option<::fixy::Ref<SchedSwitch const>> sched_switch() const& noexcept;
+    [[nodiscard]] ::fixy::Option<::fixy::Ref<PmuSample const>> pmu_sample() const& noexcept;
+    [[nodiscard]] ::fixy::Option<::fixy::Ref<LockContention const>> lock_contention() const& noexcept;
+    [[nodiscard]] ::fixy::Option<::fixy::Ref<SyscallLatency const>> syscall_latency() const& noexcept;
+    [[nodiscard]] ::fixy::Option<::fixy::Ref<SchedTpBtf const>> sched_tp_btf() const& noexcept;
+    [[nodiscard]] ::fixy::Option<::fixy::Ref<SyscallTpBtf const>> syscall_tp_btf() const& noexcept;
+    [[nodiscard]] ::fixy::Option<::fixy::Ref<StealClock const>> steal_clock() const& noexcept;
+    void sense_hub() const&& = delete(CRUCIBLE_TEMPORARY_LENDER_REFUSAL);
+    void sched_switch() const&& = delete(CRUCIBLE_TEMPORARY_LENDER_REFUSAL);
+    void pmu_sample() const&& = delete(CRUCIBLE_TEMPORARY_LENDER_REFUSAL);
+    void lock_contention() const&& = delete(CRUCIBLE_TEMPORARY_LENDER_REFUSAL);
+    void syscall_latency() const&& = delete(CRUCIBLE_TEMPORARY_LENDER_REFUSAL);
+    void sched_tp_btf() const&& = delete(CRUCIBLE_TEMPORARY_LENDER_REFUSAL);
+    void syscall_tp_btf() const&& = delete(CRUCIBLE_TEMPORARY_LENDER_REFUSAL);
+    void steal_clock() const&& = delete(CRUCIBLE_TEMPORARY_LENDER_REFUSAL);
 
     [[nodiscard]] CoverageReport coverage() const noexcept;
 

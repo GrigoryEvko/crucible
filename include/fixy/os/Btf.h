@@ -218,7 +218,8 @@ public:
 
     // The bytes of the records, as the read copied them, for the load of the
     // kernel.
-    [[nodiscard]] ::foundation::core::View<std::uint8_t const> bytes() const noexcept { return bytes_.view(); }
+    [[nodiscard]] ::foundation::core::View<std::uint8_t const> bytes() const& noexcept { return bytes_.view(); }
+    void bytes() const&& = delete(CRUCIBLE_TEMPORARY_LENDER_REFUSAL);
 
     // The count of the types: the ids from 1 to count().
     [[nodiscard]] std::uint32_t count() const noexcept;

@@ -22,4 +22,9 @@ static_assert(!ApprovedMtlsCipherSuite<MtlsCipherSuite::LegacyRsa3desSha>);
 static_assert(ApprovedMtlsKeyAlgorithm<MtlsKeyAlgorithm::Ed25519>);
 static_assert(!ApprovedMtlsKeyAlgorithm<MtlsKeyAlgorithm::RsaPkcs1>);
 
+// A named certificate lends its bytes, and a temporary one does not.
+template <class Owner>
+concept LendsView = requires { std::declval<Owner>().view(); };
+static_assert(LendsView<MtlsCertificateBytes const&> && !LendsView<MtlsCertificateBytes>);
+
 }  // namespace crucible::cntp

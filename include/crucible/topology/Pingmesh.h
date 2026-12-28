@@ -273,7 +273,8 @@ private:
 public:
     [[nodiscard]] PingmeshConfig config() const noexcept { return config_; }
 
-    [[nodiscard]] ::fixy::View<PeerSlot const, kPeerSlots> peers() const noexcept { return peers_.view(); }
+    [[nodiscard]] ::fixy::View<PeerSlot const, kPeerSlots> peers() const& noexcept { return peers_.view(); }
+    void peers() const&& = delete(CRUCIBLE_TEMPORARY_LENDER_REFUSAL);
 
     // Complexity: quadratic in the peers, for the test of duplicates.
     template <::foundation::effects::IsCtx Ctx>

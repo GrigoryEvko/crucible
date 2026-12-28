@@ -745,7 +745,8 @@ public:
     // The registered entries, sorted by hash.  Before the seal, only the
     // registering thread may read them, because a write can run at the
     // same time on no other thread.  After the seal, any thread may read.
-    [[nodiscard]] ::fixy::View<const SchemaEntry> entries() const noexcept { return entries_.view(); }
+    [[nodiscard]] ::fixy::View<const SchemaEntry> entries() const& noexcept { return entries_.view(); }
+    void entries() const&& = delete(CRUCIBLE_TEMPORARY_LENDER_REFUSAL);
 
     // Empties the table and opens it again.  A sealed table that opens again
     // takes writes, so only a test that reuses one table across cases may

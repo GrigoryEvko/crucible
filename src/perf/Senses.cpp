@@ -85,7 +85,7 @@ Senses Senses::load_all(::fixy::InitLoadCtx const& init, ::foundation::os::RootS
     return load_subset(init, roots, SensesMask::all(), options);
 }
 
-::fixy::Option<::fixy::Ref<SenseHub const>> Senses::sense_hub() const noexcept {
+::fixy::Option<::fixy::Ref<SenseHub const>> Senses::sense_hub() const& noexcept {
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
     using Borrow = ::fixy::Option<::fixy::Ref<SenseHub const>>;
     return state_.match([](State const& state) noexcept { return borrow_of(state.sense_hub); },
@@ -95,7 +95,7 @@ Senses Senses::load_all(::fixy::InitLoadCtx const& init, ::foundation::os::RootS
 #endif
 }
 
-::fixy::Option<::fixy::Ref<SchedSwitch const>> Senses::sched_switch() const noexcept {
+::fixy::Option<::fixy::Ref<SchedSwitch const>> Senses::sched_switch() const& noexcept {
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
     using Borrow = ::fixy::Option<::fixy::Ref<SchedSwitch const>>;
     return state_.match([](State const& state) noexcept { return borrow_of(state.sched_switch); },
@@ -105,7 +105,7 @@ Senses Senses::load_all(::fixy::InitLoadCtx const& init, ::foundation::os::RootS
 #endif
 }
 
-::fixy::Option<::fixy::Ref<PmuSample const>> Senses::pmu_sample() const noexcept {
+::fixy::Option<::fixy::Ref<PmuSample const>> Senses::pmu_sample() const& noexcept {
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
     using Borrow = ::fixy::Option<::fixy::Ref<PmuSample const>>;
     return state_.match([](State const& state) noexcept { return borrow_of(state.pmu_sample); },
@@ -115,7 +115,7 @@ Senses Senses::load_all(::fixy::InitLoadCtx const& init, ::foundation::os::RootS
 #endif
 }
 
-::fixy::Option<::fixy::Ref<LockContention const>> Senses::lock_contention() const noexcept {
+::fixy::Option<::fixy::Ref<LockContention const>> Senses::lock_contention() const& noexcept {
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
     using Borrow = ::fixy::Option<::fixy::Ref<LockContention const>>;
     return state_.match([](State const& state) noexcept { return borrow_of(state.lock_contention); },
@@ -125,7 +125,7 @@ Senses Senses::load_all(::fixy::InitLoadCtx const& init, ::foundation::os::RootS
 #endif
 }
 
-::fixy::Option<::fixy::Ref<SyscallLatency const>> Senses::syscall_latency() const noexcept {
+::fixy::Option<::fixy::Ref<SyscallLatency const>> Senses::syscall_latency() const& noexcept {
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
     using Borrow = ::fixy::Option<::fixy::Ref<SyscallLatency const>>;
     return state_.match([](State const& state) noexcept { return borrow_of(state.syscall_latency); },
@@ -135,7 +135,7 @@ Senses Senses::load_all(::fixy::InitLoadCtx const& init, ::foundation::os::RootS
 #endif
 }
 
-::fixy::Option<::fixy::Ref<SchedTpBtf const>> Senses::sched_tp_btf() const noexcept {
+::fixy::Option<::fixy::Ref<SchedTpBtf const>> Senses::sched_tp_btf() const& noexcept {
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
     using Borrow = ::fixy::Option<::fixy::Ref<SchedTpBtf const>>;
     return state_.match([](State const& state) noexcept { return borrow_of(state.sched_tp_btf); },
@@ -145,7 +145,7 @@ Senses Senses::load_all(::fixy::InitLoadCtx const& init, ::foundation::os::RootS
 #endif
 }
 
-::fixy::Option<::fixy::Ref<SyscallTpBtf const>> Senses::syscall_tp_btf() const noexcept {
+::fixy::Option<::fixy::Ref<SyscallTpBtf const>> Senses::syscall_tp_btf() const& noexcept {
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
     using Borrow = ::fixy::Option<::fixy::Ref<SyscallTpBtf const>>;
     return state_.match([](State const& state) noexcept { return borrow_of(state.syscall_tp_btf); },
@@ -155,7 +155,7 @@ Senses Senses::load_all(::fixy::InitLoadCtx const& init, ::foundation::os::RootS
 #endif
 }
 
-::fixy::Option<::fixy::Ref<StealClock const>> Senses::steal_clock() const noexcept {
+::fixy::Option<::fixy::Ref<StealClock const>> Senses::steal_clock() const& noexcept {
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
     using Borrow = ::fixy::Option<::fixy::Ref<StealClock const>>;
     return state_.match([](State const& state) noexcept { return borrow_of(state.steal_clock); },

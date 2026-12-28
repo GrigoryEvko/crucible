@@ -30,6 +30,25 @@ static_assert(std::is_trivially_destructible_v<DiscoveryNodeFact>);
 static_assert(std::is_trivially_destructible_v<DiscoveryEdgeFact>);
 static_assert(!std::is_default_constructible_v<DefaultDiscoverySnapshot>,
               "a snapshot is built only by mint_discovery_snapshot");
+
+// A named report and a named snapshot lend their tables, and a temporary one
+// does not.
+template <class Owner>
+concept LendsView = requires { std::declval<Owner>().view(); };
+template <class Owner>
+concept LendsNodes = requires { std::declval<Owner>().nodes(); };
+template <class Owner>
+concept LendsEdges = requires { std::declval<Owner>().edges(); };
+template <class Owner>
+concept LendsNodeFacts = requires { std::declval<Owner>().node_facts(); };
+template <class Owner>
+concept LendsEdgeFacts = requires { std::declval<Owner>().edge_facts(); };
+static_assert(LendsView<DiscoveryReport const&> && !LendsView<DiscoveryReport>);
+static_assert(LendsNodes<DefaultDiscoverySnapshot const&> && !LendsNodes<DefaultDiscoverySnapshot>);
+static_assert(LendsEdges<DefaultDiscoverySnapshot const&> && !LendsEdges<DefaultDiscoverySnapshot>);
+static_assert(LendsNodeFacts<DefaultDiscoverySnapshot const&> && !LendsNodeFacts<DefaultDiscoverySnapshot>);
+static_assert(LendsEdgeFacts<DefaultDiscoverySnapshot const&> && !LendsEdgeFacts<DefaultDiscoverySnapshot>);
+
 static_assert(CtxFitsDiscoveryInit<::fixy::ColdInitCtx>);
 static_assert(!CtxFitsDiscoveryInit<::fixy::BgDrainCtx>);
 static_assert(CtxFitsDiscoveryBg<::fixy::BgDrainCtx>);

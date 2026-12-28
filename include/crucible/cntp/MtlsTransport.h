@@ -87,9 +87,10 @@ struct MtlsCertificateBytes {
 
     // The first size bytes.  admit_x509_certificate_pem keeps the size at
     // most max_bytes, and a larger size ends the process.
-    [[nodiscard]] constexpr ::fixy::View<std::byte const> view() const noexcept {
+    [[nodiscard]] constexpr ::fixy::View<std::byte const> view() const& noexcept {
         return bytes.view().window(0, size).expect("the size of a certificate is at most max_bytes");
     }
+    void view() const&& = delete(CRUCIBLE_TEMPORARY_LENDER_REFUSAL);
 };
 
 struct MtlsPrivateKeyBytes {

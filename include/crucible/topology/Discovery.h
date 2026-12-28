@@ -103,7 +103,10 @@ public:
 
     constexpr DiscoveryReport() noexcept = default;
 
-    [[nodiscard]] constexpr ::fixy::View<DiscoverySourceStatus const> view() const noexcept { return statuses_.view(); }
+    [[nodiscard]] constexpr ::fixy::View<DiscoverySourceStatus const> view() const& noexcept {
+        return statuses_.view();
+    }
+    void view() const&& = delete(CRUCIBLE_TEMPORARY_LENDER_REFUSAL);
 
     [[nodiscard]] constexpr std::size_t size() const noexcept { return statuses_.size(); }
 
@@ -372,21 +375,25 @@ public:
         "puts it");
 
     // Each count is at most the capacity of its table, so each window fits.
-    [[nodiscard]] constexpr ::fixy::View<cog::CogIdentity const> nodes() const noexcept {
+    [[nodiscard]] constexpr ::fixy::View<cog::CogIdentity const> nodes() const& noexcept {
         return nodes_.view().window(0, node_count_).value_or(::fixy::View<cog::CogIdentity const>{});
     }
+    void nodes() const&& = delete(CRUCIBLE_TEMPORARY_LENDER_REFUSAL);
 
-    [[nodiscard]] constexpr ::fixy::View<TopologyEdge const> edges() const noexcept {
+    [[nodiscard]] constexpr ::fixy::View<TopologyEdge const> edges() const& noexcept {
         return edges_.view().window(0, edge_count_).value_or(::fixy::View<TopologyEdge const>{});
     }
+    void edges() const&& = delete(CRUCIBLE_TEMPORARY_LENDER_REFUSAL);
 
-    [[nodiscard]] constexpr ::fixy::View<DiscoveryNodeFact const> node_facts() const noexcept {
+    [[nodiscard]] constexpr ::fixy::View<DiscoveryNodeFact const> node_facts() const& noexcept {
         return node_facts_.view().window(0, node_count_).value_or(::fixy::View<DiscoveryNodeFact const>{});
     }
+    void node_facts() const&& = delete(CRUCIBLE_TEMPORARY_LENDER_REFUSAL);
 
-    [[nodiscard]] constexpr ::fixy::View<DiscoveryEdgeFact const> edge_facts() const noexcept {
+    [[nodiscard]] constexpr ::fixy::View<DiscoveryEdgeFact const> edge_facts() const& noexcept {
         return edge_facts_.view().window(0, edge_count_).value_or(::fixy::View<DiscoveryEdgeFact const>{});
     }
+    void edge_facts() const&& = delete(CRUCIBLE_TEMPORARY_LENDER_REFUSAL);
 
     [[nodiscard]] constexpr std::size_t node_count() const noexcept { return node_count_; }
 

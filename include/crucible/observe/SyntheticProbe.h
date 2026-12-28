@@ -295,7 +295,8 @@ public:
 
     [[nodiscard]] ProbeConfig config() const noexcept { return config_; }
 
-    [[nodiscard]] ::fixy::View<PeerSlot const, MaxPeers> peers() const noexcept { return peers_.view(); }
+    [[nodiscard]] ::fixy::View<PeerSlot const, MaxPeers> peers() const& noexcept { return peers_.view(); }
+    void peers() const&& = delete(CRUCIBLE_TEMPORARY_LENDER_REFUSAL);
 
     [[nodiscard]] bool register_peer(cog::CogIdentity peer, ::fixy::Bits<TransportProbeKind> kinds) noexcept {
         if (peer.uuid.is_zero() || kinds.none()) {

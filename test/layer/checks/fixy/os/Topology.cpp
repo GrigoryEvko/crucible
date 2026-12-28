@@ -10,6 +10,11 @@ static_assert(std::is_class_v<Topology>);
 static_assert(!std::is_copy_constructible_v<Topology>);
 static_assert(!std::is_move_constructible_v<Topology>);
 
+// A named topology lends its packages, and a temporary one does not.
+template <class Owner>
+concept LendsPackages = requires { std::declval<Owner>().packages(); };
+static_assert(LendsPackages<Topology const&> && !LendsPackages<Topology>);
+
 // The facts of one CPU take 8 bytes, so the map of each CPU id of a mask takes
 // 8 KB.
 static_assert(sizeof(CpuFacts) == 8);

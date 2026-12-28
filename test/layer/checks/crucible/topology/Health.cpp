@@ -21,4 +21,10 @@ static_assert(!CtxFitsHealthMint<::fixy::BgDrainCtx>);
 static_assert(CtxFitsHealthUpdate<::fixy::BgDrainCtx>);
 static_assert(!CtxFitsHealthUpdate<::fixy::HotFgCtx>);
 
+// A named scorer lends its events, and a temporary one does not.
+template <class Owner>
+concept LendsTransitionEvents = requires { std::declval<Owner>().transition_events(); };
+static_assert(LendsTransitionEvents<CompositeHealthScorer<1, 2, 1> const&>
+              && !LendsTransitionEvents<CompositeHealthScorer<1, 2, 1>>);
+
 }  // namespace crucible::topology

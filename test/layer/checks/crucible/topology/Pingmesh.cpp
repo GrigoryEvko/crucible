@@ -24,4 +24,9 @@ static_assert(std::is_base_of_v<::foundation::Pinned<Pingmesh<2>>, Pingmesh<2>>)
 static_assert(!std::is_constructible_v<Pingmesh<2>, PingmeshConfig>,
               "a pingmesh is reached only through mint_pingmesh");
 
+// A named pingmesh lends its peers, and a temporary one does not.
+template <class Owner>
+concept LendsPeers = requires { std::declval<Owner>().peers(); };
+static_assert(LendsPeers<Pingmesh<2> const&> && !LendsPeers<Pingmesh<2>>);
+
 }  // namespace crucible::topology

@@ -480,9 +480,10 @@ public:
     }
 
     // The events in the order of their slots in the ring.
-    [[nodiscard]] constexpr ::fixy::View<AsymmetricFailureEvent const> events() const noexcept {
+    [[nodiscard]] constexpr ::fixy::View<AsymmetricFailureEvent const> events() const& noexcept {
         return events_.view().window(0, event_count_).value_or(::fixy::View<AsymmetricFailureEvent const>{});
     }
+    void events() const&& = delete(CRUCIBLE_TEMPORARY_LENDER_REFUSAL);
 
     [[nodiscard]] constexpr std::size_t event_count() const noexcept { return event_count_; }
 };

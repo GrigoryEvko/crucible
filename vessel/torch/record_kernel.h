@@ -769,14 +769,16 @@ public:
     }
 
     // The name as a C text.  The constructor puts one zero after the name.
-    [[nodiscard]] ::fixy::CText c_text() const noexcept {
+    [[nodiscard]] ::fixy::CText c_text() const& noexcept {
         return ::fixy::mint_c_text(text_.view()).expect("the constructor puts one zero after the name");
     }
+    void c_text() const&& = delete(CRUCIBLE_TEMPORARY_LENDER_REFUSAL);
 
     // The name as the C text that Library::impl of PyTorch takes.
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[library-impl-pytorch]: Library::impl of PyTorch takes the operator name as a C text")
-    [[nodiscard]] const char* c_str() const noexcept { return ::foundation::core::foreign_c_str(c_text()); }
+    [[nodiscard]] const char* c_str() const& noexcept { return ::foundation::core::foreign_c_str(c_text()); }
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    void c_str() const&& = delete(CRUCIBLE_TEMPORARY_LENDER_REFUSAL);
 
 private:
     ::fixy::FixedText<kQualifiedOpNameCapacity> text_{};

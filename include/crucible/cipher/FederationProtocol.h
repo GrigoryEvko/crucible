@@ -153,9 +153,10 @@ public:
 
     [[nodiscard]] constexpr FederationHashKind kind() const noexcept { return kind_; }
     [[nodiscard]] constexpr FederationKeyWidth width() const noexcept { return width_; }
-    [[nodiscard]] constexpr ::fixy::View<std::byte const, FEDERATION_DIGEST_BYTES> digest() const noexcept {
+    [[nodiscard]] constexpr ::fixy::View<std::byte const, FEDERATION_DIGEST_BYTES> digest() const& noexcept {
         return digest_.view();
     }
+    void digest() const&& = delete(CRUCIBLE_TEMPORARY_LENDER_REFUSAL);
 
     // Each byte of the digest is zero: the sender left the key unset.
     [[nodiscard]] constexpr bool is_zero() const noexcept { return has_each_byte_(std::byte{0}); }

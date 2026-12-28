@@ -16,4 +16,10 @@ static_assert(!CtxFitsAsymmetricFailureMint<::fixy::BgDrainCtx>);
 static_assert(CtxFitsAsymmetricFailureRecord<::fixy::BgDrainCtx>);
 static_assert(!CtxFitsAsymmetricFailureRecord<::fixy::HotFgCtx>);
 
+// A named detector lends its events, and a temporary one does not.
+template <class Owner>
+concept LendsEvents = requires { std::declval<Owner>().events(); };
+static_assert(LendsEvents<AsymmetricFailureDetector<1, 1, 1> const&>
+              && !LendsEvents<AsymmetricFailureDetector<1, 1, 1>>);
+
 }  // namespace crucible::topology

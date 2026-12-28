@@ -214,9 +214,11 @@ private:
 public:
     [[nodiscard]] SdcConfig config() const noexcept { return config_; }
 
-    [[nodiscard]] ::fixy::View<CogSlot const, MaxCogs> cogs() const noexcept { return cogs_.view(); }
+    [[nodiscard]] ::fixy::View<CogSlot const, MaxCogs> cogs() const& noexcept { return cogs_.view(); }
+    void cogs() const&& = delete(CRUCIBLE_TEMPORARY_LENDER_REFUSAL);
 
-    [[nodiscard]] ::fixy::View<SdcEvent const, MaxEvents> events() const noexcept { return events_.view(); }
+    [[nodiscard]] ::fixy::View<SdcEvent const, MaxEvents> events() const& noexcept { return events_.view(); }
+    void events() const&& = delete(CRUCIBLE_TEMPORARY_LENDER_REFUSAL);
 
     // The last recorded event, or no value before the first event.
     [[nodiscard]] ::fixy::Option<SdcEvent> latest_event() const noexcept {

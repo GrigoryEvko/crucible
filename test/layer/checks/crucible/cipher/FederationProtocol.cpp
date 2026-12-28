@@ -20,6 +20,12 @@ static_assert(sizeof(FederationKey) == 34 && alignof(FederationKey) == 1,
               "the digest is bytes, so the key holds no padding byte");
 static_assert(sizeof(FederationEntryHeader) == FEDERATION_HEADER_BYTES, "the header holds no padding byte");
 static_assert(::fixy::Decodable<FederationEntryStamp> && ::fixy::Decodable<FederationEntryHeader>);
+
+// A named key lends its digest, and a temporary key does not.
+template <class Owner>
+concept LendsDigest = requires { std::declval<Owner>().digest(); };
+static_assert(LendsDigest<FederationKey const&> && !LendsDigest<FederationKey> && !LendsDigest<FederationKey const>);
+
 static_assert(FEDERATION_KEY_KIND_OFFSET == 12 && FEDERATION_KEY_WIDTH_OFFSET == 13);
 static_assert(static_cast<std::size_t>(FederationKeyWidth::bytes_32) == FEDERATION_DIGEST_BYTES);
 

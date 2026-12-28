@@ -16,4 +16,12 @@ static_assert(CtxFitsSdcRun<::fixy::BgDrainCtx>);
 static_assert(!CtxFitsSdcRun<::fixy::HotFgCtx>);
 static_assert(!std::is_constructible_v<SdcDetector<1, 1>, SdcConfig>);
 
+// A named detector lends its tables, and a temporary one does not.
+template <class Owner>
+concept LendsCogs = requires { std::declval<Owner>().cogs(); };
+template <class Owner>
+concept LendsEvents = requires { std::declval<Owner>().events(); };
+static_assert(LendsCogs<SdcDetector<1, 1> const&> && !LendsCogs<SdcDetector<1, 1>>);
+static_assert(LendsEvents<SdcDetector<1, 1> const&> && !LendsEvents<SdcDetector<1, 1>>);
+
 }  // namespace crucible::observe
