@@ -69,6 +69,32 @@
 //   One thread can hold ends of two channels.  A body that the caller gives up to an inner mint,
 //   such as mint_merge, or to with_ends of fixy/concurrent/PermissionedChannel.h owns the ends
 //   of this channel that move into it (the body of a scope of fixy/concurrent/SlotScope.h).
+//
+//   So a farm sends its work through this channel, and its results come back through mint_merge.
+//   run_beside_rights gives each worker a Record of its two ends, its consumer of the work and its
+//   producer of the results, and asks it for the proof of both.
+//
+// Order of the ends of a farm
+//   A worker closes its producer of the results only after the end of the work.  So the thread
+//   that sends closes the producer of the work first, and only then it waits for the end of the
+//   results.  In the other order each side waits for the other for ever, and no type sees that.
+//
+//   While the ring of the work is full, the thread that sends takes results, or a thread of its
+//   own takes them.  The thread that sends takes them with try_receive, and it tries the push
+//   again after each answer.  With receive_waiting it can wait for ever, because a worker can
+//   give no result for an item, and then the push has room while the results stay empty.
+//
+//   A sender that takes none before its last send is safe only up to W + L + 1 items.  W is the
+//   cells of the work, L is the cells of one lane of the results, and a worker holds one item in
+//   its hand.  With one more item, the sender waits for the worker, and the worker waits for room
+//   in its lane.  The count is for one result for each item, from the start of the farm.  In a
+//   subsequent round it holds after each earlier result came back and one receive then answered
+//   RingEmpty.  Before that answer, the ring of the results can hold the cells of its last pops
+//   back (fixy/concurrent/MergeRing.h), and the count is smaller.
+//
+//   test_model_channel_farm searches the right order: each execution of one worker with up to
+//   four items and of two workers with one item, and those of two workers with two items that
+//   have at most one preemption.
 
 #include <fixy/concurrent/BroadcastRing.h>
 #include <fixy/concurrent/ChannelEnd.h>

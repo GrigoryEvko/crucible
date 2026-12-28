@@ -372,6 +372,13 @@
 //     runs beside the caller, so its class is SendableBeside, as each value that a
 //     body of run_beside owns.
 //
+//     A thread that needs more than one right gets them in a Record, such as its
+//     consumer of one channel and its producer of a second one.  Its body gives back a
+//     Record with the proof of each part, in the order of the parts.  So the proof of
+//     one part does not stand for a lost part of a different class.  Two parts of one
+//     class have one type of proof, and a moved proof can move again, so there only the
+//     rules must-consume and use-after-move of the quarantine plugin see the lost part.
+//
 //     The third argument of the body is the context of its thread, with the
 //     row of the context of the call.  The thread mints it (the context of a
 //     body).  The threads of one call run at the same time and would share one
@@ -1294,6 +1301,17 @@ void run_beside_right_body_(::foundation::core::ErasedAddress frame) noexcept {
     static_cast<void>(::foundation::linear::call_lent(*source.shared->body, source.index, source.held.take(), own_ctx));
 }
 
+// The proof that a right ended: its EndProof, or for a Record of rights a Record with the
+// proof of each part (the thread for each right).
+template <typename Right>
+struct proof_of_right_ {
+    using type = ::foundation::EndProof<Right>;
+};
+template <typename... Parts>
+struct proof_of_right_<::foundation::core::Record<Parts...>> {
+    using type = ::foundation::core::Record<typename proof_of_right_<Parts>::type...>;
+};
+
 }  // namespace detail
 
 // A right that run_beside_rights gives to a thread: a linear value that can move
@@ -1314,7 +1332,7 @@ concept BesideRightBody =
     BesideRightCall<Body, Right, Ctx>
     && std::same_as<
         ::foundation::linear::lent_result_t<Body const&, BesideIndex, Right, detail::right_context_t_<Ctx> const&>,
-        ::foundation::EndProof<Right>>;
+        typename detail::proof_of_right_<Right>::type>;
 
 // A call with a body or a continuation that stores a borrow outside it binds to
 // this overload, so the refusal gives its reason (the stores of a body).
@@ -1530,7 +1548,8 @@ void run_beside_rights(Ctx const& ctx, ThreadOptions const& options, ::foundatio
                        Body body, Continuation continuation) =
     delete("run_beside_rights: the body gives back no proof that its right ended at its consumer, so a thread can end "
            "with no arrival, and each other side waits for ever.  Return the EndProof of the right on each path: the "
-           "result of its consumer, such as std::move(arrival).arrive(ctx)");
+           "result of its consumer, such as std::move(arrival).arrive(ctx).  For a Record of rights, return a Record "
+           "with the proof of each part");
 
 // A right that cannot move to a thread beside its sender binds to this overload,
 // so the refusal gives its reason (the thread for each right).

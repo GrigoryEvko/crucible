@@ -5932,6 +5932,10 @@ set_tests_properties(test_broadcast_ring PROPERTIES PROCESSORS 16)
 fixy_test(test_broadcast_channel)
 set_tests_properties(test_broadcast_channel PROPERTIES PROCESSORS 16)
 
+# The farm of a broadcast channel and a merge channel, with up to 15 workers.
+fixy_test(test_channel_farm)
+set_tests_properties(test_channel_farm PROPERTIES PROCESSORS 16)
+
 # The parked merge channel with 64 producers of 10^6 items each, and the
 # consumer, in four races of a quarter of the items.  Only the tsan preset
 # builds it: there, a missing order of a lane, a claim, a wake or the roster is
@@ -7538,6 +7542,9 @@ fixy_neg_compile_test(neg_mint_broadcast_body_stores_the_channel
 fixy_neg_compile_test(neg_broadcast_of_a_box
   "required for the satisfaction of .BroadcastValue<T>. .with T = foundation::core::Box<int"
   "neg_broadcast_of_a_box\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_farm_worker_loses_one_end
+  "use of deleted function .void fixy::thread::run_beside_rights\\("
+  "For a Record of rights, return a Record with the proof of each part")
 
 # ── The marked link and the wait door of one posted link ──────────────
 #

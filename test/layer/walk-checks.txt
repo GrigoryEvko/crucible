@@ -136,6 +136,7 @@ fixy/os/Mmap.cpp | 0.5 | unknown
 fixy/os/OwnedMmap.cpp | 0.9 | ::fixy::detail::owner
 fixy/os/Path.cpp | 0.0 | ::fixy::tags::admitted_retags
 fixy/os/Socket.cpp | 0.6 | ::foundation::transfer::door_probe_contexts, unknown
+fixy/os/ThreadTasks.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/os/Time.cpp | 0.4 | ::fixy::session::combinators
 fixy/session/ChannelMessage.cpp | 1.3 | ::fixy::session::combinators, unknown
 fixy/session/Checkpoint.cpp | 0.2 | ::fixy::session::combinators, unknown
