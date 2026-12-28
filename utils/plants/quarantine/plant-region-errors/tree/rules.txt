@@ -35,6 +35,7 @@ quarantine reason_without_tag.cpp
 quarantine reason_without_word.cpp
 quarantine region_end_wrapper.cpp
 quarantine region_macro_reason.cpp
+quarantine region_names.cpp
 quarantine region_without_reason.cpp
 quarantine region_wrapper.cpp
 quarantine unclosed_region.cpp

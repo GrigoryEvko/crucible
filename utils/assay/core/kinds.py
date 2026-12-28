@@ -9,7 +9,8 @@ The file
         line  = "" | comment | rule | kind
         comment = "//" { each character except "\\n" }
         rule  = 'CRUCIBLE_RULE(' ENUMERATOR ', "' TEXT '", ' WAY ', ' LINES ')'
-        kind  = 'CRUCIBLE_KIND(' ENUMERATOR ', "' TEXT '", ' RULE ', ' MODE ', ' KEY ', ' LEDGER ', ' OWNER ')'
+        kind  = 'CRUCIBLE_KIND(' ENUMERATOR ', "' TEXT '", ' RULE ', ' MODE ', ' KEY ', ' LEDGER ', ' OWNER ', '
+                COVER ')'
 
     The head comment of kinds.def gives the meaning of each column.  The
     reader refuses each other line with its number: a row on two lines, a
@@ -48,7 +49,7 @@ COMMENT_PREFIX = "//"
 RULE_ROW = re.compile(r'CRUCIBLE_RULE\(([a-z][a-z0-9_]*), "([a-z][a-z0-9-]*)", ([a-z_]+), ([a-z_]+)\)')
 KIND_ROW = re.compile(
     r'CRUCIBLE_KIND\(([a-z][a-z0-9_]*), "([a-z][a-z0-9-]*)", ([a-z][a-z0-9_]*), ([a-z_]+), ([a-z_]+), ([a-z_]+), '
-    r"([a-z_]+)\)"
+    r"([a-z_]+), ([a-z_]+)\)"
 )
 # The values of each column, as the enumerations of plugin.h spell them.
 FAMILY = "family"
@@ -67,6 +68,8 @@ LEDGERS = ("directory", FILE_LEDGER)
 NO_OWNER = "no_owner"
 OWNER_NAMES = "owner_names"
 OWNERS = (NO_OWNER, "owner_calls", OWNER_NAMES)
+BY_NAME = "by_name"
+COVERS = ("by_region", BY_NAME, "never")
 # The modes of a kind whose line is no finding.
 RECORD_MODES = frozenset((RECORD, JOIN_RECORD))
 # The two kinds of the report of the rule quarantine that are no rows of the file (kOptedOutKind and kRegionKind of
@@ -104,7 +107,7 @@ class RuleRow:
 
 @dataclass(frozen=True, slots=True)
 class KindRow:
-    """One kind row: the enumerator of the kind, its text, the text of its rule, its mode, key, ledger and owner."""
+    """One kind row: the enumerator of the kind, its text, the text of its rule, and each other column."""
 
     enumerator: str
     text: str
@@ -113,6 +116,7 @@ class KindRow:
     key: str
     ledger: str
     owner: str
+    cover: str
     line: int
 
     @property
@@ -187,6 +191,10 @@ class KindTable:
         """Return the text of each kind whose count row keys a line on its file (the ledger file)."""
         return frozenset(row.text for row in self.kinds if row.ledger == FILE_LEDGER)
 
+    def named_kinds(self) -> frozenset[str]:
+        """Return the text of each kind that an opt-out region covers only when its text names the kind."""
+        return frozenset(row.text for row in self.kinds if row.cover == BY_NAME)
+
     def owner_kinds(self) -> dict[str, tuple[str, ...]]:
         """Return the kinds that an owner row can name, for each rule with such a kind, in the order of the rows."""
         owners: dict[str, tuple[str, ...]] = {}
@@ -228,7 +236,7 @@ def parse(text: str, shown: str) -> KindTable:
     if not text.endswith("\n"):
         raise KindsError(f"{shown}: the file does not end with a line break")
     rules: list[RuleRow] = []
-    kinds: list[tuple[str, str, str, str, str, str, str, int]] = []
+    kinds: list[tuple[str, str, str, str, str, str, str, str, int]] = []
     for number, line in enumerate(text[:-1].split("\n"), start=1):
         where = f"{shown}:{number}"
         if line == "" or line.startswith(COMMENT_PREFIX):
@@ -240,16 +248,17 @@ def parse(text: str, shown: str) -> KindTable:
                 raise KindsError(f"{where}: {problem}")
             rules.append(RuleRow(enumerator, rule_text, way, lines, number))
         elif kind := KIND_ROW.fullmatch(line):
-            enumerator, kind_text, rule_enumerator, mode, key, ledger, owner = kind.groups()
+            enumerator, kind_text, rule_enumerator, mode, key, ledger, owner, cover = kind.groups()
             problem = (
                 column_problem("MODE", mode, MODES)
                 or column_problem("KEY", key, KEYS)
                 or column_problem("LEDGER", ledger, LEDGERS)
                 or column_problem("OWNER", owner, OWNERS)
+                or column_problem("COVER", cover, COVERS)
             )
             if problem:
                 raise KindsError(f"{where}: {problem}")
-            kinds.append((enumerator, kind_text, rule_enumerator, mode, key, ledger, owner, number))
+            kinds.append((enumerator, kind_text, rule_enumerator, mode, key, ledger, owner, cover, number))
         else:
             raise KindsError(
                 f"{where}: the line is no row, no comment and no empty line.  A row stands on one line, with no space "
@@ -259,7 +268,7 @@ def parse(text: str, shown: str) -> KindTable:
 
 
 def resolved_kinds(
-    rules: list[RuleRow], kinds: list[tuple[str, str, str, str, str, str, str, int]], shown: str
+    rules: list[RuleRow], kinds: list[tuple[str, str, str, str, str, str, str, str, int]], shown: str
 ) -> tuple[KindRow, ...]:
     """Return the kind rows with the text of their rules, after the checks of the enumerators and the texts.
 
@@ -275,7 +284,7 @@ def resolved_kinds(
                 raise KindsError(f"{shown}:{row.line}: the rule row of line {first} has the {column} {value} too")
     texts = {row.enumerator: row.text for row in rules}
     resolved: list[KindRow] = []
-    for enumerator, text, rule_enumerator, mode, key, ledger, owner, number in kinds:
+    for enumerator, text, rule_enumerator, mode, key, ledger, owner, cover, number in kinds:
         if rule_enumerator not in texts:
             raise KindsError(
                 f"{shown}:{number}: the kind row names the rule {rule_enumerator}, and no rule row gives it"
@@ -286,7 +295,7 @@ def resolved_kinds(
                     f"{shown}:{number}: the kind row of line {first} has the {column} {value} too.  The census of a "
                     f"fixture names a kind by its text alone, so each kind has its own text"
                 )
-        resolved.append(KindRow(enumerator, text, texts[rule_enumerator], mode, key, ledger, owner, number))
+        resolved.append(KindRow(enumerator, text, texts[rule_enumerator], mode, key, ledger, owner, cover, number))
     return tuple(resolved)
 
 

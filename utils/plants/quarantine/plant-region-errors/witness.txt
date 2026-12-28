@@ -48,6 +48,24 @@ exit bad-tag fail
 error bad-tag {repo}/include/foundation/Quarantine.h:* | the reason of a region starts with its class and its tag
 error bad-tag {repo}/include/foundation/Quarantine.h:* | 'CRUCIBLE_END_I_KNOW_WHAT_IM_DOING' has no open region
 
+# The names of a region are the kinds that a region covers only by name.  The
+# error of a wrong name lists the right names of the class of the region, and
+# only a list for PROBE holds a kind of a forged proof.
+compile wrong-names region_names.cpp out=no
+exit wrong-names fail
+error wrong-names region_names.cpp:6 | the region names "stale-view", and each name in the parentheses is a kind that a region covers only by name, one time
+error wrong-names region_names.cpp:9 | the region names "raw-pointer-object"
+error wrong-names region_names.cpp:12 | the region names "moved-use"
+error wrong-names region_names.cpp:15 | the region names "missing-twin"
+error wrong-names region_names.cpp:18 | the region names "specialization"
+error wrong-names {repo}/include/foundation/Quarantine.h:* | the reason of a region starts with its class and its tag
+note wrong-names region_names.cpp:6 | quarantine: region PROBE[no-such-kind]
+note wrong-names region_names.cpp:9 | quarantine: region PROBE[raw-kind]
+note wrong-names region_names.cpp:12 | quarantine: region PROBE[one-kind-twice](moved-use)
+note wrong-names region_names.cpp:15 | quarantine: region PROBE[ledger-kind]
+note wrong-names region_names.cpp:18 | quarantine: region ABI[forge-kind]
+text wrong-names | The names for this class are: forged-tag, binding-hook, borrow-match
+
 compile code-on-lines code_on_region_lines.cpp out=no
 exit code-on-lines fail
 error code-on-lines code_on_region_lines.cpp:4 | write 'CRUCIBLE_I_KNOW_WHAT_IM_DOING' alone on its line

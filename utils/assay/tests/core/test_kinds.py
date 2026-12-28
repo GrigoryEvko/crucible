@@ -37,21 +37,21 @@ PLANTED = (
     'CRUCIBLE_RULE(first_rule, "first-rule", plain, uncounted)\n'
     'CRUCIBLE_RULE(second_rule, "second-rule", family, counted)\n'
     "// A kind of the first rule.\n"
-    'CRUCIBLE_KIND(plain_kind, "plain-kind", first_rule, by_include, place, directory, no_owner)\n'
-    'CRUCIBLE_KIND(counted_kind, "counted-kind", second_rule, by_rule, entity, file, owner_names)\n'
-    'CRUCIBLE_KIND(other_kind, "other-kind", second_rule, by_rule, entity, directory, owner_calls)\n'
-    'CRUCIBLE_KIND(joined_kind, "joined-kind", second_rule, join_record, entity, directory, no_owner)\n'
+    'CRUCIBLE_KIND(plain_kind, "plain-kind", first_rule, by_include, place, directory, no_owner, by_name)\n'
+    'CRUCIBLE_KIND(counted_kind, "counted-kind", second_rule, by_rule, entity, file, owner_names, never)\n'
+    'CRUCIBLE_KIND(other_kind, "other-kind", second_rule, by_rule, entity, directory, owner_calls, never)\n'
+    'CRUCIBLE_KIND(joined_kind, "joined-kind", second_rule, join_record, entity, directory, no_owner, never)\n'
 )
 # A planted file with three rules with an owner kind.  The first owner kind of the third rule stands first.
 OWNERS = (
     'CRUCIBLE_RULE(alpha, "alpha", family, uncounted)\n'
     'CRUCIBLE_RULE(beta, "beta", family, uncounted)\n'
     'CRUCIBLE_RULE(gamma, "gamma", family, uncounted)\n'
-    'CRUCIBLE_KIND(gamma_use, "gamma-use", gamma, by_rule, entity, directory, owner_names)\n'
-    'CRUCIBLE_KIND(alpha_plain, "alpha-plain", alpha, by_rule, entity, directory, no_owner)\n'
-    'CRUCIBLE_KIND(alpha_use, "alpha-use", alpha, by_rule, entity, directory, owner_calls)\n'
-    'CRUCIBLE_KIND(beta_use, "beta-use", beta, by_rule, entity, directory, owner_calls)\n'
-    'CRUCIBLE_KIND(gamma_call, "gamma-call", gamma, by_rule, entity, directory, owner_calls)\n'
+    'CRUCIBLE_KIND(gamma_use, "gamma-use", gamma, by_rule, entity, directory, owner_names, never)\n'
+    'CRUCIBLE_KIND(alpha_plain, "alpha-plain", alpha, by_rule, entity, directory, no_owner, never)\n'
+    'CRUCIBLE_KIND(alpha_use, "alpha-use", alpha, by_rule, entity, directory, owner_calls, never)\n'
+    'CRUCIBLE_KIND(beta_use, "beta-use", beta, by_rule, entity, directory, owner_calls, never)\n'
+    'CRUCIBLE_KIND(gamma_call, "gamma-call", gamma, by_rule, entity, directory, owner_calls, never)\n'
 )
 # Each planted change of one line of PLANTED, the line of its problem, and a part of the text of the problem.
 REFUSED = (
@@ -63,8 +63,10 @@ REFUSED = (
     ),
     ("a block comment", PLANTED.replace("// A kind", "/* A kind */"), 5, "no row"),
     ("a directive", PLANTED.replace("// A kind of the first rule.", "#if 0"), 5, "no row"),
-    ("a space at the end of a row", PLANTED.replace("no_owner)\n", "no_owner) \n", 1), 6, "no space"),
+    ("a space at the end of a row", PLANTED.replace("by_name)\n", "by_name) \n", 1), 6, "no space"),
     ("a value that no column takes", PLANTED.replace("by_include", "by_header"), 6, "the column MODE"),
+    ("a kind with no cover", PLANTED.replace("no_owner, by_name", "no_owner"), 6, "no row"),
+    ("a cover that no region has", PLANTED.replace("by_name", "by_reason"), 6, "the column COVER"),
     (
         "a kind of a rule with no rule row",
         PLANTED.replace("first_rule, by_include", "third_rule, by_include"),
@@ -97,6 +99,10 @@ def read_cases(expect: testing.Expect) -> None:
     expect(
         "the kinds keyed on a file are the kinds with the ledger file",
         table.file_keyed_kinds() == frozenset({"counted-kind"}),
+    )
+    expect(
+        "the named kinds are the kinds that a region covers only by name",
+        table.named_kinds() == frozenset({"plain-kind"}),
     )
     expect(
         "the owner kinds of each rule are the kinds with an owner value",

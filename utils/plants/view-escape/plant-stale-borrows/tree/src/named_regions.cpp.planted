@@ -1,0 +1,31 @@
+// A region that names a kind covers no other kind of a borrow.  Each body reads a View
+// after its array got a new value.  The first region names a different kind, and the
+// second one names the kind of the use.
+#include <foundation/Quarantine.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+
+unsigned long names_a_different_kind(Items& items) noexcept {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[names-a-move](moved-use): the function reads one raw pointer")
+    auto const view = items.view();
+    Items const* raw = &items;
+    items = Items{};
+    return view.size() + raw->size();
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+}
+
+unsigned long names_the_kind(Items& items) noexcept {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[names-the-borrow](two-names, stale-borrow): the test reads a view after the end of its array")
+    auto const view = items.view();
+    items = Items{};
+    return view.size();
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+}
+
+}  // namespace planted

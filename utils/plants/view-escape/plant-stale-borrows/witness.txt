@@ -1337,3 +1337,18 @@ text siblings | hold the two in a Paired of foundation/core/Paired.h.  Or keep n
 text siblings | declare this->state_ before this->reader_, so that it ends after it
 text siblings | delete the copy and the move of planted::Moves.  When the object must go to a new owner, hold it in a Box and move the Box
 text siblings | delete this copy or move.  When the object must go to a new owner, hold it in a Box and move the Box
+
+# A region that names a kind covers no other kind of a borrow.  The first region of the unit
+# named_regions names a move, so the stale use (19) is an error, and a note tells how a region
+# names a kind.  Its raw pointer stays covered (17).  The second region names the stale use (27).
+# The key of a region holds its names in the order of their texts.
+compile named_regions src/named_regions.cpp
+flag named_regions -freflection
+exit named_regions fail
+finding named_regions quarantine region src/named_regions.cpp:15:1 | PROBE[names-a-move](moved-use)
+finding named_regions quarantine region src/named_regions.cpp:24:1 | PROBE[names-the-borrow](stale-borrow, two-names)
+finding named_regions quarantine opted-out src/named_regions.cpp:17:18 | raw-pointer-object raw
+finding named_regions quarantine opted-out src/named_regions.cpp:27:12 | stale-borrow borrow of items in view after an assignment of items
+finding named_regions view-escape stale-borrow src/named_regions.cpp:19:12 | borrow of items in view after an assignment of items
+error named_regions src/named_regions.cpp:19 | this use reads a borrow of items in view after an assignment of items
+text named_regions | the region 'PROBE[names-a-move](moved-use)' covers raw types and raw calls, and it does not name the kind 'stale-borrow'

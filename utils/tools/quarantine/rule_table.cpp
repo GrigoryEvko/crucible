@@ -118,6 +118,18 @@ constexpr bool has_family_rule_for_each_owner_kind() {
     return true;
 }
 
+// True when the cover never stands in each kind row of kinds.def whose line no
+// region covers, a record or a family kind, and in no other row.  Complexity: O(n)
+// for n rows.
+constexpr bool has_cover_for_each_covered_kind() {
+    for (Kind kind : kKinds) {
+        if ((kind_row(kind).cover == KindCover::never) != (is_record_kind(kind) || is_family_kind(kind))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // True when each rule row of kinds.def with the lines counted has the way
 // family.  Only report_family of plugin.cpp refuses a counted line at the
 // compile, and it gets only the lines of the family kinds.  Complexity: O(n)
@@ -170,6 +182,9 @@ static_assert(has_family_rule_for_each_owner_kind(),
               "a kind row of kinds.def has an owner value, and it is no kind of the mode by_rule of a family rule: "
               "the ledger of the rule judges each use outside the sites of an owner row, so give the kind the owner "
               "value no_owner");
+static_assert(has_cover_for_each_covered_kind(),
+              "the cover of a kind row of kinds.def does not fit the kind: give a record and a family kind the cover "
+              "never, a raw type or a raw call the cover by_region, and each other kind the cover by_name");
 
 // The code point of the first white-space character of text that is not a
 // space or a tab, or -1 when text holds no such character.  The characters are

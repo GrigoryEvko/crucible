@@ -89,7 +89,8 @@ class CountedRule[Inputs]:
     directory (the context).  `comment` is the head comment that each write gives the ledger (assay.core.ledger, the
     head comment).  An empty text keeps the head of the file.  `is_gone` takes the root of the tree and a key, and it
     tells that no build of any configuration can give a finding of the key (the write).  With None, a write of one
-    build keeps each row.
+    build keeps each row.  `row_refusal` takes the ledger that a write is about to store, and it gives the reason to
+    refuse it or an empty text.
     """
 
     rule_id: str
@@ -102,6 +103,7 @@ class CountedRule[Inputs]:
     context_of: Callable[[Path, Path | None], runner.PluginContext] = runner.PluginContext
     comment: str = ""
     is_gone: Callable[[Path, Key], bool] | None = None
+    row_refusal: Callable[[rule_ledger.Ledger], str] | None = None
 
 
 def no_inputs(_root: Path) -> None:
@@ -255,6 +257,9 @@ def write[Inputs](spec: CountedRule[Inputs], rule: rule_registry.Rule, request: 
     if spec.is_gone is not None:
         written = without_gone_rows(spec, written, counts, request.root, is_kept)
     written = rule_ledger.renamed_rows(written, ledger, request.renames, is_kept)
+    if refusal := spec.row_refusal(written) if spec.row_refusal is not None else "":
+        check_report.write_line(f"{spec.rule_id}: the ledger is not written: {refusal}", is_error=True)
+        return 1
     if spec.comment:
         written = dataclasses.replace(written, comment=spec.comment)
     rule_ledger.store(written, request.root)

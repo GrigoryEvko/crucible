@@ -1507,6 +1507,9 @@ void report(bool can_add_dependencies) {
             // no report gives it a note also in a file of the mode error.
             inform(finding.spelling, "quarantine: %s %s", kind.c_str(), entity.c_str());
         }
+        if (!is_out && (is_error || is_each_mode_kind(finding.kind))) {
+            explain_unnamed_cover(finding);
+        }
     }
     // Each region, for the ledger of the rule quarantine.  A region is no
     // finding.  A unit with no report gives a note for each region too, so

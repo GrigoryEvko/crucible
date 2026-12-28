@@ -662,7 +662,7 @@ struct GrantRow {
 // each rule row of kinds.def, in the order of the rows.
 enum class Rule : std::uint8_t {
 #define CRUCIBLE_RULE(ENUMERATOR, TEXT, WAY, LINES) ENUMERATOR,
-#define CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY, LEDGER, OWNER)
+#define CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY, LEDGER, OWNER, COVER)
 #include "kinds.def"
 #undef CRUCIBLE_KIND
 #undef CRUCIBLE_RULE
@@ -692,7 +692,7 @@ struct RuleRow {
 // The row of each rule.  The value of the enumerator is the index of its row.
 inline constexpr RuleRow kRuleRows[] = {
 #define CRUCIBLE_RULE(ENUMERATOR, TEXT, WAY, LINES) {TEXT, RuleWay::WAY, RuleLines::LINES},
-#define CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY, LEDGER, OWNER)
+#define CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY, LEDGER, OWNER, COVER)
 #include "kinds.def"
 #undef CRUCIBLE_KIND
 #undef CRUCIBLE_RULE
@@ -701,7 +701,7 @@ inline constexpr RuleRow kRuleRows[] = {
 // Each rule, in the order of the rows.
 inline constexpr Rule kRules[] = {
 #define CRUCIBLE_RULE(ENUMERATOR, TEXT, WAY, LINES) Rule::ENUMERATOR,
-#define CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY, LEDGER, OWNER)
+#define CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY, LEDGER, OWNER, COVER)
 #include "kinds.def"
 #undef CRUCIBLE_KIND
 #undef CRUCIBLE_RULE
@@ -827,7 +827,7 @@ struct RuleTable {
 // are kinds of the report of a unit, and plugin.cpp writes them.
 enum class Kind : std::uint8_t {
 #define CRUCIBLE_RULE(ENUMERATOR, TEXT, WAY, LINES)
-#define CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY, LEDGER, OWNER) ENUMERATOR,
+#define CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY, LEDGER, OWNER, COVER) ENUMERATOR,
 #include "kinds.def"
 #undef CRUCIBLE_KIND
 #undef CRUCIBLE_RULE
@@ -865,6 +865,14 @@ enum class KindOwner : std::uint8_t {
     owner_names,
 };
 
+// How an opt-out region covers a finding of the kind (the head comment of
+// kinds.def, regions.cpp).
+enum class KindCover : std::uint8_t {
+    by_region,
+    by_name,
+    never,
+};
+
 // The columns of one kind row of kinds.def, after the enumerator.
 struct KindRow {
     const char* text;
@@ -873,13 +881,14 @@ struct KindRow {
     KindKey key;
     KindLedger ledger;
     KindOwner owner;
+    KindCover cover;
 };
 
 // The row of each kind.  The value of the enumerator is the index of its row.
 inline constexpr KindRow kKindRows[] = {
 #define CRUCIBLE_RULE(ENUMERATOR, TEXT, WAY, LINES)
-#define CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY, LEDGER, OWNER) \
-    {TEXT, Rule::RULE, KindMode::MODE, KindKey::KEY, KindLedger::LEDGER, KindOwner::OWNER},
+#define CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY, LEDGER, OWNER, COVER) \
+    {TEXT, Rule::RULE, KindMode::MODE, KindKey::KEY, KindLedger::LEDGER, KindOwner::OWNER, KindCover::COVER},
 #include "kinds.def"
 #undef CRUCIBLE_KIND
 #undef CRUCIBLE_RULE
@@ -888,7 +897,7 @@ inline constexpr KindRow kKindRows[] = {
 // Each kind, in the order of the rows.
 inline constexpr Kind kKinds[] = {
 #define CRUCIBLE_RULE(ENUMERATOR, TEXT, WAY, LINES)
-#define CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY, LEDGER, OWNER) Kind::ENUMERATOR,
+#define CRUCIBLE_KIND(ENUMERATOR, TEXT, RULE, MODE, KEY, LEDGER, OWNER, COVER) Kind::ENUMERATOR,
 #include "kinds.def"
 #undef CRUCIBLE_KIND
 #undef CRUCIBLE_RULE
@@ -953,6 +962,11 @@ constexpr bool is_record_kind(Kind kind) {
     return kind_row(kind).mode == KindMode::record || kind_row(kind).mode == KindMode::join_record;
 }
 
+// True when the text of an opt-out region names KIND (the cover by_name of
+// kinds.def): the kinds of a borrow, a move, a linear value, a brand, a forged
+// proof and shared state.
+constexpr bool is_named_cover_kind(Kind kind) { return kind_row(kind).cover == KindCover::by_name; }
+
 // The two kinds of a line of the report that the rule quarantine gives for
 // each rule: a finding inside an opt-out region, and the region itself.
 inline constexpr const char* kOptedOutKind = "opted-out";
@@ -1009,7 +1023,8 @@ struct Region {
     location_t begin = UNKNOWN_LOCATION;
     location_t use = UNKNOWN_LOCATION;  // the use of the begin macro in the file, at begin_line
     std::string reason;
-    std::string key;  // CLASS[tag], the part of the reason that names the region in the ledger
+    std::string key;  // CLASS[tag] or CLASS[tag](names), the name of the region in the ledger
+    std::vector<Kind> names;  // the kinds that the region covers by name (regions.cpp, the named kinds)
 };
 
 // ── The state of one unit ───────────────────────────────────────────────
@@ -1882,6 +1897,7 @@ inline constexpr char kBeginMacro[] = "CRUCIBLE_I_KNOW_WHAT_IM_DOING";
 inline constexpr char kEndMacro[] = "CRUCIBLE_END_I_KNOW_WHAT_IM_DOING";
 void register_regions(const char* plugin_name);
 bool is_opted_out(const Finding& finding);
+void explain_unnamed_cover(const Finding& finding);
 void report_open_regions();
 
 // plugin.cpp: the vocabulary of the base that each rule reads.

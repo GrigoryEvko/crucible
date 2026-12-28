@@ -3,12 +3,23 @@
 // The opt-out region of the quarantine rule (misc/GUIDE.md section XXII, R7).
 //
 // CRUCIBLE_I_KNOW_WHAT_IM_DOING("CLASS[tag]: reason") opens a region, and
-// CRUCIBLE_END_I_KNOW_WHAT_IM_DOING closes it.  A finding of the quarantine
-// plugin inside a region is reported as opted-out and is not an error.  The
-// reason starts with its class (ABI, C-HEADER, PROBE, ORACLE or MEASURE) and a
-// tag of at most 32 bytes of lowercase words and hyphens, unique in the folder.
-// The rows of the kind region of utils/ledgers/quarantine.txt count the
-// regions of each folder and key CLASS[tag], and that count only decreases.
+// CRUCIBLE_END_I_KNOW_WHAT_IM_DOING closes it.  A finding of a raw type, a raw
+// call or a raw header inside a region is reported as opted-out and is not an
+// error.  The reason starts with its class (ABI, C-HEADER, PROBE, ORACLE or
+// MEASURE) and a tag of at most 32 bytes of lowercase words and hyphens, unique
+// in the folder.  The rows of the kind region of utils/ledgers/quarantine.txt
+// count the regions of each folder and key, and that count only decreases.
+//
+// The text names each kind of a borrow, a move, a linear value, a brand, a forged
+// proof or shared state that the region covers, after the tag:
+//
+//     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[spent-handle](moved-use): reason")
+//
+// Then each other kind of these is an error in the region.  A region that names
+// none covers each of them, and the ledger counts each kind in its own row.
+// Two names have a comma and a space between them.  Correct the code before
+// you name a kind.  The reason of a borrow kind says who holds the storage and
+// until when.
 //
 // The build defines CRUCIBLE_QUARANTINE_ACTIVE when it loads the quarantine
 // plugin (utils/tools/quarantine/Quarantine.cmake), and the macros then

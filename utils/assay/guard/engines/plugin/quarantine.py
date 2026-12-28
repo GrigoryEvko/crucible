@@ -53,6 +53,27 @@ Opt-out regions
     fixture holds.  A region in a file or a preprocessor arm that no build of
     the landing gate compiles has no row.
 
+Named kinds
+    A region says that its lines need a raw type or a raw call.  Its reason names
+    each kind of a borrow, a move, a linear value, a brand, a forged proof or
+    shared state that it covers too, after the tag, such as
+    PROBE[spent-handle](moved-use) (the cover by_name of kinds.def).  The key of
+    the region then holds its names, in the order of their texts.  A region that
+    names none covers each of these kinds (regions.cpp of the plugin).  The
+    findings of each of these kinds have a row of the kind opted-out of their
+    own, with the key CLASS[tag](KIND), also in a region that names none.  So
+    such a kind cannot take the place of a raw type or of a different kind at the
+    same count.  The row CLASS[tag] of the kind opted-out counts the other
+    findings of the region.
+
+    A name that covers no finding is an error (unused_names()).  A finding can
+    stand in one configuration only, such as an arm of aarch64 or a unit of the
+    vessel.  So one build cannot judge a name alone.  A name has a use when this
+    build counts a finding of it, or when the ledger holds a row of it.  The
+    builds that write the row are the configurations of the landing gate and the
+    preset vessel.  When none of them counts a finding, their reduce would remove
+    the row, and the write refuses it (unused_rows()).
+
 Kinds of a probe
     In the census of a fixture, the rule also counts the kinds detail-use,
     lifetime-start, unchecked-use and door-use (the kinds of the fixtures
@@ -99,6 +120,8 @@ Verdict
       the rule cannot give it its region.
     * A row of a kind of a probe with no reason is an error (the kinds of a
       probe).
+    * A name of a region that covers no finding is an error (the named
+      kinds).
     * A count at its row gives no output.  `guard list --build-dir DIR --path
       DIRECTORY/` prints the findings and the regions that stay.
     * Each problem of the census of the runner is an error.  Each problem of
@@ -151,6 +174,7 @@ import bisect
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from assay.core import kinds as plugin_kinds
 from assay.core import ledger as rule_ledger
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
@@ -217,8 +241,13 @@ LEDGER_COMMENT = (
     "#   Each region is a reviewed exception, so its rows keep its key: the class and the tag that\n"
     '#   start its reason, CRUCIBLE_I_KNOW_WHAT_IM_DOING("CLASS[TAG]: reason").  A row of the kind\n'
     "#   region counts the regions of the directory with the key, and a key names one region of a\n"
-    "#   directory.  A row of the kind opted-out counts the findings that the region covers.  A region\n"
-    "#   that covers more, and a new region, fail the rule until\n"
+    "#   directory.  A row of the kind opted-out counts the findings that the region covers.\n"
+    "#   DIRECTORY | region | COUNT | CLASS[TAG](KIND, KIND) | -\n"
+    "#   DIRECTORY | opted-out | COUNT | CLASS[TAG](KIND) | -\n"
+    "#   A reason names each kind of a borrow, a move, a linear value, a brand, a forged proof or shared\n"
+    "#   state that its region covers.  Each such kind has a row of its own, also when the reason names\n"
+    "#   none.  A name with no row of findings fails the rule.\n"
+    "#   A region that covers more, and a new region, fail the rule until\n"
     "#       python3 utils/bin/guard write --rule quarantine --build-dir build --admit\n"
     "#   writes the new count.  Use --admit only for a region of a reason class of misc/GUIDE.md\n"
     "#   section XXII, and give the reason in the commit.  Only a region that a build compiles, or\n"
@@ -269,13 +298,34 @@ def directory_of(path: str) -> str:
     return f"{parent}/" if slash else ROOT_DIRECTORY
 
 
+def base_key(key: str) -> str:
+    """Return the key CLASS[tag] of a region with no names (the named kinds)."""
+    return key.partition("(")[0]
+
+
+def names_in(key: str) -> tuple[str, ...]:
+    """Return the kinds that the key of a region names, or no kind (the named kinds)."""
+    _, _, names = key.partition("(")
+    return tuple(names.removesuffix(")").split(", ")) if names else ()
+
+
+def cover_key(region_key: str, entity: str) -> str:
+    """Return the key of the row of an opted-out line: CLASS[tag](KIND) for a named kind, and else CLASS[tag].
+
+    The entity of an opted-out line starts with the kind of the finding (the report of plugin.cpp).
+    """
+    kind = entity.partition(" ")[0]
+    base = base_key(region_key)
+    return f"{base}({kind})" if kind in plugin_kinds.tree_table().named_kinds() else base
+
+
 # ── The findings ───────────────────────────────────────────────────
 
 
 def reasons_of(
     lines: Sequence[quarantine_sections.Finding], regions: Mapping[str, Sequence[tuple[int, str]]]
 ) -> tuple[dict[quarantine_sections.Finding, str], list[check_report.Finding]]:
-    """Give each opted-out line the key of its region, and an error to each one with no region.
+    """Give each opted-out line the key of its row (cover_key()), and an error to each one with no region.
 
     Complexity: O(f log r) for f opted-out lines and r regions of a file.
     """
@@ -298,7 +348,7 @@ def reasons_of(
                 )
             )
             continue
-        reasons[item] = reason
+        reasons[item] = cover_key(reason, item.entity)
     return reasons, problems
 
 
@@ -324,7 +374,7 @@ def duplicate_keys(regions: Mapping[str, Sequence[tuple[int, str]]]) -> list[che
         if directory.startswith(BUILD_PREFIX):
             continue
         for line, key in starts:
-            places.setdefault((directory, key), []).append((file, line))
+            places.setdefault((directory, base_key(key)), []).append((file, line))
     problems: list[check_report.Finding] = []
     for (directory, key), sites in sorted(places.items()):
         if len(sites) < 2:
@@ -430,16 +480,53 @@ def reason_problems(ledger: rule_ledger.Ledger) -> list[check_report.Finding]:
     ]
 
 
+def unused_names(*parts: Mapping[Key, int]) -> list[tuple[Key, str]]:
+    """Return each name of a region of the parts that no part gives a finding, with the key of its region.
+
+    A part is the counts of a build or the rows of a ledger.  Complexity: O(k log k) for k keys of the parts.
+    """
+    regions = sorted({key for part in parts for key, count in part.items() if key.kind == REGION and count > 0})
+    return [
+        (key, name)
+        for key in regions
+        for name in names_in(key.entity)
+        if all(part.get(Key(key.path, OPTED_OUT, f"{base_key(key.entity)}({name})"), 0) == 0 for part in parts)
+    ]
+
+
+def unused_rows(ledger: rule_ledger.Ledger) -> str:
+    """Return the refusal of a ledger with a name of a region that has no row of findings, or an empty text."""
+    unused = [f"{key.path} {key.entity}: {name}" for key, name in unused_names(ledger.expected())]
+    return (
+        f"a region names a kind, and no finding of the kind has a row: {', '.join(unused)}.  Remove the name from the "
+        f"region.  When a different build shows the finding, write that build first"
+        if unused
+        else ""
+    )
+
+
 def evaluate(
     counts: Mapping[Key, int], ledger: rule_ledger.Ledger, _inputs: None, build_shown: str
 ) -> list[check_report.Finding]:
     """Compare each count of the build with its ledger count, and give an error for each count above its row.
 
-    A row of a kind of a probe with no reason is an error too.  Complexity: O(k log k) for k counts of the build and
-    the ledger.
+    A row of a kind of a probe with no reason and a name of a region with no use are errors too.  Complexity:
+    O(k log k) for k counts of the build and the ledger.
     """
     findings_found = reason_problems(ledger)
     expected = ledger.expected()
+    findings_found.extend(
+        check_report.Finding(
+            "error",
+            rule_ledger.shown_path(RULE),
+            ledger.line_of(key),
+            RULE,
+            f"the region {key.entity} of {key.path} names the kind {name}, and it covers no finding of the kind.  This "
+            f"build counts none, and the ledger holds no row of one from a different configuration.  Remove the name",
+        )
+        for key, name in unused_names(counts, expected)
+        if counts.get(key, 0) > 0
+    )
     held = {key.path for key in expected}
     shown = rule_ledger.shown_path(RULE)
     command = f"python3 utils/bin/guard write --rule {RULE} --build-dir {build_shown}"
@@ -449,7 +536,15 @@ def evaluate(
         if measured <= admitted:
             continue
         listing = f"`python3 utils/bin/guard list --build-dir {build_shown} --path {directory} --kind {kind}`"
-        if kind == OPTED_OUT:
+        if kind == OPTED_OUT and names_in(region_key):
+            message = (
+                f"{directory} has {measured} findings of the kind {names_in(region_key)[0]} in the opt-out region "
+                f"{base_key(region_key)}, and the ledger admits {admitted}.  A region for a raw type gives no reason "
+                f"for such a finding.  List them with {listing}, and correct the code.  If a test makes the finding "
+                f"on purpose, name the kind after the tag of the region, and write the ledger with "
+                f"`{command} --admit` and the reason in the commit"
+            )
+        elif kind == OPTED_OUT:
             message = (
                 f"{directory} has {measured} findings in the opt-out region {region_key}, and the ledger "
                 f"admits {admitted}.  A region can only shrink.  List them with {listing}, and move the code out of "
@@ -513,6 +608,7 @@ SPEC = counted.CountedRule(
     REFUSAL,
     context_of=fixtures.FixtureContext,
     comment=LEDGER_COMMENT,
+    row_refusal=unused_rows,
 )
 
 

@@ -6517,7 +6517,7 @@ foreach(_assay_test core.test_rows core.test_registry core.test_ledger core.test
         guard.engines.meta.test_types
         guard.engines.plugin.test_counted guard.engines.plugin.test_definition_home
         guard.engines.plugin.test_view_escape guard.engines.plugin.test_proof_routes
-        guard.engines.plugin.test_kind_tables
+        guard.engines.plugin.test_kind_tables guard.engines.plugin.test_region_names
         guard.engines.tsast.test_runner
         loop.derive.test_walk_units loop.derive.test_header_lists
         loop.derive.test_header_costs
