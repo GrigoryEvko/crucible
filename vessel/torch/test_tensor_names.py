@@ -22,6 +22,9 @@ known names.
                code of a library and of the program
     kept facts the facts of a function of C hold the function, and none of one that is
                bound to an object of the program.  A new __module__ counts at once
+    namespaces the sorted names of a code object are the ones that it reads, and the
+               walk through the namespaces finds each module and each class that a
+               name gives
     modules    the trace knows the module of a function of each kind
     kept       a traced forward leaves no tensor alive in a cache
     pace       a forward that makes a class in each call and changes its sizes in turn
@@ -79,7 +82,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from case_runner import run_cases
 from crucible_native import CrucibleNative, ReplayOutcome, VerifyPace, _DispatchLib
-from replay_pins import ForwardTrace, NameRecorder, ReplayPins, _facts_of, _module_of, is_library_code
+from replay_pins import (ForwardTrace, NameRecorder, ReadKind, ReplayPins, _facts_of, _module_of, _names_of,
+                         _read_namespaces, is_library_code, reads_of)
 from test_name_reader import CALLS, CLASSES, WIDTH, fields_of, module, warm_classes
 
 
@@ -460,6 +464,28 @@ def judge_kept_facts() -> list[str]:
         if (before, after) != (True, False):
             problems.append(f"{function.__name__} is quiet {before}, and with another module {after}")
     return problems
+
+
+def judge_namespaces() -> list[str]:
+    """Sort the names of each function of torch.nn.functional and of torch.functional, and follow some names."""
+    problems = []
+    codes = [value.__code__ for owner in (torch.nn.functional, torch.functional, nn.Module) for value in vars(owner).values()
+             if type(value) is types.FunctionType]
+    for code in codes:
+        names, reads = _names_of(code), reads_of(code)
+        by_kind = {kind: {read.name for read in reads if read.kind is kind} for kind in ReadKind}
+        if (names.attributes, names.globals, set(names.imports)) != (
+                by_kind[ReadKind.ATTRIBUTE], by_kind[ReadKind.GLOBAL], by_kind[ReadKind.IMPORT]) or (
+                names.is_computed, names.reads_namespace) != tuple(
+                bool(by_kind[kind]) for kind in (ReadKind.COMPUTED, ReadKind.NAMESPACE)):
+            problems.append(f"the names of {code.co_qualname} are {names}")
+    if not any(_names_of(code).imports for code in codes):
+        problems.append("no function imports a module")
+    found = {id(holder): names for holder, names in _read_namespaces({"nn", "relu", "Module", "forward"}, [len, 1, torch])}
+    wanted = {id(torch): {"nn", "relu"}, id(torch.nn): {"Module"}, id(nn.Module): {"forward"}}
+    if any(found.get(key) != names for key, names in wanted.items()):
+        problems.append(f"the walk finds {list(found.values())}")
+    return problems[:8]
 
 
 def double(value: float) -> float:
@@ -963,6 +989,7 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "no code": judge_no_code,
     "lines": judge_lines,
     "quiet": judge_quiet,
+    "namespaces": judge_namespaces,
     "kept facts": judge_kept_facts,
     "modules": judge_modules,
     "kept": judge_kept,

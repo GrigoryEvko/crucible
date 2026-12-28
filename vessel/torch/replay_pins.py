@@ -103,7 +103,7 @@ import threading
 import types
 import weakref
 import _thread
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Set as AbstractSet
 from typing import TYPE_CHECKING, Any, NamedTuple, Self
 
 import torch
@@ -642,6 +642,28 @@ def nested_codes(code: types.CodeType) -> list[types.CodeType]:
     return found
 
 
+class _CodeNames(NamedTuple):
+    """The names of reads_of for one code object, by their kind."""
+
+    attributes: frozenset[str]
+    globals: frozenset[str]
+    imports: tuple[str, ...]
+    is_computed: bool
+    reads_namespace: bool
+
+
+@functools.lru_cache(maxsize=8192)
+def _names_of(code: types.CodeType) -> _CodeNames:
+    """The names that a code object reads (reads_of), sorted by their kind.  A code object never changes, so the cache
+    keeps them for each later prepare.  Linear in the reads."""
+    reads = reads_of(code)
+    kinds = {read.kind for read in reads}
+    return _CodeNames(frozenset(read.name for read in reads if read.kind is ReadKind.ATTRIBUTE),
+                      frozenset(read.name for read in reads if read.kind is ReadKind.GLOBAL),
+                      tuple(sorted(read.name for read in reads if read.kind is ReadKind.IMPORT)),
+                      ReadKind.COMPUTED in kinds, ReadKind.NAMESPACE in kinds)
+
+
 def _imported_modules(name: str, namespace: dict[str, Any]) -> list[types.ModuleType]:
     """The loaded modules that an import of a name in code with the globals namespace can give.
 
@@ -675,14 +697,19 @@ def _is_library_namespace(value: Any) -> bool:
     return _is_a(value, (types.ModuleType, type)) and _is_library(value)
 
 
-def _read_namespaces(attributes: set[str], holders: Iterable[Any]) -> Iterator[tuple[Any, set[str]]]:
+# The classes of the values that hold names for a reader.
+_NAMESPACES = (types.ModuleType, type)
+
+
+def _read_namespaces(attributes: AbstractSet[str], holders: Iterable[Any]) -> Iterator[tuple[Any, set[str]]]:
     """Each module and each class of a library among the holders, and each one that a name of attributes gives there,
     with the names of attributes that it holds.
 
     A class holds the names of the classes that it derives from too.  Linear in
     the names for each module and each class.
     """
-    pending = list(holders)
+    # Most values of a namespace are functions, which hold no names.
+    pending = [holder for holder in holders if issubclass(type(holder), _NAMESPACES)]
     seen: set[int] = set()
     while pending:
         holder = pending.pop()
@@ -691,9 +718,10 @@ def _read_namespaces(attributes: set[str], holders: Iterable[Any]) -> Iterator[t
         seen.add(id(holder))
         held: set[str] = set()
         for owner in holder.__mro__ if isinstance(holder, type) else (holder,):
-            names = attributes & vars(owner).keys()
+            namespace = vars(owner)
+            names = attributes & namespace.keys()
             held |= names
-            pending.extend(vars(owner)[name] for name in names)
+            pending.extend(value for value in map(namespace.__getitem__, names) if issubclass(type(value), _NAMESPACES))
         yield holder, held
 
 
@@ -2271,26 +2299,18 @@ class ReplayPins:
         # What the code of the program reads: its attributes, and whether it reads a whole namespace by a computed key.
         asked: set[str] = set()
         reads_namespaces = False
-        readers: list[tuple[set[str], Iterable[Any]]] = [(asked, self.libraries)]
+        readers: list[tuple[AbstractSet[str], Iterable[Any]]] = [(asked, self.libraries)]
         for code, namespace in trace.namespaces.items():
-            names: set[str] = set()
-            attributes: set[str] = set()
-            modules: list[Any] = []
-            for kind, name in reads_of(code):
-                if kind is ReadKind.ATTRIBUTE:
-                    attributes.add(name)
-                elif kind is ReadKind.GLOBAL:
-                    names.add(name)
-                elif kind is ReadKind.IMPORT:
-                    modules.extend(_imported_modules(name, namespace))
-                elif kind is ReadKind.COMPUTED:
-                    attributes |= self.known
-                elif kind is ReadKind.NAMESPACE and not is_library_code(code):
-                    reads_namespaces = True
+            found = _names_of(code)
+            names, attributes, is_library = found.globals, found.attributes, is_library_code(code)
+            if found.is_computed:
+                attributes |= self.known
+            reads_namespaces |= found.reads_namespace and not is_library
+            modules = [module for name in found.imports for module in _imported_modules(name, namespace)]
             if _is_library_name(namespace.get("__name__")):
                 watched.setdefault(id(namespace), (namespace, set()))[1].update(names)
             in_builtins |= names.difference(namespace)
-            if is_library_code(code):
+            if is_library:
                 readers.append((attributes, [*map(namespace.get, names), *modules]))
             else:
                 asked |= attributes
