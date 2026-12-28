@@ -5,6 +5,8 @@
 //   - Each batch of the pipeline takes seven blocks: the box of the trace batch,
 //     its five columns and the marker of the detect stage.  The build stage
 //     takes none.
+//   - An op that the detect stage holds takes no block of its own.  The stage
+//     takes one chunk for each 256 held ops (PendingOps).
 //   - The regions come out in the order of their ops, each with the hash of the
 //     canonical fold of its ops, and the marker of a batch comes after the
 //     regions of that batch.
@@ -74,21 +76,34 @@ void record_one_batch(crucible::test::TraceRig& rig, BackgroundThread const& bt,
 // marker of the detect stage.
 constexpr std::size_t kTakesOfABatch = 7;
 
+// Whether the detect stage holds the ops of a run.  The exit that ends the idle
+// wait puts the detector between two forwards, and the stage then holds no op.
+// The entry of a forward after it makes the stage hold each op.
+enum class OpsOfRun : std::uint8_t {
+    between_forwards,
+    in_a_forward,
+};
+
+// The held ops of one chunk of PendingOps.
+constexpr std::uint64_t kOpsOfAChunk = 256;
+
 // The takes of one run of the pipeline over the batches, from its start to its
 // join.  Each op has a hash of its own, so the detector finds no iteration and the
-// pipeline builds no region.  The count of the ops stays below the 384 windows of
-// the first bucket of the detector and the 1,024 ops of its first chunk, so no
-// state grows after the first window.
-[[nodiscard]] std::size_t takes_of_run(std::uint64_t batches) {
-    CRUCIBLE_TEST_ASSERT(kTest, batches < 384);
+// pipeline builds no region.  An open forward searches no window, and the count of
+// the ops stays below the 1,024 ops of the first chunk of the detector.  So after
+// the first op, only the chunks of the held ops grow.
+[[nodiscard]] std::size_t takes_of_run(std::uint64_t batches, OpsOfRun kind) {
+    CRUCIBLE_TEST_ASSERT(kTest, batches < 1024);
     crucible::test::TraceRig rig{};
     std::size_t const before = crucible::test::heap_takes();
     crucible::with_background_thread(
         eff::testing::test().alloc, rig.ring_side(), rig.log_side(), {},
-        [&rig, batches](BackgroundThread const& bt, auto stopped) noexcept {
+        [&rig, batches, kind](BackgroundThread const& bt, auto stopped) noexcept {
             stopped.fix_drain_budget(kTest, ::foundation::os::WaitBudget::zero());
             auto running = std::move(stopped).start(::fixy::InitLoadCtx{eff::testing::init()});
             end_idle_wait(rig, bt);
+            if (kind == OpsOfRun::in_a_forward)
+                bt.note_mark(crucible::IterationDetector::MarkKind::forward_entry, rig.ring_total_produced());
             for (std::uint64_t batch = 0; batch < batches; ++batch) {
                 record_one_batch(rig, bt, crucible::SchemaHash{0x1000 + batch}, crucible::ShapeHash{0x2000 + batch});
             }
@@ -109,15 +124,21 @@ constexpr bool kIsEachTakeACall = false;
 
 // Two runs differ only in the count of their batches, so the takes of the start
 // and of the end cancel.  Only a build where each take is a call decides the count.
+// The ops between two forwards count the markers alone.  In a forward, the longer
+// run also takes the chunk that its op 256 opens.
 void test_a_batch_takes_its_blocks() {
     constexpr std::uint64_t kFewBatches = 64;
-    constexpr std::uint64_t kManyBatches = 192;
-    std::size_t const few = takes_of_run(kFewBatches);
-    std::size_t const many = takes_of_run(kManyBatches);
-    ::fixy::report(::fixy::Sink::Out, "  takes: {} for {} batches, {} for {} batches\n", few, kFewBatches, many,
-                   kManyBatches);
-    if constexpr (kIsEachTakeACall) {
-        CRUCIBLE_TEST_ASSERT(kTest, many - few == kTakesOfABatch * (kManyBatches - kFewBatches));
+    constexpr std::uint64_t kManyBatches = 300;
+    static_assert(kFewBatches < kOpsOfAChunk && kManyBatches > kOpsOfAChunk && kManyBatches < 2 * kOpsOfAChunk);
+    for (OpsOfRun const kind : ::fixy::FixedArray<OpsOfRun, 2>{OpsOfRun::between_forwards, OpsOfRun::in_a_forward}) {
+        std::size_t const few = takes_of_run(kFewBatches, kind);
+        std::size_t const many = takes_of_run(kManyBatches, kind);
+        std::size_t const chunks = kind == OpsOfRun::in_a_forward ? 1 : 0;
+        ::fixy::report(::fixy::Sink::Out, "  takes: {} for {} batches, {} for {} batches, {} more chunks\n", few,
+                       kFewBatches, many, kManyBatches, chunks);
+        if constexpr (kIsEachTakeACall) {
+            CRUCIBLE_TEST_ASSERT(kTest, many - few == kTakesOfABatch * (kManyBatches - kFewBatches) + chunks);
+        }
     }
 }
 
