@@ -185,7 +185,8 @@ private:
 
 // Waits by Policy until receive gives an item or the end of the stream, and gives that
 // answer.  receive gives a Received<T>.  The condition of the wait is a receive, so a producer
-// that notifies events after each push and after its close loses no wake.
+// that notifies events after each push and after its close loses no wake.  notify_one is enough
+// for the one consumer of a merge channel.  The consumers of a broadcast need notify_all.
 template <WaitPolicy Policy, class T, class Ctx, class Receive>
     requires CtxFitsWaitPolicy<Ctx, Policy>
 [[nodiscard]] ::foundation::core::OneOf<T, StreamEnded> receive_by_waiting(Ctx const& ctx, EventCount& events,

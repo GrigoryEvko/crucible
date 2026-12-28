@@ -31,8 +31,10 @@
 //   A move empties the position of its source, and close() empties the position of its end.
 //   A door that gets an emptied position finds no room or no item, and the ring then ends the
 //   process on that path.  So a push with room and a receive with an item pay no test for a
-//   spent end.  The end reaches the channel through a plain reference there, because the
-//   channel is pinned and outlives each end.
+//   spent end.  Only a batch push of no item gives zero before the ring reads the position.
+//   The end reaches the channel through a plain reference there, because the channel is pinned.
+//   The guard holds as long as the channel lives.  A receive loads the cursor of the ring before
+//   it reads the position, so a spent consumer that outlives the mint reads a dead frame.
 //
 // Look at each side after the body
 //   The words of the ring hold the end of each side.  The mint reads them one time after the
@@ -47,10 +49,13 @@
 //   last item with no second look.  It is the last answer of each receive.
 //
 // End of the consumers
-//   When each consumer closed, the ring still takes the items that it has room for, and those
-//   items reach nobody.  Then try_push answers false for ever, and try_send answers
-//   ConsumerGone.  That answer is final, because no consumer opens again.
-//   Use try_push in a producer whose consumers live longer, and try_send in each other one.
+//   When each consumer closed, the ring still takes items up to the room that the last look of
+//   the producer at its consumers found, and those items reach nobody.  Then try_push answers
+//   false for ever, and try_send answers ConsumerGone.  That answer is final, because no
+//   consumer opens again.  When each consumer closes before the first push, that room is zero,
+//   and try_push answers false at once although the ring is empty.  So a loop of try_push alone
+//   can go on for ever.  Use try_push in a producer whose consumers live longer, and try_send
+//   in each other one.
 //
 // Order
 //   Each consumer gets each item, in the order of the pushes.  One producer gives one order,
@@ -245,7 +250,8 @@ public:
     }
 
     // Waits by Policy until a receive gives an item or the end of the stream.  A producer that
-    // notifies events after each push and after its close loses no wake.
+    // calls notify_all of events after each push and after its close loses no wake.  With
+    // notify_one, each wake can go to one consumer, and a different one sleeps for ever.
     template <WaitPolicy Policy, class Ctx>
         requires CtxFitsWaitPolicy<Ctx, Policy>
     [[nodiscard]] ::foundation::core::OneOf<item_type, StreamEnded> receive_waiting(Ctx const& ctx,

@@ -5,8 +5,8 @@
 //   walk_the_sends     A send into a ring with room, into a full one, and after the close of each
 //                      consumer, alone and in a batch.
 //   mint_at_one_site   One call site gives several channels in turn.  Each one starts empty.
-//   lose_an_end        The producer or a consumer ends with no close, and the mint ends the
-//                      process.
+//   lose_an_end        The producer or one of two consumers ends with no close, and the mint ends
+//                      the process.
 //   race_the_stream    Each consumer is on a thread of its own and gets each item in order, with
 //                      each form of the receive.  In half of the rounds some consumers close
 //                      early.
@@ -166,17 +166,25 @@ struct ForgetfulHolder final {
     }
 };
 
-template <bool LosesTheProducer>
+enum class LostEnd : std::uint8_t {
+    producer,
+    first_consumer,
+    second_consumer,
+};
+
+template <LostEnd Lost>
 void lose_an_end() noexcept {
-    using Shape = c::BroadcastOf<Item, c::LaneCells{4}, c::LaneCount{1}>;
+    using Shape = c::BroadcastOf<Item, c::LaneCells{4}, c::LaneCount{2}>;
     auto body = [](auto&, auto producer, auto consumers) noexcept {
         ForgetfulHolder sender{std::move(producer)};
-        ForgetfulHolder receiver{consumers.take_last().expect("the list holds one consumer")};
-        std::move(sender).finish(LosesTheProducer);
-        std::move(receiver).finish(!LosesTheProducer);
-        std::move(consumers).expect_empty("the list held one consumer");
+        ForgetfulHolder second{consumers.take_last().expect("the list holds two consumers")};
+        ForgetfulHolder first{consumers.take_last().expect("the list holds two consumers")};
+        std::move(sender).finish(Lost == LostEnd::producer);
+        std::move(first).finish(Lost == LostEnd::first_consumer);
+        std::move(second).finish(Lost == LostEnd::second_consumer);
+        std::move(consumers).expect_empty("the list held two consumers");
     };
-    static_cast<void>(c::mint_broadcast<Shape>(eff::testing::test().alloc, Shape::consumer_count::constant<1>(), body));
+    static_cast<void>(c::mint_broadcast<Shape>(eff::testing::test().alloc, Shape::consumer_count::constant<2>(), body));
 }
 
 // The form of the receive of a race.
@@ -369,8 +377,9 @@ void run_a_wired_farm() noexcept {
 int main() {
     // The children start while the test has one thread.
     constexpr ::fixy::TextView kLost{"fatal invariant failed: channel.has_each_side_ended()"};
-    ::fixy::check::expect_dies(kTest, lose_an_end<true>, kLost);
-    ::fixy::check::expect_dies(kTest, lose_an_end<false>, kLost);
+    ::fixy::check::expect_dies(kTest, lose_an_end<LostEnd::producer>, kLost);
+    ::fixy::check::expect_dies(kTest, lose_an_end<LostEnd::first_consumer>, kLost);
+    ::fixy::check::expect_dies(kTest, lose_an_end<LostEnd::second_consumer>, kLost);
     walk_the_channel();
     walk_the_sends();
     mint_at_one_site();
