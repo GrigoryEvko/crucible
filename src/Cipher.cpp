@@ -167,6 +167,14 @@ append_entry_at_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, EntryNa
     return fault.step == ::fixy::fs::DurableStep::open && fault.error == ::foundation::os::Errno::enoent;
 }
 
+// The count of the bytes of the torn tail that a read of a framed log found,
+// or zero for a read that gave a fault.
+[[nodiscard]] ::fixy::ByteCount
+torn_bytes_of_(::fixy::Result<::fixy::fs::FramesRead, ::fixy::fs::DurableFault> const& read) noexcept {
+    return read.match([](::fixy::fs::FramesRead const& found) noexcept { return found.torn_bytes; },
+                      [](::fixy::fs::DurableFault const&) noexcept { return ::fixy::ByteCount{0}; });
+}
+
 // Opens the directory at path under dir, and gives an empty handle when it
 // does not open.
 template <class Ctx>
@@ -883,6 +891,13 @@ Cipher::SessionEventLoad Cipher::load_session_events_(FileCtx const& file_ctx, O
         if (!read.is_err_and(is_missing_file_)) account.index_read = IndexRead::refused;
         return account;
     }
+    account.cut_index_bytes = torn_bytes_of_(read);
+    if (account.cut_index_bytes.raw() != 0) {
+        ::fixy::report(::fixy::Sink::Err,
+                       "[crucible] the index of a session of the Cipher store ends with {} bytes of a cut line: a stop "
+                       "of the host cut its append, and the next persist of the session removes the bytes\n",
+                       account.cut_index_bytes.raw());
+    }
 
     uint64_t highest_loaded = from_step.raw();
     bool have_loaded = false;
@@ -1300,8 +1315,9 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
             return ::fixy::TextView{"the log of the commits is not a framed log: a store that predates the framed "
                                     "form of the log, or a file of another kind at the name of the log"};
         case OpenError::log_damaged:
-            return ::fixy::TextView{"the log of the commits holds a damaged record with records after it, so the "
-                                    "open keeps each byte of the log and takes no head from it"};
+            return ::fixy::TextView{"the log of the commits holds a damaged record that no stop of the host can leave, "
+                                    "so the open keeps each byte of the log and takes no head from it, and no door "
+                                    "of the store repairs the log"};
         case OpenError::log_poisoned:
             return ::fixy::TextView{"a sync of the log failed in this process, so its records are not sure to be "
                                     "on the disk"};
@@ -1371,20 +1387,50 @@ Cipher::open_proc_root_(FileCtx const& file_ctx, ::foundation::os::RootSetRef co
     CRUCIBLE_TRY(_, load_log(file_ctx, allocation));
 
     // The log is the record of the commits, so its last commit is the
-    // head.  HEAD can lag the log after a failed HEAD write, and it is read
-    // only when the log holds no commit.  A missing, long or corrupt HEAD
-    // gives no head.
-    head_ = latest_committed_head();
-    if (head_) {
-        return ::fixy::Unit{};
-    }
+    // head.  HEAD can lag the log after a failed HEAD write, so it gives the
+    // head only when the log holds no commit.  A missing, long or corrupt HEAD
+    // gives no hash.
     ::fixy::GrowText head_text = ::fixy::mint_grow_text(MAX_HEAD_BYTES);
     const bool is_head_read = with_file_ctx_(file_ctx, [&](auto ctx) {
         return ::fixy::fs::read_whole_at(ctx, allocation, root_directory_.ref(), "HEAD", head_text).is_ok();
     });
     const ::fixy::HeapText head = ::fixy::freeze(std::move(head_text));
-    head_ = is_head_read ? parse_head_(head.view()).value_or(ContentHash{}) : ContentHash{};
+    const ContentHash written_head = is_head_read ? parse_head_(head.view()).value_or(ContentHash{}) : ContentHash{};
+    // A lagging HEAD names an earlier commit of the log.  So a hash that no
+    // commit of the log has names a commit that the log lost.
+    if (written_head && !holds_commit_of_(written_head)) log_loss_.unlogged_head = ::fixy::some(written_head);
+    head_ = latest_committed_head();
+    if (!head_) head_ = written_head;
+    report_log_loss_();
     return ::fixy::Unit{};
+}
+
+bool Cipher::holds_commit_of_(ContentHash content_hash) const noexcept {
+    std::size_t end = log_.size();
+    while (end > 0) {
+        --end;
+        const LogEntry& entry = log_[end];
+        if (commits_head_(entry) && committed_hash_(entry) == content_hash) return true;
+    }
+    return false;
+}
+
+// The load of the log reports each record that it skips, with its number and
+// its reason, so this report leaves them out.
+void Cipher::report_log_loss_() const noexcept {
+    if (log_loss_.cut_bytes.raw() != 0) {
+        ::fixy::report(::fixy::Sink::Err,
+                       "[crucible] the log of the Cipher store ends with {} bytes of a cut record: a stop of the host "
+                       "cut its append, and the next commit removes the bytes\n",
+                       log_loss_.cut_bytes.raw());
+    }
+    for (const ContentHash lost : log_loss_.unlogged_head) {
+        const ::fixy::FixedText<16> hash_digits = hex_digits_(lost.raw());
+        ::fixy::report(::fixy::Sink::Err,
+                       "[crucible] the Cipher store lost a commit: HEAD names {}, and no record of the log has that "
+                       "hash\n",
+                       hash_digits.view());
+    }
 }
 
 ::fixy::Result<::fixy::Unit, Cipher::OpenError> Cipher::load_log(FileCtx const& file_ctx,
@@ -1434,6 +1480,7 @@ Cipher::open_proc_root_(FileCtx const& file_ctx, ::foundation::os::RootSetRef co
     if (read.is_err() || log_bytes > MAX_LOG_BYTES) {
         return ::fixy::err(OpenError::log_unreadable);
     }
+    log_loss_.cut_bytes = torn_bytes_of_(read);
     // Appends the commit of one line that parsed, or gives the reason that
     // the load skips the line.
     const auto replay_line = [this, allocation](LogLine const& line) noexcept -> ::fixy::Option<LogLineSkip> {
@@ -1470,11 +1517,13 @@ Cipher::open_proc_root_(FileCtx const& file_ctx, ::foundation::os::RootSetRef co
     // the number and the fields that parsed, and no byte of the line, because
     // the bytes come from outside the process.
     std::uint64_t line_number = 0;
-    const auto report_line = [&line_number](LogLineSkip reason) noexcept {
+    const auto report_line = [this, &line_number](LogLineSkip reason) noexcept {
+        ++log_loss_.skipped_records;
         ::fixy::report(::fixy::Sink::Err, "[crucible] the Cipher store skips the line {} of its head log: {}\n",
                        line_number, log_line_skip_text_(reason));
     };
-    const auto report_fields = [&line_number](LogLine const& line, LogLineSkip reason) noexcept {
+    const auto report_fields = [this, &line_number](LogLine const& line, LogLineSkip reason) noexcept {
+        ++log_loss_.skipped_records;
         ::fixy::report(::fixy::Sink::Err,
                        "[crucible] the Cipher store skips the line {} of its head log, with the step {} and the order "
                        "{}: {}\n",

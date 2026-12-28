@@ -16,7 +16,9 @@
 // commit.  A commit reaches the log before HEAD, so HEAD never names a
 // commit that the log does not hold.  A failed or interrupted HEAD write
 // leaves HEAD behind the log, so the open takes the head from the log, and
-// it reads HEAD only when the log holds no commit.
+// it takes the head from HEAD only when the log holds no commit.  A hash in
+// HEAD that no commit of the log has is a commit that the log lost, and the
+// open states it (Cipher::LogLoss).
 //
 // A Cipher is not thread-safe.  One thread owns it.
 //
@@ -238,8 +240,9 @@ public:
         // fixy/os/Fs.h: a store that predates the framed form of the log, or
         // a file of another kind at its name.  The open changes no byte.
         log_not_framed,
-        // A record of the log of the commits fails its checksum, and records
-        // follow it, so no crash tore it.  The open changes no byte.
+        // A record of the log of the commits fails a check, and no stop of
+        // the host in its append can leave the bytes from it to the end of
+        // the log.  The open changes no byte.
         log_damaged,
         // A failed sync of the log in this process poisoned its file.  Linux
         // marks the pages of a failed writeback clean, so the open could
@@ -253,6 +256,25 @@ public:
 
     // The text of a reason, for a report to a person.
     [[nodiscard]] static ::fixy::TextView open_error_text(OpenError reason) noexcept;
+
+    // What the log of the commits lost, as the open found it.  The open
+    // reports each part one time on the standard error, and this value tells
+    // it to the caller.
+    struct [[nodiscard]] LogLoss {
+        // The bytes of a record at the end of the log that a stop of the host
+        // cut in its append.  The next commit removes them.
+        ::fixy::ByteCount cut_bytes{0};
+        // The records of the log that the open skips, because they do not
+        // parse or break the order of the commits.
+        std::size_t skipped_records = 0;
+        // The hash in HEAD, when no commit of the log has it.  HEAD gets a
+        // hash only after the record of its commit is durable, so that commit
+        // was on the disk, and the log lost it.
+        ::fixy::Option<ContentHash> unlogged_head{};
+    };
+
+    // What the open of this store found lost.  A commit does not change it.
+    [[nodiscard]] LogLoss log_loss() const noexcept { return log_loss_; }
 
     // The reason that persist_session_events stores no batch.  Each value
     // is a condition that the store tests.
@@ -585,11 +607,14 @@ public:
         refused,
     };
 
-    // The account of a load: the count of the batches that it skips, and how
-    // the index read.
+    // The account of a load: the count of the batches that it skips, how the
+    // index read, and the bytes of a line at the end of the index that a stop
+    // of the host cut in its append.  The persist of the batch of a cut line
+    // reported no hash.  The load reports the cut bytes on the standard error.
     struct SessionEventLoad {
         std::size_t skipped_batches = 0;
         IndexRead index_read = IndexRead::whole;
+        ::fixy::ByteCount cut_index_bytes{0};
     };
 
     // Restores the events of one session from the step from_step on, in step
@@ -708,6 +733,8 @@ private:
     // magic link beneath it when the kernel refuses the descriptor.
     ::fixy::fs::ProcRoot proc_root_;
     ContentHash head_{};
+    // What the open found that the log lost.  Only the open writes it.
+    LogLoss log_loss_{};
 
     ::fixy::OrderedAppendOnly<LogEntry, ::fixy::session::StepIdKeyFn> log_ =
         ::fixy::mint_ordered_append_only<LogEntry, ::fixy::session::StepIdKeyFn>();
@@ -736,6 +763,15 @@ private:
     }
 
     [[nodiscard]] ContentHash latest_committed_head() const noexcept;
+
+    // True when a commit of the log has the hash content_hash.  The search
+    // starts at the last commit, which HEAD names in a store with no failed
+    // write of HEAD.  Complexity: linear in the commits after the one that it
+    // finds.
+    [[nodiscard]] bool holds_commit_of_(ContentHash content_hash) const noexcept;
+
+    // Reports each part of log_loss_ one time on the standard error.
+    void report_log_loss_() const noexcept;
 
     // The context of a caller as a FileCtx.  The gate of the caller admits
     // IO and Block, so the narrow keeps the capability of the context.
@@ -814,8 +850,9 @@ private:
     // The log is a file, so it is data from outside the process, and this
     // load is its one check.  Each line is the payload of one frame of the
     // framed log of fixy/os/Fs.h.  Malformed lines are skipped rather than
-    // fatal.  A torn last frame (a crash stopped its append) leaves the
-    // in-memory state as the lines before it.  A line whose step is above MAX_COMMIT_STEP,
+    // fatal.  A torn last frame (a stop of the host cut its append) leaves the
+    // in-memory state as the lines before it, and log_loss_ takes the count of
+    // its bytes and of the skipped lines.  A line whose step is above MAX_COMMIT_STEP,
     // whose order is above MAX_COMMIT_ORDER, or whose hash is zero, is
     // corrupt.  The steps and the places of the commits only grow, so a line
     // whose step goes back, or whose place does not grow, is a corrupt line
