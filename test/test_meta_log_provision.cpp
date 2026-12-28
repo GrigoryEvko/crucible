@@ -287,13 +287,39 @@ static void test_trim_while_the_consumer_copies() {
 // runs it, while the producer writes two laps of a log of four segments.  The
 // populate writes no byte, so each record reads back with the values of its
 // append.  The tsan preset runs the test.
+//
+// The producer enters a segment only after a whole run of the provisioner that
+// read a head at most PROVISION_LEAD segments before it.  Such a run makes the
+// segment resident, so no segment is late, at each schedule of the two threads.
+// A populate of a later segment still runs beside the writes of the producer.
+// At each border the producer reads the count of the steps of the provisioner,
+// so a provisioner that makes no segment resident fails there, with no hang.
 static void test_provision_while_the_producer_wraps() {
-    constexpr uint64_t kCapacity = 4 * MetaLog::SEGMENT_RECORDS;
+    constexpr uint64_t kSegment = MetaLog::SEGMENT_RECORDS;
+    constexpr uint64_t kSegments = 4;
+    constexpr uint64_t kCapacity = kSegments * kSegment;
     constexpr uint64_t kRecords = 2 * kCapacity;
+    // The steps that make each segment up to one resident.  The constructor makes
+    // the first FIRST_SEGMENTS resident, and the second lap needs no step.
+    constexpr auto steps_through = [](uint64_t segment) noexcept {
+        return (::fixy::min(segment, kSegments - 1) + 1 - MetaLog::FIRST_SEGMENTS) * MetaLog::POPULATE_PARTS;
+    };
     crucible::test::OpenLog log{MetaIndex{0}, ::fixy::ByteCount{kCapacity * sizeof(TensorMeta)}};
+    // The steps that the provisioner did, and the head that its last whole run read,
+    // plus one.  The consumer writes the two, the steps first.
+    ::fixy::Atomic<uint64_t> steps_done{0};
+    ::fixy::Atomic<uint64_t> past_head_of_run{0};
 
-    auto producer = [&log] noexcept {
+    auto producer = [&log, &steps_done, &past_head_of_run, steps_through] noexcept {
         for (uint64_t next = 0; next < kRecords;) {
+            const uint64_t segment = next / kSegment;
+            if (next % kSegment == 0 && segment >= MetaLog::FIRST_SEGMENTS) {
+                const uint64_t least_head = ::fixy::saturating_sub(segment, MetaLog::PROVISION_LEAD) * kSegment;
+                while (past_head_of_run.load_acquire() <= least_head)
+                    CRUCIBLE_SPIN_PAUSE;
+                CRUCIBLE_TEST_ASSERT(kTest, steps_done.load_acquire() >= steps_through(segment)
+                                                && "the provisioner left out the segment that the producer enters");
+            }
             const ::fixy::FixedArray<TensorMeta, kProvisionBatch> batch = batch_at(next);
             if (log.try_append(mint_meta_run(batch.view())).is_valid()) [[likely]]
                 next += kProvisionBatch;
@@ -302,10 +328,15 @@ static void test_provision_while_the_producer_wraps() {
         }
     };
 
-    auto consumer = [&log] noexcept {
+    auto consumer = [&log, &steps_done, &past_head_of_run] noexcept {
         uint64_t next = 0;
+        uint64_t steps = 0;
         while (next < kRecords) {
-            log.provision();
+            const uint64_t head = log.total_produced().raw();
+            while (log.provision_step())
+                ++steps;
+            steps_done.store_release(steps);
+            past_head_of_run.store_release(head + 1);
             const uint64_t produced = log.total_produced().raw();
             if (produced == next) {
                 CRUCIBLE_SPIN_PAUSE;
@@ -322,9 +353,10 @@ static void test_provision_while_the_producer_wraps() {
     ::fixy::thread::run_joined_raw_probe(bg, kTest, "the producer and the provisioner share the log on purpose",
                                          ::fixy::thread::ThreadOptions{}, std::move(producer), std::move(consumer))
         .expect("the thread door starts the producer and the consumer");
-    CRUCIBLE_TEST_ASSERT(kTest, log.late_segments() <= 2);
-    ::fixy::check::pass(kTest, "  test_provision_while_the_producer_wraps: PASSED (late_segments={})\n",
-                        log.late_segments());
+    CRUCIBLE_TEST_ASSERT(kTest, log.late_segments() == 0 && log.populate_refusals() == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, steps_done.load_acquire() == steps_through(kSegments - 1));
+    ::fixy::check::pass(kTest, "  test_provision_while_the_producer_wraps: PASSED ({} steps)\n",
+                        steps_done.load_acquire());
 }
 
 int main() {
