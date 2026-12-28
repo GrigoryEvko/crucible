@@ -27,15 +27,15 @@ using Stream = s::Loop<s::Select<s::Send<int, s::Continue>, s::End>>;
 int main() {
     using BgCtx = ::foundation::effects::detail::ctx_witnesses::BgWitness;
     const BgCtx ctx{::foundation::effects::testing::bg()};
-    auto back = ::fixy::session::with_session<keeps_handle_fixture::Stream>(
-        ctx, keeps_handle_fixture::Channel{}, [](auto head) noexcept {
-            struct Holder {
-                std::remove_cvref_t<decltype(head)> kept;
-            };
-            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[owner-static-rule](loan-key-static, static-linear): the fixture reaches an owner through a static that its rule refuses")
-            static Holder holder{std::move(head)};
-            CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-        });
+    auto back = ::fixy::session::with_session<
+        keeps_handle_fixture::Stream>(ctx, keeps_handle_fixture::Channel{}, [](auto head) noexcept {
+        struct Holder {
+            std::remove_cvref_t<decltype(head)> kept;
+        };
+        CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[owner-static-rule](loan-key-static, static-linear): the fixture reaches an owner through a static that its rule refuses")
+        static Holder holder{std::move(head)};
+        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    });
     (void)back;
     return 0;
 }

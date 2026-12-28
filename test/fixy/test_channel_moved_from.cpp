@@ -370,31 +370,31 @@ void use_a_spent_broadcast_end() {
 void spsc_producer_moved_through_callee() {
     Spsc channel{};
     auto [producer_perm, consumer_perm] = spsc_halves();
-    c::with_ends(
-        channel, std::move(producer_perm), std::move(consumer_perm), [](auto producer, auto consumer) noexcept {
-            auto taken = take_through_reference(producer);
-            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[use-moved-channel](moved-use): a use of a moved-from channel handle aborts")
-            static_cast<void>(producer.try_push(1));
-            ::foundation::linear::drop(std::move(taken));
-            ::foundation::linear::drop(std::move(producer));
-            CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-            ::foundation::linear::drop(std::move(consumer));
-        });
+    c::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
+                 [](auto producer, auto consumer) noexcept {
+                     auto taken = take_through_reference(producer);
+                     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[use-moved-channel](moved-use): a use of a moved-from channel handle aborts")
+                     static_cast<void>(producer.try_push(1));
+                     ::foundation::linear::drop(std::move(taken));
+                     ::foundation::linear::drop(std::move(producer));
+                     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+                     ::foundation::linear::drop(std::move(consumer));
+                 });
 }
 
 // The SPSC producer moved into a try_ call that fails, then pushed.
 void spsc_producer_moved_by_failed_try() {
     Spsc channel{};
     auto [producer_perm, consumer_perm] = spsc_halves();
-    c::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
-                 [](auto producer, auto consumer) noexcept {
-                     if (!try_end_linear(std::move(producer))) {
-                         CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[spsc-producer-moved-failed-try](moved-use): a use of a moved-from channel handle aborts")
-                         static_cast<void>(opaque_ref(producer).try_push(1));
-                         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-                     }
-                     ::foundation::linear::drop(std::move(consumer));
-                 });
+    c::with_ends(
+        channel, std::move(producer_perm), std::move(consumer_perm), [](auto producer, auto consumer) noexcept {
+            if (!try_end_linear(std::move(producer))) {
+                CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[spsc-producer-moved-failed-try](moved-use): a use of a moved-from channel handle aborts")
+                static_cast<void>(opaque_ref(producer).try_push(1));
+                CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+            }
+            ::foundation::linear::drop(std::move(consumer));
+        });
 }
 
 // The attacks on a spent end of mint_merge.  A producer that moved or closed holds an
@@ -570,15 +570,15 @@ void box_producer_moved_through_callee() {
 void box_producer_moved_by_failed_try() {
     BoxChannel channel{};
     auto [producer_perm, consumer_perm] = spsc_halves();
-    c::with_ends(channel, std::move(producer_perm), std::move(consumer_perm),
-                 [](auto producer, auto consumer) noexcept {
-                     if (!try_end_linear(std::move(producer))) {
-                         CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[box-producer-moved-failed-try](moved-use): a use of a moved-from channel handle aborts")
-                         static_cast<void>(opaque_ref(producer).try_push(make_boxed(1)));
-                         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-                     }
-                     ::foundation::linear::drop(std::move(consumer));
-                 });
+    c::with_ends(
+        channel, std::move(producer_perm), std::move(consumer_perm), [](auto producer, auto consumer) noexcept {
+            if (!try_end_linear(std::move(producer))) {
+                CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[box-producer-moved-failed-try](moved-use): a use of a moved-from channel handle aborts")
+                static_cast<void>(opaque_ref(producer).try_push(make_boxed(1)));
+                CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+            }
+            ::foundation::linear::drop(std::move(consumer));
+        });
 }
 
 // The deque of the OwnerEnd attacks.
