@@ -11,7 +11,11 @@ from pathlib import Path
 
 from assay.core import kinds, testing
 from assay.core import ledger as rule_ledger
-from assay.guard.engines.plugin import quarantine
+from assay.core import registry as rule_registry
+from assay.core.paths import REPO_ROOT
+from assay.guard import counts_file
+from assay.guard.engines.plugin import quarantine, runner
+from assay.loop import gate
 from assay.readers import sections
 
 RULE = quarantine.RULE
@@ -75,6 +79,12 @@ def key_cases(expect: testing.Expect) -> None:
         {"stale-borrow", "moved-use", "static-linear", "arena-member", "thread-bound-static", "forged-tag"}
         <= kinds.tree_table().named_kinds(),
     )
+    covers = {row.text: row.cover for row in kinds.tree_table().kinds}
+    expect(
+        "a cast into an enumeration and a contract are covered by name, and a fast-math option by no region",
+        {"enum-cast", "contract-specifier", "contract-semantic"} <= kinds.tree_table().named_kinds()
+        and covers["fast-math-override"] == "never",
+    )
     expect(
         "a raw type and a raw call are no named kind",
         kinds.tree_table().named_kinds().isdisjoint({"std-entity", "raw-pointer-object", "c-library-call"}),
@@ -115,14 +125,14 @@ def verdict_cases(expect: testing.Expect) -> None:
 
 
 def write_cases(expect: testing.Expect) -> None:
-    """Check the refusal of a ledger that a write is about to store."""
+    """Check the error of the ledger that a write stored."""
     region = f"test/ | region | 1 | {NAMED} | -\n"
     expect(
-        "a ledger with a name and no row of its findings is refused",
+        "a ledger with a name and no row of its findings has an error",
         "test/ PROBE[spent-handle](moved-use): moved-use" in quarantine.unused_rows(planted_ledger(region)),
     )
     expect(
-        "a ledger with a row for each name is stored",
+        "a ledger with a row for each name has none",
         quarantine.unused_rows(planted_ledger(region + f"test/ | opted-out | 1 | {NAMED} | -\n")) == "",
     )
     expect(
@@ -131,6 +141,69 @@ def write_cases(expect: testing.Expect) -> None:
     )
 
 
+def reduced(rows: str, builds: Mapping[str, Mapping[rule_ledger.Key, int]]) -> tuple[int, str, str]:
+    """Run the write of a reduce over the counts files of the builds on a planted ledger.
+
+    A counts file stands for a build of the round, or for the kept counts of a configuration that the round did not
+    build.  Returns the status, the printed text and the rows of the ledger after the write.
+    """
+    with tempfile.TemporaryDirectory(prefix="region-names-") as work:
+        root = Path(work)
+        path = rule_ledger.ledger_path(RULE, root)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(LEDGER_HEAD + rows, encoding="utf-8")
+        registry = [
+            line
+            for line in (REPO_ROOT / rule_registry.REGISTRY_PATH).read_text(encoding="utf-8").splitlines()
+            if line.startswith(f"rule {RULE} ")
+        ]
+        (root / rule_registry.REGISTRY_PATH).write_text(rule_registry.planted(registry), encoding="utf-8")
+        files = []
+        for name, counts in builds.items():
+            files.append(root / f"{name}.json")
+            counts_file.written(files[-1], counts_file.StoredCounts(RULE, name, dict(counts)))
+        request = runner.WriteRequest(root, None, stored=tuple(files))
+        status, printed = testing.captured(lambda: quarantine.write(rule_ledger.rule_of(RULE), request))
+        text = path.read_text(encoding="utf-8")
+    return status, printed, "\n".join(line for line in text.splitlines() if line.startswith("test/"))
+
+
+def reduce_cases(expect: testing.Expect) -> None:
+    """Check the reduce of a round: a dead name, and a finding of a configuration that the round did not build."""
+    raw = rule_ledger.Key("test/b/", "raw-pointer-object", "")
+    rows = (
+        f"test/ | opted-out | 1 | {NAMED} | -\n"
+        f"test/ | region | 1 | {NAMED} | -\n"
+        "test/b/ | raw-pointer-object | 3 | - | -\n"
+    )
+    corrected = {key(REGION, NAMED): 1, raw: 1}
+    status, printed, after = reduced(rows, {"default": corrected, "tsan": corrected})
+    expect(
+        f"a reduce with a dead name lowers each row, and then it exits with an error that names the region: {printed}",
+        status == 1
+        and "test/b/ | raw-pointer-object | 1 | - | -" in after
+        and "opted-out" not in after
+        and "test/ PROBE[spent-handle](moved-use): moved-use" in printed,
+    )
+    used = {**corrected, key(OPTED_OUT, NAMED): 1}
+    status, printed, after = reduced(rows, {"default": corrected, "kept-bench-fuzz": used})
+    expect(
+        "a finding that stands only in the kept counts of bench-fuzz, which the round did not build, keeps its row and "
+        f"its name, and each other row falls: {after}",
+        status == 0
+        and f"test/ | opted-out | 1 | {NAMED} | -" in after
+        and "test/b/ | raw-pointer-object | 1 | - | -" in after,
+    )
+    built = [item.name for item in gate.CONFIGURATIONS if item.name != "bench-fuzz"]
+    with tempfile.TemporaryDirectory(prefix="region-names-") as work:
+        root = Path(work)
+        words, reason = gate.kept_reduce_words(root, root, root, RULE, built, "HEAD")
+    expect(
+        f"a round with no build and no kept counts of bench-fuzz gets no reduce, so no row falls: {reason}",
+        words == [] and "did not build bench-fuzz" in reason,
+    )
+
+
 def main(argv: Sequence[str]) -> int:
     """Run the test and return its exit code."""
-    return testing.run(__name__.removeprefix("assay."), argv, (key_cases, verdict_cases, write_cases))
+    return testing.run(__name__.removeprefix("assay."), argv, (key_cases, verdict_cases, write_cases, reduce_cases))

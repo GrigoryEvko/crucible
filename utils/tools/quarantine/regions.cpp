@@ -28,19 +28,23 @@
 //
 //     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[spent-handle](moved-use): reason")
 //
-// Then the region covers the named kinds, and each other kind with the cover
-// by_name is an error in it.  A region whose text names no kind covers each kind
-// with the cover by_name too, and the ledger counts each such kind in a row of its
-// own, so a new kind in a region is a finding of the rule quarantine.
+// Then the region covers the named kinds.  A finding of each other kind with the
+// cover by_name counts as a finding outside of each region: an error for a kind that
+// is an error in each mode, and for enum-cast an error or a count, as the mode of
+// the file says.  A region whose text names no kind covers each kind with the cover
+// by_name too, and the ledger counts each such kind in a row of its own, so a new
+// kind in a region is a finding of the rule quarantine.  No region covers a kind
+// with the cover never, such as a function with a fast-math option.
 //
 // Two names have a comma and a space between them, and the reason says why the
 // named kinds are right there.  For a borrow, it says who holds the storage and
 // until when.  A name that is no such kind is an error with the list of the
-// names.  Only a region of the class PROBE covers or names a kind of the forge
-// route (is_forge_kind), so a region of a different class, such as an ABI region
-// of product code, cannot hide a forged specialization.  The key of the region is
-// CLASS[tag], with the names in the order of their texts after it.  The module of
-// the rule quarantine refuses a name that covers no finding
+// names, and so is a reason that starts with a parenthesis, because names after
+// the colon name nothing.  Only a region of the class PROBE covers or names a kind
+// of the forge route (is_forge_kind), so a region of a different class, such as an
+// ABI region of product code, cannot hide a forged specialization.  The key of the
+// region is CLASS[tag], with the names in the order of their texts after it.  The
+// module of the rule quarantine refuses a name that covers no finding
 // (assay.guard.engines.plugin.quarantine, the named kinds).
 //
 // The tags.  The tag of a region is words of lowercase letters and digits,
@@ -64,12 +68,14 @@ constexpr char kProbeClass[] = "PROBE:";
 // The most bytes of the tag of a region (the tags).
 constexpr std::size_t kMostTagBytes = 32;
 
-// The class of a reason with its colon, such as "PROBE:", the key of its region,
-// such as "PROBE[fixture-forges-a-mint]", the kinds that the reason names in the
-// order of their texts, the first name that is no such kind, and the count of the
-// bytes before the colon of the reason (parts_of_reason()).
+// The class of a reason with its colon, such as "PROBE:", the key of its region
+// with no names, such as "PROBE[fixture-forges-a-mint]", the key with its names,
+// the kinds that the reason names in the order of their texts, the first name that
+// is no such kind, and the count of the bytes before the colon of the reason
+// (parts_of_reason()).
 struct ReasonParts {
     std::string reason_class;
+    std::string tag_key;
     std::string key;
     std::vector<Kind> names;
     std::string wrong_name;
@@ -306,7 +312,8 @@ ReasonParts parts_of_reason(const std::string& reason) {
         }
         ReasonParts parts;
         parts.reason_class = reason_class;
-        parts.key = name + "[" + tag + "]";
+        parts.tag_key = name + "[" + tag + "]";
+        parts.key = parts.tag_key;
         parts.size = close + 1;
         if (parts.size < reason.size() && reason[parts.size] == '(') {
             std::size_t const end = reason.find(')', parts.size);
@@ -423,13 +430,15 @@ void handle_begin_pragma(cpp_reader*) {
     if (!is_classed_reason(reason)) {
         error_at(location,
                  "the reason of a region starts with its class and its tag, such as %<PROBE[moved-handle-use]: %>, "
-                 "and words after them give the reason.  The class is ABI, C-HEADER, PROBE, ORACLE or MEASURE.  The "
-                 "tag is words of lowercase letters and digits joined by hyphens, in at most 32 bytes, and it names "
-                 "the region in the ledger, as misc/GUIDE.md section XXII says.  The reason is %qs",
+                 "and words after them give the reason.  The names of kinds stand between the tag and the colon "
+                 "with no space, such as %<PROBE[moved-handle-use](moved-use): %>.  The class is ABI, C-HEADER, "
+                 "PROBE, ORACLE or MEASURE.  The tag is words of lowercase letters and digits joined by hyphens, "
+                 "in at most 32 bytes, and it names the region in the ledger, as misc/GUIDE.md section XXII "
+                 "says.  The reason is %qs",
                  reason.c_str());
         return;
     }
-    // Two errors that keep the region, so that its end macro closes it.
+    // Three errors that keep the region, so that its end macro closes it.
     ReasonParts parts = parts_of_reason(reason);
     if (!parts.wrong_name.empty()) {
         std::string const names = name_list_of(parts.reason_class);
@@ -437,6 +446,13 @@ void handle_begin_pragma(cpp_reader*) {
                  "the region names %s, and each name in the parentheses is a kind that a region covers only by name, "
                  "one time.  A region covers a raw type and a raw call with no name.  The names for this class are: %s",
                  parts.wrong_name.c_str(), names.c_str());
+    }
+    if (reason[parts.size + 2] == '(') {
+        error_at(expansion,
+                 "the reason of the region %qs starts with a parenthesis, and names after the colon name no kind.  "
+                 "Write the names between the tag and the colon with no space, such as "
+                 "%<PROBE[moved-handle-use](moved-use): %>, and start the reason with a word",
+                 parts.key.c_str());
     }
     if (!is_alone_on_line(expansion, std::string(kBeginMacro) + "(\"" + reason + "\")")) {
         error_at(expansion,
@@ -471,6 +487,7 @@ void handle_begin_pragma(cpp_reader*) {
     region.begin_line = place.line;
     region.begin = location;
     region.use = expansion;
+    region.tag_key = std::move(parts.tag_key);
     region.key = std::move(parts.key);
     region.names = std::move(parts.names);
     region.reason = std::move(reason);
@@ -541,12 +558,12 @@ static const Region* region_of(const Finding& finding) {
     return nullptr;
 }
 
-// True when a region covers finding: a region holds the line, and it covers the
-// kind by itself, names it, or names no kind and can name this one (the named
-// kinds).  Complexity: O(regions).
+// True when a region covers finding: a region holds the line, the kind has a cover
+// other than never, and the region covers the kind by itself, names it, or names no
+// kind and can name this one (the named kinds).  Complexity: O(regions).
 bool is_opted_out(const Finding& finding) {
     const Region* const region = region_of(finding);
-    if (region == nullptr) {
+    if (region == nullptr || kind_row(finding.kind).cover == KindCover::never) {
         return false;
     }
     if (!is_named_cover_kind(finding.kind)) {

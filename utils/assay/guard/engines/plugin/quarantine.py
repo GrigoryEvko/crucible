@@ -55,8 +55,9 @@ Opt-out regions
 
 Named kinds
     A region says that its lines need a raw type or a raw call.  Its reason names
-    each kind of a borrow, a move, a linear value, a brand, a forged proof or
-    shared state that it covers too, after the tag, such as
+    each kind of a borrow, a move, a linear value, a brand, a forged proof, a cast
+    into an enumeration, a contract or shared state that it covers too, after the
+    tag, such as
     PROBE[spent-handle](moved-use) (the cover by_name of kinds.def).  The key of
     the region then holds its names, in the order of their texts.  A region that
     names none covers each of these kinds (regions.cpp of the plugin).  The
@@ -70,9 +71,15 @@ Named kinds
     stand in one configuration only, such as an arm of aarch64 or a unit of the
     vessel.  So one build cannot judge a name alone.  A name has a use when this
     build counts a finding of it, or when the ledger holds a row of it.  The
-    builds that write the row are the configurations of the landing gate and the
-    preset vessel.  When none of them counts a finding, their reduce would remove
-    the row, and the write refuses it (unused_rows()).
+    reduce of the landing gate is the judge of a dead name, because it reads the
+    counts of each configuration of the gate and of the preset vessel.  For a
+    configuration that the round did not build, it reads the kept counts of the
+    last landed commit that built it, and with no such counts the round has no
+    reduce of the rule (kept_reduce_words() of assay.loop.gate).  So a finding
+    that stands only in such a configuration keeps its row and its name.  When no
+    configuration counts a finding of a name, the reduce lowers each row, and then
+    it exits with an error that names the region (unused_rows()).  The gate refuses
+    the round, so the change that corrects the code also removes the name.
 
 Kinds of a probe
     In the census of a fixture, the rule also counts the kinds detail-use,
@@ -244,9 +251,9 @@ LEDGER_COMMENT = (
     "#   directory.  A row of the kind opted-out counts the findings that the region covers.\n"
     "#   DIRECTORY | region | COUNT | CLASS[TAG](KIND, KIND) | -\n"
     "#   DIRECTORY | opted-out | COUNT | CLASS[TAG](KIND) | -\n"
-    "#   A reason names each kind of a borrow, a move, a linear value, a brand, a forged proof or shared\n"
-    "#   state that its region covers.  Each such kind has a row of its own, also when the reason names\n"
-    "#   none.  A name with no row of findings fails the rule.\n"
+    "#   A reason names each kind of a borrow, a move, a linear value, a brand, a forged proof, a cast into\n"
+    "#   an enumeration, a contract or shared state that its region covers.  Each such kind has a row of its\n"
+    "#   own, also when the reason names none.  A name with no row of findings fails the rule.\n"
     "#   A region that covers more, and a new region, fail the rule until\n"
     "#       python3 utils/bin/guard write --rule quarantine --build-dir build --admit\n"
     "#   writes the new count.  Use --admit only for a region of a reason class of misc/GUIDE.md\n"
@@ -495,11 +502,12 @@ def unused_names(*parts: Mapping[Key, int]) -> list[tuple[Key, str]]:
 
 
 def unused_rows(ledger: rule_ledger.Ledger) -> str:
-    """Return the refusal of a ledger with a name of a region that has no row of findings, or an empty text."""
+    """Return the error of a written ledger with a name of a region that has no row of findings, or an empty text."""
     unused = [f"{key.path} {key.entity}: {name}" for key, name in unused_names(ledger.expected())]
     return (
-        f"a region names a kind, and no finding of the kind has a row: {', '.join(unused)}.  Remove the name from the "
-        f"region.  When a different build shows the finding, write that build first"
+        f"a region names a kind, and no build of the write and no row gives a finding of the kind: "
+        f"{', '.join(unused)}.  Remove the name from the region.  When only a different build shows the finding, "
+        f"write that build too"
         if unused
         else ""
     )

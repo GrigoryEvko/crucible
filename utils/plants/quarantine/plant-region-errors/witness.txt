@@ -50,21 +50,29 @@ error bad-tag {repo}/include/foundation/Quarantine.h:* | 'CRUCIBLE_END_I_KNOW_WH
 
 # The names of a region are the kinds that a region covers only by name.  The
 # error of a wrong name lists the right names of the class of the region, and
-# only a list for PROBE holds a kind of a forged proof.
+# only a list for PROBE holds a kind of a forged proof.  Names after the colon
+# name no kind, so they are an error, and the error of a space before the names
+# shows the form with names.
 compile wrong-names region_names.cpp out=no
 exit wrong-names fail
-error wrong-names region_names.cpp:6 | the region names "stale-view", and each name in the parentheses is a kind that a region covers only by name, one time
-error wrong-names region_names.cpp:9 | the region names "raw-pointer-object"
-error wrong-names region_names.cpp:12 | the region names "moved-use"
-error wrong-names region_names.cpp:15 | the region names "missing-twin"
-error wrong-names region_names.cpp:18 | the region names "specialization"
-error wrong-names {repo}/include/foundation/Quarantine.h:* | the reason of a region starts with its class and its tag
-note wrong-names region_names.cpp:6 | quarantine: region PROBE[no-such-kind]
-note wrong-names region_names.cpp:9 | quarantine: region PROBE[raw-kind]
-note wrong-names region_names.cpp:12 | quarantine: region PROBE[one-kind-twice](moved-use)
-note wrong-names region_names.cpp:15 | quarantine: region PROBE[ledger-kind]
-note wrong-names region_names.cpp:18 | quarantine: region ABI[forge-kind]
-text wrong-names | The names for this class are: forged-tag, binding-hook, borrow-match
+error wrong-names region_names.cpp:7 | the region names "stale-view", and each name in the parentheses is a kind that a region covers only by name, one time
+error wrong-names region_names.cpp:10 | the region names "raw-pointer-object"
+error wrong-names region_names.cpp:13 | the region names "moved-use"
+error wrong-names region_names.cpp:16 | the region names "missing-twin"
+error wrong-names region_names.cpp:19 | the region names "specialization"
+error wrong-names region_names.cpp:22 | the region names "fast-math-override"
+error wrong-names region_names.cpp:25 | the reason of the region 'PROBE[late-names]' starts with a parenthesis, and names after the colon name no kind
+error wrong-names {repo}/include/foundation/Quarantine.h:* | The reason is 'PROBE[space-before] (moved-use): a space stands before the names'
+error wrong-names {repo}/include/foundation/Quarantine.h:* | The reason is 'PROBE[no-colon](moved-use) the names have no colon after them'
+note wrong-names region_names.cpp:7 | quarantine: region PROBE[no-such-kind]
+note wrong-names region_names.cpp:10 | quarantine: region PROBE[raw-kind]
+note wrong-names region_names.cpp:13 | quarantine: region PROBE[one-kind-twice](moved-use)
+note wrong-names region_names.cpp:16 | quarantine: region PROBE[ledger-kind]
+note wrong-names region_names.cpp:19 | quarantine: region ABI[forge-kind]
+note wrong-names region_names.cpp:22 | quarantine: region PROBE[fast-kind]
+note wrong-names region_names.cpp:25 | quarantine: region PROBE[late-names]
+text wrong-names | The names for this class are: forged-tag, enum-cast, contract-specifier, binding-hook
+text wrong-names | with no space, such as 'PROBE[moved-handle-use](moved-use): '.  The class is ABI
 
 compile code-on-lines code_on_region_lines.cpp out=no
 exit code-on-lines fail

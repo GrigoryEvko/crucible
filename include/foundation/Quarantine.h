@@ -11,12 +11,12 @@
 // count the regions of each folder and key, and that count only decreases.
 //
 // The text names each kind of a borrow, a move, a linear value, a brand, a forged
-// proof or shared state that the region covers, after the tag:
+// proof, a contract or shared state that the region covers, after the tag:
 //
 //     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[spent-handle](moved-use): reason")
 //
-// Then each other kind of these is an error in the region.  A region that names
-// none covers each of them, and the ledger counts each kind in its own row.
+// Then the region covers no other kind of these.  A region that names none covers
+// each of them, and the ledger counts each kind in its own row.
 // Two names have a comma and a space between them.  Correct the code before
 // you name a kind.  The reason of a borrow kind says who holds the storage and
 // until when.

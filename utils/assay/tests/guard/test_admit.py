@@ -6,9 +6,10 @@ line.  Exit 0 when each case holds, else 1.
 The cases plant a tree with the rule quarantine of the registry of this tree
 and a ledger, and give the counts of a build under the paths.  The admit
 must write only the rows of the kinds region and opted-out under the paths
-that rise or are new, keep each other row, refuse a short reason, a rise of
-a different kind and an entity with no class, and print one line of the
-diff for each written row.
+that rise or are new, also the row of a kind that a region covers only by
+name, keep each other row, refuse a short reason, a rise of a different kind
+and an entity that is no key of a region, and print one line of the diff for
+each written row.
 """
 
 import tempfile
@@ -81,6 +82,20 @@ def admit_cases(expect: testing.Expect) -> None:
         )
         lines = admit.admit(root, root / "build", (), ("src/perf/",), REASON, lambda: counts)
         expect("a second admit of the same counts writes nothing", lines == [])
+        named = {
+            key("src/perf/", "opted-out", f"{ENTITY}(stale-borrow)"): 2,
+            key("src/perf/", "region", f"{ENTITY}(moved-use, stale-borrow)"): 1,
+        }
+        lines = admit.admit(root, root / "build", (), ("src/perf/",), REASON, lambda: named)
+        expect(
+            f"the admit writes the row of a named kind and the row of a region that names two kinds: {lines}",
+            lines
+            == [
+                f"+ src/perf/ | opted-out | 2 | {ENTITY}(stale-borrow) | {REASON}",
+                f"+ src/perf/ | region | 1 | {ENTITY}(moved-use, stale-borrow) | {REASON}",
+            ]
+            and f"src/perf/ | opted-out | 2 | {ENTITY}(stale-borrow) | {REASON}" in ledger_text(root),
+        )
 
 
 def refusal_cases(expect: testing.Expect) -> None:
@@ -91,6 +106,13 @@ def refusal_cases(expect: testing.Expect) -> None:
         "a region whose entity has no class": (REASON, {key("src/perf/", "region", "a region with no class"): 1}),
         "a region whose entity is the old form with no tag": (REASON, {key("src/perf/", "region", "ABI: a reason"): 1}),
         "a region whose tag has an uppercase letter": (REASON, {key("src/perf/", "region", "ABI[Perf-Attach]"): 1}),
+        "a name that is a raw kind": (REASON, {key("src/perf/", "opted-out", f"{ENTITY}(std-object)"): 1}),
+        "an opted-out row with two kinds": (
+            REASON,
+            {key("src/perf/", "opted-out", f"{ENTITY}(moved-use, stale-borrow)"): 1},
+        ),
+        "names in a wrong order": (REASON, {key("src/perf/", "region", f"{ENTITY}(two-names, moved-use)"): 1}),
+        "empty parentheses": (REASON, {key("src/perf/", "region", f"{ENTITY}()"): 1}),
     }
     for label, (reason, counts) in refusals.items():
         with tempfile.TemporaryDirectory(prefix="guard-admit-refusal-") as work_text:

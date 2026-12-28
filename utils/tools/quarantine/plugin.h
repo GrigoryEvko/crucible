@@ -964,7 +964,7 @@ constexpr bool is_record_kind(Kind kind) {
 
 // True when the text of an opt-out region names KIND (the cover by_name of
 // kinds.def): the kinds of a borrow, a move, a linear value, a brand, a forged
-// proof and shared state.
+// proof, a forged number of an enumeration, a contract and shared state.
 constexpr bool is_named_cover_kind(Kind kind) { return kind_row(kind).cover == KindCover::by_name; }
 
 // The two kinds of a line of the report that the rule quarantine gives for
@@ -1023,6 +1023,7 @@ struct Region {
     location_t begin = UNKNOWN_LOCATION;
     location_t use = UNKNOWN_LOCATION;  // the use of the begin macro in the file, at begin_line
     std::string reason;
+    std::string tag_key;  // CLASS[tag], the key with no names, for a rule that asks for the region alone
     std::string key;  // CLASS[tag] or CLASS[tag](names), the name of the region in the ledger
     std::vector<Kind> names;  // the kinds that the region covers by name (regions.cpp, the named kinds)
 };

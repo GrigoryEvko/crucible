@@ -169,7 +169,7 @@ const std::string* abi_key_at(const Place& place) {
     for (const Region& region : state.regions) {
         if (region.file == place.file && region.begin_line <= place.line
             && (region.end_line == 0 || place.line <= region.end_line)) {
-            return region.key.rfind(kAbiKeyPrefix, 0) == 0 ? &region.key : nullptr;
+            return region.tag_key.rfind(kAbiKeyPrefix, 0) == 0 ? &region.tag_key : nullptr;
         }
     }
     return nullptr;
@@ -178,7 +178,7 @@ const std::string* abi_key_at(const Place& place) {
 // True when FILE holds a region of the class ABI.  Complexity: O(regions).
 bool holds_abi_region(const FileEntry* file) {
     for (const Region& region : state.regions) {
-        if (region.file == file && region.key.rfind(kAbiKeyPrefix, 0) == 0) {
+        if (region.file == file && region.tag_key.rfind(kAbiKeyPrefix, 0) == 0) {
             return true;
         }
     }

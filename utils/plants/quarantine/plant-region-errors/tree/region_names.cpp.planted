@@ -1,7 +1,8 @@
 // Each region names a kind that it cannot name: a word that is no kind, a kind of a raw
 // type, which a region covers with no name, one kind two times, a kind that a ledger
-// judges, and a kind of a forged proof in a region of a class other than PROBE.  The last
-// region has no colon after its names, so it has no reason.
+// judges, a kind of a forged proof in a region of a class other than PROBE, and a kind
+// that no region covers.  The next region has its names after the colon.  The last two
+// have a space before the names and no colon after them, so they have no reason.
 #include <foundation/Quarantine.h>
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[no-such-kind](stale-view): the name is no kind")
 int first_value = 0;
@@ -18,4 +19,11 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[forge-kind](specialization): only a probe names a forged specialization")
 int fifth_value = 0;
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[fast-kind](fast-math-override): no region covers a fast-math option")
+int sixth_value = 0;
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[late-names]: (moved-use) the names stand after the colon")
+int seventh_value = 0;
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[space-before] (moved-use): a space stands before the names")
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[no-colon](moved-use) the names have no colon after them")

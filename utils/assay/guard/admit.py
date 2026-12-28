@@ -48,6 +48,7 @@ from collections.abc import Callable, Collection, Mapping
 from dataclasses import replace
 from pathlib import Path
 
+from assay.core import kinds as plugin_kinds
 from assay.core import ledger as rule_ledger
 from assay.core import registry as rule_registry
 from assay.core import report as check_report
@@ -87,12 +88,24 @@ def is_under(path: str, paths: Collection[str]) -> bool:
 
 
 def class_problem(key: rule_ledger.Key) -> str:
-    """Return why the entity of a row is no key CLASS[tag] of a region with a class of REGION_CLASSES, or ""."""
-    if ruletable.is_region_key(key.entity):
+    """Return why the entity of a row is no key of a region with a class of REGION_CLASSES, or "".
+
+    A key is CLASS[tag], or CLASS[tag](KIND, KIND) with kinds that a region covers only by name, in the order of
+    their texts.  The key of a row of the kind opted-out has at most one such kind (the named kinds of
+    assay.guard.engines.plugin.quarantine).
+    """
+    base, names = quarantine.base_key(key.entity), quarantine.names_in(key.entity)
+    is_named = (
+        set(names) <= plugin_kinds.tree_table().named_kinds()
+        and list(names) == sorted(set(names))
+        and (key.kind != quarantine.OPTED_OUT or len(names) <= 1)
+        and key.entity == base + (f"({', '.join(names)})" if names else "")
+    )
+    if ruletable.is_region_key(base) and is_named:
         return ""
     return (
-        f"the row {key.path} | {key.kind} names the region {key.entity!r}, which is no key CLASS[tag] of a region "
-        f"with a class of {', '.join(ruletable.REGION_CLASSES)}"
+        f"the row {key.path} | {key.kind} names the region {key.entity!r}, which is no key CLASS[tag] or "
+        f"CLASS[tag](KIND) of a region with a class of {', '.join(ruletable.REGION_CLASSES)}"
     )
 
 

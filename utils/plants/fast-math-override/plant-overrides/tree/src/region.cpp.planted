@@ -1,0 +1,5 @@
+// A region covers no function with a fast-math option, because no code of the tree can have one.
+#include <foundation/Quarantine.h>
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[fast-sum]: the test asks for a fast sum")
+[[gnu::optimize("fast-math")]] double in_a_region(double value) { return value; }
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

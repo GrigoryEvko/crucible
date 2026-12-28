@@ -89,8 +89,8 @@ class CountedRule[Inputs]:
     directory (the context).  `comment` is the head comment that each write gives the ledger (assay.core.ledger, the
     head comment).  An empty text keeps the head of the file.  `is_gone` takes the root of the tree and a key, and it
     tells that no build of any configuration can give a finding of the key (the write).  With None, a write of one
-    build keeps each row.  `row_refusal` takes the ledger that a write is about to store, and it gives the reason to
-    refuse it or an empty text.
+    build keeps each row.  `row_refusal` takes the ledger that a write stored, and it gives the text of an error in
+    its rows or an empty text.  The write stores the ledger first, so such an error keeps no row at an old count.
     """
 
     rule_id: str
@@ -223,8 +223,9 @@ def write[Inputs](spec: CountedRule[Inputs], rule: rule_registry.Rule, request: 
     """Write the counts of the builds of the request (the write).
 
     Returns:
-        0 when the ledger is written.  1 when an object has a problem, a count increased or an input cannot be read.
-        SKIPPED when the rule does not apply to a build
+        0 when the ledger is written.  1 when an object has a problem, a count increased or an input cannot be read,
+        and 1 after the write when the rows of the written ledger have an error (row_refusal of the rule).  SKIPPED
+        when the rule does not apply to a build
     """
     try:
         ledger = rule_ledger.read(rule, request.root)
@@ -257,9 +258,6 @@ def write[Inputs](spec: CountedRule[Inputs], rule: rule_registry.Rule, request: 
     if spec.is_gone is not None:
         written = without_gone_rows(spec, written, counts, request.root, is_kept)
     written = rule_ledger.renamed_rows(written, ledger, request.renames, is_kept)
-    if refusal := spec.row_refusal(written) if spec.row_refusal is not None else "":
-        check_report.write_line(f"{spec.rule_id}: the ledger is not written: {refusal}", is_error=True)
-        return 1
     if spec.comment:
         written = dataclasses.replace(written, comment=spec.comment)
     rule_ledger.store(written, request.root)
@@ -267,6 +265,9 @@ def write[Inputs](spec: CountedRule[Inputs], rule: rule_registry.Rule, request: 
         f"{spec.summary(counts, per_build.units, 'wrote')} of {len(request.builds)} builds, to "
         f"{rule_ledger.ledger_path(spec.rule_id, request.root)}"
     )
+    if refusal := spec.row_refusal(written) if spec.row_refusal is not None else "":
+        check_report.write_line(f"{spec.rule_id}: the ledger is written, and it has an error: {refusal}", is_error=True)
+        return 1
     return 0
 
 

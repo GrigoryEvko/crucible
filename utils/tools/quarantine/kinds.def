@@ -85,10 +85,13 @@
 //                              (regions.cpp, the named kinds).  A region for one
 //                              raw pointer says nothing about the life of a
 //                              borrow, so each kind of a borrow, a move, a linear
-//                              value, a brand, a forged proof and shared state
-//                              has this value, also when no region needs it
-//                 never        no region covers a line of the kind: a record, or
-//                              a finding that a ledger judges (is_family_kind)
+//                              value, a brand, a forged proof, a forged number of
+//                              an enumeration, a contract and shared state has
+//                              this value, also when no region needs it
+//                 never        no region covers a line of the kind: a record, a
+//                              finding that a ledger judges (is_family_kind), or a
+//                              finding that no code of the tree can have, such as
+//                              a function with a fast-math option
 //     Each row stands on one line, and only comments and blank lines stand
 //     between two rows.  utils/assay/core/kinds.py reads the rows for the
 //     readers of Python, and it refuses each other line, so the two readings
@@ -118,8 +121,8 @@
 //         by_rule
 //       - an owner kind that is no kind of the mode by_rule of a family rule
 //       - a record or a family kind with a cover other than never, and each other
-//         kind with the cover never.  COVER has no preset value, so a kind with no
-//         answer does not compile.
+//         kind with the cover never that is no error in each mode.  COVER has no
+//         preset value, so a kind with no answer does not compile.
 
 // ── Rules ───────────────────────────────────────────────────────────────
 
@@ -255,7 +258,7 @@ CRUCIBLE_KIND(forged_tag, "forged-tag", quarantine, each_mode, place, directory,
 // mark open_values takes each value.  fixy::enum_from and
 // fixy::enum_from_field are the doors (the casts into an enumeration of
 // expression.cpp).
-CRUCIBLE_KIND(enum_cast, "enum-cast", quarantine, by_rule, place, directory, no_owner, by_region)
+CRUCIBLE_KIND(enum_cast, "enum-cast", quarantine, by_rule, place, directory, no_owner, by_name)
 // A sum or a product of an unsigned type of 64 bits with no constant operand,
 // as the size argument of a door of a size-door row, as the number of a count
 // of elements (ElementCount{a * b}), or as the index of a subscript of a class
@@ -276,7 +279,7 @@ CRUCIBLE_KIND(pointer_pair, "pointer-pair", quarantine, by_rule, place, director
 
 // The rule contract-specifier: a `pre` or a `post` contract specifier, in each
 // file under the root and in each mode.
-CRUCIBLE_KIND(contract_specifier, "contract-specifier", contract_specifier, each_mode, place, directory, no_owner, by_region)
+CRUCIBLE_KIND(contract_specifier, "contract-specifier", contract_specifier, each_mode, place, directory, no_owner, by_name)
 // The rule binding-hook (binding.cpp, in each mode): a call of the hook of a
 // structured binding outside the initializer of a name of a binding.
 CRUCIBLE_KIND(binding_hook, "binding-hook", binding_hook, each_mode, place, directory, no_owner, by_name)
@@ -309,11 +312,11 @@ CRUCIBLE_KIND(mixed_headers, "mixed-headers", door_unit, by_rule, entity, direct
 // The rule contract-semantic (unit.cpp, in each mode): a unit whose contract
 // semantic is not ignore and whose command line defines
 // CRUCIBLE_CONTRACT_SEMANTIC_IGNORE, or the reverse.
-CRUCIBLE_KIND(contract_semantic, "contract-semantic", contract_semantic, each_mode, entity, directory, no_owner, by_region)
+CRUCIBLE_KIND(contract_semantic, "contract-semantic", contract_semantic, each_mode, entity, directory, no_owner, by_name)
 // The rule fast-math-override (unit.cpp, in each mode): a function of a file
 // under the root whose optimize attribute or GCC optimize pragma turns on a
 // fast-math option that the command line does not turn on.
-CRUCIBLE_KIND(fast_math_override, "fast-math-override", fast_math_override, each_mode, entity, directory, no_owner, by_region)
+CRUCIBLE_KIND(fast_math_override, "fast-math-override", fast_math_override, each_mode, entity, directory, no_owner, never)
 
 // ── Families declaration property and expression shape ──────────────────
 //

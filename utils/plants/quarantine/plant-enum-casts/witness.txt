@@ -60,3 +60,20 @@ error error src/casts.cpp:52 | planted::Code from short unsigned int
 error error src/casts.cpp:55 | the empty brace, whose value 0 names no enumerator
 error error src/casts.cpp:59 | the empty brace, whose value 0 names no enumerator
 error error src/casts.cpp:63 | the empty brace, whose value 0 names no enumerator
+
+# A region that names a different kind leaves the cast a finding of its file: a count in the
+# mode report (line 11), and an error in the mode error, with a note about the name.  A region
+# that names enum-cast covers the cast (18).
+compile named src/named_casts.cpp
+flag named -freflection
+exit named pass
+finding named quarantine region src/named_casts.cpp:10:1 | PROBE[names-a-move](moved-use)
+finding named quarantine enum-cast src/named_casts.cpp:11:26 | fixy::field::Phase from unsigned char
+finding named quarantine region src/named_casts.cpp:17:1 | PROBE[names-the-cast](enum-cast)
+finding named quarantine opted-out src/named_casts.cpp:18:26 | enum-cast fixy::field::Phase from unsigned char
+
+compile named-error src/named_casts.cpp mode=error out=no
+flag named-error -freflection
+exit named-error fail
+error named-error src/named_casts.cpp:11 | the cast can make a value that names no enumerator
+text named-error | the region 'PROBE[names-a-move](moved-use)' covers raw types and raw calls, and it does not name the kind 'enum-cast'

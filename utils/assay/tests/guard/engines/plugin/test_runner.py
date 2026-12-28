@@ -1455,8 +1455,9 @@ def contract_cases(expect: testing.Expect) -> None:
         expect("a specifier of a header of two units is one error", len(scratch.run(CONTRACT)[1]) == 2)
         counts = scratch.counts()
         expect(
-            "the rule quarantine counts a specifier in an opt-out region, and no other specifier",
-            counts.get(("test/fixy/", "opted-out", PROBE_REASON)) == 2
+            "the rule quarantine counts a specifier in an opt-out region in a row of its kind, and no other specifier",
+            counts.get(("test/fixy/", "opted-out", PROBE_REASON)) == 1
+            and counts.get(("test/fixy/", "opted-out", f"{PROBE_REASON}({CONTRACT})")) == 1
             and not any(key[1] == CONTRACT for key in counts),
         )
         scratch.write(rule_ledger.WriteMode.RAISE)

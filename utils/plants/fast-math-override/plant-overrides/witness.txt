@@ -45,3 +45,11 @@ flag leaky -fno-fast-math -ffp-contract=off -fno-associative-math -fno-reciproca
 exit leaky fail
 finding leaky fast-math-override fast-math-override src/open.cpp:2:8 | after_include (unsafe-math-optimizations,associative-math,reciprocal-math,no-signed-zeros,no-trapping-math)
 error leaky src/open.cpp:2 | quarantine: fast-math-override after_include (unsafe-math-optimizations,associative-math,reciprocal-math,no-signed-zeros,no-trapping-math);
+
+# A region covers no finding of the kind, so the attribute in a region is an error too.
+compile in_region src/region.cpp
+flag in_region -fno-fast-math -ffp-contract=off -fno-associative-math -fno-reciprocal-math -fno-finite-math-only -fsignaling-nans -frounding-math -ftrapping-math
+exit in_region fail
+finding in_region quarantine region src/region.cpp:3:1 | PROBE[fast-sum]
+finding in_region fast-math-override fast-math-override src/region.cpp:4:39 | in_a_region (unsafe-math-optimizations,associative-math,reciprocal-math,finite-math-only,no-signed-zeros,no-trapping-math,no-signaling-nans,no-rounding-math,no-math-errno,excess-precision=fast,cx-method=limited-range)
+error in_region src/region.cpp:4 | quarantine: fast-math-override in_a_region (unsafe-math-optimizations,associative-math,reciprocal-math,finite-math-only,no-signed-zeros,no-trapping-math,no-signaling-nans,no-rounding-math,no-math-errno,excess-precision=fast,cx-method=limited-range);

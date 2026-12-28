@@ -17,3 +17,10 @@ finding own quarantine opted-out src/region.cpp:20:38 | c-library-call strlen
 finding own abi-boundary own-statement src/region.cpp:27:9 | ABI[sums-own-numbers]
 finding own abi-boundary own-statement src/region.cpp:28:13 | ABI[sums-own-numbers]
 judge own
+
+# The line of a region that names a kind has the key with no names, and the line of the
+# region has the whole key.
+compile named src/named.cpp abi-boundary=on
+exit named pass
+finding named quarantine region src/named.cpp:7:1 | ABI[names-a-borrow](stale-borrow)
+finding named abi-boundary own-statement src/named.cpp:9:9 | ABI[names-a-borrow]

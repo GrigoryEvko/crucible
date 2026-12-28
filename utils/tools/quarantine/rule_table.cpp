@@ -118,12 +118,15 @@ constexpr bool has_family_rule_for_each_owner_kind() {
     return true;
 }
 
-// True when the cover never stands in each kind row of kinds.def whose line no
-// region covers, a record or a family kind, and in no other row.  Complexity: O(n)
-// for n rows.
+// True when the cover never stands in the kind row of kinds.def of each record and
+// of each family kind, and in no other row than that of a kind that is an error in
+// each mode.  Then a finding of the kind that no region covers stops the compile.
+// Complexity: O(n) for n rows.
 constexpr bool has_cover_for_each_covered_kind() {
     for (Kind kind : kKinds) {
-        if ((kind_row(kind).cover == KindCover::never) != (is_record_kind(kind) || is_family_kind(kind))) {
+        bool const is_judged_apart = is_record_kind(kind) || is_family_kind(kind);
+        bool const is_never = kind_row(kind).cover == KindCover::never;
+        if (is_judged_apart != is_never && (is_judged_apart || !is_each_mode_kind(kind))) {
             return false;
         }
     }
@@ -184,7 +187,8 @@ static_assert(has_family_rule_for_each_owner_kind(),
               "value no_owner");
 static_assert(has_cover_for_each_covered_kind(),
               "the cover of a kind row of kinds.def does not fit the kind: give a record and a family kind the cover "
-              "never, a raw type or a raw call the cover by_region, and each other kind the cover by_name");
+              "never, a raw type or a raw call the cover by_region, and each other kind the cover by_name.  A "
+              "kind that is an error in each mode can have the cover never too");
 
 // The code point of the first white-space character of text that is not a
 // space or a tab, or -1 when text holds no such character.  The characters are

@@ -1,0 +1,23 @@
+// A region that names a kind covers no cast into an enumeration, unless it names enum-cast.
+#include <fixy/Field.h>
+#include <foundation/Quarantine.h>
+
+namespace planted {
+
+using ::fixy::field::Phase;
+
+Phase names_a_move(unsigned char raw) {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[names-a-move](moved-use): the test names a different kind")
+    Phase const forged = static_cast<Phase>(raw);
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    return forged;
+}
+
+Phase names_the_cast(unsigned char raw) {
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[names-the-cast](enum-cast): the test forges a phase")
+    Phase const forged = static_cast<Phase>(raw);
+    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+    return forged;
+}
+
+}  // namespace planted
