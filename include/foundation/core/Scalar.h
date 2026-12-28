@@ -54,6 +54,10 @@
 // valid, and bit_cast makes it with no check.  enum_from of an open
 // enumeration is total, so it gives the value and no Option.
 //
+// The underlying type bool is no integer here.  decode checks the byte of each
+// enumeration over bool as it checks the byte of a bool, also of an open one and
+// of one with no enumerator, and no such enumeration is bit valid.
+//
 // The enumerator set of each enumeration is a variable template, so a unit
 // evaluates the set of an enumeration only when it decodes one.  When the
 // enumerators are one range with no gap, the check is one compare.  When
@@ -474,7 +478,7 @@ constexpr void visit_bases_([[maybe_unused]] T const& object, [[maybe_unused]] V
 [[nodiscard]] consteval bool has_checked_leaf_at(std::meta::info spelled) {
     std::meta::info const type = element_or_self_(spelled);
     if (type == ^^bool) return true;
-    if (std::meta::is_enum_type(type)) return is_closed_enumeration_at(type);
+    if (std::meta::is_enum_type(type)) return is_checked_enumeration_at(type);
     if (!std::meta::is_class_type(type)) return false;
     if (!std::meta::is_complete_type(type)) return true;
     ByteFacts const facts = read_each_byte_facts_(type);
@@ -590,7 +594,8 @@ template <class T, std::size_t Size, std::size_t... Base, std::size_t... Member>
 // True when the bytes at offset hold a value of each bool and each
 // enumeration of T: each bool byte is 0 or 1, and each value of a closed
 // enumeration names an enumerator.  An open enumeration and an enumeration
-// with no enumerator take each value.  The niche of T itself is the test of
+// with no enumerator take each value of their underlying type, so each one over
+// bool takes the bytes 0 and 1.  The niche of T itself is the test of
 // holds_value_of.
 template <class T, std::size_t Size>
 [[nodiscard]] constexpr bool holds_leaf_values_of(ByteImage<Size> const& image, std::size_t offset) noexcept {
@@ -598,9 +603,11 @@ template <class T, std::size_t Size>
     if constexpr (std::same_as<Bare, bool>) {
         return image.bytes[offset] <= 1;
     } else if constexpr (std::is_enum_v<Bare>) {
-        if constexpr (!is_closed_enumeration_at(^^Bare)) {
+        if constexpr (!is_checked_enumeration_at(^^Bare)) {
             return true;
-        } else if constexpr (std::same_as<std::underlying_type_t<Bare>, bool>) {
+        } else if constexpr (!is_closed_enumeration_at(^^Bare)) {
+            return image.bytes[offset] <= 1;
+        } else if constexpr (is_enumeration_over_bool_at(^^Bare)) {
             return image.bytes[offset] <= 1 && names_enumerator<Bare>(image.bytes[offset] == 1);
         } else {
             return names_enumerator<Bare>(read_part<std::underlying_type_t<Bare>>(image, offset));
@@ -681,7 +688,8 @@ concept DecodableFrom = std::is_object_v<To> && !std::is_array_v<To> && std::sam
                      && detail::has_no_padding_bit_at(^^From) && (!HoldsSharedCell<To>) && (!HoldsSharedCell<From>);
 
 // A type of which each bit pattern of its bytes is a value: plain, with no
-// bool, no closed enumeration and no part that declares a niche.  An
+// bool, no enumeration over bool, no closed enumeration and no part that
+// declares a niche.  An
 // integer, a float, an enumeration with no enumerator such as std::byte, an
 // open enumeration with no niche, and a class or an array of such parts are
 // bit valid.

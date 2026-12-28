@@ -355,7 +355,7 @@ using lane_of_t = typename LaneOf<Number>::type;
     if (type == ^^float || type == ^^double) return ByteKind::real_value;
     if (std::meta::is_integral_type(type) || std::meta::is_reflection_type(type)) return ByteKind::any_value;
     if (std::meta::is_enum_type(type)) {
-        return is_closed_enumeration_at(type) ? ByteKind::checked_value : ByteKind::any_value;
+        return is_checked_enumeration_at(type) ? ByteKind::checked_value : ByteKind::any_value;
     }
     if (std::meta::is_pointer_type(type) || std::meta::is_member_pointer_type(type)
         || std::meta::is_reference_type(type)) {

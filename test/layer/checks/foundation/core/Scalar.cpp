@@ -526,6 +526,24 @@ static_assert(decode<Code>(std::uint16_t{0}).is_some() && decode<Code>(std::uint
 static_assert(std::to_underlying(decode<CodeAndPhase>(std::uint32_t{0x0704012C}).value_or(CodeAndPhase{}).code) == 300);
 static_assert(decode<CodeAndPhase>(std::uint32_t{0x0706012C}).is_none());
 
+// A byte other than 0 or 1 is no bool, so it is no value of an enumeration over bool
+// either: not of one with no enumerator, and not of an open one.
+enum class NamelessFlag : bool {
+};
+enum class[[= open_values{}]] OpenFlag : bool {
+    on = true
+};
+struct FlagAndCount {
+    NamelessFlag flag{};
+    std::uint8_t count = 0;
+};
+static_assert(!BitValid<NamelessFlag> && !BitValid<OpenFlag> && !BitValid<FlagAndCount>);
+static_assert(decode<NamelessFlag>(std::uint8_t{0}).is_some() && decode<NamelessFlag>(std::uint8_t{1}).is_some());
+static_assert(decode<NamelessFlag>(std::uint8_t{2}).is_none() && decode<NamelessFlag>(std::uint8_t{7}).is_none());
+static_assert(decode<OpenFlag>(std::uint8_t{0}).is_some() && decode<OpenFlag>(std::uint8_t{7}).is_none());
+static_assert(decode<FlagAndCount>(std::uint16_t{0x0701}).is_some()
+              && decode<FlagAndCount>(std::uint16_t{0x0107}).is_none());
+
 // An open enumeration with no niche is bit valid, so bit_cast makes it with
 // no check.  A class with a closed part is not.
 static_assert(BitValid<Code> && !BitValid<CodeAndPhase>);

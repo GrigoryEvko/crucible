@@ -1074,6 +1074,12 @@ template <class T>
         return true;
     } else if constexpr (std::is_enum_v<Bare>) {
         using Underlying = std::underlying_type_t<Bare>;
+        if constexpr (is_enumeration_over_bool_at(^^Bare)) {
+            if (detail::read_leaf_word_<Bare>(first) > 1) {
+                fault = fault_at_(DecodeRefusal::bool_byte, offset);
+                return false;
+            }
+        }
         Underlying const raw = __builtin_bit_cast(Underlying, detail::read_leaf_word_<Bare>(first));
         if constexpr (is_closed_enumeration_at(^^Bare)) {
             if (!detail::names_enumerator<Bare>(raw)) {

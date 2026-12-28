@@ -315,6 +315,14 @@ struct[[= derive_protocol{}]] FlagAndByte {
     std::uint8_t value = 0;
 };
 
+// An enumeration over bool with no enumerator.  Its byte is 0 or 1 too.
+enum class NamelessFlag : bool {
+};
+struct[[= derive_protocol{}]] NamelessAndByte {
+    NamelessFlag flag{};
+    std::uint8_t value = 0;
+};
+
 // A closed enumeration with a sparse set of values, so decode reads it
 // with the binary search of names_enumerator.
 enum class Wide : std::uint16_t {
@@ -365,6 +373,15 @@ static_assert(encoded_size_v<MaybeByte> == 2 && encoded_size_v<FlagAndByte> == 2
             });
 }
 
+[[nodiscard]] consteval bool reads_nameless_flag(std::uint8_t flag) noexcept {
+    FixedArray<std::byte, 2> const image = image_of(flag, 0x5A);
+    return decode<NamelessAndByte>(image.view())
+        .match([flag](NamelessAndByte value) noexcept { return flag <= 1 && value.flag == NamelessFlag{flag == 1}; },
+               [flag](DecodeFault fault) noexcept {
+                   return flag > 1 && fault == DecodeFault{DecodeRefusal::bool_byte, 0};
+               });
+}
+
 // The word of the image, low byte first, names an enumerator or is refused.
 [[nodiscard]] consteval bool names_wide(std::uint16_t word) noexcept {
     return word == 0 || word == 1 || word == 0x00FF || word == 0x0100 || word == 0x7FFF || word == 0xFFFF;
@@ -386,8 +403,8 @@ static_assert(encoded_size_v<MaybeByte> == 2 && encoded_size_v<FlagAndByte> == 2
 inline constexpr auto reads_each_byte_image = [](std::uint8_t byte) noexcept {
     return reads_maybe_byte(byte, 0) && reads_maybe_byte(0, byte) && reads_maybe_byte(1, byte)
         && reads_maybe_byte(2, byte) && reads_flag_and_byte(byte, 0x5A) && reads_flag_and_byte(0, byte)
-        && reads_flag_and_byte(1, byte) && reads_wide(byte, 0) && reads_wide(0, byte) && reads_wide(byte, 0xFF)
-        && reads_wide(0xFF, byte) && reads_wide(byte, 0x7F);
+        && reads_nameless_flag(byte) && reads_flag_and_byte(1, byte) && reads_wide(byte, 0) && reads_wide(0, byte)
+        && reads_wide(byte, 0xFF) && reads_wide(0xFF, byte) && reads_wide(byte, 0x7F);
 };
 constexpr auto each_byte_image = for_each_value<std::uint8_t, reads_each_byte_image>();
 static_assert(each_byte_image.holds(), each_byte_image.report());

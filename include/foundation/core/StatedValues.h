@@ -39,6 +39,19 @@ namespace foundation::core::detail {
     return has_enumerators(type) && !is_open_enumeration_at(type);
 }
 
+// True for an enumeration over bool.  A byte other than 0 or 1 is no value of it,
+// also when it has no enumerator or states open_values.
+[[nodiscard]] consteval bool is_enumeration_over_bool_at(std::meta::info spelled) {
+    std::meta::info const type = std::meta::remove_cv(std::meta::dealias(spelled));
+    return std::meta::is_enum_type(type) && std::meta::dealias(std::meta::underlying_type(type)) == ^^bool;
+}
+
+// True for an enumeration of which some bytes are no value: a closed one, and each
+// one over bool.
+[[nodiscard]] consteval bool is_checked_enumeration_at(std::meta::info spelled) {
+    return is_closed_enumeration_at(spelled) || is_enumeration_over_bool_at(spelled);
+}
+
 // True when the member that the reflection names is a member of the class
 // itself, and not of a base class.  The caller names the member only when
 // the class has one public member of that name.  The test reads no list of
