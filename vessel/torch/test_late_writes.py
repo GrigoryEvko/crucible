@@ -47,7 +47,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from case_runner import run_cases
 from crucible_native import CrucibleNative, ReplayFollow, ReplayOutcome
-from replay_pins import NameRecorder, ReplayPins
+from replay_pins import _MOST_ITEMS, NameRecorder, ReplayPins, _lists_in
 
 WIDTH = 8
 # The name of the module of the program of a case.
@@ -297,6 +297,23 @@ CASES: dict[str, Case] = {
     "name of a view": Case(VIEW, "View('warm').rate()", "setattr(View, 'warm_' + LATE, 5.0)"),
     "name of a view with a list": Case(VIEW.replace("2.0, 3.0", "[2.0], 3.0"), "View('warm').rate()[0]",
                                        "vars(View)['warm_' + LATE].__setitem__(0, 5.0)"),
+    "computed name of an enum": Case(
+        "class Mode(enum.Enum):\n    WARM = 1.0\nMode.WARM.scale, config.rate_warm, part = 2.0, Mode.WARM, 'warm'",
+        "getattr(config, f'rate_{part}').scale", "setattr(Mode.WARM, LATE, 5.0)"),
+    "computed name of a number with an attribute": Case(
+        "class Rate(float): pass\nconfig.rate_warm, part = Rate(1.0), 'warm'\nconfig.rate_warm.scale = 2.0",
+        "getattr(config, f'rate_{part}').scale", "setattr(config.rate_warm, LATE, 5.0)"),
+    "computed name of a function": Case(
+        "def helper(): return 1.0\nhelper.rate_warm, part = 2.0, 'warm'", "getattr(helper, f'rate_{part}') * helper()",
+        "setattr(helper, '__dict__', {'rate_' + 'warm': 5.0})"),
+    "computed name of a part of a field": Case(
+        "table = {'scale': 2.0}\n@dataclasses.dataclass\nclass Row:\n    rate: float = dataclasses.field(default=1.0, metadata=table)\n"
+        "row, part = Row(), 'data'", "getattr(row.__dataclass_fields__['rate'], f'meta{part}')['scale']", "table.update(scale=5.0)",
+        has_plan=False),
+    "computed name of the fields of a class": Case(
+        "table = {'scale': 2.0}\n@dataclasses.dataclass\nclass Row:\n    rate: float = dataclasses.field(default=1.0, metadata=table)\n"
+        "row, part = Row(), 'fields'", "getattr(row, f'__dataclass_{part}__')['rate'].metadata['scale']", "table.update(scale=5.0)",
+        has_plan=False),
     "name for an original getattr": Case("read_name, part = getattr, 'ale'", "read_name(config, f'sc{part}')",
                                          "setattr(config, LATE, 5.0)"),
     "name for an original getattr with its name": Case("getattr, part = getattr, 'ale'", "getattr(config, f'sc{part}')",
@@ -340,6 +357,11 @@ CASES: dict[str, Case] = {
     "key of a module that is absent": Case(
         "settings, stage = types.ModuleType('settings'), 'warm'", "vars(settings).get(f'rate_{stage}', 1.0)",
         "setattr(settings, 'rate_' + 'warm', 5.0)"),
+    "whole read of a module": Case(
+        "key = 'in' + 'ner'\nclass Own(BareNet):\n    def forward(self, source):\n"
+        "        return (source @ self.weight) * vars(self)[key].scale\n"
+        "def make():\n    model = Own()\n    vars(model)[key] = Config()\n    return model",
+        "None", "setattr(vars(model)[key], LATE, 5.0)", "make()"),
     "whole copy beside an LSTM": of_config("copy.copy(config).scale")._replace(
         setup=LAYERED + "NAME = 'scale'", model="Layered(read)"),
     "whole copy beside a dispatch": of_config(
@@ -382,12 +404,25 @@ CASES: dict[str, Case] = {
         "choose.__globals__['config'].rates[0]", "def choose():\n    return 1.0")._replace(has_plan=False),
     "list in a list": Case("config.rates = [1.0, [2.0]]", "config.rates[1][0]", "config.rates[1].__setitem__(0, 5.0)"),
     "list in a tuple": Case("config.rates = (1.0, [2.0])", "config.rates[1][0]", "config.rates[1].__setitem__(0, 5.0)"),
-    "list with an object": Case("config.rates = [Config()]", "config.rates[0].scale", "setattr(config.rates[0], LATE, 5.0)"),
-    "list with a dict": Case("config.rates = [{'a': 2.0}]", "config.rates[0]['a']", "config.rates[0].update(a=5.0)"),
+    "list with an object": Case("config.rates = [Config()]", "config.rates[0].scale", "setattr(config.rates[0], LATE, 5.0)",
+                                has_plan=False),
+    "list with a dict": Case("config.rates = [{'a': 2.0}]", "config.rates[0]['a']", "config.rates[0].update(a=5.0)",
+                             has_plan=False),
     "list with an equal item": Case("config.rates = [2.0]", "float(len(str(config.rates)))", "config.rates.__setitem__(0, 2)"),
     "list that grows": Case("config.rates = [2.0]", "float(len(config.rates))", "config.rates.append(1.0)"),
     "list of a class of lists": Case(
-        "class Rates(list):\n    pass\nconfig.rates = Rates([2.0])", "config.rates[0]", "config.rates.__setitem__(0, 5.0)"),
+        "class Rates(list):\n    pass\nconfig.rates = Rates([2.0])", "config.rates[0]", "config.rates.__setitem__(0, 5.0)",
+        has_plan=False),
+    "list of a class with a slot": Case(
+        "class Rates(list):\n    __slots__ = ('factor',)\nconfig.rates = Rates([1.0])\nconfig.rates.factor = 2.0",
+        "config.rates[0] * config.rates.factor", "setattr(config.rates, 'fac' + 'tor', 5.0)", has_plan=False),
+    "list of lists": Case("config.rates = [[2.0], (3.0, [4.0])]", "config.rates[1][1][0]", "config.rates[1][1].__setitem__(0, 5.0)"),
+    "list in a list that the forward writes": Case(
+        "config.rates = [[2.0]]\ndef choose():\n    config.rates[0][0] = config.other + 1.0\n    return config.rates[0][0]", "choose()",
+        "setattr(config, 'other', 4.0)", has_plan=False),
+    "lists with too many items together": Case(
+        "config.rates, config.more = [2.0] * 200, [3.0] * 200", "config.rates[0] * config.more[0]",
+        "config.rates.__setitem__(0, 5.0)", has_plan=False),
     "list that the forward writes": Case(
         "config.rates = [2.0]\ndef choose():\n    config.rates[0] = config.other + 1.0\n    return config.rates[0]", "choose()",
         "setattr(config, 'other', 4.0)", has_plan=False),
@@ -493,7 +528,18 @@ CASES: dict[str, Case] = {
         "    return 3.0", "choose()", "Rated.register(Config)"),
     "silent end of a memo of dicts": Case(
         "@functools.lru_cache\ndef recall(_key):\n    return {'scale': config.scale}\nrecall(0)\nconfig.scale = 5.0",
-        "recall(0)['scale']", "recall.cache_clear()"),
+        "recall(0)['scale']", "recall.cache_clear()", has_plan=False),
+    "silent end of a weak reference": Case(
+        "class Holding(BareNet):\n    def __init__(self):\n        super().__init__()\n        self.register_buffer('rate', torch.tensor(2.0))\n"
+        "        self.ref = weakref.ref(self.rate)\n    def forward(self, source):\n"
+        "        return (source @ self.weight) * (5.0 if self.ref() is None else 2.0)",
+        "None", "delattr(model, 'rate')", "Holding()", has_plan=False),
+    "silent counts of a memo": Case(
+        "@functools.cache\ndef recall(_key):\n    return 2.0\nrecall(0)", "float(recall.cache_info().hits + 1)", "recall(0)",
+        has_plan=False),
+    "silent end of a memo of many results": Case(
+        "@functools.cache\ndef recall(_key):\n    return config.scale\nfor key in range(300): recall(key)\nconfig.scale = 5.0",
+        "recall(0)", "recall.cache_clear()", has_plan=False),
     "silent name by torch": Case(ACTING.replace("type(self.act).__name__", "self.act._get_name()"), "None",
                                  "setattr(nn.ReLU, '__name__', 'Other')", "Acting()"),
     "silent name by a getter": Case(
@@ -520,10 +566,10 @@ CASES: dict[str, Case] = {
         "recall.cache_clear()"),
     "silent write of a list in a memo": Case(
         "@functools.lru_cache\ndef recall(_key):\n    return [config.scale]\nrecall(0)", "recall(0)[0]",
-        "recall(0).__setitem__(0, 5.0)"),
+        "recall(0).__setitem__(0, 5.0)", has_plan=False),
     "silent write of a list in a memo with no bound": Case(
         "@functools.cache\ndef recall(_key):\n    return [config.scale]\nrecall(0)", "recall(0)[0]",
-        "recall(0).__setitem__(0, 5.0)"),
+        "recall(0).__setitem__(0, 5.0)", has_plan=False),
     "dict that is another one": Case("", "config.scale", "setattr(config, '__dict__', {'scale': 5.0, 'other': 1.0})"),
     "dict that is cleared": Case("", "config.scale", "vars(config).clear(), vars(config).update(Config(5.0).__dict__)"),
     "dict that grows": Case("", "config.scale", "vars(config).update({f'name{index}': index for index in range(200)}), "
@@ -586,15 +632,17 @@ def make_space(case: Case) -> dict[str, Any]:
 
 
 def judge_first_plan() -> list[str]:
-    """Count the calls before the first replay of three layers.
+    """Count the calls before the first replay of three layers and of a model that computes a name.
 
     Code of torch computes a name for a dropout, in a module of C, and the names
-    of the parameters for a weight norm.  No plan waits for another walk by that.
+    of the parameters for a weight norm.  No plan waits for another walk by that,
+    and none by a computed name with a number.
     """
     counts = []
+    space = make_space(Case("config.rate_warm, part = 2.0, 'warm'", "getattr(config, f'rate_{part}')", "None"))
     for layer in (torch.nn.Identity(), torch.nn.Dropout(),
-                  torch.nn.utils.parametrizations.weight_norm(torch.nn.Linear(WIDTH, WIDTH))):
-        model = torch.nn.Sequential(torch.nn.Linear(WIDTH, WIDTH), layer).eval()
+                  torch.nn.utils.parametrizations.weight_norm(torch.nn.Linear(WIDTH, WIDTH)), space["model"]):
+        model = layer if layer is space["model"] else torch.nn.Sequential(torch.nn.Linear(WIDTH, WIDTH), layer).eval()
         with CrucibleNative() as ctx, torch.no_grad():
             ctx.enable_region_replay(model)
             counts.append(0)
@@ -675,7 +723,25 @@ def judge_unread_list() -> list[str]:
     finally:
         ReplayPins.pinned_state = make_state
     problems = [] if replays == CALLS_AFTER else [f"{replays} of {CALLS_AFTER} calls replay beside a list that nobody reads"]
+    # The walk itself must stop at the bound, because it looks at the lists that nobody reads too.
+    if _lists_in([1.0] * (_MOST_ITEMS + 1)) is not None or _lists_in([1.0] * _MOST_ITEMS) is None:
+        problems.append("the walk takes another count of items")
     return problems + ([] if states and states[-1][-3:] == ((), (), ()) else ["a usual plan has a probe, a name or a list"])
+
+
+def judge_unread_memo() -> list[str]:
+    """Let the program fill a memo that the forward names and does not call, and look that the plan stays."""
+    space = make_space(Case("@functools.lru_cache(maxsize=None)\ndef recall(key): return [key]",
+                            "recall(3)[0] if config.other > 1.0 else config.scale", "None"))
+    model = space["model"]
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        for call in range(CALLS_BEFORE):
+            space["recall"](call)
+            model(torch.rand(4, WIDTH))
+            ctx.flush()
+        replays, stale = ctx.replay_outcomes[ReplayOutcome.DONE], ctx.replay_outcomes[ReplayOutcome.STALE]
+    return [] if replays > CALLS_BEFORE // 2 and not stale else [f"{replays} calls replay, and {stale} find another state"]
 
 
 def judge(name: str) -> list[str]:
@@ -713,7 +779,8 @@ def main(names: list[str]) -> int:
     cases = {name: functools.partial(judge, name) for name in CASES}
     return run_cases("test_late_writes", {**cases, "first plan of a dropout": judge_first_plan,
                                           "garbage of a prepare": judge_garbage,
-                                          "list that nobody reads": judge_unread_list}, names)
+                                          "list that nobody reads": judge_unread_list,
+                                          "memo that nobody calls": judge_unread_memo}, names)
 
 
 if __name__ == "__main__":

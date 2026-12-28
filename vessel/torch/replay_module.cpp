@@ -174,8 +174,6 @@
 //   - The text, the module and the annotations of a function or of a class, and
 //     what inspect gives of a function or of a frame.
 //   - A list that only code of torch reads, such as nn.Upsample(size=[16]).size.
-//   - The new content of a memo of functools.lru_cache that the traced forward
-//     itself filled.
 //
 //   No follow finds this, because the bits of the result are equal:
 //   - A side effect of the forward, such as print.  Only an eager call has it.
@@ -490,8 +488,8 @@ enum class PinnedPart : uint8_t {
     // Each name of a class or of a function that a forward can read: a descriptor of
     // C, the class or the function, and the name.
     names,
-    // Each list that a forward can read with no name of it, such as one in a
-    // compared namespace, as a pair of the list and a tuple of its items.
+    // Each list of plain values that a forward can read, as a pair of the list and a
+    // tuple of its items.
     lists,
 };
 inline constexpr std::ptrdiff_t kPinnedParts = 10;
@@ -731,8 +729,8 @@ CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::core::Immortal<std::vector<
 // The status or the outcome of a call that gives no tensor, as an int of Python.
 static PyObject* outcome_object(uint32_t outcome) noexcept { return PyLong_FromUnsignedLong(outcome); }
 
-// The count of the items of a tuple.
-[[nodiscard]] static std::ptrdiff_t count_of(PyObject* tuple) noexcept { return PyTuple_GET_SIZE(tuple); }
+// The count of the items of a tuple or of a list.
+[[nodiscard]] static std::ptrdiff_t count_of(PyObject* items) noexcept { return Py_SIZE(items); }
 
 // The tuple of one part of a pinned state.
 [[nodiscard]] static PyObject* part_of(PyObject* pinned, PinnedPart part) noexcept {
@@ -784,12 +782,14 @@ static void for_each_item(PyObject* tuple, Body&& body) {
 
 // True when a list, the first item of a pair, has other items than the tuple, the
 // second one, holds.  The compare is by identity, because 1, 1.0 and True are equal
-// and give other texts.  Linear in the items.
+// and give other texts.  Both hold their items in one array of addresses.  Linear in
+// the items.
 [[nodiscard]] CRUCIBLE_COLD static bool has_other_items(PyObject* pair) {
     const std::ptrdiff_t count = count_of(item_of(pair, 1));
-    return PyList_GET_SIZE(item_of(pair, 0)) != count || !holds_each(count, [pair](std::ptrdiff_t place) {
-               return PyList_GetItem(item_of(pair, 0), place) == item_of(item_of(pair, 1), place);
-           });
+    return count_of(item_of(pair, 0)) != count
+        || !holds_each(count,
+                       [rows = &PyList_GET_ITEM(item_of(pair, 0), 0), items = &PyTuple_GET_ITEM(item_of(pair, 1), 0)](
+                           std::ptrdiff_t place) { return rows[place] == items[place]; });
 }
 
 // True when a class or a function has another name than at the prepare.  The getter

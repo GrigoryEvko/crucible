@@ -88,7 +88,6 @@ import abc
 import bisect
 import builtins
 import collections
-import dataclasses
 import dis
 import enum
 import functools
@@ -254,8 +253,9 @@ _FIXED_OBJECTS = (type(collections.namedtuple("_Pair", "field").field), operator
 # a program is one.
 _HEAP_CLASS = 1 << 9
 
-# The classes of most constants, whose values the walk leaves at once.
-_PLAIN_CONSTANTS = frozenset({type(None), bool, int, float, str})
+# The classes of a plain value, whose objects hold nothing else.  An object of a class that derives from one can have a
+# __dict__.
+_PLAIN_CONSTANTS = frozenset({type(None), bool, int, float, complex, str, bytes})
 
 # The opcodes that read or bind a name in the globals of a function.
 _GLOBAL_OPCODES = frozenset({"LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS", "STORE_GLOBAL", "DELETE_GLOBAL",
@@ -295,12 +295,12 @@ _OWN_NAMES = ("__name__", "__qualname__")
 # The code of libraries that names a class only in the text of an error.
 _ERROR_CODES = frozenset({torch.nn.Module.__getattr__.__code__, enum.Enum.__new__.__code__,
                           enum.Flag.__contains__.__code__})
-# The names that give the fields of a dataclass, and the parts of a field that a program can change or that show an
-# object of it.  The name of a field is no such part, because the class holds the attribute with that name.
-_FIELD_NAMES = frozenset({"fields", "__dataclass_fields__"})
-_FIELD_PARTS = frozenset(dataclasses.Field.__slots__) - {"name"}
-# The most items of a list that each replay compares.  A longer one refuses the forward.
-_MOST_LIST_ITEMS = 4096
+# The parts of a field of a dataclass that a program can change.  The name of a field is none of them, because the class
+# holds the attribute with that name.
+_FIELD_PARTS = frozenset({"default", "default_factory", "metadata", "type", "init", "repr", "hash", "compare", "kw_only"})
+# The most items of all lists that a replay compares, and the most results of a memo.  Each walk looks at the class of each
+# item, also in the lists that no forward reads, and a compare of so many items takes 0.1 us of a call.
+_MOST_ITEMS = 256
 # The containers whose content a program can change.
 _CONTAINERS = (dict, list, set, bytearray, collections.deque)
 # The functions that give the identity of an object.  hash() of a tensor runs the
@@ -325,8 +325,6 @@ class ReadKind(enum.Enum):
     COMPUTED = "computed"
     # A key that the code computes, in a whole namespace, such as vars(x)[key].
     NAMESPACE = "namespace"
-    # A part of a field of a dataclass, such as its metadata.
-    FIELD = "field"
     # A function of _HIDDEN_FUNCTIONS that the code does not call itself, such
     # as the one of map(torch.Tensor.tolist, rows).
     VALUE = "value"
@@ -350,7 +348,6 @@ class Read(NamedTuple):
 
 _COMPUTED_READ = Read(ReadKind.COMPUTED, "")
 _NAMESPACE_READ = Read(ReadKind.NAMESPACE, "")
-_FIELD_READ = Read(ReadKind.FIELD, "")
 
 
 # The names that a function of C can read from a tensor with no event.
@@ -380,16 +377,33 @@ class UnwatchedState(NamedTuple):
 
 
 class HeldList(NamedTuple):
-    """A list that a forward can read, with its items before the forward, its place, and the reads that reach it."""
+    """A list of plain values that a forward can read: itself and each list in it with the items before the forward, its
+    place, and the reads that reach it.
 
-    value: list[Any]
-    items: tuple[Any, ...]
+    A plan holds the items.  So when the program clears the list, they live on up to
+    the next call of the model, which ends the plan.
+    """
+
+    parts: tuple[tuple[list[Any], tuple[Any, ...]], ...]
     place: str
     readers: set[Read | types.CodeType]
 
     def is_same(self) -> bool:
-        """True when the list still holds these items.  It runs no code of a class that derives from list."""
-        return len(self.items) == list.__len__(self.value) and all(map(operator.is_, list.copy(self.value), self.items))
+        """True when each list still holds these items."""
+        return all(len(rows) == len(items) and all(map(operator.is_, tuple(rows), items)) for rows, items in self.parts)
+
+
+class HeldMemo(NamedTuple):
+    """A memo of functools.lru_cache that the walk reached, its place, and its counts of hits and misses before the
+    forward."""
+
+    value: Any
+    place: str
+    counts: tuple[int, int]
+
+    def has_calls(self) -> bool:
+        """True when something called the memo since the walk, also code of C with no event."""
+        return self.value.cache_info()[:2] != self.counts
 
 
 class Written(NamedTuple):
@@ -1051,6 +1065,48 @@ def _names_of_super(code: types.CodeType) -> dict[int, str]:
     instructions."""
     return {instruction.offset: instruction.argval for instruction in dis.get_instructions(code)
             if instruction.opname == "LOAD_SUPER_ATTR"}
+
+
+def _lists_in(value: Any) -> tuple[tuple[list[Any], tuple[Any, ...]], ...] | None:
+    """Each list in a plain value with its items, or None for another value and for one with more than _MOST_ITEMS items.
+
+    A plain value is an object of exactly one of the classes of _PLAIN_CONSTANTS,
+    or an exact list or tuple of plain values.  Each copy is one call of C, so
+    another thread can write the list meanwhile.  Linear in the items.
+    """
+    parts, pending, count = [], [value], 0
+    while pending:
+        found = pending.pop()
+        if type(found) is not list and type(found) is not tuple:
+            if type(found) not in _PLAIN_CONSTANTS:
+                return None
+            continue
+        count += len(found)
+        if count > _MOST_ITEMS:
+            return None
+        items = tuple(found)
+        if type(found) is list:
+            parts.append((found, items))
+        if not _PLAIN_CONSTANTS.issuperset(map(type, items)):
+            pending.extend(items)
+    return tuple(parts)
+
+
+def _results_of(memo: Any) -> tuple[dict[Any, Any], list[Any]] | None:
+    """The dict of a memo of functools.lru_cache and its results, or None for a memo with more than _MOST_ITEMS results or
+    with other parts than CPython 3.14 gives it.
+
+    The collector shows the parts in one call of C, so another thread can use the
+    memo meanwhile: the class, the key, the result and the class of each entry of
+    a memo with a bound, the dict, the function, a marker, two classes and the
+    __dict__.
+    """
+    if memo.cache_info().currsize > _MOST_ITEMS:
+        return None
+    parts = gc.get_referents(memo)
+    if len(parts) < 7 or type(parts[-6]) is not dict or parts[-5] is not vars(memo).get("__wrapped__"):
+        return None
+    return parts[-6], list(parts[-6].values()) if memo.cache_parameters()["maxsize"] is None else parts[2:-6:3]
 
 
 def _names_of_getter(getter: operator.attrgetter | operator.methodcaller) -> frozenset[str]:
@@ -1841,6 +1897,9 @@ class NameRecorder:
                 # The watch of the replay module compares the names and runs no
                 # Python code, so a name of a subclass of str goes in as a str.
                 name = str.__str__(args[1])
+                if name == "__dataclass_fields__" and is_library_code(sys._getframe(1).f_code):
+                    # The functions of dataclasses take the names of the fields alone.
+                    return original(*args, **kwargs)
                 if _is_a(args[0], torch.Tensor) or args[0] is torch.Tensor:
                     self.tensor_names.add(name)
                 self.names.add(name)
@@ -1881,6 +1940,7 @@ class _Holder(NamedTuple):
     each name whose value the walk followed, with the read that reached it.
     lazy is the object whose __dict__ the walk pins when the walked code reads
     a name of it, or None when the walk pins the namespace in another way.
+    is_module is True for a module in the tree of the model.
     """
 
     namespace: Mapping[str, Any]
@@ -1888,6 +1948,7 @@ class _Holder(NamedTuple):
     skipped: frozenset[str]
     followed: set[tuple[str, Read]]
     lazy: Any
+    is_module: bool = False
 
 
 class _PinWalk:
@@ -1938,19 +1999,16 @@ class _PinWalk:
         # The read that reaches each object of C that reads names itself, such as
         # an attrgetter, with the reads of that object.
         self.getters: list[tuple[Read | types.CodeType, frozenset[Read]]] = []
-        # The dict of each memo of functools.lru_cache.  Each new entry and
-        # cache_clear() write it, and a hit does not.
-        self.memos: dict[int, dict] = {}
+        # The memos and the lists of plain values that the walked code can read.
+        self.memos: dict[int, HeldMemo] = {}
         self.lists: dict[int, HeldList] = {}
-        # The parameters and the buffers of the tree, which the pins hold.
-        self._bound = {id(tensor) for module in modules for owner in (module._parameters, module._buffers)
-                       for tensor in owner.values()}
-        # Each attribute name that the walked code reads.  The functions of
-        # dataclasses ask each class for its fields.
-        self.names: set[str] = {"__dataclass_fields__", *learned}
+        # Each attribute name that the walked code reads.
+        self.names: set[str] = set(learned)
         # Whether the walked code of the program computes a name for getattr,
-        # and whether it reads a whole namespace by a computed key.
+        # whether it reads a whole namespace by a computed key, and whether code of a
+        # library did that in a forward before.
         self.computes_names = False
+        self.has_whole_read = False
         self.reads_namespaces = reads_namespaces
         self._tree = {id(module) for module in modules}
         self._pending: list[Any] = []
@@ -1961,7 +2019,7 @@ class _PinWalk:
             place = places[id(module)]
             self._add_class(type(module))
             self.objects[id(module)] = ObjectPin(place, module, type(module), module.__dict__)
-            self.holders.append(_Holder(module.__dict__, place, _MODULE_FIELDS, set(), None))
+            self.holders.append(_Holder(module.__dict__, place, _MODULE_FIELDS, set(), None, True))
             for owner in (module._parameters, module._buffers):
                 for name, tensor in owner.items():
                     if tensor is not None:
@@ -1997,7 +2055,7 @@ class _PinWalk:
         found = False
         for holder in list(self.holders):
             wanted = [(name, read) for name in holder.namespace if name not in holder.skipped
-                      for read in self._reads_of_name(name) if (name, read) not in holder.followed]
+                      for read in self._reads_of_name(name, holder.is_module or holder.lazy is not None) if (name, read) not in holder.followed]
             if wanted and holder.lazy is not None:
                 self._pin_object(holder.lazy, holder.place)
             for name, read in sorted(wanted, key=lambda item: (item[0], item[1].kind.value)):
@@ -2006,11 +2064,16 @@ class _PinWalk:
                 self._follow(holder.namespace[name], read, f"{holder.place}.{name}")
         return found
 
-    def _reads_of_name(self, name: str) -> list[Read]:
+    def _reads_of_name(self, name: str, is_told: bool) -> list[Read]:
         """The reads of the walked code that can give a name of a namespace.  A computed key gives each name of the
-        program, and no name of the interpreter, which has two underscores at its start."""
+        program, and no name of the interpreter, which has two underscores at its start.
+
+        Code of a library that reads a whole namespace, such as copy.copy(), gets an
+        object of the program.  is_told is True for a namespace of a module of the
+        tree, of a function or of a tensor, which it does not get.
+        """
         reads = [Read(ReadKind.ATTRIBUTE, name)] if name in self.names else []
-        if self.reads_namespaces and not name.startswith("__"):
+        if (self.has_whole_read if is_told else self.reads_namespaces) and not name.startswith("__"):
             reads.append(_NAMESPACE_READ)
         return reads
 
@@ -2064,20 +2127,12 @@ class _PinWalk:
                 self._follow(value.default_factory, reader, place)
             for key, item in list(value.items()):
                 self._follow(item, reader, f"{place}[{key!r}]")
-        elif isinstance(value, list) and list.__len__(value) <= _MOST_LIST_ITEMS:
+        elif cls is list and (id(value) in self.lists or (parts := _lists_in(value)) is not None):
             # No watcher sees a write into a list, so each replay compares the items.
-            held = self.lists.setdefault(id(value), HeldList(value, tuple(list.copy(value)), place, set()))
-            held.readers.add(reader)
-            for item in held.items:
-                self._follow(item, reader, f"an item of {place}")
-        elif cls is types.MappingProxyType:
-            for shown in gc.get_referents(value):
-                self._follow(shown, reader, place)
-        elif cls is dataclasses.Field and reader == Read(ReadKind.ATTRIBUTE, "__dataclass_fields__"):
-            # The functions of dataclasses read the names of the fields alone.
-            self.unwatched.append(UnwatchedState(_FIELD_READ, f"{place}, a field of a dataclass"))
-        elif not (cls is weakref.ref and (value() is None or id(value()) in self._bound)
-                  or _has_only_dict_state(cls)):
+            if id(value) not in self.lists:
+                self.lists[id(value)] = HeldList(parts, place, set())
+            self.lists[id(value)].readers.add(reader)
+        elif not _has_only_dict_state(cls):
             self.unwatched.append(UnwatchedState(reader, f"{place}, a value of the type {cls.__qualname__}"))
 
     def _follow_code(self, value: Any, reader: Read | types.CodeType, place: str) -> bool:
@@ -2117,7 +2172,7 @@ class _PinWalk:
                 self._follow(part, reader, place)
         elif isinstance(value, functools._lru_cache_wrapper):
             self._follow(value.__wrapped__, reader, place)
-            self._follow_memo(value, reader, place)
+            self.memos.setdefault(id(value), HeldMemo(value, place, value.cache_info()[:2]))
         elif isinstance(value, types.BuiltinFunctionType) and isinstance(value.__self__, _CONTAINERS):
             # A stored method of a dict, such as vars(config).get, reads each key of it.
             self._follow(value.__self__, reader, place)
@@ -2144,27 +2199,13 @@ class _PinWalk:
         """Keep what an object of C reads.  No code holds these names, and the walk follows an object by the names that
         something reads."""
         self.names.update(read.name for read in reads if read.kind is ReadKind.ATTRIBUTE)
-        self.reads_namespaces = self.reads_namespaces or _NAMESPACE_READ in reads
+        self._note_whole_read(reads)
         self.getters.append((reader, reads))
 
-    def _follow_memo(self, memo: Any, reader: Read | types.CodeType, place: str) -> None:
-        """Watch the dict of a memo, and follow each key and each result in it.  Linear in the entries.
-
-        The function of a hit does not run, so the result can be older than each
-        watched value.  A cache_clear() then changes what the forward reads.  A memo
-        with a bound keeps its entries in links of C, which the collector shows.
-        """
-        entries, is_bounded = gc.get_referents(memo), memo.cache_parameters()["maxsize"] is not None
-        # With a bound, a result can be a dict too, but it does not hold the links.
-        cache = next(entry for entry in entries if type(entry) is dict and entry is not vars(memo) and (
-            not is_bounded or len(entry) == memo.cache_info().currsize
-            and all(type(link).__qualname__ == "_lru_list_elem" for link in entry.values())))
-        self.memos[id(cache)] = cache
-        results = entries if is_bounded else cache.values()
-        for result in list(results):
-            # The marker of a key with keywords is a plain object, which has no state.
-            if result is not cache and result is not vars(memo) and type(result) is not object:
-                self._follow(result, reader, f"an entry of the memo {place}")
+    def _note_whole_read(self, reads: Iterable[Read]) -> None:
+        """Keep that code of the program reads a whole namespace, when one of its reads does."""
+        self.has_whole_read = self.has_whole_read or _NAMESPACE_READ in reads
+        self.reads_namespaces = self.reads_namespaces or self.has_whole_read
 
     def _walk_function(self, pending: Any) -> None:
         """Walk a function and each function that it wraps: its names, its imports, its closure and its defaults."""
@@ -2182,7 +2223,7 @@ class _PinWalk:
             if not is_library:
                 self.names.update(read.name for read in reads if read.kind is ReadKind.ATTRIBUTE)
                 self.computes_names = self.computes_names or _COMPUTED_READ in reads
-                self.reads_namespaces = self.reads_namespaces or _NAMESPACE_READ in reads
+                self._note_whole_read(reads)
                 for read in globals_:
                     if read.name in owner:
                         self._follow(owner[read.name], read, f"the global {read.name}")
@@ -2301,7 +2342,7 @@ class ReplayPins:
                  "functions", "codes", "unwatched", "bindings", "cells", "objects", "computes_names", "known",
                  "spaces", "module_spaces", "attribute_dicts", "asked_attributes", "held_tensors", "asked_tensors",
                  "readers", "getters",
-                 "memos", "held_lists", "lists", "token", "probes", "read_names", "names_of", "has_library_read",
+                 "held_memos", "memos", "held_lists", "lists", "token", "probes", "read_names", "names_of", "has_library_read",
                  "libraries", "plan")
 
     def __init__(self, model: nn.Module, session_hooks: frozenset[int], learned: frozenset[str] = frozenset(),
@@ -2380,9 +2421,10 @@ class ReplayPins:
         self.computes_names = walk.computes_names
         self.known: frozenset[str] = frozenset(walk.names)
         # The namespaces that the walk reached, each with the names that the pins hold
-        # in another way, and the ids of those of modules (learn).
-        self.spaces: tuple[tuple[Mapping[str, Any], frozenset[str]], ...] = tuple(
-            (holder.namespace, holder.skipped) for holder in walk.holders)
+        # in another way, and whether no pin holds it yet, and the ids of those of
+        # modules (learn).
+        self.spaces: tuple[tuple[Mapping[str, Any], frozenset[str], bool], ...] = tuple(
+            (holder.namespace, holder.skipped, holder.lazy is not None) for holder in walk.holders)
         self.module_spaces = frozenset(walk.namespaces)
         # The modules and the classes of a library whose names the program can
         # read (hold_library_names).
@@ -2390,8 +2432,10 @@ class ReplayPins:
         self.types: tuple[type, ...] = tuple(walk.types.values())
         self.readers = frozenset(walk.readers)
         self.getters = tuple(walk.getters)
-        self.memos: tuple[dict, ...] = tuple(walk.memos.values())
-        # The lists of the walk, and the ones that the traced forward can read.
+        # The memos and the lists of the walk.  A plan holds the dicts of the memos that
+        # the traced forward called, and the lists that it can read (_hold_items).
+        self.held_memos: tuple[HeldMemo, ...] = tuple(walk.memos.values())
+        self.memos: tuple[dict, ...] = ()
         self.held_lists: tuple[HeldList, ...] = tuple(walk.lists.values())
         self.lists: tuple[tuple[list[Any], tuple[Any, ...]], ...] = ()
         # The cache token of abc before the forward, each fact that a replay asks
@@ -2477,14 +2521,15 @@ class ReplayPins:
         """Take the names that a forward computed and that the walk did not know, or return False when one of them has a
         value that only another walk follows.
 
-        A name with a constant, or with no value in the namespaces of the walk,
-        needs none, such as getattr(self, "weight_ih_l0") of a layer of torch, whose
-        parameters the pins hold.  A later write of the name ends the plan.  Linear in
-        the namespaces for each name.
+        A name with a plain value that holds no list, or with no value in the
+        namespaces of the walk, needs none, such as getattr(self, "weight_ih_l0") of a
+        layer of torch, whose parameters the pins hold.  A later write of the name ends
+        the plan.  Linear in the namespaces for each name.
         """
         new = asked - self.known
-        if any(name not in skipped and not is_constant(space.get(name)) for name in new for space, skipped in self.spaces):
-            return False
+        for name, (space, skipped, is_lazy) in itertools.product(sorted(new), self.spaces):
+            if name in space and name not in skipped and (is_lazy or _lists_in(space[name]) != ()):
+                return False
         if new:
             self.known |= new
             self.globals = tuple((owner, names | new if id(owner) in self.module_spaces else names)
@@ -2701,8 +2746,9 @@ class ReplayPins:
             inside = (*(state.reader for state in self.unwatched), *(part for held in self.held_lists for part in held.readers))
             readers.update(reader for reader in inside if not isinstance(reader, Read) or reader.kind is ReadKind.CELL)
         own = {read.name for code in ran for read in reads_of(code)}
-        if not own.isdisjoint(_FIELD_NAMES) and not own.isdisjoint(_FIELD_PARTS):
-            readers.add(_FIELD_READ)
+        if "fields" in own and not _FIELD_PARTS.isdisjoint(own | asked):
+            return Refusal("the forward reads a part of a field of a dataclass, which no watch of a replay sees",
+                           place_of_name(ran, "fields"))
         # What one getter gives can be another getter, so the last round finds no new name.
         count = -1
         while count != len(readers):
@@ -2733,11 +2779,30 @@ class ReplayPins:
                 place = (place_of_name(ran, reader.name) if isinstance(reader, Read)
                          else place_of(reader, reader.co_firstlineno))
                 return Refusal(f"the forward reads {state.text}, which no watch of a replay sees", place)
+        if self.held_memos and "cache_info" in own | asked:
+            return Refusal("the forward reads the counts of a memo, which a replay does not change",
+                           place_of_name(ran, "cache_info"))
+        return self._hold_items(readers)
+
+    def _hold_items(self, readers: set[Read | types.CodeType]) -> Refusal | None:
+        """Take the lists that some reads reach and the memos that the forward called into the state of the plan, or tell
+        why no plan can hold them.  Linear in their items."""
         read = [held for held in self.held_lists if not held.readers.isdisjoint(readers)]
         for held in read:
             if not held.is_same():
                 return Refusal(f"the forward writes {held.place}, a list, which a replay does not run")
-        self.lists = tuple((held.value, held.items) for held in read)
+        self.lists = tuple({id(rows): (rows, items) for held in read for rows, items in held.parts}.values())
+        if sum(len(items) for _, items in self.lists) > _MOST_ITEMS:
+            return Refusal(f"the forward reads lists with more than {_MOST_ITEMS} items together, such as {read[0].place}, "
+                           f"and each replay would compare them")
+        # A hit runs no code, so a result can be older than each watched value.  Each new entry and cache_clear() write
+        # the dict of the memo, and a hit does not.
+        found = [(memo.place, _results_of(memo.value)) for memo in self.held_memos if memo.has_calls()]
+        for place, parts in found:
+            if parts is None or any(_lists_in(result) != () for result in parts[1]):
+                return Refusal(f"the forward reads {place}, a memo with a result that can change or with more than "
+                               f"{_MOST_ITEMS} results")
+        self.memos = tuple(parts[0] for _, parts in found)
         return None
 
     def refusal(self) -> str | None:
