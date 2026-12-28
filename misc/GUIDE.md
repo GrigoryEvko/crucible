@@ -916,6 +916,7 @@ At the end of the migration, the families of §XXII replace each row of these ta
 | C-style casts | `-Werror=old-style-cast` | Silent UB conversions |
 | `reinterpret_cast` | The kind `reinterpret-cast` of the rule `banned` (`utils/assay/guard/engines/tsast/banned.py`) reads the parse tree of `include/`, `src/` and `vessel/`. No row of the ledger of the rule admits a cast | Use `std::bit_cast<T>` for value reinterpretation, with the limits of §IV. Use `foundation::lifetime::start_as_array` (`include/foundation/core/Array.h`) for a lifetime start over bytes, and `<simd>` first-class intrinsic interop for SIMD |
 | `const_cast` | `-Werror=cast-qual` | Casting away const is almost always wrong |
+| `[[gnu::const]]` | The kind `const-attribute` of the rule `banned` reads each C++ file of the tree. No row of the ledger of the rule admits the attribute | The attribute states that the function reads no memory, and GCC does not test it. When the function reads memory, GCC can drop a store before the call. Use `[[gnu::pure]]` |
 | Static downcast (`static_cast<Derived*>`) | N/A — no inheritance in data types | We have no `virtual` |
 | Implicit narrowing | `-Werror=conversion -Werror=sign-conversion` | Silent truncation |
 | Float `==` | `-Werror=float-equal` | Use `std::abs(a-b) < eps` or exact bit compare |

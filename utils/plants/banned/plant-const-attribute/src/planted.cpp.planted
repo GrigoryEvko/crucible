@@ -1,0 +1,19 @@
+// Each spelling of the attribute const of GCC, on a function that reads the
+// memory behind its parameter: one finding for each of the nine functions, and
+// one for the macro body.
+#define PLANTED_CONST(name) [[gnu::const]] int planted_##name(int const& cell) noexcept
+
+namespace crucible::planted {
+
+[[gnu::const]] int read_std(int const& cell) noexcept { return cell; }
+[[nodiscard, __gnu__::__const__]] int read_std_second(int const& cell) noexcept { return cell; }
+[[using gnu: const]] int read_using(int const& cell) noexcept { return cell; }
+[[using gnu: nonnull(1), nothrow, __const]] int read_using_last(int const* cell) noexcept { return *cell; }
+[[gnu::co\
+nst]] int read_splice(int const& cell) noexcept { return cell; }
+__attribute__((const)) int read_keyword(int const& cell) noexcept;
+__attribute((__const__)) int read_keyword_ugly(int const& cell) noexcept;
+__attribute__((nonnull(1), nothrow, const)) int read_keyword_last(int const* cell) noexcept;
+int read_after(int const& cell) noexcept __attribute__((const));
+
+}  // namespace crucible::planted

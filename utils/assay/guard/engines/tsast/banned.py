@@ -1,8 +1,8 @@
 """banned — no reserve call on a std container, no file stream or process start, no reinterpret_cast or const_cast,
-no line directive, no pragma that stops a warning that carries a fact, no static_cast from a pointer to void to a
-pointer of a type that is no byte type.
+no line directive, no pragma that stops a warning that carries a fact, no attribute gnu::const, no static_cast from a
+pointer to void to a pointer of a type that is no byte type.
 
-Eight kinds
+Nine kinds
     vector-reserve  misc/GUIDE.md section IV bans `std::vector::reserve`.  The
                     kind reads each call with a member access named `reserve`
                     as its callee: `v.reserve(n)`, `p->reserve(n)`,
@@ -105,6 +105,21 @@ Eight kinds
                     compile that stops such a warning, and the quarantine
                     plugin refuses `#pragma GCC system_header` in a file of
                     the tree.
+    const-attribute The attribute const of GCC states that a function reads
+                    no memory.  GCC does not test the statement.  When a
+                    function with the attribute reads memory, also through a
+                    reference or a pointer parameter, GCC can drop a store
+                    before the call or give the result of an earlier call.
+                    The attribute gnu::pure states that the function writes
+                    no memory, and it is the correct word for such a
+                    function.  The kind refuses each spelling of the
+                    attribute: `[[gnu::const]]`, `[[using gnu: const]]` and
+                    `__attribute__((const))`, with other attributes in the
+                    list or not, and with the underscores that GCC accepts
+                    around each name.  It reads the preprocessing tokens of
+                    the whole file, as warning-off does, so a comment and a
+                    string literal give no finding.  It reads each C++ file
+                    of the tree, as line-directive does.
     cast-from-void  A static_cast from a pointer to void to a pointer to a
                     type that is no byte type.  A read through the result is
                     undefined when the object has a different type, and GCC
@@ -133,8 +148,9 @@ Eight kinds
     reasons, this rule also reads the quarantined files of its scope.
 
 Refused kinds
-    No ledger row admits a cast or a line directive.  REFUSED_KINDS names the
-    kinds reinterpret-cast, const-cast and line-directive
+    No ledger row admits a cast of the two keywords, a line directive or an
+    attribute const.  REFUSED_KINDS names the kinds reinterpret-cast,
+    const-cast, line-directive and const-attribute
     (assay.guard.engines.meta.runner, the refused kinds), so a row of such a
     kind admits no finding, and a write
     of the rule refuses each such site.  A row of each other kind admits its
@@ -208,6 +224,8 @@ What the rule cannot see
     member that a header outside the tree declares with the name of a
     declaration of the tree, a cast to a template parameter with no `*`, and
     a functional cast.  The warning -Wold-style-cast refuses a cast of C.
+    For const-attribute: an attribute whose name or namespace a macro gives,
+    as its body or as its argument.
     For warning-off, two routes stay open by intent, because each one needs
     an author who builds it on purpose:
       * a pragma whose words a macro joins with `##`
@@ -223,7 +241,9 @@ Entity
     source (`tsast.spelled()`).  It is `HOLDER: DIRECTIVE` for
     line-directive, with the preprocessing tokens of the directive, and
     `HOLDER: PRAGMA` for warning-off, with the tokens of the diagnostic
-    pragma or `_Pragma(OPERAND)`.  An
+    pragma or `_Pragma(OPERAND)`.  It is `HOLDER: ATTRIBUTE` for
+    const-attribute, with the tokens of the namespace or of the keyword and
+    the name of the attribute.  An
     include of `<fstream>` has the
     name `#include <fstream>`.  When the tree shows no target type of a cast,
     as in a body that does not parse, the entity has the keyword of the cast
@@ -234,13 +254,12 @@ Entity
 
 Scope
     The scope of the registry is tracked: each C++ file of the tree
-    (assay.guard.engines.tsast.runner, the scope).  The kinds line-directive
-    and warning-off read each file of that scope.  The kind cast-from-void
-    reads each file
-    of that scope less the files under utils/.  Each other kind reads the
-    files in its directories, less each directory test, examples,
-    third_party, external and vendor.  The rule keeps only the trees of those
-    files, and it reads the macro bodies of those files only.
+    (assay.guard.engines.tsast.runner, the scope).  The kinds line-directive,
+    warning-off and const-attribute read each file of that scope.  The kind
+    cast-from-void reads each file of that scope less the files under utils/.
+    Each other kind reads the files in its directories, less each directory
+    test, examples, third_party, external and vendor.  The rule keeps only the
+    trees of those files, and it reads the macro bodies of those files only.
 
 Complexity: linear in the bytes of the scope and of its macro bodies, plus a walk of the scopes around each reserve call
 and each cast to a pointer, and one pass over the declarations of the files of cast-from-void when a cast needs them.
@@ -248,6 +267,7 @@ and each cast to a pointer, and one pass over the declarations of the files of c
 
 import enum
 import functools
+import re
 from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -266,6 +286,7 @@ CAST_KIND = "reinterpret-cast"
 CONST_CAST_KIND = "const-cast"
 LINE_KIND = "line-directive"
 WARNING_KIND = "warning-off"
+CONST_ATTRIBUTE_KIND = "const-attribute"
 VOID_CAST_KIND = "cast-from-void"
 VOID_CAST_KEYWORD = "static_cast"
 # The byte types: a pointer to one of them reads the bytes of each object.  glibc defines std::uint8_t and uint8_t
@@ -321,7 +342,7 @@ TOKEN_UNREAD_TARGETS = frozenset(
     {"void", "char", "unsigned char", "byte", "uint8_t", "std::byte", "::std::byte", "std::uint8_t", "::std::uint8_t"}
 )
 # The kinds that no ledger row admits (the refused kinds).
-REFUSED_KINDS = frozenset({CAST_KIND, CONST_CAST_KIND, LINE_KIND})
+REFUSED_KINDS = frozenset({CAST_KIND, CONST_CAST_KIND, LINE_KIND, CONST_ATTRIBUTE_KIND})
 CAST_KEYWORD = "reinterpret_cast"
 CONST_CAST_KEYWORD = "const_cast"
 # The kind of each keyword of a banned cast.
@@ -358,6 +379,18 @@ PRAGMA_ATTRIBUTES_ACTION = "ignored_attributes"
 PRAGMA_OPERATOR = "_Pragma"
 STRING_KIND = "string"
 IDENTIFIER_KIND = "identifier"
+# The spellings of the attribute const, of its namespace and of the keyword of an attribute list that GCC accepts
+# (const-attribute).
+CONST_NAMES = frozenset({"const", "__const", "__const__"})
+GNU_NAMESPACES = frozenset({"gnu", "__gnu__"})
+ATTRIBUTE_KEYWORDS = frozenset({"__attribute__", "__attribute"})
+# A part of the bytes of each file that can hold the attribute const, with no line splice in them: an attribute
+# keyword with a const before the next semicolon, and the namespace gnu before a colon and a const, or before one colon.
+# A comment on the way is such a part too, because it can hold a semicolon or divide two tokens.  The tokens decide.
+CONST_HINT = re.compile(rb"__attribute[^;]*?(?:const|/[*/])|gnu(?:__)?\s*(?:/|:\s*(?:[^:\s]|:\s*(?:/|(?:__)?const)))")
+# The brackets of an attribute list and of the arguments in it.  The parse kit reads no digraph of a bracket there.
+OPENING_BRACKETS = frozenset({"(", "[", "{"})
+CLOSING_BRACKETS = frozenset({")", "]", "}"})
 # The nodes that hold a site of warning-off in the sense of its entity: a macro definition, then each other node.
 DEFINE_NODES = ("preproc_def", "preproc_function_def")
 EXCLUDED_DIRECTORIES = frozenset({"test", "examples", "third_party", "external", "vendor"})
@@ -484,6 +517,11 @@ WARNING_MESSAGE = (
     "warning an error, and the C++ surface counts on -Wattributes, the conversion family and the dangling family in "
     "place of a check of the quarantine plugin.  Keep the warning on, and correct the code that it refuses.  A macro "
     "from outside the tree gets a ledger row with its reason"
+)
+CONST_ATTRIBUTE_MESSAGE = (
+    "`{entity}` states that a function reads no memory, and GCC does not test it.  When the function reads memory, "
+    "also through a reference or a pointer parameter, GCC can drop a store before the call.  Use gnu::pure, which "
+    "states that the function writes no memory.  No ledger row admits the attribute"
 )
 WARNING_OPTION_WHY = "the pragma names the warning {option}"
 WARNING_ATTRIBUTES_WHY = "ignored_attributes stops -Wattributes for the attributes of a namespace"
@@ -1608,6 +1646,49 @@ def warning_offs(tree: tsast.Tree) -> Iterator[tuple[int, str, str]]:
         yield token.row, spelling, why
 
 
+def list_names(tokens: Sequence[tsast.Token], start: int) -> Iterator[tsast.Token]:
+    """Yield the tokens of an attribute list from the index START to its closing bracket, less the arguments in it.
+
+    Complexity: linear in the tokens of the list.
+    """
+    depth = 0
+    for index in range(start, len(tokens)):
+        if tokens[index].text in OPENING_BRACKETS:
+            depth += 1
+        elif tokens[index].text in CLOSING_BRACKETS:
+            if depth == 0:
+                return
+            depth -= 1
+        elif depth == 0:
+            yield tokens[index]
+
+
+def const_attributes(tree: tsast.Tree) -> Iterator[tuple[int, str]]:
+    """Yield the zero-based row and the spelling of each attribute const of GCC in a file (const-attribute).
+
+    The attribute has three forms: `gnu::const`, a `const` in the list after `using gnu:`, and a `const` in the list
+    of `__attribute__((...))`.  The tokens of the whole file count, so an attribute in each arm of a preprocessor
+    conditional and in each macro body is a site.  The rule lexes only a file with a CONST_HINT, because most files
+    hold no such part.  That test reads the bytes with no line splice, because a splice can cut a name.  Complexity:
+    linear in the bytes of the file.
+    """
+    if CONST_HINT.search(tree.source.replace(b"\\\r\n", b"").replace(b"\\\n", b"")) is None:
+        return
+    tokens = tsast.pp_tokens(tree.source.decode("utf-8", "replace"))
+    for index, token in enumerate(tokens[:-2]):
+        following, third = tokens[index + 1], tokens[index + 2]
+        if token.text in GNU_NAMESPACES and following.text == "::" and third.text in CONST_NAMES:
+            yield third.row, f"{token.text}::{third.text}"
+        elif token.text in GNU_NAMESPACES and following.text == ":" and index > 0 and tokens[index - 1].text == "using":
+            for name in list_names(tokens, index + 2):
+                if name.text in CONST_NAMES:
+                    yield name.row, f"using {token.text}: {name.text}"
+        elif token.text in ATTRIBUTE_KEYWORDS and following.text == "(" and third.text == "(":
+            for name in list_names(tokens, index + 3):
+                if name.text in CONST_NAMES:
+                    yield name.row, f"{token.text}(({name.text}))"
+
+
 def covers_row(node: tsast.Node, row: int) -> bool:
     """Return True when a node holds a character of the zero-based row: a node that ends at the start of the row
     does not hold it."""
@@ -1616,7 +1697,7 @@ def covers_row(node: tsast.Node, row: int) -> bool:
 
 
 def row_holder(root: tsast.Node, row: int) -> str:
-    """Return the holder of a site at a zero-based row of a file (the entity of warning-off).
+    """Return the holder of a site at a zero-based row of a file (the entity of warning-off and const-attribute).
 
     The holder is `#define NAME` for a site in a macro definition, and the holder of the deepest node at the row for
     each other site (holder_of).  Complexity: the depth of the tree times the children of each node on the way.
@@ -1665,6 +1746,7 @@ def finding(kind: str, path: str, line: int, entity: str, why: str = "") -> chec
         CONST_CAST_KIND: CONST_CAST_MESSAGE,
         LINE_KIND: LINE_MESSAGE,
         WARNING_KIND: WARNING_MESSAGE,
+        CONST_ATTRIBUTE_KIND: CONST_ATTRIBUTE_MESSAGE,
         VOID_CAST_KIND: VOID_CAST_MESSAGE,
     }[kind]
     return check_report.Finding("error", path, line, RULE, message.format(entity=entity, why=why), kind, entity)
@@ -1672,7 +1754,7 @@ def finding(kind: str, path: str, line: int, entity: str, why: str = "") -> chec
 
 @dataclass(frozen=True, slots=True)
 class Kinds:
-    """The kinds other than line-directive and warning-off that read one file.  Those two read each file."""
+    """The kinds that read one file, less line-directive, warning-off and const-attribute, which read each file."""
 
     reserve: bool
     stream: bool
@@ -1804,7 +1886,7 @@ def body_findings(
 
 
 def line_findings(tree: tsast.Tree) -> list[check_report.Finding]:
-    """Return the error of each line directive of a file, and of each pragma that stops a warning."""
+    """Return the error of each line directive, each pragma that stops a warning and each attribute const of a file."""
     path = tree.path.as_posix()
     return [
         *(
@@ -1815,6 +1897,10 @@ def line_findings(tree: tsast.Tree) -> list[check_report.Finding]:
             finding(WARNING_KIND, path, row + 1, f"{row_holder(tree.root, row)}: {spelling}", why)
             for row, spelling, why in warning_offs(tree)
         ),
+        *(
+            finding(CONST_ATTRIBUTE_KIND, path, row + 1, f"{row_holder(tree.root, row)}: {spelling}")
+            for row, spelling in const_attributes(tree)
+        ),
     ]
 
 
@@ -1824,8 +1910,8 @@ def is_header(path: str) -> bool:
 
 
 def findings(context: TsastContext) -> list[check_report.Finding]:
-    """Give an error for each line directive and each pragma that stops a warning of the scope, and for each site of
-    each other kind in the files of its directories (the eight kinds, the scope).
+    """Give an error for each line directive, each pragma that stops a warning and each attribute const of the scope,
+    and for each site of each other kind in the files of its directories (the nine kinds, the scope).
 
     The index of the headers comes first, because the kind cast-from-void reads it in each source.  The workers of
     the engine then share it (assay.guard.engines.tsast.runner).

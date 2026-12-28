@@ -1,0 +1,14 @@
+// The attribute pure of GCC in each form of an attribute list, beside a const
+// that is no attribute.  A comment that names [[gnu::const]] is no attribute.
+/* __attribute__((const)) in a comment is no attribute either. */
+char const* text = "[[gnu::const]] __attribute__((const))";
+
+namespace crucible::planted {
+
+[[nodiscard, gnu::pure]] int read_std(int const& cell) noexcept { return cell; }
+[[using gnu: pure, aligned(alignof(int const))]] int read_using(int const& cell) noexcept { return cell; }
+__attribute__((pure, aligned(alignof(int const)))) int const& read_keyword(int const& cell) noexcept;
+
+}  // namespace crucible::planted
+
+int main() { return text[0] == '[' ? 0 : 1; }
