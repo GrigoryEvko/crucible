@@ -110,7 +110,8 @@ void test_mint_in_runs_reads_no_row_after_its_run() {
         Atomic<std::size_t> ended{0};
         Atomic<std::size_t> calls{0};
         Atomic<std::size_t> reads_outside_the_run{0};
-        auto const checked = [&ended, &calls, &reads_outside_the_run]<std::size_t I>(::foundation::core::StaticIndex<I>) {
+        auto const checked = [&ended, &calls,
+                              &reads_outside_the_run]<std::size_t I>(::foundation::core::StaticIndex<I>) {
             return [&ended, &calls, &reads_outside_the_run](std::size_t position) noexcept {
                 std::size_t const begin = ended.load_acquire();
                 static_cast<void>(calls.fetch_add_acq_rel(1));
@@ -126,9 +127,9 @@ void test_mint_in_runs_reads_no_row_after_its_run() {
             ended.store_release(end);
             ++runs;
         };
-        auto const columns = mint_heap_columns_in_runs<kRun>(
-            ::foundation::effects::testing::test().alloc, ElementCount{count}, end_run, checked(index<0>()),
-            checked(index<1>()), checked(index<2>()));
+        auto const columns =
+            mint_heap_columns_in_runs<kRun>(::foundation::effects::testing::test().alloc, ElementCount{count}, end_run,
+                                            checked(index<0>()), checked(index<1>()), checked(index<2>()));
         CRUCIBLE_TEST_ASSERT(kTest, runs == (count + kRun - 1) / kRun && ended.load_acquire() == count);
         CRUCIBLE_TEST_ASSERT(kTest, calls.load_acquire() == 3 * count && reads_outside_the_run.load_acquire() == 0);
         CRUCIBLE_TEST_ASSERT(kTest, columns.size() == count && holds_model_rows(columns));

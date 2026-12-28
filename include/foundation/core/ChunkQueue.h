@@ -278,10 +278,9 @@ class [[nodiscard]] ChunkQueue final {
     // two.  Complexity: one allocation and O(N).
     [[nodiscard]] static Box<Chunk> copy_rest_(Alloc allocation, Chunk const& from, std::uint64_t position,
                                                std::uint64_t end) noexcept {
-        return ::foundation::core::with_mut(
-            mint_box<Chunk>(allocation), [&from, position, end](Chunk& rest) noexcept {
-                copy_rows_(std::index_sequence_for<Ts...>{}, from, rest, position, end);
-            });
+        return ::foundation::core::with_mut(mint_box<Chunk>(allocation), [&from, position, end](Chunk& rest) noexcept {
+            copy_rows_(std::index_sequence_for<Ts...>{}, from, rest, position, end);
+        });
     }
 
     // The queue of the rows from first to end in the chunks of a directory.

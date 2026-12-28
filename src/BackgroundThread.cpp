@@ -722,10 +722,9 @@ BackgroundThread::DetectState::prepare_iteration_build_work(DetectStage const& /
         // The exit of a forward leaves no op past the iteration.
         const IterationDetector::ForwardOwner forward =
             ops_past == 0 ? detector.last_forward() : IterationDetector::ForwardOwner{};
-        built = ::fixy::some(::fixy::mint_box_built<BgBuildWork>(
-            alloc,
-            [&stage_ops = pending_ops, alloc, completed_len, reset_point, numerics, &tails, first_tail,
-             forward]() noexcept {
+        built = ::fixy::some(
+            ::fixy::mint_box_built<BgBuildWork>(alloc, [&stage_ops = pending_ops, alloc, completed_len, reset_point,
+                                                        numerics, &tails, first_tail, forward]() noexcept {
                 return BgBuildWork{.reset_point = reset_point,
                                    .numerics = numerics,
                                    .ops = stage_ops.take_oldest(alloc, completed_len),

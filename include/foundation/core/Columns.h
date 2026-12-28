@@ -275,7 +275,7 @@ template <class... Refused, class Marker, class... Inits>
 // init runs during its call.
 template <std::size_t RunRows, class Marker, class AfterRun, class... Inits>
 concept CanMintHeapColumnsInRuns =
-    RunRows > 0 && CanMintHeapColumns<Marker, Inits...> && ::foundation::linear::HoldsNoLinearValue<AfterRun>
+    (RunRows > 0) && CanMintHeapColumns<Marker, Inits...> && ::foundation::linear::HoldsNoLinearValue<AfterRun>
     && ::foundation::linear::LentNothrowCall<AfterRun&, std::size_t>
     && std::is_void_v<::foundation::linear::lent_result_t<AfterRun&, std::size_t>>;
 
