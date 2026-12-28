@@ -110,7 +110,17 @@ public:
     using row_discipline = ::fixy::row_discipline::atomic_snapshot;
     using row_payload = T;
 
-    AtomicSnapshot() noexcept = default;
+    // An empty snapshot holds zero bytes, and a load before the first publish gives
+    // them as a value.  So its payload is one whose T{} is zero bytes.  A payload
+    // that is a nested class of the holder of the snapshot stands outside of it,
+    // because its T{} is not known before the holder is complete.
+    AtomicSnapshot() noexcept
+        requires ::foundation::lifetime::ValueInitIsZeroBytes<T>
+    = default;
+    AtomicSnapshot()
+        requires(!::foundation::lifetime::ValueInitIsZeroBytes<T>)
+    = delete("an empty snapshot gives zero bytes to its first reader, and T{} is a different value: give the snapshot "
+             "its first value");
 
     // No other thread holds this address while the constructor runs, so the
     // counter starts at the count of one publish, and the write of the words

@@ -88,6 +88,19 @@ struct HeldCellWord {
     HeldStoreWord word{0};
 };
 
+// The words of one write of the cells of a table of Slots leases: the first
+// count words are the store words of the leases, and generation counts the
+// writes up to this one.  It stands outside the table, because the snapshot of
+// the cells asks if its first value is zero bytes.  A member of the table asks
+// before the table is complete, and a nested class has no first value there, so
+// the answer would be no.
+template <uint32_t Slots>
+struct HeldCellWords {
+    ::fixy::FixedArray<HeldCellWord, Slots> words{};
+    uint64_t count = 0;
+    uint64_t generation = 0;
+};
+
 class HeldRegions final {
 public:
     // The holders of a Vigil: the region of the alignment walk, the guard of
@@ -122,14 +135,8 @@ private:
         DagRef<RegionNode const> region;
     };
 
-    // The words of one write of the cells: the first count words are the
-    // store words of the leases, and generation counts the writes up to this
-    // one.
-    struct CellWords {
-        ::fixy::FixedArray<HeldCellWord, CAP> words{};
-        uint64_t count = 0;
-        uint64_t generation = 0;
-    };
+    // The words of one write of the cells of this table.
+    using CellWords = HeldCellWords<CAP>;
 
     // The domain of the keys of the leases.
     struct LeaseSlots final {};

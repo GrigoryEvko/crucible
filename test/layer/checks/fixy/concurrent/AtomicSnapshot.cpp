@@ -50,6 +50,10 @@ struct HoldsView {
 struct HoldsRef {
     core::Ref<int const, SnapshotCheckBrand> ref;
 };
+// A payload whose first value is not zero bytes.
+struct StartsAtThree {
+    std::uint64_t count = 3;
+};
 
 }  // namespace
 
@@ -92,6 +96,12 @@ static_assert(!SnapshotValue<core::ViewMut<int, SnapshotCheckBrand>>
               && !SnapshotValue<core::StaticText>);
 static_assert(!SnapshotValue<HoldsView> && !SnapshotValue<HoldsRef>
               && !SnapshotValue<core::Option<core::Ref<int const, SnapshotCheckBrand>>>);
+
+// An empty snapshot gives zero bytes, so only a payload whose T{} is zero bytes has one.
+// Each payload can start with a value.
+static_assert(std::is_default_constructible_v<CheckedSnapshot>
+              && !std::is_default_constructible_v<SnapshotOf<StartsAtThree>>
+              && std::is_constructible_v<SnapshotOf<StartsAtThree>, StartsAtThree const&>);
 
 static_assert(std::atomic<std::uint64_t>::is_always_lock_free,
               "AtomicSnapshot's seq counter requires lock-free uint64_t atomic");

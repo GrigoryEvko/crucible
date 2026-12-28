@@ -8428,6 +8428,13 @@ fixy_neg_compile_test(neg_atomic_snapshot_load_no_div
 fixy_neg_compile_test(neg_atomic_snapshot_publish_without_proof
   "no matching function for call to .fixy::concurrent::AtomicSnapshot<long unsigned int, foundation::SoleWriterProof<SnapshotOwner, PublishRole> >::publish\\(uint64_t\\)."
   "candidate expects 2 arguments, 1 provided")
+# An empty snapshot gives zero bytes, so its payload has zero bytes as its first value.
+fixy_neg_compile_test(neg_atomic_snapshot_empty_of_a_default_value
+  "use of deleted function .fixy::concurrent::AtomicSnapshot<T, Writer>::AtomicSnapshot\\(\\) requires"
+  "an empty snapshot gives zero bytes to its first reader, and T\\{\\} is a different value")
+fixy_neg_compile_test(neg_swmr_session_with_no_first_value
+  "use of deleted function .fixy::channels::swmr_session::SwmrSession<.*>::SwmrSession\\("
+  "a session with no first value gives zero bytes to its first reader, and T\\{\\} is a different value")
 # A reader copies the payload with no tie to the object of an address in it, so
 # a payload that holds a pointer has no snapshot.
 fixy_neg_compile_test(neg_atomic_snapshot_of_a_pointer
