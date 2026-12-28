@@ -33,28 +33,16 @@
 //   finds the latch open.
 //
 // Scope of a latch
-//   mint_count_latch builds the latch in its frame, and it gives the body the
-//   latch and the arrivals of all its slots, in one list in the order of the
-//   slots.  An arrival is the right of one slot to arrive.  No other door makes
-//   one, so no slot stays without an owner, and no code gets a second arrival of
-//   a slot.  The mint then waits until the latch is open.  So the latch lives
-//   until each slot arrived.
-//
-//   The latch and its arrivals carry the brand of the call site of the mint
-//   (foundation/Brand.h).  The result of the body names no value of that brand,
-//   so no arrival leaves the scope.  The proof of an arrival at a latch of a
-//   different call site has a different type (foundation/EndProof.h).
+//   mint_count_latch gives its body the latch and one arrival for each slot (the
+//   scope of fixy/concurrent/SlotScope.h).  An arrival is the right of one slot
+//   to arrive.  The mint then waits until the latch is open.  So the latch lives
+//   until each slot arrived.  The proof of an arrival at a latch of a different
+//   call site has a different type (foundation/EndProof.h).
 //
 // End of an arrival
-//   An arrival is linear and owes a consume (foundation/Linear.h).  arrive is its
-//   one consumer, and it gives the EndProof of the arrival.  run_beside_rights of
-//   fixy/os/ThreadTasks.h asks each thread for that proof, so a body that lets
-//   its arrival end on some path does not compile.  In other code, the rule
-//   must-consume counts an arrival, or the list of the arrivals, that a path
-//   leaves live or that the code discards.  Nothing sees an arrival that ends in
-//   a holder whose own && member returns early, in a member function with an
-//   explicit object parameter by value, in a foundation::Locked or in a class with
-//   scope_end_door.  The mint then waits for ever.
+//   arrive is the one consumer of an arrival, and it gives the EndProof of the
+//   arrival (the end of a right of fixy/concurrent/SlotScope.h).  When an arrival
+//   ends with no arrive, the mint waits for ever.
 //
 // Waits
 //   wait spins or parks by the Policy of the latch (fixy/concurrent/
@@ -76,6 +64,7 @@
 
 #include <fixy/concurrent/Barrier.h>
 #include <fixy/concurrent/EventCount.h>
+#include <fixy/concurrent/SlotScope.h>
 #include <fixy/os/Futex.h>
 #include <fixy/os/SpinBudget.h>
 
@@ -84,14 +73,12 @@
 #include <foundation/ChannelBinding.h>
 #include <foundation/EndProof.h>
 #include <foundation/Linear.h>
-#include <foundation/NoObject.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/algebra/Graded.h>
 #include <foundation/alloc/Outbox.h>
 #include <foundation/core/Atomic.h>
-#include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/List.h>
 #include <foundation/core/Region.h>
@@ -103,7 +90,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <type_traits>
 
 namespace fixy::concurrent {
 
@@ -118,45 +104,6 @@ struct alignas(64) CountLine {
 // The bit of the word of the groups that a waiter sets before it sleeps (the
 // waits).  The count of the groups is at most 4096, so it never reaches the bit.
 inline constexpr std::uint32_t parked_bit = std::uint32_t{1} << 31;
-
-// The shape of a latch (the shards): the group of each slot, the size of
-// each group, and the counts of the slots and of the groups.  The latch holds
-// it as a const member, so no thread writes it after the construction.
-template <std::size_t MaxArrivals>
-class Shape {
-public:
-    // The shape of groups of the sizes that sizes gives.  Each size is above
-    // zero, and the sizes sum to at most MaxArrivals.  Complexity: linear in
-    // the arrivals.
-    explicit Shape(::foundation::core::View<std::uint32_t const> sizes) noexcept {
-        CRUCIBLE_PRE(sizes.size() > 0 && sizes.size() <= MaxArrivals);
-        for (std::uint32_t const size : sizes) {
-            CRUCIBLE_PRE(size > 0 && size <= MaxArrivals - arrivals_);
-            group_size_[groups_] = size;
-            for (std::uint32_t local = 0; local < size; ++local) {
-                slot_group_[arrivals_ + local] = groups_;
-            }
-            arrivals_ += size;
-            ++groups_;
-        }
-    }
-
-    // The group of a slot below the count of the arrivals, and the size of a
-    // group below the count of the groups.
-    [[nodiscard]] constexpr std::uint32_t group_of(std::uint32_t slot) const noexcept { return slot_group_[slot]; }
-    [[nodiscard]] constexpr std::uint32_t size_of(std::uint32_t group) const noexcept { return group_size_[group]; }
-    [[nodiscard]] constexpr std::uint32_t arrivals() const noexcept { return arrivals_; }
-    [[nodiscard]] constexpr std::uint32_t groups() const noexcept { return groups_; }
-
-private:
-    std::uint32_t slot_group_[MaxArrivals]{};
-    std::uint32_t group_size_[MaxArrivals]{};
-    std::uint32_t arrivals_ = 0;
-    std::uint32_t groups_ = 0;
-};
-
-// The one builder of a latch: mint_count_latch calls it (the scope of a latch).
-class ScopeDoor;
 
 }  // namespace detail::count_latch
 
@@ -204,10 +151,10 @@ public:
     };
 
     // The arrivals of the slots of a latch, in the order of the slots.
-    using Arrivals = ::foundation::core::FixedList<Arrival, MaxArrivals>;
+    using Rights = ::foundation::core::FixedList<Arrival, MaxArrivals>;
 
     // The count of the arrivals and of the groups of the shape.
-    [[nodiscard]] constexpr std::uint32_t arrivals() const noexcept { return shape_.arrivals(); }
+    [[nodiscard]] constexpr std::uint32_t arrivals() const noexcept { return shape_.slots(); }
     [[nodiscard]] constexpr std::uint32_t groups() const noexcept { return shape_.groups(); }
 
     // True when each slot arrived, with acquire order (the order).
@@ -229,15 +176,11 @@ public:
         }
     }
 
-    // The key of the scope door, which only mint_count_latch calls.  The two doors
-    // below take it.  So they need no friend, and the door check of
-    // foundation/Transfer.h reads them.
-    using ScopeKey = ::foundation::algebra::grade_key<detail::count_latch::ScopeDoor>;
-
-    // A latch of groups of the sizes that group_sizes gives (the shards).
-    // Each size is above zero, and the sizes sum to at most MaxArrivals.
-    // Complexity: linear in the arrivals.
-    CountLatch(ScopeKey const& /*key*/, ::foundation::core::View<std::uint32_t const> group_sizes) noexcept
+    // A latch of groups of the sizes that group_sizes gives (the shards).  Only
+    // the scope of the latch calls it.  Each size is above zero, and the sizes
+    // sum to at most MaxArrivals.  Complexity: linear in the arrivals.
+    CountLatch(detail::slot_scope::ScopeKey const& /*key*/,
+               ::foundation::core::View<std::uint32_t const> group_sizes) noexcept
         : shape_{group_sizes} {
         for (std::uint32_t group = 0; group < shape_.groups(); ++group) {
             groups_[group].remaining.store_release(shape_.size_of(group));
@@ -245,11 +188,11 @@ public:
         open_.remaining.store_release(shape_.groups());
     }
 
-    // The arrival of each slot.  The scope door calls it one time for a latch.
+    // The arrival of each slot.  The scope calls it one time for a latch.
     // Complexity: linear in the arrivals.
-    [[nodiscard]] Arrivals arrivals_of_each_slot(ScopeKey const& /*key*/) noexcept {
-        Arrivals arrivals{};
-        for (std::uint32_t slot = 0; slot < shape_.arrivals(); ++slot) {
+    [[nodiscard]] Rights rights_of_each_slot(detail::slot_scope::ScopeKey const& /*key*/) noexcept {
+        Rights arrivals{};
+        for (std::uint32_t slot = 0; slot < shape_.slots(); ++slot) {
             static_cast<void>(
                 arrivals.append(Arrival{*this, BarrierSlot{slot}}).expect("a latch has at most MaxArrivals slots"));
         }
@@ -332,59 +275,14 @@ private:
     // latch, whose arrivals no mint gave (foundation/ByteSeal.h).
     detail::count_latch::CountLine groups_[MaxArrivals]{};
     detail::count_latch::CountLine open_{};
-    detail::count_latch::Shape<MaxArrivals> const shape_;
+    detail::slot_scope::Groups<MaxArrivals> const shape_;
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
-namespace detail::count_latch {
-
-// What a body of the scope of a latch gives.
-template <class Body, class Latch>
-using body_result_t = ::foundation::linear::lent_result_t<Body&&, Latch&, typename Latch::Arrivals>;
-
-// A body of the scope of a latch: it takes the latch by reference and its
-// arrivals by value, it does not throw, and it passes the gates of a frame
-// (FrameGates of foundation/core/DoorGates.h).
-template <class Body, class Latch>
-concept ScopeBody = ::foundation::linear::LentNothrowCall<Body&&, Latch&, typename Latch::Arrivals>
-                 && ::foundation::core::FrameGates<Body>;
-
-// Such a body whose result leaves the scope: void, or a value that holds no
-// borrow of the scope and no value of its brand.
-template <class Body, class Latch, class Brand>
-concept BodyLeavesScope =
-    ScopeBody<Body, Latch> && ::foundation::core::FrameResult<body_result_t<Body, Latch>, Brand>
-    && ::foundation::core::ChoicePayload<::foundation::core::body_value_t<body_result_t<Body, Latch>>>;
-
-class ScopeDoor final : ::foundation::NoObject<ScopeDoor> {
-public:
-    // Builds the latch, calls the body with it and with its arrivals, waits until
-    // it is open, and gives the value of the body.  Each call site has its own
-    // brand, so it has its own instance, and the inline mark copies no code.
-    template <class Latch, class Ctx, class Body>
-    [[nodiscard]] CRUCIBLE_INLINE static ::foundation::core::body_value_t<body_result_t<Body, Latch>>
-    run(Ctx const& ctx, ::foundation::core::View<std::uint32_t const> group_sizes, Body&& body) noexcept {
-        typename Latch::ScopeKey const key{};
-        Latch latch{key, group_sizes};
-        if constexpr (std::is_void_v<body_result_t<Body, Latch>>) {
-            ::foundation::linear::call_lent(static_cast<Body&&>(body), latch, latch.arrivals_of_each_slot(key));
-            latch.wait(ctx);
-            return ::foundation::core::Unit{};
-        } else {
-            ::foundation::core::body_value_t<body_result_t<Body, Latch>> value =
-                ::foundation::linear::call_lent(static_cast<Body&&>(body), latch, latch.arrivals_of_each_slot(key));
-            latch.wait(ctx);
-            return value;
-        }
-    }
-};
-
-}  // namespace detail::count_latch
-
 // A context and a body that fit the scope of a latch: the context can wait by
 // the policy, and the body fits the scope.
-template <class Ctx, class Policy, class Body, class Latch, class Brand>
-concept CtxFitsCountLatch = CtxFitsWaitPolicy<Ctx, Policy> && detail::count_latch::BodyLeavesScope<Body, Latch, Brand>;
+template <class Ctx, class Policy, class Body, class Latch>
+concept CtxFitsCountLatch = CtxFitsWaitPolicy<Ctx, Policy> && detail::slot_scope::BodyLeavesScope<Body, Latch>;
 
 // Builds a latch of groups of the sizes that group_sizes gives, calls
 // body(latch, arrivals) one time, waits until each slot arrived, and gives the
@@ -395,13 +293,11 @@ concept CtxFitsCountLatch = CtxFitsWaitPolicy<Ctx, Policy> && detail::count_latc
 template <class Policy, std::size_t MaxArrivals, class... Refused, class Ctx, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires ::foundation::core::NamesNoArgument<Refused...>
-          && CtxFitsCountLatch<Ctx, Policy, Body, CountLatch<Policy, MaxArrivals, Fresh>, Fresh>
-[[nodiscard]] CRUCIBLE_INLINE ::foundation::core::scope_result_t<
-    Fresh,
-    ::foundation::core::body_value_t<detail::count_latch::body_result_t<Body, CountLatch<Policy, MaxArrivals, Fresh>>>>
+          && CtxFitsCountLatch<Ctx, Policy, Body, CountLatch<Policy, MaxArrivals, Fresh>>
+[[nodiscard]] CRUCIBLE_INLINE detail::slot_scope::scope_value_t<Body, CountLatch<Policy, MaxArrivals, Fresh>>
 mint_count_latch(Ctx const& ctx, ::foundation::core::View<std::uint32_t const> group_sizes, Body&& body) noexcept {
-    return detail::count_latch::ScopeDoor::run<CountLatch<Policy, MaxArrivals, Fresh>>(ctx, group_sizes,
-                                                                                       static_cast<Body&&>(body));
+    return detail::slot_scope::ScopeDoor::run<CountLatch<Policy, MaxArrivals, Fresh>>(
+        group_sizes, static_cast<Body&&>(body), [&ctx](auto& latch) noexcept { latch.wait(ctx); });
 }
 
 // A body that does not fit the scope binds to this overload, so the refusal gives
@@ -409,10 +305,8 @@ mint_count_latch(Ctx const& ctx, ::foundation::core::View<std::uint32_t const> g
 template <class Policy, std::size_t MaxArrivals, class... Refused, class Ctx, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires ::foundation::core::NamesNoArgument<Refused...> && CtxFitsWaitPolicy<Ctx, Policy>
-              && (!detail::count_latch::BodyLeavesScope<Body, CountLatch<Policy, MaxArrivals, Fresh>, Fresh>)
-void mint_count_latch(Ctx const& ctx, ::foundation::core::View<std::uint32_t const> group_sizes, Body&& body) =
-    delete("mint_count_latch: the body does not fit the scope of the latch.  It takes the latch by reference and the "
-           "arrivals by value, and it is noexcept.  It holds no linear value, and no capture of it can store a borrow "
-           "outside the call.  Its result holds no arrival and no borrow, because the latch ends with the call");
+              && (!detail::slot_scope::BodyLeavesScope<Body, CountLatch<Policy, MaxArrivals, Fresh>>)
+void mint_count_latch(Ctx const& ctx, ::foundation::core::View<std::uint32_t const> group_sizes,
+                      Body&& body) = delete("mint_count_latch: " CRUCIBLE_SLOT_SCOPE_BODY_REFUSAL);
 
 }  // namespace fixy::concurrent

@@ -243,6 +243,7 @@ that the axis does not apply to the row.
 | mint | site | nd | cx | ne | rq | cb | fit | HS14 |
 |---|---|---|---|---|---|---|---|---|
 | `mint_asymmetric_fence` | `include/fixy/concurrent/AsymmetricFence.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
+| `mint_central_barrier` | `include/fixy/concurrent/Barrier.h` | Y | - | Y | Y | token | · | HS14: 4 |
 | `mint_chase_lev_ends` | `include/fixy/concurrent/ChaseLevDeque.h` | Y | - | Y | Y | token | · | HS14: 4 |
 | `mint_chase_lev_stealer` | `include/fixy/concurrent/ChaseLevDeque.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_count_latch` | `include/fixy/concurrent/CountLatch.h` | Y | - | Y | Y | ctx | Y | HS14: 5 |
@@ -264,6 +265,7 @@ that the axis does not apply to the row.
 | `mint_spsc_split` | `include/fixy/concurrent/SpscEnds.h` | Y | - | Y | Y | token | · | HS14: 42 |
 | `mint_stage` | `include/fixy/concurrent/Stage.h` | Y | Y | Y | Y | ctx | Y | HS14: 39 |
 | `mint_swmr_stage` | `include/fixy/concurrent/Stage.h` | Y | Y | Y | Y | ctx | Y | HS14: 2 |
+| `mint_tree_barrier` | `include/fixy/concurrent/Barrier.h` | Y | - | Y | Y | token | · | HS14: 5 |
 
 ## include/fixy/handle/
 
@@ -510,4 +512,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 86 | 49 | 29 | 8 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 260 | 108 | 148 | 4 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 262 | 108 | 150 | 4 | 0 | 0 |

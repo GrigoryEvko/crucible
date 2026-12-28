@@ -56,8 +56,6 @@ constexpr std::size_t kMostRows = 16;
 // The threads of one group of the tree barrier.
 constexpr std::uint32_t kGroupThreads = 8;
 
-using Tree = cc::TreeBarrier<cc::Spin, kMostThreads>;
-using Central = cc::CentralBarrier<cc::Spin, kMostThreads>;
 using Samples = ::fixy::FixedList<std::uint64_t, kSamples>;
 using ThreadCount = ::fixy::Id<struct ThreadCountTag, std::uint32_t>;
 
@@ -81,27 +79,42 @@ using RowReports = ::fixy::FixedList<bench::Report, 2 * kMostRows>;
     return sizes;
 }
 
-// One row of a barrier of the form Barrier: count threads, and the samples of
+// Runs the body in the scope of a barrier of the form Kind, with the sizes of its
+// groups.
+template <Form Kind, class Body>
+void with_barrier(::fixy::View<std::uint32_t const> sizes, Body const& body) noexcept {
+    if constexpr (Kind == Form::tree) {
+        static_cast<void>(cc::mint_tree_barrier<cc::Spin, kMostThreads>(sizes, body));
+    } else {
+        static_cast<void>(cc::mint_central_barrier<cc::Spin, kMostThreads>(sizes, body));
+    }
+}
+
+// One row of a barrier of the form Kind: count threads, and the samples of
 // slot 0.
-template <class Barrier>
+template <Form Kind>
 [[nodiscard]] Samples run_form(ThreadCount count, bench::Spread const& spread) noexcept {
     ::fixy::FixedList<std::uint32_t, kMostThreads> const sizes = groups_of(count);
-    auto boxed = ::fixy::mint_box<Barrier>(eff::testing::test().alloc, sizes.view());
     Samples samples{};
-    boxed = ::fixy::with_mut(std::move(boxed), [count, &spread, &samples](Barrier& barrier) noexcept {
-        auto const worker = [&barrier, spread](::fixy::thread::BesideIndex index) noexcept {
-            std::uint32_t const slot = index.raw() + 1;
-            bench::pin_calling_thread_to(spread.of_slot(bench::ThreadSlot{slot}).expect("a slot of the row"))
+    RowCtx const ctx{eff::testing::bg()};
+    with_barrier<Kind>(sizes.view(), [&ctx, &spread, &samples](auto& /*barrier*/, auto seats) noexcept {
+        auto worker = [spread](::fixy::thread::BesideIndex, auto seat, auto const& own_ctx) noexcept {
+            bench::ThreadSlot const slot{seat.slot().raw()};
+            bench::pin_calling_thread_to(spread.of_slot(slot).expect("a slot of the row"))
                 .expect("the pin of a thread to the CPU of its slot");
-            auto seat = barrier.claim_seat(cc::BarrierSlot{slot}).expect("each slot has one seat");
-            RowCtx const ctx{eff::testing::bg()};
             for (std::size_t episode = 0; episode < kEpisodes; ++episode)
-                seat.arrive_and_wait(ctx);
-            std::move(seat).arrive_and_end(ctx);
+                seat.arrive_and_wait(own_ctx);
+            return std::move(seat).arrive_and_end(own_ctx);
         };
-        auto const main_slot = [&barrier, &samples]() noexcept {
-            auto seat = barrier.claim_seat(cc::BarrierSlot{0}).expect("slot 0 has one seat");
-            RowCtx const ctx{eff::testing::bg()};
+        // Each seat but the first one goes to a thread, in a list of its own, and the
+        // main thread takes the seat of slot 0.  A seat counts as a loan of the list
+        // that it left, so that list stays in place until the threads ended.
+        decltype(seats) thread_seats{};
+        while (seats.size() > 1) {
+            static_cast<void>(thread_seats.append(seats.take_last().expect("the list holds a seat for each thread"))
+                                  .expect("the threads have fewer seats than the row"));
+        }
+        auto main_slot = [&ctx, &samples, seat = seats.take_last().expect("slot 0 has one seat")]() mutable noexcept {
             std::uint64_t before = bench::detail::read_monotonic_ns();
             for (std::size_t episode = 0; episode < kEpisodes; ++episode) {
                 seat.arrive_and_wait(ctx);
@@ -110,13 +123,13 @@ template <class Barrier>
                 before = after;
             }
             // The last episode ends the seat of each slot, and it gives no sample.
-            std::move(seat).arrive_and_end(ctx);
+            static_cast<void>(std::move(seat).arrive_and_end(ctx));
         };
-        ::fixy::thread::run_beside_each(RowCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
-                                        ::fixy::thread::BesideCount<kMostThreads>::check(count.raw() - 1)
-                                            .expect("a row has at most kMostThreads threads"),
-                                        worker, main_slot)
-            .expect("the bench starts the threads of the row");
+        ::fixy::thread::run_beside_rights(ctx, ::fixy::thread::ThreadOptions{}, std::move(thread_seats), worker,
+                                          std::move(main_slot))
+            .match([](::fixy::Unit) noexcept {},
+                   [](auto /*refusal*/) noexcept { ::fixy::fatal("the bench starts the threads of the row"); });
+        std::move(seats).expect_empty("each seat of the row left the list");
     });
     return samples;
 }
@@ -182,8 +195,8 @@ int main() {
     ::fixy::FixedList<ThreadCount, kMostRows> const counts = counts_of(::fixy::os::args(), spread);
     RowReports reports{};
     for (ThreadCount const count : counts) {
-        keep_row(reports, count, Form::tree, run_form<Tree>(count, spread));
-        keep_row(reports, count, Form::central, run_form<Central>(count, spread));
+        keep_row(reports, count, Form::tree, run_form<Form::tree>(count, spread));
+        keep_row(reports, count, Form::central, run_form<Form::central>(count, spread));
     }
     bench::emit_reports_json(reports.view(), bench::env_json());
     return 0;

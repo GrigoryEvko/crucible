@@ -407,7 +407,9 @@ static_assert(holds_text(check_closure(^^ReadsLimit, loop_policy, "loop"), "Give
 static_assert(holds_text(check_closure(^^ReadsCallable, loop_policy, "loop"), "The first part that refuses it: "));
 
 // The text of a type of about 900 letters nearly fills the message.  It ends with three
-// dots, so the cause, the fix and the part that refuses stay in the message.
+// dots, so the cause, the fix and the part that refuses stay in the message.  GCC also writes
+// the extent of a View when an earlier use in the unit names it, and the text then has about
+// 1200 letters.
 template <class First, class Second>
 struct TwoNames final {
     First first;
@@ -423,7 +425,7 @@ consteval std::size_t count_letters_of_the_long_type() {
                std::meta::display_string_of(std::meta::type_of(^^HoldsALongType::values)))
         .size;
 }
-static_assert(count_letters_of_the_long_type() > 850 && count_letters_of_the_long_type() < 1000);
+static_assert(count_letters_of_the_long_type() > 850 && count_letters_of_the_long_type() < 1250);
 static_assert(holds_text(check_closure(^^HoldsALongType, loop_policy, "loop"),
                          "...).  The value can refer to a run that a second body of this door writes"));
 static_assert(holds_text(check_closure(^^HoldsALongType, loop_policy, "loop"), "Give the run to the door in reads()"));

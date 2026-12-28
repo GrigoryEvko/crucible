@@ -46,6 +46,7 @@
 #include <fixy/concurrent/Barrier.h>
 #include <fixy/concurrent/CountLatch.h>
 #include <fixy/concurrent/Phaser.h>
+#include <fixy/os/Process.h>
 #include <fixy/os/ThreadTasks.h>
 
 #include <foundation/Platform.h>
@@ -125,13 +126,26 @@ template <class... Size>
     return out;
 }
 
-// Starts one thread for each index below the count, and each runs the body.
-template <class Body>
-void run_threads(std::uint32_t count, Body&& body) noexcept {
-    ::fixy::thread::run_beside_each(StarterCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
-                                    Count::check(count).expect("the count is at most kMaxThreads"),
-                                    static_cast<Body&&>(body), []() noexcept {})
-        .expect("the door starts the threads");
+// The continuation of a run whose calling thread only joins the threads.  It gives a
+// value, as each continuation of run_rights does.
+constexpr auto kOnlyJoins = []() noexcept { return true; };
+
+// Gives each right of the list to a thread that runs the body.  Beside them, the
+// calling thread starts the threads of the plant, none or one, and then runs the
+// continuation, which gives a value.  Gives that value.
+template <class Rights, class Body, class Planted, class Continuation>
+auto run_rights(WorkerCtx const& ctx, Rights&& rights, std::uint32_t planted_count, Body body, Planted planted,
+                Continuation continuation) noexcept {
+    auto beside = [&ctx, planted_count, planted, continuation]() noexcept {
+        return ::fixy::thread::run_beside_each(ctx, ::fixy::thread::ThreadOptions{},
+                                               Count::check(planted_count).expect("one plant or none"), planted,
+                                               continuation)
+            .expect("the door starts the planted thread");
+    };
+    using Value = decltype(beside());
+    return ::fixy::thread::run_beside_rights(ctx, ::fixy::thread::ThreadOptions{}, std::move(rights), body, beside)
+        .match([](Value value) noexcept { return value; },
+               [](auto /*refusal*/) noexcept -> Value { ::fixy::fatal("the door starts a thread for each right"); });
 }
 
 // A word of the Philox stream of a seed at a position.
@@ -142,66 +156,117 @@ void run_threads(std::uint32_t count, Body&& body) noexcept {
 
 // ── Tree barrier and central barrier ─────────────────────────────────────
 
+// The form of a barrier.
+enum class Form : std::uint8_t {
+    tree,
+    central,
+};
+
+// Runs the body in the scope of a barrier of the form.
+template <Form Kind, class Policy, class Body>
+void with_barrier(Sizes const& shape, Body const& body) noexcept {
+    if constexpr (Kind == Form::tree) {
+        static_cast<void>(c::mint_tree_barrier<Policy, kMaxThreads>(shape.view(), body));
+    } else {
+        static_cast<void>(c::mint_central_barrier<Policy, kMaxThreads>(shape.view(), body));
+    }
+}
+
 // Each participant adds one to the count before the first episode of a
 // round, and each reads the full count after it.  The second episode keeps
 // the adds of the next round after each read of this one.  The last round has
 // one episode, which ends the seat and waits as each other one does.  Gives
-// true when a read saw a count other than the full one.  Form is TreeBarrier or
-// CentralBarrier.
-template <template <class, std::size_t> class Form, class Policy>
+// true when a read saw a count other than the full one.
+template <Form Kind, class Policy>
 [[nodiscard]] bool run_barrier(Sizes const& shape, Plant plant) noexcept {
-    using Barrier = Form<Policy, kMaxThreads>;
-    Sizes const seats = shape_for(shape, plant);
-    auto boxed = ::fixy::mint_box<Barrier>(eff::testing::test().alloc, seats.view());
+    Sizes const slots = shape_for(shape, plant);
+    std::uint32_t const threads = shape.total;
+    std::uint32_t const slot_count = slots.total;
     Atomic<std::uint32_t> count{0};
     Atomic<bool> has_failed{false};
-    std::uint32_t const threads = shape.total;
-    std::uint32_t const seat_count = seats.total;
-    boxed = ::fixy::with_mut(std::move(boxed), [&count, &has_failed, threads, seat_count](Barrier& barrier) noexcept {
-        CRUCIBLE_TEST_ASSERT(kTest, barrier.participants() == seat_count);
-        auto body = [&barrier, &count, &has_failed, threads, seat_count](::fixy::thread::BesideIndex index) noexcept {
-            if (index.raw() == seat_count) {
-                // The planted participant: it adds and passes each episode
-                // with no wait.
-                for (std::uint32_t round = 1; round <= kRounds + 1; ++round)
-                    static_cast<void>(count.fetch_add_acq_rel(1));
-                return;
-            }
-            auto seat = barrier.claim_seat(c::BarrierSlot{index.raw()}).expect("each slot has one seat");
-            WorkerCtx const ctx{eff::testing::bg()};
+    WorkerCtx const ctx{eff::testing::bg()};
+    with_barrier<Kind, Policy>(slots, [&count, &has_failed, &ctx, threads, slot_count](auto& barrier,
+                                                                                       auto seats) noexcept {
+        CRUCIBLE_TEST_ASSERT(kTest, barrier.participants() == slot_count && seats.size() == slot_count);
+        auto participant = [&count, &has_failed, threads](::fixy::thread::BesideIndex index, auto seat,
+                                                          auto const& own_ctx) noexcept {
+            CRUCIBLE_TEST_ASSERT(kTest, seat.slot().raw() == index.raw());
             for (std::uint32_t round = 1; round <= kRounds; ++round) {
                 static_cast<void>(count.fetch_add_acq_rel(1));
-                seat.arrive_and_wait(ctx);
+                seat.arrive_and_wait(own_ctx);
                 if (count.load_acquire() != round * threads) has_failed.store_release(true);
-                seat.arrive_and_wait(ctx);
+                seat.arrive_and_wait(own_ctx);
             }
             if (seat.episodes() != 2 * kRounds) has_failed.store_release(true);
             static_cast<void>(count.fetch_add_acq_rel(1));
-            std::move(seat).arrive_and_end(ctx);
+            auto ended = std::move(seat).arrive_and_end(own_ctx);
             if (count.load_acquire() != (kRounds + 1) * threads) has_failed.store_release(true);
+            return ended;
         };
-        run_threads(threads, std::move(body));
-        barrier.claim_seat(c::BarrierSlot{0}).expect_none("slot 0 gave its one seat");
-        barrier.claim_seat(c::BarrierSlot{seat_count}).expect_none("a slot past the participants has no seat");
+        // The planted participant adds and passes each episode with no wait.
+        auto planted = [&count](::fixy::thread::BesideIndex) noexcept {
+            for (std::uint32_t round = 1; round <= kRounds + 1; ++round)
+                static_cast<void>(count.fetch_add_acq_rel(1));
+        };
+        static_cast<void>(run_rights(ctx, std::move(seats), threads - slot_count, participant, planted, kOnlyJoins));
     });
     CRUCIBLE_TEST_ASSERT(kTest, count.load_acquire() == (kRounds + 1) * threads);
     return has_failed.load_acquire();
 }
 
 // One participant passes each episode alone.
-template <template <class, std::size_t> class Form>
+template <Form Kind>
 void walk_barrier_alone() noexcept {
-    using Barrier = Form<c::Spin, 4>;
-    Sizes const shape = sizes_of(1U);
-    auto boxed = ::fixy::mint_box<Barrier>(eff::testing::test().alloc, shape.view());
-    boxed = ::fixy::with_mut(std::move(boxed), [](Barrier& barrier) noexcept {
-        auto seat = barrier.claim_seat(c::BarrierSlot{0}).expect("the one slot has a seat");
-        WorkerCtx const ctx{eff::testing::bg()};
+    WorkerCtx const ctx{eff::testing::bg()};
+    with_barrier<Kind, c::Spin>(sizes_of(1U), [&ctx](auto& /*barrier*/, auto seats) noexcept {
+        auto seat = seats.take_last().expect("the one slot has a seat");
         for (std::uint32_t round = 0; round < 5; ++round)
             seat.arrive_and_wait(ctx);
         CRUCIBLE_TEST_ASSERT(kTest, seat.episodes() == 5);
-        std::move(seat).arrive_and_end(ctx);
+        static_cast<void>(std::move(seat).arrive_and_end(ctx));
+        std::move(seats).expect_empty("the barrier has one slot");
     });
+}
+
+// The exit code of the child of a mixed episode, when its two calls returned.
+constexpr std::uint8_t kBothReturned = 9;
+
+// One participant ends its seat in the episode in which the other one arrives and
+// waits.  Each of the two calls is an arrival of that episode and waits for it, so
+// both return.  The other seat then has no episode to end in, so a child process
+// runs the two and ends when both calls returned.
+template <Form Kind, class Policy>
+void end_a_seat_beside_a_wait(std::uint32_t ending_slot) noexcept {
+    auto run_two = [ending_slot]() noexcept {
+        WorkerCtx const ctx{eff::testing::bg()};
+        Atomic<bool> has_ended{false};
+        with_barrier<Kind, Policy>(
+            sizes_of(2U), [&ctx, &has_ended, ending_slot](auto& /*barrier*/, auto seats) noexcept {
+                auto participant = [&has_ended, ending_slot](::fixy::thread::BesideIndex index, auto seat,
+                                                             auto const& own_ctx) noexcept {
+                    seat.arrive_and_wait(own_ctx);
+                    if (index.raw() == ending_slot) {
+                        auto ended = std::move(seat).arrive_and_end(own_ctx);
+                        has_ended.store_release(true);
+                        // The thread runs until the process ends.  ThreadSanitizer
+                        // reports a thread that ended with no join.
+                        while (has_ended.load_acquire())
+                            CRUCIBLE_SPIN_PAUSE;
+                        return ended;
+                    }
+                    seat.arrive_and_wait(own_ctx);
+                    while (!has_ended.load_acquire())
+                        CRUCIBLE_SPIN_PAUSE;
+                    ::fixy::process::exit_now(kTest, kBothReturned);
+                };
+                static_cast<void>(run_rights(
+                    ctx, std::move(seats), 0, participant, [](::fixy::thread::BesideIndex) noexcept {}, kOnlyJoins));
+            });
+    };
+    ::fixy::process::Child child = ::fixy::process::spawn_child(kTest, run_two).expect("the test starts a child");
+    ::fixy::process::ChildReport const report =
+        ::fixy::process::wait(std::move(child)).expect("the test collects the child");
+    CRUCIBLE_TEST_ASSERT(kTest, report.is_exit_with(kBothReturned));
 }
 
 // ── Count latch ──────────────────────────────────────────────────────────
@@ -244,18 +309,8 @@ template <class Policy>
                 latch.wait(ctx);
                 return sum.load_acquire();
             };
-            auto join = [&ctx, writers, slot_count, planted_writer, read_sum]() noexcept {
-                return ::fixy::thread::run_beside_each(ctx, ::fixy::thread::ThreadOptions{},
-                                                       Count::check(writers - slot_count).expect("one plant or none"),
-                                                       planted_writer, read_sum)
-                    .expect("the door starts the planted writer");
-            };
-            std::uint32_t const seen = ::fixy::thread::run_beside_rights(ctx, ::fixy::thread::ThreadOptions{},
-                                                                         std::move(arrivals), writer, join)
-                                           .match([](std::uint32_t value) noexcept { return value; },
-                                                  [](auto /*refusal*/) noexcept -> std::uint32_t {
-                                                      ::fixy::fatal("the door starts a thread for each arrival");
-                                                  });
+            std::uint32_t const seen =
+                run_rights(ctx, std::move(arrivals), writers - slot_count, writer, planted_writer, read_sum);
             CRUCIBLE_TEST_ASSERT(kTest, latch.is_open());
             return seen != writers * (writers + 1) / 2;
         });
@@ -286,6 +341,15 @@ void walk_latch_alone(Sizes const& shape) noexcept {
 }
 
 // ── Phaser ───────────────────────────────────────────────────────────────
+
+// Starts one thread for each index below the count, and each runs the body.
+template <class Body>
+void run_threads(std::uint32_t count, Body&& body) noexcept {
+    ::fixy::thread::run_beside_each(StarterCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
+                                    Count::check(count).expect("the count is at most kMaxThreads"),
+                                    static_cast<Body&&>(body), []() noexcept {})
+        .expect("the door starts the threads");
+}
 
 // The parties of a phaser with no join and no leave pass each phase as the
 // participants of a barrier do.  Then each party leaves at a phase of its
@@ -379,6 +443,42 @@ void run_phaser_children(Sizes const& shape) noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, !has_failed.load_acquire());
 }
 
+// ── A right in a closure ─────────────────────────────────────────────────
+
+// Runs the body on a thread and the continuation on the calling thread.  Each of
+// the two can own a right.
+template <class Body, class Continuation>
+void run_two_sides(WorkerCtx const& ctx, Body body, Continuation continuation) noexcept {
+    ::fixy::thread::run_beside(ctx, ::fixy::thread::ThreadOptions{}, std::move(body), std::move(continuation))
+        .match([](::fixy::Unit) noexcept {},
+               [](auto /*refusal*/) noexcept { ::fixy::fatal("the door starts the one thread"); });
+}
+
+// A thread owns one seat of a barrier, and the calling thread owns the other one.
+// Each adds one to the count before the last episode and reads two after it.
+template <Form Kind>
+void end_two_seats_from_two_closures() noexcept {
+    WorkerCtx const ctx{eff::testing::bg()};
+    Atomic<std::uint32_t> count{0};
+    with_barrier<Kind, c::Spin>(sizes_of(2U), [&ctx, &count](auto& /*barrier*/, auto seats) noexcept {
+        auto beside = [&count,
+                       seat = seats.take_last().expect("slot 1 has a seat")](auto const& own_ctx) mutable noexcept {
+            seat.arrive_and_wait(own_ctx);
+            static_cast<void>(count.fetch_add_acq_rel(1));
+            static_cast<void>(std::move(seat).arrive_and_end(own_ctx));
+            CRUCIBLE_TEST_ASSERT(kTest, count.load_acquire() == 2);
+        };
+        auto calling = [&ctx, &count, seat = seats.take_last().expect("slot 0 has a seat")]() mutable noexcept {
+            seat.arrive_and_wait(ctx);
+            static_cast<void>(count.fetch_add_acq_rel(1));
+            static_cast<void>(std::move(seat).arrive_and_end(ctx));
+            CRUCIBLE_TEST_ASSERT(kTest, count.load_acquire() == 2);
+        };
+        run_two_sides(ctx, std::move(beside), std::move(calling));
+        std::move(seats).expect_empty("the barrier has two slots");
+    });
+}
+
 // The latch run of a plant, with the next seed until one sees the defect.
 // Gives the seed that saw it, or zero.
 template <class Policy>
@@ -398,21 +498,29 @@ int main() {
     Sizes const uneven = sizes_of(5U, 1U, 7U, 3U);
     Sizes const many_groups = sizes_of(2U, 2U, 2U, 2U, 2U, 2U, 2U, 2U, 2U, 2U, 2U, 2U);
 
-    walk_barrier_alone<c::TreeBarrier>();
-    walk_barrier_alone<c::CentralBarrier>();
+    // The children of these runs start before each other thread of the test.
+    for (std::uint32_t const ending_slot : ::fixy::FixedArray<std::uint32_t, 2>{0U, 1U}) {
+        end_a_seat_beside_a_wait<Form::tree, c::Spin>(ending_slot);
+        end_a_seat_beside_a_wait<Form::tree, ParkAtOnce>(ending_slot);
+        end_a_seat_beside_a_wait<Form::central, c::Spin>(ending_slot);
+        end_a_seat_beside_a_wait<Form::central, ParkAtOnce>(ending_slot);
+    }
+
+    walk_barrier_alone<Form::tree>();
+    walk_barrier_alone<Form::central>();
     // A Spin run takes at most 4 participants (spinners and cores), and the
     // larger shapes run under the policy that parks.
-    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::TreeBarrier, c::Spin>(spin_group, Plant::none));
-    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::TreeBarrier, c::Spin>(small_uneven, Plant::none));
-    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::TreeBarrier, ParkAtOnce>(one_group, Plant::none));
-    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::TreeBarrier, ParkAtOnce>(uneven, Plant::none));
-    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::TreeBarrier, ParkAtOnce>(many_groups, Plant::none));
+    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<Form::tree, c::Spin>(spin_group, Plant::none));
+    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<Form::tree, c::Spin>(small_uneven, Plant::none));
+    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<Form::tree, ParkAtOnce>(one_group, Plant::none));
+    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<Form::tree, ParkAtOnce>(uneven, Plant::none));
+    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<Form::tree, ParkAtOnce>(many_groups, Plant::none));
     // The central barrier spins with at most 4 participants, as the words of
     // the tree do, and parks with more (spinners on one word).
-    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::CentralBarrier, c::Spin>(spin_group, Plant::none));
-    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::CentralBarrier, ParkAtOnce>(one_group, Plant::none));
-    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::CentralBarrier, ParkAtOnce>(uneven, Plant::none));
-    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<c::CentralBarrier, ParkAtOnce>(many_groups, Plant::none));
+    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<Form::central, c::Spin>(spin_group, Plant::none));
+    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<Form::central, ParkAtOnce>(one_group, Plant::none));
+    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<Form::central, ParkAtOnce>(uneven, Plant::none));
+    CRUCIBLE_TEST_ASSERT(kTest, !run_barrier<Form::central, ParkAtOnce>(many_groups, Plant::none));
 
     walk_latch_alone<c::Spin>(small_uneven);
     walk_latch_alone<ParkAtOnce>(many_groups);
@@ -421,6 +529,9 @@ int main() {
         CRUCIBLE_TEST_ASSERT(kTest, !run_latch<ParkAtOnce>(uneven, Plant::none, seed));
         CRUCIBLE_TEST_ASSERT(kTest, !run_latch<ParkAtOnce>(many_groups, Plant::none, seed));
     }
+
+    end_two_seats_from_two_closures<Form::tree>();
+    end_two_seats_from_two_closures<Form::central>();
 
     walk_phaser_split();
     CRUCIBLE_TEST_ASSERT(kTest, !run_phaser<c::Spin>(small_uneven, Plant::none));
@@ -431,9 +542,9 @@ int main() {
     ::fixy::check::pass(kTest, "  the barrier, the latch and the phaser pass each stress run\n");
 
     // The planted defects (planted defects): each stress test sees its plant.
-    CRUCIBLE_TEST_ASSERT(kTest, run_barrier<c::TreeBarrier, c::Spin>(small_uneven, Plant::one_short));
-    CRUCIBLE_TEST_ASSERT(kTest, run_barrier<c::TreeBarrier, ParkAtOnce>(many_groups, Plant::one_short));
-    CRUCIBLE_TEST_ASSERT(kTest, run_barrier<c::CentralBarrier, ParkAtOnce>(uneven, Plant::one_short));
+    CRUCIBLE_TEST_ASSERT(kTest, run_barrier<Form::tree, c::Spin>(small_uneven, Plant::one_short));
+    CRUCIBLE_TEST_ASSERT(kTest, run_barrier<Form::tree, ParkAtOnce>(many_groups, Plant::one_short));
+    CRUCIBLE_TEST_ASSERT(kTest, run_barrier<Form::central, ParkAtOnce>(uneven, Plant::one_short));
     CRUCIBLE_TEST_ASSERT(kTest, run_phaser<c::Spin>(small_uneven, Plant::one_short));
     std::uint64_t const latch_seed = seed_that_sees_the_short_latch<c::Spin>(small_uneven);
     CRUCIBLE_TEST_ASSERT(kTest, latch_seed != 0);

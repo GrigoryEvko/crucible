@@ -7267,14 +7267,11 @@ fixy_neg_compile_test(neg_event_count_commit_wait_on_another_count
 fixy_neg_compile_test(neg_event_count_commit_wait_of_a_temporary_entry
   "use of deleted function .void fixy::concurrent::EventWait::commit_wait\\("
   "the sleep of a temporary entry skips the test of the condition between the entry and the sleep")
-# The entry of a waiter, a seat of a barrier and a seat of a phaser hold the
-# address of their owner, so a temporary owner gives none of them.
+# The entry of a waiter and a seat of a phaser hold the address of their owner,
+# so a temporary owner gives none of them.
 fixy_neg_compile_test(neg_event_count_prepare_wait_of_a_temporary
   "use of deleted function .void fixy::concurrent::EventCount::prepare_wait\\(\\) &&"
   "the entry of a temporary event count dangles")
-fixy_neg_compile_test(neg_barrier_claim_seat_of_a_temporary
-  "use of deleted function .void fixy::concurrent::TreeBarrier<Policy, MaxParticipants>::claim_seat\\("
-  "a seat of a temporary barrier dangles")
 fixy_neg_compile_test(neg_phaser_claim_seat_of_a_temporary
   "use of deleted function .void fixy::concurrent::Phaser<Policy, MaxParties>::claim_seat\\("
   "a seat of a temporary phaser dangles")
@@ -7287,24 +7284,38 @@ fixy_neg_compile_test(neg_count_latch_arrival_ends_in_its_option
 fixy_neg_compile_test(neg_count_latch_arrival_discarded
   "the code discards a temporary linear sum, so its payload can drop: .*temporary .foundation::core::Option<fixy::concurrent::CountLatch<fixy::concurrent::Spin, 2, .*>::Arrival>"
   "neg_count_latch_arrival_discarded\\.cpp:[0-9]+:[0-9]+: error")
-# The scope mint of a count latch: its body leaves no value of the scope and stores no borrow,
-# and its context can wait.
+# The three scope mints of fixy/concurrent/SlotScope.h: a body leaves no value of the scope and
+# stores no borrow, and the context of a latch can wait.
 fixy_neg_compile_test(neg_mint_count_latch_body_stores_the_latch
   "use of deleted function .void fixy::concurrent::mint_count_latch\\("
   "no capture of it can store a borrow outside the call")
 fixy_neg_compile_test(neg_mint_count_latch_result_holds_the_arrivals
   "use of deleted function .void fixy::concurrent::mint_count_latch\\("
-  "Its result holds no arrival and no borrow, because the latch ends with the call"
+  "Its result holds no right and no borrow, because the object ends with the call"
   "static assertion failed: brand: a member of this named class holds a scope brand"
   "static assertion failed: fixy::concurrent::CountLatch<fixy::concurrent::Spin, 2, .*>::Arrival::latch_")
 fixy_neg_compile_test(neg_mint_count_latch_ctx_cannot_park
   "no matching function for call to .mint_count_latch<fixy::concurrent::SpinThenPark<0>, 2>"
   "constraints not satisfied")
+fixy_neg_compile_test(neg_mint_tree_barrier_body_stores_the_barrier
+  "use of deleted function .void fixy::concurrent::mint_tree_barrier\\("
+  "no capture of it can store a borrow outside the call")
+fixy_neg_compile_test(neg_mint_tree_barrier_result_holds_the_seats
+  "use of deleted function .void fixy::concurrent::mint_tree_barrier\\("
+  "Its result holds no right and no borrow, because the object ends with the call")
+fixy_neg_compile_test(neg_mint_central_barrier_body_stores_the_barrier
+  "use of deleted function .void fixy::concurrent::mint_central_barrier\\("
+  "no capture of it can store a borrow outside the call")
+fixy_neg_compile_test(neg_mint_central_barrier_result_holds_the_seats
+  "use of deleted function .void fixy::concurrent::mint_central_barrier\\("
+  "Its result holds no right and no borrow, because the object ends with the call")
+# The ways to lose a seat: in its Option, in a discarded temporary, in an expression and at the end
+# of its thread.
 fixy_neg_compile_test(neg_tree_barrier_seat_ends_in_its_option
-  "a linear sum can end with a payload that no consumer took: main: forgotten .foundation::core::Option<fixy::concurrent::TreeBarrier<fixy::concurrent::Spin, 2>::Seat>"
+  "a linear sum can end with a payload that no consumer took: .*forgotten .foundation::core::Option<fixy::concurrent::BarrierSeat<fixy::concurrent::TreeBarrier<fixy::concurrent::Spin, 2, .*>"
   "neg_tree_barrier_seat_ends_in_its_option\\.cpp:[0-9]+:[0-9]+: error")
 fixy_neg_compile_test(neg_central_barrier_seat_ends_in_its_option
-  "a linear sum can end with a payload that no consumer took: main: forgotten .foundation::core::Option<fixy::concurrent::CentralBarrier<fixy::concurrent::Spin, 2>::Seat>"
+  "a linear sum can end with a payload that no consumer took: .*forgotten .foundation::core::Option<fixy::concurrent::BarrierSeat<fixy::concurrent::CentralBarrier<fixy::concurrent::Spin, 2, .*>"
   "neg_central_barrier_seat_ends_in_its_option\\.cpp:[0-9]+:[0-9]+: error")
 fixy_neg_compile_test(neg_phaser_seat_ends_in_its_option
   "a linear sum can end with a payload that no consumer took: main: forgotten .foundation::core::Option<fixy::concurrent::Phaser<fixy::concurrent::Spin, 2>::Seat>"
@@ -7313,11 +7324,14 @@ fixy_neg_compile_test(neg_phaser_claimed_seat_discarded
   "the code discards a temporary linear sum, so its payload can drop: main: temporary .foundation::core::Option<fixy::concurrent::Phaser<fixy::concurrent::Spin, 2>::Seat>"
   "neg_phaser_claimed_seat_discarded\\.cpp:[0-9]+:[0-9]+: error")
 fixy_neg_compile_test(neg_tree_barrier_seat_with_no_name_arrives
-  "use of deleted function .void fixy::concurrent::TreeBarrier<Policy, MaxParticipants>::Seat::arrive_and_wait\\("
+  "use of deleted function .void fixy::concurrent::BarrierSeat<Barrier>::arrive_and_wait\\(.*Barrier = fixy::concurrent::TreeBarrier<"
   "this seat ends with the expression, so its slot arrives in one episode and in no other")
 fixy_neg_compile_test(neg_central_barrier_seat_with_no_name_arrives
-  "use of deleted function .void fixy::concurrent::CentralBarrier<Policy, MaxParticipants>::Seat::arrive_and_wait\\("
+  "use of deleted function .void fixy::concurrent::BarrierSeat<Barrier>::arrive_and_wait\\(.*Barrier = fixy::concurrent::CentralBarrier<"
   "this seat ends with the expression, so its slot arrives in one episode and in no other")
+fixy_neg_compile_test(neg_tree_barrier_thread_keeps_its_seat
+  "use of deleted function .void fixy::thread::run_beside_rights\\("
+  "the body gives back no proof that its right ended at its consumer, so a thread can end with no arrival")
 fixy_neg_compile_test(neg_phaser_seat_with_no_name_arrives
   "use of deleted function .void fixy::concurrent::Phaser<Policy, MaxParties>::Seat::arrive_and_wait\\("
   "this seat ends with the expression, and the phaser still counts its party")

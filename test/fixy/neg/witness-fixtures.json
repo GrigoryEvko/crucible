@@ -392,6 +392,11 @@
       "constructor": "(?<!~)\\bAsymmetricFence\\("
     },
     {
+      "name": "neg_witness_concurrent_barrierseat_direct_construction",
+      "reason": "no matching function for call",
+      "constructor": "(?<!~)\\bBarrierSeat\\("
+    },
+    {
       "name": "neg_witness_concurrent_carriercellkey_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bCarrierCellKey\\("
@@ -412,9 +417,9 @@
       "constructor": "(?<!~)\\bProducerLease\\("
     },
     {
-      "name": "neg_witness_concurrent_centralbarrier_seat_direct_construction",
-      "reason": "is private within this context",
-      "constructor": "(?<!~)\\bSeat\\("
+      "name": "neg_witness_concurrent_centralbarrier_direct_construction",
+      "reason": "no matching function for call",
+      "constructor": "(?<!~)\\bCentralBarrier\\("
     },
     {
       "name": "neg_witness_concurrent_channelframekey_direct_construction",
@@ -762,9 +767,9 @@
       "constructor": "(?<!~)\\bTicket\\("
     },
     {
-      "name": "neg_witness_concurrent_treebarrier_seat_direct_construction",
-      "reason": "is private within this context",
-      "constructor": "(?<!~)\\bSeat\\("
+      "name": "neg_witness_concurrent_treebarrier_direct_construction",
+      "reason": "no matching function for call",
+      "constructor": "(?<!~)\\bTreeBarrier\\("
     },
     {
       "name": "neg_witness_concurrent_turnwire_position_direct_construction",
@@ -3391,11 +3396,15 @@
       "header": "fixy/concurrent/EventCount.h"
     },
     {
-      "type": "fixy::concurrent::TreeBarrier<fixy::concurrent::Spin, 4>::Seat",
+      "type": "fixy::concurrent::TreeBarrier<fixy::concurrent::Spin, 4, forge::brand>",
       "header": "fixy/concurrent/Barrier.h"
     },
     {
-      "type": "fixy::concurrent::CentralBarrier<fixy::concurrent::Spin, 4>::Seat",
+      "type": "fixy::concurrent::CentralBarrier<fixy::concurrent::Spin, 4, forge::brand>",
+      "header": "fixy/concurrent/Barrier.h"
+    },
+    {
+      "type": "fixy::concurrent::BarrierSeat<fixy::concurrent::TreeBarrier<fixy::concurrent::Spin, 4, forge::brand>>",
       "header": "fixy/concurrent/Barrier.h"
     },
     {

@@ -7,10 +7,13 @@
 //   CentralBarrier  one counter that each participant adds to, and one
 //                   release word that the last arrival writes
 //
-//   TreeBarrier<Policy, MaxParticipants> barrier{group_sizes};
-//   auto seat = barrier.claim_seat(slot);   // an Option, one seat for each slot
-//   seat.arrive_and_wait(ctx);              // on the thread of the slot
-//   std::move(seat).arrive_and_end(ctx);    // in the last episode of the group
+//   auto work = [&](BesideIndex index, auto seat, auto const& own_ctx) noexcept {
+//       seat.arrive_and_wait(own_ctx);                     // the end of one episode
+//       return std::move(seat).arrive_and_end(own_ctx);    // the last episode of the group
+//   };
+//   mint_tree_barrier<Policy, MaxParticipants>(group_sizes, [&](auto& barrier, auto seats) noexcept {
+//       run_beside_rights(ctx, options, std::move(seats), work, []() noexcept {}).match(...);
+//   });
 //
 // Choice of a form
 //   Pick the form by the count of the participants.  bench_barrier of a
@@ -84,35 +87,36 @@
 //   its arrival happen before the reads of each participant after its wait.
 //
 // Seats
-//   A seat is the right of one participant to arrive at its slot.  The
-//   barrier gives each slot one seat for its life (claim_seat), and a second
-//   claim of a slot gives no seat.  A seat moves to the thread of its slot,
-//   and no two threads hold one slot.  A seat binds its barrier, so the move
-//   of a seat leaves the source empty (foundation/ChannelBinding.h).  A
-//   participant that never arrives holds each other participant in its wait:
-//   the barrier is for a fixed group.  A group whose members change between
-//   phases takes the phaser of fixy/concurrent/Phaser.h.
+//   A seat is the right of one participant to arrive at its slot.
+//   mint_tree_barrier and mint_central_barrier give their body the barrier and
+//   one seat for each slot (the scope of fixy/concurrent/SlotScope.h).  A seat
+//   moves to the thread of its slot, and no two threads hold one slot.  A seat
+//   binds its barrier, so the move of a seat leaves the source empty
+//   (foundation/ChannelBinding.h).  A participant that never arrives holds each
+//   other participant in its wait: the barrier is for a fixed group.  A group
+//   whose members change between phases takes the phaser of
+//   fixy/concurrent/Phaser.h.
 //
 // End of a seat
-//   A seat is linear and owes a consume (foundation/Linear.h).  Its one consumer
-//   is arrive_and_end, which arrives in the last episode, waits for it and ends
-//   the seat.  The compiler refuses the drop door, a seat that ends inside its
-//   Option and a seat with no name that arrives one time.  The rule must-consume
-//   counts a named seat that a path leaves live, and a seat with no name that the
-//   code discards.  Nothing sees a seat that ends in a holder whose own && member
-//   returns early, in a member function with an explicit object parameter by
-//   value, in a foundation::Locked or in a class with scope_end_door.  No type
-//   sees a seat that ends an episode too early, or a slot that nobody claims.
+//   arrive_and_end is the one consumer of a seat (the end of a right of
+//   fixy/concurrent/SlotScope.h).  It arrives in the last episode, waits for it,
+//   ends the seat and gives its EndProof.  A seat with no name that arrives one
+//   time does not compile.  No type sees a seat that ends an episode too early.
 //
 //   Each participant ends its seat in the same episode.  So a loop that learns
 //   only after an episode that it must stop goes through one episode more, and
 //   each participant ends its seat in that one.
 //
 // Life of a barrier
-//   A participant stores a release word and then notifies the waiters of it.  So
-//   a waiter can return before that notify.  The barrier must live until each
-//   participant returned from its last call, such as until the join of their
-//   threads.
+//   Each participant can touch the barrier last.  A waiter reads a release word
+//   until its call returns, and the participant that stores this word notifies
+//   the waiters after the store.  So no step of an episode is its last touch.
+//
+//   The barrier lives in the frame of its mint until the body returns.
+//   run_beside_rights joins each thread that holds a seat before the body
+//   returns, so each participant returned from its last call by then.  The mint
+//   waits for no participant.  So a body gives no seat to a thread that it does
+//   not join, such as a thread of a foreign library.
 //
 // Cost
 //   An episode moves each arrival line one time to its parent and each
@@ -131,17 +135,24 @@
 //   only give the count of the participants.
 
 #include <fixy/concurrent/EventCount.h>
+#include <fixy/concurrent/SlotScope.h>
 #include <fixy/os/Futex.h>
 
+#include <foundation/Brand.h>
+#include <foundation/ByteSeal.h>
 #include <foundation/ChannelBinding.h>
+#include <foundation/EndProof.h>
 #include <foundation/Linear.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
+#include <foundation/algebra/Graded.h>
 #include <foundation/core/Atomic.h>
-#include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Id.h>
+#include <foundation/core/List.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/ScopeMint.h>
 #include <foundation/effects/Ctx.h>
 
 #include <cstddef>
@@ -182,11 +193,9 @@ inline constexpr std::uint32_t no_parent = 0xffffffffU;
 // The arrival line of one slot: the word of each child (the arrival tree).
 struct alignas(64) ArrivalLine {
     ::foundation::core::Atomic<std::uint32_t> words[child_words]{};
-    // The claim of the seat of the slot (the seats).
-    ::foundation::core::Atomic<std::uint32_t> is_claimed{0};
     // The bytes to the end of the line, named and const, so each part of the
     // line is Synchronized or const (foundation/Transfer.h).
-    const unsigned char pad_after_claim[64 - (child_words + 1) * 4]{};
+    const unsigned char pad_after_words[64 - child_words * 4]{};
 };
 
 // The release word of a group or of the root, on a line of its own.
@@ -292,113 +301,119 @@ private:
 
 }  // namespace detail::barrier
 
-template <class Policy, std::size_t MaxParticipants>
+// The seat of one participant of a barrier of the class Barrier (the seats): its
+// slot, the count of its episodes and the binding of its barrier.  Only the barrier
+// makes the binding key of the constructor, so a seat is a proof of its barrier
+// (foundation/Transfer.h).  The class names its barrier as its argument, and the
+// barrier names the brand of the scope.  So a closure can hold a seat, such as the
+// body of a thread or the continuation of the calling thread.
+template <class Barrier>
+class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
+                   [[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]]
+    BarrierSeat final {
+    ::foundation::ChannelBinding<Barrier> barrier_;
+    BarrierSlot slot_{std::uint32_t{0}};
+    std::uint32_t episode_ = 0;
+
+    // The key of the door through which only a seat arrives.
+    using key_ = ::foundation::algebra::grade_key<BarrierSeat>;
+
+public:
+    [[nodiscard]] constexpr BarrierSeat(Barrier& barrier, ::foundation::BindingKey<Barrier> key,
+                                        BarrierSlot slot) noexcept
+        : barrier_{barrier, key}, slot_{slot} {}
+    BarrierSeat(BarrierSeat const&) = delete("a seat is the one right of its slot to arrive");
+    BarrierSeat& operator=(BarrierSeat const&) = delete("a seat is the one right of its slot to arrive");
+    [[nodiscard]] constexpr BarrierSeat(BarrierSeat&&) noexcept = default;
+    BarrierSeat& operator=(BarrierSeat&&) = delete("a seat binds one barrier for its life");
+    ~BarrierSeat() = default;
+
+    [[nodiscard]] constexpr BarrierSlot slot() const noexcept { return slot_; }
+
+    // The episodes that this seat finished.
+    [[nodiscard]] constexpr std::uint32_t episodes() const noexcept { return episode_; }
+
+    // Arrives at the barrier and waits until each participant arrived in this
+    // episode (the waits and order).  Complexity: that of pass_episode of the
+    // barrier.
+    template <class Ctx>
+        requires CtxFitsBarrier<Ctx, typename Barrier::policy_type>
+    void arrive_and_wait(Ctx const& ctx) & noexcept {
+        ++episode_;
+        barrier_->pass_episode(key_{}, ctx, slot_, episode_);
+    }
+    template <class Ctx>
+    void arrive_and_wait(Ctx const& ctx) && = delete("this seat ends with the expression, so its slot arrives in one "
+                                                     "episode and in no other.  Give the seat a name, or end it with "
+                                                     "arrive_and_end in the last episode");
+
+    // Arrives in the last episode of the group, waits until each participant
+    // arrived in it, and ends the seat (the end of a seat).  The proof says so.
+    // Complexity: that of arrive_and_wait.
+    template <class Ctx>
+        requires CtxFitsBarrier<Ctx, typename Barrier::policy_type>
+    auto arrive_and_end(Ctx const& ctx) && noexcept -> ::foundation::EndProof<BarrierSeat> {
+        barrier_->pass_episode(key_{}, ctx, slot_, episode_ + 1);
+        barrier_.unbind();
+        return {};
+    }
+};
+
+namespace detail::barrier {
+
+// The seat of each slot of a barrier below the count of its participants, in the
+// order of the slots.  Complexity: linear in the participants.
+template <class Barrier>
+[[nodiscard]] typename Barrier::Rights seat_each_slot(Barrier& barrier, ::foundation::BindingKey<Barrier> key,
+                                                      std::uint32_t participants) noexcept {
+    typename Barrier::Rights seats{};
+    for (std::uint32_t slot = 0; slot < participants; ++slot) {
+        static_cast<void>(seats.append(BarrierSeat<Barrier>{barrier, key, BarrierSlot{slot}})
+                              .expect("a barrier has at most MaxParticipants slots"));
+    }
+    return seats;
+}
+
+}  // namespace detail::barrier
+
+template <class Policy, std::size_t MaxParticipants, ::foundation::brand::IsBrand Brand>
     requires WaitPolicy<Policy> && (MaxParticipants > 0) && (MaxParticipants <= 4096)
 class[[= ::foundation::transfer::synchronized{}]] TreeBarrier
-    : public ::foundation::Pinned<TreeBarrier<Policy, MaxParticipants>> {
+    : public ::foundation::Pinned<TreeBarrier<Policy, MaxParticipants, Brand>> {
 public:
     using policy_type = Policy;
+    using brand_type = Brand;
     static constexpr std::size_t max_participants = MaxParticipants;
 
-    // The seat of one participant (the seats): its slot, the count of its
-    // episodes and the binding of its barrier.  Only the barrier builds a
-    // seat, so a seat is a proof of its barrier (foundation/Transfer.h).
-    class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
-                       [[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]] Seat final {
-        ::foundation::ChannelBinding<TreeBarrier> barrier_;
-        BarrierSlot slot_{std::uint32_t{0}};
-        std::uint32_t episode_ = 0;
-
-        constexpr Seat(TreeBarrier& barrier, BarrierSlot slot) noexcept
-            : barrier_{barrier, ::foundation::BindingKey<TreeBarrier>{}}, slot_{slot} {}
-        friend class TreeBarrier;
-
-    public:
-        Seat(Seat const&) = delete("a seat is the one right of its slot to arrive");
-        Seat& operator=(Seat const&) = delete("a seat is the one right of its slot to arrive");
-        [[nodiscard]] constexpr Seat(Seat&&) noexcept = default;
-        Seat& operator=(Seat&&) = delete("a seat binds one barrier for its life");
-        ~Seat() = default;
-
-        [[nodiscard]] constexpr BarrierSlot slot() const noexcept { return slot_; }
-
-        // The episodes that this seat finished.
-        [[nodiscard]] constexpr std::uint32_t episodes() const noexcept { return episode_; }
-
-        // Arrives at the barrier and waits until each participant arrived in
-        // this episode (the waits and order).  Complexity: the children of the
-        // slot, at most 8 words, and the waits of the tree.
-        template <class Ctx>
-            requires CtxFitsBarrier<Ctx, Policy>
-        void arrive_and_wait(Ctx const& ctx) & noexcept {
-            ++episode_;
-            barrier_->arrive_and_wait_(ctx, slot_, episode_);
-        }
-        template <class Ctx>
-        void arrive_and_wait(Ctx const& ctx) && = delete("this seat ends with the expression, so its slot arrives in "
-                                                         "one episode and in no other.  Give the seat a name, or end "
-                                                         "it with arrive_and_end in the last episode");
-
-        // Arrives in the last episode of the group, waits until each
-        // participant arrived in it, and ends the seat (the end of a seat).
-        // Complexity: that of arrive_and_wait.
-        template <class Ctx>
-            requires CtxFitsBarrier<Ctx, Policy>
-        void arrive_and_end(Ctx const& ctx) && noexcept {
-            barrier_->arrive_and_wait_(ctx, slot_, episode_ + 1);
-            barrier_.unbind();
-        }
-    };
-
-    // A barrier of groups of the sizes that group_sizes gives (the shape).
-    // Each size is above zero, and the sizes sum to at most MaxParticipants.
-    // Complexity: linear in the participants.
-    explicit TreeBarrier(::foundation::core::View<std::uint32_t const> group_sizes) noexcept : shape_{group_sizes} {}
+    // The seat of one participant, and the seats of the slots of a barrier in the
+    // order of the slots (the seats).
+    using Seat = BarrierSeat<TreeBarrier>;
+    using Rights = ::foundation::core::FixedList<Seat, MaxParticipants>;
 
     // The participants and the groups of the shape.
     [[nodiscard]] constexpr std::uint32_t participants() const noexcept { return shape_.participants(); }
     [[nodiscard]] constexpr std::uint32_t groups() const noexcept { return shape_.groups(); }
 
-    // The seat of the slot, or no seat when the slot is past the participants
-    // or a seat of it was claimed before (the seats).  A claim door: one
-    // exchange of the claim word of the slot makes the seat, and only the
-    // thread of the seat arrives at its slot after it.
-    [[nodiscard]] ::foundation::core::Option<Seat> claim_seat(BarrierSlot slot) & noexcept {
-        if (slot.raw() >= shape_.participants()) return ::foundation::core::none;
-        if (arrival_[slot.raw()].is_claimed.exchange_acq_rel(1) != 0) return ::foundation::core::none;
-        return ::foundation::core::Option<Seat>::some(Seat{*this, slot});
-    }
-    // A seat binds its barrier, so a barrier that is a temporary gives no
-    // seat: it ends at the end of the full expression, before an arrival.
-    void claim_seat(BarrierSlot slot) && = delete("a seat of a temporary barrier dangles at the end of the full "
-                                                  "expression");
+    // A barrier of groups of the sizes that group_sizes gives (the shape).
+    // Only the scope of the barrier calls it.  Each size is above zero, and the
+    // sizes sum to at most MaxParticipants.  Complexity: linear in the
+    // participants.
+    TreeBarrier(detail::slot_scope::ScopeKey const& /*key*/,
+                ::foundation::core::View<std::uint32_t const> group_sizes) noexcept
+        : shape_{group_sizes} {}
 
-private:
-    // True when each child of the slot arrived in the episode.
-    [[nodiscard]] bool have_children_arrived_(std::uint32_t slot, std::uint32_t mask,
-                                              std::uint32_t episode) const noexcept {
-        detail::barrier::ArrivalLine const& line = arrival_[slot];
-        for (std::uint32_t word = 0; word < detail::barrier::child_words; ++word) {
-            if ((mask & (1U << word)) == 0) continue;
-            if (!detail::barrier::has_reached(line.words[word].load_acquire(), episode)) return false;
-        }
-        return true;
+    // The seat of each slot.  The scope calls it one time for a barrier.
+    // Complexity: linear in the participants.
+    [[nodiscard]] Rights rights_of_each_slot(detail::slot_scope::ScopeKey const& /*key*/) noexcept {
+        return detail::barrier::seat_each_slot(*this, ::foundation::BindingKey<TreeBarrier>{}, shape_.participants());
     }
 
-    // Wakes each waiter of the event count, when a waiter can park.
+    // The arrival and the wait of one seat in an episode (the arrival tree and the
+    // release).  Only a seat calls it.  Complexity: the children of the slot, at
+    // most 8 words, and the waits of the tree.
     template <class Ctx>
-    static void notify_(Ctx const& ctx, EventCount& events) noexcept {
-        if constexpr (Policy::should_park) {
-            events.notify_all(ctx);
-        } else {
-            static_cast<void>(ctx);
-            static_cast<void>(events);
-        }
-    }
-
-    // The arrival and the wait of one seat (the arrival tree and the release).
-    template <class Ctx>
-    void arrive_and_wait_(Ctx const& ctx, BarrierSlot seat_slot, std::uint32_t episode) noexcept {
+    void pass_episode(::foundation::algebra::grade_key<Seat> const& /*key*/, Ctx const& ctx, BarrierSlot seat_slot,
+                      std::uint32_t episode) noexcept {
         std::uint32_t const slot = seat_slot.raw();
         detail::barrier::SlotPlan const plan = shape_.plan_of(slot);
         EventCount& own_events = group_events_[plan.group];
@@ -429,94 +444,77 @@ private:
         }
     }
 
+private:
+    // True when each child of the slot arrived in the episode.
+    [[nodiscard]] bool have_children_arrived_(std::uint32_t slot, std::uint32_t mask,
+                                              std::uint32_t episode) const noexcept {
+        detail::barrier::ArrivalLine const& line = arrival_[slot];
+        for (std::uint32_t word = 0; word < detail::barrier::child_words; ++word) {
+            if ((mask & (1U << word)) == 0) continue;
+            if (!detail::barrier::has_reached(line.words[word].load_acquire(), episode)) return false;
+        }
+        return true;
+    }
+
+    // Wakes each waiter of the event count, when a waiter can park.
+    template <class Ctx>
+    static void notify_(Ctx const& ctx, EventCount& events) noexcept {
+        if constexpr (Policy::should_park) {
+            events.notify_all(ctx);
+        } else {
+            static_cast<void>(ctx);
+            static_cast<void>(events);
+        }
+    }
+
     // The lines that the threads write: the arrival line of each slot, the
     // release line of each group and of the root, and the event counts.  The
-    // shape is const, so no thread writes it after the construction.
+    // shape is const, so no thread writes it after the construction.  The byte
+    // seal lets no image of bytes start a barrier, whose seats no mint gave
+    // (foundation/ByteSeal.h).
     detail::barrier::ArrivalLine arrival_[MaxParticipants]{};
     detail::barrier::ReleaseLine group_release_[MaxParticipants]{};
     detail::barrier::ReleaseLine root_release_{};
     EventCount group_events_[MaxParticipants]{};
     EventCount leader_events_{};
     detail::barrier::Shape<MaxParticipants> const shape_;
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
-template <class Policy, std::size_t MaxParticipants>
+template <class Policy, std::size_t MaxParticipants, ::foundation::brand::IsBrand Brand>
     requires WaitPolicy<Policy> && (MaxParticipants > 0) && (MaxParticipants <= 4096)
 class[[= ::foundation::transfer::synchronized{}]] CentralBarrier
-    : public ::foundation::Pinned<CentralBarrier<Policy, MaxParticipants>> {
+    : public ::foundation::Pinned<CentralBarrier<Policy, MaxParticipants, Brand>> {
 public:
     using policy_type = Policy;
+    using brand_type = Brand;
     static constexpr std::size_t max_participants = MaxParticipants;
 
-    // The seat of one participant, as the seat of TreeBarrier (the seats).
-    class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
-                       [[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]] Seat final {
-        ::foundation::ChannelBinding<CentralBarrier> barrier_;
-        BarrierSlot slot_{std::uint32_t{0}};
-        std::uint32_t episode_ = 0;
-
-        constexpr Seat(CentralBarrier& barrier, BarrierSlot slot) noexcept
-            : barrier_{barrier, ::foundation::BindingKey<CentralBarrier>{}}, slot_{slot} {}
-        friend class CentralBarrier;
-
-    public:
-        Seat(Seat const&) = delete("a seat is the one right of its slot to arrive");
-        Seat& operator=(Seat const&) = delete("a seat is the one right of its slot to arrive");
-        [[nodiscard]] constexpr Seat(Seat&&) noexcept = default;
-        Seat& operator=(Seat&&) = delete("a seat binds one barrier for its life");
-        ~Seat() = default;
-
-        [[nodiscard]] constexpr BarrierSlot slot() const noexcept { return slot_; }
-
-        // The episodes that this seat finished.
-        [[nodiscard]] constexpr std::uint32_t episodes() const noexcept { return episode_; }
-
-        // Arrives at the barrier and waits until each participant arrived in
-        // this episode (the central counter).  Complexity: one fetch_add, and
-        // the wait.
-        template <class Ctx>
-            requires CtxFitsBarrier<Ctx, Policy>
-        void arrive_and_wait(Ctx const& ctx) & noexcept {
-            ++episode_;
-            barrier_->arrive_and_wait_(ctx, episode_);
-        }
-        template <class Ctx>
-        void arrive_and_wait(Ctx const& ctx) && = delete("this seat ends with the expression, so its slot arrives in "
-                                                         "one episode and in no other.  Give the seat a name, or end "
-                                                         "it with arrive_and_end in the last episode");
-
-        // Arrives in the last episode of the group, waits until each
-        // participant arrived in it, and ends the seat (the end of a seat).
-        // Complexity: that of arrive_and_wait.
-        template <class Ctx>
-            requires CtxFitsBarrier<Ctx, Policy>
-        void arrive_and_end(Ctx const& ctx) && noexcept {
-            barrier_->arrive_and_wait_(ctx, episode_ + 1);
-            barrier_.unbind();
-        }
-    };
-
-    // A barrier of the participants of groups of the sizes that group_sizes
-    // gives, so a caller can change the form and keep the shape.  Each size
-    // is above zero, and the sizes sum to at most MaxParticipants.
-    // Complexity: linear in the groups.
-    explicit CentralBarrier(::foundation::core::View<std::uint32_t const> group_sizes) noexcept
-        : participants_{detail::barrier::participants_of<MaxParticipants>(group_sizes)} {}
+    // The seat of one participant, and the seats of the slots of a barrier in the
+    // order of the slots (the seats).
+    using Seat = BarrierSeat<CentralBarrier>;
+    using Rights = ::foundation::core::FixedList<Seat, MaxParticipants>;
 
     [[nodiscard]] constexpr std::uint32_t participants() const noexcept { return participants_; }
 
-    // The seat of the slot, or no seat when the slot is past the participants
-    // or a seat of it was claimed before, as claim_seat of TreeBarrier.
-    [[nodiscard]] ::foundation::core::Option<Seat> claim_seat(BarrierSlot slot) noexcept {
-        if (slot.raw() >= participants_) return ::foundation::core::none;
-        if (claimed_[slot.raw()].exchange_acq_rel(1) != 0) return ::foundation::core::none;
-        return ::foundation::core::Option<Seat>::some(Seat{*this, slot});
+    // A barrier of the participants of groups of the sizes that group_sizes
+    // gives, so a caller can change the form and keep the shape.  Only the
+    // scope of the barrier calls it.  Each size is above zero, and the sizes
+    // sum to at most MaxParticipants.  Complexity: linear in the groups.
+    CentralBarrier(detail::slot_scope::ScopeKey const& /*key*/,
+                   ::foundation::core::View<std::uint32_t const> group_sizes) noexcept
+        : participants_{detail::barrier::participants_of<MaxParticipants>(group_sizes)} {}
+
+    // The seat of each slot, as rights_of_each_slot of TreeBarrier.
+    [[nodiscard]] Rights rights_of_each_slot(detail::slot_scope::ScopeKey const& /*key*/) noexcept {
+        return detail::barrier::seat_each_slot(*this, ::foundation::BindingKey<CentralBarrier>{}, participants_);
     }
 
-private:
-    // The arrival and the wait of one seat (the central counter).
+    // The arrival and the wait of one seat in an episode (the central counter).
+    // Only a seat calls it.  Complexity: one fetch_add, and the wait.
     template <class Ctx>
-    void arrive_and_wait_(Ctx const& ctx, std::uint32_t episode) noexcept {
+    void pass_episode(::foundation::algebra::grade_key<Seat> const& /*key*/, Ctx const& ctx, BarrierSlot /*seat_slot*/,
+                      std::uint32_t episode) noexcept {
         std::uint32_t const arrived = count_.arrived.fetch_add_acq_rel(1) + 1;
         CRUCIBLE_FATAL_INVARIANT(arrived <= participants_);
         if (arrived == participants_) {
@@ -530,14 +528,58 @@ private:
         });
     }
 
-    // The counter and the release word, each on a line of its own, the claim
-    // word of each slot and the event count.  The count of the participants
-    // is const, so no thread writes it after the construction.
+private:
+    // The counter and the release word, each on a line of its own, and the
+    // event count.  The count of the participants is const, so no thread writes
+    // it after the construction.  The byte seal is that of TreeBarrier.
     detail::barrier::CountLine count_{};
     detail::barrier::ReleaseLine release_{};
-    ::foundation::core::Atomic<std::uint32_t> claimed_[MaxParticipants]{};
     EventCount events_{};
     std::uint32_t const participants_;
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
+
+// Builds a tree barrier of groups of the sizes that group_sizes gives, calls
+// body(barrier, seats) one time, and gives the value of the body, or Unit (the
+// seats).  Each size is above zero, and the sizes sum to at most
+// MaxParticipants.  The pack Refused takes each explicit template argument
+// after the two named ones and refuses it, so no caller names the brand of the
+// scope.  Complexity: linear in the participants.
+template <class Policy, std::size_t MaxParticipants, class... Refused, class Body,
+          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires ::foundation::core::NamesNoArgument<Refused...>
+          && detail::slot_scope::BodyLeavesScope<Body, TreeBarrier<Policy, MaxParticipants, Fresh>>
+[[nodiscard]] CRUCIBLE_INLINE detail::slot_scope::scope_value_t<Body, TreeBarrier<Policy, MaxParticipants, Fresh>>
+mint_tree_barrier(::foundation::core::View<std::uint32_t const> group_sizes, Body&& body) noexcept {
+    return detail::slot_scope::ScopeDoor::run<TreeBarrier<Policy, MaxParticipants, Fresh>>(group_sizes,
+                                                                                           static_cast<Body&&>(body));
+}
+
+// A body that does not fit the scope binds to this overload, so the refusal gives
+// the reasons.
+template <class Policy, std::size_t MaxParticipants, class... Refused, class Body,
+          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires ::foundation::core::NamesNoArgument<Refused...>
+              && (!detail::slot_scope::BodyLeavesScope<Body, TreeBarrier<Policy, MaxParticipants, Fresh>>)
+void mint_tree_barrier(::foundation::core::View<std::uint32_t const> group_sizes,
+                       Body&& body) = delete("mint_tree_barrier: " CRUCIBLE_SLOT_SCOPE_BODY_REFUSAL);
+
+// The mint of a central barrier, as mint_tree_barrier.
+template <class Policy, std::size_t MaxParticipants, class... Refused, class Body,
+          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires ::foundation::core::NamesNoArgument<Refused...>
+          && detail::slot_scope::BodyLeavesScope<Body, CentralBarrier<Policy, MaxParticipants, Fresh>>
+[[nodiscard]] CRUCIBLE_INLINE detail::slot_scope::scope_value_t<Body, CentralBarrier<Policy, MaxParticipants, Fresh>>
+mint_central_barrier(::foundation::core::View<std::uint32_t const> group_sizes, Body&& body) noexcept {
+    return detail::slot_scope::ScopeDoor::run<CentralBarrier<Policy, MaxParticipants, Fresh>>(
+        group_sizes, static_cast<Body&&>(body));
+}
+
+template <class Policy, std::size_t MaxParticipants, class... Refused, class Body,
+          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires ::foundation::core::NamesNoArgument<Refused...>
+              && (!detail::slot_scope::BodyLeavesScope<Body, CentralBarrier<Policy, MaxParticipants, Fresh>>)
+void mint_central_barrier(::foundation::core::View<std::uint32_t const> group_sizes,
+                          Body&& body) = delete("mint_central_barrier: " CRUCIBLE_SLOT_SCOPE_BODY_REFUSAL);
 
 }  // namespace fixy::concurrent
