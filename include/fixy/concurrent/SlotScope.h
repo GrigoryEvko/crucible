@@ -1,7 +1,8 @@
 #pragma once
 
 // The scope of an object that gives one right for each of its slots.
-// mint_count_latch, mint_tree_barrier and mint_central_barrier share it.
+// mint_count_latch, mint_tree_barrier, mint_central_barrier and mint_phaser
+// share it.
 //
 // Scope
 //   A mint builds its object in its frame, and it gives the body the object
@@ -82,7 +83,7 @@ private:
     std::uint32_t groups_ = 0;
 };
 
-// The one builder of an object of a scope: the three mints call it.
+// The one builder of an object of a scope: the four mints call it.
 class ScopeDoor;
 
 // The key of the two doors of an object that only the scope calls.

@@ -5,11 +5,15 @@
 // Sarkar and Scherer, ICS 2008).  A training step whose set of workers
 // changes from step to step waits on it.
 //
-//   Phaser<Policy, MaxParties> phaser{shard_sizes};
-//   auto seat = phaser.claim_seat(slot);      // an Option, one for each first party
-//   seat.arrive_and_wait(ctx);                // the end of one phase
-//   auto child = seat.split();                // a new party in the phase of seat
-//   std::move(seat).arrive_and_leave(ctx);    // the last phase of a party
+//   auto work = [&](BesideIndex index, auto seat, auto const& own_ctx) noexcept {
+//       seat.arrive_and_wait(own_ctx);                       // the end of one phase
+//       auto child = seat.split();                           // a new party in the phase of seat
+//       ...                                                  // child arrives and leaves
+//       return std::move(seat).arrive_and_leave(own_ctx);    // the last phase of a party
+//   };
+//   mint_phaser<Policy, MaxParties>(shard_sizes, [&](auto& phaser, auto seats) noexcept {
+//       run_beside_rights(ctx, options, std::move(seats), work, []() noexcept {}).match(...);
+//   });
 //
 // Shards
 //   The caller gives the count of the first parties of each shard, such as
@@ -44,22 +48,44 @@
 //   last party of a shard that leaves takes the shard out of the count of the
 //   shards.  When no party is left, the phaser has ended.
 //
+// Seats
+//   A seat is the right of one party to arrive.  mint_phaser gives its body the
+//   phaser and one seat for each first party (the scope of
+//   fixy/concurrent/SlotScope.h).
+//
+//   The type of a seat counts the splits between a first party and its party.  So
+//   a child has the doors of its parent and a type of its own.  A thread that
+//   holds a seat makes only seats of later generations from it.  Thus no proof of
+//   a child, of a child of that child or of any later one is a proof of the seat
+//   that the thread holds (foundation/EndProof.h).
+//
+//   Each generation is one more class for the compiler.  Two children of one seat
+//   have one type, so a loop that splits one seat makes one class.  The code
+//   writes each generation, so the depth is fixed when the program compiles.  A
+//   loop cannot put a child in the place of its parent.  A template that calls
+//   itself with each child stops at the depth limit of the compiler (900).
+//
 // End of a seat
-//   A seat is linear and owes a consume (foundation/Linear.h), and
-//   arrive_and_leave is its one consumer.  The compiler refuses the drop door, a
-//   seat that ends inside its Option and a seat with no name that arrives one
-//   time.  The rule must-consume counts a named seat that a path leaves live, and
-//   a seat with no name that the code discards.  Nothing sees a seat that ends in
-//   a holder whose own && member returns early, in a member function with an
-//   explicit object parameter by value, in a foundation::Locked or in a class with
-//   scope_end_door.  No type sees a first slot that nobody claims.
+//   arrive_and_leave is the one consumer of a seat, and it gives the EndProof of
+//   the seat (the end of a right of fixy/concurrent/SlotScope.h).  A seat with no
+//   name that arrives and waits, or that splits, does not compile.
 //
 // Life of a phaser
-//   The party that completes the shards stores the release word of one shard after
-//   the other, and it notifies the waiters of a shard after its store.  So a waiter
-//   can return before the last store and the last notify.  The phaser must live
-//   until each party returned from its last call, such as until the join of their
-//   threads.
+//   The party that completes a phase stores the release word of one shard after
+//   the other, and it notifies the waiters of a shard after its store.  So
+//   another party can return and leave before the last notify.  A party that
+//   stays keeps the phaser alive with its seat.  A party that leaves has no seat,
+//   so it counts itself as a finishing leaver before its first store, and its last
+//   touch of the phaser takes it out of that count.  A leave that completes no
+//   phase ends at its step on the word of its shard or of the shards.
+//
+//   has_ended is true when no party is left and no leaver finishes a phase.  So
+//   no party touches the phaser after has_ended gave true.
+//
+//   The phaser lives in the frame of its mint until the body returns, and the mint
+//   waits for no party.  run_beside_rights joins each thread that holds a seat
+//   before the body returns.  A body that gives a seat to a thread that it does
+//   not join waits until has_ended is true.
 //
 // Order
 //   Each step is a read-modify-write with acquire and release order, and the
@@ -74,22 +100,34 @@
 
 #include <fixy/concurrent/Barrier.h>
 #include <fixy/concurrent/EventCount.h>
+#include <fixy/concurrent/SlotScope.h>
 #include <fixy/os/Futex.h>
 
+#include <foundation/Brand.h>
+#include <foundation/ByteSeal.h>
 #include <foundation/ChannelBinding.h>
+#include <foundation/EndProof.h>
 #include <foundation/Linear.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/Atomic.h>
-#include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
+#include <foundation/core/List.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/ScopeMint.h>
 #include <foundation/effects/Ctx.h>
 
 #include <cstddef>
 #include <cstdint>
 
 namespace fixy::concurrent {
+
+// How a party joined its phaser: as a first party, or through a count of splits, one
+// for each generation between a first party and the party (the seats).
+enum class PartyJoin : std::uint32_t {
+    first = 0,
+};
 
 namespace detail::phaser {
 
@@ -107,46 +145,19 @@ struct alignas(64) CountLine {
     const unsigned char pad_after_word[56]{};
 };
 
-// The phase word, on a line of its own.
+// A phase word, on a line of its own: the release word of a shard.
 struct alignas(64) PhaseLine {
     ::foundation::core::Atomic<std::uint32_t> phase{0};
     const unsigned char pad_after_phase[60]{};
 };
 
-// The shape of a phaser: the shard of each first slot, the count of the
-// first parties of each shard, and the counts of the first parties and of
-// the shards.  The phaser holds it as a const member.
-template <std::size_t MaxParties>
-class Shape {
-public:
-    // The shape of shards of the sizes that sizes gives.  Each size is above
-    // zero, and the sizes sum to at most MaxParties.  Complexity: linear in
-    // the parties.
-    explicit Shape(::foundation::core::View<std::uint32_t const> sizes) noexcept {
-        CRUCIBLE_PRE(sizes.size() > 0 && sizes.size() <= MaxParties);
-        for (std::uint32_t const size : sizes) {
-            CRUCIBLE_PRE(size > 0 && size <= MaxParties - parties_);
-            shard_size_[shards_] = size;
-            for (std::uint32_t local = 0; local < size; ++local) {
-                slot_shard_[parties_ + local] = shards_;
-            }
-            parties_ += size;
-            ++shards_;
-        }
-    }
-
-    // The shard of a first slot below the count of the first parties, and
-    // the first parties of a shard below the count of the shards.
-    [[nodiscard]] constexpr std::uint32_t shard_of(std::uint32_t slot) const noexcept { return slot_shard_[slot]; }
-    [[nodiscard]] constexpr std::uint32_t size_of(std::uint32_t shard) const noexcept { return shard_size_[shard]; }
-    [[nodiscard]] constexpr std::uint32_t parties() const noexcept { return parties_; }
-    [[nodiscard]] constexpr std::uint32_t shards() const noexcept { return shards_; }
-
-private:
-    std::uint32_t slot_shard_[MaxParties]{};
-    std::uint32_t shard_size_[MaxParties]{};
-    std::uint32_t parties_ = 0;
-    std::uint32_t shards_ = 0;
+// The phase word of the phaser and the count of the finishing leavers, on one
+// line, because only the party that completes a phase writes them (the life of a
+// phaser).
+struct alignas(64) CompletionLine {
+    ::foundation::core::Atomic<std::uint32_t> phase{0};
+    ::foundation::core::Atomic<std::uint32_t> finishing_leavers{0};
+    const unsigned char pad_after_leavers[56]{};
 };
 
 // How a party ends its phase.
@@ -155,47 +166,62 @@ enum class Arrive : std::uint8_t {
     leave,
 };
 
+// The join of the child of a party.
+[[nodiscard]] consteval PartyJoin join_of_child(PartyJoin parent) noexcept {
+    return static_cast<PartyJoin>(static_cast<std::uint32_t>(parent) + 1);
+}
+
 }  // namespace detail::phaser
 
-template <class Policy, std::size_t MaxParties>
+template <class Policy, std::size_t MaxParties, ::foundation::brand::IsBrand Brand>
     requires WaitPolicy<Policy> && (MaxParties > 0) && (MaxParties <= 4096)
-class[[= ::foundation::transfer::synchronized{}]] Phaser : public ::foundation::Pinned<Phaser<Policy, MaxParties>> {
+class[[= ::foundation::transfer::synchronized{}]] Phaser
+    : public ::foundation::Pinned<Phaser<Policy, MaxParties, Brand>> {
 public:
     using policy_type = Policy;
+    using brand_type = Brand;
     static constexpr std::size_t max_parties = MaxParties;
 
     // The seat of one party: its shard, its phase and the binding of its
     // phaser.  Only the phaser and a seat build a seat, so a seat is a proof
-    // of its phaser (foundation/Transfer.h).
+    // of its phaser (foundation/Transfer.h).  The class names the generation of
+    // the party (the seats).
+    template <PartyJoin How>
     class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
-                       [[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]] Seat final {
+                       [[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]]
+        PartySeat final {
         ::foundation::ChannelBinding<Phaser> phaser_;
         std::uint32_t shard_ = 0;
         std::uint32_t phase_ = 0;
 
-        constexpr Seat(Phaser& phaser, std::uint32_t shard, std::uint32_t phase) noexcept
+        constexpr PartySeat(Phaser& phaser, std::uint32_t shard, std::uint32_t phase) noexcept
             : phaser_{phaser, ::foundation::BindingKey<Phaser>{}}, shard_{shard}, phase_{phase} {}
         friend class Phaser;
+        template <PartyJoin>
+        friend class PartySeat;
 
     public:
-        Seat(Seat const&) = delete("a seat is the one right of its party to arrive");
-        Seat& operator=(Seat const&) = delete("a seat is the one right of its party to arrive");
-        [[nodiscard]] constexpr Seat(Seat&&) noexcept = default;
-        Seat& operator=(Seat&&) = delete("a seat binds one phaser for its life");
-        ~Seat() = default;
+        PartySeat(PartySeat const&) = delete("a seat is the one right of its party to arrive");
+        PartySeat& operator=(PartySeat const&) = delete("a seat is the one right of its party to arrive");
+        [[nodiscard]] constexpr PartySeat(PartySeat&&) noexcept = default;
+        PartySeat& operator=(PartySeat&&) = delete("a seat binds one phaser for its life");
+        ~PartySeat() = default;
 
         // The phase that the party is in: the count of the phases that it
         // ended.
         [[nodiscard]] constexpr std::uint32_t phase() const noexcept { return phase_; }
 
+        // The seat of a party that a split of this seat gives.
+        using Child = PartySeat<detail::phaser::join_of_child(How)>;
+
         // A new party in the shard and in the phase of this seat (the join
         // and leave).
-        [[nodiscard]] Seat split() & noexcept {
+        [[nodiscard]] Child split() & noexcept {
             phaser_->join_(shard_);
-            return Seat{*phaser_, shard_, phase_};
+            return Child{*phaser_, shard_, phase_};
         }
-        Seat split() && = delete("this seat ends with the expression, and the phaser still counts its party.  Give the "
-                                 "seat a name, and end it with arrive_and_leave");
+        Child split() && = delete("this seat ends with the expression, and the phaser still counts its party.  Give "
+                                  "the seat a name, and end it with arrive_and_leave");
 
         // Arrives in the phase of the seat, and waits until each party of
         // the phase arrived or left (the phase).
@@ -212,44 +238,57 @@ public:
                                                          "arrive_and_leave");
 
         // Arrives in the phase of the seat and leaves the phaser (the join
-        // and leave).  The seat ends here, and the call does not wait.
+        // and leave).  The seat ends here, and the proof says so.  The call does
+        // not wait.
         template <class Ctx>
             requires CtxFitsBarrier<Ctx, Policy>
-        void arrive_and_leave(Ctx const& ctx) && noexcept {
+        auto arrive_and_leave(Ctx const& ctx) && noexcept -> ::foundation::EndProof<PartySeat> {
             phaser_->arrive_(ctx, shard_, phase_, detail::phaser::Arrive::leave);
             phaser_.unbind();
+            return {};
         }
     };
 
-    // A phaser of shards with the counts of first parties that shard_sizes
-    // gives (the shards).  Each count is above zero, and the counts sum to at
-    // most MaxParties.  Complexity: linear in the parties.
-    explicit Phaser(::foundation::core::View<std::uint32_t const> shard_sizes) noexcept : shape_{shard_sizes} {
-        for (std::uint32_t shard = 0; shard < shape_.shards(); ++shard) {
-            shards_[shard].word.store_release(std::uint64_t{shape_.size_of(shard)} * detail::phaser::one_party);
-        }
-        top_.word.store_release(std::uint64_t{shape_.shards()} * detail::phaser::one_party);
-    }
-
-    // The seat of a first party, or no seat when the slot is past the first
-    // parties or its seat was claimed before.  A claim door: one exchange of
-    // the claim word of the slot makes the seat, and only the thread of the
-    // seat arrives for it after it.
-    [[nodiscard]] ::foundation::core::Option<Seat> claim_seat(BarrierSlot slot) & noexcept {
-        if (slot.raw() >= shape_.parties()) return ::foundation::core::none;
-        if (claimed_[slot.raw()].exchange_acq_rel(1) != 0) return ::foundation::core::none;
-        return ::foundation::core::Option<Seat>::some(Seat{*this, shape_.shard_of(slot.raw()), 0});
-    }
-    // A seat binds its phaser, so a phaser that is a temporary gives no seat:
-    // it ends at the end of the full expression, before an arrival.
-    void claim_seat(BarrierSlot slot) && = delete("a seat of a temporary phaser dangles at the end of the full "
-                                                  "expression");
+    // The seat of a first party, and the seats of the first parties of a phaser in
+    // the order of the slots.
+    using Seat = PartySeat<PartyJoin::first>;
+    using Rights = ::foundation::core::FixedList<Seat, MaxParties>;
 
     // The phase that the phaser is in, with acquire order.
-    [[nodiscard]] std::uint32_t phase() const noexcept { return phase_.phase.load_acquire(); }
+    [[nodiscard]] std::uint32_t phase() const noexcept { return completion_.phase.load_acquire(); }
 
-    // True when no party is left (the join and leave).
-    [[nodiscard]] bool has_ended() const noexcept { return detail::phaser::parties_of(top_.word.load_acquire()) == 0; }
+    // True when no party is left and no leaver finishes a phase, each with acquire
+    // order (the life of a phaser).  It reads the parties first.  A leaver counts
+    // itself in before the parties of its phase can leave, so a read of no party
+    // sees each leaver that still finishes.
+    [[nodiscard]] bool has_ended() const noexcept {
+        return detail::phaser::parties_of(top_.word.load_acquire()) == 0
+            && completion_.finishing_leavers.load_acquire() == 0;
+    }
+
+    // A phaser of shards with the counts of first parties that shard_sizes
+    // gives (the shards).  Only the scope of the phaser calls it.  Each count is
+    // above zero, and the counts sum to at most MaxParties.  Complexity: linear in
+    // the parties.
+    Phaser(detail::slot_scope::ScopeKey const& /*key*/,
+           ::foundation::core::View<std::uint32_t const> shard_sizes) noexcept
+        : shape_{shard_sizes} {
+        for (std::uint32_t shard = 0; shard < shape_.groups(); ++shard) {
+            shards_[shard].word.store_release(std::uint64_t{shape_.size_of(shard)} * detail::phaser::one_party);
+        }
+        top_.word.store_release(std::uint64_t{shape_.groups()} * detail::phaser::one_party);
+    }
+
+    // The seat of each first party.  The scope calls it one time for a phaser.
+    // Complexity: linear in the parties.
+    [[nodiscard]] Rights rights_of_each_slot(detail::slot_scope::ScopeKey const& /*key*/) noexcept {
+        Rights seats{};
+        for (std::uint32_t slot = 0; slot < shape_.slots(); ++slot) {
+            static_cast<void>(seats.append(Seat{*this, shape_.group_of(slot), 0})
+                                  .expect("a phaser has at most MaxParties first parties"));
+        }
+        return seats;
+    }
 
 private:
     // A new party in the shard.  The shard has a party that has not arrived,
@@ -285,25 +324,30 @@ private:
             std::uint64_t const top_before = top_.word.fetch_sub_acq_rel(ph::one_party);
             std::uint64_t const top_parties = ph::parties_of(top_before) - 1;
             std::uint64_t const top_arrived = ph::arrivals_of(top_before);
-            if (top_parties != 0 && top_arrived == top_parties) complete_phase_(ctx, phase, top_arrived);
+            if (top_parties != 0 && top_arrived == top_parties) complete_phase_(ctx, phase, top_arrived, kind);
             return;
         }
         if (arrived != parties) return;
         static_cast<void>(word.fetch_sub_acq_rel(arrived));
         std::uint64_t const top_before = top_.word.fetch_add_acq_rel(1);
         if (ph::arrivals_of(top_before) + 1 == ph::parties_of(top_before)) {
-            complete_phase_(ctx, phase, ph::arrivals_of(top_before) + 1);
+            complete_phase_(ctx, phase, ph::arrivals_of(top_before) + 1, kind);
         }
     }
 
     // Clears the arrivals of the shards, stores the next phase into the
     // phase word and into the release word of each shard, and wakes the
-    // parties of each shard (the phase).  Complexity: linear in the shards.
+    // parties of each shard (the phase).  A party that leaves is a finishing
+    // leaver from before the first release word to its last touch (the life of a
+    // phaser).  Complexity: linear in the shards.
     template <class Ctx>
-    void complete_phase_(Ctx const& ctx, std::uint32_t phase, std::uint64_t arrived) noexcept {
+    void complete_phase_(Ctx const& ctx, std::uint32_t phase, std::uint64_t arrived,
+                         detail::phaser::Arrive kind) noexcept {
+        bool const is_leaver = kind == detail::phaser::Arrive::leave;
+        if (is_leaver) static_cast<void>(completion_.finishing_leavers.fetch_add_acq_rel(1));
         static_cast<void>(top_.word.fetch_sub_acq_rel(arrived));
-        phase_.phase.store_release(phase + 1);
-        for (std::uint32_t shard = 0; shard < shape_.shards(); ++shard) {
+        completion_.phase.store_release(phase + 1);
+        for (std::uint32_t shard = 0; shard < shape_.groups(); ++shard) {
             release_[shard].phase.store_release(phase + 1);
             if constexpr (Policy::should_park) {
                 shard_events_[shard].notify_all(ctx);
@@ -312,6 +356,7 @@ private:
         if constexpr (!Policy::should_park) {
             static_cast<void>(ctx);
         }
+        if (is_leaver) static_cast<void>(completion_.finishing_leavers.fetch_sub_acq_rel(1));
     }
 
     // Waits until the release word of the shard reaches the phase.
@@ -323,16 +368,42 @@ private:
         });
     }
 
-    // The word of each shard and of the shards, the phase word, the release
-    // word of each shard, the claim of each first slot and the event count of
-    // each shard.  The shape is const.
+    // The word of each shard and of the shards, the phase word with the count of
+    // the finishing leavers, and the release word and the event count of each shard.
+    // The shape is const.  The byte seal lets no image of bytes start a phaser,
+    // whose seats no mint gave (foundation/ByteSeal.h).
     detail::phaser::CountLine shards_[MaxParties]{};
     detail::phaser::CountLine top_{};
-    detail::phaser::PhaseLine phase_{};
+    detail::phaser::CompletionLine completion_{};
     detail::phaser::PhaseLine release_[MaxParties]{};
-    ::foundation::core::Atomic<std::uint32_t> claimed_[MaxParties]{};
     EventCount shard_events_[MaxParties]{};
-    detail::phaser::Shape<MaxParties> const shape_;
+    detail::slot_scope::Groups<MaxParties> const shape_;
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
+
+// Builds a phaser of shards with the counts of first parties that shard_sizes
+// gives, calls body(phaser, seats) one time, and gives the value of the body, or
+// Unit (the seats).  Each count is above zero, and the counts sum to at most
+// MaxParties.  The pack Refused takes each explicit template argument after the
+// two named ones and refuses it, so no caller names the brand of the scope.
+// Complexity: linear in the parties.
+template <class Policy, std::size_t MaxParties, class... Refused, class Body,
+          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires ::foundation::core::NamesNoArgument<Refused...>
+          && detail::slot_scope::BodyLeavesScope<Body, Phaser<Policy, MaxParties, Fresh>>
+[[nodiscard]] CRUCIBLE_INLINE detail::slot_scope::scope_value_t<Body, Phaser<Policy, MaxParties, Fresh>>
+mint_phaser(::foundation::core::View<std::uint32_t const> shard_sizes, Body&& body) noexcept {
+    return detail::slot_scope::ScopeDoor::run<Phaser<Policy, MaxParties, Fresh>>(shard_sizes,
+                                                                                 static_cast<Body&&>(body));
+}
+
+// A body that does not fit the scope binds to this overload, so the refusal gives
+// the reasons.
+template <class Policy, std::size_t MaxParties, class... Refused, class Body,
+          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires ::foundation::core::NamesNoArgument<Refused...>
+              && (!detail::slot_scope::BodyLeavesScope<Body, Phaser<Policy, MaxParties, Fresh>>)
+void mint_phaser(::foundation::core::View<std::uint32_t const> shard_sizes,
+                 Body&& body) = delete("mint_phaser: " CRUCIBLE_SLOT_SCOPE_BODY_REFUSAL);
 
 }  // namespace fixy::concurrent

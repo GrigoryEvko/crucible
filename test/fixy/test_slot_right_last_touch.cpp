@@ -1,0 +1,210 @@
+// Test of the last touch of fixy/concurrent/CountLatch.h and of fixy/concurrent/Phaser.h.  The step
+// of the last arrival that opens a latch is its last touch of the latch.  No party touches a phaser
+// after has_ended gave true.
+//
+// Why a raw thread
+//   Each public door joins its threads inside the scope of the object, or it refuses a borrow, so no
+//   door gives a thread that runs past its object.  A different door could, such as a pool whose task
+//   arrives as its last step.  So the test holds a property of the object, and not of the doors: a
+//   raw thread takes one right, and the program joins it after the object ended.
+//
+// Phaser
+//   The raw thread leaves in the first phase.  The calling thread waits for that phase, leaves in the
+//   next one, waits until the phaser has ended, and ends the scope.  The calling thread most often
+//   arrives first, because the start of the raw thread takes longer.  So the raw thread completes the
+//   phase, and it writes the release words while the calling thread goes on.  With one shard, both
+//   parties share it.  With two shards, the last release word is that of an empty shard.
+//
+// Runs
+//   With no argument, the thread only ends its right.  The mint returns as soon as the other side can
+//   go on, and the program then writes the stack bytes that the object had, while the raw thread can
+//   still run.  A touch of the object after the last step races with that write, and ThreadSanitizer
+//   reports it.  With one argument, the thread also reads the object after that write, in a child
+//   process for each object, and the child must end with the exit code of ThreadSanitizer.  So the
+//   first run can see such a touch.  A build with no ThreadSanitizer skips the second run.  The steps
+//   of the count between that write and that read have relaxed order, so they give the two no order
+//   (racing_turns.h).
+
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <fixy/concurrent/CountLatch.h>
+#include <fixy/concurrent/EventCount.h>
+#include <fixy/concurrent/Phaser.h>
+#include <fixy/os/Args.h>
+#include <fixy/os/Process.h>
+
+#include <foundation/Platform.h>
+#include <foundation/Quarantine.h>
+#include <foundation/effects/Ctx.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <thread>
+#include <utility>
+
+#include "racing_turns.h"
+
+namespace {
+
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[arrival-outlives-latch]: a raw thread holds a right past the scope of its object")
+// A thread that takes a right and runs past the scope that gave it.
+class OutsideThread final {
+public:
+    template <class Body, class Right>
+    void start(Body body, Right right) noexcept {
+        thread_ = std::thread{body, std::move(right)};
+    }
+    void join() noexcept { thread_.join(); }
+
+private:
+    std::thread thread_{};
+};
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+namespace c = ::fixy::concurrent;
+namespace eff = ::foundation::effects;
+
+constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
+using WorkerCtx =
+    eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Block, eff::Effect::Nondet>>;
+
+// The count of the objects of one scene and one policy.
+constexpr std::uint32_t kObjects = 2000;
+// The words of the frame that writes over the frame of an object.
+constexpr std::size_t kFrameWords = 512;
+// The exit code of ThreadSanitizer after a report, and the exit code of a test that does not apply.
+[[maybe_unused]] constexpr std::uint8_t kRaceExitCode = 66;
+[[maybe_unused]] constexpr int kSkipExitCode = 77;
+
+// The object that the raw thread outlives.
+enum class Scene : std::uint8_t {
+    latch,
+    phaser_of_one_shard,
+    phaser_of_two_shards,
+};
+
+// What the thread does after the end of its right.
+enum class AfterRight : std::uint8_t {
+    ends,
+    reads_the_object,
+};
+
+// Gives the arrival of a latch of one slot to the thread, and waits until the latch is open.  The
+// latch lives in the frame of this call, and the thread can still run after it.
+template <class Policy>
+CRUCIBLE_NOINLINE void open_a_latch_from(OutsideThread& outside, racing_turns::Steps const& written,
+                                         AfterRight after) noexcept {
+    WorkerCtx const ctx{eff::testing::bg()};
+    ::fixy::FixedArray<std::uint32_t, 1> const one_slot{1U};
+    static_cast<void>(c::mint_count_latch<Policy, 1>(
+        ctx, one_slot.view(), [&outside, &written, after](auto& latch, auto arrivals) noexcept {
+            auto body = [&latch, &written, after](auto arrival) noexcept {
+                static_cast<void>(std::move(arrival).arrive(WorkerCtx{eff::testing::bg()}));
+                if (after == AfterRight::reads_the_object) {
+                    racing_turns::wait_for_steps(written, 1);
+                    static_cast<void>(latch.is_open());
+                }
+            };
+            outside.start(body, arrivals.take_last().expect("the one slot has an arrival"));
+            std::move(arrivals).expect_empty("the latch has one slot");
+        }));
+}
+
+// Gives the seat of the second party of a phaser to the thread, which leaves in the first phase.  The
+// first party waits for that phase, leaves in the next one, and waits until the phaser has ended.  The
+// phaser lives in the frame of this call, and the thread can still run after it.
+template <class Policy, std::size_t Shards>
+CRUCIBLE_NOINLINE void leave_a_phaser_from(OutsideThread& outside, racing_turns::Steps const& written,
+                                           AfterRight after) noexcept {
+    WorkerCtx const ctx{eff::testing::bg()};
+    ::fixy::FixedArray<std::uint32_t, Shards> shard_sizes{};
+    shard_sizes.fill(2 / Shards);
+    static_cast<void>(c::mint_phaser<Policy, 2>(
+        shard_sizes.view(), [&ctx, &outside, &written, after](auto& phaser, auto seats) noexcept {
+            auto body = [&phaser, &written, after](auto seat) noexcept {
+                static_cast<void>(std::move(seat).arrive_and_leave(WorkerCtx{eff::testing::bg()}));
+                if (after == AfterRight::reads_the_object) {
+                    racing_turns::wait_for_steps(written, 1);
+                    static_cast<void>(phaser.has_ended());
+                }
+            };
+            outside.start(body, seats.take_last().expect("the second party has a seat"));
+            auto seat = seats.take_last().expect("the first party has a seat");
+            seat.arrive_and_wait(ctx);
+            static_cast<void>(std::move(seat).arrive_and_leave(ctx));
+            while (!phaser.has_ended())
+                CRUCIBLE_SPIN_PAUSE;
+            std::move(seats).expect_empty("the phaser has two first parties");
+        }));
+}
+
+// Writes the stack bytes that the frame of the object had.  Gives one of the words.
+CRUCIBLE_NOINLINE std::uint64_t write_the_old_frame(std::uint64_t mark) noexcept {
+    ::fixy::FixedArray<std::uint64_t, kFrameWords> words{};
+    words.fill(mark);
+    return words.at(::foundation::core::index<kFrameWords / 2>());
+}
+
+// Ends the right of one object from a thread that outlives it, writes its old frame, and joins the
+// thread.
+template <Scene Object, class Policy>
+void outlive_an_object(std::uint64_t mark, AfterRight after) noexcept {
+    OutsideThread outside{};
+    racing_turns::Steps written{0};
+    if constexpr (Object == Scene::latch) {
+        open_a_latch_from<Policy>(outside, written, after);
+    } else {
+        leave_a_phaser_from<Policy, Object == Scene::phaser_of_one_shard ? 1 : 2>(outside, written, after);
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, write_the_old_frame(mark) == mark);
+    static_cast<void>(written.fetch_add_relaxed(1));
+    outside.join();
+}
+
+// The three policies of one scene, for kObjects objects each.
+template <Scene Object>
+void outlive_each_object() noexcept {
+    for (std::uint32_t turn = 0; turn < kObjects; ++turn) {
+        outlive_an_object<Object, c::Spin>(turn, AfterRight::ends);
+        outlive_an_object<Object, c::SpinThenPark<100000>>(turn, AfterRight::ends);
+        outlive_an_object<Object, c::SpinThenPark<0>>(turn, AfterRight::ends);
+    }
+}
+
+#if defined(__SANITIZE_THREAD__)
+// The run of a thread that reads the object after the write of its old frame, in a child process.
+template <Scene Object>
+void see_the_planted_read() noexcept {
+    auto planted_read = []() noexcept { outlive_an_object<Object, c::Spin>(1, AfterRight::reads_the_object); };
+    ::fixy::process::Child child = ::fixy::process::spawn_child(kTest, planted_read).expect("the test starts a child");
+    ::fixy::process::ChildReport const report =
+        ::fixy::process::wait(std::move(child)).expect("the test collects the child");
+    CRUCIBLE_TEST_ASSERT(kTest, report.is_exit_with(kRaceExitCode));
+    CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::find(report.output(), "write_the_old_frame").is_some());
+}
+#endif
+
+// The planted read of each scene.
+[[nodiscard]] int run_the_planted_reads() noexcept {
+#if defined(__SANITIZE_THREAD__)
+    see_the_planted_read<Scene::latch>();
+    see_the_planted_read<Scene::phaser_of_one_shard>();
+    see_the_planted_read<Scene::phaser_of_two_shards>();
+    ::fixy::check::pass(kTest, "  ThreadSanitizer sees a read of each object after the last step of a right\n");
+    return 0;
+#else
+    return kSkipExitCode;
+#endif
+}
+
+}  // namespace
+
+int main() {
+    if (::fixy::os::args().get(1).is_some()) return run_the_planted_reads();
+    outlive_each_object<Scene::latch>();
+    outlive_each_object<Scene::phaser_of_one_shard>();
+    outlive_each_object<Scene::phaser_of_two_shards>();
+    ::fixy::check::pass(kTest, "  no arrival touches an open latch, and no party a phaser that has ended\n");
+    return 0;
+}

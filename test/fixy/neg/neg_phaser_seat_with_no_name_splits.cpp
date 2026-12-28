@@ -1,8 +1,8 @@
 // Negative-compile test.  This file must fail to compile.
 //
-// The program splits a child from a seat with no name.  The seat ends with the expression,
-// and the phaser still counts its party, so the child waits for it for ever (the end of a
-// seat of fixy/concurrent/Phaser.h).
+// The body splits a child from a seat with no name.  The seat ends with the expression, and the
+// phaser still counts its party, so the child waits for it for ever (the end of a seat of
+// fixy/concurrent/Phaser.h).
 //
 // Expected diagnostic: the use of the deleted split of a temporary seat, with its reason.
 
@@ -19,9 +19,11 @@ int main() {
     namespace cc = ::fixy::concurrent;
     ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
     ::fixy::FixedArray<std::uint32_t, 1> const sizes{1u};
-    cc::Phaser<cc::Spin, 2> phaser{sizes.view()};
-    auto child = phaser.claim_seat(cc::BarrierSlot{0}).expect("slot 0 has a seat").split();
-    child.arrive_and_wait(ctx);
-    std::move(child).arrive_and_leave(ctx);
+    static_cast<void>(cc::mint_phaser<cc::Spin, 2>(sizes.view(), [&ctx](auto& /*phaser*/, auto seats) noexcept {
+        auto child = seats.take_last().expect("the one slot has a seat").split();
+        child.arrive_and_wait(ctx);
+        static_cast<void>(std::move(child).arrive_and_leave(ctx));
+        std::move(seats).expect_empty("the phaser has one first party");
+    }));
     return 0;
 }
