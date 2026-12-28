@@ -58,6 +58,7 @@
 //   class has no proof read.
 
 #include <foundation/Brand.h>
+#include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Fatal.h>
@@ -125,7 +126,7 @@ public:
     template <class... Args, ::foundation::brand::IsBrand Fresh = CRUCIBLE_FRESH_BRAND>
         requires std::is_nothrow_constructible_v<T, Args&&...>
     Ref<T, carrier_brand_t<T, Fresh>> fill(Args&&... args) noexcept {
-        static_assert(DroppablePayload<T>,
+        static_assert(::foundation::linear::HoldsNoLinearValue<T>,
                       "Immortal: the object never ends, so no code consumes a linear value that it holds: keep the "
                       "value in an owner that consumes it");
         if (object_ != nullptr) [[unlikely]] {

@@ -68,7 +68,8 @@
 // The trait reads a closure as a class: the sixth GCC patch shows the field
 // of each capture, so a closure that holds a linear value by copy is linear.
 // What the trait does not see, stated rather than implied: a value behind
-// type erasure.
+// type erasure, and a linear member of a union in a class that writes its own
+// move.  The union alone cannot move, so it is not linear by its members.
 
 #include <foundation/BorrowStatement.h>
 #include <foundation/ByteSeal.h>

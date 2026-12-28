@@ -247,7 +247,7 @@ public:
              && ::foundation::linear::LentCallTo<T, F> && ::foundation::linear::HoldsNoLinearValue<F>
     [[nodiscard]] ::foundation::core::Ref<T, ::foundation::core::carrier_brand_t<T, Fresh>>
     get_or_init(Ctx const& /*ctx*/, F&& f) noexcept {
-        static_assert(::foundation::core::DroppablePayload<T>,
+        static_assert(::foundation::linear::HoldsNoLinearValue<T>,
                       "Lazy: the gate lends its value and never gives it out, so a linear value would be lost at its "
                       "end: keep the value in an owner that consumes it");
         // Exceptions are off for the build, so no path here throws.

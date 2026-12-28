@@ -4408,6 +4408,10 @@ foundation_neg_compile_test(neg_alloc_page_box_of_a_linear_value
 foundation_neg_compile_test(neg_core_immortal_of_a_linear_value
   "static assertion failed: Immortal: the object never ends, so no code consumes a linear value that it holds"
   "In instantiation of .foundation::core::Ref<.*> foundation::core::Immortal<T, Proof>::fill")
+foundation_neg_compile_test(neg_core_immortal_of_a_copy_over_a_token
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}"
+  "linear: a class holds a linear part by value and has a copy constructor or a copy assignment that is not deleted"
+  "foundation/core/Immortal\\.h:[0-9]+:[0-9]+: error: non-constant condition for static assertion")
 # One window has one set of the commit words: a source takes its window by
 # move, it does not copy, and a window alone has no door that claims a chunk.
 foundation_neg_compile_test(neg_alloc_chunk_source_of_a_borrowed_window
