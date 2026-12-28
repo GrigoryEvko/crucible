@@ -31,8 +31,10 @@
 // it alive, and a Published dangles when the owner ends the object.
 //
 // The proof is a token of the thread of its stage (StageToken): a class of one
-// thread (ThreadProof of fixy/handle/ProofCell.h) that no caller builds with
-// braces.  So a class of a caller with the alias alone is no proof.
+// thread (ThreadProof of fixy/handle/ProofCell.h) that no other code builds,
+// because each of its constructors is private (is_door_token of
+// foundation/Transfer.h).  So a class of a caller with the alias alone is no
+// proof, and neither is one with a public constructor.
 //
 // Limits: the mint reads the form of the token.  It cannot tell the token of a
 // stage from a class of the same form that a caller writes with its own door.
@@ -48,10 +50,10 @@
 
 namespace fixy::handle {
 
-// A proof that no caller builds with braces: a token of one thread with no public
-// default constructor, and no aggregate.
+// A proof that no caller builds: a token of one thread that only its own class or
+// a friend of it makes.
 template <class Proof>
-concept StageToken = ThreadProof<Proof> && !std::is_aggregate_v<Proof> && !std::is_default_constructible_v<Proof>;
+concept StageToken = ThreadProof<Proof> && ::foundation::transfer::detail::is_door_token(^^Proof);
 
 // The proof of the stage publishes objects of T, and two threads can read a
 // const T.
@@ -129,8 +131,8 @@ mint_published(Proof const& /*proof*/, ::foundation::core::Ref<T, Brand> object)
 template <class Proof, class T, ::foundation::brand::IsFreshBrand Brand>
     requires(!StageToken<Proof>) && requires { typename Proof::published_type; }
 void mint_published(Proof const& proof, ::foundation::core::Ref<T, Brand> object) =
-    delete("each caller can build this class, so it proves no last write of the object: give the proof that the stage "
-           "hands to its body, a token of one thread with no public constructor (StageToken of "
-           "fixy/handle/Published.h)");
+    delete("each caller can build this class, or it is no token of one thread, so it proves no last write of the "
+           "object: give the proof that the stage hands to its body, a token of one thread with no public constructor "
+           "(StageToken of fixy/handle/Published.h)");
 
 }  // namespace fixy::handle

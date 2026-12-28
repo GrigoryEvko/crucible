@@ -36,6 +36,24 @@ struct SelfMade {
 struct[[= ::foundation::transfer::thread_bound{}]][[= ::foundation::transfer::not_shareable{}]] MarkedSelfMade {
     using published_type = Plain;
 };
+// Two classes with the marks and a public constructor: one takes a number, and one takes
+// the object itself.
+class[[= ::foundation::transfer::thread_bound{}]][[= ::foundation::transfer::not_shareable{}]] MadeOfANumber {
+    int number_ = 0;
+
+public:
+    using published_type = Plain;
+    constexpr explicit MadeOfANumber(int number) noexcept : number_{number} {}
+    [[nodiscard]] constexpr int number() const noexcept { return number_; }
+};
+class[[= ::foundation::transfer::thread_bound{}]][[= ::foundation::transfer::not_shareable{}]] MadeOfTheObject {
+    bool is_known_ = false;
+
+public:
+    using published_type = Plain;
+    constexpr explicit MadeOfTheObject(Plain const& object) noexcept : is_known_{object.value != 0} {}
+    [[nodiscard]] constexpr bool is_known() const noexcept { return is_known_; }
+};
 
 // The mint takes a proof that publishes the type, of a type whose const
 // object two threads can read.
@@ -43,6 +61,7 @@ static_assert(CanPublish<PublishesPlain, Plain>);
 static_assert(!CanPublish<PublishesPlain, HoldsBorrow> && !CanPublish<Plain, Plain>);
 static_assert(!CanPublish<PublishesAddresses, HoldsBorrow>);
 static_assert(!CanPublish<SelfMade, Plain> && !CanPublish<MarkedSelfMade, Plain>);
+static_assert(!CanPublish<MadeOfANumber, Plain> && !CanPublish<MadeOfTheObject, Plain>);
 
 // A Published takes a fresh brand: the erased brand gives no Published.
 template <class Brand>

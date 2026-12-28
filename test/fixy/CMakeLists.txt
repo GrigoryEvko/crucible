@@ -8339,10 +8339,13 @@ fixy_neg_compile_test(neg_published_mint_without_a_proof
 # token of one thread.
 fixy_neg_compile_test(neg_published_mint_by_a_self_made_class
   "use of deleted function .void fixy::handle::mint_published\\(const Proof&, foundation::core::Ref<T, Brand>\\) .with Proof = .*::SelfMade"
-  "each caller can build this class, so it proves no last write of the object")
+  "each caller can build this class, or it is no token of one thread, so it proves no last write of the object")
 fixy_neg_compile_test(neg_published_mint_by_a_marked_class
   "use of deleted function .void fixy::handle::mint_published\\(const Proof&, foundation::core::Ref<T, Brand>\\) .with Proof = .*::Marked"
-  "each caller can build this class, so it proves no last write of the object")
+  "each caller can build this class, or it is no token of one thread, so it proves no last write of the object")
+fixy_neg_compile_test(neg_published_mint_by_a_token_with_a_public_constructor
+  "use of deleted function .void fixy::handle::mint_published\\(const Proof&, foundation::core::Ref<T, Brand>\\) .with Proof = .*::Numbered"
+  "each caller can build this class, or it is no token of one thread, so it proves no last write of the object")
 fixy_neg_compile_test(neg_published_mint_of_a_shared_write
   "required for the satisfaction of .Shareable<const T>. \\[with T = <unnamed>::HoldsBorrow\\]"
   "no matching function for call to .mint_published")
