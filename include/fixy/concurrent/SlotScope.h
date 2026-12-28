@@ -150,7 +150,7 @@ using scope_value_t = ::foundation::core::scope_result_t<typename Object::brand_
 // The end of a scope whose object no thread uses after the body.
 struct EndsWithTheBody final {
     template <class Object>
-    constexpr void operator()(Object& /*object*/) const noexcept {}
+    constexpr void operator()(Object& /*object*/, ScopeKey const& /*key*/) const noexcept {}
 };
 
 class ScopeDoor final : ::foundation::NoObject<ScopeDoor> {
@@ -175,9 +175,10 @@ class ScopeDoor final : ::foundation::NoObject<ScopeDoor> {
 
 public:
     // Builds the object from the key and its shape, such as the sizes of its groups,
-    // calls the body with it and with its rights, calls at_end with it, and gives the
-    // value of the body.  Each call site has its own brand, so it has its own
-    // instance, and the inline mark copies no code.
+    // calls the body with it and with its rights, calls at_end with it and with the key,
+    // and gives the value of the body.  Only a mint writes an at_end, so the key reaches no
+    // code of a caller.  Each call site has its own brand, so it has its own instance, and
+    // the inline mark copies no code.
     template <class Object, class Shape, class Body, class AtEnd = EndsWithTheBody>
     [[nodiscard]] CRUCIBLE_INLINE static ::foundation::core::body_value_t<body_result_t<Body, Object>>
     run(Shape const& shape, Body&& body, AtEnd const& at_end = {}) noexcept {
@@ -185,7 +186,7 @@ public:
         Object object{key, shape};
         using Value = ::foundation::core::body_value_t<body_result_t<Body, Object>>;
         Value value = value_of_<Value>(static_cast<Body&&>(body), object, object.rights_of_each_slot(key));
-        ::foundation::linear::call_lent(at_end, object);
+        ::foundation::linear::call_lent(at_end, object, key);
         return value;
     }
 };

@@ -5851,6 +5851,10 @@ fixy_test(test_merge_lane_block)
 fixy_test(test_merge_channel)
 set_tests_properties(test_merge_channel PROPERTIES PROCESSORS 65)
 
+# The merge channel of Boxes, with up to 16 producers beside the consumer.
+fixy_test(test_merge_box_channel)
+set_tests_properties(test_merge_box_channel PROPERTIES PROCESSORS 17)
+
 # The broadcast ring with a producer and up to 15 consumers, each on a spin of its own.
 fixy_test(test_broadcast_ring)
 set_tests_properties(test_broadcast_ring PROPERTIES PROCESSORS 16)
@@ -7406,6 +7410,24 @@ fixy_neg_compile_test(neg_merge_receive_with_no_arm_for_the_end
 fixy_neg_compile_test(neg_merge_send_with_no_arm_for_a_gone_consumer
   "no matching function for call to .foundation::core::OneOf<fixy::concurrent::ItemTaken, fixy::concurrent::LaneFull, fixy::concurrent::ConsumerGone>::match\\("
   "neg_merge_send_with_no_arm_for_a_gone_consumer\\.cpp:[0-9]+:[0-9]+: error")
+
+# The merge channel of Boxes.  The mint asks what happens to a Box that is left, and no door
+# loses a Box, gives it two holders or takes an object with a borrow.
+fixy_neg_compile_test(neg_mint_merge_box_with_no_taker_of_the_rest
+  "use of deleted function .void fixy::concurrent::mint_merge\\("
+  "so a channel of Boxes asks what happens to a Box that is left")
+fixy_neg_compile_test(neg_mint_merge_box_taker_takes_a_reference
+  "use of deleted function .void fixy::concurrent::mint_merge\\("
+  "on_rest takes a Box by value, gives void, is noexcept and holds no linear value")
+fixy_neg_compile_test(neg_merge_box_send_answer_discarded
+  "the code discards a temporary linear sum, so its payload can drop: .*temporary .foundation::core::OneOf<fixy::concurrent::ItemTaken, fixy::concurrent::GivenBack<"
+  "neg_merge_box_send_answer_discarded\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_merge_box_batch_receive
+  "no matching function for call to .fixy::concurrent::MergeConsumer<fixy::concurrent::MergeChannel<foundation::core::Box<int"
+  "neg_merge_box_batch_receive\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_merge_box_of_a_borrow
+  "required for the satisfaction of .MergeItem<T>. .with T = foundation::core::Box<Letter"
+  "neg_merge_box_of_a_borrow\\.cpp:[0-9]+:[0-9]+: error")
 
 # ── The marked link and the wait door of one posted link ──────────────
 #

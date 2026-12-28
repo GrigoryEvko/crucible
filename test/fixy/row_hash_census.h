@@ -814,6 +814,8 @@ using SwmrWitness =
 struct FrameScopeBrand {};
 using MergeWitness = ::fixy::concurrent::MergeChannel<int, ::fixy::concurrent::LaneCells{8},
                                                       ::fixy::concurrent::LaneCount{2}, FrameScopeBrand>;
+using BoxMergeWitness = ::fixy::concurrent::MergeChannel<::foundation::core::Box<int>, ::fixy::concurrent::LaneCells{8},
+                                                         ::fixy::concurrent::LaneCount{2}, FrameScopeBrand>;
 using SpscProducerHandleWitness = ::fixy::concurrent::ProducerHandle<SpscWitness, FrameScopeBrand>;
 using SpscConsumerHandleWitness = ::fixy::concurrent::ConsumerHandle<SpscWitness, FrameScopeBrand>;
 using SwmrWriterHandleWitness = ::fixy::channels::swmr_session::WriterHandle<SwmrWitness, FrameScopeBrand>;
@@ -959,6 +961,7 @@ inline constexpr CarrierWitness kCarriers[] = {
      ^^::fixy::concurrent::MergeRing<int, ::fixy::concurrent::LaneCells{8}, ::fixy::concurrent::LaneCount{2}, void>},
     {^^::fixy::concurrent::MergeChannel, ^^MergeWitness},
     {^^::fixy::concurrent::MergeProducer, ^^MergeWitness::ProducerEnd},
+    {^^::fixy::concurrent::MergeBoxProducer, ^^BoxMergeWitness::ProducerEnd},
     {^^::fixy::concurrent::MergeConsumer, ^^MergeWitness::ConsumerEnd},
     {^^::fixy::concurrent::PermissionedChannel, ^^SpscWitness},
     {^^::fixy::concurrent::CarrierChannel, ^^SpscBoxWitness},
@@ -2057,6 +2060,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::PushRefused,
      "the refusal of a push of a parked wire that moves its items: the item back and the reason, a value that the "
      "caller takes and never a kernel signature argument"},
+    {^^::fixy::concurrent::GivenBack,
+     "the refusal of a send that moves its item: the item back and the case, a value that the caller takes and "
+     "never a kernel signature argument"},
     {^^::fixy::concurrent::StealMiss,
      "a steal of a deque that took no item: an empty class of the empty deque or of a lost race, a value that the "
      "thief takes and never a kernel signature argument"},

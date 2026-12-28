@@ -252,7 +252,8 @@ that the axis does not apply to the row.
 | `mint_held_take_key` | `include/fixy/concurrent/HugePageBroker.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_huge_page_broker` | `include/fixy/concurrent/HugePageBroker.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_lanes_channel` | `include/fixy/concurrent/PermissionedChannel.h` | Y | - | Y | Y | token | · | HS14: 6 |
-| `mint_merge` | `include/fixy/concurrent/MergeChannel.h` | Y | - | Y | Y | token | · | HS14: 5 |
+| `mint_merge(foundation::effects::Alloc, foundation::effects::cap::Nondet, typename T0_0::producer_count, T0_2&&, T0_3&&)` | `include/fixy/concurrent/MergeChannel.h` | Y | - | Y | Y | token | · | HS14: 9 |
+| `mint_merge(foundation::effects::Alloc, typename T0_0::producer_count, T0_2&&)` | `include/fixy/concurrent/MergeChannel.h` | Y | - | Y | Y | token | · | HS14: 9 |
 | `mint_mpmc_stage` | `include/fixy/concurrent/Stage.h` | Y | Y | Y | Y | ctx | Y | HS14: 2 |
 | `mint_parallel_for` | `include/fixy/concurrent/Spawn.h` | Y | - | Y | Y | ctx | Y | HS14: 14 |
 | `mint_parallel_for_n` | `include/fixy/concurrent/Spawn.h` | Y | - | Y | Y | ctx | Y | HS14: 6 |
@@ -399,9 +400,9 @@ that the axis does not apply to the row.
 | `mint_address_key` | `include/foundation/core/Ref.h` | Y | - | Y | Y | token | · | HS14: 3 |
 | `mint_arena_parcel` | `include/foundation/core/ArenaFrame.h` | Y | - | Y | Y | token | · | HS14: 3 |
 | `mint_bit_set_from_bits` | `include/foundation/core/BitSet.h` | Y | Y | Y | Y | token | · | HS14: 2 |
-| `mint_box` | `include/foundation/core/BumpArena.h` | Y | - | Y | Y | token | · | HS14: 84 |
-| `mint_box(T0_1, T0_2&& ...)` | `include/foundation/core/Ref.h` | Y | - | Y | Y | token | · | HS14: 84 |
-| `mint_box(foundation::core::Hole<T0_1, T0_2, T0_3>&&, T0_4&& ...)` | `include/foundation/core/Ref.h` | Y | - | Y | Y | token | · | HS14: 84 |
+| `mint_box` | `include/foundation/core/BumpArena.h` | Y | - | Y | Y | token | · | HS14: 86 |
+| `mint_box(T0_1, T0_2&& ...)` | `include/foundation/core/Ref.h` | Y | - | Y | Y | token | · | HS14: 86 |
+| `mint_box(foundation::core::Hole<T0_1, T0_2, T0_3>&&, T0_4&& ...)` | `include/foundation/core/Ref.h` | Y | - | Y | Y | token | · | HS14: 86 |
 | `mint_box_built` | `include/foundation/core/Ref.h` | Y | - | Y | Y | token | · | HS14: 3 |
 | `mint_branded_scope(foundation::core::View<T0_1, T0_2>, T0_3&&)` | `include/foundation/core/Branded.h` | Y | Y | Y | Y | token | · | HS14: 35 |
 | `mint_branded_scope(foundation::core::ViewMut<T0_1, T0_2, T0_3>&&, T0_4&&)` | `include/foundation/core/Branded.h` | Y | Y | Y | Y | token | · | HS14: 35 |
@@ -516,4 +517,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 86 | 49 | 29 | 8 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 266 | 108 | 154 | 4 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 267 | 108 | 155 | 4 | 0 | 0 |

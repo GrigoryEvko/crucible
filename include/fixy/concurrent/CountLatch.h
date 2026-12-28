@@ -303,7 +303,8 @@ template <class Policy, std::size_t MaxArrivals, class... Refused, class Ctx, cl
 [[nodiscard]] CRUCIBLE_INLINE detail::slot_scope::scope_value_t<Body, CountLatch<Policy, MaxArrivals, Fresh>>
 mint_count_latch(Ctx const& ctx, ::foundation::core::View<std::uint32_t const> group_sizes, Body&& body) noexcept {
     return detail::slot_scope::ScopeDoor::run<CountLatch<Policy, MaxArrivals, Fresh>>(
-        group_sizes, static_cast<Body&&>(body), [&ctx](auto& latch) noexcept { latch.wait(ctx); });
+        group_sizes, static_cast<Body&&>(body),
+        [&ctx](auto& latch, detail::slot_scope::ScopeKey const& /*key*/) noexcept { latch.wait(ctx); });
 }
 
 // A body that does not fit the scope binds to this overload, so the refusal gives

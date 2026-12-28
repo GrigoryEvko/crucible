@@ -39,6 +39,7 @@
 //     word has a cache line of its own, because the producers write it and
 //     the consumer reads it.
 
+#include <foundation/Lifetime.h>
 #include <foundation/Linear.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
@@ -46,6 +47,7 @@
 #include <foundation/core/OneOf.h>
 
 #include <cstdint>
+#include <utility>
 
 namespace fixy::concurrent {
 
@@ -83,6 +85,33 @@ struct ConsumerGone final {};
 // (fixy/concurrent/MergeChannel.h).
 template <class Taken>
 using Sent = ::foundation::core::OneOf<Taken, LaneFull, ConsumerGone>;
+
+// The refusal of a send that moves its item, such as a Box: why, as the type LaneFull or
+// ConsumerGone, and the item.  The class is linear, so the caller takes the item back on
+// each path, and no refusal loses it in silence.
+template <class Why, class Item>
+class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::lifetime::no_start_over_bytes{}]]
+    GivenBack final {
+    Item item_;
+
+public:
+    using reason = Why;
+
+    [[nodiscard]] explicit GivenBack(Item&& item) noexcept : item_{std::move(item)} {}
+    [[nodiscard]] GivenBack(GivenBack&&) noexcept = default;
+    GivenBack(GivenBack const&) = delete("a refusal holds the one item of a send");
+    GivenBack& operator=(GivenBack const&) = delete("a refusal holds the one item of a send");
+    GivenBack& operator=(GivenBack&&) = delete("a refusal holds the one item of a send");
+    ~GivenBack() = default;
+
+    // The item, for a later send or for its own end.
+    [[nodiscard]] Item take_item() && noexcept { return std::move(item_); }
+};
+
+// The answer of a send that moves its item.  The lane holds the item, or the arm of the
+// refusal gives it back.
+template <class Item>
+using SentOrBack = ::foundation::core::OneOf<ItemTaken, GivenBack<LaneFull, Item>, GivenBack<ConsumerGone, Item>>;
 
 // The live producer handles of one channel, and the end of its stream (the
 // word of the roster).  Each producer handle of the channel writes it, and

@@ -90,7 +90,32 @@
 //   consumer is the store of its end in close().  The body consumes each
 //   end, or it gives the end to a thread door that joins the thread before the door
 //   returns.  So each last touch comes before the return of the body, and the channel
-//   ends after that return.  An item that the consumer left ends with the lanes.
+//   ends after that return.  A value that the consumer left ends with the lanes.
+//
+// Channel of Boxes
+//   using Shape = MergeOf<Box<T>, LaneCells{1024}, LaneCount{14}>;
+//   mint_merge<Shape>(alloc, nondet, count, on_rest, body);
+//   A shape whose item is a Box moves the Box: a push gives the address of its object to a
+//   lane, and a receive gives a Box of the same object.  No byte of the object moves.
+//   Each Box has one holder at each time, and it goes to one of three places:
+//     - to a receive of the consumer
+//     - back to its producer, from a try_push or a try_send that the lane refused
+//     - to on_rest, when the consumer closed before it received the Box
+//   A lane takes items after the close of the consumer (the end of the consumer), so a Box
+//   can be left there on a correct path.  on_rest has no preset, so each caller says what
+//   happens to such a Box.  A body that only drops it is [](Box<T>) noexcept {}.
+//   After the body, the thread of the mint pops each lane until the lanes are empty, and it
+//   gives each Box to on_rest.  First it reads that each end closed.  No rule sees an end
+//   that is lost in a holder, and a thread with such an end could take the same Box.
+//   Those reads have acquire order.  They come after the last push of each producer and
+//   after the last pop of the consumer, so the walk is alone and it finds each Box.
+//   Which Boxes are left reads the schedule, so the mint takes the tag of Nondet.
+//   A cell of a lane holds the sealed word of a Box (the word of a Box of
+//   foundation/core/Ref.h), and the class of the channel is the authority of its words.  So
+//   no code outside the channel opens a cell, and a cell of one channel does not open in
+//   another one.  The channel opens a cell only after a pop took it out of its lane, or
+//   after a push that did not copy it.  The object of a Box is Sendable and holds no
+//   borrow, and it is not linear.
 //
 // Order
 //   The items of one producer come in the order of its pushes.  The order across the
@@ -129,12 +154,14 @@
 #include <foundation/core/List.h>
 #include <foundation/core/OneOf.h>
 #include <foundation/core/Record.h>
+#include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/ScopeMint.h>
 #include <foundation/effects/Effect.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 
 // The claims of the carriers of this header that no lattice grades
@@ -142,6 +169,7 @@
 namespace fixy::row_discipline {
 struct merge_channel;
 struct merge_producer;
+struct merge_box_producer;
 struct merge_consumer;
 }  // namespace fixy::row_discipline
 
@@ -150,6 +178,36 @@ namespace fixy::concurrent {
 // The count of the producers of a merge channel: 1 to Most (the count of the producers).
 template <LaneCount Most>
 using ProducerCount = ::foundation::core::Ranged<1, static_cast<std::int64_t>(Most)>;
+
+namespace detail::merge {
+
+// Whether a lane can carry a type as a Box (the channel of Boxes).
+template <class T>
+inline constexpr bool is_channel_box_v = false;
+template <::foundation::core::DroppableBoxPayload T>
+    requires ::foundation::transfer::Sendable<T> && ::foundation::transfer::SendableOwned<T>
+inline constexpr bool is_channel_box_v<::foundation::core::Box<T>> = true;
+
+// The cell of an item in a lane: a value is its own cell, and a Box has the sealed word of
+// its channel.
+template <class T, class Channel>
+struct CellOf final {
+    using type = T;
+};
+template <class T, class Channel>
+struct CellOf<::foundation::core::Box<T>, Channel> final {
+    using type = ::foundation::core::BoxCell<T, Channel>;
+};
+
+}  // namespace detail::merge
+
+// A Box that a merge channel moves (the channel of Boxes).
+template <class T>
+concept ChannelBox = detail::merge::is_channel_box_v<T>;
+
+// The item of a merge channel: a value, or a Box.
+template <class T>
+concept MergeItem = ChannelValue<T> || ChannelBox<T>;
 
 // One producer of a merge channel of the class Channel (the ends): the writer of its
 // lane and the binding of its channel.  Only the channel makes the binding key of the
@@ -238,6 +296,79 @@ public:
     }
 };
 
+// One producer of a merge channel of Boxes (the channel of Boxes).  It is a MergeProducer
+// whose doors take a Box and give it back when the lane has no room.
+template <class Channel>
+class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
+                   [[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]]
+    MergeBoxProducer final {
+    using item_type = typename Channel::value_type;
+
+    ::foundation::ChannelBinding<Channel> channel_;
+    typename Channel::lane_writer lane_;
+
+    // The key of the doors through which only a producer seals a Box and ends.
+    using key_ = ::foundation::algebra::grade_key<MergeBoxProducer>;
+
+public:
+    using channel_type = Channel;
+    using brand_type = typename Channel::brand_type;
+    using row_discipline = ::fixy::row_discipline::merge_box_producer;
+    using row_payload = item_type;
+    static constexpr ChannelForm channel_form = ChannelForm::merge;
+    static constexpr std::size_t channel_capacity = Channel::channel_capacity;
+    // A push touches the lines of the push of a value, and not the object of the Box.
+    static constexpr std::size_t per_call_working_set = lines_plus_cell_working_set_v<2, item_type>;
+
+    [[nodiscard]] MergeBoxProducer(Channel& channel, ::foundation::BindingKey<Channel> key,
+                                   typename Channel::lane_writer&& lane) noexcept
+        : channel_{channel, key}, lane_{std::move(lane)} {}
+    MergeBoxProducer(MergeBoxProducer const&) = delete("a producer is the one right to push into its lane");
+    MergeBoxProducer& operator=(MergeBoxProducer const&) = delete("a producer is the one right to push into its lane");
+    [[nodiscard]] MergeBoxProducer(MergeBoxProducer&&) noexcept = default;
+    MergeBoxProducer& operator=(MergeBoxProducer&&) = delete("a producer binds one channel for its life");
+    ~MergeBoxProducer() = default;
+
+    // Gives the Box to the lane.  The result is empty when the lane took it, and holds the
+    // same Box when the lane was full.  A full lane copied no cell, so the open of the cell
+    // gives the one Box back.
+    [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Option<item_type> try_push(item_type&& box) noexcept {
+        typename Channel::cell_type cell = Channel::seal(key_{}, std::move(box));
+        if (lane_.try_push(cell)) [[likely]] {
+            return ::foundation::core::none;
+        }
+        return ::foundation::core::Option<item_type>::some(Channel::take_back(key_{}, std::move(cell)));
+    }
+
+    // Gives the Box to the lane, and tells a full lane from a consumer that is gone (the end
+    // of the consumer).  Each refusal holds the same Box.
+    [[nodiscard]] CRUCIBLE_HOT SentOrBack<item_type> try_send(item_type&& box) & noexcept {
+        using Answer = SentOrBack<item_type>;
+        typename Channel::cell_type cell = Channel::seal(key_{}, std::move(box));
+        if (lane_.try_push(cell)) [[likely]] {
+            return Answer{ItemTaken{}};
+        }
+        if (!channel_->has_consumer_ended()) {
+            return Answer{GivenBack<LaneFull, item_type>{Channel::take_back(key_{}, std::move(cell))}};
+        }
+        if (lane_.try_push(cell)) return Answer{ItemTaken{}};
+        return Answer{GivenBack<ConsumerGone, item_type>{Channel::take_back(key_{}, std::move(cell))}};
+    }
+
+    // Ends this producer of the stream (the end of the stream).  The proof says so.
+    // Complexity: one read-modify-write.
+    auto close() && noexcept -> ::foundation::EndProof<MergeBoxProducer> {
+        std::move(lane_).end();
+        channel_->end_producer(key_{});
+        channel_.unbind();
+        return {};
+    }
+
+    [[nodiscard]] constexpr ::foundation::ChannelIdentity<Channel> channel_identity() const noexcept {
+        return channel_.identity();
+    }
+};
+
 // The one consumer of a merge channel of the class Channel (the ends).
 template <class Channel>
 class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
@@ -282,10 +413,12 @@ public:
     }
 
     // Lends the next items of one lane to body in their cells, and gives their count,
-    // RingEmpty, or StreamEnded (the batches of fixy/concurrent/PermissionedChannel.h).
+    // RingEmpty, or StreamEnded (the batches of fixy/concurrent/PermissionedChannel.h).  A
+    // body can copy each cell that it reads, and a copy of the cell of a Box is a second
+    // holder of its object, so a channel of Boxes has no such door.
     // Complexity: the cost of body, and linear in the lanes.
     template <class Body>
-        requires detail::BatchBody<Body, item_type>
+        requires ChannelValue<item_type> && detail::BatchBody<Body, item_type>
     [[nodiscard, gnu::hot]] Received<std::size_t> try_receive_batch(nondet_ nondet, Body&& body) & noexcept {
         return channel_->try_receive_batch(key_{}, nondet, static_cast<Body&&>(body));
     }
@@ -302,7 +435,7 @@ public:
         wait_for<Policy>(ctx, events, [this, &got, nondet]() noexcept {
             return try_receive(nondet).match(
                 [&got](item_type item) noexcept {
-                    got.fill(Got{item});
+                    got.fill(Got{std::move(item)});
                     return true;
                 },
                 [](RingEmpty) noexcept { return false; },
@@ -393,11 +526,16 @@ template <class T, class Walk, class HasEnded>
 }  // namespace detail::merge
 
 // The channel (the ends).  Only mint_merge builds one.
-template <ChannelValue T, LaneCells Cells, LaneCount Most, ::foundation::brand::IsBrand Brand>
+template <MergeItem T, LaneCells Cells, LaneCount Most, ::foundation::brand::IsBrand Brand>
     requires detail::slot_scope::SlotCount<static_cast<std::size_t>(Most)>
 class[[= ::foundation::transfer::synchronized{}]] MergeChannel
     : public ::foundation::Pinned<MergeChannel<T, Cells, Most, Brand>> {
-    using ring_type = MergeRing<T, Cells, lanes_of_the_mint, MergeChannel>;
+public:
+    // What a lane holds for an item (the channel of Boxes).
+    using cell_type = typename detail::merge::CellOf<T, MergeChannel>::type;
+
+private:
+    using ring_type = MergeRing<cell_type, Cells, lanes_of_the_mint, MergeChannel>;
     using nondet_ = ::foundation::effects::cap::Nondet;
 
 public:
@@ -411,7 +549,7 @@ public:
 
     // The ends, and what the body of the mint gets after the channel.
     using lane_writer = typename ring_type::lane_writer;
-    using ProducerEnd = MergeProducer<MergeChannel>;
+    using ProducerEnd = std::conditional_t<ChannelBox<T>, MergeBoxProducer<MergeChannel>, MergeProducer<MergeChannel>>;
     using ConsumerEnd = MergeConsumer<MergeChannel>;
     using Producers = ::foundation::core::FixedList<ProducerEnd, static_cast<std::size_t>(Most)>;
     using Rights = ::foundation::core::Record<ConsumerEnd, Producers>;
@@ -440,21 +578,54 @@ public:
     void end_producer(::foundation::algebra::grade_key<ProducerEnd> const& /*key*/) noexcept { ends_->end_producer(); }
     void end_consumer(::foundation::algebra::grade_key<ConsumerEnd> const& /*key*/) noexcept { ends_->end_consumer(); }
 
+    // The cell of the Box of a push, and the Box of a cell that a full lane did not copy.
+    [[nodiscard, gnu::always_inline]] static cell_type
+    seal(::foundation::algebra::grade_key<ProducerEnd> const& /*key*/, T&& box) noexcept
+        requires ChannelBox<T>
+    {
+        ::foundation::core::box_word_key<MergeChannel> const word_key{};
+        return std::move(box).release_to_word(word_key).seal(word_key);
+    }
+    [[nodiscard, gnu::always_inline]] static T take_back(::foundation::algebra::grade_key<ProducerEnd> const& /*key*/,
+                                                         cell_type&& cell) noexcept
+        requires ChannelBox<T>
+    {
+        return open_(std::move(cell));
+    }
+
     // The receives of the one consumer.
     [[nodiscard, gnu::always_inline]] ::foundation::core::Option<T>
     try_pop(::foundation::algebra::grade_key<ConsumerEnd> const& /*key*/, nondet_ nondet) noexcept {
-        return ring_.try_pop(typename ring_type::ConsumerProof{}, nondet);
+        return pop_(nondet);
     }
     [[nodiscard, gnu::always_inline]] Received<T>
     try_receive(::foundation::algebra::grade_key<ConsumerEnd> const& /*key*/, nondet_ nondet) noexcept {
         return detail::merge::receive_from_<T>(
-            [this, nondet] [[gnu::always_inline]] () noexcept {
-                return ring_.try_pop(typename ring_type::ConsumerProof{}, nondet);
-            },
+            [this, nondet] [[gnu::always_inline]] () noexcept { return pop_(nondet); },
             [this] [[gnu::always_inline]] () noexcept { return has_ended(); });
     }
+
+    // Gives each Box that is left in a lane to on_rest (the channel of Boxes).  Only the scope
+    // calls it, one time, after the body.  An end that did not close ends the process, because
+    // its thread could still take a Box.  Complexity: linear in the Boxes and in the lanes.
+    template <class OnRest>
+        requires ChannelBox<T>
+    void give_rest(detail::slot_scope::ScopeKey const& /*key*/, nondet_ nondet, OnRest& on_rest) noexcept {
+        CRUCIBLE_FATAL_INVARIANT(has_ended());
+        CRUCIBLE_FATAL_INVARIANT(has_consumer_ended());
+        bool is_popped = true;
+        while (is_popped) {
+            is_popped = pop_(nondet).match(
+                [&on_rest](T box) noexcept {
+                    ::foundation::linear::call_lent(on_rest, std::move(box));
+                    return true;
+                },
+                []() noexcept { return false; });
+        }
+    }
+
     template <class Body>
-        requires detail::BatchBody<Body, T>
+        requires ChannelValue<T> && detail::BatchBody<Body, T>
     [[nodiscard, gnu::always_inline]] Received<std::size_t>
     try_receive_batch(::foundation::algebra::grade_key<ConsumerEnd> const& /*key*/, nondet_ nondet,
                       Body&& body) noexcept {
@@ -478,17 +649,39 @@ public:
     [[nodiscard]] std::size_t size_approx(nondet_ nondet) const noexcept { return ring_.size_approx(nondet); }
 
 private:
+    // The Box of a cell that a pop took out of its lane, or that a full lane did not copy.
+    [[nodiscard, gnu::always_inline]] static T open_(cell_type&& cell) noexcept
+        requires ChannelBox<T>
+    {
+        ::foundation::core::box_word_key<MergeChannel> const word_key{};
+        return ::foundation::core::claim_box(std::move(cell).open(word_key), word_key);
+    }
+
+    // The next item of the lanes, or no value when a walk finds none.  The ring gives each
+    // cell to one pop, so the cell of a Box opens one time.
+    [[nodiscard, gnu::always_inline]] ::foundation::core::Option<T> pop_(nondet_ nondet) noexcept {
+        if constexpr (ChannelBox<T>) {
+            return ring_.try_pop(typename ring_type::ConsumerProof{}, nondet)
+                .match(
+                    [](cell_type cell) noexcept { return ::foundation::core::Option<T>::some(open_(std::move(cell))); },
+                    []() noexcept { return ::foundation::core::Option<T>{::foundation::core::none}; });
+        } else {
+            return ring_.try_pop(typename ring_type::ConsumerProof{}, nondet);
+        }
+    }
+
     ring_type ring_;
     // The ends of the two sides, on a line of their own.
     ::foundation::core::CacheLine<detail::merge::EndsOfSides> ends_;
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
-// The shape of a merge channel of values: lanes of Cells items of T, and at most Most
-// producers (the count of the producers).
-template <ChannelValue T, LaneCells Cells, LaneCount Most>
+// The shape of a merge channel: lanes of Cells items of T, and at most Most producers (the
+// count of the producers).  T is a value or a Box (the channel of Boxes).
+template <MergeItem T, LaneCells Cells, LaneCount Most>
     requires detail::slot_scope::SlotCount<static_cast<std::size_t>(Most)>
 struct MergeOf final {
+    using item_type = T;
     using producer_count = ProducerCount<Most>;
     using lanes_of_mint = detail::merge::LanesOfMint<Most>;
     template <::foundation::brand::IsBrand Brand>
@@ -504,19 +697,65 @@ concept MergeBody = detail::slot_scope::BodyLeavesScope<Body, typename Shape::te
 // explicit template argument after the shape and refuses it, so no caller names the brand
 // of the scope.  Complexity: one allocation, and linear in the cells.
 template <class Shape, class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires ::foundation::core::NamesNoArgument<Refused...> && MergeBody<Shape, Body, Fresh>
+    requires ::foundation::core::NamesNoArgument<Refused...> && ChannelValue<typename Shape::item_type>
+          && MergeBody<Shape, Body, Fresh>
 [[nodiscard]] CRUCIBLE_INLINE detail::slot_scope::scope_value_t<Body, typename Shape::template channel<Fresh>>
 mint_merge(::foundation::effects::Alloc alloc, typename Shape::producer_count count, Body&& body) noexcept {
     return detail::slot_scope::ScopeDoor::run<typename Shape::template channel<Fresh>>(
         typename Shape::lanes_of_mint{alloc, count}, static_cast<Body&&>(body),
-        [](auto const& channel) noexcept { CRUCIBLE_FATAL_INVARIANT(channel.has_ended()); });
+        [](auto const& channel, detail::slot_scope::ScopeKey const& /*key*/) noexcept {
+            CRUCIBLE_FATAL_INVARIANT(channel.has_ended());
+        });
 }
 
 // A body that does not fit the scope binds to this overload, so the refusal gives
 // the reasons.
 template <class Shape, class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires ::foundation::core::NamesNoArgument<Refused...> && (!MergeBody<Shape, Body, Fresh>)
+    requires ::foundation::core::NamesNoArgument<Refused...> && ChannelValue<typename Shape::item_type>
+              && (!MergeBody<Shape, Body, Fresh>)
 void mint_merge(::foundation::effects::Alloc alloc, typename Shape::producer_count count,
                 Body&& body) = delete("mint_merge: " CRUCIBLE_SLOT_SCOPE_BODY_REFUSAL);
+
+// A callable that takes each Box that is left in a merge channel of Boxes (the channel of
+// Boxes): it takes the Box by value, gives void and does not throw.  A callable that a const
+// Box fits only looks at the Box, and the object would end after it with no word of the caller.
+template <class OnRest, class Item>
+concept RestTaker =
+    ::foundation::linear::LentNothrowCall<OnRest&, Item> && !::foundation::linear::LentCall<OnRest&, Item const&>
+    && std::is_void_v<::foundation::linear::lent_result_t<OnRest&, Item>>
+    && ::foundation::linear::HoldsNoLinearValue<OnRest>;
+
+// The same mint for a shape whose item is a Box.  After the body, on_rest gets each Box that
+// nobody received (the channel of Boxes).
+template <class Shape, class... Refused, class OnRest, class Body,
+          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires ::foundation::core::NamesNoArgument<Refused...> && ChannelBox<typename Shape::item_type>
+          && RestTaker<OnRest, typename Shape::item_type> && MergeBody<Shape, Body, Fresh>
+[[nodiscard]] CRUCIBLE_INLINE detail::slot_scope::scope_value_t<Body, typename Shape::template channel<Fresh>>
+mint_merge(::foundation::effects::Alloc alloc, ::foundation::effects::cap::Nondet nondet,
+           typename Shape::producer_count count, OnRest&& on_rest, Body&& body) noexcept {
+    return detail::slot_scope::ScopeDoor::run<typename Shape::template channel<Fresh>>(
+        typename Shape::lanes_of_mint{alloc, count}, static_cast<Body&&>(body),
+        [nondet, &on_rest](auto& channel, detail::slot_scope::ScopeKey const& key) noexcept {
+            channel.give_rest(key, nondet, on_rest);
+        });
+}
+
+// A mint of a shape of Boxes with no on_rest, and one whose on_rest or body does not fit, bind
+// to these two overloads, so the refusal gives the reasons.
+template <class Shape, class... Refused, class Body>
+    requires ::foundation::core::NamesNoArgument<Refused...> && ChannelBox<typename Shape::item_type>
+void mint_merge(::foundation::effects::Alloc alloc, typename Shape::producer_count count, Body&& body) =
+    delete("mint_merge: a consumer can close before it receives each Box, so a channel of Boxes asks what happens to "
+           "a Box that is left.  Call mint_merge<Shape>(alloc, nondet, count, on_rest, body), where on_rest takes the "
+           "Box");
+template <class Shape, class... Refused, class OnRest, class Body,
+          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires ::foundation::core::NamesNoArgument<Refused...> && ChannelBox<typename Shape::item_type>
+              && (!RestTaker<OnRest, typename Shape::item_type> || !MergeBody<Shape, Body, Fresh>)
+void mint_merge(::foundation::effects::Alloc alloc, ::foundation::effects::cap::Nondet nondet,
+                typename Shape::producer_count count, OnRest&& on_rest, Body&& body) =
+    delete("mint_merge: on_rest takes a Box by value, gives void, is noexcept and holds no linear value, "
+           "or " CRUCIBLE_SLOT_SCOPE_BODY_REFUSAL);
 
 }  // namespace fixy::concurrent

@@ -403,6 +403,39 @@ void use_a_spent_merge_end() {
                                            Shape::producer_count::constant<2>(), attack));
 }
 
+// The same for the producer of a merge channel of Boxes, after a move or after its close.
+template <class End>
+struct SpentBoxHolder final {
+    End end;
+
+    template <bool IsMoved>
+    void push_through_the_spent_end() && noexcept {
+        auto box = ::fixy::mint_box<int>(::foundation::effects::testing::test().alloc, 1);
+        if constexpr (IsMoved) {
+            End taken{std::move(end)};
+            static_cast<void>(opaque_ref(end).try_push(std::move(box)));
+            static_cast<void>(std::move(taken).close());
+        } else {
+            static_cast<void>(std::move(end).close());
+            static_cast<void>(opaque_ref(end).try_push(std::move(box)));
+        }
+    }
+};
+
+template <bool IsMoved>
+void push_through_a_spent_box_producer() {
+    using Shape = c::MergeOf<::fixy::Box<int>, c::LaneCells{4}, c::LaneCount{1}>;
+    auto const test = ::foundation::effects::testing::test();
+    auto attack = [](auto&, auto consumer, auto producers) noexcept {
+        SpentBoxHolder producer{producers.take_last().expect("the channel has one producer")};
+        std::move(producer).template push_through_the_spent_end<IsMoved>();
+        static_cast<void>(std::move(consumer).close());
+        std::move(producers).expect_empty("the channel has one producer");
+    };
+    static_cast<void>(c::mint_merge<Shape>(
+        test.alloc, test.nondet, Shape::producer_count::constant<1>(), [](::fixy::Box<int>) noexcept {}, attack));
+}
+
 // The MPSC producer is not linear, and the kind moved-use refuses each shape on
 // it too.  At run time the binding is its one guard.
 template <typename Shape>
@@ -582,6 +615,8 @@ void moved_from_handles_end_the_process(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(test, use_a_spent_merge_end<SpentMergeEnd::send_after_the_close>, kGivenAway);
     ::fixy::check::expect_dies(test, use_a_spent_merge_end<SpentMergeEnd::second_close>, kNoChannel);
     ::fixy::check::expect_dies(test, use_a_spent_merge_end<SpentMergeEnd::receive_after_the_close>, kNoChannel);
+    ::fixy::check::expect_dies(test, push_through_a_spent_box_producer<true>, kGivenAway);
+    ::fixy::check::expect_dies(test, push_through_a_spent_box_producer<false>, kGivenAway);
     constexpr ::fixy::TextView kEmptied{"a door of a broadcast ring got a position that a move or its end emptied"};
     ::fixy::check::expect_dies(test, BroadcastOwner::attack<BroadcastAttack::push_after_a_move>, kEmptied);
     ::fixy::check::expect_dies(test, BroadcastOwner::attack<BroadcastAttack::second_end_of_the_producer>, kEmptied);
@@ -740,6 +775,6 @@ int main() {
     CRUCIBLE_TEST_ASSERT(test, moved_into_handles_work() == 0 && "a moved-into handle lost its channel");
     CRUCIBLE_TEST_ASSERT(test, moved_into_owner_end_works() == 0 && "a moved-into OwnerEnd lost its deque");
     CRUCIBLE_TEST_ASSERT(test, handle_moved_into_a_thread() == 0 && "a handle moved into a thread lost items");
-    ::fixy::check::pass(test, "test_channel_moved_from: 33 attacks refused\n");
+    ::fixy::check::pass(test, "test_channel_moved_from: 35 attacks refused\n");
     return 0;
 }

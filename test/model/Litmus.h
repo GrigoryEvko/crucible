@@ -8,6 +8,7 @@
 //   pick_spin_budget no spin before a sleep, or one that ends only for its cause
 //   run_owning_threads
 //                    threads whose bodies own linear values, such as the ends of a channel
+//   with_channel     the channel of a scope mint and its ends, on a brand with a name
 //   expect_success   a search with no failure, and its size
 //   expect_failure   a search that must fail for one reason, and the replay of it
 //   expect_orders    the orders of a source file that some programs do not need
@@ -15,6 +16,7 @@
 #include "Runtime.h"
 
 #include <fixy/Core.h>
+#include <fixy/concurrent/SlotScope.h>
 #include <fixy/os/Args.h>
 #include <foundation/Linear.h>
 #include <foundation/core/AtomicWord.h>
@@ -111,6 +113,18 @@ void run_owned_bodies(Run run, OwningBody<Bodies>... bodies) noexcept {
 template <class... Bodies>
 void run_owning_threads(Run run, Bodies... bodies) noexcept {
     run_owned_bodies(run, OwningBody<Bodies>{std::move(bodies)}...);
+}
+
+// Builds the channel of Shape from given, calls body with it and with its ends, and then
+// calls at_end with it and with the key of the scope, as the mint of the channel does.  The
+// checker keeps the body of a thread in a CallRef, and a closure with a scope brand fits none.
+// So the channel takes a brand with a name, through the scope door of the mint.
+struct ModelBrand final {};
+template <class Shape, class Given, class Body, class AtEnd>
+void with_channel(Given const& given, Body&& body, AtEnd const& at_end) noexcept {
+    using Channel = typename Shape::template channel<ModelBrand>;
+    static_cast<void>(
+        ::fixy::concurrent::detail::slot_scope::ScopeDoor::run<Channel>(given, static_cast<Body&&>(body), at_end));
 }
 
 // The search of body fails, the reason starts with reason, and the choices give the

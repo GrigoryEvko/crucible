@@ -7,6 +7,8 @@
 #include <foundation/EndProof.h>
 #include <foundation/Linear.h>
 #include <foundation/Transfer.h>
+#include <foundation/core/Ref.h>
+#include <foundation/core/Region.h>
 
 #include <concepts>
 #include <cstddef>
@@ -57,6 +59,51 @@ static_assert(sizeof(CheckChannel)
 
 // The three lines of the ring, and one line for the ends of the two sides.
 static_assert(sizeof(CheckChannel) == 4 * 64);
+
+// The channel of Boxes.  Its ends have the marks and the sizes of the ends of a channel of
+// values, and its channel adds nothing.
+using BoxChannel = MergeOf<::foundation::core::Box<std::uint64_t>, LaneCells{64}, LaneCount{8}>::channel<CheckBrand>;
+using BoxProducer = BoxChannel::ProducerEnd;
+using BoxConsumer = BoxChannel::ConsumerEnd;
+static_assert(ends_only_at_its_close<BoxProducer> && ends_only_at_its_close<BoxConsumer>);
+static_assert(sizeof(BoxProducer) == sizeof(Producer) && sizeof(BoxConsumer) == sizeof(Consumer));
+static_assert(sizeof(BoxChannel) == sizeof(CheckChannel) && ::foundation::transfer::Synchronized<BoxChannel>);
+static_assert(is_producer_handle_v<BoxProducer> && is_merge_consumer_handle_v<BoxConsumer>);
+static_assert(HandlesShareChannel<BoxProducer, BoxConsumer>);
+
+// The cell of a Box is the address of its object, and the cells of two channels have two types.
+struct OtherBrand final {};
+using OtherBoxChannel =
+    MergeOf<::foundation::core::Box<std::uint64_t>, LaneCells{64}, LaneCount{8}>::channel<OtherBrand>;
+static_assert(sizeof(BoxChannel::cell_type) == 8 && RingValue<BoxChannel::cell_type>);
+static_assert(!std::same_as<BoxChannel::cell_type, OtherBoxChannel::cell_type>);
+
+// A Box goes into a channel when its object can go to a thread that lives longer: the object
+// holds no borrow, and it is not linear, because the end of a Box drops it.
+struct Borrower final {
+    ::foundation::core::View<int const> text{};
+};
+static_assert(ChannelBox<::foundation::core::Box<int>> && !ChannelBox<int>
+              && !ChannelValue<::foundation::core::Box<int>>);
+static_assert(!ChannelBox<::foundation::core::Box<Borrower>>);
+static_assert(!MergeItem<::foundation::core::Box<Borrower>>);
+
+// The taker of the rest owns each Box.  A callable that only looks at it, or that can throw, is
+// no taker.
+using CheckBox = ::foundation::core::Box<int>;
+constexpr auto kOwns = [](CheckBox) noexcept {};
+constexpr auto kOwnsAny = [](auto /*box*/) noexcept {};
+constexpr auto kLooks = [](CheckBox const&) noexcept {};
+constexpr auto kLooksAtAny = [](auto const& /*box*/) noexcept {};
+constexpr auto kThrows = [](CheckBox) {};
+static_assert(RestTaker<decltype(kOwns), CheckBox> && RestTaker<decltype(kOwnsAny), CheckBox>);
+static_assert(!RestTaker<decltype(kLooks), CheckBox> && !RestTaker<decltype(kLooksAtAny), CheckBox>);
+static_assert(!RestTaker<decltype(kThrows), CheckBox>);
+
+// The refusal of a send holds the Box and is linear, so its arm takes the Box back.
+using Refusal = GivenBack<LaneFull, ::foundation::core::Box<int>>;
+static_assert(::foundation::linear::is_linear_v<Refusal> && !std::is_copy_constructible_v<Refusal>);
+static_assert(::foundation::linear::is_linear_v<SentOrBack<::foundation::core::Box<int>>>);
 
 // The schedule of one producer beside one consumer: the last push and the end of the producer
 // come together, just before the call at place event of the walks and the reads of the

@@ -8,7 +8,8 @@
 // producer also waits for room.  One program parks its consumer.
 //
 // In the last programs the consumer closes first.  A producer that sends then learns it in
-// each execution, and a producer that pushes in a loop waits for ever.
+// each execution, and a producer that pushes in a loop waits for ever.  With Boxes, each one
+// goes to the consumer, back to its producer or to the taker of the rest.
 
 #include "Litmus.h"
 #include "Runtime.h"
@@ -35,14 +36,18 @@ using model::expect_success;
 using Item = std::uint32_t;
 constexpr eff::cap::Nondet kNondet = eff::testing::test().nondet;
 
-// The checker keeps a body in a CallRef, and a closure with a scope brand fits none.  So the
-// channel of a program takes a brand with a name, through the scope door of the mint.
-struct ModelBrand final {};
-
+// The merge channel of a program.  on_rest takes the Boxes that are left, and a channel of
+// values has no taker of them.
 template <class Shape, class Body>
 void with_merge(typename Shape::producer_count count, Body&& body) noexcept {
-    static_cast<void>(cc::detail::slot_scope::ScopeDoor::run<typename Shape::template channel<ModelBrand>>(
-        typename Shape::lanes_of_mint{eff::testing::test().alloc, count}, static_cast<Body&&>(body)));
+    model::with_channel<Shape>(typename Shape::lanes_of_mint{eff::testing::test().alloc, count},
+                               static_cast<Body&&>(body), [](auto const& /*channel*/, auto const& /*key*/) noexcept {});
+}
+template <class Shape, class Body, class OnRest>
+void with_box_merge(typename Shape::producer_count count, OnRest on_rest, Body&& body) noexcept {
+    model::with_channel<Shape>(
+        typename Shape::lanes_of_mint{eff::testing::test().alloc, count}, static_cast<Body&&>(body),
+        [&on_rest](auto& channel, auto const& key) noexcept { channel.give_rest(key, kNondet, on_rest); });
 }
 
 // The items that a consumer took.  The item k of the producer p is 10 * p + k.
@@ -214,6 +219,77 @@ void run_a_consumer_that_closes(model::Run run) noexcept {
         });
 }
 
+// The case of one send of a Box that holds number.  A refusal must give the same Box back.
+enum class Went : std::uint8_t {
+    taken,
+    full,
+    gone,
+};
+template <class Producer>
+[[nodiscard]] Went send_box(model::Run run, Producer& producer, Item number) noexcept {
+    using Box = ::fixy::Box<Item>;
+    auto const expect_back = [run, number](Box back) noexcept {
+        run.require(*back == number, "a refusal gave a different Box back");
+    };
+    return producer.try_send(::fixy::mint_box<Item>(eff::testing::test().alloc, number))
+        .match([](cc::ItemTaken) noexcept { return Went::taken; },
+               [&expect_back](cc::GivenBack<cc::LaneFull, Box> back) noexcept {
+                   expect_back(std::move(back).take_item());
+                   CRUCIBLE_SPIN_PAUSE;
+                   return Went::full;
+               },
+               [&expect_back](cc::GivenBack<cc::ConsumerGone, Box> back) noexcept {
+                   expect_back(std::move(back).take_item());
+                   return Went::gone;
+               });
+}
+
+// A producer sends Boxes until the consumer is gone, and the consumer takes Received of them.
+// Box k holds the number k in plain memory, which the producer wrote with no order.  The
+// consumer, the taker of the rest and the producer each get the next numbers, so each Box has
+// one holder at each time and none is lost.
+template <Item Cells, Item Received>
+void run_boxes(model::Run run) noexcept {
+    using Box = ::fixy::Box<Item>;
+    using Shape = cc::MergeOf<Box, cc::LaneCells{Cells}, cc::LaneCount{1}>;
+    Item sent = 0;
+    Item next_of_the_rest = Received;
+    with_box_merge<Shape>(
+        Shape::producer_count::template constant<1>(),
+        [run, &next_of_the_rest](Box box) noexcept {
+            run.require(*box == next_of_the_rest, "a Box of the rest is lost or out of order");
+            ++next_of_the_rest;
+        },
+        [run, &sent](auto&, auto consumer, auto producers) noexcept {
+            auto producer = producers.take_last().expect("the channel has one producer");
+            model::run_owning_threads(
+                run,
+                [run, &sent, own = std::move(producer)]() mutable noexcept {
+                    Went went = Went::taken;
+                    while (went != Went::gone) {
+                        went = send_box(run, own, sent);
+                        if (went == Went::taken) ++sent;
+                    }
+                    run.require(send_box(run, own, sent) == Went::gone,
+                                "a send of a Box after the end of the consumer found room");
+                    static_cast<void>(std::move(own).close());
+                },
+                [run, own = std::move(consumer)]() mutable noexcept {
+                    Item next = 0;
+                    while (next != Received)
+                        own.try_pop(kNondet).match(
+                            [run, &next](Box box) noexcept {
+                                run.require(*box == next, "a Box is lost or out of order");
+                                ++next;
+                            },
+                            []() noexcept { CRUCIBLE_SPIN_PAUSE; });
+                    static_cast<void>(std::move(own).close());
+                });
+            std::move(producers).expect_empty("the channel has one producer");
+        });
+    run.require(next_of_the_rest == sent, "a Box that the lane took reached nobody");
+}
+
 // Whether the producer notifies the count of the consumer after its close.
 enum class AfterTheClose : std::uint8_t {
     notifies,
@@ -293,6 +369,8 @@ int main() {
                    run_a_consumer_that_closes<SendUntilGone<SendForm::single>, 2, 0>);
     expect_success("batches to a consumer that closes",
                    run_a_consumer_that_closes<SendUntilGone<SendForm::batch>, 2, 1>);
+    expect_success("Boxes to a consumer that closes", run_boxes<1, 1>);
+    expect_success("Boxes to a consumer that takes nothing", run_boxes<2, 0>);
     // A push does not tell a full lane from a consumer that is gone.
     expect_failure("a loop of pushes", "a spin waits for a store that no thread does",
                    run_a_consumer_that_closes<PushEachItem, 1, 1>);
