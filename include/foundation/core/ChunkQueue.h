@@ -214,10 +214,11 @@ class [[nodiscard]] ChunkQueue final {
     }
 
     // Runs body on the chunk of the row at position, which it writes in place.
+    // The two frames lend the body on and copy none of its captures.
     template <class Body>
-    CRUCIBLE_INLINE void write_chunk_(std::uint64_t position, Body body) noexcept {
-        chunks_.with_masked(position / N, [body](HeldChunk& held) noexcept {
-            held.with_mut([body](auto chunk) noexcept { ::foundation::linear::call_lent(body, *chunk); },
+    CRUCIBLE_INLINE void write_chunk_(std::uint64_t position, Body const& body) noexcept {
+        chunks_.with_masked(position / N, [&body](HeldChunk& held) noexcept {
+            held.with_mut([&body](auto chunk) noexcept { ::foundation::linear::call_lent(body, *chunk); },
                           [] noexcept { report_no_chunk_(); });
         });
     }
