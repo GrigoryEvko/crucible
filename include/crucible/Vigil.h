@@ -1512,6 +1512,11 @@ private:
     // producer thread reads or writes them.  The reads of the external slots
     // stand in the replay context, beside the active region.
     //
+    // next_op is the op of the next slot, or no op past the last slot.  A
+    // replayed op before it binds no scalar, so one compare tells it, in a
+    // region with scalars and in one with none.  The walk of an op moves next
+    // alone, and it calls move_to at its end.
+    //
     // The list is a holder of a HeapArray (foundation/core/Keyed.h).  It holds
     // the array and the one key of its frames, and it lends a slot in place
     // through its element door.  The gate of the door refuses a body that
@@ -1521,6 +1526,14 @@ private:
 
         ::foundation::core::Keyed<::foundation::core::HeapArray<BoundScalar>, SlotsBrand> slots{};
         uint32_t next = 0;
+        OpIndex next_op = OpIndex::none();
+
+        // Puts the cursor at the slot at position, or at the end of the list.
+        void move_to(uint32_t position) noexcept {
+            next = position;
+            next_op = slots.with_element(
+                position, [](BoundScalar& slot) noexcept { return slot.op; }, [] noexcept { return OpIndex::none(); });
+        }
     };
 
     // The storage of one output of an op that the replay matched during a
@@ -1648,10 +1661,9 @@ private:
     // The activation lists each read of an external
     // (CompiledScope::list_external_reads) and each data slot (BoundScalars),
     // in the order of the ops, and two cursors walk the lists once in each
-    // iteration.  An op that reads no external and has no data slot costs four
-    // compares.  The cursors go back to the start at op 0 and when the
-    // iteration completes.  O(1) for each op, and O(the reads and the slots) for
-    // the iteration.
+    // iteration.  An op with no data slot costs one compare for them.  The
+    // cursors go back to the start at op 0 and when the iteration completes.
+    // O(1) for each op, and O(the reads and the slots) for the iteration.
     //
     // The advance and the binds run in one compiled scope of the context, so
     // one test of the mode serves them.  The body of the scope reaches the data
@@ -1699,9 +1711,13 @@ private:
         // bind, so a rewind can pass this function by.
         if (matched == 0) {
             scope.rewind_external_reads();
-            bound.next = 0;
+            bound.move_to(0);
         }
         scope.bind_external_reads(OpIndex{matched}, op);
+        // One compare tells an op that binds no scalar.  The branch states no
+        // likelihood, because a model that adds or scales by a constant in each
+        // layer binds a scalar in many of its ops.
+        //
         // The cursor passes the slots of the earlier ops, writes the value of
         // each slot of the live op, and stops at the first slot of a later op.
         // The element door of each step lends the slot at the cursor in
@@ -1715,26 +1731,29 @@ private:
             NextOfTail,
         };
         uint32_t tail_binds = 0;
-        for (;;) {
-            const SlotStep step = bound.slots.with_element(
-                bound.next,
-                [matched, &op, &tail](BoundScalar& slot) noexcept {
-                    if (slot.op.raw() > matched) return SlotStep::Stop;
-                    if (slot.op.raw() != matched) return SlotStep::Next;
-                    slot.value = slot.place.match(
-                        [&op](ScalarSlot inline_slot) noexcept {
-                            return op.entry().scalar_values.at(inline_slot.value());
-                        },
-                        [&tail, position = slot.position](TailIndex tail_index) noexcept {
-                            return bind_tail_scalar_(tail, tail_index, position);
-                        });
-                    return slot.place.is<TailIndex>() ? SlotStep::NextOfTail : SlotStep::Next;
-                },
-                [] noexcept { return SlotStep::Stop; });
-            if (step == SlotStep::Stop) break;
-            if (step == SlotStep::NextOfTail) [[unlikely]]
-                ++tail_binds;
-            ++bound.next;
+        if (bound.next_op.raw() <= matched) {
+            for (;;) {
+                const SlotStep step = bound.slots.with_element(
+                    bound.next,
+                    [matched, &op, &tail](BoundScalar& slot) noexcept {
+                        if (slot.op.raw() > matched) return SlotStep::Stop;
+                        if (slot.op.raw() != matched) return SlotStep::Next;
+                        slot.value = slot.place.match(
+                            [&op](ScalarSlot inline_slot) noexcept {
+                                return op.entry().scalar_values.at(inline_slot.value());
+                            },
+                            [&tail, position = slot.position](TailIndex tail_index) noexcept {
+                                return bind_tail_scalar_(tail, tail_index, position);
+                            });
+                        return slot.place.is<TailIndex>() ? SlotStep::NextOfTail : SlotStep::Next;
+                    },
+                    [] noexcept { return SlotStep::Stop; });
+                if (step == SlotStep::Stop) break;
+                if (step == SlotStep::NextOfTail) [[unlikely]]
+                    ++tail_binds;
+                ++bound.next;
+            }
+            bound.move_to(bound.next);
         }
         if constexpr (std::same_as<Tail, ScalarTail>) {
             if (!tail.empty()) [[unlikely]]
@@ -1742,7 +1761,7 @@ private:
         }
         if (matched_step.completes_region()) {
             scope.rewind_external_reads();
-            bound.next = 0;
+            bound.move_to(0);
         }
     }
 
@@ -2358,19 +2377,20 @@ private:
         ::fixy::HeapArray<BoundScalar> listed =
             ::fixy::mint_heap_array(allocation_, ::fixy::HeapCount<BoundScalar>::of_width(count), BoundScalar{});
         uint32_t filled = 0;
-        bound_scalars_.next = count;
-        // The body captures the counter that it writes, and not the Vigil, so
+        uint32_t next_bound = count;
+        // The body captures the counters that it writes, and not the Vigil, so
         // it writes no borrow of its frame into the Vigil.
-        listed = ::fixy::with_mut(std::move(listed), [&each_slot, &filled, &next_bound = bound_scalars_.next, count,
-                                                      resume_op](auto scalars) noexcept {
-            each_slot([&](const BoundScalar& bound) noexcept {
-                auto slot = scalars.get_mut(filled).expect("the first pass counted each slot");
-                *slot = bound;
-                if (next_bound == count && bound.op.raw() >= resume_op) next_bound = filled;
-                ++filled;
+        listed = ::fixy::with_mut(
+            std::move(listed), [&each_slot, &filled, &next_bound, count, resume_op](auto scalars) noexcept {
+                each_slot([&](const BoundScalar& bound) noexcept {
+                    auto slot = scalars.get_mut(filled).expect("the first pass counted each slot");
+                    *slot = bound;
+                    if (next_bound == count && bound.op.raw() >= resume_op) next_bound = filled;
+                    ++filled;
+                });
             });
-        });
         bound_scalars_.slots.replace(std::move(listed));
+        bound_scalars_.move_to(next_bound);
     }
 
     // Verifies the prefix match, then the context changes its pool, copies the
