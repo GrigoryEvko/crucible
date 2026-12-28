@@ -206,6 +206,10 @@
 //   two flips, so a slice holds many runs, and few slices end the step.  A slow path that
 //   sees a flip is an event, and an event runs one slice.  So a refill waits for at most one
 //   call of the kernel.
+//   A busy heap has the turn of a slice many times in that period, so its slices are
+//   smaller, kBusyPageSlice, and each wait is shorter.  A heap is busy when it had
+//   kBusyHeapPaths or more slow paths between the last two looks that found a flip.  Before
+//   the second such look, a thread knows no such count, and its heap counts as busy.
 //   A step with a rest goes on through a flip, and the next step starts kPageSliceGap
 //   slow paths after its end.  A step reads the record of each chunk of the heap, and it
 //   walks only the chunks that can have a free page with a frame (the page sets of
@@ -347,6 +351,12 @@ inline constexpr bool kWordsPassTheBitmap = false;
 inline constexpr PageSliceBound kPageSlice{
     .map_entries = 8192, .chunks = 128, .runs = kMaxFreeRuns, .pages = std::uint32_t{16} << (20 - kPageShift)};
 inline constexpr std::uint64_t kPageSliceGap = 4;
+
+// The most work of one slice of a busy heap, and the slow paths between two looks that make a
+// heap busy (the page steps).  A slice gives back at most 2 MiB in 16 runs.  In the shortest such
+// period, the slices of a busy heap give back 2 GiB of whole chunks, or 64 MiB of single pages.
+inline constexpr PageSliceBound kBusyPageSlice{.map_entries = 512, .chunks = 16, .runs = 16, .pages = kPagesPerChunk};
+inline constexpr std::uint32_t kBusyHeapPaths = 4096;
 
 // The waiting envelopes that one slice of the drain of a tick gives home, the slow
 // paths from one slice to the next, and the value of the cursor of a drain when no
@@ -835,7 +845,8 @@ private:
         }
     }
 
-    // The look that finds a different word (Remote.cpp): the repair of a child of a fork.
+    // The look that finds a different word (Remote.cpp): the repair of a child of a fork, and
+    // the count of the slow paths since the last such look, which decides if the heap is busy.
     // Then it sets the next event to the count of the next slow path, which is the one that
     // looks.  So that event runs the slice that starts a step after a flip, and no slow path
     // runs two slices.  Complexity: the repair.
@@ -872,8 +883,12 @@ private:
     // rest, else the next slice of a rest, else nothing.  Then it sets the next
     // event: the next whole count of the smallest gap that has a rest, or the next
     // tick.  A flip in the middle of a step counts as a rest too.  So a flip of the
-    // epoch moves no turn of a drain.  Complexity: kPageSlice.
-    [[gnu::cold, gnu::noinline]] void run_page_slice_() noexcept;
+    // epoch moves no turn of a drain.  Complexity: the bound.
+    [[gnu::cold, gnu::noinline]] void run_page_slice_(PageSliceBound const& bound) noexcept;
+
+    // The bound of a slice for which a take or the end of a task waits (the page steps).
+    // Complexity: O(1).
+    [[nodiscard]] PageSliceBound const& slice_bound_() const noexcept { return is_busy_ ? kBusyPageSlice : kPageSlice; }
 
     // Puts the class, when there is one, into the active classes of the
     // period, at its key.  Complexity: O(1).
@@ -1162,8 +1177,12 @@ private:
     // The class whose waiting envelopes the drain of a tick takes next, or kNoDrain
     // (the ticks).  Past kLastWaitingClass, only the list at the index 0 is left.
     std::uint32_t drain_class_ = kNoDrain;
+    // The low 32 bits of the count of the slow paths at the last look of the thread that found
+    // a flip, or none before the first one, and whether the heap is busy (the page steps).
+    ::foundation::core::Option<std::uint32_t> look_tick_{};
+    bool is_busy_ = true;
     // The bytes to the end of the last cache line.
-    std::uint8_t tail_spare_[12]{};
+    std::uint8_t tail_spare_[3]{};
 };
 
 namespace detail {

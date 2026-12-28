@@ -98,7 +98,8 @@ struct HeapStateDoor {
         heap.flush_outbox();
         heap.flush_bins();
         give_empty_chunks(heap, source);
-        heap.run_page_slice_();
+        // No take waits for the slice at the end of a thread.
+        heap.run_page_slice_(kPageSlice);
     }
 
     // Frees the holder of a heap that the calling thread emptied (the life of a
@@ -118,6 +119,8 @@ struct HeapStateDoor {
     static void start_ticks(HeapState& heap) noexcept {
         heap.front_.ticks_ = HeapTick{};
         heap.front_.next_event_ = std::uint32_t{kHeapTickPeriod};
+        heap.look_tick_ = core::none;
+        heap.is_busy_ = true;
         heap.active_classes_.clear();
     }
 

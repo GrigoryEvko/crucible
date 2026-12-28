@@ -34,6 +34,9 @@
 //   - One slice of a heap gives back at most 16 MiB of whole free chunks, one run for each
 //     chunk, and the next slices give the rest.  With a live block on each second page, a slow
 //     path gives back exactly the runs of one slice, also when a flip comes before each one.
+//   - A heap with kBusyHeapPaths slow paths between two looks that find a flip gives back the
+//     runs of a smaller slice, and a heap with one slow path less does not.  The heap of a
+//     thread before its second such look counts as busy.
 //   - Threads that each end before their first tick give the free pages of their
 //     heap back, one slice at the end of each thread.
 //   - A tick gives the empty chunks past the kept ones to the source, the highest
@@ -81,6 +84,7 @@
 #include "../door_keys.h"
 #include "../scratch_dir.h"
 #include "test_purger.h"
+#include "this_cpu.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -302,6 +306,19 @@ public:
     void run_to_the_next_tick() noexcept {
         run_slow_paths(alloc::kHeapTickPeriod - heap_.ticks().word() % alloc::kHeapTickPeriod);
     }
+    // Runs slow paths until the heap counted count of them since its claim, and no one more.  A take
+    // from an empty bin is one slow path, and the release after it finds room in the bin.
+    void run_to_slow_path(std::uint64_t count) noexcept {
+        alloc::SizeClass const smallest = class_of(1);
+        CRUCIBLE_TEST_ASSERT(test_ctx(), heap_.ticks().word() + kMostRoundPaths < count);
+        run_slow_paths(count - kMostRoundPaths - heap_.ticks().word());
+        while (heap_.ticks().word() < count) {
+            heap_.flush_bins();
+            release(smallest, take(smallest));
+        }
+        CRUCIBLE_TEST_ASSERT(test_ctx(), heap_.ticks().word() == count);
+    }
+    [[nodiscard]] std::uint64_t count_slow_paths() const noexcept { return heap_.ticks().word(); }
     // The count of the ticks that the heap ran.
     [[nodiscard]] std::uint64_t count_ticks() const noexcept { return heap_.ticks().word() / alloc::kHeapTickPeriod; }
     // Lets the step of the last flip end, and runs to the next tick.  A flip starts a
@@ -311,6 +328,13 @@ public:
     void settle() noexcept {
         run_slow_paths(kStepSlowPaths);
         run_to_the_next_tick();
+    }
+    // Settles after a flip.  The heap is not busy at the next flip, when the test has fewer than
+    // a tick period of slow paths before it.
+    void settle_slow() noexcept {
+        static_assert(kStepSlowPaths + 2 * alloc::kHeapTickPeriod + 2 * kMostRoundPaths < alloc::kBusyHeapPaths);
+        TestPurger::flip();
+        settle();
     }
 
     // The counts of the heap.  The test ends when the heap counts its chunks or its
@@ -395,6 +419,8 @@ private:
     // flushes its bin.
     static constexpr std::size_t kSlowPathBlocks =
         3 * std::size_t{alloc::bin_capacity(alloc::SizeClass::constant<1>())};
+    // A count that no round of the slow paths passes.
+    static constexpr std::uint64_t kMostRoundPaths = 32;
 
     alloc::HeapState& heap_;
     core::FixedList<alloc::AddressWord, 2 * kSlowPathBlocks> kept_{};
@@ -403,9 +429,9 @@ private:
 // Runs body on a second thread, which has a heap of its own, with notes, and joins
 // the thread.  The body holds the asserts.
 template <class Body>
-void run_with_notes(Body body) {
+void run_with_notes(Body body, ::fixy::thread::ThreadOptions options = {}) {
     ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
-    auto const ended = ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, [body]() noexcept {
+    auto const ended = ::fixy::thread::run_joined(bg, options, [body]() noexcept {
         core::Box<Notes> notes = core::mint_box<Notes>(::foundation::effects::testing::test().alloc);
         notes = core::with_mut(std::move(notes), [&body](Notes& held) noexcept {
             TestHeap heap{};
@@ -759,7 +785,7 @@ void slice_holds_its_bound_of_pages(TestRunnerCtx const& test) {
         alloc::SizeClass const run_class =
             alloc::class_for(alloc::Layout::of<core::FixedArray<std::uint8_t, kBlockBytes>>())
                 .expect("a quarter of a mebibyte fits a run");
-        heap.settle();
+        heap.settle_slow();
         std::uint64_t const ticks = heap.count_ticks();
         take_write_and_release(heap, notes, run_class, kPages * kPageBytes / kBlockBytes);
         heap.step();
@@ -791,7 +817,7 @@ void slow_path_runs_one_slice(TestRunnerCtx const& test) {
         constexpr std::size_t kSlices = 1 + std::size_t{alloc::kPageSliceGap};
         constexpr std::size_t kCount = (kSlices + 1) * alloc::kPageSlice.runs * kLiveStep;
         alloc::SizeClass const page_class = page_class_of_test();
-        heap.settle();
+        heap.settle_slow();
         take_and_mark(heap, notes, page_class, kCount, kLiveStep);
         release_marked(heap, notes, page_class, kCount, kLiveStep, false);
         heap.step();
@@ -811,6 +837,59 @@ void slow_path_runs_one_slice(TestRunnerCtx const& test) {
         release_marked(heap, notes, page_class, kCount, kLiveStep, true);
     });
     pass(test, "  slow_path_runs_one_slice: PASSED\n");
+}
+
+// The runs that the second slice after a flip gives back, where each free page of the test is a run.
+// The first slice can also have the runs of the chunk of the small blocks.
+[[nodiscard]] std::size_t count_runs_of_second_slice(TestHeap& heap, Notes const& notes) noexcept {
+    TestPurger::flip();
+    heap.run_one_slow_path();
+    std::size_t const before = count_used_frames(notes.uses);
+    for (std::uint64_t path = 0; path < alloc::kPageSliceGap; ++path)
+        heap.run_one_slow_path();
+    return before - count_used_frames(notes.uses);
+}
+
+// The count of the slow paths between two looks that find a flip decides the size of the slices.  A
+// thread knows no such count before its second look, and its slices are the small ones.  The
+// first thread leaves a heap that saw each flip, so the first look of the next one is after its flip.
+void busy_heap_runs_smaller_slices(TestRunnerCtx const& test) {
+    constexpr std::size_t kLiveStep = 2;
+    constexpr std::size_t kCount = 3 * alloc::kPageSlice.runs * kLiveStep;
+    static_assert(alloc::kBusyPageSlice.runs < alloc::kPageSlice.runs);
+    ::fixy::thread::ThreadOptions const one_cpu = options_on_this_cpu();
+    run_with_notes([](TestHeap& heap, Notes&) noexcept { heap.settle(); }, one_cpu);
+    run_with_notes(
+        [](TestHeap& heap, Notes& notes) noexcept {
+            TestRunnerCtx const inner = test_ctx();
+            alloc::SizeClass const page_class = page_class_of_test();
+            auto const make_runs = [&heap, &notes, page_class]() noexcept {
+                take_and_mark(heap, notes, page_class, kCount, kLiveStep);
+                release_marked(heap, notes, page_class, kCount, kLiveStep, false);
+            };
+            auto const end_runs = [&heap, &notes, page_class]() noexcept {
+                heap.release_kept();
+                release_marked(heap, notes, page_class, kCount, kLiveStep, true);
+            };
+            make_runs();
+            heap.step();
+            CRUCIBLE_TEST_ASSERT(inner, count_runs_of_second_slice(heap, notes) == alloc::kBusyPageSlice.runs);
+            end_runs();
+            for (bool const is_busy : core::FixedArray<bool, 2>{false, true}) {
+                heap.settle();
+                make_runs();
+                TestPurger::flip();
+                std::uint64_t const look = heap.count_slow_paths();
+                heap.run_to_slow_path(look + alloc::kBusyHeapPaths - (is_busy ? 0U : 1U));
+                CRUCIBLE_TEST_ASSERT(inner, count_used_frames(notes.uses) == kCount);
+                std::size_t const wanted = is_busy ? alloc::kBusyPageSlice.runs : alloc::kPageSlice.runs;
+                CRUCIBLE_TEST_ASSERT(inner, count_runs_of_second_slice(heap, notes) == wanted);
+                CRUCIBLE_TEST_ASSERT(inner, live_blocks_hold(heap, notes, page_class, kCount, kLiveStep));
+                end_runs();
+            }
+        },
+        one_cpu);
+    pass(test, "  busy_heap_runs_smaller_slices: PASSED\n");
 }
 
 // A block of one page that stays live after its thread, and the free ones behind it.
@@ -1607,6 +1686,7 @@ int main() {
     first_slow_path_after_a_flip_starts_a_step(test);
     slice_holds_its_bound_of_pages(test);
     slow_path_runs_one_slice(test);
+    busy_heap_runs_smaller_slices(test);
     short_threads_give_the_free_pages_back(test);
     tick_gives_the_surplus_chunks_back(test);
     frames_of_the_last_owner_go_back(test);
