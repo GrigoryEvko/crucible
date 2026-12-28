@@ -152,6 +152,10 @@
 //     such as the memo of functools.lru_cache, that code of C reads with no event
 //     for the tensor, as map(torch.numel, tables) does.
 //
+//   - The content of a list in a types.SimpleNamespace, when the forward
+//     compares the namespace with another one, or takes its text.  Code of C
+//     then reads each value with no event and no name.
+//
 //   No follow finds this, because the bits of the result are equal:
 //   - A side effect of the forward, such as print.  Only an eager call has it.
 //

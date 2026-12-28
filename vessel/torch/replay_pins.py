@@ -84,9 +84,11 @@ the compare see it.
 
 from __future__ import annotations
 
+import abc
 import bisect
 import builtins
 import collections
+import dataclasses
 import dis
 import enum
 import functools
@@ -241,9 +243,12 @@ _ERRORS_OF_NAMES = frozenset({"RAISE_VARARGS", "RERAISE", "LOAD_ATTR", "LOAD_SUP
                               "IMPORT_NAME", "IMPORT_FROM"})
 # The objects of C that no code can change after they exist: the field of a
 # named tuple, the readers of the module operator, a compiled pattern and a
-# compiled function of torch.jit, whose ops go through the dispatcher.
+# compiled function of torch.jit, whose ops go through the dispatcher.  The field
+# of a dataclass counts too, because it describes a class that exists by then.  So
+# does the cache of a class of abc.
 _FIXED_OBJECTS = (type(collections.namedtuple("_Pair", "field").field), operator.itemgetter, operator.attrgetter,
-                  operator.methodcaller, re.Pattern, torch.jit.ScriptFunction)
+                  operator.methodcaller, re.Pattern, torch.jit.ScriptFunction, dataclasses.Field,
+                  type(vars(abc.ABC)["_abc_impl"]))
 
 # The flag of a class that the heap holds (Py_TPFLAGS_HEAPTYPE).  Each class of
 # a program is one.
@@ -271,9 +276,17 @@ _MODULE_LOOKUPS = frozenset({"get_submodule", "get_parameter", "get_buffer"})
 # The functions that give a whole namespace, which code can then read by a
 # computed key.
 _NAMESPACE_FUNCTIONS = frozenset({"vars", "globals"})
+# The methods of each object that read a name with no recorder, or give the whole
+# __dict__ of the object.
+_NAMESPACE_METHODS = frozenset({"__getattribute__", "__getstate__", "__reduce__", "__reduce_ex__"})
+# The fields of a function and of a cell that give its defaults and its closure.
+_INSIDE_NAMES = frozenset({"__defaults__", "__kwdefaults__", "__closure__", "cell_contents"})
 # The functions that import a module by a text.
 _MODULE_READERS = frozenset({"__import__", "import_module"})
 _IMPORTS = (builtins.__import__, importlib.import_module)
+# The code of torch that computes a name for getattr and needs no recorder: it reads a module of C, never an object
+# of the program.  Each dropout and each recurrent layer runs it.
+_LOOKUP_IN_C = type(torch._VF).__getattr__.__code__
 # The containers whose content a program can change.
 _CONTAINERS = (dict, list, set, bytearray, collections.deque)
 # The functions that give the identity of an object.  hash() of a tensor runs the
@@ -516,13 +529,25 @@ def _is_text(instruction: dis.Instruction | None) -> bool:
 
 def _has_constant_key(instructions: list[dis.Instruction], index: int) -> bool:
     """True when the code reads the namespace that the instruction at index makes by one text constant: with a
-    subscript, or with get()."""
-    following = instructions[index + 1:index + 3]
+    subscript, or with get().
+
+    The text must be the whole key.  The code of get(f"rate_{stage}") starts with
+    a text too, so the call must follow the text, or one loaded default.  A test
+    such as "scale" in self.__dict__ loads its text before the object.
+    """
+    following = instructions[index + 1:index + 5]
     if len(following) < 2:
         return False
+    if following[0].opname == "CONTAINS_OP":
+        return index >= 2 and _is_text(instructions[index - 2]) and instructions[index - 1].opname.startswith("LOAD_FAST")
     if _is_text(following[0]):
         return following[1].opname in ("BINARY_OP", "STORE_SUBSCR", "DELETE_SUBSCR")
-    return following[0].opname == "LOAD_ATTR" and following[0].argval == "get" and _is_text(following[1])
+    if not (following[0].opname == "LOAD_ATTR" and following[0].argval == "get" and _is_text(following[1])):
+        return False
+    rest = following[2:]
+    if len(rest) == 2 and rest[0].opname.startswith("LOAD_") and "ATTR" not in rest[0].opname:
+        return rest[1].opname == "CALL" and rest[1].arg == 2
+    return bool(rest) and rest[0].opname == "CALL" and rest[0].arg == 1
 
 
 def _computed_reads(instructions: list[dis.Instruction]) -> set[Read]:
@@ -545,7 +570,8 @@ def _computed_reads(instructions: list[dis.Instruction]) -> set[Read]:
         elif name in _NAMESPACE_FUNCTIONS and is_global:
             if call is None or not _has_constant_key(instructions, call[0]):
                 found.add(_NAMESPACE_READ)
-        elif name == "__dict__" and instruction.opname == "LOAD_ATTR" and not _has_constant_key(instructions, index):
+        elif name == "__dict__" and instruction.opname in ("LOAD_ATTR", "LOAD_SUPER_ATTR") and (
+                not _has_constant_key(instructions, index)):
             found.add(_NAMESPACE_READ)
     return found
 
@@ -623,10 +649,17 @@ def reads_of(code: types.CodeType) -> frozenset[Read]:
             found.add(Read(ReadKind.ATTRIBUTE, instruction.argval))
     names = {read.name for read in found}
     texts = [text for text in code.co_consts if isinstance(text, str)]
+    # A class pattern reads the names of a tuple, or the ones of __match_args__.
+    has_pattern = any(instruction.opname == "MATCH_CLASS" for instruction in instructions)
+    if has_pattern or not _NAMESPACE_METHODS.isdisjoint((*names, *texts)):
+        found.add(_NAMESPACE_READ)
     if names & _NAME_READERS:
-        found.update(Read(ReadKind.ATTRIBUTE, text) for text in texts if text.isidentifier())
+        # A name of a __dict__ can have any form, such as "encoder.rates", and attrgetter reads each part of a text.
+        found.update(Read(ReadKind.ATTRIBUTE, part) for text in texts for part in (text, *text.split(".")))
+        if "__dict__" in texts:
+            found.add(_NAMESPACE_READ)
     if "globals" in names:
-        found.update(Read(ReadKind.GLOBAL, text) for text in texts if text.isidentifier())
+        found.update(Read(ReadKind.GLOBAL, text) for text in texts)
     if names & _MODULE_READERS:
         found.update(Read(ReadKind.IMPORT, text) for text in texts
                      if all(part.isidentifier() for part in text.split(".")))
@@ -664,8 +697,8 @@ def _names_of(code: types.CodeType) -> _CodeNames:
                       ReadKind.COMPUTED in kinds, ReadKind.NAMESPACE in kinds)
 
 
-def _imported_modules(name: str, namespace: dict[str, Any]) -> list[types.ModuleType]:
-    """The loaded modules that an import of a name in code with the globals namespace can give.
+def _module_names(name: str, namespace: dict[str, Any]) -> list[str]:
+    """The keys of sys.modules that an import of a name in code with the globals namespace can read.
 
     The instruction of a relative import does not hold the package, so the
     name counts in each parent package of the code.  Linear in the parts of
@@ -675,7 +708,12 @@ def _imported_modules(name: str, namespace: dict[str, Any]) -> list[types.Module
     parts = package.split(".") if isinstance(package, str) and package else []
     parents = [".".join(parts[:count]) for count in range(1, len(parts) + 1)]
     names = [name, name.partition(".")[0], *(f"{parent}.{name}" if name else parent for parent in parents)]
-    found = (sys.modules.get(candidate) for candidate in dict.fromkeys(names) if candidate)
+    return [candidate for candidate in dict.fromkeys(names) if candidate]
+
+
+def _imported_modules(name: str, namespace: dict[str, Any]) -> list[types.ModuleType]:
+    """The loaded modules that an import of a name in code with the globals namespace can give."""
+    found = (sys.modules.get(candidate) for candidate in _module_names(name, namespace))
     return [module for module in found if module is not None]
 
 
@@ -965,6 +1003,17 @@ def _names_of_super(code: types.CodeType) -> dict[int, str]:
             if instruction.opname == "LOAD_SUPER_ATTR"}
 
 
+def _names_of_getter(getter: operator.attrgetter | operator.methodcaller) -> frozenset[str]:
+    """Each name that an object of the module operator reads: the parts of each name of an attrgetter, such as
+    "config.scale", or the method of a methodcaller.  Each one is an exact str, so a compare runs no code of a program.
+    """
+    constructor, values = getter.__reduce__()
+    if isinstance(getter, operator.attrgetter):
+        return frozenset(part for name in values for part in str.split(name, "."))
+    # A methodcaller with keywords gives a partial of its class in the place of the class.
+    return frozenset({str.__str__((*_read_attribute(constructor, "args", ()), *values)[0])})
+
+
 def _is_hidden_read(function: Any) -> bool:
     """True for a function of C that reads a tensor on the host (HOST_READS), a fact of it (FACT_CALLS, TENSOR_FACTS) or
     the identity of an object, and for an object of the module operator that calls or reads such a name.
@@ -976,12 +1025,9 @@ def _is_hidden_read(function: Any) -> bool:
     if _name_of_descriptor(function) in _HELD_READS:
         return True
     if isinstance(function, (operator.attrgetter, operator.methodcaller)):
-        # A methodcaller with keywords gives a partial of its class in the place of the class.
-        constructor, values = function.__reduce__()
-        names = (*_read_attribute(constructor, "args", ()), *values)
-        if isinstance(function, operator.attrgetter):
-            return not _HELD_READS.isdisjoint(names)
-        return names[0] in _HELD_READS or names[0] in _READER_NAMES
+        names = _names_of_getter(function)
+        is_caller = isinstance(function, operator.methodcaller)
+        return not _HELD_READS.isdisjoint(names) or (is_caller and not _READER_NAMES.isdisjoint(names))
     return function is id or (isinstance(function, _C_CALLABLES) and function.__name__ in _HELD_READS
                               and _module_of(function).partition(".")[0] == "torch")
 
@@ -1019,17 +1065,28 @@ def _is_vessel_file(name: str) -> bool:
     return os.path.realpath(name) in _VESSEL_FILES
 
 
+@functools.lru_cache(maxsize=1024)
+def _is_vessel_file(name: str) -> bool:
+    """True for a file of the session.  The real path asks the file system, so the cache keeps each answer."""
+    return os.path.realpath(name) in _VESSEL_FILES
+
+
 def is_library_code(code: types.CodeType) -> bool:
     """True when a code object is code of torch, of numpy, of the standard library or of the session.  The file of the
     code decides, because a code object holds no module."""
     return _is_library_file(code.co_filename)
 
 
-def _is_generated(code: types.CodeType) -> bool:
-    """True when the standard library made a code object from a text: a method of a dataclass or the constructor of a
-    named tuple.  Such code names no file, and it only stores its arguments."""
-    return code.co_filename == "<string>" and (
-        code.co_qualname.startswith("__create_fn__.<locals>.") or "_tuple_new" in code.co_names)
+def _is_generated(code: types.CodeType, namespace: dict[str, Any]) -> bool:
+    """True when the standard library made a code object from a text, and the code reads no state of the program.
+
+    Such code names no file.  The constructor of a dataclass and the one of a
+    named tuple only store their arguments.  Another method of a dataclass, such
+    as __eq__, reads each field, so it counts for a class of the program.
+    """
+    is_method = code.co_qualname.startswith("__create_fn__.<locals>.")
+    is_quiet = code.co_name == "__init__" or _is_library_name(namespace.get("__name__"))
+    return code.co_filename == "<string>" and ("_tuple_new" in code.co_names or (is_method and is_quiet))
 
 
 def place_of(code: types.CodeType, line: int) -> str:
@@ -1381,7 +1438,8 @@ class ForwardTrace:
 
     def program_codes(self) -> list[types.CodeType]:
         """Each code object of the program that ran, in the order of the files and the lines."""
-        return sorted((code for code in self.codes if not is_library_code(code) and not _is_generated(code)),
+        return sorted((code for code in self.codes
+                       if not is_library_code(code) and not _is_generated(code, self.namespaces.get(code, {}))),
                       key=lambda code: (code.co_filename, code.co_firstlineno, code.co_qualname))
 
     def _keep_state_call(self, code: types.CodeType, function: Any, first: Any) -> None:
@@ -1690,11 +1748,12 @@ class NameRecorder:
     getattr(self, f"norm{index}"), and an event of sys.monitoring gives the
     object of a call but not the name.  So for the time of one traced forward,
     the recorder stands in the place of getattr and hasattr in builtins.  Its
-    functions keep each name that the thread of the forward asks of an object
-    that the walk reached, or of a module or a class of a library, also when code
-    of torch asks, as get_submodule does.  They keep the names that it asks of a
-    tensor too (tensor_names).  Then they call the original, so the result and
-    the error are the same.
+    functions keep each name that the thread of the forward asks of any object,
+    also when code of torch asks, as get_submodule does.  No id tells an object
+    that the forward makes, and super() gives another one for each call, so a name
+    counts for each object.  They keep the names that it asks of a tensor also
+    alone (tensor_names).  Then they call the original, so the result and the
+    error are the same.
 
     builtins belongs to the whole process, so these rules hold:
 
@@ -1708,17 +1767,16 @@ class NameRecorder:
     - After remove() the recorder holds no object, only names.
     """
 
-    __slots__ = ("names", "tensor_names", "_reached", "_thread", "_readers")
+    __slots__ = ("names", "tensor_names", "_thread", "_readers")
 
     # The recorder that stands in builtins.  One call of a dict takes the place
     # or finds it taken, so no error of a signal handler comes between.
     _standing: dict[str, NameRecorder] = {}
 
-    def __init__(self, reached: frozenset[int]) -> None:
-        """Make a recorder for the objects with the ids reached, with no name yet."""
+    def __init__(self) -> None:
+        """Make a recorder with no name yet."""
         self.names: set[str] = set()
         self.tensor_names: set[str] = set()
-        self._reached = reached
         self._thread = 0
         self._readers = {name: self._recording(original) for name, original in _ATTRIBUTE_READERS.items()}
 
@@ -1727,16 +1785,14 @@ class NameRecorder:
 
         @functools.wraps(original)
         def read(*args: Any, **kwargs: Any) -> Any:
-            """Keep the name that the thread of the forward asks of a reached object, of a tensor, or of a module or a
-            class of a library, and call the original."""
+            """Keep the name that the thread of the forward asks, and call the original."""
             if len(args) > 1 and _is_a(args[1], str) and threading.get_ident() == self._thread:
                 # The watch of the replay module compares the names and runs no
                 # Python code, so a name of a subclass of str goes in as a str.
                 name = str.__str__(args[1])
                 if _is_a(args[0], torch.Tensor) or args[0] is torch.Tensor:
                     self.tensor_names.add(name)
-                if id(args[0]) in self._reached or _is_library_namespace(args[0]):
-                    self.names.add(name)
+                self.names.add(name)
             return original(*args, **kwargs)
 
         return read
@@ -1762,7 +1818,6 @@ class NameRecorder:
             if vars(builtins)[name] is self._readers[name]:
                 vars(builtins)[name] = original
         self._thread = 0
-        self._reached = frozenset()
         self._standing.pop("builtins", None)
 
 
@@ -1796,7 +1851,8 @@ class _PinWalk:
     one time, and each value one time for each read.  Linear in them.
     """
 
-    def __init__(self, modules: list[nn.Module], places: dict[int, str], learned: frozenset[str]) -> None:
+    def __init__(self, modules: list[nn.Module], places: dict[int, str], learned: frozenset[str],
+                 reads_namespaces: bool) -> None:
         """Walk the classes of the modules and the state of each module, whose places have a name for a person."""
         self.dicts: dict[int, dict] = {}
         self.places: dict[int, str] = {}
@@ -1826,12 +1882,15 @@ class _PinWalk:
         self.unwatched: list[UnwatchedState] = []
         # The read that reaches each function of _READER_NAMES that the program holds.
         self.readers: set[Read | types.CodeType] = set()
+        # The read that reaches each object of C that reads names itself, such as
+        # an attrgetter, with the reads of that object.
+        self.getters: list[tuple[Read | types.CodeType, frozenset[Read]]] = []
         # Each attribute name that the walked code reads.
         self.names: set[str] = set(learned)
         # Whether the walked code of the program computes a name for getattr,
         # and whether it reads a whole namespace by a computed key.
         self.computes_names = False
-        self.reads_namespaces = False
+        self.reads_namespaces = reads_namespaces
         self._tree = {id(module) for module in modules}
         self._pending: list[Any] = []
         self._holders: list[_Holder] = []
@@ -1850,11 +1909,6 @@ class _PinWalk:
             while self._pending:
                 self._walk_function(self._pending.pop())
 
-    def reached(self) -> frozenset[int]:
-        """The ids of the objects whose names the walked code reads: the modules of the tree, the classes, and each
-        object and each module of Python that the walk holds."""
-        return frozenset(self._tree | self._held | self.types.keys())
-
     def _add_class(self, cls: type) -> None:
         """Watch a class and each class that it derives from, and walk their functions."""
         for base in cls.__mro__:
@@ -1867,7 +1921,13 @@ class _PinWalk:
                     self._pending.append(forward)
                 continue
             self.classes.append(base)
+            self._add_class(type(base))
             self._pending.extend(_functions_of_class(base))
+            for name, value in vars(base).items():
+                # The interpreter looks a special name up with no name in any code, such as an __enter__ that is a partial.
+                if name.startswith("__") and callable(value) and not isinstance(
+                        value, (type, types.FunctionType, *_C_CALLABLES)):
+                    self._follow(value, Read(ReadKind.ATTRIBUTE, name), f"{base.__qualname__}.{name}")
             self._holders.append(_Holder(vars(base), base.__qualname__, frozenset(), set(), None))
 
     def _follow_holders(self) -> bool:
@@ -1964,6 +2024,8 @@ class _PinWalk:
             self.libraries[id(value)] = value
         elif inspect.ismodule(value):
             self._hold(value, vars(value), place)
+            # A module can get a class with properties of its own.
+            self.objects.setdefault(id(value), ObjectPin(place, value, type(value), vars(value)))
             self.namespaces.add(id(vars(value)))
             self.globals.setdefault(id(vars(value)), (vars(value), set()))
         elif isinstance(value, type):
@@ -1975,11 +2037,16 @@ class _PinWalk:
             self._pending.append(value.__func__)
             self._follow(value.__self__, reader, place)
         elif isinstance(value, functools.partial):
+            texts = [part for part in value.args if type(part) is str]
+            self._add_getter(reader, frozenset(Read(ReadKind.ATTRIBUTE, text) for text in texts))
             for part in (value.func, value.args, value.keywords):
                 self._follow(part, reader, place)
         elif isinstance(value, functools._lru_cache_wrapper):
             # The memo holds results of the wrapped function only.
             self._follow(value.__wrapped__, reader, place)
+        elif isinstance(value, types.BuiltinFunctionType) and isinstance(value.__self__, _CONTAINERS):
+            # A stored method of a dict, such as vars(config).get, reads each key of it.
+            self._follow(value.__self__, reader, place)
         elif isinstance(value, (staticmethod, classmethod)):
             self._follow(value.__func__, reader, place)
         elif _is_hidden_read(value):
@@ -1988,11 +2055,23 @@ class _PinWalk:
         else:
             if _is_reader(value):
                 self.readers.add(reader)
+            if isinstance(value, (operator.attrgetter, operator.methodcaller)):
+                self._add_getter(reader, frozenset(Read(ReadKind.ATTRIBUTE, name) for name in _names_of_getter(value)))
+            elif any(value is original for original in _ATTRIBUTE_READERS.values()):
+                # No recorder hears a getattr that the program keeps itself, so it can read each name.
+                self._add_getter(reader, frozenset({_NAMESPACE_READ}))
             # A logger changes no result, and the walk of the class takes the
             # functions of a property.
             return isinstance(value, (logging.Logger, property, functools.cached_property, *_C_CALLABLES,
                                       *_FIXED_OBJECTS))
         return True
+
+    def _add_getter(self, reader: Read | types.CodeType, reads: frozenset[Read]) -> None:
+        """Keep what an object of C reads.  No code holds these names, and the walk follows an object by the names that
+        something reads."""
+        self.names.update(read.name for read in reads if read.kind is ReadKind.ATTRIBUTE)
+        self.reads_namespaces = self.reads_namespaces or _NAMESPACE_READ in reads
+        self.getters.append((reader, reads))
 
     def _walk_function(self, pending: Any) -> None:
         """Walk a function and each function that it wraps: its names, its imports, its closure and its defaults."""
@@ -2048,9 +2127,9 @@ class _PinWalk:
                                   if isinstance(vars(library).get(name), _CONTAINERS))
 
     def _follow_whole_globals(self, owner: dict[str, Any]) -> None:
-        """Follow each global of a function that reads globals() by a computed key."""
+        """Watch each write of the globals of a function that reads globals() by a computed key, and follow each one."""
         names = [name for name in owner if not name.startswith("__")]
-        self.globals[id(owner)][1].update(names)
+        self._watch(owner, f"the globals of {owner.get('__name__')}")
         for name in names:
             self._follow(owner[name], _NAMESPACE_READ, f"the global {name}")
 
@@ -2065,7 +2144,9 @@ class _PinWalk:
 
     def _follow_cells(self, function: Any, is_library: bool) -> None:
         """Follow the content of each closure cell.  A wrapper of a library, such as the one of torch.no_grad, holds
-        the function that it wraps, and its other state is state of the library."""
+        the function that it wraps, and its other state is state of the library.  A function of
+        functools.singledispatch also holds the table of its functions, which a register() writes."""
+        has_table = function.__code__.co_filename == functools.singledispatch.__code__.co_filename
         for name, cell in zip(function.__code__.co_freevars, function.__closure__ or (), strict=True):
             place = f"the closure cell {name!r} of {function.__qualname__}"
             read = Read(ReadKind.CELL, name)
@@ -2077,7 +2158,7 @@ class _PinWalk:
                 continue
             if not is_library:
                 self.cells.append((name, cell, content))
-            if not is_library or inspect.isfunction(content):
+            if not is_library or inspect.isfunction(content) or (has_table and type(content) is dict):
                 self._follow(content, read, place)
 
 
@@ -2125,12 +2206,14 @@ class ReplayPins:
 
     __slots__ = ("owners", "sizes", "modules", "training", "hooks", "bound", "dicts", "names", "globals", "types",
                  "functions", "codes", "unwatched", "bindings", "cells", "objects", "computes_names", "known",
-                 "attribute_dicts", "asked_attributes", "held_tensors", "asked_tensors", "readers", "reached",
-                 "libraries", "plan")
+                 "attribute_dicts", "asked_attributes", "held_tensors", "asked_tensors", "readers", "getters",
+                 "has_library_read", "libraries", "plan")
 
-    def __init__(self, model: nn.Module, session_hooks: frozenset[int], learned: frozenset[str] = frozenset()) -> None:
-        """Pin the state of model, with the ids of the scope hooks that the session owns, and the names that the
-        recorders of its earlier forwards learned (NameRecorder)."""
+    def __init__(self, model: nn.Module, session_hooks: frozenset[int], learned: frozenset[str] = frozenset(),
+                 reads_namespaces: bool = False) -> None:
+        """Pin the state of model, with the ids of the scope hooks that the session owns, the names that the recorders
+        of its earlier forwards learned (NameRecorder), and whether code of a library read a whole namespace there."""
+        self.has_library_read = reads_namespaces
         # The plan of the replay module that a prepare built with these pins, or
         # None before it.
         self.plan: Any = None
@@ -2182,29 +2265,31 @@ class ReplayPins:
             hooks = getattr(globals_, field)
             watched.setdefault(id(hooks), hooks)
             self.names.setdefault(id(hooks), f"torch.nn.modules.module.{field}")
-        self._take(_PinWalk(self.modules, places, learned), watched)
+        self._take(_PinWalk(self.modules, places, learned, reads_namespaces), watched)
 
     def _take(self, walk: _PinWalk, watched: dict[int, dict]) -> None:
         """Keep what the walk found: the state to watch beside the watched dicts, and the values before the forward."""
         for key, owner in walk.dicts.items():
             watched.setdefault(key, owner)
             self.names.setdefault(key, walk.places[key])
+        if walk.reads_namespaces:
+            # A computed key can read a name that a module of the program gets later.
+            watched |= {key: walk.globals[key][0] for key in walk.namespaces}
         self.dicts: tuple[dict, ...] = tuple(watched.values())
         self.globals: tuple[tuple[dict, frozenset[str]], ...] = tuple(
-            (owner, frozenset(names | walk.names if key in walk.namespaces else names)
-             | (frozenset(owner) if key in walk.namespaces and walk.reads_namespaces else frozenset()))
+            # The interpreter asks a module for __getattr__ when a name is not there.
+            (owner, frozenset(names | walk.names | {"__getattr__"} if key in walk.namespaces else names))
             for key, (owner, names) in walk.globals.items())
         # Whether the forward computes a name for getattr, so that its trace
-        # needs a recorder, the names that the walk followed, and the objects
-        # whose names the recorder keeps.
+        # needs a recorder, and the names that the walk followed.
         self.computes_names = walk.computes_names
         self.known: frozenset[str] = frozenset(walk.names)
-        self.reached: frozenset[int] = walk.reached()
         # The modules and the classes of a library whose names the program can
         # read (hold_library_names).
         self.libraries: tuple[Any, ...] = tuple(walk.libraries.values())
         self.types: tuple[type, ...] = tuple(walk.types.values())
         self.readers = frozenset(walk.readers)
+        self.getters = tuple(walk.getters)
         # Each walked function: a change of its code, its defaults or its
         # keyword defaults makes the plan stale through the function watch.
         self.functions: tuple[Any, ...] = tuple(walk.functions.values())
@@ -2248,8 +2333,6 @@ class ReplayPins:
         self.asked_attributes: frozenset[str] = frozenset()
         self.names.update((id(vars(holder)), f"{place}.__dict__") for place, holder in holders
                           if id(vars(holder)) not in self.names)
-        # A recorder keeps the computed names that a forward asks of them.
-        self.reached |= {id(holder) for _, holder in holders}
         if is_whole:
             self.dicts += self.attribute_dicts
 
@@ -2277,6 +2360,23 @@ class ReplayPins:
         """
         holders = {id(pin.holder) for pin in self.objects}
         return any(id(argument) in holders for argument in arguments)
+
+    @staticmethod
+    def misses_names(trace: ForwardTrace) -> bool:
+        """True when code of the trace computed a name for getattr, so that only a recorder tells the name.
+
+        The walk finds such code of the program before the forward.  Code of a
+        library shows it only when it runs, such as string.Formatter.  Linear in the
+        code that ran.
+        """
+        return any(code is not _LOOKUP_IN_C and _COMPUTED_READ in reads_of(code) for code in trace.namespaces)
+
+    def misses_namespaces(self, trace: ForwardTrace) -> bool:
+        """True when code of a library read a whole namespace, such as copy.copy() and the == of argparse.Namespace, and
+        the walk did not follow each name.  Linear in the code that ran."""
+        return not self.has_library_read and any(
+            _NAMESPACE_READ in reads_of(code) and is_library_code(code) and not _is_vessel_file(code.co_filename)
+            for code in trace.namespaces)
 
     def hold_library_names(self, trace: ForwardTrace) -> None:
         """Watch each name that the code of the trace reads in a module or a class of a library, and torch.Tensor.
@@ -2308,6 +2408,8 @@ class ReplayPins:
         self.asked_tensors = tuple((trace.asked_tensors if is_told else self.held_tensors).values())
         watched = {id(owner): (owner, set(names)) for owner, names in self.globals}
         in_builtins = watched.setdefault(id(vars(builtins)), (vars(builtins), set()))[1]
+        # An import in a function reads sys.modules at each call.
+        imported = watched.setdefault(id(sys.modules), (sys.modules, set()))[1]
         classes = dict.fromkeys((*self.types, torch.Tensor))
         # What the code of the program reads: its attributes, and whether it reads a whole namespace by a computed key.
         asked: set[str] = set()
@@ -2320,6 +2422,8 @@ class ReplayPins:
                 attributes |= self.known
             reads_namespaces |= found.reads_namespace and not is_library
             modules = [module for name in found.imports for module in _imported_modules(name, namespace)]
+            for name in found.imports:
+                imported.update(_module_names(name, namespace))
             if _is_library_name(namespace.get("__name__")):
                 watched.setdefault(id(namespace), (namespace, set()))[1].update(names)
             in_builtins |= names.difference(namespace)
@@ -2437,6 +2541,20 @@ class ReplayPins:
                 return Refusal(f"the forward runs {code.co_qualname}, which the walk of its Python state did not reach",
                                place_of(code, code.co_firstlineno))
             readers |= reads_of(code)
+        if self.has_library_read:
+            readers.add(_NAMESPACE_READ)
+        reads = {reader.name for reader in readers if isinstance(reader, Read)}
+        if "__globals__" in reads:
+            return Refusal("the forward reads the globals of a function", place_of_name(ran, "__globals__"))
+        if not _INSIDE_NAMES.isdisjoint(reads.union(*(code.co_names for code in trace.namespaces))):
+            # A default and the content of a cell count for the code of their function, and other code reads them here.
+            readers.update(state.reader for state in self.unwatched)
+        # What one getter gives can be another getter, so the last round finds no new name.
+        count = -1
+        while count != len(readers):
+            count = len(readers)
+            for reader, reads in self.getters:
+                readers |= reads if reader in readers else frozenset()
         for name in sorted(_ENVIRONMENT_NAMES):
             if any(isinstance(reader, Read) and reader.name == name for reader in readers):
                 return Refusal("the forward reads the environment of the process", place_of_name(ran, name))

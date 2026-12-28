@@ -3997,6 +3997,9 @@ class CrucibleNative:
         # The names that the forward computed for getattr in its traced runs,
         # which the next walk of the pins follows (NameRecorder).
         learned: set[str] = set()
+        # True once code of a library computed a name with no recorder, and once such code read a whole namespace.
+        needs_recorder: list[bool] = [False]
+        needs_namespaces: list[bool] = [False]
         # True once the first plan of the session wrote its warning.
         is_announced: list[bool] = [False]
         follows = self.follow_counts
@@ -4184,7 +4187,8 @@ class CrucibleNative:
                 if has_missed[0] and not pace_of_misses.should_verify(0):
                     return run_eagerly(*args)
             session_hooks = frozenset(handle.id for handle in self._hook_handles)
-            pins = ReplayPins(model, session_hooks, frozenset(learned)) if region != 0 else None
+            pins = (ReplayPins(model, session_hooks, frozenset(learned), needs_namespaces[0]) if region != 0
+                    else None)
             if pins is not None and not module.has_plain_classes(*pins.bound):
                 reasons.note("subclass")
                 return run_eagerly(*args)
@@ -4202,7 +4206,7 @@ class CrucibleNative:
             if pins is None:
                 result = run_eagerly(*args)
             else:
-                recorder = NameRecorder(pins.reached) if pins.computes_names else None
+                recorder = NameRecorder() if pins.computes_names or needs_recorder[0] else None
                 armed = pins.dicts + pins.attribute_dicts
                 # A signal handler can raise an error after each call and at the
                 # start of each function.  So each part has an end that also
@@ -4265,6 +4269,13 @@ class CrucibleNative:
                 return result
             if trace.missed_names:
                 reasons.note("missed names")
+                return result
+            misses_names = recorder is None and pins.misses_names(trace)
+            misses_namespaces = pins.misses_namespaces(trace)
+            if misses_names or misses_namespaces:
+                needs_recorder[0] = needs_recorder[0] or misses_names
+                needs_namespaces[0] = needs_namespaces[0] or misses_namespaces
+                reasons.note("getattr")
                 return result
             if is_known_argument:
                 has_traced_known[0] = True

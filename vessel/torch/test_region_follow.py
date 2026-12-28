@@ -1348,7 +1348,7 @@ with CrucibleNative() as ctx:
 is_held, is_done = threading.Event(), threading.Event()
 
 def hold_the_place():
-    recorder = NameRecorder(frozenset())
+    recorder = NameRecorder()
     recorder.install()
     is_held.set()
     is_done.wait()
@@ -1397,15 +1397,16 @@ calls = [lambda: getattr(reached, "size"), lambda: getattr(reached, "gone"), lam
          lambda: getattr(reached), lambda: getattr(reached, 3), lambda: getattr(reached, name="size"),
          lambda: hasattr(reached, "absent"), lambda: hasattr(reached, 3), lambda: getattr(other, "unasked", None)]
 expected = [outcome_of(call) for call in calls]
-recorder = NameRecorder(frozenset({id(reached)}))
+recorder = NameRecorder()
 recorder.install()
 found = [outcome_of(call) for call in calls]
 asked_elsewhere = threading.Thread(target=lambda: getattr(reached, "from_a_thread", None))
 asked_elsewhere.start()
 asked_elsewhere.join()
 print(f"each result and each error is the one of the original: {found == expected and places == [True]}", flush=True)
-print(f"only names of reached objects and of the thread stay: {recorder.names == {'size', 'gone', 'absent'}}",
-      flush=True)
+# The start of the thread asks a lock for names of its own.
+is_kept = recorder.names >= {'size', 'gone', 'absent', 'unasked'} and 'from_a_thread' not in recorder.names
+print(f"the names of each object that the thread asks stay: {is_kept}", flush=True)
 inner = builtins.getattr
 
 def tool(*args):
@@ -1673,7 +1674,7 @@ CASES = {
         "the free place gives a plan: True", "the function of another tool stays, with no plan: True")),
     "recorder functions": (RECORDER_FUNCTIONS, (
         "each result and each error is the one of the original: True",
-        "only names of reached objects and of the thread stay: True",
+        "the names of each object that the thread asks stay: True",
         "a function over the recorder stays and calls the original: True", "the recorder holds no object: True")),
     "unread list": state_replay("return self.lin(x) * self.config.scale",
                                 "model = Net(types.SimpleNamespace(scale=2.0, sizes=[1, 2]))"),

@@ -59,7 +59,7 @@ TURN_CALLS = 12
 PLACES = 256
 # The models that a session wraps one after the other, and the calls of each one.
 SERIAL_MODELS = 600
-SERIAL_CALLS = 8
+SERIAL_CALLS = 10
 # The sessions of judge_repeats, their models, and the most rounds up to the last plan.
 REPEATS = 36
 REPEAT_MODELS = 17

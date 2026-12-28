@@ -358,7 +358,7 @@ def judge_no_code() -> list[str]:
     rows, problems = [], []
     for has_recorder in (None, False, True):
         RAN.clear()
-        recorder = NameRecorder(frozenset({id(HELD)}))
+        recorder = NameRecorder()
         trace = contextlib.nullcontext() if has_recorder is None else ForwardTrace(
             lambda: 0, module(), {id(PINNED): PINNED}, (), _DispatchLib().generation_at)
         if has_recorder:
