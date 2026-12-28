@@ -275,7 +275,7 @@ held_mask_of(foundation::core::Result<fixy::sched::PriorAffinity, foundation::os
     std::uint32_t position = 0;
     std::uint32_t pins = 0;
     for (std::uint32_t core = 0; core <= ml::AffinityMask::kMaxCore; ++core) {
-        const auto cpu = static_cast<std::uint16_t>(core);
+        const std::uint16_t cpu = fixy::narrow<std::uint16_t>(core).expect("a core of a mask fits 16 bits");
         if (!allowed.contains(cpu)) continue;
         const bool is_last = position + 1 == allowed.popcount();
         const bool is_chosen = position % 8 == 0 || is_last;
@@ -618,7 +618,7 @@ void attribute_doors_read_and_put_back_the_attributes() {
     std::uint16_t first = ml::AffinityMask::kMaxCore;
     std::uint16_t last = 0;
     for (std::uint32_t core = 0; core <= ml::AffinityMask::kMaxCore; ++core) {
-        const auto cpu = static_cast<std::uint16_t>(core);
+        const std::uint16_t cpu = fixy::narrow<std::uint16_t>(core).expect("a core of a mask fits 16 bits");
         if (!before.contains(cpu)) continue;
         first = cpu < first ? cpu : first;
         last = cpu;

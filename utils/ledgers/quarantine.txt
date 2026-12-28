@@ -214,7 +214,7 @@ include/fixy/concurrent/ | replace-pending:<string> | 1 | - | -
 include/fixy/concurrent/ | replace-pending:<string_view> | 1 | - | -
 include/fixy/concurrent/ | replace-pending:<tuple> | 1 | - | -
 include/fixy/concurrent/ | replace-pending:<vector> | 2 | - | -
-include/fixy/os/ | base-std-entity | 7 | - | -
+include/fixy/os/ | base-std-entity | 6 | - | -
 include/fixy/os/ | replace-pending:<climits> | 1 | - | -
 include/fixy/os/ | replace-pending:<limits> | 1 | - | -
 include/fixy/session/ | base-std-entity | 82 | - | -
@@ -391,7 +391,7 @@ test/dag_neg/ | region | 1 | PROBE[main] | -
 test/dag_neg/ | region | 1 | PROBE[raw-pointer-typed] | -
 test/dag_neg/ | region | 1 | PROBE[reads-typed-result] | -
 test/fixy/ | c-array-object | 57 | - | -
-test/fixy/ | c-library-call | 873 | - | -
+test/fixy/ | c-library-call | 871 | - | -
 test/fixy/ | c-library-object | 6 | - | -
 test/fixy/ | door-header | 7 | - | -
 test/fixy/ | enum-cast | 5 | - | a cast of a number into an enumeration with enumerators that a test makes on purpose: the kind enum-cast of the plugin counts each one
