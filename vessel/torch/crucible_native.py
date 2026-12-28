@@ -64,7 +64,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple
 import torch
 from torch.optim.optimizer import register_optimizer_step_post_hook
 
-from replay_pins import (ForwardTrace, NameRecorder, Refusal, RefusalReach, ReplayPins, is_library_code, place_of,
+from replay_pins import (ForwardTrace, NameRecorder, Refusal, RefusalReach, ReplayPins, is_error_of_session, place_of,
                          place_of_name)
 
 if TYPE_CHECKING:
@@ -937,15 +937,6 @@ class EagerReasons:
     def note_answered(self) -> None:
         """Start each count of calls in a row again, after a plan that answered calls."""
         self._in_row.clear()
-
-
-def is_error_of_session(error: BaseException) -> bool:
-    """True when the last line that raised an error is code of the session or of a library, and not of the program.  A
-    handler of a signal can raise an error at any line, and that error belongs to the program."""
-    trace = error.__traceback__
-    while trace is not None and trace.tb_next is not None:
-        trace = trace.tb_next
-    return trace is not None and is_library_code(trace.tb_frame.f_code)
 
 
 class VerifyPace:
@@ -4146,8 +4137,12 @@ class CrucibleNative:
 
             No error of a step of the session comes out of the call: it drops the
             plan, and the call gives the result of the forward.  An error of the
-            forward comes out as it is.  So does an error of the program at another
-            place, such as one of a handler of a signal (is_error_of_session).
+            forward comes out as it is.  So does each error that the program raises
+            inside of a step (is_error_of_session), over the one of the forward too.
+
+            Three places have no such guard: a callback of the trace, whose error is
+            one of the forward, the count of the calls that run alone, and the
+            compare of a follow.
             """
             if threading.get_ident() != self._thread:
                 return run_elsewhere(*args)
@@ -4169,10 +4164,8 @@ class CrucibleNative:
             try:
                 return verify_traced(run, *args)
             except BaseException as error:
-                # A step after the forward can raise an error of its own over the one of the forward.
-                is_own = isinstance(error, Exception) and (
-                    raised[0] is not error if raised else is_error_of_session(error))
-                if not is_own:
+                # A step after the forward can raise an error over the one of the forward.
+                if (raised and raised[0] is error) or not is_error_of_session(error):
                     # An error holds the frames, and so the list itself.
                     raised.clear()
                     raise

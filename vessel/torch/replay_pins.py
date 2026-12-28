@@ -88,6 +88,7 @@ import abc
 import bisect
 import builtins
 import collections
+import ctypes
 import dis
 import enum
 import functools
@@ -99,8 +100,10 @@ import logging
 import operator
 import os
 import re
+import signal
 import sys
 import threading
+import traceback
 import types
 import weakref
 import _thread
@@ -290,6 +293,10 @@ _LOOKUP_IN_C = type(torch._VF).__getattr__.__code__
 # The functions that decide isinstance() and issubclass() of a class of abc, and the one that tells
 # functools.singledispatch() of a new class, by the names in their callers.
 _ABC_CHECKS = frozenset({"_abc_instancecheck", "_abc_subclasscheck", "get_cache_token"})
+# The errors that a step of the session can raise itself: the ones of the interpreter and of ctypes.
+_STEP_ERRORS = frozenset({AssertionError, AttributeError, IndexError, KeyError, MemoryError, NameError, NotImplementedError,
+                          OverflowError, RecursionError, ReferenceError, RuntimeError, StopIteration, SystemError, TypeError,
+                          UnboundLocalError, ValueError, ZeroDivisionError, ctypes.ArgumentError})
 # The names of a class and of a function, whose write gives no event.
 _OWN_NAMES = ("__name__", "__qualname__")
 # The code of libraries that names a class only in the text of an error.
@@ -1142,6 +1149,15 @@ def _is_hidden_read(function: Any) -> bool:
                               and _module_of(function).partition(".")[0] == "torch")
 
 
+def _real_path(name: str) -> str:
+    """The real path of a file name, or the name itself when it has none: the name of a code object can be no path, and
+    the current folder of the program can be gone."""
+    try:
+        return os.path.realpath(name)
+    except (OSError, ValueError):
+        return name
+
+
 def _directory_of(module: Any) -> str:
     """The directory of a loaded module, with a separator at its end."""
     return os.path.join(os.path.dirname(os.path.realpath(module.__file__)), "")
@@ -1161,7 +1177,7 @@ def _is_library_file(name: str) -> bool:
     session.  The cache holds one entry for each file that ran."""
     if name.startswith("<frozen "):
         return True
-    path = os.path.realpath(name)
+    path = _real_path(name)
     numpy = sys.modules.get("numpy")
     packages = (_directory_of(torch), *(() if numpy is None else (_directory_of(numpy),)))
     if path.startswith(packages) or path in _VESSEL_FILES:
@@ -1169,10 +1185,37 @@ def _is_library_file(name: str) -> bool:
     return path.startswith(_STANDARD_DIRECTORY) and "-packages" + os.sep not in path
 
 
+def is_error_of_session(error: BaseException) -> bool:
+    """True when a step of the session raised an error, and not the program.
+
+    The program can raise an error at each line of a step: a handler of a signal does
+    it, and another thread can put an error into this one.  So the class must be one
+    that a step raises itself (_STEP_ERRORS), and no frame can run code of the
+    program or a handler of a signal, such as the one of torch.utils.data for a dead
+    worker.  Linear in the frames and the signals.
+
+    Three errors of the program look like one of a step, and stay inside when their
+    class is one of _STEP_ERRORS: one that another thread puts here with
+    PyThreadState_SetAsyncExc, one of a handler that is a function of C, and one of a
+    handler of a library that fails before its frame starts.
+    """
+    if type(error) not in _STEP_ERRORS:
+        return False
+    codes = {frame.f_code for frame, _ in traceback.walk_tb(error.__traceback__)}
+    for number in signal.valid_signals():
+        handler = signal.getsignal(number)
+        while type(handler) is functools.partial:
+            handler = handler.func
+        # A method can stand around an object with no code, such as a partial.
+        if type(handler) in (types.FunctionType, types.MethodType) and getattr(handler, "__code__", None) in codes:
+            return False
+    return all(map(is_library_code, codes))
+
+
 @functools.lru_cache(maxsize=1024)
 def _is_vessel_file(name: str) -> bool:
     """True for a file of the session.  The real path asks the file system, so the cache keeps each answer."""
-    return os.path.realpath(name) in _VESSEL_FILES
+    return _real_path(name) in _VESSEL_FILES
 
 
 def is_library_code(code: types.CodeType) -> bool:

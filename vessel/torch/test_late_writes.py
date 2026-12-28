@@ -34,11 +34,17 @@ Exit 0 when each case passes, 1 otherwise.
 
 from __future__ import annotations
 
+import ctypes
 import functools
 import gc
+import itertools
 import logging
+import os
+import signal
 import statistics
 import sys
+import tempfile
+import threading
 import types
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -739,8 +745,11 @@ STEPS = ((ReplayPins, ("__init__", "holds_any", "learn", "refusal_of", "misses_n
          (NameRecorder, ("__init__", "install", "remove")), (_DispatchLib, ("replay_prepare",)))
 
 
-FAILING = Failing()
-FAILING.fails = True
+def as_step(function: Any) -> Any:
+    """Give a function the file name of the session, because an error is one of the session only when no frame runs code of
+    the program."""
+    function.__code__ = function.__code__.replace(co_filename=sys.modules[ReplayPins.__module__].__file__)
+    return function
 
 
 def judge_step(owner: type, name: str, fails: bool) -> list[str]:
@@ -748,10 +757,13 @@ def judge_step(owner: type, name: str, fails: bool) -> list[str]:
     model, original, wrong, calls = Failing(), vars(owner)[name], [], [0]
     step = original.__func__ if isinstance(original, staticmethod) else original
 
+    @as_step
     def fail(*args: Any, **options: Any) -> Any:
-        """Raise an error of a library at the first call of the step, and run it at the others."""
+        """Raise an error at the first call of the step, and run it at the others."""
         calls[0] += 1
-        return statistics.mean([]) if calls[0] == 1 else step(*args, **options)
+        if calls[0] == 1:
+            raise TypeError("the error of the step")
+        return step(*args, **options)
 
     with CrucibleNative() as ctx, torch.no_grad():
         ctx.enable_region_replay(model)
@@ -770,7 +782,7 @@ def judge_step(owner: type, name: str, fails: bool) -> list[str]:
                 is_right = not model.fails and torch.equal(result, expected)
             except KeyError:
                 is_right = model.fails and RUNS.level == 1
-            except statistics.StatisticsError as error:
+            except TypeError as error:
                 is_right = False
                 wrong.append(f"the call raises {error!r}")
             finally:
@@ -787,20 +799,76 @@ def judge_steps() -> list[str]:
     """Let each step of a verify fail, with a forward that gives a result and with one that raises an error."""
     problems = [f"{owner.__name__}.{name}, {'an error' if fails else 'a result'}: {problem}" for owner, names in STEPS
                 for name in names for fails in (False, True) for problem in judge_step(owner, name, fails)[:2]]
-    # An error of the program inside of a step, as a handler of a signal raises one, must come out.
-    original, ReplayPins.learn = ReplayPins.learn, lambda _pins, _asked: Failing.forward(FAILING, None)
-    try:
+    return problems
+
+
+class Late(Exception):
+    """An error that the program raises at any line of a call."""
+
+
+class LateHandler:
+    """An object that handles a signal, and raises an error of the interpreter in code of the program."""
+
+    def __call__(self, *_: Any) -> None:
+        """Raise the error."""
+        raise TypeError("the error of the handler")
+
+
+def raise_late(*_: Any) -> None:
+    """The handler of a signal of the program, which raises an error of its own."""
+    raise Late
+
+
+@as_step
+def send_late(kind: str) -> None:
+    """Let an error of the program come at the next line of this thread, on one of its ways."""
+    if kind == "another thread":
+        ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(threading.get_ident()), ctypes.py_object(Late))
+        return
+    # A handler of a library can raise an error of the interpreter, as the one of torch.utils.data does.  This one asks
+    # for the length of the number of the signal.
+    handler = {"handler": raise_late, "object": LateHandler(), "handler of a library": statistics.correlation,
+               "partial": functools.partial(statistics.correlation, method="linear")}
+    signal.signal(signal.SIGUSR1, handler[kind])
+    os.kill(os.getpid(), signal.SIGUSR1)
+
+
+def judge_late_errors() -> list[str]:
+    """Let an error of the program come inside of some steps, before, in the place of and after an error of the forward.
+    Each one must come out of the call, and the one of the forward stays its context."""
+    problems, before = [], signal.getsignal(signal.SIGUSR1)
+    for (owner, names), kind, fails in itertools.product(
+            STEPS, ("another thread", "handler", "object", "handler of a library", "partial"), (False, True)):
+        if fails and owner is _DispatchLib:
+            # The forward raises before the prepare.
+            continue
+        name = {ForwardTrace: "end", NameRecorder: "remove"}.get(owner, names[0])
+        original, model, came = vars(owner)[name], Failing(), []
+
+        @as_step
+        def send(*args: Any, _step: Any = original, _kind: str = kind, **options: Any) -> Any:
+            """Run the step, and then let the error come."""
+            setattr(owner, name, _step)
+            found = _step(*args, **options)
+            send_late(_kind)
+            return found
+
         with CrucibleNative() as ctx, torch.no_grad():
-            model = Failing()
             ctx.enable_region_replay(model)
-            for _ in range(CALLS_BEFORE):
-                model(torch.rand(4, WIDTH))
+            for call in range(3):
+                if call == 2:
+                    model.fails = fails
+                    setattr(owner, name, send)
+                try:
+                    model(torch.rand(4, WIDTH))
+                except (Late, TypeError, KeyError) as error:
+                    came.append(error)
                 ctx.flush()
-        problems.append("an error of the program inside of a step stays inside")
-    except KeyError:
-        pass
-    finally:
-        ReplayPins.learn = original
+        setattr(owner, name, original)
+        is_after = fails and owner in (ForwardTrace, NameRecorder)
+        if len(came) != 1 or type(came[0]) is KeyError or (is_after and type(came[0].__context__) is not KeyError):
+            problems.append(f"{owner.__name__}.{name}, {kind}, {'an error' if fails else 'a result'}: the call gives {came!r}")
+    signal.signal(signal.SIGUSR1, before)
     return problems
 
 
@@ -838,6 +906,43 @@ def judge_unread_list() -> list[str]:
     # The references of a usual plan are the content of cells alone.
     is_usual = states and states[-1][-2:] == ((), ()) and all(type(item) is types.CellType for item in states[-1][4][1::3])
     return problems + ([] if is_usual else ["a usual plan has a probe, a name or a list"])
+
+
+def judge_no_path() -> list[str]:
+    """Let a forward run code whose file name has no real path, in a current folder that is gone, and look that no call
+    raises."""
+    names, problems, folder = ("<a text>", "a name with \udc80"), [], os.open(".", os.O_RDONLY)
+    try:
+        with tempfile.TemporaryDirectory() as gone:
+            os.chdir(gone)
+        for name in names:
+            space: dict[str, Any] = {}
+            exec(compile("def load(): return 2.0", name, "exec"), space)  # noqa: S102 - the case is such code
+            model = make_space(Case("", "load()", "None"))["model"]
+            type(model).forward.__globals__["load"] = space["load"]
+            with CrucibleNative() as ctx, torch.no_grad():
+                ctx.enable_region_replay(model)
+                try:
+                    for _ in range(CALLS_BEFORE):
+                        model(torch.rand(4, WIDTH))
+                        ctx.flush()
+                except (OSError, ValueError) as error:
+                    problems.append(f"the call with code of {name!r} raises {type(error).__name__}")
+                if not problems and not ctx.replay_outcomes[ReplayOutcome.DONE]:
+                    problems.append(f"no call with code of {name!r} replays: {ctx.replay_refusal!r}")
+    finally:
+        os.fchdir(folder)
+        os.close(folder)
+    return problems
+
+
+def judge_handler_with_no_code() -> list[str]:
+    """Let a step fail while a method around a partial handles a signal, and look that the call gives its result."""
+    before = signal.signal(signal.SIGUSR2, types.MethodType(functools.partial(print), 1))
+    try:
+        return judge_step(ReplayPins, "learn", fails=False)
+    finally:
+        signal.signal(signal.SIGUSR2, before)
 
 
 def judge_unread_memo() -> list[str]:
@@ -891,6 +996,9 @@ def main(names: list[str]) -> int:
     return run_cases("test_late_writes", {**cases, "first plan of a dropout": judge_first_plan,
                                           "garbage of a prepare": judge_garbage,
                                           "error of a step": judge_steps,
+                                          "error of the program in a step": judge_late_errors,
+                                          "code with no path": judge_no_path,
+                                          "handler with no code": judge_handler_with_no_code,
                                           "list that nobody reads": judge_unread_list,
                                           "memo that nobody calls": judge_unread_memo}, names)
 
