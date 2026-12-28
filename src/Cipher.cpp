@@ -126,9 +126,10 @@ private:
 // fixy/os/Fs.h, whose payload is the text of the record.  The record of the
 // log is at most 58 bytes, and a record of the index at most 79 bytes.
 //
-// The framed log holds the steps.  Its mint syncs dir, so the entry of a new
-// file is durable before its first record, and it cuts a torn last frame
-// before the append.  Each append writes the frame and syncs it.  A failed
+// The framed log holds the steps.  Its mint syncs dir before it writes the
+// header of a new file, so the entry of the file is durable before its first
+// record.  Before the append, it cuts a torn last frame or syncs the frames
+// that another writer left.  Each append writes the frame and syncs it.  A failed
 // write cuts the file back to its whole frames.  A failed sync poisons the
 // file for the process, so each next append and each next open of a store on
 // the file gives the step poisoned.  A frame that is damaged with data after

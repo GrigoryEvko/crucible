@@ -4035,29 +4035,44 @@ namespace detail {
 // gives the log back or ends it at close_.
 class DurableLogDoor final : ::foundation::NoObject<DurableLogDoor> {
 public:
-    // The open of the mint of a durable log at name under dir.
+    // The open of the mint of a durable log at name under dir: the open of its
+    // file, and the sync of its entry.
     template <class Ctx, ::fixy::os::RightSet Rights>
     [[nodiscard]] static ::foundation::core::Result<DurableLog, DurableFault>
     open_(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name, FileMode perms) noexcept {
+        return open_file_(ctx, dir, name, perms).and_then([&ctx, dir](DurableLog log) noexcept {
+            return sync_entry_(ctx, dir, std::move(log));
+        });
+    }
+
+    // The open or the make of the file of a durable log at name under dir.  Its
+    // entry is not sure to be on the disk before sync_entry_.
+    template <class Ctx, ::fixy::os::RightSet Rights>
+    [[nodiscard]] static ::foundation::core::Result<DurableLog, DurableFault>
+    open_file_(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name, FileMode perms) noexcept {
         namespace core = ::foundation::core;
         using ::foundation::os::Errno;
         using Opened = core::Result<DurableLog, DurableFault>;
         using AppendMode = ::fixy::atom::fs::mode<open_mode::WriteAppend>;
         StatusReadKey const identity_key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fstat>(ctx);
-        Opened opened =
-            mint_file_at<AppendMode>(ctx, dir, name, perms)
-                .match(
-                    [identity_key](Linear<DurableLog::AppendFile> file) noexcept -> Opened {
-                        return log_of_(identity_key, std::move(file).consume());
-                    },
-                    [](Errno error) noexcept -> Opened { return core::err(DurableFault{DurableStep::open, error}); });
-        return std::move(opened).and_then([&ctx, dir](DurableLog log) noexcept -> Opened {
-            Errno const failure = failure_of_(sync<sync_op::FsyncParentDir>(ctx, dir));
-            if (failure != kStepPassed) {
-                return core::err(close_(std::move(log), DurableFault{DurableStep::directory_sync, failure}));
-            }
-            return log;
-        });
+        return mint_file_at<AppendMode>(ctx, dir, name, perms)
+            .match(
+                [identity_key](Linear<DurableLog::AppendFile> file) noexcept -> Opened {
+                    return log_of_(identity_key, std::move(file).consume());
+                },
+                [](Errno error) noexcept -> Opened { return core::err(DurableFault{DurableStep::open, error}); });
+    }
+
+    // The sync of dir, the directory of the entry of log.
+    template <class Ctx, ::fixy::os::RightSet Rights>
+    [[nodiscard]] static ::foundation::core::Result<DurableLog, DurableFault>
+    sync_entry_(Ctx const& ctx, DirectoryRef<Rights> dir, DurableLog&& log) noexcept {
+        DurableLog held{std::move(log)};
+        ::foundation::os::Errno const failure = failure_of_(sync<sync_op::FsyncParentDir>(ctx, dir));
+        if (failure != kStepPassed) {
+            return ::foundation::core::err(close_(std::move(held), DurableFault{DurableStep::directory_sync, failure}));
+        }
+        return held;
     }
 
     // The size of the file of log.
@@ -4314,8 +4329,9 @@ check_durable_log_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::cor
 //   byte before a frame is on the disk before its append writes.  An append
 //   syncs its frame before it gives the log back.  A writer that ended can
 //   leave a frame with no sync, so the mint syncs the log that it opens.  The
-//   host writes the sectors of a frame in any order, so a stop keeps each set
-//   of them, and a lost sector reads zero.  The mint finds the end of the whole
+//   host writes the sectors of a frame in any order, so a stop can keep each
+//   set of them.  A lost sector keeps the bytes of the frames before, and its
+//   part of the last frame reads zero.  The mint finds the end of the whole
 //   frames before it admits an append:
 //   1. A last frame that ends at the end of the file and passes each check
 //      is whole, and the mint reads no other frame.  Thus the mint finds no
@@ -4335,7 +4351,10 @@ check_durable_log_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::cor
 //   A file that holds a prefix of the header, or only zeros, is torn, and the
 //   mint cuts it to zero and writes the header.  A file with another header is
 //   no framed log: the mint refuses it with the step format and does not touch
-//   it.
+//   it.  The mint syncs dir before it writes a header, so the entry of each file
+//   with a header is on the disk, and the mint of such a file does not sync dir
+//   again.  A caller that puts a whole log at name with a rename syncs dir
+//   itself, as replace_file_at does.
 //
 //   One writer appends to a framed log at a time.  The log holds the offset
 //   of its next frame, which is the size of its file.  An append first reads
@@ -4610,11 +4629,12 @@ namespace detail {
 class FramedLogDoor final : ::foundation::NoObject<FramedLogDoor> {
 public:
     // The open of the mint of a framed log at name under dir: the durable log,
-    // the recovery of its tail, and the header of an empty file.
+    // the recovery of its tail, and the header of an empty file.  The entry of
+    // the file needs a sync only before the header (recover_).
     template <class Ctx, ::fixy::os::RightSet Rights>
     [[nodiscard]] static ::foundation::core::Result<FramedLog, DurableFault>
     open_(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name, FileMode perms) noexcept {
-        return mint_durable_log_at(ctx, dir, name, perms).and_then([&ctx, dir, name](DurableLog log) noexcept {
+        return DurableLogDoor::open_file_(ctx, dir, name, perms).and_then([&ctx, dir, name](DurableLog log) noexcept {
             return recover_(ctx, dir, name, std::move(log));
         });
     }
@@ -4686,7 +4706,9 @@ private:
     }
 
     // The recovery of the tail of log, as the comment of the framed log tells,
-    // then the header of an empty file.
+    // then the sync of the entry and the header of an empty file.  This door
+    // writes the header only after the sync of the entry, so a file with a
+    // header has its entry on the disk, and its mint syncs only its bytes.
     template <class Ctx, ::fixy::os::RightSet Rights>
     [[nodiscard]] static ::foundation::core::Result<FramedLog, DurableFault>
     recover_(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name, DurableLog&& log) noexcept {
@@ -4709,10 +4731,13 @@ private:
         }
         FrameScan const scan = std::move(scanned).value_or(FrameScan{});
         return cut_or_sync_(ctx, std::move(held), scan)
-            .and_then([&ctx, scan](DurableLog cut) noexcept -> core::Result<DurableLog, DurableFault> {
+            .and_then([&ctx, dir, scan](DurableLog cut) noexcept -> core::Result<DurableLog, DurableFault> {
                 if (!scan.needs_header) return cut;
-                auto const header = framed_log_header_();
-                return append(ctx, std::move(cut), header.view());
+                return DurableLogDoor::sync_entry_(ctx, dir, std::move(cut))
+                    .and_then([&ctx](DurableLog entered) noexcept {
+                        auto const header = framed_log_header_();
+                        return append(ctx, std::move(entered), header.view());
+                    });
             })
             .map([scan](DurableLog ready) noexcept -> FramedLog {
                 FileOffset const next = scan.needs_header ? kHeaderEnd : scan.whole_end;
