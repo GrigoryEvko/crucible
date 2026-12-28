@@ -86,8 +86,8 @@ template <std::size_t N, class Holds>
             for (std::size_t length = 1; length <= 64 - first; ++length) {
                 std::uint64_t const word = others | ~std::uint64_t{0} >> (64 - length) << first;
                 auto const holds = [word](std::size_t position) noexcept { return ((word >> position) & 1U) != 0; };
-                auto const set = core::mint_bit_set_from_bits<64, core::Index<64>>(word)
-                                     .expect("each word of 64 bits is a set of 64 positions");
+                auto const set = core::mint_bit_set_from_bits<64, core::Index<64>>(word).expect(
+                    "each word of 64 bits is a set of 64 positions");
                 if (set.longest_run().raw() != plain_longest_run<64>(holds)) return 16;
             }
         }
