@@ -46,9 +46,10 @@
 //                       argument with its value category, and the door gives
 //                       the result of body.  The result must not hold the
 //                       brand, as for mint_branded_scope of
-//                       foundation/core/Branded.h.  A body that writes state
-//                       of its caller takes it as an argument, because the
-//                       store gate reads the captures of the body
+//                       foundation/core/Branded.h.  A body writes state of its
+//                       caller through a capture or an argument, and the state
+//                       can keep no borrow of a local of the body
+//                       (LentArgument of foundation/core/CaptureStore.h)
 //   A body or an argument that reaches a writer of a HeapColumns or of a
 //   FixedColumns of the types of the columns does not compile: it could free or
 //   write the storage that the rows name.
@@ -381,7 +382,7 @@ concept ReachesNoColumnsWriter =
 // (ReachesNoWriterOf and ReachesNoWriterOfEach), as an argument of the read
 // frame of a Box does (GivesNoBoxWriter of foundation/core/Ref.h).
 template <class Arg, class... Ts>
-concept GivesNoColumnsWriter = ReachesNoErasedObject<Arg>
+concept GivesNoColumnsWriter = ReachesNoErasedObject<Arg> && LentArgument<Arg>
                             && (!HeapColumnSet<Ts...>
                                 || (std::is_const_v<std::remove_reference_t<Arg>>
                                     && ReachesNoWriterOf<std::remove_cvref_t<Arg>, HeapColumns<Ts...>>)
@@ -445,7 +446,7 @@ concept ReachesNoFixedColumnsWriter =
 // write (HoldsNoWriterOf), and a const argument gives what it reaches alone
 // (ReachesNoWriterOf), as for GivesNoColumnsWriter.
 template <class Arg, std::size_t N, class... Ts>
-concept GivesNoFixedColumnsWriter = ReachesNoErasedObject<Arg>
+concept GivesNoFixedColumnsWriter = ReachesNoErasedObject<Arg> && LentArgument<Arg>
                                  && ((std::is_const_v<std::remove_reference_t<Arg>>
                                       && ReachesNoWriterOf<std::remove_cvref_t<Arg>, FixedColumns<N, Ts...>>)
                                      || (!std::is_const_v<std::remove_reference_t<Arg>>
@@ -574,7 +575,8 @@ template <class... Refused, class... Ts, class Body, class... Args,
 void with_rows(ColumnsView<Ts...> view, Body&& body, Args&&... args) =
     delete("a body or an argument of the rows of a scope reaches a writer of a HeapColumns or of a FixedColumns of the "
            "types of the columns, or an erased object, so code in the body could free or write the storage that the "
-           "rows name: give the body the columns as const, and write them before or after the scope");
+           "rows name: give the body the columns as const, and write them before or after the scope.  An argument "
+           "also keeps no borrow of a local of the body (LentArgument of foundation/core/CaptureStore.h)");
 
 // The columns of one count on the heap: one HeapArray for each column.  The
 // mint gives each column the same count, and no door changes a count, so the
@@ -1091,6 +1093,7 @@ void with_rows(FixedColumns<N, Ts...> const& columns, Body&& body, Args&&... arg
     delete("a body or an argument of the rows of a FixedColumns reaches a writer of a FixedColumns of the types of the "
            "columns, or an erased object, so code in the body could end the columns, through a reset of their owner "
            "or a placement new, while the rows name their storage: give the body the columns and their owner as "
-           "const, and write them before or after the scope");
+           "const, and write them before or after the scope.  An argument also keeps no borrow of a local of the "
+           "body (LentArgument of foundation/core/CaptureStore.h)");
 
 }  // namespace foundation::core

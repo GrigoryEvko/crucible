@@ -258,11 +258,13 @@ using held_owner_t = ::foundation::linear::lent_result_t<Make const&, MintedBran
 // that holds no linear value, takes the proof of Unkeyed and the arguments
 // with no throw, and gives an owner that a holder has doors for, as a prvalue.
 // The makers of the arrays are such makers, such as fixed_array_owner of
-// foundation/core/Array.h.
+// foundation/core/Array.h.  No argument can keep a borrow of a local of the
+// maker (LentArgument of foundation/core/CaptureStore.h).
 template <class Make, class... Arguments>
-concept HeldOwnerMake = std::is_empty_v<Make> && ::foundation::linear::HoldsNoLinearValue<Make>
-                     && ::foundation::linear::LentNothrowCall<Make const&, MintedBrand<Unkeyed>, Arguments&&...>
-                     && KeyedOwner<held_owner_t<Make, Arguments...>>;
+concept HeldOwnerMake =
+    std::is_empty_v<Make> && ::foundation::linear::HoldsNoLinearValue<Make> && (LentArgument<Arguments> && ...)
+    && ::foundation::linear::LentNothrowCall<Make const&, MintedBrand<Unkeyed>, Arguments&&...>
+    && KeyedOwner<held_owner_t<Make, Arguments...>>;
 
 // The arms of the element door of a holder of a HeapArray: on_some takes the
 // element and on_none takes nothing, with no throw, and the two give one type

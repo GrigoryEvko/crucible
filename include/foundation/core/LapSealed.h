@@ -238,7 +238,10 @@ public:
         requires std::is_nothrow_default_constructible_v<T>
     = default;
 
-    // The door of the next lap.  It gives the result of body as a value.
+    // The door of the next lap.  It gives the result of body as a value.  The
+    // door does not ask whether an argument can keep a borrow of a local of body
+    // (LentArgument of foundation/core/CaptureStore.h): the replay passes the
+    // scope of a context here, and that scope takes addresses on purpose.
     // Complexity: O(1), and the cost of build and of body.
     template <class Build, class Body, class... Arguments>
         requires LapCall<key_brand, T, Build, Body, Arguments...>

@@ -1453,6 +1453,33 @@ foundation_neg_compile_test(neg_core_lent_slot_map_value_keeps_a_view
 foundation_neg_compile_test(neg_core_lent_column_keeps_a_view
   "use of deleted function .void foundation::core::FixedColumns<N, Ts>::fill_tail\\(Body&&\\) &"
   "a body of a frame door stores no borrow outside the frame.*lends no element that can keep a borrow of a local")
+# An argument that a door forwards to its body is a capture that comes in through
+# another door (LentArgument of foundation/core/CaptureStore.h).  Each door refuses
+# an object of the caller that can keep a borrow of a local of the body.
+foundation_neg_compile_test(neg_core_lent_argument_of_with_mut_keeps_a_view
+  "use of deleted function .void foundation::core::with_mut\\(Box<T, Place>&&, Body&&, Args&& \\.\\.\\.\\)"
+  "an argument of a frame door is a writer of an object of the type of the receiver.*or it can keep a borrow of a local of the body")
+foundation_neg_compile_test(neg_core_lent_ref_argument_of_with_view_keeps_a_view
+  "use of deleted function .void foundation::core::with_view\\(const Box<T, Place>&, Body&&, Args&& \\.\\.\\.\\)"
+  "a body of the read frame of a Box reaches a writer.*also keeps no borrow of a local of the body")
+foundation_neg_compile_test(neg_core_lent_argument_of_with_element_keeps_a_view
+  "use of deleted function .void foundation::core::FixedRunDoors<Owner, T, N>::with_element\\("
+  "an argument of a frame door is a writer of an object of the type of the receiver.*or it can keep a borrow of a local of the body")
+foundation_neg_compile_test(neg_core_lent_argument_of_with_rows_keeps_a_view
+  "use of deleted function .void foundation::core::with_rows\\(ColumnsView<Ts \\.\\.\\.>, Body&&, Args&& \\.\\.\\.\\)"
+  "a body or an argument of the rows of a scope reaches a writer.*also keeps no borrow of a local of the body")
+foundation_neg_compile_test(neg_core_lent_argument_of_fixed_rows_keeps_a_view
+  "use of deleted function .void foundation::core::with_rows\\(const FixedColumns<N, Ts \\.\\.\\.>&, Body&&, Args&& \\.\\.\\.\\)"
+  "a body or an argument of the rows of a FixedColumns reaches a writer.*also keeps no borrow of a local of the body")
+foundation_neg_compile_test(neg_core_lent_argument_of_build_at_keeps_a_view
+  "use of deleted function .void foundation::core::FixedArray<T, N>::build_at\\(foundation::core::Index<Count>, Fn&&, Args&& \\.\\.\\.\\) &"
+  "a body of a frame door stores no borrow outside the frame.*same holds for an argument that the door forwards")
+foundation_neg_compile_test(neg_core_lent_argument_of_mint_keyed_keeps_a_view
+  "no matching function for call to .mint_keyed\\("
+  "the expression .\\(LentArgument<Arguments> && \\.\\.\\.\\) \\[with Arguments = \\{<unnamed>::Holder&\\}\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_os_wait_engine_argument_keeps_a_view
+  "no matching function for call to .foundation::os::WaitEngine::spin_then_park_lent\\("
+  "required for the satisfaction of .LentArgument<Lent&>. \\[with Lent = <unnamed>::Holder\\]")
 foundation_neg_compile_test(neg_core_with_mut_body_stores_a_ref_of_a_scoped_local
   "use of deleted function .void foundation::core::with_mut\\("
   "a body of a frame door stores no borrow outside the frame")

@@ -1248,20 +1248,30 @@ concept StoresNoEpochBorrowOutside = !detail::stores_borrow_outside_(
 // call share one brand, so a body that enters its own call again could store a
 // loan of the inner run.  The plugin rule brand-reentry reports such a call.
 //
-// The concept reads the element of a door and no other parameter of the body.  An
-// lvalue that a door forwards to its body, such as an argument of with_mut of a
-// Box, is an object of the caller, and no door asks it.  A const element is no
-// question either, so a body can write a mutable member of it.
+// A const element is no question, so a body can write a mutable member of it.
 // Complexity: one read of a kept answer, and one walk of each type in a unit.
 template <class Element>
 concept LentElement = !detail::stores_borrow_in_(^^Element&);
 
+// An argument of the caller that a door forwards to its body, and that can keep no
+// borrow of the frame of the body.  It is a capture that comes in through another
+// door, so the walk is the walk of a capture, from the type that the door deduces:
+//   * an lvalue gives a reference type, and the body reaches an object of the caller
+//     as through a capture by reference
+//   * an rvalue gives the type of the value, and the body owns it as a capture by
+//     value.  A Ref, a ViewMut or a pointer still names an object of the caller
+// A member that nothing binds again, such as the Ref of a lease to its ring, is
+// const, and the walk reads a const member as no slot.
+template <class Argument>
+concept LentArgument = !detail::stores_borrow_in_(^^Argument);
+
 // The reason of the refused twin of a frame door whose body stores a borrow
-// outside the frame, or whose element can keep one.
-#define CRUCIBLE_STORING_BODY_REFUSAL                                                                            \
-    "a body of a frame door stores no borrow outside the frame: capture a View or a Ref by value or by a const " \
-    "reference, and capture only the part of an object that the body writes (StoresNoBorrowOutside of "          \
-    "foundation/core/CaptureStore.h).  The door also lends no element that can keep a borrow of a local of the " \
-    "body: give the element its value with set or exchange (LentElement of foundation/core/CaptureStore.h)"
+// outside the frame, or whose element or argument can keep one.
+#define CRUCIBLE_STORING_BODY_REFUSAL                                                                              \
+    "a body of a frame door stores no borrow outside the frame: capture a View or a Ref by value or by a const "   \
+    "reference, and capture only the part of an object that the body writes (StoresNoBorrowOutside of "            \
+    "foundation/core/CaptureStore.h).  The door also lends no element that can keep a borrow of a local of the "   \
+    "body: give the element its value with set or exchange (LentElement of foundation/core/CaptureStore.h).  The " \
+    "same holds for an argument that the door forwards to the body (LentArgument)"
 
 }  // namespace foundation::core

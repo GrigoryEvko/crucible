@@ -2689,6 +2689,20 @@ fixy_neg_compile_test(neg_locked_data_keeps_a_view
 fixy_neg_compile_test(neg_locked_value_keeps_a_view
   "no matching function for call to .foundation::Locked<.anonymous.::Holder>::with\\("
   "required for the satisfaction of .LentElement<T>.")
+# An argument that a door forwards to its body can keep no borrow of a local of the
+# body (LentArgument of foundation/core/CaptureStore.h).
+fixy_neg_compile_test(neg_mint_own_holder_argument_keeps_a_view
+  "no matching function for call to .mint_keyed\\("
+  "the expression .\\(LentArgument<Arguments> && \\.\\.\\.\\) \\[with Arguments = \\{<unnamed>::Holder&\\}\\]. evaluated to .false.")
+fixy_neg_compile_test(neg_run_kernel_argument_keeps_a_view
+  "use of deleted function .void foundation::effects::run_kernel\\(KernelCtx<Brand, "
+  "a body of a frame door stores no borrow outside the frame.*same holds for an argument that the door forwards")
+fixy_neg_compile_test(neg_spin_until_argument_keeps_a_view
+  "no matching function for call to .spin_until\\("
+  "the expression .\\(LentArgument<Lent&> && \\.\\.\\.\\) \\[with Lent = \\{<unnamed>::Holder\\}\\]. evaluated to .false.")
+fixy_neg_compile_test(neg_wait_for_argument_keeps_a_view
+  "use of deleted function .void fixy::concurrent::wait_for\\(const Ctx&, EventCount&, Lent&, Condition&&\\)"
+  "a body of a frame door stores no borrow outside the frame.*same holds for an argument that the door forwards")
 fixy_neg_compile_test(neg_cyclic_buffer_capacity_not_a_power_of_two
   "template constraint failure for .template<class T, long unsigned int N, class HolderBrand> +requires \\(IsBrand<HolderBrand>\\) && \\(N > 0"
   "== 0 && \\(DroppablePayload<T>\\)\\) class fixy::CyclicBuffer.")

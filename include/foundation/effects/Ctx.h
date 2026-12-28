@@ -1380,13 +1380,15 @@ concept KernelArgument = !detail::holds_owner_by_value_(^^Argument);
 // run_kernel calls it and ends it, and a call is no consume.  It stores no
 // borrow outside the call (StoresNoBorrowOutside of
 // foundation/core/CaptureStore.h), so no borrow of the token leaves the call.
-// Each argument is a KernelArgument, so the kernel frees no owner.
+// Each argument is a KernelArgument, so the kernel frees no owner.  No argument can
+// keep a borrow of a local of the kernel or of its token (LentArgument of
+// foundation/core/CaptureStore.h).
 template <class Kernel, class Brand, ::foundation::core::FpMode Mode, class... Args>
 concept IsKernelOf =
     ::foundation::linear::LentNothrowCallTo<void, Kernel&, KernelCall<Brand, Mode> const&, Args&&...>
     && std::is_void_v<::foundation::linear::lent_result_t<Kernel&, KernelCall<Brand, Mode> const&, Args&&...>>
     && ::foundation::linear::HoldsNoLinearValue<Kernel> && ::foundation::core::StoresNoBorrowOutside<Kernel>
-    && (KernelArgument<Args> && ...);
+    && (KernelArgument<Args> && ...) && (::foundation::core::LentArgument<Args> && ...);
 
 // The one door of a token, declared here so that the token can name it as a
 // friend.  The definition is below the token.
@@ -1447,12 +1449,14 @@ template <class Brand, ::foundation::core::FpMode Mode, class Kernel, class... A
 void run_kernel(KernelCtx<Brand, Mode> const& ctx, Kernel&& kernel,
                 Args&&... args) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
-// A kernel that can store a borrow outside its call binds to this overload, so
-// the refusal gives its reason (IsKernelOf).
+// A kernel that can store a borrow outside its call, or an argument that can keep
+// one, binds to this overload, so the refusal gives its reason (IsKernelOf).  An
+// owner among the arguments gives the reason of the overload below.
 template <class Brand, ::foundation::core::FpMode Mode, class Kernel, class... Args>
     requires ::foundation::linear::LentCallTo<void, Kernel&, KernelCall<Brand, Mode> const&, Args&&...>
               && ::foundation::linear::HoldsNoLinearValue<Kernel>
-              && (!::foundation::core::StoresNoBorrowOutside<Kernel>)
+              && (!::foundation::core::StoresNoBorrowOutside<Kernel>
+                  || ((KernelArgument<Args> && ...) && !(::foundation::core::LentArgument<Args> && ...)))
 void run_kernel(KernelCtx<Brand, Mode> const& ctx, Kernel&& kernel,
                 Args&&... args) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 

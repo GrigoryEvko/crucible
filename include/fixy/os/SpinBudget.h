@@ -244,11 +244,14 @@ private:
 // (HoldsNoLinearValue of foundation/Linear.h).  Each object of LENT goes to
 // each call of the predicate by reference.  A predicate that must reach a
 // linear object of its caller takes the object as a parameter there, and the
-// caller keeps the object as its own value.  Complexity: one call of the
-// predicate and one read of the counter for each turn of the arm.
+// caller keeps the object as its own value.  No object of LENT can keep a borrow
+// of a local of the predicate (LentArgument of foundation/core/CaptureStore.h),
+// but the spin does not ask the captures of the predicate.  Complexity: one call
+// of the predicate and one read of the counter for each turn of the arm.
 template <class Predicate, class... Lent>
-    requires ::foundation::linear::LentNothrowCallTo<bool, Predicate&, Lent&...>
-          && ::foundation::linear::HoldsNoLinearValue<Predicate>
+    requires(::foundation::core::LentArgument<Lent&> && ...)
+         && ::foundation::linear::LentNothrowCallTo<bool, Predicate&, Lent&...>
+         && ::foundation::linear::HoldsNoLinearValue<Predicate>
 [[nodiscard]] bool spin_until(eff::cap::Nondet nondet, SpinDeadline const& deadline, Predicate&& predicate,
                               Lent&... lent) noexcept {
     ::foundation::os::SpinArm const arm = ::foundation::os::spin_choice_of_process().plain;

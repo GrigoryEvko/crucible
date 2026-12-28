@@ -1743,7 +1743,7 @@ public:
     template <class Fn, class... Args>
         requires MakesElementInPlace<Fn, T, Args...> && StatelessMake<Fn> && ArmsHoldNoLinearValue<Fn>
               && ArgumentsReachNoArrayPart<FixedArray, Args...> && ArgumentsHoldNoLinearValue<Args...>
-              && ArgumentsReadBeforeBuild<T, Args...>
+              && ArgumentsReadBeforeBuild<T, Args...> && (LentArgument<Args> && ...)
     void build_at(Index<N> index, Fn&& fn, Args&&... args) & noexcept {
         // GCC reads an array of one element at the end of a class as an array
         // of one byte, and its check of a placement new then refuses the
@@ -1787,6 +1787,11 @@ public:
         "an argument of build_at is a const reference of the element type or of the type of a part of it, so it can "
         "name the old element, and its copy is no copy of bytes: the element takes its slot while the function runs, so "
         "give the function a copy of the value that it reads");
+    template <class Fn, class... Args>
+        requires MakesElementInPlace<Fn, T, Args...> && StatelessMake<Fn>
+                  && ArgumentsReachNoArrayPart<FixedArray, Args...> && ArgumentsHoldNoLinearValue<Args...>
+                  && ArgumentsReadBeforeBuild<T, Args...> && (!(LentArgument<Args> && ...))
+    void build_at(Index<N> index, Fn&& fn, Args&&... args) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class Fn, class... Args>
         requires MakesElementInPlace<Fn, T, Args...>
     void build_at(Index<N> index, Fn&& fn,

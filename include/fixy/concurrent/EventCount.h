@@ -419,7 +419,9 @@ template <class Policy, class Ctx, class Lent, class Condition>
 // its own budget, and then it parks on EVENTS, whose notifier stores the
 // condition before each notify (park_wait_).  The wait calls the condition
 // many times with no consume, so the condition holds no linear value by value
-// (HoldsNoLinearValue of foundation/Linear.h).
+// (HoldsNoLinearValue of foundation/Linear.h).  No form of the wait asks whether
+// a capture of the condition can keep a borrow of a local of the condition
+// (StoresNoBorrowOutside of foundation/core/CaptureStore.h).
 template <class Policy, class Ctx, class Condition>
     requires CtxFitsWaitPolicy<Ctx, Policy> && WaitCondition<Condition>
           && ::foundation::linear::HoldsNoLinearValue<Condition>
@@ -450,7 +452,8 @@ void wait_for(Ctx const& ctx, EventCount& events, Condition&& condition) = delet
 // A condition of a wait that borrows one object of its caller: a call with
 // a reference to a LENT object that gives a bool and does not throw.
 template <class Condition, class Lent>
-concept LentWaitCondition = ::foundation::linear::LentNothrowCallTo<bool, Condition&, Lent&>;
+concept LentWaitCondition =
+    ::foundation::core::LentArgument<Lent&> && ::foundation::linear::LentNothrowCallTo<bool, Condition&, Lent&>;
 
 // Waits by POLICY until CONDITION holds, as the form above, and gives LENT
 // to each call of the condition.  A condition that must reach a linear
@@ -482,6 +485,17 @@ template <class Policy, class Ctx, class Lent, class Condition>
     requires CtxFitsWaitPolicy<Ctx, Policy> && ::foundation::core::LinearBody<Condition>
 void wait_for(Ctx const& ctx, EventCount& events, Lent& lent,
               Condition&& condition) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+// An object of the caller that can keep a borrow of a local of the condition
+// binds to this overload, so the refusal gives its reason (LentArgument of
+// foundation/core/CaptureStore.h).  The test of the object comes first, so the
+// overload reads no call of an admitted object.
+template <class Policy, class Ctx, class Lent, class Condition>
+    requires CtxFitsWaitPolicy<Ctx, Policy> && (!::foundation::core::LentArgument<Lent&>)
+              && ::foundation::linear::LentNothrowCallTo<bool, Condition&, Lent&>
+              && ::foundation::linear::HoldsNoLinearValue<Condition>
+void wait_for(Ctx const& ctx, EventCount& events, Lent& lent,
+              Condition&& condition) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // Waits by POLICY until CONDITION holds or DEADLINE passes.  A deadline needs
 // the park, so POLICY parks (park_wait_).  The result is notified when the

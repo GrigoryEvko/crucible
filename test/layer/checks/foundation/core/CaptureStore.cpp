@@ -246,6 +246,17 @@ static_assert(LentElement<int> && LentElement<Tagged<UndeclaredTag>> && !LentEle
 static_assert(LentElement<Cache const> && !LentElement<Cell const>);
 // A static object that a loan names can hold a slot of its own.
 static_assert(!LentElement<Ref<Cache, StaticStorageBrand>> && LentElement<Ref<Cache const, StaticStorageBrand>>);
+// An argument that a door forwards (LentArgument).  A value of the body keeps what it
+// keeps, but a reference to a slot and a value that names one do not pass.
+static_assert(LentArgument<int&> && LentArgument<View<int>> && LentArgument<View<int> const&> && LentArgument<Cache>);
+static_assert(!LentArgument<View<int>&> && !LentArgument<Cache&> && !LentArgument<Cell const&>);
+static_assert(!LentArgument<Cache*> && !LentArgument<Ref<Cache, CheckBrand>>);
+static_assert(LentArgument<Ref<Cache const, CheckBrand>>);
+// A borrow that is a const member takes no other value, so its holder passes.
+struct BoundOnce {
+    Ref<int, CheckBrand> const target;
+};
+static_assert(LentArgument<BoundOnce&> && LentArgument<BoundOnce>);
 // The windows of foundation/AlignedBytes.h take only a BitValid element, and no
 // address is one, so their doors do not ask the element.
 static_assert(BitValid<int> && !BitValid<int const*> && !BitValid<View<int>> && !BitValid<Cache>);

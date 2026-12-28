@@ -116,6 +116,8 @@
 //   stated tag outlives an arena of the tag that states it.  So each statement
 //   tells who keeps the two arenas in that order.  It is the one statement that the
 //   walk trusts: no mark tells how long a life is (foundation/core/Life.h).
+//   One limit follows: a body can open its own arena of the stated tag and put a
+//   loan of it into an object of the arena, and the loan ends with the body.
 //
 // Brands of an arena
 //   The brand of an arena is its first template argument, and each Ref and

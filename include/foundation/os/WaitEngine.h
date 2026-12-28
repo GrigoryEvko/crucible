@@ -116,6 +116,7 @@
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/core/Backoff.h>
+#include <foundation/core/CaptureStore.h>
 #include <foundation/core/IoTag.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/os/SpinHint.h>
@@ -165,7 +166,9 @@ concept SpinCounterSource = requires(Counter& counter) {
 // A predicate of a wait: a call with no argument that gives a bool.  The wait
 // calls it many times with no consume, so it holds no linear value by value
 // (LentCall of foundation/Linear.h).  The park and the forms with a lent
-// object hold the same rule.
+// object hold the same rule.  No form asks whether a capture of the predicate or of
+// the park can keep a borrow of a local of it (StoresNoBorrowOutside of
+// foundation/core/CaptureStore.h).
 template <class Predicate>
 concept WaitPredicate = ::foundation::linear::LentNothrowCallTo<bool, Predicate&>;
 
@@ -174,11 +177,15 @@ template <class Park>
 concept WaitPark = ::foundation::linear::LentNothrowCallTo<ParkOutcome, Park&>;
 
 // A predicate and a park of a wait that borrow one object of the caller: a
-// call with a reference to the LENT object (lent).
+// call with a reference to the LENT object (lent).  The object can keep no borrow
+// of a local of the predicate or of the park (LentArgument of
+// foundation/core/CaptureStore.h).
 template <class Predicate, class Lent>
-concept LentWaitPredicate = ::foundation::linear::LentNothrowCallTo<bool, Predicate&, Lent&>;
+concept LentWaitPredicate =
+    ::foundation::core::LentArgument<Lent&> && ::foundation::linear::LentNothrowCallTo<bool, Predicate&, Lent&>;
 template <class Park, class Lent>
-concept LentWaitPark = ::foundation::linear::LentNothrowCallTo<ParkOutcome, Park&, Lent&>;
+concept LentWaitPark =
+    ::foundation::core::LentArgument<Lent&> && ::foundation::linear::LentNothrowCallTo<ParkOutcome, Park&, Lent&>;
 
 // The most turns between two reads of a spin with no park (back-off).
 inline constexpr std::int64_t kMostBackOffTurns = 128;

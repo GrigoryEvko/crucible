@@ -4,6 +4,7 @@
 
 #include <foundation/Linear.h>
 #include <foundation/Transfer.h>
+#include <foundation/core/CaptureStore.h>
 
 #include <cstdint>
 #include <type_traits>
@@ -40,6 +41,9 @@ static_assert(!std::is_copy_constructible_v<Ring::LaneLease> && !std::is_copy_as
 static_assert(!std::is_move_assignable_v<Ring::LaneLease>);
 static_assert(!std::is_default_constructible_v<Ring::LaneLease>);
 static_assert(!::foundation::transfer::Shareable<Ring::LaneLease>);
+// The ring of a lease is a const member, so a wait can lend a lease to its condition
+// (LentArgument of foundation/core/CaptureStore.h).
+static_assert(::foundation::core::LentArgument<Ring::LaneLease&>);
 // The end of a lease gives its lane back, as the end of a share of a pool
 // gives the share back, so a lease is not linear, and neither is a holder that
 // ends at the end of its scope.

@@ -181,7 +181,8 @@ concept MovedOwner = (!std::is_reference_v<Owner>) && (!std::is_const_v<Owner>);
 #define CRUCIBLE_BOX_WRITER_BODY_REFUSAL                                                                             \
     "a body of the read frame of a Box reaches a writer of a Box of the type of the frame, or an erased object, "    \
     "through a capture or an argument, so code in the body could end the object that the body reads: give the body " \
-    "the other Box as const, and write the Box before or after the frame"
+    "the other Box as const, and write the Box before or after the frame.  An argument also keeps no borrow of a "   \
+    "local of the body (LentArgument of foundation/core/CaptureStore.h)"
 
 // The reason of the twin of call_arm: the arm reaches a writer of an object of
 // the class of the receiver of a borrow match.
@@ -195,10 +196,11 @@ concept MovedOwner = (!std::is_reference_v<Owner>) && (!std::is_const_v<Owner>);
 // the argument by reference.  So an argument that is not const is itself a
 // place that the body can write (HoldsNoWriterOf), and a const argument gives
 // what it reaches alone (ReachesNoWriterOf).  It judges by type, as the arm
-// gate does.
+// gate does.  The argument also keeps no borrow of a local of the body
+// (LentArgument of foundation/core/CaptureStore.h).
 template <class Arg, class Receiver>
 concept GivesNoWriterOf =
-    ReachesNoErasedObject<Arg>
+    ReachesNoErasedObject<Arg> && LentArgument<Arg>
     && ((std::is_const_v<std::remove_reference_t<Arg>> && ReachesNoWriterOf<std::remove_cvref_t<Arg>, Receiver>)
         || (!std::is_const_v<std::remove_reference_t<Arg>> && HoldsNoWriterOf<std::remove_cvref_t<Arg>, Receiver>));
 
@@ -206,7 +208,8 @@ concept GivesNoWriterOf =
 // is a writer of an object of the class of the receiver (GivesNoWriterOf).
 #define CRUCIBLE_ARGUMENT_WRITER_REFUSAL                                                                         \
     "an argument of a frame door is a writer of an object of the type of the receiver, or it reaches an erased " \
-    "object: give such an argument as const, or write that object before or after the frame"
+    "object, or it can keep a borrow of a local of the body (LentArgument of foundation/core/CaptureStore.h): "  \
+    "give such an argument as const, or write that object before or after the frame"
 
 // The arm door.  A borrow match calls each arm that gets a reference into its
 // receiver through this function.  The gate refuses an arm that reaches a

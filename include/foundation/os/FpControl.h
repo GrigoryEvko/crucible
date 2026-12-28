@@ -522,7 +522,11 @@ template <core::FpMode Mode, class Body>
 // Calls the body with the arguments in the mode Mode, and gives its result
 // (FpModeBody).  The body gets no scope, so it can take each value as an
 // argument, also a linear one.  A body that needs a kernel context takes
-// with_fp_scope.
+// with_fp_scope.  This door and run_in_fp_control do not ask whether an argument
+// or a capture of the body can keep a borrow of a local of the body (LentArgument
+// and StoresNoBorrowOutside of foundation/core/CaptureStore.h).  A body of a pool
+// passes its worker as an argument here, and the pool passes the frame of a job,
+// which holds the job on purpose.
 template <core::FpMode Mode, class Body, class... Arguments>
     requires EncodableFpMode<Mode> && FpModeBody<Body, Arguments...>
 [[gnu::noipa]] auto run_in_fp_mode(Body&& body, Arguments&&... arguments) noexcept
