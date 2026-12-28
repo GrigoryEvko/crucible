@@ -1020,12 +1020,14 @@ private:
     // is start + K - 1, so each one is complete.  The stream repeats with
     // period P over the history of the square, so each run of P window starts
     // holds the same windows.  A window whose link stays in the body is a
-    // later copy of a window at an earlier phase.  For the first copy, the
-    // links back over P window starts count its copies.
+    // later copy of a window at an earlier phase, and it counts as the most
+    // copies.  For the first copy, the links back over P window starts count its
+    // copies.
     //
     // A body that is a power of a root of r keys holds each window once in
     // each copy of the root, P / r times.  Each copy is the same ops, so the
     // phase is unique when its window occurs once in each copy of the root.
+    // No window occurs fewer times, so the walk ends at the first such phase.
     //
     // The newest forward mark (note_mark) names the phase when its window
     // occurs no more often than the rarest window.  The search runs with a
@@ -1055,25 +1057,31 @@ private:
         }
         uint64_t best_phase = 0;
         uint64_t best_count = ~uint64_t{0};
-        uint64_t marked_count = ~uint64_t{0};
-        for (uint32_t phase = 0; phase < length; ++phase) {
+        const auto count_copies = [this, body_begin, length](uint64_t phase) noexcept {
             const uint64_t window_start = body_begin + phase;
             uint64_t link = history_.earlier_link(window_start);
-            if (link != 0 && link - 1 >= body_begin) continue;
+            if (link != 0 && link - 1 >= body_begin) return ~uint64_t{0};
             uint64_t copies = 1;
             while (link != 0 && link - 1 + length > window_start) {
                 ++copies;
                 link = history_.earlier_link(link - 1);
             }
-            if (phase == marked_phase) marked_count = copies;
+            return copies;
+        };
+        const uint64_t least_count = length / root;
+        for (uint64_t phase = 0; phase < length && best_count > least_count; ++phase) {
+            const uint64_t copies = count_copies(phase);
             if (copies < best_count) {
                 best_count = copies;
                 best_phase = phase;
             }
         }
-        if (marked_phase != no_phase && marked_count <= best_count) {
-            best_count = marked_count;
-            best_phase = marked_phase;
+        if (marked_phase != no_phase) {
+            const uint64_t marked_count = count_copies(marked_phase);
+            if (marked_count <= best_count) {
+                best_count = marked_count;
+                best_phase = marked_phase;
+            }
         }
 
         period_ = period.value();
