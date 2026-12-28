@@ -212,93 +212,92 @@ private:
     Fields fields_{};
 };
 
+// The columns of a run of ops, one row for each op: the ring entry, the
+// metadata start, the scope hash, the callsite hash, the depth and the tail
+// (OpTail of crucible/ScalarTail.h).  The trace build reads their view, with
+// the view of the tails that the column names.
+using TraceOpColumns = ::fixy::HeapColumns<TraceRing::Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth, OpTail>;
+using TraceOpView = ::fixy::ColumnsView<TraceRing::Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth, OpTail>;
+
 // The ops that the detect stage holds, from the oldest op that a future
-// iteration can hold to the newest op.  It is a ring of seven parallel arrays
-// that grows by doubling.  The detect stage drops each op that
-// IterationDetector::oldest_claimable() passes, so after each op the ring holds
-// at most IterationDetector::MAX_HELD_OPS ops, and it never grows past
-// IterationDetector::HISTORY_MAX_CAPACITY ops (grow_).  At that capacity it
-// takes 57 MiB.  Each array is a holder Keyed of
-// foundation/core/Keyed.h, which is empty until its first replace.  The seven
-// arrays share one state through grow_, the one door that gives them storage:
-// it mints the seven at one capacity, moves the held ops, and sets the capacity
-// last.  No other door replaces an array.  Before the first push a read of a
-// column reads the null page and faults.  The value doors of a holder are
-// at_masked and set_masked of the array, so a read tests nothing.  Only the
-// detect stage of the background thread reaches the ops: no door runs on the
-// record path or on the replay path.
+// iteration can hold to the newest op, 114 bytes an op.  They lie in chunks that
+// never move (ChunkQueue of foundation/core/ChunkQueue.h), so no op copies the
+// ops before it: a push makes at most one chunk, and so does the cut of an
+// iteration.  The detect stage drops each op that
+// IterationDetector::oldest_claimable() passes, so after each op it holds at most
+// IterationDetector::MAX_HELD_OPS ops.
+//
+// The cut of an iteration moves the chunks of its ops to the build stage
+// (take_oldest), and the build stage makes the columns of the trace build from
+// them (gather).  Each of the two objects has one stage as its one user.  No door
+// runs on the record path or on the replay path.
 class PendingOps {
 public:
-    // Adds the newest op with the positions of its records and its tail.  The ring
-    // grows with the allocation capability of the detect stage.  Complexity:
-    // O(1), and O(n) when the ring grows.
-    void push(::foundation::effects::Alloc alloc, TraceRing::Entry const& entry, HeldRecordPositions positions,
-              ScopeHash scope_hash, CallsiteHash callsite_hash, OpDepth depth);
+    // The empty ops.  They hold no storage before the first push.
+    PendingOps() noexcept = default;
+
+    // Adds the newest op with the positions of its records and its tail.
+    // Complexity: O(1), and one chunk for each CHUNK_OPS ops.
+    CRUCIBLE_INLINE void push(::foundation::effects::Alloc alloc, TraceRing::Entry const& entry,
+                              HeldRecordPositions positions, ScopeHash scope_hash, CallsiteHash callsite_hash,
+                              OpDepth depth) noexcept {
+        rows_.append(alloc, entry, positions.meta_start, positions.record_start, positions.tail, scope_hash,
+                     callsite_hash, depth);
+    }
 
     // Drops the count oldest ops.  A count past size() drops each op.
-    void drop_oldest(uint64_t count) noexcept {
-        const uint64_t dropped = count < count_ ? count : count_;
-        head_ += dropped;
-        count_ -= dropped;
-    }
+    // Complexity: one free for each chunk that ends there.
+    void drop_oldest(uint64_t count) noexcept { rows_.drop_before(rows_.first() + ::fixy::min(count, size())); }
 
-    void clear() noexcept { drop_oldest(count_); }
+    // Drops each op and frees each chunk.
+    void clear() noexcept { rows_.clear(); }
 
-    [[nodiscard]] uint64_t size() const noexcept { return count_; }
+    [[nodiscard]] uint64_t size() const noexcept { return rows_.size(); }
 
-    // The copy of a column of the op at index, counted from the oldest held
-    // op.  The capacity of each array is a power of two, so its mask wraps
-    // the slot of the ring with no check.  The ring holds count_ ops, so each
-    // index below size() names a held op.
-    [[nodiscard]] TraceRing::Entry entry(uint64_t index) const noexcept { return entries_.read_masked(head_ + index); }
-    [[nodiscard]] MetaIndex meta_start(uint64_t index) const noexcept {
-        return meta_starts_.read_masked(head_ + index);
-    }
+    // The position in the stream of records, and the tail, of the op at index,
+    // counted from the oldest held op.  The index is below size().
     [[nodiscard]] MetaIndex record_start(uint64_t index) const noexcept {
-        return record_starts_.read_masked(head_ + index);
+        return rows_.read<RECORD_START>(rows_.first() + index);
     }
-    [[nodiscard]] ScopeHash scope_hash(uint64_t index) const noexcept {
-        return scope_hashes_.read_masked(head_ + index);
-    }
-    [[nodiscard]] CallsiteHash callsite_hash(uint64_t index) const noexcept {
-        return callsite_hashes_.read_masked(head_ + index);
-    }
-    [[nodiscard]] OpDepth depth(uint64_t index) const noexcept { return depths_.read_masked(head_ + index); }
-    [[nodiscard]] HeldTail tail(uint64_t index) const noexcept { return tails_.read_masked(head_ + index); }
+    [[nodiscard]] HeldTail tail(uint64_t index) const noexcept { return rows_.read<TAIL>(rows_.first() + index); }
 
-    // The slots of each array, zero before the first push.
-    [[nodiscard]] uint64_t capacity() const noexcept {
-        return capacity_.match([](::fixy::MaskedCount slots) noexcept -> uint64_t { return slots.raw(); },
-                               [] noexcept -> uint64_t { return 0; });
+    // The count of the chunks that hold the ops, for the tests.
+    [[nodiscard]] uint64_t chunk_count() const noexcept { return rows_.chunk_count(); }
+
+    // The count oldest ops, which leave this object.  The count is at most size().
+    // Their chunks move, and the ops after them in the last of these chunks go
+    // to one new chunk.  Complexity: O(the chunks of the ops), and one chunk.
+    [[nodiscard]] PendingOps take_oldest(::foundation::effects::Alloc alloc, uint64_t count) noexcept {
+        return PendingOps{alloc, rows_, rows_.first() + count};
     }
 
-    // True when each of the seven arrays holds the capacity of the ring.  The
-    // tests read it after each growth.
-    [[nodiscard]] bool has_one_capacity() const noexcept;
+    // The columns of the ops for the trace build.  It leaves no op here: each
+    // chunk ends when its ops stand in the columns, so the ops take the memory of
+    // the columns and at most two chunks more at a time.  first_tail is the tail
+    // of the first tail of the tails of the build, and the column of the tails
+    // counts from it.  Complexity: O(size()), and one allocation for each column.
+    [[nodiscard]] TraceOpColumns gather(::foundation::effects::Alloc alloc, TailRecord first_tail) noexcept;
 
 private:
-    static constexpr uint64_t MIN_CAPACITY = uint64_t{1} << 12;
+    // The ops of one chunk, 29 KiB.
+    static constexpr size_t CHUNK_OPS = 256;
 
-    // The brand of the seven holders.  The holders take value doors only, so
-    // no body of a door reaches a second holder.
-    struct ColumnBrand final {};
-    template <class T>
-    using Column = ::fixy::Keyed<::fixy::MaskedArray<T>, ColumnBrand>;
+    // The columns of an op.
+    static constexpr size_t ENTRY = 0;
+    static constexpr size_t META_START = 1;
+    static constexpr size_t RECORD_START = 2;
+    static constexpr size_t TAIL = 3;
+    static constexpr size_t SCOPE_HASH = 4;
+    static constexpr size_t CALLSITE_HASH = 5;
+    static constexpr size_t DEPTH = 6;
+    using Rows = ::fixy::ChunkQueue<CHUNK_OPS, TraceRing::Entry, MetaIndex, MetaIndex, HeldTail, ScopeHash,
+                                    CallsiteHash, OpDepth>;
 
-    void grow_(::foundation::effects::Alloc alloc);
+    // The ops of rows before position.
+    explicit PendingOps(::foundation::effects::Alloc alloc, Rows& rows, uint64_t position) noexcept
+        : rows_{rows.take_front(alloc, position)} {}
 
-    Column<TraceRing::Entry> entries_{};
-    Column<MetaIndex> meta_starts_{};
-    Column<MetaIndex> record_starts_{};
-    Column<HeldTail> tails_{};
-    Column<ScopeHash> scope_hashes_{};
-    Column<CallsiteHash> callsite_hashes_{};
-    Column<OpDepth> depths_{};
-    // The capacity of each array, absent before the first push.
-    ::fixy::Option<::fixy::MaskedCount> capacity_{::fixy::none};
-    // The slot of the oldest held op, before the mask.
-    uint64_t head_ = 0;
-    uint64_t count_ = 0;
+    Rows rows_{};
 };
 
 // The parts of one built region, each a run of the exact count in the arena of
@@ -643,13 +642,6 @@ struct BgTraceBatch {
     TraceRing::OpColumns ops{};
 };
 
-// The columns of a run of ops, one row for each op: the ring entry, the
-// metadata start, the scope hash, the callsite hash, the depth and the tail
-// (OpTail of crucible/ScalarTail.h).  The trace build reads their view, with
-// the view of the tails that the column names.
-using TraceOpColumns = ::fixy::HeapColumns<TraceRing::Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth, OpTail>;
-using TraceOpView = ::fixy::ColumnsView<TraceRing::Entry, MetaIndex, ScopeHash, CallsiteHash, OpDepth, OpTail>;
-
 // The work of one iteration, from the detect stage to the build stage.
 struct BgBuildWork {
     bool commit_only = false;
@@ -667,19 +659,21 @@ struct BgBuildWork {
     // On a commit-only marker, the oldest tail that a later work can hold
     // (DetectState::tail_floor).
     TailRecord tail_floor{};
-    // The ops of the iteration, one row for each op, built from the held op:
-    // the ring entry, the metadata start, the scope hash, the callsite hash,
-    // the depth and the tail.  An iteration has at most
-    // IterationDetector::MAX_PERIOD ops, so the six columns take at most 94
-    // bytes for each op, 23.5 MiB together.  A commit-only marker holds no
-    // row.
-    TraceOpColumns ops{};
+    // The held ops of the iteration, in the chunks that the detect stage filled.
+    // The build stage makes the columns of the trace build from them
+    // (PendingOps::gather).  An iteration has at most
+    // IterationDetector::MAX_PERIOD ops.  A commit-only marker holds no op.
+    PendingOps ops{};
+    // The tail in the log that is the first one of tails.
+    TailRecord first_tail{};
     // The tail of each op of the iteration that has one, in the order of the
-    // ops.  The detect stage copies each from the log, and the column of the
-    // tails names each.
+    // ops.  The detect stage copies each from the log.
     ::fixy::HeapArray<ScalarTail> tails{};
     // The model whose forward the iteration is (IterationDetector::end_forward).
     IterationDetector::ForwardOwner forward{};
+    // A commit marker goes on in the block of its work, so a work has the size of
+    // a message to the publish stage.
+    ::fixy::FixedArray<uint8_t, 60> pad{};
 };
 
 // Lifetime: a Box owns each message.  The producing stage owns the Box until
@@ -1391,13 +1385,16 @@ private:
 
         // The detect stage calls this at each iteration boundary that the
         // detector reports.  It drops the held ops before the iteration,
-        // copies the completed iteration into a work item with the point of
-        // the last applied reset, and keeps the last ops_past ops, which begin
-        // the next iteration: K for a boundary that check() reports, and 0 for
-        // the exit of a forward.  The work item and its buffers take the
-        // allocation capability of the detect stage.  It gives no work item
-        // when the iteration is empty.  The work copies the tail of each op
-        // that has one from the log, which holds each tail of a held op.
+        // moves the chunks of the completed iteration into a work item with the
+        // point of the last applied reset, and keeps the last ops_past ops,
+        // which begin the next iteration: K for a boundary that check()
+        // reports, and 0 for the exit of a forward.  The work item and its
+        // buffers take the allocation capability of the detect stage.  It gives
+        // no work item when the iteration is empty.  The work copies the tail
+        // of each op that has one from the log, which holds each tail of a held
+        // op.  The op of a boundary makes at most two chunks of held ops: the
+        // chunk that its push opens, and the chunk of the ops that stay
+        // (PendingOps::take_oldest).
         [[nodiscard]] ::fixy::Option<::fixy::Box<BgBuildWork>>
         prepare_iteration_build_work(DetectStage const& stage, ::foundation::effects::Alloc alloc,
                                      MetaLogConsumerView log, StreamPoint reset_point, uint32_t ops_past);

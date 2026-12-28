@@ -1,8 +1,7 @@
-// Tests of PendingOps of crucible/BackgroundThread.h.  The seven arrays of the
-// ring share one state through its one growth: each growth gives each array
-// the capacity of the ring and keeps the held ops in order, also when the
-// held ops wrap the end of the ring.  A read before the first push reads the
-// null page, and the read ends the process.
+// Tests of PendingOps of crucible/BackgroundThread.h.  A push makes at most one
+// chunk, the cut of an iteration at most one more, and no op moves.  The columns
+// of a gather hold the ops of the cut in order, for each place of the first op
+// and of the cut inside a chunk, and the gather leaves no chunk.
 
 #include <crucible/BackgroundThread.h>
 #include <crucible/TraceRing.h>
@@ -17,92 +16,125 @@
 namespace {
 
 using crucible::PendingOps;
+using crucible::TailRecord;
 
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 constexpr ::foundation::effects::Alloc kAlloc = ::foundation::effects::testing::test().alloc;
 
-// The capacity of the first growth of the ring.
-constexpr std::uint64_t kFirstCapacity = std::uint64_t{1} << 12;
+// Each third op has a tail, so the op of a label has the tails of the labels
+// before it before its own.
+[[nodiscard]] constexpr bool has_tail_at(std::uint64_t label) noexcept { return label % 3 == 0; }
+[[nodiscard]] constexpr std::uint64_t tails_before(std::uint64_t label) noexcept { return (label + 2) / 3; }
 
-// Writes a word that a death test read, so the read stays in the code of the
-// child.  A read whose value no code uses can leave the code.
-void keep_read(std::uint64_t word) noexcept { ::fixy::report(::fixy::Sink::Err, "the read gave {}\n", word); }
-
-// Pushes the op of a label: its schema hash, its scope hash and its callsite
-// hash carry the label, so a read names the op that it reads.
+// Pushes the op of a label.  Each part of the op follows from its label, so a read
+// names the op that it reads.
 void push_op(PendingOps& ops, std::uint64_t label) {
     crucible::TraceRing::Entry entry{};
-    entry.schema_hash = crucible::SchemaHash{label};
-    ops.push(kAlloc, entry, crucible::HeldRecordPositions{}, crucible::ScopeHash{label}, crucible::CallsiteHash{label},
-             crucible::OpDepth{std::uint16_t{1}});
+    entry.schema_hash = crucible::SchemaHash{label + 1};
+    crucible::HeldRecordPositions const positions{
+        .meta_start = crucible::MetaIndex{5 * label},
+        .record_start = crucible::MetaIndex{5 * label + 1},
+        .tail = crucible::HeldTail{.start = TailRecord{tails_before(label)}, .has_tail = has_tail_at(label)}};
+    ops.push(kAlloc, entry, positions, crucible::ScopeHash{label + 2}, crucible::CallsiteHash{label + 3},
+             crucible::OpDepth{::fixy::wrapping_narrow<std::uint16_t>(label % 7)});
 }
 
-// True when the held op at each index carries the label first + index in
-// each column that a label names.  Complexity: O(size()).
-[[nodiscard]] bool holds_labels_from(PendingOps const& ops, std::uint64_t first) noexcept {
-    for (std::uint64_t index = 0; index < ops.size(); ++index) {
-        const std::uint64_t label = first + index;
-        if (ops.entry(index).schema_hash.raw() != label || ops.scope_hash(index).raw() != label
-            || ops.callsite_hash(index).raw() != label || ops.depth(index).raw() != 1) {
-            return false;
+// True when the columns hold the ops of the labels from first, and each tail
+// counts from first_tail.  Complexity: O(the ops).
+[[nodiscard]] bool holds_labels_from(crucible::TraceOpColumns const& columns, std::uint64_t first,
+                                     std::uint64_t first_tail) noexcept {
+    return ::fixy::with_rows(columns.view(), [first, first_tail](auto rows) noexcept {
+        bool is_each_right = true;
+        for (auto const row : rows.rows()) {
+            std::uint64_t const label = first + row.raw();
+            is_each_right &= rows.at(::fixy::index<0>(), row).schema_hash.raw() == label + 1;
+            is_each_right &= rows.at(::fixy::index<1>(), row).raw() == 5 * label;
+            is_each_right &= rows.at(::fixy::index<2>(), row).raw() == label + 2;
+            is_each_right &= rows.at(::fixy::index<3>(), row).raw() == label + 3;
+            is_each_right &= rows.at(::fixy::index<4>(), row).raw() == label % 7;
+            crucible::OpTail const tail = rows.at(::fixy::index<5>(), row);
+            is_each_right &= tail.has_tail() == has_tail_at(label);
+            is_each_right &= tail.index().value_or(0) == (has_tail_at(label) ? tails_before(label) - first_tail : 0);
+        }
+        return is_each_right;
+    });
+}
+
+// Holds the ops from dropped to count, cuts taken of them, and reads both sides.
+void check_a_cut(std::uint64_t dropped, std::uint64_t taken, std::uint64_t kept) {
+    PendingOps ops{};
+    std::uint64_t const count = dropped + taken + kept;
+    for (std::uint64_t label = 0; label < count; ++label) {
+        std::uint64_t const chunks = ops.chunk_count();
+        push_op(ops, label);
+        CRUCIBLE_TEST_ASSERT(kTest, ops.chunk_count() <= chunks + 1);
+    }
+    ops.drop_oldest(dropped);
+    std::uint64_t const chunks = ops.chunk_count();
+    PendingOps cut = ops.take_oldest(kAlloc, taken);
+    CRUCIBLE_TEST_ASSERT(kTest, cut.size() == taken && ops.size() == kept);
+    CRUCIBLE_TEST_ASSERT(kTest, cut.chunk_count() + ops.chunk_count() <= chunks + 1);
+    if (kept != 0) CRUCIBLE_TEST_ASSERT(kTest, ops.record_start(0).raw() == 5 * (dropped + taken) + 1);
+    if (taken != 0) CRUCIBLE_TEST_ASSERT(kTest, cut.record_start(taken - 1).raw() == 5 * (dropped + taken - 1) + 1);
+
+    std::uint64_t const first_tail = tails_before(dropped);
+    crucible::TraceOpColumns const columns = cut.gather(kAlloc, TailRecord{first_tail});
+    CRUCIBLE_TEST_ASSERT(kTest, cut.size() == 0 && cut.chunk_count() == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, columns.size() == taken && holds_labels_from(columns, dropped, first_tail));
+
+    // The kept ops go on with the next pushes, as the next iteration does.
+    push_op(ops, count);
+    crucible::TraceOpColumns const rest = ops.gather(kAlloc, TailRecord{tails_before(dropped + taken)});
+    CRUCIBLE_TEST_ASSERT(kTest, rest.size() == kept + 1);
+    CRUCIBLE_TEST_ASSERT(kTest, holds_labels_from(rest, dropped + taken, tails_before(dropped + taken)));
+}
+
+void test_a_cut_gathers_its_ops_in_order() {
+    for (std::uint64_t const dropped : ::fixy::FixedArray<std::uint64_t, 5>{0, 1, 100, 256, 700}) {
+        for (std::uint64_t const taken : ::fixy::FixedArray<std::uint64_t, 8>{0, 1, 155, 156, 256, 257, 512, 3000}) {
+            for (std::uint64_t const kept : ::fixy::FixedArray<std::uint64_t, 4>{0, 1, 5, 300})
+                check_a_cut(dropped, taken, kept);
         }
     }
-    return true;
+    ::fixy::check::pass(kTest, "  test_a_cut_gathers_its_ops_in_order: PASSED\n");
 }
 
-// An empty ring has no capacity, and each array agrees.  A read of a column
-// before the first push reads the null page.
-void test_a_ring_before_its_first_push() {
-    PendingOps const ops{};
-    CRUCIBLE_TEST_ASSERT(kTest, ops.size() == 0 && ops.capacity() == 0 && ops.has_one_capacity());
-    ::fixy::check::expect_null_read_ends(kTest, [] noexcept {
-        PendingOps const fresh{};
-        keep_read(fresh.scope_hash(0).raw());
-    });
-    ::fixy::check::expect_null_read_ends(kTest, [] noexcept {
-        PendingOps const fresh{};
-        keep_read(fresh.entry(3).schema_hash.raw());
-    });
-    ::fixy::check::pass(kTest, "  test_a_ring_before_its_first_push: PASSED\n");
-}
-
-// The first push grows the ring to its first capacity, and the push past a
-// full ring doubles it.  After each growth each array holds the capacity of
-// the ring.  A growth of a ring whose held ops wrap its end keeps them in
-// order.
-void test_each_growth_gives_each_array_the_capacity() {
+// The empty ops hold no chunk, a drop past the size drops each op, and a clear
+// gives each chunk back.
+void test_empty_ops_hold_no_chunk() {
     PendingOps ops{};
-    push_op(ops, 0);
-    CRUCIBLE_TEST_ASSERT(kTest, ops.capacity() == kFirstCapacity && ops.has_one_capacity());
-    for (std::uint64_t label = 1; label < kFirstCapacity; ++label) {
+    CRUCIBLE_TEST_ASSERT(kTest, ops.size() == 0 && ops.chunk_count() == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, ops.gather(kAlloc, TailRecord{0}).size() == 0);
+    for (std::uint64_t label = 0; label < 1000; ++label)
         push_op(ops, label);
-    }
-    CRUCIBLE_TEST_ASSERT(kTest, ops.capacity() == kFirstCapacity && ops.size() == kFirstCapacity);
-    push_op(ops, kFirstCapacity);
-    CRUCIBLE_TEST_ASSERT(kTest, ops.capacity() == 2 * kFirstCapacity && ops.has_one_capacity());
-    CRUCIBLE_TEST_ASSERT(kTest, holds_labels_from(ops, 0));
+    ops.drop_oldest(2000);
+    CRUCIBLE_TEST_ASSERT(kTest, ops.size() == 0);
+    push_op(ops, 9);
+    CRUCIBLE_TEST_ASSERT(kTest, ops.size() == 1 && ops.record_start(0).raw() == 46);
+    CRUCIBLE_TEST_ASSERT(kTest, ops.tail(0).has_tail && ops.tail(0).start == TailRecord{tails_before(9)});
+    ops.clear();
+    CRUCIBLE_TEST_ASSERT(kTest, ops.size() == 0 && ops.chunk_count() == 0);
+    ::fixy::check::pass(kTest, "  test_empty_ops_hold_no_chunk: PASSED\n");
+}
 
-    // The dropped ops move the head, so the next pushes wrap the end of the
-    // ring before it is full.
-    constexpr std::uint64_t kDropped = 4000;
-    ops.drop_oldest(kDropped);
-    std::uint64_t next_label = kFirstCapacity + 1;
-    while (ops.size() < 2 * kFirstCapacity) {
-        push_op(ops, next_label);
-        ++next_label;
-    }
-    CRUCIBLE_TEST_ASSERT(kTest, ops.capacity() == 2 * kFirstCapacity && holds_labels_from(ops, kDropped));
-    push_op(ops, next_label);
-    CRUCIBLE_TEST_ASSERT(kTest, ops.capacity() == 4 * kFirstCapacity && ops.has_one_capacity());
-    CRUCIBLE_TEST_ASSERT(kTest, ops.size() == 2 * kFirstCapacity + 1 && holds_labels_from(ops, kDropped));
-    ::fixy::check::pass(kTest, "  test_each_growth_gives_each_array_the_capacity: PASSED\n");
+// A read of an op that the object does not hold ends the process.
+void test_a_read_past_the_ops_ends_the_process() {
+    ::fixy::check::expect_dies(
+        kTest,
+        [] noexcept {
+            PendingOps const fresh{};
+            static_cast<void>(fresh.record_start(0));
+        },
+        "holds(position)");
+    ::fixy::check::pass(kTest, "  test_a_read_past_the_ops_ends_the_process: PASSED\n");
 }
 
 }  // namespace
 
 int main() {
-    test_a_ring_before_its_first_push();
-    test_each_growth_gives_each_array_the_capacity();
-    ::fixy::check::pass(kTest, "test_pending_ops: 2 groups, all passed\n");
+    test_a_cut_gathers_its_ops_in_order();
+    test_empty_ops_hold_no_chunk();
+    test_a_read_past_the_ops_ends_the_process();
+    ::fixy::check::pass(kTest, "test_pending_ops: 3 groups, all passed\n");
     return 0;
 }

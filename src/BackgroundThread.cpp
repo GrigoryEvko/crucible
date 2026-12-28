@@ -649,67 +649,32 @@ MetaIndex BackgroundThread::DetectState::take_record_start(DetectStage const& /*
     return meta_start;
 }
 
-// The ring grows to the next power of two, and the oldest held op moves to
-// slot zero.  After each op the detect stage drops the ops that no future
-// iteration can hold, so the ring holds at most MAX_HELD_OPS ops and the op
-// that the stage adds before it drops.
-void PendingOps::grow_(::foundation::effects::Alloc alloc) {
-    static_assert(IterationDetector::MAX_HELD_OPS + 1 <= IterationDetector::HISTORY_MAX_CAPACITY,
-                  "the largest ring holds the ops of the longest iteration, the window after it and the newest op");
-    const uint64_t old_capacity = capacity();
-    const uint64_t new_capacity = old_capacity == 0 ? MIN_CAPACITY : ::fixy::strict_mul(old_capacity, uint64_t{2});
-    CRUCIBLE_FATAL_INVARIANT(new_capacity <= IterationDetector::HISTORY_MAX_CAPACITY);
-    ::fixy::MaskedCount const slots =
-        ::fixy::MaskedCount::check(new_capacity).expect("the capacity of the pending ops is a power of two");
-    ::fixy::MaskedArray<TraceRing::Entry> entries = ::fixy::mint_masked_array<TraceRing::Entry>(alloc, slots);
-    ::fixy::MaskedArray<MetaIndex> meta_starts = ::fixy::mint_masked_array<MetaIndex>(alloc, slots);
-    ::fixy::MaskedArray<MetaIndex> record_starts = ::fixy::mint_masked_array<MetaIndex>(alloc, slots);
-    ::fixy::MaskedArray<HeldTail> tails = ::fixy::mint_masked_array<HeldTail>(alloc, slots);
-    ::fixy::MaskedArray<ScopeHash> scope_hashes = ::fixy::mint_masked_array<ScopeHash>(alloc, slots);
-    ::fixy::MaskedArray<CallsiteHash> callsite_hashes = ::fixy::mint_masked_array<CallsiteHash>(alloc, slots);
-    ::fixy::MaskedArray<OpDepth> depths = ::fixy::mint_masked_array<OpDepth>(alloc, slots);
-    for (uint64_t index = 0; index < count_; ++index) {
-        entries.set_masked(index, entry(index));
-        meta_starts.set_masked(index, meta_start(index));
-        record_starts.set_masked(index, record_start(index));
-        tails.set_masked(index, tail(index));
-        scope_hashes.set_masked(index, scope_hash(index));
-        callsite_hashes.set_masked(index, callsite_hash(index));
-        depths.set_masked(index, depth(index));
-    }
-    entries_.replace(std::move(entries));
-    meta_starts_.replace(std::move(meta_starts));
-    record_starts_.replace(std::move(record_starts));
-    tails_.replace(std::move(tails));
-    scope_hashes_.replace(std::move(scope_hashes));
-    callsite_hashes_.replace(std::move(callsite_hashes));
-    depths_.replace(std::move(depths));
-    capacity_ = ::fixy::some(slots);
-    head_ = 0;
-}
-
-bool PendingOps::has_one_capacity() const noexcept {
-    const uint64_t slots = capacity();
-    return entries_.size() == slots && meta_starts_.size() == slots && record_starts_.size() == slots
-        && tails_.size() == slots && scope_hashes_.size() == slots && callsite_hashes_.size() == slots
-        && depths_.size() == slots;
-}
-
-// The test of the count against the capacity covers the first push too, when
-// the two are zero.
-void PendingOps::push(::foundation::effects::Alloc alloc, TraceRing::Entry const& entry, HeldRecordPositions positions,
-                      ScopeHash scope_hash, CallsiteHash callsite_hash, OpDepth depth) {
-    if (count_ == capacity()) [[unlikely]]
-        grow_(alloc);
-    const uint64_t slot = head_ + count_;
-    entries_.write_masked(slot, entry);
-    meta_starts_.write_masked(slot, positions.meta_start);
-    record_starts_.write_masked(slot, positions.record_start);
-    tails_.write_masked(slot, positions.tail);
-    scope_hashes_.write_masked(slot, scope_hash);
-    callsite_hashes_.write_masked(slot, callsite_hash);
-    depths_.write_masked(slot, depth);
-    ++count_;
+// Each init reads the ops through a reference to const, and the end of a run
+// drops the chunks whose ops stand in the columns.  A run has the ops of one
+// chunk, but the first op can lie inside a chunk, so the ops of a run lie in at
+// most two chunks.
+TraceOpColumns PendingOps::gather(::foundation::effects::Alloc alloc, TailRecord first_tail) noexcept {
+    Rows const& held = rows_;
+    const uint64_t first = held.first();
+    const uint64_t tails_before = ::fixy::bit_cast<uint64_t>(first_tail);
+    TraceOpColumns columns = ::fixy::mint_heap_columns_in_runs<CHUNK_OPS>(
+        alloc, ::fixy::ElementCount{held.size()},
+        [&rows = rows_, first](size_t end) noexcept { rows.drop_before(first + end); },
+        [&held, first](size_t index) noexcept -> TraceRing::Entry { return held.read<ENTRY>(first + index); },
+        [&held, first](size_t index) noexcept -> MetaIndex { return held.read<META_START>(first + index); },
+        [&held, first](size_t index) noexcept -> ScopeHash { return held.read<SCOPE_HASH>(first + index); },
+        [&held, first](size_t index) noexcept -> CallsiteHash { return held.read<CALLSITE_HASH>(first + index); },
+        [&held, first](size_t index) noexcept -> OpDepth { return held.read<DEPTH>(first + index); },
+        [&held, first, tails_before](size_t index) noexcept -> OpTail {
+            const HeldTail tail = held.read<TAIL>(first + index);
+            if (!tail.has_tail) return OpTail{};
+            return OpTail::at(::fixy::narrow<uint32_t>(::fixy::bit_cast<uint64_t>(tail.start) - tails_before)
+                                  .expect("an iteration holds fewer tails than 2^32"));
+        });
+    // A drop keeps a chunk with free places after its last op, so the last chunk
+    // ends here.
+    rows_.clear();
+    return columns;
 }
 
 void BackgroundThread::DetectState::drop_unclaimable_ops(DetectStage const& /*stage*/) noexcept {
@@ -733,9 +698,10 @@ BackgroundThread::DetectState::prepare_iteration_build_work(DetectStage const& /
 
     ::fixy::Option<::fixy::Box<BgBuildWork>> built{::fixy::none};
     if (completed_len > 0) {
-        // The columns take the oldest completed_len held ops, in order, one
-        // row for each op.  Each column is one copy loop from its column of
-        // the held ops.  The object starts in the storage of the Box.
+        // The chunks of the oldest completed_len held ops move into the work.
+        // The ops past the iteration begin the next one, and the stage keeps
+        // them, in at most one new chunk.  The object starts in the storage of
+        // the Box.
         PendingOps const& held = pending_ops;
         FoldableNumericsHash const numerics = stream_numerics;
         // The tails of the ops of the iteration: one pass counts them, and
@@ -757,31 +723,17 @@ BackgroundThread::DetectState::prepare_iteration_build_work(DetectStage const& /
         const IterationDetector::ForwardOwner forward =
             ops_past == 0 ? detector.last_forward() : IterationDetector::ForwardOwner{};
         built = ::fixy::some(::fixy::mint_box_built<BgBuildWork>(
-            alloc, [&held, alloc, completed_len, reset_point, numerics, &tails, first_tail, forward]() noexcept {
-                return BgBuildWork{
-                    .reset_point = reset_point,
-                    .numerics = numerics,
-                    .ops = ::fixy::mint_heap_columns(
-                        alloc, ::fixy::ElementCount{completed_len},
-                        [&held](size_t index) noexcept -> TraceRing::Entry { return held.entry(index); },
-                        [&held](size_t index) noexcept -> MetaIndex { return held.meta_start(index); },
-                        [&held](size_t index) noexcept -> ScopeHash { return held.scope_hash(index); },
-                        [&held](size_t index) noexcept -> CallsiteHash { return held.callsite_hash(index); },
-                        [&held](size_t index) noexcept -> OpDepth { return held.depth(index); },
-                        [&held, first_tail](size_t index) noexcept -> OpTail {
-                            const HeldTail tail = held.tail(index);
-                            if (!tail.has_tail) return OpTail{};
-                            return OpTail::at(
-                                ::fixy::narrow<uint32_t>(::fixy::bit_cast<uint64_t>(tail.start) - first_tail)
-                                    .expect("an iteration holds fewer tails than 2^32"));
-                        }),
-                    .tails = std::move(tails),
-                    .forward = forward};
+            alloc,
+            [&stage_ops = pending_ops, alloc, completed_len, reset_point, numerics, &tails, first_tail,
+             forward]() noexcept {
+                return BgBuildWork{.reset_point = reset_point,
+                                   .numerics = numerics,
+                                   .ops = stage_ops.take_oldest(alloc, completed_len),
+                                   .first_tail = TailRecord{first_tail},
+                                   .tails = std::move(tails),
+                                   .forward = forward};
             }));
     }
-
-    // The ops past the iteration begin the next one, and the ring keeps them.
-    pending_ops.drop_oldest(completed_len);
     return built;
 }
 
@@ -1405,16 +1357,18 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
             return StageStep::Next;
         }
 
-        // The stage takes the work out of its Box, so it holds the work alone.
-        BgBuildWork const work = std::move(item).consume();
-
         // A work cut before the requested reset holds ops recorded before
         // it, so its region would be stale, and the build stage skips it.
         // The publish stage checks the region again, because a request can
         // come while the build stage is mid-graph.  The commit markers carry
         // the floor of the metadata log, so a skipped work releases nothing
         // of its own.
-        if (work.reset_point != owner.requested_reset()) return StageStep::Next;
+        if (item->reset_point != owner.requested_reset()) return StageStep::Next;
+
+        // The columns of the ops, for which each chunk of the work ends.
+        ::foundation::effects::Alloc const alloc = ctx.cap().alloc;
+        auto const [ops, work] = ::fixy::with_mut(
+            std::move(item), [alloc](BgBuildWork& cut) noexcept { return cut.ops.gather(alloc, cut.first_tail); });
 
         // One epoch of the build scratch covers this work item, with the slot
         // of the graph as its plan (TraceGraphPlan).  The graph
@@ -1426,9 +1380,10 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         // lie only in the heap object of the Box.
         //
         // The body captures the state of the build, the view of the metadata
-        // log and the work, and not the owner, so it reaches no arena of the
-        // owner.  The build reads the log through the view that the consumer
-        // side of the log gives (owner_view of fixy/concurrent/SpscEnds.h).
+        // log, the columns and the work, and not the owner, so it reaches no
+        // arena of the owner.  The build reads the log through the view that the
+        // consumer side of the log gives (owner_view of
+        // fixy/concurrent/SpscEnds.h).
         // It mints the run of the records that the meta starts of the drained
         // ops of the work name, and refuses the work when the log does not
         // hold that run.  The record path published each such record before
@@ -1439,18 +1394,17 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         BuildRefusal refused = BuildRefusal::MetaLogOverflow;
         TraceBuildState& build_state = build.trace;
         const MetaLogConsumerView meta_log = owner.meta_log_->owner_view();
-        ::foundation::effects::Alloc const alloc = ctx.cap().alloc;
-        build.scratch.arena.with_epoch<TraceGraphPlan>([&build_state, meta_log, alloc, &work, &publish, &is_refused,
-                                                        &refused](TraceScratch::Epoch& epoch,
-                                                                  TraceGraphSlot graph_slot) noexcept {
-            BackgroundThread::build_trace_(build_state, meta_log, alloc, epoch, std::move(graph_slot), work.ops.view(),
-                                           work.tails.view(), work.numerics)
+        build.scratch.arena.with_epoch<TraceGraphPlan>([&build_state, meta_log, alloc, &ops, &work, &publish,
+                                                        &is_refused, &refused](TraceScratch::Epoch& epoch,
+                                                                               TraceGraphSlot graph_slot) noexcept {
+            BackgroundThread::build_trace_(build_state, meta_log, alloc, epoch, std::move(graph_slot), ops.view(),
+                                           work->tails.view(), work->numerics)
                 .match(
                     [&](BuiltTrace trace) noexcept {
                         publish = ::fixy::some(
                             ::fixy::mint_box<BgGraphPublish>(alloc, BgGraphPublish{.payload = std::move(trace.region),
-                                                                                   .reset_point = work.reset_point,
-                                                                                   .forward = work.forward}));
+                                                                                   .reset_point = work->reset_point,
+                                                                                   .forward = work->forward}));
                     },
                     [&is_refused, &refused](BuildRefusal refusal) noexcept {
                         is_refused = true;
