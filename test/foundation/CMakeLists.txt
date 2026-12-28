@@ -5949,6 +5949,18 @@ foundation_neg_compile_test(neg_core_box_owner_view_past_the_end_of_a_move
 foundation_neg_compile_test(neg_core_box_owner_view_past_assignment
   "neg_core_box_owner_view_past_assignment\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of holder in kept"
   "after an assignment of holder")
+# A local of a callee that got an owner of the caller by a move holds the storage of
+# that owner.  So a change of the local, also through a callee or a body of a frame
+# door, ends each borrow of the owner that is older than the call.
+foundation_neg_compile_test(neg_core_view_past_a_call_that_moves_its_owner
+  "neg_core_view_past_a_call_that_moves_its_owner\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of items in old"
+  "after a call of .*replace_items with items")
+foundation_neg_compile_test(neg_core_view_past_a_frame_of_its_box
+  "neg_core_view_past_a_frame_of_its_box\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of box in old"
+  "after a call of foundation::core::with_mut with box")
+foundation_neg_compile_test(neg_core_view_past_a_refill_in_a_different_unit
+  "neg_core_view_past_a_refill_in_a_different_unit\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of items in old"
+  "after a call of .*refill with items, which reaches a function with no body in this unit")
 # A call that stores a borrow of one argument into its object or into a
 # different argument gives that object a loan, so stale-borrow ends the borrow
 # at the end of the borrowed object.

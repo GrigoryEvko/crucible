@@ -337,7 +337,10 @@
 //     pointer of their state, and the calls that take an object of the parameter.
 //     A capture of a closure has an effect too.  A body that moves an owner of its
 //     caller to a local, and then back, ends nothing, but the effect keeps the moved
-//     classes for the borrows through a capture.  The effect on an owner inside
+//     classes for the borrows through a capture.  Between the two moves the local
+//     holds the owner, so each effect on the local is an effect on the parameter: a
+//     body that gives the local new storage, or that lends it to a callee that does,
+//     ends the borrows of the caller.  The effect on an owner inside
 //     the object has the ends of a path that come before the owner leaves the object,
 //     and the end of a local that still holds it.  So expect() of an Option moves the
 //     payload out, clears the Option, and ends no owner inside it.  The walk of each
@@ -3825,11 +3828,19 @@ private:
     }
 
     // Calls VISIT with the effect on the parameter of PLACE, and with the effect on
-    // the capture of PLACE.
+    // the capture of PLACE.  A local that got an owner of the caller by a move holds
+    // the storage of that owner, so an effect on the local is one on the parameter
+    // that the owner came from.
     template <typename Visit>
     void visit_effects(int place, Visit visit) {
         int const index = parameter_index(place);
         if (index < 0) {
+            auto const found = place != kNoPlace ? state_.held.find(root_id(place)) : state_.held.end();
+            if (found != state_.held.end()) {
+                for (const HeldOwner& owner : found->second) {
+                    visit_effects(owner.place, visit);
+                }
+            }
             return;
         }
         if (closure_object_ != NULL_TREE && index == 0 && places_.depth(place) >= 2) {
