@@ -4086,6 +4086,20 @@ public:
         return held;
     }
 
+    // The sync of the data of the file of log, for the bytes that a writer
+    // before this one left.
+    template <class Ctx>
+    [[nodiscard]] static ::foundation::core::Result<DurableLog, DurableFault> sync_log_(Ctx const& ctx,
+                                                                                        DurableLog&& log) noexcept {
+        DurableLog held{std::move(log)};
+        ::foundation::os::Errno const failure =
+            failure_of_(sync_<Ctx>(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fdatasync>(ctx), held));
+        if (failure != kStepPassed) {
+            return ::foundation::core::err(close_(std::move(held), DurableFault{DurableStep::sync, failure}));
+        }
+        return held;
+    }
+
     // The append of bytes, a View of bytes or a TextView, to log.  A failed
     // write cuts the file to its size before the write.
     template <class Ctx, class Bytes>
@@ -4296,26 +4310,32 @@ check_durable_log_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::cor
 //   before the write, and a failed sync poisons the file for the process (the
 //   durable log).
 //
-//   Recovery.  An append-only file that a crash stops can be torn only at its
-//   end.  The mint finds the end of the whole frames before it admits an
-//   append:
+//   Recovery.  A stop of the host can damage only the last frame, because each
+//   byte before a frame is on the disk before its append writes.  An append
+//   syncs its frame before it gives the log back.  A writer that ended can
+//   leave a frame with no sync, so the mint syncs the log that it opens.  The
+//   host writes the sectors of a frame in any order, so a stop keeps each set
+//   of them, and a lost sector reads zero.  The mint finds the end of the whole
+//   frames before it admits an append:
 //   1. A last frame that ends at the end of the file and passes each check
 //      is whole, and the mint reads no other frame.  Thus the mint finds no
 //      damage in the middle of the file.  read_frames_at reads each frame,
 //      and a load finds such damage there.
-//   2. Else the mint reads each frame from the header.  At the first frame
-//      that fails a check, the rest of the file is a torn tail when the file
-//      ends in that frame or at its end, or when each byte after the length
-//      word of a frame of a length in range, or each byte of a frame of no
-//      length in range, up to the end, is zero.  A crash can leave zero
-//      blocks at the end of a file.  The mint cuts a torn tail (cut_log).
+//   2. Else the mint reads each frame from the header.  The bytes from the
+//      first frame that fails a check to the end of the file are the rest.  The
+//      rest is a torn tail when one stopped append can leave it
+//      (is_cut_append_), or when each of its bytes after a length word in
+//      range, or each of its bytes, is zero.  A stop can leave zero blocks at
+//      the end of a file.  The mint cuts a torn tail (cut_log).
 //   3. Else the frame is damage with data after it.  The mint refuses the log
 //      with the step corrupt and the offset of the frame, and it cuts no
-//      byte, so a person can read the evidence.
-//   A file that holds a prefix of the header, and nothing more, is torn, and
-//   the mint cuts it to zero and writes the header.  A file with another
-//   header is no framed log: the mint refuses it with the step format and
-//   does not touch it.
+//      byte, so a person can read the evidence.  A rest with a whole frame in
+//      it is always such damage: the append of that frame started after the
+//      damaged frame was on the disk.
+//   A file that holds a prefix of the header, or only zeros, is torn, and the
+//   mint cuts it to zero and writes the header.  A file with another header is
+//   no framed log: the mint refuses it with the step format and does not touch
+//   it.
 //
 //   One writer appends to a framed log at a time.  The log holds the offset
 //   of its next frame, which is the size of its file.  An append first reads
@@ -4339,6 +4359,15 @@ inline constexpr std::size_t kMaxFramePayload = 4096;
 
 // The largest frame.
 inline constexpr std::size_t kMaxFrameBytes = kMaxFramePayload + kFrameOverheadBytes;
+
+// What a read of a framed log found: the end of the last whole frame that it
+// gave to its visit, and the count of the bytes of the torn tail after it.  The
+// count is zero for a log with no torn tail and for a read that its visit
+// stopped.
+struct [[nodiscard]] FramesRead {
+    FileOffset whole_end{0};
+    ::foundation::core::ByteCount torn_bytes{0};
+};
 
 namespace detail {
 
@@ -4447,32 +4476,90 @@ template <FramePayload Payload>
     });
 }
 
-// The kind of a frame that a read finds at an offset.
-enum class FrameKind : std::uint8_t {
-    // Each check passes.
-    whole,
-    // The file ends inside the frame.
-    torn,
-    // A check fails, and the frame ends inside the file or has no length in
-    // range.
-    damaged,
-};
+// True when a payload can hold length bytes.
+[[nodiscard]] constexpr bool is_payload_length_(std::uint64_t length) noexcept {
+    return length != 0 && length <= kMaxFramePayload;
+}
 
-// A frame that a read finds: its kind and the length of its payload.  The
-// length is zero for a frame with no length in range.
-struct FrameRead {
-    FrameKind kind = FrameKind::whole;
-    std::uint8_t pad_after_kind = 0;
-    std::uint16_t pad_before_length = 0;
-    std::uint32_t length = 0;
-};
+// The count of the bytes of the payload of the whole frame that held starts
+// with, or no value when a check of the frame fails or held ends inside it.
+// held holds bytes of the file from the offset at.
+[[nodiscard]] inline ::foundation::core::Option<std::size_t>
+whole_frame_length_(::foundation::core::View<std::byte const> held, FileOffset at) noexcept {
+    namespace core = ::foundation::core;
+    if (held.size() <= kFrameOverheadBytes) return core::none;
+    std::uint64_t const word = load_le_(held, 0, 4);
+    if (!is_payload_length_(word)) return core::none;
+    std::size_t const length = core::saturating_narrow<std::size_t>(word);
+    if (held.size() < length + kFrameOverheadBytes) return core::none;
+    if (load_le_(held, 4 + length, 4) != word) return core::none;
+    core::View<std::byte const> const payload = held.window(4, length).expect("the frame holds its payload");
+    if (load_le_(held, 8 + length, 8) != frame_checksum_(core::bit_cast<std::uint64_t>(at.raw()), payload)) {
+        return core::none;
+    }
+    return core::Option<std::size_t>::some(length);
+}
 
-// The end of the whole frames of a framed log that a walk finds, and whether
-// the file needs the header.
+// True when a whole frame starts in rest after its first byte.  rest holds at
+// most kMaxFrameBytes bytes of the file from the offset at.  Complexity: two
+// length words for each byte of rest.  A checksum runs only where the two words
+// agree, so at most one runs for each byte.  The checksum has 64 bits and holds
+// the offset, so bytes that are no frame pass it with a chance of 2^-64 for
+// each byte, and of less than 2^-51 for a rest.
+[[nodiscard]] inline bool holds_whole_frame_(::foundation::core::View<std::byte const> rest, FileOffset at) noexcept {
+    for (std::size_t start = 1; start + kFrameOverheadBytes < rest.size(); ++start) {
+        ::foundation::core::View<std::byte const> const held =
+            rest.window(start, rest.size() - start).expect("the start is inside the rest");
+        FileOffset const offset{at.raw() + ::foundation::core::saturating_narrow<std::int64_t>(start)};
+        if (whole_frame_length_(held, offset).is_some()) return true;
+    }
+    return false;
+}
+
+// True when word can be what a stop left of the length word length: each of its
+// four bytes is the byte of length, or zero for a lost byte.
+[[nodiscard]] constexpr bool is_rest_of_length_(std::uint64_t word, std::uint64_t length) noexcept {
+    bool is_rest = true;
+    for (std::uint64_t shift = 0; shift < 32; shift += 8) {
+        std::uint64_t const byte = (word >> shift) & 0xFFU;
+        is_rest = is_rest && (byte == 0 || byte == ((length >> shift) & 0xFFU));
+    }
+    return is_rest;
+}
+
+// The page of a file: a size of a file that a stop left inside a frame is a
+// multiple of it.
+inline constexpr std::size_t kFilePageBytes = 4096;
+
+// True when one append that a stop of the host cut can leave rest, the bytes of
+// the file from the offset at to its end, at most kMaxFrameBytes of them.  No
+// whole frame starts in such a rest, and one of these holds:
+// 1. The file ends inside the length word of the frame.
+// 2. The length word names a frame that ends at the end of the file or past it.
+// 3. The frame ends at the end of the file, and each of its two length words is
+//    whole or lost.
+// 4. The length word is lost, and the file ends at a page boundary inside the
+//    frame.
+// Complexity: that of holds_whole_frame_.
+[[nodiscard]] inline bool is_cut_append_(::foundation::core::View<std::byte const> rest, FileOffset at) noexcept {
+    std::size_t const count = rest.size();
+    if (count < 4) return true;
+    if (holds_whole_frame_(rest, at)) return false;
+    std::uint64_t const word = load_le_(rest, 0, 4);
+    if (is_payload_length_(word) && word + kFrameOverheadBytes >= count) return true;
+    std::size_t const file_size = ::foundation::core::saturating_narrow<std::size_t>(at.raw()) + count;
+    if (word == 0 && file_size % kFilePageBytes == 0) return true;
+    if (count <= kFrameOverheadBytes) return false;
+    std::size_t const length = count - kFrameOverheadBytes;
+    return is_rest_of_length_(word, length) && is_rest_of_length_(load_le_(rest, 4 + length, 4), length);
+}
+
+// The end of the whole frames of a framed log that a walk finds, whether the
+// file needs the header, and the count of the bytes of the torn tail.
 struct FrameScan {
     FileOffset whole_end{0};
     bool needs_header = false;
-    FileOffset size{0};
+    ::foundation::core::ByteCount torn_bytes{0};
 };
 
 // A body of a read of a framed log: it reads a View of the bytes of a buffer
@@ -4575,16 +4662,18 @@ public:
     // Reads each whole frame of the file at name under dir, and gives its
     // payload to visit.  The walk stops at a torn tail with no cut.
     template <class Ctx, ::fixy::os::RightSet Rights, class Visit>
-    [[nodiscard]] static ::foundation::core::Result<FileOffset, DurableFault>
+    [[nodiscard]] static ::foundation::core::Result<FramesRead, DurableFault>
     read_(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name, Visit& visit) noexcept {
         namespace core = ::foundation::core;
         using ::foundation::os::Errno;
-        using Read = core::Result<FileOffset, DurableFault>;
+        using Read = core::Result<FramesRead, DurableFault>;
         return mint_file_at<read_only>(ctx, dir, name)
             .match(
                 [&ctx, &visit](Linear<FileOf<read_only>> opened) noexcept -> Read {
                     FileOf<read_only> const reader = std::move(opened).consume();
-                    return walk_(ctx, reader, visit).map([](FrameScan scan) noexcept { return scan.whole_end; });
+                    return walk_(ctx, reader, visit).map([](FrameScan scan) noexcept {
+                        return FramesRead{.whole_end = scan.whole_end, .torn_bytes = scan.torn_bytes};
+                    });
                 },
                 [](Errno error) noexcept -> Read { return core::err(DurableFault{DurableStep::open, error}); });
     }
@@ -4619,7 +4708,7 @@ private:
             return core::err(fault_of_(scanned));
         }
         FrameScan const scan = std::move(scanned).value_or(FrameScan{});
-        return cut_to_(ctx, std::move(held), scan)
+        return cut_or_sync_(ctx, std::move(held), scan)
             .and_then([&ctx, scan](DurableLog cut) noexcept -> core::Result<DurableLog, DurableFault> {
                 if (!scan.needs_header) return cut;
                 auto const header = framed_log_header_();
@@ -4643,14 +4732,18 @@ private:
                             [](DurableFault const& fault) noexcept { return fault; });
     }
 
-    // The log cut to the end of the whole frames of scan, or the log as it is
-    // when the scan found no torn tail.
+    // The log with each of its bytes on the disk: cut to the end of the whole
+    // frames of scan, or synced when the scan found no torn tail.  A writer that
+    // ended between its write and its sync leaves a frame that is whole for a
+    // reader and not on the disk, and a stop after the next append could then
+    // damage two frames.  An empty file holds no byte to sync.
     template <class Ctx>
-    [[nodiscard]] static ::foundation::core::Result<DurableLog, DurableFault> cut_to_(Ctx const& ctx, DurableLog&& log,
-                                                                                      FrameScan scan) noexcept {
+    [[nodiscard]] static ::foundation::core::Result<DurableLog, DurableFault>
+    cut_or_sync_(Ctx const& ctx, DurableLog&& log, FrameScan scan) noexcept {
         DurableLog held{std::move(log)};
-        if (scan.whole_end == scan.size) return held;
-        return cut_log(ctx, std::move(held), scan.whole_end);
+        if (scan.torn_bytes.raw() != 0) return cut_log(ctx, std::move(held), scan.whole_end);
+        if (scan.needs_header) return held;
+        return DurableLogDoor::sync_log_(ctx, std::move(held));
     }
 
     // The value of body for the wanted bytes of the file of reader from at,
@@ -4683,34 +4776,53 @@ private:
         return Read{::foundation::linear::call_lent(body, bytes.view().window(0, wanted).expect("the read fits"))};
     }
 
-    // The frame of the file of reader at at, in a file of size bytes.  A
-    // whole frame gives its payload to on_whole, which holds no linear value
-    // by value, in the call.
+    // The count of the bytes of the payload of the frame of the file of reader
+    // at at, in a file of size bytes, or no value for a frame that is not
+    // whole.  A whole frame gives its payload to on_whole, which holds no
+    // linear value by value, in the call.
     template <class Ctx, class OnWhole>
-    [[nodiscard]] static ::foundation::core::Result<FrameRead, ::foundation::os::Errno>
+    [[nodiscard]] static ::foundation::core::Result<::foundation::core::Option<std::size_t>, ::foundation::os::Errno>
     read_frame_(Ctx const& ctx, FileOf<read_only> const& reader, FileOffset at, FileOffset size,
                 OnWhole& on_whole) noexcept {
         namespace core = ::foundation::core;
-        std::int64_t const available = size.raw() - at.raw();
-        std::size_t const wanted = core::min(core::saturating_narrow<std::size_t>(available), kMaxFrameBytes);
+        std::size_t const wanted =
+            core::min(core::saturating_narrow<std::size_t>(size.raw() - at.raw()), kMaxFrameBytes);
         return read_with_<kMaxFrameBytes>(
-            ctx, reader, at, wanted, [at, available, wanted, &on_whole](core::View<std::byte const> held) noexcept {
-                if (wanted < 4) return FrameRead{.kind = FrameKind::torn};
-                std::uint64_t const length = load_le_(held, 0, 4);
-                if (length == 0 || length > kMaxFramePayload) return FrameRead{.kind = FrameKind::damaged};
-                std::uint32_t const count = core::wrapping_narrow<std::uint32_t>(length);
-                std::size_t const frame_bytes = count + kFrameOverheadBytes;
-                if (core::saturating_narrow<std::size_t>(available) < frame_bytes) {
-                    return FrameRead{.kind = FrameKind::torn, .length = count};
+            ctx, reader, at, wanted, [at, &on_whole](core::View<std::byte const> held) noexcept {
+                core::Option<std::size_t> const length = whole_frame_length_(held, at);
+                for (std::size_t const count : length) {
+                    ::foundation::linear::call_lent(on_whole,
+                                                    held.window(4, count).expect("the frame holds its payload"));
                 }
-                core::View<std::byte const> const payload = held.window(4, count).expect("the frame holds its payload");
-                bool const is_whole = load_le_(held, 4 + count, 4) == length
-                                   && load_le_(held, 8 + count, 8)
-                                          == frame_checksum_(core::bit_cast<std::uint64_t>(at.raw()), payload);
-                if (!is_whole) return FrameRead{.kind = FrameKind::damaged, .length = count};
-                ::foundation::linear::call_lent(on_whole, payload);
-                return FrameRead{.kind = FrameKind::whole, .length = count};
+                return length;
             });
+    }
+
+    // True when the bytes of the file of reader from at, where a frame fails a
+    // check, to size are a torn tail, as step 2 of the recovery tells.
+    // Complexity: linear in the bytes from at to size, and the search of
+    // is_cut_append_ for a rest of at most one frame.
+    template <class Ctx>
+    [[nodiscard]] static ::foundation::core::Result<bool, ::foundation::os::Errno>
+    is_torn_tail_(Ctx const& ctx, FileOf<read_only> const& reader, FileOffset at, FileOffset size) noexcept {
+        namespace core = ::foundation::core;
+        // What the first bytes of the rest tell.
+        struct FirstLook {
+            bool is_cut = false;
+            bool has_length = false;
+        };
+        std::size_t const rest_bytes = core::saturating_narrow<std::size_t>(size.raw() - at.raw());
+        CRUCIBLE_TRY(look, read_with_<kMaxFrameBytes>(ctx, reader, at, core::min(rest_bytes, kMaxFrameBytes),
+                                                      [at, rest_bytes](core::View<std::byte const> held) noexcept {
+                                                          bool const is_all = held.size() == rest_bytes;
+                                                          return FirstLook{
+                                                              .is_cut = is_all && is_cut_append_(held, at),
+                                                              .has_length = held.size() >= 4
+                                                                         && is_payload_length_(load_le_(held, 0, 4)),
+                                                          };
+                                                      }));
+        if (look.is_cut) return true;
+        return is_zero_from_(ctx, reader, FileOffset{at.raw() + (look.has_length ? 4 : 0)}, size);
     }
 
     // True when each byte of the file of reader from at to size is zero.
@@ -4754,9 +4866,20 @@ private:
         Errno const failure = failure_of_(read);
         if (failure != kStepPassed) return core::err(DurableFault{DurableStep::open, failure});
         bool const is_prefix = read.is_ok_and([](bool is_equal) noexcept { return is_equal; });
-        if (!is_prefix) return core::err(DurableFault{DurableStep::format, Errno::ebadmsg, FileOffset{0}});
-        bool const is_whole = wanted == kFramedLogHeaderBytes;
-        return FrameScan{.whole_end = is_whole ? kHeaderEnd : FileOffset{0}, .needs_header = !is_whole, .size = size};
+        if (is_prefix && wanted == kFramedLogHeaderBytes) return FrameScan{.whole_end = kHeaderEnd};
+        if (!is_prefix) {
+            // A stop in the append of the header can leave a file of zeros.
+            core::Result<bool, Errno> const zero = is_zero_from_(ctx, reader, FileOffset{0}, size);
+            Errno const zero_failure = failure_of_(zero);
+            if (zero_failure != kStepPassed) return core::err(DurableFault{DurableStep::open, zero_failure});
+            if (!zero.is_ok_and([](bool is_zero) noexcept { return is_zero; })) {
+                return core::err(DurableFault{DurableStep::format, Errno::ebadmsg, FileOffset{0}});
+            }
+        }
+        return FrameScan{
+            .needs_header = true,
+            .torn_bytes = core::ByteCount{core::saturating_narrow<std::size_t>(size.raw())},
+        };
     }
 
     // The end of the whole frames of the file of reader from the header, as
@@ -4781,30 +4904,16 @@ private:
         };
         while (scan.whole_end < size) {
             FileOffset const at = scan.whole_end;
-            core::Result<FrameRead, Errno> const read = read_frame_(ctx, reader, at, size, give_payload);
-            Errno const read_failure = failure_of_(read);
-            if (read_failure != kStepPassed) return core::err(DurableFault{DurableStep::open, read_failure, at});
-            FrameRead const frame = read.match([](FrameRead const& found) noexcept { return found; },
-                                               [](Errno) noexcept { return FrameRead{}; });
-            if (frame.kind == FrameKind::torn) return scan;
-            if (frame.kind == FrameKind::damaged) {
-                // A damaged frame with a length in range that ends at the end
-                // of the file is torn.  Else the tail is torn when it is zero
-                // after the length word, or from the start of a frame with no
-                // length in range.
-                bool const is_in_range = frame.length != 0;
-                std::int64_t const frame_end =
-                    at.raw() + std::int64_t{frame.length} + core::saturating_narrow<std::int64_t>(kFrameOverheadBytes);
-                if (is_in_range && frame_end == size.raw()) return scan;
-                FileOffset const zero_from{at.raw() + (is_in_range ? 4 : 0)};
-                core::Result<bool, Errno> zero = is_zero_from_(ctx, reader, zero_from, size);
-                Errno const zero_failure = failure_of_(zero);
-                if (zero_failure != kStepPassed) return core::err(DurableFault{DurableStep::open, zero_failure, at});
-                if (zero.is_ok_and([](bool is_zero) noexcept { return is_zero; })) return scan;
-                return core::err(DurableFault{DurableStep::corrupt, Errno::ebadmsg, at});
+            auto const open_fault = [at](Errno error) noexcept { return DurableFault{DurableStep::open, error, at}; };
+            CRUCIBLE_TRY(length, read_frame_(ctx, reader, at, size, give_payload).map_err(open_fault));
+            if (length.is_none()) {
+                CRUCIBLE_TRY(is_torn, is_torn_tail_(ctx, reader, at, size).map_err(open_fault));
+                if (!is_torn) return core::err(DurableFault{DurableStep::corrupt, Errno::ebadmsg, at});
+                scan.torn_bytes = core::ByteCount{core::saturating_narrow<std::size_t>(size.raw() - at.raw())};
+                return scan;
             }
-            scan.whole_end = FileOffset{at.raw() + std::int64_t{frame.length}
-                                        + core::saturating_narrow<std::int64_t>(kFrameOverheadBytes)};
+            scan.whole_end = FileOffset{
+                at.raw() + core::saturating_narrow<std::int64_t>(std::move(length).value_or(0) + kFrameOverheadBytes)};
             if (is_stopped) return scan;
         }
         return scan;
@@ -4824,8 +4933,10 @@ private:
         std::int64_t const smallest_log =
             kHeaderEnd.raw() + core::saturating_narrow<std::int64_t>(kFrameOverheadBytes) + 1;
         if (size.raw() >= smallest_log && is_last_frame_whole_(ctx, reader, size)) {
-            return read_header_(ctx, reader, size).map([size](FrameScan headed) noexcept {
-                return FrameScan{.whole_end = size, .needs_header = headed.needs_header, .size = size};
+            // The last frame holds no zero length, so a file of zeros does not
+            // come here, and the header is whole or the fault of its read.
+            return read_header_(ctx, reader, size).map([size](FrameScan) noexcept {
+                return FrameScan{.whole_end = size};
             });
         }
         auto visit_nothing = [](core::View<std::byte const>) noexcept { return ::foundation::os::Visit::proceed; };
@@ -4844,14 +4955,14 @@ private:
                            [](core::View<std::byte const> trailer) noexcept { return load_le_(trailer, 0, 4); })
                 .match([](std::uint64_t read) noexcept { return read; },
                        [](::foundation::os::Errno) noexcept { return std::uint64_t{0}; });
-        if (length == 0 || length > kMaxFramePayload) return false;
+        if (!is_payload_length_(length)) return false;
         std::int64_t const start = size.raw() - core::saturating_narrow<std::int64_t>(length + kFrameOverheadBytes);
         if (start < kHeaderEnd.raw()) return false;
         auto take_nothing = [](core::View<std::byte const>) noexcept {};
         return read_frame_(ctx, reader, FileOffset{start}, size, take_nothing)
-            .match(
-                [length](FrameRead frame) noexcept { return frame.kind == FrameKind::whole && frame.length == length; },
-                [](::foundation::os::Errno) noexcept { return false; });
+            .is_ok_and([length](core::Option<std::size_t> const& found) noexcept {
+                return found.is_some_and([length](std::size_t count) noexcept { return count == length; });
+            });
     }
 };
 
@@ -4897,10 +5008,12 @@ inline void close_framed_log(Ctx const& ctx, FramedLog&& log) noexcept {
 }
 
 // Reads the framed log name under dir, gives the payload of each whole frame
-// to visit in order, and gives the end of the whole frames (the framed log).
-// visit(payload) gives Visit::stop to end the read.  The payload is valid only
-// in the call.  A torn tail ends the read with no cut, because only a writer
-// cuts.  A damaged frame with data after it gives the step corrupt, and a file
+// to visit in order, and gives the end of the whole frames and the count of the
+// bytes of a torn tail (the framed log).  visit(payload) gives Visit::stop to
+// end the read.  The payload is valid only in the call.  A torn tail ends the
+// read with no cut, because only a writer cuts.  A caller that keeps records
+// reports the torn bytes, because they are an append that a stop of the host
+// cut.  A damaged frame with data after it gives the step corrupt, and a file
 // of another form gives the step format.  A missing file gives the step open
 // with enoent.  The read calls visit for each frame with no consume, so visit
 // holds no linear value by value (HoldsNoLinearValue of foundation/Linear.h).
@@ -4911,7 +5024,7 @@ template <::fixy::os::RightSet Rights, eff::IsCtx Ctx, class Visit>
           && ::foundation::linear::LentCallTo<::foundation::os::Visit, Visit&,
                                               ::foundation::core::View<std::byte const>>
           && ::foundation::linear::HoldsNoLinearValue<Visit>
-[[nodiscard]] inline ::foundation::core::Result<FileOffset, DurableFault>
+[[nodiscard]] inline ::foundation::core::Result<FramesRead, DurableFault>
 read_frames_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name, Visit&& visit) noexcept {
     return detail::FramedLogDoor::read_(ctx, dir, name, visit);
 }

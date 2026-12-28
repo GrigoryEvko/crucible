@@ -875,7 +875,7 @@ Cipher::SessionEventLoad Cipher::load_session_events_(FileCtx const& file_ctx, O
             index_lines.append(allocation, index_line);
         return ::foundation::os::Visit::proceed;
     };
-    const ::fixy::Result<::fixy::fs::FileOffset, ::fixy::fs::DurableFault> read =
+    const ::fixy::Result<::fixy::fs::FramesRead, ::fixy::fs::DurableFault> read =
         with_file_ctx_(file_ctx, [&](auto const& ctx) {
             return ::fixy::fs::read_frames_at(ctx, session_dir.ref(), "index", take_record);
         });
@@ -1416,7 +1416,7 @@ Cipher::open_proc_root_(FileCtx const& file_ctx, ::foundation::os::RootSetRef co
         parsed_lines.append(allocation, parse_log_line_(record_text_(payload)));
         return ::foundation::os::Visit::proceed;
     };
-    const ::fixy::Result<::fixy::fs::FileOffset, ::fixy::fs::DurableFault> read = with_file_ctx_(
+    const ::fixy::Result<::fixy::fs::FramesRead, ::fixy::fs::DurableFault> read = with_file_ctx_(
         file_ctx, [&](auto ctx) { return ::fixy::fs::read_frames_at(ctx, root_directory_.ref(), "log", take_record); });
     if (read.is_err_and(is_missing_file_)) {
         return ::fixy::Unit{};

@@ -120,7 +120,16 @@ template <class... Texts>
                                   joined.append('|').expect("the texts fit");
                                   return ::foundation::os::Visit::proceed;
                               })
-        .map([&joined](fs::FileOffset) noexcept { return joined; });
+        .map([&joined](fs::FramesRead) noexcept { return joined; });
+}
+
+// The count of the bytes of the torn tail of the framed log name under owner.  A
+// read that refuses the log ends the test.
+[[nodiscard]] std::size_t torn_bytes_of(fs::TemporaryDirectory const& owner, fixy::CText name) {
+    return fs::read_frames_at(kCtx, owner.ref(), name,
+                              [](fixy::View<std::byte const>) noexcept { return ::foundation::os::Visit::proceed; })
+        .expect("the framed log of the test reads")
+        .torn_bytes.raw();
 }
 
 // True when the framed log name under owner holds the payloads of expected,
@@ -241,6 +250,238 @@ void put_bytes(fs::TemporaryDirectory const& owner, fixy::CText name, fixy::View
     set_size(dir, "damaged", second_at + 4 + 5);
     set_size(dir, "damaged", second_at + frame_bytes(kLongTwo) + 40);
     if (!is_refused_at_open(dir, "damaged", fs::DurableStep::corrupt)) return 56;
+    return 0;
+}
+
+// True when the log "log" under owner opens after a stop of the host in its
+// last append: the read gives the frame "one" alone and states torn_bytes, and
+// the next frame follows "one".
+[[nodiscard]] bool opens_after_a_stop(fs::TemporaryDirectory const& owner, std::size_t torn_bytes) {
+    return holds_texts(owner, "log", "one|") && torn_bytes_of(owner, "log") == torn_bytes
+        && append_texts(owner, "log", kThree).is_ok() && holds_texts(owner, "log", "one|three|")
+        && torn_bytes_of(owner, "log") == 0;
+}
+
+// A stop of the host in the middle of an append can keep each side of a
+// boundary of the disk inside the frame and lose the other side, which then
+// reads zero.  The case puts the boundary at each byte of the frame, and the
+// log opens after each of the two stops.
+[[nodiscard]] int check_opens_after_a_stop_at_each_boundary() {
+    fs::TemporaryDirectory const dir = make_owner();
+    if (append_texts(dir, "whole", kOne, kLongTwo).is_err()) return 121;
+    Contents const whole = file_bytes(dir, "whole");
+    std::size_t const at = ::fixy::saturating_narrow<std::size_t>(kHeaderEnd + frame_bytes(kOne));
+    for (std::size_t boundary = at + 1; boundary < whole.size(); ++boundary) {
+        Contents lost_start{};
+        Contents lost_end{};
+        std::size_t place = 0;
+        for (std::byte const byte : whole) {
+            bool const is_start = place >= at && place < boundary;
+            static_cast<void>(lost_start.append(is_start ? std::byte{0} : byte).expect("the copy fits its list"));
+            static_cast<void>(lost_end.append(place < boundary ? byte : std::byte{0}).expect("the copy fits its list"));
+            ++place;
+        }
+        put_bytes(dir, "log", lost_start.view());
+        if (!opens_after_a_stop(dir, whole.size() - at)) {
+            fixy::report(fixy::Sink::Err, "the log with the first {} bytes of its last frame lost does not open\n",
+                         boundary - at);
+            return 122;
+        }
+        put_bytes(dir, "log", lost_end.view());
+        if (!opens_after_a_stop(dir, whole.size() - at)) {
+            fixy::report(fixy::Sink::Err, "the log with only the first {} bytes of its last frame does not open\n",
+                         boundary - at);
+            return 123;
+        }
+    }
+    return 0;
+}
+
+// The count of the whole frames of the framed log "log" under owner, or no
+// value for a read that refuses the log.
+[[nodiscard]] fixy::Option<std::size_t> frame_count(fs::TemporaryDirectory const& owner) {
+    std::size_t count = 0;
+    return fs::read_frames_at(kCtx, owner.ref(), "log",
+                              [&count](fixy::View<std::byte const>) noexcept {
+                                  ++count;
+                                  return ::foundation::os::Visit::proceed;
+                              })
+        .ok()
+        .map([&count](fs::FramesRead) noexcept { return count; });
+}
+
+// The size of a page of a file and of a sector of a disk, and the frame of the
+// case below: it starts before a page boundary and reaches past the next sector
+// of the page after it, so it lies in four sectors.
+constexpr std::size_t kPageBytes = 4096;
+constexpr std::size_t kSectorBytes = 512;
+constexpr std::size_t kLargeFrameAt = 3500;
+constexpr std::size_t kLargePayload = 1500;
+constexpr std::size_t kLargeLogBytes = kLargeFrameAt + kLargePayload + fs::kFrameOverheadBytes;
+
+// A frame in four sectors and two pages: a stop of the host can keep each set
+// of the sectors, and the file then ends at the end of the frame or at the page
+// boundary inside it.  The log opens after each such stop with the frame before
+// it, and it takes the next frame.
+[[nodiscard]] int check_opens_after_each_stop_of_a_large_frame() {
+    fs::TemporaryDirectory const dir = make_owner();
+    fixy::HeapArray<std::byte> const first = fixy::mint_heap_array(
+        kCtx.cap().alloc,
+        fixy::HeapCount<std::byte>::constant<kLargeFrameAt - fs::kFramedLogHeaderBytes - fs::kFrameOverheadBytes>(),
+        std::byte{0x41});
+    fixy::HeapArray<std::byte> const second =
+        fixy::mint_heap_array(kCtx.cap().alloc, fixy::HeapCount<std::byte>::constant<kLargePayload>(), std::byte{0x42});
+    bool const is_made = fs::mint_framed_log_at(kCtx, dir.ref(), "whole")
+                             .and_then([&first](fs::FramedLog log) noexcept {
+                                 return fs::append_frame(kCtx, std::move(log), first.view());
+                             })
+                             .and_then([&second](fs::FramedLog log) noexcept {
+                                 return fs::append_frame(kCtx, std::move(log), second.view());
+                             })
+                             .match(
+                                 [](fs::FramedLog log) {
+                                     fs::close_framed_log(kCtx, std::move(log));
+                                     return true;
+                                 },
+                                 [](fs::DurableFault) { return false; });
+    if (!is_made) return 131;
+    ReadFile const file =
+        fs::mint_file_at<fs::read_only>(kCtx, dir.ref(), "whole").expect("the test opens its log").consume();
+    auto const [count, whole] = fixy::with_mut(
+        fixy::mint_heap_array(kCtx.cap().alloc, fixy::HeapCount<std::byte>::constant<kLargeLogBytes>(), std::byte{0}),
+        [&file](auto run) noexcept { return fs::read_full(kCtx, file.ref(), std::move(run)).value_or(0); });
+    if (count != kLargeLogBytes) return 132;
+
+    // Bit n of kept tells that sector n of the frame is on the disk.  All four
+    // bits stand for a whole frame, so the loop ends before them.
+    constexpr std::size_t kFirstSector = kLargeFrameAt / kSectorBytes;
+    for (std::size_t kept = 0; kept < 15; ++kept) {
+        fixy::HeapArray<std::byte> planted = fixy::mint_heap_array_copy<std::byte>(kCtx.cap().alloc, whole.view());
+        for (std::size_t place = kLargeFrameAt; place < kLargeLogBytes; ++place) {
+            std::size_t const sector = place / kSectorBytes - kFirstSector;
+            if (((kept >> sector) & 1U) == 0) planted.set(place, std::byte{0});
+        }
+        for (std::size_t const size : fixy::FixedArray<std::size_t, 2>{kLargeLogBytes, kPageBytes}) {
+            put_bytes(dir, "log", planted.view().window(0, size).expect("the log holds its first bytes"));
+            bool const is_open = frame_count(dir).is_some_and([](std::size_t found) noexcept { return found == 1; })
+                              && append_texts(dir, "log", kThree).is_ok()
+                              && frame_count(dir).is_some_and([](std::size_t found) noexcept { return found == 2; });
+            if (!is_open) {
+                fixy::report(fixy::Sink::Err, "the log with the sectors {} of a frame and {} bytes does not open\n",
+                             kept, size);
+                return 133;
+            }
+        }
+    }
+    return 0;
+}
+
+// The bytes of the log of "one", "two" and "three", and of "four" when has_four
+// is true, with the low byte of the length word of "two" changed to length.
+[[nodiscard]] Contents with_length_of_two(fs::TemporaryDirectory const& owner, bool has_four, std::uint8_t length) {
+    bool const is_made = has_four ? append_texts(owner, "source", kOne, kTwo, kThree, kFour).is_ok()
+                                  : append_texts(owner, "source", kOne, kTwo, kThree).is_ok();
+    CRUCIBLE_TEST_ASSERT(kCtx, is_made);
+    std::size_t const changed = ::fixy::saturating_narrow<std::size_t>(kHeaderEnd + frame_bytes(kOne));
+    Contents bytes{};
+    std::size_t place = 0;
+    for (std::byte const byte : file_bytes(owner, "source")) {
+        static_cast<void>(bytes.append(place == changed ? std::byte{length} : byte).expect("the copy fits its list"));
+        ++place;
+    }
+    CRUCIBLE_TEST_ASSERT(kCtx, fs::unlink_at(kCtx, owner.ref(), "source").is_ok());
+    return bytes;
+}
+
+// A damaged length word names a frame that reaches the end of the file or
+// passes it, while a whole frame follows the damage.  An append reported that
+// frame, so the damage is no torn tail, and the read refuses the log with the
+// step corrupt.
+[[nodiscard]] int check_read_refuses_a_length_over_whole_frames() {
+    fs::TemporaryDirectory const dir = make_owner();
+    std::int64_t const damaged_at = kHeaderEnd + frame_bytes(kOne);
+    auto const is_corrupt = [damaged_at](fs::DurableFault const& fault) noexcept {
+        return fault.step == fs::DurableStep::corrupt && fault.offset == fs::FileOffset{damaged_at};
+    };
+    std::int64_t const to_the_end = frame_bytes(kTwo) + frame_bytes(kThree) - kOverhead;
+    // The length zero stands for a lost length word.
+    fixy::FixedArray<std::uint8_t, 3> const lengths{::fixy::saturating_narrow<std::uint8_t>(to_the_end), 0x7F, 0};
+    for (std::uint8_t const length : lengths) {
+        Contents const bytes = with_length_of_two(dir, false, length);
+        put_bytes(dir, "log", bytes.view());
+        if (!read_texts(dir, "log").is_err_and(is_corrupt)) return 141;
+    }
+    return 0;
+}
+
+// The damaged length word of the case above, and a torn frame "four" at the
+// end of the log, so that the mint reads each frame.  The mint refuses the log
+// with the step corrupt, and it cuts no byte: the frame "three" stays.
+[[nodiscard]] int check_mint_keeps_whole_frames_behind_a_length() {
+    fs::TemporaryDirectory const dir = make_owner();
+    Contents const bytes = with_length_of_two(dir, true, 0x7F);
+    put_bytes(dir, "log", bytes.view());
+    set_size(dir, "log", file_size_of(dir, "log") - 3);
+    Contents const torn = file_bytes(dir, "log");
+    bool const is_refused = is_refused_at_open(dir, "log", fs::DurableStep::corrupt);
+    Contents const after = file_bytes(dir, "log");
+    if (after.size() != torn.size() || !fixy::equal(after.view(), torn.view())) {
+        fixy::report(fixy::Sink::Err, "the mint changed a log of {} bytes to {} bytes\n", torn.size(), after.size());
+        return 144;
+    }
+    if (!is_refused) return 145;
+    return 0;
+}
+
+// A writer that ends between the write of its frame and the sync leaves a frame
+// that a reader sees whole and that is not on the disk.  The mint syncs the log
+// that it opens, so a stop of the host never damages two frames.  The sync
+// fault of the test reaches that sync: the mint gives the step sync, and no
+// append follows.
+[[nodiscard]] int check_mint_syncs_the_frames_of_another_writer() {
+    fs::TemporaryDirectory const dir = make_owner();
+    if (append_texts(dir, "source", kOne).is_err()) return 171;
+    Contents const bytes = file_bytes(dir, "source");
+    put_bytes(dir, "log", bytes.view());
+    {
+        fs::SyncFaultScope const fault = fs::SyncFaultScope::arm(kCtx);
+        if (!is_refused_at_open(dir, "log", fs::DurableStep::sync)) return 172;
+    }
+    if (!is_refused_at_open(dir, "log", fs::DurableStep::poisoned)) return 173;
+    return 0;
+}
+
+// Bytes after the last whole frame that no append of one frame can leave refuse
+// the read and the mint with the step corrupt.
+[[nodiscard]] int check_refuses_bytes_of_no_append() {
+    fs::TemporaryDirectory const dir = make_owner();
+    if (append_texts(dir, "log", kOne).is_err()) return 151;
+    Contents bytes = file_bytes(dir, "log");
+    for (std::size_t count = 0; count < 40; ++count) {
+        static_cast<void>(bytes.append(std::byte{0x5A}).expect("the bytes fit their list"));
+    }
+    put_bytes(dir, "log", bytes.view());
+    bool const is_read_refused = read_texts(dir, "log").is_err_and([](fs::DurableFault const& fault) noexcept {
+        return fault.step == fs::DurableStep::corrupt;
+    });
+    if (!is_read_refused) return 152;
+    if (!is_refused_at_open(dir, "log", fs::DurableStep::corrupt)) return 153;
+    if (file_size_of(dir, "log") != ::fixy::saturating_narrow<std::int64_t>(bytes.size())) return 154;
+    return 0;
+}
+
+// A stop of the host in the append of the header leaves a file of zeros.  The
+// file holds no frame, and the mint writes the header again.
+[[nodiscard]] int check_opens_a_header_of_zeros() {
+    fs::TemporaryDirectory const dir = make_owner();
+    Contents zeros{};
+    for (std::int64_t size = 1; size <= kHeaderEnd + 24; ++size) {
+        static_cast<void>(zeros.append(std::byte{0}).expect("the zeros fit their list"));
+        put_bytes(dir, "log", zeros.view());
+        if (!holds_texts(dir, "log", "")) return 161;
+        if (append_texts(dir, "log", kOne).is_err()) return 162;
+        if (!holds_texts(dir, "log", "one|")) return 163;
+    }
     return 0;
 }
 
@@ -431,21 +672,34 @@ void put_bytes(fs::TemporaryDirectory const& owner, fixy::CText name, fixy::View
 }  // namespace
 
 int main() {
-    int failed = check_appends_and_reads();
-    if (failed == 0) failed = check_cuts_a_torn_frame();
-    if (failed == 0) failed = check_cuts_a_torn_length();
-    if (failed == 0) failed = check_cuts_zeros_from_a_boundary();
-    if (failed == 0) failed = check_cuts_zeros_from_inside_a_frame();
-    if (failed == 0) failed = check_refuses_damage_in_the_middle();
-    if (failed == 0) failed = check_refuses_a_payload_out_of_size();
-    if (failed == 0) failed = check_refuses_a_second_writer();
-    if (failed == 0) failed = check_reads_the_header();
-    if (failed == 0) failed = check_recovers_a_writer_that_ends();
-    if (failed == 0) failed = check_pins_the_checksum();
-    if (failed != 0) {
+    int first_failed = 0;
+    // Each case makes a directory of its own, so each one runs after a failure
+    // of another, and the report names each failure.
+    auto const count_case = [&first_failed](int failed) {
+        if (failed == 0) return;
         fixy::report(fixy::Sink::Err, "test_os_framed_log: check {} failed\n", failed);
-        return failed;
-    }
+        if (first_failed == 0) first_failed = failed;
+    };
+    count_case(check_appends_and_reads());
+    count_case(check_cuts_a_torn_frame());
+    count_case(check_cuts_a_torn_length());
+    count_case(check_cuts_zeros_from_a_boundary());
+    count_case(check_cuts_zeros_from_inside_a_frame());
+    count_case(check_opens_after_a_stop_at_each_boundary());
+    count_case(check_opens_after_each_stop_of_a_large_frame());
+    count_case(check_read_refuses_a_length_over_whole_frames());
+    count_case(check_mint_keeps_whole_frames_behind_a_length());
+    count_case(check_mint_syncs_the_frames_of_another_writer());
+    count_case(check_refuses_bytes_of_no_append());
+    count_case(check_opens_a_header_of_zeros());
+    count_case(check_refuses_damage_in_the_middle());
+    count_case(check_refuses_a_payload_out_of_size());
+    count_case(check_refuses_a_second_writer());
+    count_case(check_reads_the_header());
+    count_case(check_recovers_a_writer_that_ends());
+    count_case(check_pins_the_checksum());
+    // An exit code holds eight bits, so each failure gives the code 1.
+    if (first_failed != 0) return 1;
     fixy::report(fixy::Sink::Out, "test_os_framed_log: passed\n");
     return 0;
 }
