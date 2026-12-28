@@ -20,6 +20,9 @@ from the usual one.
                       good inputs in runs after them.  In each order, as many calls
                       replay as when each call is recorded, or more, apart from one
                       or two that a wrong guess costs
+    region            a call whose input is not the one of the region that stands runs
+                      with no verify, and an input that runs the region anyway
+                      verifies from its next call on (RegionInputs)
     guess             the same for the rule alone (InputHistory), over random
                       orders of inputs and with a model of the cost of a new
                       row.  A wrong guess costs one call, so an order can lose
@@ -73,8 +76,9 @@ from torch import nn
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from case_runner import run_cases
-from crucible_native import (CALLS_BETWEEN_TRIES, FOLLOW_DIVERGENCES_TO_EAGER, MOST_REFUSED_INPUTS, TRY_CALLS,
-                             CrucibleNative, InputHistory, ReplayFollow, ReplayOutcome)
+from crucible_native import (CALLS_BETWEEN_TRIES, FOLLOW_DIVERGENCES_TO_EAGER, INPUTS_WITH_A_RECORD, MOST_REFUSED_INPUTS,
+                             REGIONS_WITH_A_PACE, TRY_CALLS, CrucibleNative, InputHistory, RegionInputs, ReplayFollow,
+                             ReplayOutcome)
 
 WIDTH = 8
 CALLS = 240
@@ -249,12 +253,51 @@ def runs_of(length: int, calls: int, *rows: int) -> list[int]:
     return [rows[call // length % len(rows)] for call in range(calls)]
 
 
+def make_rows_of_two_inputs() -> list[int]:
+    """The rows of 1500 calls: two inputs in rows of random lengths, and an odd length in some calls.
+
+    The first call of each row comes while the region of the other input stands.
+    When such calls count as verifies of that region, its own calls wait for a
+    verify more and more (VerifyPace), and a third fewer calls replay.
+    """
+    draw = random.Random(49)
+    count, stay = draw.choice((2, 3, 5, 9, 17, 25)), draw.choice((0.3, 0.6, 0.8, 0.9, 0.97))
+    weights = [draw.random() ** draw.choice((1, 4)) for _ in range(count)]
+    current, order = 0, []
+    while len(order) < 1500:
+        if draw.random() > stay:
+            current = draw.choices(range(count), weights)[0]
+        order.append(4 + current if draw.random() > 0.02 else 1000 + len(order))
+    return order
+
+
+def judge_region() -> list[str]:
+    """Ask for the inputs of two regions, and of a region that nobody ran."""
+    inputs = RegionInputs()
+    problems = [] if inputs.can_run(1, 7) else ["a region with no input so far refuses one"]
+    inputs.note_iteration(1, 7)
+    answers = [inputs.can_run(region, call_input) for region, call_input in ((1, 7), (1, 8), (2, 8))]
+    inputs.note_iteration(1, 8)
+    answers.append(inputs.can_run(1, 8))
+    for region in range(10, 10 + REGIONS_WITH_A_PACE):
+        inputs.note_iteration(region, 7)
+    answers.append(inputs.can_run(1, 9))
+    # An input that no record holds must not run without a verify for ever.
+    for call_input in range(INPUTS_WITH_A_RECORD):
+        inputs.note_iteration(50, call_input)
+    answers.append(inputs.can_run(50, 99))
+    if answers != [True, False, True, True, True, True]:
+        problems.append(f"the answers are {answers}")
+    return problems
+
+
 def judge_orders() -> list[str]:
     """Call a net with inputs in some orders, and compare the replays with the ones of a session that records each call.
 
     The least counts are the ones of such a session, less one or two calls for a
     wrong guess.  They are higher for the three orders in which the guess gains: two
     inputs in turn, many lengths, and a third input beside one that comes alone.
+    The one of the rows of random lengths needs RegionInputs.
     """
     problems = []
     draw = random.Random(7)
@@ -271,6 +314,7 @@ def judge_orders() -> list[str]:
         "four inputs in runs after many lengths": (warm + lengths, runs_of(20, 2400, *range(100, 104)), 1900),
         "sixteen inputs in runs after many lengths": (warm + lengths, runs_of(20, 2400, *range(100, 116)), 1670),
         "one odd length in a hundred calls": (warm, odd, 1530),
+        "two inputs in rows of random lengths": (warm, make_rows_of_two_inputs(), 850),
         "a third input in runs beside one that comes alone": (warm + three[:200], three, 2070),
     }
     for name, (before, after, least) in orders.items():
@@ -738,6 +782,7 @@ CASES: dict[str, Callable[[], list[str]]] = {
 } | {
     "divergent": judge_divergent,
     "orders": judge_orders,
+    "region": judge_region,
     "guess": judge_guess,
     "one input": judge_one_input,
     "refused usual": judge_refused_usual,

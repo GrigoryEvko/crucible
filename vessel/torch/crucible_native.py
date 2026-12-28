@@ -986,6 +986,42 @@ class VerifyPace:
         self._counts.pop(self._key_of(region), None)
 
 
+class RegionInputs:
+    """The inputs whose calls ran one iteration of a region, for the last regions of one model.
+
+    The first call of a row comes while the region of the row before stands.  The
+    region holds the sizes of its tensors, so a call with another input runs no
+    iteration of it, and a verify of that call can only find other ops.  It would
+    cost a traced forward, and it would count for a region whose own calls then
+    wait longer (VerifyPace).  So such a call runs with no trace.
+
+    Two inputs can run one region, when only an argument that no op reads
+    differs.  The Vigil counts the iterations of each recorded call, so the first
+    call of the second input shows that, and the next ones verify.
+    """
+
+    def __init__(self) -> None:
+        """Start with no region."""
+        self._inputs: dict[int, set[int]] = {}
+
+    def can_run(self, region: int, call_input: int) -> bool:
+        """True when a call with an input can run one iteration of the region with this content hash, as far as the
+        calls before tell.  A region with INPUTS_WITH_A_RECORD inputs keeps no more, so it takes each one."""
+        known = self._inputs.get(region)
+        return known is None or call_input in known or len(known) >= INPUTS_WITH_A_RECORD
+
+    def note_iteration(self, region: int, call_input: int) -> None:
+        """Keep the input of a call that ran one iteration of a region.  A new region can take the place of the
+        oldest one."""
+        known = self._inputs.get(region)
+        if known is None:
+            if len(self._inputs) >= REGIONS_WITH_A_PACE:
+                del self._inputs[next(iter(self._inputs))]
+            known = self._inputs[region] = set()
+        if len(known) < INPUTS_WITH_A_RECORD:
+            known.add(call_input)
+
+
 class InputRecord:
     """What the calls with one input showed (InputHistory).
 
@@ -3919,6 +3955,8 @@ class CrucibleNative:
         self.replay_refusal = None
         # The inputs that a replay refused, and the ones that come alone.
         history = InputHistory()
+        # The inputs that run each region.
+        region_inputs = RegionInputs()
         # True once this model runs eagerly for the rest of the session: no place
         # is left for it, or each of its inputs is refused.  replay_refusal can
         # hold the reason of another model.
@@ -4110,6 +4148,14 @@ class CrucibleNative:
             # The region of this model, or 0.  The Vigil can replay the region of
             # another model up to the entry of the forward.
             region = module.region_of(self._handle, model_number)
+            if region != 0 and not region_inputs.can_run(region, call_input):
+                result = run_eagerly(*args)
+                after = vessel.status(self._handle)
+                if is_one_iteration(before, after):
+                    region_inputs.note_iteration(region, call_input)
+                else:
+                    reasons.note(reason_of_recording(after) or "other ops")
+                return result
             # A try of a refused input has a pace of its own.
             if not history.is_refused(call_input):
                 if region != 0 and not pace.should_verify(region):
@@ -4183,6 +4229,7 @@ class CrucibleNative:
             if not is_one_iteration(before, after):
                 reasons.note(reason_of_recording(after) or "other ops")
                 return result
+            region_inputs.note_iteration(region, call_input)
             if ReplayPins.has_foreign_hooks(model, session_hooks):
                 reasons.note("hooks")
                 return result
