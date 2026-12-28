@@ -5851,6 +5851,10 @@ fixy_test(test_merge_lane_block)
 fixy_test(test_merge_channel)
 set_tests_properties(test_merge_channel PROPERTIES PROCESSORS 65)
 
+# The broadcast ring with a producer and up to 15 consumers, each on a spin of its own.
+fixy_test(test_broadcast_ring)
+set_tests_properties(test_broadcast_ring PROPERTIES PROCESSORS 16)
+
 # The parked merge channel with 64 producers of 10^6 items each, and the
 # consumer, in four races of a quarter of the items.  Only the tsan preset
 # builds it: there, a missing order of a lane, a claim, a wake or the roster is

@@ -44,6 +44,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/concurrent/BroadcastRing.h>
 #include <fixy/concurrent/ChaseLevDeque.h>
 #include <fixy/concurrent/MergeChannel.h>
 #include <fixy/concurrent/MergeRing.h>
@@ -270,6 +271,41 @@ void lane_writer_batch_after_end() {
     ::fixy::View<int const> rest{items.view()};
     static_cast<void>(opaque_ref(writer).try_push_batch(rest));
 }
+
+// The attacks on a position of a broadcast ring, which has no binding.  The position of the
+// producer that a move or its end left looks like one of a full ring, and the position of a
+// consumer like one of an empty ring.  So the cold path of each side finds it.
+enum class BroadcastAttack : std::uint8_t {
+    push_after_a_move,
+    second_end_of_the_producer,
+    visit_after_a_move,
+    second_end_of_a_consumer,
+};
+struct BroadcastOwner final {
+    using Ring = c::BroadcastRing<int, 4, BroadcastOwner>;
+
+    template <BroadcastAttack Attack>
+    static void attack() {
+        Ring ring{::foundation::effects::testing::test().alloc, c::BroadcastConsumerCount::constant<1>()};
+        auto consumer = ring.open_next_consumer(Ring::consumer_proof{});
+        auto producer = ring.open_producer(Ring::producer_proof{});
+        static_cast<void>(ring.try_push_proven(Ring::producer_proof{}, producer, 1));
+        if constexpr (Attack == BroadcastAttack::push_after_a_move) {
+            auto const taken = std::move(producer);
+            static_cast<void>(ring.try_push_proven(Ring::producer_proof{}, opaque_ref(producer), 2));
+        } else if constexpr (Attack == BroadcastAttack::second_end_of_the_producer) {
+            ring.end_producer_proven(Ring::producer_proof{}, std::move(producer));
+            ring.end_producer_proven(Ring::producer_proof{}, std::move(opaque_ref(producer)));
+        } else if constexpr (Attack == BroadcastAttack::visit_after_a_move) {
+            auto const taken = std::move(consumer);
+            static_cast<void>(ring.try_visit_proven(Ring::consumer_proof{}, opaque_ref(consumer),
+                                                    [](::fixy::View<int const> /*items*/) noexcept {}));
+        } else {
+            ring.end_consumer_proven(Ring::consumer_proof{}, std::move(consumer));
+            ring.end_consumer_proven(Ring::consumer_proof{}, std::move(opaque_ref(consumer)));
+        }
+    }
+};
 
 // The SPSC producer moved out through a callee, then pushed under its old name.
 void spsc_producer_moved_through_callee() {
@@ -546,6 +582,11 @@ void moved_from_handles_end_the_process(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(test, use_a_spent_merge_end<SpentMergeEnd::send_after_the_close>, kGivenAway);
     ::fixy::check::expect_dies(test, use_a_spent_merge_end<SpentMergeEnd::second_close>, kNoChannel);
     ::fixy::check::expect_dies(test, use_a_spent_merge_end<SpentMergeEnd::receive_after_the_close>, kNoChannel);
+    constexpr ::fixy::TextView kEmptied{"a door of a broadcast ring got a position that a move or its end emptied"};
+    ::fixy::check::expect_dies(test, BroadcastOwner::attack<BroadcastAttack::push_after_a_move>, kEmptied);
+    ::fixy::check::expect_dies(test, BroadcastOwner::attack<BroadcastAttack::second_end_of_the_producer>, kEmptied);
+    ::fixy::check::expect_dies(test, BroadcastOwner::attack<BroadcastAttack::visit_after_a_move>, kEmptied);
+    ::fixy::check::expect_dies(test, BroadcastOwner::attack<BroadcastAttack::second_end_of_a_consumer>, kEmptied);
     ::fixy::check::pass(test, "  each use of a moved-from handle or binding ends the process\n");
 }
 
@@ -699,6 +740,6 @@ int main() {
     CRUCIBLE_TEST_ASSERT(test, moved_into_handles_work() == 0 && "a moved-into handle lost its channel");
     CRUCIBLE_TEST_ASSERT(test, moved_into_owner_end_works() == 0 && "a moved-into OwnerEnd lost its deque");
     CRUCIBLE_TEST_ASSERT(test, handle_moved_into_a_thread() == 0 && "a handle moved into a thread lost items");
-    ::fixy::check::pass(test, "test_channel_moved_from: 29 attacks refused\n");
+    ::fixy::check::pass(test, "test_channel_moved_from: 33 attacks refused\n");
     return 0;
 }

@@ -35,6 +35,7 @@
 #include <fixy/Collision.h>
 #include <fixy/concurrent/AtomicSnapshot.h>
 #include <fixy/concurrent/Barrier.h>
+#include <fixy/concurrent/BroadcastRing.h>
 #include <fixy/concurrent/ChaseLevDeque.h>
 #include <fixy/concurrent/CountLatch.h>
 #include <fixy/concurrent/EventCount.h>
@@ -951,6 +952,8 @@ inline constexpr CarrierWitness kCarriers[] = {
     {^^::fixy::concurrent::SpscRing, ^^::fixy::concurrent::SpscRing<int, 8, ::fixy::row_discipline::spsc_ring>},
     {^^::fixy::concurrent::TurnWire, ^^::fixy::concurrent::TurnWire<int, int, ::fixy::row_discipline::turn_wire>},
     {^^::fixy::concurrent::StreamRing, ^^::fixy::concurrent::StreamRing<int, 8, ::fixy::row_discipline::spsc_ring>},
+    {^^::fixy::concurrent::BroadcastRing,
+     ^^::fixy::concurrent::BroadcastRing<int, 8, ::fixy::row_discipline::broadcast_ring>},
     {^^::fixy::concurrent::LaneRing, ^^::fixy::concurrent::LaneRing<int, 8, ::fixy::concurrent::LaneCount{2}, void>},
     {^^::fixy::concurrent::MergeRing,
      ^^::fixy::concurrent::MergeRing<int, ::fixy::concurrent::LaneCells{8}, ::fixy::concurrent::LaneCount{2}, void>},
@@ -1198,6 +1201,8 @@ inline constexpr StatedZero kZeros[] = {
      "a door of LaneRing to the key of the frame doors: static members only, never a value"},
     {^^::foundation::core::MergeRingFrameKeyDoor,
      "a door of MergeRing to the key of the frame doors: static members only, never a value"},
+    {^^::foundation::core::BroadcastRingFrameKeyDoor,
+     "a door of BroadcastRing to the key of the frame doors: static members only, never a value"},
     {^^::foundation::core::StaticStorageBrand,
      "the brand of a Ref of an object of static storage: it is empty, names no instance and is only a template "
      "argument"},
@@ -2675,6 +2680,13 @@ inline constexpr StatedZero kZeros[] = {
      "the role of the proof of the one producer of an SPSC ring: a tag that names a side, and it is never a value"},
     {^^::fixy::concurrent::SpscConsumerRole,
      "the role of the proof of the one consumer of an SPSC ring: a tag that names a side, and it is never a value"},
+    {^^::fixy::concurrent::BroadcastProducerRole,
+     "the role of the proof of the one producer of a broadcast ring: a tag that names a side, and it is never a value"},
+    {^^::fixy::concurrent::BroadcastConsumerRole,
+     "the role of the proof of a consumer of a broadcast ring: a tag that names a side, and it is never a value"},
+    {^^::fixy::concurrent::BroadcastCount,
+     "the word of one side of a broadcast ring: a part of the ring, whose own row folds the claims, and it is never a "
+     "template argument of a kernel signature"},
     {^^::fixy::concurrent::MpscConsumerRole,
      "the role of the proof of the one consumer of an MPSC ring: a tag that names a side, and it is never a value"},
     {^^::fixy::concurrent::item_stream,

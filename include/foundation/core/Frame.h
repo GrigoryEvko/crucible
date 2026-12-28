@@ -312,6 +312,7 @@ class ThreadTasksFrameKeyDoor;
 class ParallelForFrameKeyDoor;
 class LaneRingFrameKeyDoor;
 class MergeRingFrameKeyDoor;
+class BroadcastRingFrameKeyDoor;
 class LapSealedFrameKeyDoor;
 class ArenaFrameDoor;
 
@@ -360,6 +361,7 @@ class FrameDoor final : ::foundation::NoObject<FrameDoor> {
     friend class ::foundation::core::ParallelForFrameKeyDoor;
     friend class ::foundation::core::LaneRingFrameKeyDoor;
     friend class ::foundation::core::MergeRingFrameKeyDoor;
+    friend class ::foundation::core::BroadcastRingFrameKeyDoor;
     friend class ::foundation::core::LapSealedFrameKeyDoor;
     friend class ::foundation::core::ArenaFrameDoor;
 
