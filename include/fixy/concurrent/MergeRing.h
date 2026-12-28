@@ -287,7 +287,8 @@ public:
         // The ring, with the brand of the leases of its type (LeaseBrand).
         using ring_ref = ::foundation::core::Ref<MergeRing, LeaseBrand<MergeRing>>;
 
-        ring_ref ring_;
+        // No code binds a lease to a second ring, so the member is const.
+        ring_ref const ring_;
         ::foundation::core::Option<lane_index> lane_{};
         // The position of the producer in its lane (the positions of
         // fixy/concurrent/SpscRing.h).
