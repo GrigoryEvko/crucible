@@ -438,6 +438,12 @@ core::Result<CommittedRange, Errno> Reservation::commit(ReservedRange const& ran
     return detail::PageSourceDoor::committed(range);
 }
 
+core::Result<CommittedRange, Errno> Reservation::commit_whole_() noexcept {
+    core::Result<CommittedRange, Errno> committed = commit(whole());
+    if (committed.is_ok()) access_ = ReserveAccess::read_write;
+    return committed;
+}
+
 // The kernel refuses MADV_DONTNEED with einval for a range that a lock holds
 // (VM_LOCKED, mm/madvise.c), and each map is locked after a call of
 // mlockall(MCL_FUTURE).  MADV_DONTNEED_LOCKED drops the frames of such a
@@ -827,11 +833,10 @@ core::Result<BookedSpan, Errno> book_span(BookingKey, core::Alloc, core::IO io, 
                                           RootSetRef const& roots, BookingFloor const& floor, SpanUnits units,
                                           Placement placement) noexcept {
     std::size_t const bytes = units.raw() * core::kHugePageBytes.raw();
-    CRUCIBLE_TRY(mapped, reserve(ByteCount{bytes}, ReserveAlignment::span_place));
-    ReservedRange const whole = mapped.whole();
+    CRUCIBLE_TRY(reservation, reserve(ByteCount{bytes}, ReserveAlignment::span_place));
+    ReservedRange const whole = reservation.whole();
     Placement const placed =
-        placement.kind() == PlacementKind::unknown ? Placement::unknown() : mapped.bind(whole, placement);
-    CRUCIBLE_TRY(reservation, commit_once(std::move(mapped)));
+        placement.kind() == PlacementKind::unknown ? Placement::unknown() : reservation.bind(whole, placement);
     CRUCIBLE_TRY(range, reservation.commit(whole));
     bool const is_huge_arm = booking_arm_of(reservation.page_size(), floor.fault()) == BookingArm::huge_units;
     core::View<std::uint8_t> const span = reservation.bytes_of(range);

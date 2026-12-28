@@ -33,8 +33,7 @@
 // each range, and it asks one time only.  A range past the bytes of one call goes
 // back too, and the set of the answer names each refused range and no other one.  One
 // range of each of some reservations goes back in one call too, and a range at the
-// place of another reservation ends the process.  After a commit of the whole range,
-// the commit of a part issues no call.
+// place of another reservation ends the process.
 //
 // The census of a test: a census that a test states names the huge units of
 // the test, and the door refuses a range of no whole units.
@@ -1052,36 +1051,11 @@ void test_decommit_all_goes_on_after_a_stop(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::pass(test, "a stop of the one call and a refused range leave no later range behind\n");
 }
 
-// A reservation of some pages that is committed whole, with each page written.
+// A reservation of some pages, with each page written.
 [[nodiscard]] os::Reservation written_reservation() noexcept {
-    ByteCount const bytes{8 * host_page_bytes()};
-    os::Reservation written =
-        os::commit_once(reserve_or_end(bytes, os::ReserveAlignment::page)).expect("the host commits some pages");
+    os::Reservation written = reserve_or_end(ByteCount{8 * host_page_bytes()}, os::ReserveAlignment::page);
     write_each_page(written.bytes_of(commit_whole(written)), kWritten);
     return written;
-}
-
-// The commit of a part of a reservation that was committed whole issues no call, also after a move of
-// the reservation.  In the child, an mprotect of the bytes of the part ends the process.
-void test_whole_commit_is_the_last_one(::fixy::TestRunnerCtx const& test) {
-    auto const body = [test]() noexcept {
-        ByteCount const part{3 * host_page_bytes()};
-        std::uint32_t const bytes = ::fixy::narrow<std::uint32_t>(part.raw()).expect("three pages fit a word");
-        os::Reservation reservation = written_reservation();
-        if (!::crucible::test::end_process_at({.call = ::crucible::test::FilteredSyscall::mprotect,
-                                               .argument = ::crucible::test::CallArgument::second,
-                                               .value = bytes})) {
-            return false;
-        }
-        os::Reservation moved{std::move(reservation)};
-        os::ReservedRange const asked = moved.range(start_at(2 * host_page_bytes()), part).expect("three later pages");
-        os::CommittedRange const committed = moved.commit(asked).expect("a commit with no call has no refusal");
-        CRUCIBLE_TEST_ASSERT(test, holds_each_page(moved.bytes_of(committed), kWritten));
-        return true;
-    };
-    CRUCIBLE_LET_ELSE(report, report_of_filtered_child(test, body), );
-    ::crucible::test::require_clean_exit(test, report);
-    ::fixy::check::pass(test, "a commit after the one of the whole range issues no call\n");
 }
 
 // One range of each of three reservations goes back in one call, and the pages beside the ranges keep
@@ -1769,7 +1743,6 @@ int main() {
     test_decommit_all_asks_again_after_a_lack_of_memory(test);
     test_decommit_all_asks_again_after_a_refused_range(test);
     test_decommit_all_goes_on_after_a_stop(test);
-    test_whole_commit_is_the_last_one(test);
     test_decommit_each_takes_one_call(test);
     test_decommit_each_refuses_a_foreign_range(test);
     test_admits_commit(test);

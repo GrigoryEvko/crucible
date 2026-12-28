@@ -11010,6 +11010,9 @@ fixy_neg_compile_test(neg_thread_run_beside_reads_through_a_const_borrow
 fixy_neg_compile_test(neg_thread_run_beside_reads_an_unsealed_list
   "static assertion failed: run_beside: the body captures .read_list. \\(field [_a-z]+, type const foundation::core::SegmentList<int>&\\)"
   "The caller runs at the same time as the body")
+fixy_neg_compile_test(neg_thread_run_beside_borrows_a_reservation
+  "static assertion failed: run_beside: the body captures .read_span. \\(field [_a-z]+, type const foundation::os::Reservation&\\)"
+  "The caller runs at the same time as the body")
 fixy_neg_compile_test(neg_thread_run_beside_holds_a_prefix
   "static assertion failed: run_beside: the body captures .held. \\(field [_a-z]+, type foundation::core::SegmentPrefix<const int>\\)"
   "its type is not SendableBeside")

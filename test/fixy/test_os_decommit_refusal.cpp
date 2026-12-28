@@ -4,7 +4,8 @@
 //     the refusal einval, and the range keeps its bytes.  After admit, the
 //     decommit gives MADV_DONTNEED, and the range reads zero.
 //   - The decommit of many ranges then names each of them as refused, and the one
-//     of a range of each of two reservations names only the one that refuses.
+//     of a range of each of two reservations names only the one that refuses.  A range
+//     whose reservation the caller does not lend again counts as refused.
 //   - The state lives in the one reservation: a second reservation decommits
 //     while the first refuses, and a move gives the state to the target.
 
@@ -113,6 +114,12 @@ void refused_reservation_is_in_the_set(TestRunnerCtx const& test) {
     os::DecommitRangeSet const refused = os::decommit_each(ranges, os::DecommitOwners{owners});
     CRUCIBLE_TEST_ASSERT(test, refused.size() == 1 && refused.test(::fixy::index<0>()));
     CRUCIBLE_TEST_ASSERT(test, first_byte(refusing, kept) == kMark && first_byte(other, given) == 0);
+    // Each range alone gets no reservation the second time, so each one counts as refused.
+    std::size_t asked = 0;
+    auto once = [&owners, &asked](std::size_t place, os::DecommitUse const& use) noexcept {
+        if (asked++ < 2) owners(place, use);
+    };
+    CRUCIBLE_TEST_ASSERT(test, os::decommit_each(ranges, os::DecommitOwners{once}).size() == 2 && asked == 4);
     pages::admit_decommits(test, refusing);
     pass(test, "  refused_reservation_is_in_the_set: PASSED\n");
 }

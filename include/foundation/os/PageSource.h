@@ -45,13 +45,10 @@
 //
 // Calls
 //   commit(range)          mprotect to read and write, and no call for a
-//                          reservation of reserve_read_write or of
-//                          commit_once.  The pages fault in at their first
+//                          reservation of reserve_read_write or for the one
+//                          of a span that the span source mapped, which it
+//                          commits whole.  The pages fault in at their first
 //                          touch, and each reads zero
-//   commit_once(reservation)
-//                          commit of the whole range.  The reservation comes
-//                          back with that fact, so no later commit of a part
-//                          issues a call
 //   part_of(range, start, bytes)
 //                          a part of a committed range, with no call
 //   decommit(range, kind)  MADV_DONTNEED or MADV_FREE, and
@@ -255,10 +252,11 @@ class RefusalTurn;
 
 namespace foundation::os {
 
-// The door of the span source of the allocator to the reservation of a booked
-// span, which the feed of a broker moves into a record of the source.  The
-// class has no definition here.  Its one definition is in
-// foundation/alloc/Spans.h, which the home row of utils/rule-table.txt names.
+// The door of the span source of the allocator to the reservation of a span.  The
+// feed of a broker moves the one of a booked span into a record of the source, and
+// the source commits the one of a fresh span whole.  The class has no definition
+// here.  Its one definition is in foundation/alloc/Spans.h, which the home row of
+// utils/rule-table.txt names.
 class BookedSpanDoor;
 
 }  // namespace foundation::os
@@ -304,7 +302,7 @@ enum class ReserveAccess : std::uint8_t {
     // The map gave no access.  A commit can have opened some parts since then, and the
     // reservation does not know which ones, so each commit asks the kernel.
     none,
-    // Each page has read and write access, as reserve_read_write and commit_once give.
+    // Each page has read and write access, as reserve_read_write and commit_whole_ give.
     read_write,
 };
 
@@ -499,7 +497,6 @@ namespace detail {
 // The one builder of a reservation over a map.  src/foundation/os/PageSource.cpp
 // defines it, so only the door makes a reservation.
 struct PageSourceDoor;
-struct WholeCommitDoor;
 
 }  // namespace detail
 
@@ -754,8 +751,8 @@ public:
     void bytes_of(CommittedRange const&) && = delete("a View of a temporary reservation points into an unmapped range");
 
     // Gives the range read and write access (the calls).  A reservation of
-    // reserve_read_write or of commit_once has that access already, so its
-    // commit issues no call.
+    // reserve_read_write has that access already, and so has the one of a span
+    // that the span source mapped, so its commit issues no call.
     [[nodiscard]] core::Result<CommittedRange, Errno> commit(ReservedRange const& range) noexcept;
 
     // The part of bytes at start of a committed range, which has the access of
@@ -877,7 +874,8 @@ public:
 
 private:
     friend struct detail::PageSourceDoor;
-    friend struct detail::WholeCommitDoor;
+    // The span source commits each span that it maps whole.
+    friend class BookedSpanDoor;
 
     // The reservation of a map with no edge.  The door writes an edge that stayed after it.
     Reservation(std::uint8_t* first, std::size_t bytes, std::size_t page_bytes, ReserveAlignment alignment,
@@ -899,6 +897,11 @@ private:
 
     // The end of a reservation that holds a range.
     void end_() noexcept;
+
+    // Gives the whole range read and write access, and keeps that fact, so each later commit issues
+    // no call.  The caller is the one user of the reservation in that time: no thread door takes a
+    // reference to a Reservation, which is not Shareable.  Complexity: one call.
+    [[nodiscard]] core::Result<CommittedRange, Errno> commit_whole_() noexcept;
 
     // A range of this reservation at offset of bytes.
     [[nodiscard]] ReservedRange range_at_(std::size_t offset, std::size_t bytes) const noexcept;
@@ -931,33 +934,15 @@ using DecommitOwners = core::CallRef<void(std::size_t, DecommitUse const&) noexc
 
 // The decommit_all for ranges of more than one reservation.  The door compares each range with
 // its own reservation, as each door of a reservation does.  It asks for each reservation one time
-// before the call, and one time more for a range that the call did not give back.
-// decommit_all is this door with one reservation.  Complexity: as decommit_all.
+// before the call, and one time more for a range that the call did not give back.  A range with
+// no reservation at that second time is in the set.  Each reservation of the list lives until the
+// door returns, because the door cannot see a map that came in the place of one.  decommit_all is
+// this door with one reservation.  Complexity: as decommit_all.
 [[nodiscard]] DecommitRangeSet decommit_each(DecommitRanges const& ranges, DecommitOwners const& owners) noexcept;
 
 inline DecommitRangeSet Reservation::decommit_all(DecommitRanges const& ranges) noexcept {
     auto owner = [this](std::size_t /*place*/, DecommitUse const& use) noexcept { use(*this); };
     return decommit_each(ranges, DecommitOwners{owner});
-}
-
-namespace detail {
-
-// The writer of the access of a reservation after its map.  Only commit_once calls it.
-struct WholeCommitDoor final {
-    static void note(Reservation& reservation) noexcept { reservation.access_ = ReserveAccess::read_write; }
-};
-
-}  // namespace detail
-
-// Gives the whole range read and write access, and gives the reservation back with that
-// fact, so each later commit issues no call.  The reservation comes by value, so no other
-// thread commits a part of it in that time.  A refusal of the kernel ends the reservation.
-// A range that the reservation made before stays one of it.  Complexity: one call.
-[[nodiscard]] inline core::Result<Reservation, Errno> commit_once(Reservation reservation) noexcept {
-    CRUCIBLE_TRY(committed, reservation.commit(reservation.whole()));
-    static_cast<void>(committed);
-    detail::WholeCommitDoor::note(reservation);
-    return reservation;
 }
 
 // Reserves bytes of address space at the alignment (the reservation).

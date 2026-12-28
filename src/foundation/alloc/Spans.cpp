@@ -53,8 +53,8 @@ void clear_old_bytes(core::detail::owner::UnwrittenSpanState const& held) noexce
     }
 }
 
-// The bytes of a span from the offset on, for a decommit.  Each span is committed whole
-// (commit_once of foundation/os/PageSource.h), so the commit of a part issues no call.
+// The bytes of a span from the offset on, for a decommit.  The source commits each span that it
+// maps whole (map_fresh_), so the commit of a part issues no call.
 [[nodiscard]] os::CommittedRange committed_part(os::Reservation& span, core::ByteCount offset,
                                                 core::ByteCount bytes) noexcept {
     os::ReservedRange const part =
@@ -446,19 +446,17 @@ core::Result<SpanBuilt, AllocError> SpanSource::map_fresh_(os::Placement const& 
         push_(free_records_, record);
         return core::err(AllocError::out_of_memory);
     }
-    os::Reservation mapped = std::move(reserved).expect("a reserve with no error");
-    os::ReservedRange const whole = mapped.whole();
+    os::Reservation reservation = std::move(reserved).expect("a reserve with no error");
+    os::ReservedRange const whole = reservation.whole();
     // A refused bind keeps the policy of the thread (the fallbacks of
     // foundation/os/PageSource.h).
     if (placement.kind() != os::PlacementKind::unknown) {
-        static_cast<void>(mapped.bind(whole, placement));
+        static_cast<void>(reservation.bind(whole, placement));
     }
-    core::Result<os::Reservation, os::Errno> committed = os::commit_once(std::move(mapped));
-    if (committed.is_err()) {
+    if (os::BookedSpanDoor::commit_whole_(reservation).is_err()) {
         push_(free_records_, record);
         return core::err(AllocError::out_of_memory);
     }
-    os::Reservation reservation = std::move(committed).expect("the test above found the committed span");
     // With no table, no release by an address could find the span, so the take
     // gives the mapping and the record back (the unit table).
     core::Result<core::Unit, AllocError> table = units_.reserve_();

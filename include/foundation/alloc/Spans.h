@@ -909,11 +909,18 @@ class SpanVoucher final : ::foundation::NoObject<SpanVoucher> {
 }  // namespace foundation::alloc
 
 // The one definition of the door of the span source to the reservation of a
-// booked span (foundation/os/PageSource.h).  Its member is private, and its
-// one friend is the span source, whose feed moves the reservation of an
-// admitted span into a record.  No object of the class exists.
+// span (foundation/os/PageSource.h).  Its members are private, and its one friend
+// is the span source.  The feed of the source moves the reservation of an admitted
+// span into a record, and a fresh map commits its span whole.  No object of the
+// class exists.
 class foundation::os::BookedSpanDoor final : ::foundation::NoObject<BookedSpanDoor> {
     friend class ::foundation::alloc::SpanSource;
+
+    // The commit of the whole range of a fresh span (commit_whole_ of Reservation).
+    [[nodiscard]] static ::foundation::core::Result<CommittedRange, Errno>
+    commit_whole_(Reservation& reservation) noexcept {
+        return reservation.commit_whole_();
+    }
 
     // The reservation of the span, which the span gives up.
     [[nodiscard]] static Reservation take_reservation_(BookedSpan&& span) noexcept {
@@ -1133,7 +1140,7 @@ private:
         auto held = records_.view().at(record);
         ::foundation::os::Reservation span =
             held->reservation_.take().expect("the record of a mapped span holds its reservation");
-        body(span);
+        ::foundation::linear::call_lent(body, span);
         held->reservation_.fill(static_cast<::foundation::os::Reservation&&>(span));
     }
     // The push of a give and of a refused unmap, with no count.

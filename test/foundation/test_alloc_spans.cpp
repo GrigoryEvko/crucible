@@ -28,6 +28,8 @@
 //     unmap, and only the address of its first byte does.  The first span
 //     reserves the unit table.  A take of a process with no room for the
 //     table gives the error span_table_refused, and it keeps no mapping.
+//   - A take whose commit the kernel refuses gives out_of_memory, and its record serves
+//     the next take.
 //   - A take whose mapping the kernel refuses gets the smallest free span that fits,
 //     of any class and any node.  When none fits, it unmaps as many free spans as its
 //     mapping needs, and no span when each unmap together would not make the room.
@@ -43,9 +45,12 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/Process.h>
 #include <fixy/os/ThreadTasks.h>
+#include <foundation/core/Report.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/heap/RawHeap.h>
+#include <foundation/os/Errno.h>
 #include <foundation/os/MemoryLevel.h>
 #include <foundation/os/PageSource.h>
 #include <foundation/os/Poison.h>
@@ -54,6 +59,7 @@
 #include <cstdint>
 #include <utility>
 
+#include "../filtered_call.h"
 #include "limited_child.h"
 #include "smaps_record.h"
 
@@ -421,6 +427,31 @@ static_assert(kRoomOfNoSpan < os::kSpanPlacePeriod);
     return taken.is_err_and([](alloc::AllocError error) noexcept { return error == alloc::AllocError::out_of_memory; });
 }
 
+// The kernel refuses the commit of each span of 16 MiB.  Each such take gives its record back, so the
+// next one uses the same record, and so does a take of a different size, which gets a span.
+void refused_commit_gives_an_error(TestRunnerCtx const& test) {
+    constexpr std::size_t kRefusedBytes = 16 * kMiB;
+    alloc::SpanSource source{fresh_registry()};
+    auto const body = [&test, &source]() noexcept {
+        if (!::crucible::test::filter_call({.call = ::crucible::test::FilteredSyscall::mprotect,
+                                            .argument = ::crucible::test::CallArgument::second,
+                                            .value = kRefusedBytes,
+                                            .error = core::some(os::Errno::enomem)})) {
+            core::report(core::Sink::Err, "[skipped] the host refuses a filter of the system calls of a child\n");
+            return;
+        }
+        for (std::size_t round = 0; round < 2; ++round)
+            CRUCIBLE_TEST_ASSERT(test, is_out_of_memory(source.take(request_of(kRefusedBytes))));
+        CRUCIBLE_TEST_ASSERT(test, source.counts().built_records == 1 && source.counts().fresh_maps == 0);
+        alloc::NodeSpan span = source.take(request_of(4 * kMiB)).expect("the kernel commits 4 MiB");
+        CRUCIBLE_TEST_ASSERT(test, reads_zero(span.view()) && source.counts().built_records == 1);
+    };
+    ::fixy::process::Child child = ::fixy::process::spawn_child(test, body).expect("the test starts a child");
+    ::crucible::test::require_clean_exit(
+        test, ::fixy::process::wait(std::move(child)).expect("the test waits for its child"));
+    pass(test, "  refused_commit_gives_an_error: PASSED\n");
+}
+
 // The stacks of node 0 hold a span of 8, of 32 and of 64 MiB, and the kernel refuses each mapping.
 // A take of 20 MiB for node 1 gets the span of 32 MiB, and a second one gets the span of 64 MiB.
 // Each reads zero, and it goes back to its own stack.
@@ -710,6 +741,7 @@ int main() {
     sizes_past_the_classes(test);
     address_names_its_record(test);
     refused_unit_table_gives_an_error(test);
+    refused_commit_gives_an_error(test);
     free_span_serves_before_a_refusal(test);
     small_free_spans_make_room(test);
     request_past_the_host_keeps_the_free_spans(test);
