@@ -225,20 +225,20 @@ def reduce_cases(expect: testing.Expect) -> None:
     )
     used = {**corrected, key(OPTED_OUT, NAMED): 1}
     status, printed, after = reduced(rows, {"default": corrected}, {"kept-bench-fuzz": used})
-    note = f"{counted.NOTE}quarantine: the region {NAMED} of test/ names the kind moved-use, and only the kept counts"
+    note = f"{runner.NOTE}quarantine: the region {NAMED} of test/ names the kind moved-use, and only the kept counts"
     expect(
         "a finding that stands only in the kept counts of bench-fuzz, which the round did not build, keeps its row and "
         f"its name with one line, and each other row falls: {after} {printed}",
         status == 0
         and f"test/ | opted-out | 1 | {NAMED} | -" in after
         and "test/b/ | raw-pointer-object | 1 | - | -" in after
-        and printed.count(counted.NOTE) == 1
+        and printed.count(runner.NOTE) == 1
         and f"{note} of kept-bench-fuzz give a finding of it" in printed,
     )
     status, printed, _ = reduced(rows, {"default": used, "tsan": corrected}, {"kept-bench-fuzz": used})
     expect(
         f"a name whose finding stands in a build of the round gives no line: {printed}",
-        status == 0 and counted.NOTE not in printed,
+        status == 0 and runner.NOTE not in printed,
     )
     renamed = rows.partition("test/b/")[0] + f"test/ | region | 1 | {SPENT} | -\n"
     plain = {key(REGION, SPENT): 1}

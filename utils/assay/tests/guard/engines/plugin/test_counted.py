@@ -20,6 +20,7 @@ from assay.core import registry as rule_registry
 from assay.core import report as check_report
 from assay.core import testing
 from assay.guard.engines.plugin import counted, detsafe_ledger, heavy_include, runner
+from assay.guard.engines.plugin.quarantine import directory_of
 from assay.loop.derive import header_costs
 from assay.readers import cmake, compdb, sections
 
@@ -547,6 +548,107 @@ def split_row_cases(expect: testing.Expect) -> None:
         )
 
 
+def by_folder(context: runner.PluginContext) -> list[check_report.Finding]:
+    """Return the findings of the rule heavy-include with the folder of each file as its path, as a rule with folder
+    rows gives them."""
+    return [dataclasses.replace(item, path=directory_of(item.path)) for item in heavy_include.findings(context)]
+
+
+def shared_folder_cases(expect: testing.Expect) -> None:
+    """Check the row of a folder with a unit that only the named targets of the vessel build read (the shared folders).
+
+    The default build reads test/plain.cpp, and the vessel targets read vessel/torch/fallback.cpp and
+    test/vessel_unit.cpp.  Both read the header vessel/torch/held.h.  The default build counts one finding in it, and
+    the vessel targets count two different ones, so a build of the whole vessel counts three.  No build of the reduce
+    reads the fixture test/vessel_neg/fixture.cpp.
+    """
+    with tempfile.TemporaryDirectory(prefix="counted-shared-") as work:
+        root = Path(work)
+        plain, fallback, header = "test/plain.cpp", "vessel/torch/fallback.cpp", "vessel/torch/held.h"
+        targeted, unread = (fallback, "test/vessel_unit.cpp"), "test/vessel_neg/fixture.cpp"
+        rows = (
+            "test/ | heavy-include | 5 | <chrono> | -\ntest/vessel_neg/ | heavy-include | 4 | <chrono> | -\n"
+            "vessel/torch/ | heavy-include | 5 | <chrono> | -\nvessel/torch/ | heavy-include | 2 | <regex> | -\n"
+        )
+        plant_tree(root, rows)
+        for name in (plain, header, *targeted, unread):
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text("#include <chrono>\n", encoding="utf-8")
+        builds = {name: root / f"build-{name}" for name in ("default", "vessel")}
+        listed = {"default": (plain,), "vessel": (plain, *targeted, unread)}
+        for name, build in builds.items():
+            build.mkdir()
+            compdb.plant(
+                build,
+                [
+                    {
+                        "directory": str(build),
+                        "file": str(root / unit),
+                        "command": f"c++ -c {unit}",
+                        "output": object_name(unit),
+                    }
+                    for unit in listed[name]
+                ],
+            )
+        plant_inputs(builds["vessel"], {"vessel": tuple(map(object_name, targeted))})
+        found = {
+            builds["default"]: [finding(plain, 1, KIND, "<chrono>"), finding(header, 1, KIND, "<chrono>")],
+            builds["vessel"]: [finding(header, 2, KIND, "<chrono>"), finding(header, 3, KIND, "<chrono>")],
+        }
+
+        def planted_context(context_root: Path, build: Path | None) -> runner.PluginContext:
+            """Return the planted census of a build."""
+            return context_of(context_root, found.get(build, []) if build is not None else [])
+
+        spec = dataclasses.replace(heavy_include.SPEC, context_of=planted_context, findings=by_folder)
+        rule = rule_ledger.rule_of(RULE)
+        request = runner.WriteRequest(
+            root,
+            builds["default"],
+            more_builds=(builds["vessel"],),
+            build_targets=((builds["vessel"], ("vessel",)),),
+            known_builds=tuple(builds.values()),
+        )
+
+        def reduced() -> tuple[int, str, dict[tuple[str, str], int]]:
+            """Run the reduce, and return its status, its text and the count of each row."""
+            status, text = testing.captured(lambda: counted.write(spec, rule, request))
+            counts = rule_ledger.read(rule, root).expected()
+            return status, text, {(key.path, key.entity): count for key, count in counts.items()}
+
+        status, text, after = reduced()
+        expect(
+            f"the row of a folder falls to the sum of a full build and of the named targets, which both read one header "
+            f"with different findings, and not to the largest count: {after} {text}",
+            status == 0 and after.get(("vessel/torch/", "<chrono>")) == 3,
+        )
+        expect(
+            f"the row of a folder with a unit that no build reads keeps its value: {after}",
+            after.get(("test/vessel_neg/", "<chrono>")) == 4,
+        )
+        expect(
+            f"an unread unit of a subfolder does not keep the row of a folder whose units are all read: {after}",
+            after.get(("test/", "<chrono>")) == 1,
+        )
+        expect(
+            f"a row that no configuration counts goes, and one line names it: {text}",
+            ("vessel/torch/", "<regex>") not in after
+            and text.count(runner.NOTE) == 1
+            and f"{runner.NOTE}heavy-include: the row of vessel/torch/ with heavy-include <regex> goes" in text,
+        )
+        status, text, again = reduced()
+        expect(
+            f"a second reduce changes no row and writes no line of a gone row: {again}",
+            status == 0 and again == after and runner.NOTE not in text,
+        )
+        found[builds["vessel"]] += [finding(header, line, KIND, "<chrono>") for line in (4, 5)]
+        status, text, risen = reduced()
+        expect(
+            f"a count of one build above the row of a shared folder is still an error: {status} {text}",
+            status == 1 and risen == after,
+        )
+
+
 def seal_cases(expect: testing.Expect) -> None:
     """Check the seal rows of the rule detsafe-ledger: a missing root, a ledger directory that a row does not seal."""
     with tempfile.TemporaryDirectory(prefix="counted-") as work:
@@ -597,6 +699,7 @@ def main(argv: list[str]) -> int:
             read_unit_cases,
             targeted_unit_cases,
             split_row_cases,
+            shared_folder_cases,
             seal_cases,
         ),
     )

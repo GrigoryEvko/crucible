@@ -348,7 +348,7 @@ sys.exit(1 if "fail" in statuses.values() or mode == "late" else 0)
 # and whether FILE is there to written.txt of each build, and with a build of the mode ghost it exits 1, as a refusal
 # of a row that the change writes and no build gives.  Each write with a build of the mode dead-name exits 1, as a
 # reduce that finds a name of a region with no finding.  Each write with a build of the mode kept-name prints one line
-# that starts with NOTE of assay.guard.engines.plugin.counted.  `write` of a rule of the cells, such as alloc-memory, copies the
+# that starts with NOTE of assay.guard.engines.plugin.runner.  `write` of a rule of the cells, such as alloc-memory, copies the
 # file alloc-memory.txt of its build to the ledger, and exits 1 for a file with the word fails.
 # A check with --counts-out DIR writes DIR/RULE.json.
 # The planted `loop test` writes the checked counts of its build, as guard_plugin does.  It and each `write` of door-unit

@@ -1008,7 +1008,7 @@ from assay.guard import counts_file
 from assay.guard.engines.buildsys import cell_budgets, reconfigure_noop
 from assay.guard.engines.buildsys.parse_builds import COUNTED_RULES
 from assay.guard.engines.buildsys.parse_builds import RULE as PARSE_RULE
-from assay.guard.engines.plugin.counted import NOTE as WRITE_NOTE
+from assay.guard.engines.plugin.runner import NOTE as WRITE_NOTE
 from assay.loop import (
     affected,
     balance,

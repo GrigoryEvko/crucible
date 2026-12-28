@@ -100,21 +100,32 @@ Checked counts
     of the rule gets its read.
 
 Unread units
-    A unit that a configured build of the presets of the tree lists, and
-    that no build of the target all in a reduce lists, is an unread unit
-    (unread_units()), such as a unit of vessel/torch that only the vessel
-    build compiles.  A row of a folder that holds an unread unit, and a row
-    of a header beside one, keep their value, as in a partial write
-    (kept_test()), so a reduce never lowers the counts of a build that it did
-    not read in full.  The row of a unit itself falls when a build of the
-    target all lists the unit, or when the named targets of a build hold each
-    compile of it (targeted_units()), because no different file adds to that
-    row.  The vessel build of the landing gate reads only its targets.  So a
-    round that builds the vessel lowers the row of a .cpp file of
-    vessel/torch.  The row of a header there, and the row of a folder with a
-    vessel unit, such as test/, can stay above its count.  The nightly full
-    vessel build judges such a row, and a person lowers it with a write from
-    that build.
+    A reduce reads a unit when a build of the target all lists the unit
+    (read_units()), or when the named targets of a build hold each compile of
+    it (targeted_units()).  Each other unit that a configured build of the
+    presets of the tree lists is an unread unit, such as a fixture of
+    test/vessel_neg, which no build of the landing gate runs.  A row of a
+    folder that holds an unread unit, and a row of a header beside one, keep
+    their value, as in a partial write (UnitReads.is_kept()).  So a reduce
+    never lowers the count of a unit that it did not read.  A folder row
+    counts only the files directly in its folder, so a unit of a subfolder
+    does not keep it.  The row of a unit that the reduce read falls, also
+    beside an unread unit, because no different file adds to that row.
+
+Shared folders
+    A folder is shared when it holds a unit that only the named targets of a
+    build read, such as vessel/torch and test (UnitReads.has_bound()).  No
+    build of the reduce then reads each unit of the folder, so the largest
+    count can be below the count of a build of the whole vessel.  An example
+    is a header with one finding through a unit of the default build, and with
+    two different ones through a unit of the vessel.  A build of the whole
+    vessel counts at most the sum of the two.  So the row of such a folder
+    falls to the sum of the largest count of the builds of the target all and
+    of the count of each build of named targets (reduced_counts()).  A row at
+    or below the sum keeps its value.  A row with a sum of zero goes, and the
+    write names it in a line of NOTE.  The row of a header in such a folder
+    keeps its value.  A round with no vessel build reads no unit that only the
+    vessel compiles, so each such row then keeps its value.
 
 Rules
     Each finding line has a rule of the engine plugin of utils/registry.txt.
@@ -217,6 +228,8 @@ SENTINEL_ARGUMENT = f"{PLUGIN_ARGUMENT}sentinel="
 REGION_RULE = "quarantine"
 # The targets whose objects a census reads when the call names none (targets).
 ALL_TARGETS = (build_census.ALL_TARGET,)
+# The start of a line of a write that the landing gate prints.
+NOTE = "guard write: note: "
 SKIPPED = meta_runner.SKIPPED
 # The policies of a rule whose counts a check writes into a counts file (the stored counts).
 COUNTED_POLICIES = (rule_registry.Policy.COUNT, rule_registry.Policy.ADMIT)
@@ -1129,17 +1142,13 @@ def targeted_units(request: WriteRequest) -> frozenset[str]:
     return frozenset(found)
 
 
-def unread_units(request: WriteRequest, listed: UnitsOfBuilds) -> frozenset[str]:
-    """Return each unit that a build lists and that no build of a write reads in full (the unread units).
+def outside_units(request: WriteRequest, listed: UnitsOfBuilds) -> frozenset[str]:
+    """Return each unit that a build lists and that no build of the target all of a write lists (the unread units).
 
-    A reduce reads in full the units of a build of the target all.  A unit of vessel/torch that only the vessel build
-    compiles gives findings that a reduce with no vessel build cannot see.  A build of named targets, such as the
-    vessel build of the landing gate, reads only some of its units.  Its count of a row can then be below the count of
-    the full build: a header of vessel/torch gives a finding through a test unit of the default build, and two units of
-    the vessel targets give two more findings.  So each unit that a build of named targets lists, and that no build of
-    the target all lists, is unread too.  The known builds are the configured builds of the presets of the tree
-    (WriteRequest.known_builds), so a source that no build compiles, such as a program of BPF, is no unread unit.
-    `listed` gives the units of each of these builds.  Complexity: linear in the units of each build.
+    The named targets of a build of the write can read such a unit, and each other one is unread.  The known builds are
+    the configured builds of the presets of the tree (WriteRequest.known_builds), so a source that no build compiles,
+    such as a program of BPF, is no such unit.  `listed` gives the units of each of these builds.  Complexity: linear
+    in the units of each build.
     """
     full = full_builds(request)
     unknown = [listed[build] for build in named_builds(request) if build not in full]
@@ -1151,19 +1160,40 @@ def named_builds(request: WriteRequest) -> tuple[Path, ...]:
     return tuple(dict.fromkeys((*request.known_builds, *request.builds)))
 
 
-def kept_test(request: WriteRequest) -> Callable[[str], bool] | None:
-    """Return the test of the path of a row that the write keeps as a partial write does, or None (the unread units).
+def folder_of(path: str) -> str:
+    """Return the folder of the path of a row, with no '/' at its end: the parent of a file, or the folder itself."""
+    return path.rsplit("/", 1)[0]
 
-    The test holds for a directory row, whose path ends in '/', that holds an unread unit, and for a file row whose
-    directory holds an unread unit.  A header beside an unread unit, such as vessel/torch/record_kernel.h, gives the
-    findings of that unit.  Such a row keeps its value, so a reduce that did not read a build in full never lowers its
-    rows.  The test does not hold for the row of a unit that a build of the target all lists (read_units()), or that
-    only the named targets of a build compile (targeted_units()), such as a unit of the vessel targets in the vessel
-    build of the landing gate.  That build read each finding of the unit, so the row falls, also beside an unread
-    unit: test/ holds units of the default build and three units that only the vessel build compiles.  The row of a
-    header beside such a unit, and the row of its folder, keep their value, because a unit that no build read can add
-    to their count.  A partial write keeps each row, so it needs no test.  Complexity: linear in the unread units for
-    each call of the test.
+
+@dataclass(frozen=True, slots=True)
+class UnitReads:
+    """What the builds of a reduce read.
+
+    `read` holds each unit that they read, `unread_folders` each folder with an unread unit (the unread units), and
+    `shared_folders` each folder with a unit that only the named targets of a build read (the shared folders).
+    """
+
+    read: frozenset[str]
+    unread_folders: frozenset[str]
+    shared_folders: frozenset[str]
+
+    def is_kept(self, path: str) -> bool:
+        """Tell if the write keeps the row of a path: a folder with an unread unit, or a header in such a folder or in a
+        shared one."""
+        folder = folder_of(path)
+        if path.endswith("/"):
+            return folder in self.unread_folders
+        return path not in self.read and (folder in self.unread_folders or folder in self.shared_folders)
+
+    def has_bound(self, path: str) -> bool:
+        """Tell if the row of a path falls to the bound of a shared folder."""
+        return path.endswith("/") and not self.is_kept(path) and folder_of(path) in self.shared_folders
+
+
+def unit_reads(request: WriteRequest) -> UnitReads | None:
+    """Return what the builds of a reduce read, or None when the builds of the target all list each unit.
+
+    A partial write keeps each row, so it gets None too.  Complexity: linear in the units of each build.
 
     Raises:
         BuildError: If the compile database of a build cannot be read
@@ -1171,21 +1201,61 @@ def kept_test(request: WriteRequest) -> Callable[[str], bool] | None:
     if request.is_partial or set(named_builds(request)) == set(full_builds(request)):
         return None
     listed = listed_units(named_builds(request), request.root)
-    unread = unread_units(request, listed)
-    if not unread:
+    outside = outside_units(request, listed)
+    if not outside:
         return None
-
-    directories = frozenset(unit.rsplit("/", 1)[0] for unit in unread)
     with compdb.kept_read():
-        read = read_units(request, listed) | targeted_units(request)
+        targeted = targeted_units(request)
+    return UnitReads(
+        read_units(request, listed) | targeted,
+        frozenset(map(folder_of, outside - targeted)),
+        frozenset(map(folder_of, outside & targeted)),
+    )
 
-    def is_kept(path: str) -> bool:
-        """Tell if the row of a path can count the findings of an unread unit."""
-        if path.endswith("/"):
-            return any(unit.startswith(path) for unit in unread)
-        return path not in read and path.rsplit("/", 1)[0] in directories
 
-    return is_kept
+def kept_test(request: WriteRequest) -> Callable[[str], bool] | None:
+    """Return the test of the path of a row that the write keeps as a partial write does, or None (the unread units).
+
+    Raises:
+        BuildError: If the compile database of a build cannot be read
+    """
+    reads = unit_reads(request)
+    return reads.is_kept if reads is not None else None
+
+
+def reduced_counts(
+    rule_id: str, request: WriteRequest, per_build: BuildCounts, rows: Mapping[rule_ledger.Key, int]
+) -> tuple[dict[rule_ledger.Key, int], Callable[[str], bool] | None]:
+    """Return the count that a write gives each key, and the test of the rows that it keeps (kept_test()).
+
+    The count is the largest one over the builds.  A row of a shared folder falls no lower than its bound: the largest
+    count of the builds of the target all plus the count of each build of named targets.  `rows` gives the count of
+    each row before the write.  No result is below the count of a build, so the write still refuses each count above
+    its row.  Each row of a shared folder that no build counts gets a line of NOTE, because the write takes it away.
+    Complexity: linear in the counts of the builds and in the rows.
+
+    Raises:
+        BuildError: If the compile database of a build cannot be read
+    """
+    counts = rule_ledger.largest_counts(per_build.counts)
+    reads = unit_reads(request)
+    if reads is None:
+        return counts, None
+    items = (*per_build.stored, *per_build.read)
+    whole = rule_ledger.largest_counts(item.counts for item in items if item.targets == ALL_TARGETS)
+    parts = [item.counts for item in items if item.targets != ALL_TARGETS]
+    for key, row in sorted(rows.items()):
+        if not reads.has_bound(key.path):
+            continue
+        bound = whole.get(key, 0) + sum(part.get(key, 0) for part in parts)
+        if bound > 0:
+            counts[key] = max(counts.get(key, 0), min(row, bound))
+        else:
+            check_report.write_line(
+                f"{NOTE}{rule_id}: the row of {key.path} with {rule_ledger.described(key)} goes, because no "
+                f"configuration counts a finding of it"
+            )
+    return counts, reads.is_kept
 
 
 def rule_counts(rule: rule_registry.Rule, context: PluginContext) -> Mapping[rule_ledger.Key, int]:
@@ -1253,12 +1323,8 @@ def write(rule: rule_registry.Rule, request: WriteRequest) -> int:
     named = frozenset(request.paths)
     try:
         ledger = rule_ledger.read(rule, request.root)
-        counts = {
-            key: count
-            for key, count in rule_ledger.largest_counts(per_build.counts).items()
-            if not named or key.path in named
-        }
-        is_kept = kept_test(request)
+        reduced, is_kept = reduced_counts(rule.id, request, per_build, ledger.expected())
+        counts = {key: count for key, count in reduced.items() if not named or key.path in named}
         written = rule_ledger.write_counts(
             rule,
             rule_ledger.rows_of_paths(ledger, named),

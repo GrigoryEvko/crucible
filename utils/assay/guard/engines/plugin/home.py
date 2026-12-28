@@ -464,14 +464,9 @@ def write(rule: rule_registry.Rule, request: runner.WriteRequest) -> int:
     if isinstance(per_build, int):
         return per_build
     try:
+        reduced, is_kept = runner.reduced_counts(rule.id, request, per_build, ledger.expected())
         written = rule_ledger.write_counts(
-            rule,
-            ledger,
-            rule_ledger.largest_counts(per_build.counts),
-            request.mode,
-            request.reason,
-            request.is_partial,
-            runner.kept_test(request),
+            rule, ledger, reduced, request.mode, request.reason, request.is_partial, is_kept
         )
     except (rule_ledger.LedgerError, runner.BuildError) as problem:
         check_report.write_line(f"guard write: the ledger of {rule.id} is not written: {problem}", is_error=True)
