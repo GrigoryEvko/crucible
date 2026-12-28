@@ -29,6 +29,11 @@ mpmath`, so it reads no mpmath of the Python of the user.
                                              from the list exp.wc of the pinned CORE-MATH and an own check
     python3 utils/tools/fp_tables.py log     the tables of Log.h, double
     python3 utils/tools/fp_tables.py logf    the tables of Log.h, float
+    python3 utils/tools/fp_tables.py erf     the tables and the error budgets of the correctly rounded
+                                             erf(double), and the exact scan of its tiny range
+    python3 utils/tools/fp_tables.py erf-scan
+                                             the self-test and the control of that scan, against the list
+                                             erf.wc of the pinned CORE-MATH
     python3 utils/tools/fp_tables.py erf-bounded-v1
                                              the tables of ErfBounded.h
     python3 utils/tools/fp_tables.py erff    the polynomial and the table of Erf.h, float
@@ -49,6 +54,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from fractions import Fraction
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -1317,6 +1323,729 @@ def print_logf() -> None:
 
 # ── erf ────────────────────────────────────────────────────────────
 
+# The fast path of erf(double): erf(x) = x Q(x^2) for 2^-61 <= |x| < ERF_NEAR_REACH, then ERF_ROWS rows of width
+# 1/16 from 1/16.  A row holds the minimax polynomial of degree ERF_ROW_DEGREE in t = |x| - c for the relative
+# error, with the coefficients of degree 0 to ERF_ROW_PAIRS - 1 in two doubles.
+ERF_NEAR_REACH = Fraction(1, 16)
+ERF_NEAR_DEGREE = 5
+ERF_NEAR_PAIRS = 2
+ERF_ROWS = 94
+ERF_ROW_WIDTH = Fraction(1, 16)
+ERF_ROW_DEGREE = 10
+ERF_ROW_PAIRS = 4
+# The slow path in fixed point: signed integers of ERF_LIMBS limbs of 64 bits with ERF_FRACTION_BITS bits after the
+# point.  ERF_SLOW_ROWS rows of width 1/8 from 1/8 hold erf(c) and D = (2/sqrt(pi)) e^(-c^2), and the series of
+# erf(x) / x serves |x| < 1/8.
+ERF_SLOW_ROWS = 47
+ERF_SLOW_WIDTH = Fraction(1, 8)
+ERF_LIMBS = 4
+ERF_FRACTION_BITS = 192
+# The relative error that the values of mpmath at PRECISION bits can have: erf, exp and the root of pi.
+ERF_MPMATH_ERROR = Fraction(1, 2**240)
+# The constant of the inequality of Cramer and Indritz: |H_n(x)| <= K 2^(n/2) sqrt(n!) e^(x^2/2), K = 1.086435.
+ERF_CRAMER = Fraction(109, 100)
+
+
+def fraction_of_mpf(value: Any) -> Fraction:
+    """Return the exact value of an mpmath number as a Fraction."""
+    sign, mantissa, exponent, _ = mp.mpf(value)._mpf_
+    magnitude = Fraction(mantissa) * Fraction(2) ** exponent
+    return -magnitude if sign else magnitude
+
+
+def hermite_values(center: Fraction, count: int) -> list[Fraction]:
+    """Return H_0(c) to H_(count-1)(c) of the physicists, from H_(n+1) = 2c H_n - 2n H_(n-1).  Exact."""
+    values = [Fraction(1), 2 * center]
+    while len(values) < count:
+        index = len(values) - 1
+        values.append(2 * center * values[index] - 2 * index * values[index - 1])
+    return values[:count]
+
+
+def isqrt_above(value: int) -> int:
+    """Return an integer at or above the square root of a non-negative integer."""
+    root = math.isqrt(value)
+    return root if root * root == value else root + 1
+
+
+def erf_derivative_bound(order: int) -> Fraction:
+    """Return a bound of |erf^(order)(x)| for each real x and order >= 1.
+
+    erf^(n)(x) = (2/sqrt(pi)) (-1)^(n-1) H_(n-1)(x) e^(-x^2), and the inequality of Cramer and Indritz with
+    e^(-x^2/2) <= 1 gives (2/sqrt(pi)) K 2^((n-1)/2) sqrt((n-1)!).  2/sqrt(pi) < 1.1284 and 2^(1/2) < 1.4143.
+    """
+    half_power = Fraction(14143, 10000) ** (order - 1)
+    return Fraction(11284, 10000) * ERF_CRAMER * half_power * isqrt_above(mp_factorial(order - 1))
+
+
+def erf_row_error(center: Fraction, half: Fraction, coefficients: Sequence[Fraction], terms: int = 30) -> Fraction:
+    """Return a bound of |erf(c + t) - p(t)| / erf(c + t) for each |t| <= half, with p of exact coefficients.
+
+    The Taylor sum of erf at c of `terms` terms is erf(c) + D sum_(k>=1) r_k t^k with D = (2/sqrt(pi)) e^(-c^2) and
+    r_k = (-1)^(k-1) H_(k-1)(c) / k! exact.  erf(c) and D come from mpmath with the relative error
+    ERF_MPMATH_ERROR.  The rest after `terms` terms is at most erf_derivative_bound(terms) half^terms / terms!.  The
+    bound of the polynomial part comes from sup_bound, and erf increases, so erf(c - half) bounds erf below.
+    Exact.  O(32 * terms^2).
+    """
+    value = fraction_of_mpf(mp.erf(mpf_of(center)))
+    scale = fraction_of_mpf(2 / mp.sqrt(mp.pi) * mp.exp(-(mpf_of(center) ** 2)))
+    hermite = hermite_values(center, terms)
+    taylor = [value] + [scale * (-1) ** (k - 1) * hermite[k - 1] / mp_factorial(k) for k in range(1, terms)]
+    difference = [taylor[k] - (coefficients[k] if k < len(coefficients) else 0) for k in range(terms)]
+    computed = ERF_MPMATH_ERROR * (abs(value) + sum(abs(item) * half**k for k, item in enumerate(taylor) if k))
+    rest = erf_derivative_bound(terms) * half**terms / mp_factorial(terms)
+    # Each piece divides its own bound by erf at its low end, so the bound is relative at each point.
+    pieces = 32
+    width = 2 * half / pieces
+    largest = Fraction(0)
+    for piece in range(pieces):
+        low = -half + width * piece
+        bound = sup_bound(difference, low, low + width, 1) + computed + rest
+        lower = fraction_of_mpf(mp.erf(mpf_of(center + low))) * (1 - ERF_MPMATH_ERROR)
+        largest = max(largest, bound / lower)
+    return largest
+
+
+def erf_near_error(reach: Fraction, coefficients: Sequence[Fraction], terms: int = 16) -> Fraction:
+    """Return a bound of |Q(z) - erf(x) / x| / (erf(x) / x) for each z = x^2 in [0, reach^2], with Q exact.
+
+    erf(x) / x = (2/sqrt(pi)) sum (-1)^n z^n / (n! (2n + 1)), an alternating series with terms that decrease for
+    z < 1, so its rest after `terms` terms is at most the next term, and the sum is at least (2/sqrt(pi)) (1 - z/3).
+    Exact.  O(32 * terms^2).
+    """
+    root = fraction_of_mpf(2 / mp.sqrt(mp.pi))
+    top = reach**2
+    series = [root * Fraction((-1) ** n, mp_factorial(n) * (2 * n + 1)) for n in range(terms)]
+    difference = [series[n] - (coefficients[n] if n < len(coefficients) else 0) for n in range(terms)]
+    computed = ERF_MPMATH_ERROR * sum(abs(item) * top**n for n, item in enumerate(series))
+    rest = root * top**terms / (mp_factorial(terms) * (2 * terms + 1))
+    lower = root * (1 - ERF_MPMATH_ERROR) * (1 - top / 3)
+    return (sup_bound(difference, Fraction(0), top, 32) + computed + rest) / lower
+
+
+# ── The scan of the tiny range of erf(double) ──────────────────────
+#
+# Below 2^-61, erf(x) = (2/sqrt(pi)) x (1 - x^2/3 + ...), and the term x^2/3 is below 2^-123.6 of the result.  So
+# the round of erf(x) is the round of alpha x with alpha = 2/sqrt(pi), moved by less than 2^-68.6 units in the last
+# place.  alpha x of a normal x = m 2^(e-52) has the significand alpha m: below 2^53 its last place is 1, from 2^53
+# it is 2.  A result below 2^-1021 has the last place 2^-1074, and x = n 2^-1074 with n below 2^52.  The distance
+# of each such value to a midpoint is the distance of a linear form modulo 1 to 1/2, and min_linear_mod gives its
+# least value over a range of integers exactly.
+
+ERF_SCAN_BITS = 256
+
+
+def min_linear_mod(count: int, modulus: int, step: int, start: int) -> int:
+    """Return min over 0 <= x < count of (step x + start) mod modulus.  Exact.  O(log modulus) levels.
+
+    A run of the sequence between two wraps has its least value at one end.  For a step of at most half the
+    modulus the run increases, and the first values of the runs are the sequence (start - k modulus) mod step.
+    For a larger step the run decreases, and the last values of the runs are (start + j modulus) mod (modulus -
+    step).  Each case gives the same problem with a modulus of at most half.
+    """
+    step %= modulus
+    start %= modulus
+    if step == 0 or count <= 1:
+        return start
+    if 2 * step <= modulus:
+        wraps = (step * (count - 1) + start) // modulus
+        if wraps == 0:
+            return start
+        down = (-modulus) % step
+        return min(start, min_linear_mod(wraps, step, down, start + down))
+    back = modulus - step
+    last = (step * (count - 1) + start) % modulus
+    runs = 0 if count * back - start <= 0 else (count * back - start + modulus - 1) // modulus
+    if runs == 0:
+        return last
+    return min(last, min_linear_mod(runs, back, modulus % back, start))
+
+
+def erf_scan_test() -> None:
+    """Compare min_linear_mod with a loop on 20000 cases of a fixed seed.
+
+    Raises:
+        SystemExit: If one case differs
+    """
+    state = 0x9E3779B97F4A7C15
+    for _ in range(20000):
+        values = []
+        for _ in range(4):
+            state = (state * 6364136223846793005 + 1442695040888963407) % 2**64
+            values.append(state >> 33)
+        modulus = 1 + values[0] % 500
+        step = values[1] % modulus
+        start = values[2] % modulus
+        count = 1 + values[3] % 300
+        expected = min((step * x + start) % modulus for x in range(count))
+        if min_linear_mod(count, modulus, step, start) != expected:
+            raise SystemExit(f"fp_tables: min_linear_mod({count}, {modulus}, {step}, {start}) is not {expected}")
+
+
+class ErfScan:
+    """The linear form alpha m of the scan, with alpha as a fraction of ERF_SCAN_BITS bits."""
+
+    def __init__(self) -> None:
+        """Round alpha to a multiple of 2^-ERF_SCAN_BITS: the error over 2^53 significands is below 2^-200."""
+        self.scale = 1 << ERF_SCAN_BITS
+        self.numerator = int(mp.nint(2 / mp.sqrt(mp.pi) * self.scale))
+        self.split = int(mp.ceil(mp.ldexp(1, 53) * mp.sqrt(mp.pi) / 2))
+
+    def distance(self, low: int, high: int, modulus: int, shift: int) -> Fraction:
+        """Return min over low <= m < high of the distance of (numerator m - shift) mod modulus to 0 or modulus."""
+        start = (self.numerator * low - shift) % modulus
+        below = min_linear_mod(high - low, modulus, self.numerator, start)
+        above = min_linear_mod(high - low, modulus, -self.numerator, -start - 1) + 1
+        return Fraction(min(below, above), modulus)
+
+    def normal_ranges(self) -> list[tuple[int, int, int, int]]:
+        """Return the significands of a normal result below and from the power 2^53 of alpha m, with their forms."""
+        return [(1 << 52, self.split, self.scale, self.scale // 2), (self.split, 1 << 53, 2 * self.scale, self.scale)]
+
+    def hits(self, span: tuple[int, int, int, int], threshold: Fraction, found: dict[int, Fraction]) -> None:
+        """Add each m of a span with a distance below threshold to found, by bisection."""
+        low, high, modulus, shift = span
+        best = self.distance(low, high, modulus, shift)
+        if best >= threshold:
+            return
+        if high - low == 1:
+            found[low] = best
+            return
+        middle = (low + high) // 2
+        self.hits((low, middle, modulus, shift), threshold, found)
+        self.hits((middle, high, modulus, shift), threshold, found)
+
+    def least(self, span: tuple[int, int, int, int]) -> tuple[int, Fraction]:
+        """Return the integer of a span with the least distance, and that distance."""
+        low, high, modulus, shift = span
+        best = self.distance(low, high, modulus, shift)
+        while high - low > 1:
+            middle = (low + high) // 2
+            if self.distance(low, middle, modulus, shift) == best:
+                high = middle
+            else:
+                low = middle
+        return low, best
+
+
+def erf_distance_in_ulp(value: Any) -> Any:
+    """Return the distance of a positive value to the nearest midpoint of two doubles, in its last places."""
+    exponent = max(int(mp.floor(mp.log(value, 2))), -1022)
+    scaled = value / mp.ldexp(1, exponent - 52)
+    return abs(scaled - mp.floor(scaled) - mp.mpf(1) / 2)
+
+
+def erf_list_path() -> Path:
+    """Return the list erf.wc of the pinned CORE-MATH.
+
+    Raises:
+        SystemExit: If the pinned CORE-MATH is not installed
+    """
+    found = subprocess.run(
+        [sys.executable, "-S", str(SETUP), "install", "--print-bin", "core-math"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    root = found.stdout.strip()
+    if found.returncode != 0 or not root:
+        raise SystemExit(
+            "fp_tables: the pinned core-math is not installed.  Run: python3 utils/bin/setup install core-math"
+        )
+    return Path(root) / "src" / "binary64" / "erf" / "erf.wc"
+
+
+def erf_list() -> list[float]:
+    """Return the positive finite inputs of erf.wc of the pinned CORE-MATH."""
+    inputs = []
+    for line in erf_list_path().read_text().splitlines():
+        text = line.split("#")[0].strip()
+        if not text:
+            continue
+        try:
+            value = float.fromhex(text.split()[0])
+        except ValueError:
+            continue
+        if 0.0 < value < math.inf:
+            inputs.append(value)
+    return inputs
+
+
+def erf_scan_control(scan: ErfScan) -> tuple[int, int, int]:
+    """Compare the scan on [2^-61, 2^-60) with the inputs of erf.wc in that binade, and return the counts.
+
+    The list holds each input with at least 43 identical bits after the round bit, so the inputs within 2^-44
+    units in the last place of a midpoint.  The scan finds each significand within 2^-44 + 2^-69 units of the
+    linear form.  The two sets must be the same, and each distance must agree within 2^-68 units, the bound of
+    the term x^2/3 in this binade.
+
+    Raises:
+        SystemExit: If the scan and the list differ
+    """
+    threshold = Fraction(1, 2**44)
+    found: dict[int, Fraction] = {}
+    for span in scan.normal_ranges():
+        scan.hits(span, threshold + Fraction(1, 2**69), found)
+    listed = {}
+    for value in erf_list():
+        if 2.0**-61 <= value < 2.0**-60:
+            listed[int(value * 2.0**113)] = erf_distance_in_ulp(mp.erf(mp.mpf(value)))
+    near = {m: distance for m, distance in listed.items() if distance < mp.ldexp(1, -44)}
+    missing = sorted(set(near) - set(found))
+    extra = sorted(m for m in set(found) - set(near) if found[m] < threshold - Fraction(1, 2**69))
+    worst = max((abs(mpf_of(found[m]) - near[m]) for m in set(near) & set(found)), default=mp.mpf(0))
+    if missing or extra or worst > mp.ldexp(1, -68):
+        raise SystemExit(
+            f"fp_tables: the scan of [2^-61, 2^-60) and erf.wc differ: {len(missing)} list inputs that the scan "
+            f"misses, {len(extra)} scan points that the list misses, largest difference 2^{log2_text(worst)} ulp"
+        )
+    return len(listed), len(near), len(found)
+
+
+def print_erf_scan() -> None:
+    """Run the self-test of min_linear_mod and the control of the scan against erf.wc, and print the result."""
+    erf_scan_test()
+    entries, near, found = erf_scan_control(ErfScan())
+    print("// min_linear_mod: 20000 cases of a fixed seed agree with a loop")
+    print(
+        f"// control on [2^-61, 2^-60): {entries} inputs of erf.wc, {near} within 2^-44 ulp of a midpoint, the same "
+        f"{found} points from the scan, each distance within 2^-68 ulp"
+    )
+
+
+# ── The slow path of erf(double) in fixed point ────────────────────
+#
+# A value is a signed integer of ERF_LIMBS limbs of 64 bits, in units of 2^-ERF_FRACTION_BITS.  A product with a
+# small integer, a negation and a shift left are exact.  A product with a double t = T 2^E rounds one time: the
+# exact product shifts right by -E with the floor.  A shift right rounds one time too.  Each of these rounds costs
+# less than one unit.  A division of a magnitude by a small integer k is its exact product with the reciprocal R_k
+# = floor((2^256 - 1) / k), shifted right by 256 with the floor.  2^256 / k - R_k is at most 1 and a magnitude is
+# below 2^255 units, so the product is below the quotient by at most 1/2 unit, and the division costs less than
+# ERF_DIVISION_ROUND.  The budgets below count the rounds in units, and they bound the magnitude of each value, so
+# that no value leaves the 64 bits before the point.
+
+ERF_SLOW_UNIT = Fraction(1, 2**ERF_FRACTION_BITS)
+ERF_RECIPROCAL_BITS = 64 * ERF_LIMBS
+ERF_DIVISION_ROUND = Fraction(3, 2)
+# The count of the points of a row for the estimate of its slow rate.
+ERF_RATE_SAMPLES = 256
+
+
+def wide_of(value: Any) -> int:
+    """Return the integer nearest value 2^ERF_FRACTION_BITS, for a value of mpmath."""
+    return int(mp.nint(mp.ldexp(value, ERF_FRACTION_BITS)))
+
+
+def limbs_text(number: int) -> str:
+    """Return a non-negative integer of ERF_LIMBS limbs as C++ text, the low limb first."""
+    words = [(number >> (64 * index)) & (2**64 - 1) for index in range(ERF_LIMBS)]
+    return "{" + ", ".join(hex_word(word) for word in words) + "}"
+
+
+def erf_slow_scale(index: int) -> int:
+    """Return D = (2/sqrt(pi)) e^(-c^2) of slow row `index` in fixed point, for c = index/8 + 1/16."""
+    return wide_of(2 / mp.sqrt(mp.pi) * mp.exp(-(mpf_of(Fraction(2 * index + 1, 16)) ** 2)))
+
+
+@cache
+def erf_slow_magnitudes(index: int) -> list[Fraction]:
+    """Return the bound D |H_k(c)| / k! (1/16)^k of |u_k| on slow row `index`, for each k below 140.  Exact."""
+    scale_most = Fraction(erf_slow_scale(index) + 1, 2**ERF_FRACTION_BITS)
+    hermite = hermite_values(Fraction(2 * index + 1, 16), 140)
+    return [scale_most * abs(hermite[k]) / mp_factorial(k) * (ERF_SLOW_WIDTH / 2) ** k for k in range(140)]
+
+
+def erf_slow_row_terms() -> int:
+    """Return the count of terms that the path runs on each slow row: the least one with a rest below 2^-212 on all."""
+    limit = Fraction(1, 2**214) / (ERF_SLOW_WIDTH / 2)
+    return max(
+        next(k for k in range(1, 130) if all(magnitude < limit for magnitude in erf_slow_magnitudes(index)[k:]))
+        for index in range(1, ERF_SLOW_ROWS + 1)
+    )
+
+
+def erf_slow_row(index: int, terms: int) -> tuple[int, int, Fraction]:
+    """Return erf(c) of slow row `index` in fixed point, the integer bits, and the error of the path with `terms` terms.
+
+    The row has c = index/8 + 1/16 and |t| <= 1/16.  The path computes u_0 = D, u_(k+1) = -2 t (c u_k + t
+    u_(k-1)) / (k + 1), with c u_k as (2 index + 1) u_k shifted right by 4, and the sum erf(c) + sum u_k t / (k + 1).
+    |u_k| is at most the bound of erf_slow_magnitudes.  The error E_k of u_k in units follows E_(k+1) = (2 (T (c E_k +
+    1 + T E_(k-1) + 1) + 1)) / (k + 1) + 3/2 with T = 1/16, and a term adds (T E_k + 1) / (k + 1) + 3/2, where 3/2 is
+    ERF_DIVISION_ROUND.  The error is relative to erf(c - 1/16).  Exact.  O(terms^2).
+    """
+    center = Fraction(2 * index + 1, 16)
+    reach = ERF_SLOW_WIDTH / 2
+    value = mp.erf(mpf_of(center))
+    value_wide = wide_of(value)
+    scale_most = Fraction(erf_slow_scale(index) + 1, 2**ERF_FRACTION_BITS)
+    magnitudes = erf_slow_magnitudes(index)
+    # Past 140 the bound of Cramer and Indritz with 2^(1/2) (1/16) / sqrt(141) below 1/2 gives a rest of at most
+    # twice the first term.
+    rest = sum((magnitudes[k] * reach / (k + 1) for k in range(terms, 140)), Fraction(0))
+    rest += 2 * scale_most * ERF_CRAMER * Fraction(14143, 10000) ** 140 * reach**141 / isqrt_above(mp_factorial(140))
+    errors = [Fraction(1, 2) + scale_most * ERF_MPMATH_ERROR / ERF_SLOW_UNIT]
+    previous = Fraction(0)
+    total = Fraction(1, 2) + fraction_of_mpf(value) * ERF_MPMATH_ERROR / ERF_SLOW_UNIT
+    for k in range(terms):
+        current = errors[k]
+        total += (reach * current + 1) / (k + 1) + ERF_DIVISION_ROUND
+        inner = center * current + 1 + reach * previous + 1
+        errors.append(2 * (reach * inner + 1) / (k + 1) + ERF_DIVISION_ROUND)
+        previous = current
+    largest = max(max(magnitudes[: terms + 1]) * (2 * index + 1), Fraction(2))
+    integer_bits = max(1, math.ceil(math.log2(largest))) + 1
+    lower = fraction_of_mpf(mp.erf(mpf_of(center - reach))) * (1 - ERF_MPMATH_ERROR)
+    return value_wide, integer_bits, (total * ERF_SLOW_UNIT + rest) / lower
+
+
+def erf_slow_near() -> tuple[int, int, Fraction]:
+    """Return 2/sqrt(pi) in fixed point, the count of terms of the series near 0, and its relative error.
+
+    For 2^-61 <= z < 1/8 the path computes q_0 = 2/sqrt(pi), q_n = q_(n-1) z z / n with two products by the double
+    z, the sum of (-1)^n q_n / (2n + 1), and the exact product of that sum with z.  So the result has the relative
+    error of the sum alone.  The error Q_n of q_n in units follows Q_n = (X^2 Q_(n-1) + X + 1) / n + 3/2 with X =
+    1/8, and a term adds Q_n / (2n + 1) + 3/2, where 3/2 is ERF_DIVISION_ROUND.  The sum is at least (2/sqrt(pi))
+    (1 - X^2/3).  Exact.
+    """
+    root = 2 / mp.sqrt(mp.pi)
+    root_wide = wide_of(root)
+    reach = Fraction(1, 8)
+    root_most = Fraction(root_wide + 1, 2**ERF_FRACTION_BITS)
+    terms = next(n for n in range(1, 80) if root_most * reach ** (2 * n) / mp_factorial(n) < Fraction(1, 2**214))
+    rest = root_most * reach ** (2 * terms) / mp_factorial(terms)
+    error = Fraction(1, 2) + root_most * ERF_MPMATH_ERROR / ERF_SLOW_UNIT
+    total = error
+    for n in range(1, terms):
+        error = (reach**2 * error + reach + 1) / n + ERF_DIVISION_ROUND
+        total += error / (2 * n + 1) + ERF_DIVISION_ROUND
+    lower = fraction_of_mpf(root) * (1 - ERF_MPMATH_ERROR) * (1 - reach**2 / 3)
+    return root_wide, terms, (total * ERF_SLOW_UNIT + rest) / lower
+
+
+def erf_slow_block() -> tuple[list[str], str]:
+    """Return the lines of the tables of the slow path in ErfTables.h, and the summary of their bounds."""
+    terms = erf_slow_row_terms()
+    rows = [erf_slow_row(index, terms) for index in range(1, ERF_SLOW_ROWS + 1)]
+    root_wide, near_terms, near_error = erf_slow_near()
+    # A slow row divides by k + 1 for each term k, and the series below 1/8 by n and 2n + 1 for n < near_terms.
+    divisors = max(terms, 2 * near_terms - 1)
+    lines = [
+        f"// The rows of the slow path: c = i/8 + 1/16 for i = 1 to {ERF_SLOW_ROWS}, erf(c) and (2/sqrt(pi)) e^(-c^2)",
+        f"// in units of 2^-{ERF_FRACTION_BITS}, the low limb first, with the bound of each row.",
+        f"inline constexpr ErfSlowRow kErfSlowRows[{ERF_SLOW_ROWS}] = {{",
+        *(
+            f"    {{{limbs_text(value_wide)}, {limbs_text(erf_slow_scale(index))}}},  // {index}: {bits} integer bits, "
+            f"relative error 2^{log2_of_fraction(error)}"
+            for index, (value_wide, bits, error) in enumerate(rows, 1)
+        ),
+        "};",
+        f"// 2/sqrt(pi) in units of 2^-{ERF_FRACTION_BITS} for the series of the slow path below 1/8.",
+        f"inline constexpr std::uint64_t kErfSlowRoot[{ERF_LIMBS}] = {limbs_text(root_wide)};",
+        "// The count of the terms of the series of a slow row and of the series below 1/8.",
+        f"inline constexpr int kErfSlowRowTerms = {terms};",
+        f"inline constexpr int kErfSlowNearTerms = {near_terms};",
+        f"// The reciprocals floor((2^{ERF_RECIPROCAL_BITS} - 1) / k) for k = 1 to {divisors}, in units of "
+        + f"2^-{ERF_RECIPROCAL_BITS}",
+        "// and the low limb first, for the divisions of the slow path by k.",
+        f"inline constexpr std::uint64_t kErfReciprocals[{divisors}][{ERF_LIMBS}] = {{",
+        *(f"    {limbs_text((2**ERF_RECIPROCAL_BITS - 1) // k)},  // {k}" for k in range(1, divisors + 1)),
+        "};",
+    ]
+    summary = (
+        f"// slow rows: {terms} terms and at most {max(bits for _, bits, _ in rows)} of the 64 integer bits, largest "
+        f"relative error 2^{log2_of_fraction(max(error for _, _, error in rows))}\n"
+        f"// slow near 0: {near_terms} terms, relative error 2^{log2_of_fraction(near_error)}"
+    )
+    return lines, summary
+
+
+def erf_near_budget(near: Sequence[float]) -> tuple[Fraction, Fraction]:
+    """Return the relative rounding error of erf_near_pair_ of Erf.h and the bound of |l / h|.  Exact.
+
+    The terms follow the operations of erf_near_pair_ for |x| < 1/16 with z = x^2 <= 2^-8.  The error of each
+    level is against the polynomial with the exact values of its doubles, and the pair z = square + square_low is
+    exact.  The last products scale with x, so the error is relative to x Q(z), and Q(z) >= Q0 - 0.4 z.
+    """
+    u = Fraction(1, 2**53)
+    reach = ERF_NEAR_REACH
+    top = reach**2
+    q0h, q0l, q1h, q1l, q2, q3, q4, q5 = (abs(Fraction(value)) for value in near)
+    square_most = top * (1 + u)
+    square_low = u * top
+    fourth_error = 2 * top * square_low + square_low**2 + u * square_most**2
+    fourth_most = square_most**2 * (1 + u)
+    lower_most = (q2 + square_most * q3) * (1 + u)
+    lower_error = square_low * q3 + u * (q2 + square_most * q3)
+    upper_most = (q4 + square_most * q5) * (1 + u)
+    upper_error = square_low * q5 + u * (q4 + square_most * q5)
+    rest_most = (lower_most + fourth_most * upper_most) * (1 + u)
+    rest_error = fourth_error * upper_most + top**2 * upper_error + lower_error + u * rest_most
+    first_most = square_most * rest_most
+    one_high_most = (q1h + first_most) * (1 + u)
+    one_low_error = (
+        u * square_low * rest_most
+        + u * (u * first_most + square_low * rest_most)
+        + u * (q1l + 2 * u * first_most)
+        + u * (u * one_high_most + q1l + 2 * u * first_most)
+    )
+    one_low_most = (u * one_high_most + q1l + 2 * u * first_most) * (1 + u) ** 2
+    error_one = top * rest_error + one_low_error
+    second_most = square_most * one_high_most
+    zero_high_most = (q0h + second_most) * (1 + u)
+    inner_most = square_most * one_low_most + square_low * one_high_most
+    zero_low_error = (
+        u * square_low * one_high_most
+        + u * inner_most
+        + u * (u * second_most + inner_most)
+        + u * (q0l + u * second_most + inner_most)
+        + u * (u * zero_high_most + q0l + u * second_most + inner_most)
+        + square_low * one_low_most
+    )
+    zero_low_most = (u * zero_high_most + q0l + u * second_most + inner_most) * (1 + u) ** 3
+    error_zero = top * error_one + zero_low_error
+    final_error = u * zero_low_most + u * (u * zero_high_most + zero_low_most)
+    lower_bound = q0h - q0l - Fraction(4, 10) * top
+    ratio = (u * zero_high_most + zero_low_most * (1 + u)) / (lower_bound * (1 - u) ** 2)
+    return (error_zero + final_error) / lower_bound, ratio
+
+
+def erf_row_budget(doubles: Sequence[float], center: Fraction) -> tuple[Fraction, Fraction, list[bool]]:
+    """Return the relative rounding error of erf_row_pair_ of Erf.h for one row, the bound of |l / h|, and the levels
+    of degree 3 to 0 where FastTwoSum is exact.  Exact.
+
+    The terms follow the operations of erf_row_pair_ for |t| <= 1/32, t exact.  The level of degree k gives the high
+    part of c_k + t h_(k+1) with t h as an exact pair and an exact sum, and a local low part l_k with two rounds r_k.
+    The value is h_0 + l_0 + t (l_1 + t (l_2 + t l_3)) less sum t^k r_k.  The levels of degree 2 and 3 add their two
+    low parts.  The levels of degree 1 and 0 keep the low part s_k of their FastTwoSum, the low part of c_k and the
+    low part p_k of t h apart.  The result takes RN(s_0 + RN(outer + middle)) with outer = RN(t s_1 + RN(t p_1)) and
+    middle = RN(RN(square l_2 + RN(cube l_3 + RN(t c_1 low + c_0 low))) + p_0).  So the error is T^4 times the error
+    of the tail, plus sum T^k r_k, plus the rounds of the joins and the rounds of square and cube.  FastTwoSum is
+    exact when |c_k| is at least the bound of |t h|.  The error is relative to erf(c - 1/32).
+    """
+    u = Fraction(1, 2**53)
+    reach = ERF_ROW_WIDTH / 2
+    terms = [abs(Fraction(value)) for value in doubles]
+    pairs = [(terms[2 * k], terms[2 * k + 1]) for k in range(ERF_ROW_PAIRS)]
+    c = terms[2 * ERF_ROW_PAIRS :]
+    square_most = reach**2 * (1 + u)
+    square_error = u * reach**2
+    fourth_most = square_most**2 * (1 + u)
+    fourth_error = 2 * reach**2 * square_error + square_error**2 + u * square_most**2
+    pair_most = [(c[2 * k] + reach * c[2 * k + 1]) * (1 + u) for k in range(3)]
+    pair_error = [u * (c[2 * k] + reach * c[2 * k + 1]) for k in range(3)]
+    low_most = (pair_most[0] + square_most * pair_most[1]) * (1 + u)
+    low_error = square_error * pair_most[1] + reach**2 * pair_error[1] + pair_error[0] + u * low_most
+    high_most = (pair_most[2] + square_most * c[6]) * (1 + u)
+    high_error = square_error * c[6] + pair_error[2] + u * high_most
+    tail_most = (low_most + fourth_most * high_most) * (1 + u)
+    tail_error = fourth_error * high_most + reach**4 * high_error + low_error + u * tail_most
+    error = reach**ERF_ROW_PAIRS * tail_error
+    inner_high = tail_most
+    fast: list[bool] = []
+    sum_lows: dict[int, Fraction] = {}
+    locals_most: dict[int, Fraction] = {}
+    products_low: dict[int, Fraction] = {}
+    for level in range(ERF_ROW_PAIRS - 1, -1, -1):
+        coefficient_high, coefficient_low = pairs[level]
+        product_most = reach * inner_high * (1 + u)
+        product_low = u * reach * inner_high
+        sum_high = (coefficient_high + product_most) * (1 + u)
+        sum_lows[level] = u * sum_high
+        fast.append(coefficient_high >= product_most)
+        inner_high = sum_high
+        # For degrees 2 and 3, RN(c_k low + t h low) and its add to the low part of the FastTwoSum.  For degrees 1
+        # and 0, the low part of c_k and the low part of t h stay apart.
+        if level <= 1:
+            locals_most[level] = coefficient_low
+            products_low[level] = product_low
+            continue
+        local_add = (coefficient_low + product_low) * (1 + u)
+        error += reach**level * u * (coefficient_low + product_low)
+        error += reach**level * u * (sum_lows[level] + local_add)
+        locals_most[level] = (sum_lows[level] + local_add) * (1 + u)
+    # cube = RN(square t), the coefficient lows RN(t c_1 low + c_0 low), deep = RN(cube l_3 + lows), middle =
+    # RN(RN(square l_2 + deep) + p_0), outer = RN(t s_1 + RN(t p_1)), then RN(s_0 + RN(outer + middle)).
+    cube_most = square_most * reach * (1 + u)
+    cube_error = reach**3 * ((1 + u) ** 2 - 1)
+    lows = (reach * locals_most[1] + locals_most[0]) * (1 + u)
+    error += u * (reach * locals_most[1] + locals_most[0])
+    deep = (cube_most * locals_most[3] + lows) * (1 + u)
+    error += cube_error * locals_most[3] + u * (cube_most * locals_most[3] + lows)
+    joined = (square_most * locals_most[2] + deep) * (1 + u)
+    error += square_error * locals_most[2] + u * (square_most * locals_most[2] + deep)
+    middle = (joined + products_low[0]) * (1 + u)
+    error += u * (joined + products_low[0])
+    scaled = reach * products_low[1] * (1 + u)
+    error += u * reach * products_low[1]
+    outer = (reach * sum_lows[1] + scaled) * (1 + u)
+    error += u * (reach * sum_lows[1] + scaled)
+    both = (outer + middle) * (1 + u)
+    error += u * (outer + middle)
+    final_low = (sum_lows[0] + both) * (1 + u)
+    error += u * (sum_lows[0] + both)
+    lower = fraction_of_mpf(mp.erf(mpf_of(center - reach))) * (1 - ERF_MPMATH_ERROR)
+    return error / lower, final_low / (lower * (1 - u) ** 2), fast
+
+
+def double_above(value: Fraction) -> float:
+    """Return the least double at or above a positive value.  Exact."""
+    candidate = float(value)
+    return candidate if Fraction(candidate) >= value else math.nextafter(candidate, math.inf)
+
+
+def erf_row_margin(center: Fraction, error: Fraction, ratio: Fraction) -> float:
+    """Return the margin of the rounding test of the row of c: the least double that holds the test.  Exact.
+
+    On the row, erf(z) <= erf(c + 1/32) = top, |hi + lo - erf(z)| <= error erf(z), and |lo| <= ratio |hi| with |hi| <=
+    top (1 + error) / (1 - ratio).  The test with a margin m gives the correct round when RN(lo + m) - lo and lo -
+    RN(lo - m) are at least error top, and each inner round costs at most u (|lo| + m).  So each m at or above (error
+    top + u ratio |hi|) / (1 - u) holds on the whole row.
+    """
+    u = Fraction(1, 2**53)
+    top = fraction_of_mpf(mp.erf(mpf_of(center + ERF_ROW_WIDTH / 2))) * (1 + ERF_MPMATH_ERROR)
+    high_most = top * (1 + error) / (1 - ratio)
+    return double_above((error * top + u * ratio * high_most) / (1 - u))
+
+
+def erf_row_slow_rate(center: Fraction, margin: float) -> float:
+    """Return an estimate of the rate of the slow path on the row of c, the mean of 2 margin / ulp(erf(z)).
+
+    The mean goes over ERF_RATE_SAMPLES points of the row.  It is an estimate for a person and no bound.
+    """
+    start = center - ERF_ROW_WIDTH / 2
+    step = ERF_ROW_WIDTH / (2 * ERF_RATE_SAMPLES)
+    points = (float(start + step * (2 * sample + 1)) for sample in range(ERF_RATE_SAMPLES))
+    return sum(2 * margin / math.ulp(math.erf(point)) for point in points) / ERF_RATE_SAMPLES
+
+
+def print_erf_rates(rates: Sequence[float]) -> None:
+    """Print the estimated rate of the slow path of each row, and their mean."""
+    print("// the slow rate of each row with its margin, an estimate:")
+    per_line = 8
+    for first in range(0, len(rates), per_line):
+        part = rates[first : first + per_line]
+        text = " ".join(f"2^{math.log2(rate):.1f}" for rate in part)
+        print(f"//   rows {first + 1} to {first + len(part)}: {text}")
+    largest = max(range(len(rates)), key=rates.__getitem__)
+    print(
+        f"// the slow rate of the rows: largest 2^{math.log2(rates[largest]):.2f} on row {largest + 1}, mean "
+        f"2^{math.log2(sum(rates) / len(rates)):.2f}"
+    )
+
+
+def split_pairs(values: Sequence[Any], pairs: int) -> tuple[list[float], list[Fraction]]:
+    """Return the doubles of a fit, the first `pairs` values in two doubles, and the exact values they hold."""
+    doubles: list[float] = []
+    exact: list[Fraction] = []
+    for index, value in enumerate(values):
+        high = round_double(value)
+        if index < pairs:
+            low = round_double(value - mp.mpf(high))
+            doubles += [high, low]
+            exact.append(Fraction(high) + Fraction(low))
+        else:
+            doubles.append(high)
+            exact.append(Fraction(high))
+    return doubles, exact
+
+
+def print_erf() -> None:
+    """Print the constants, the tables and the bounds of erf(double) of Erf.h, and the proof of the tiny range."""
+    root = 2 / mp.sqrt(mp.pi)
+    parts = [round_double(root)]
+    parts.append(round_double(root - mp.mpf(parts[0])))
+    parts.append(round_double(root - mp.mpf(parts[0]) - mp.mpf(parts[1])))
+    print(f"// 2/sqrt(pi) in three parts: {', '.join(hex_double(part) for part in parts)}")
+    print(f"// the rest: 2^{log2_text(abs(root - sum(mp.mpf(part) for part in parts)) / root)} relative")
+
+    def near_target(point: Any) -> Any:
+        return root if point == 0 else mp.erf(mp.sqrt(point)) / mp.sqrt(point)
+
+    def near_weight(point: Any) -> Any:
+        return 1 / near_target(point)
+
+    near_top = mpf_of(ERF_NEAR_REACH**2)
+    near = remez(near_target, near_weight, mp.mpf(0), near_top, ERF_NEAR_DEGREE)
+    near_doubles, near_exact = split_pairs(near, ERF_NEAR_PAIRS)
+    near_approximation = erf_near_error(ERF_NEAR_REACH, near_exact)
+    near_rounds, near_ratio = erf_near_budget(near_doubles)
+    eps_near = near_approximation + near_rounds
+    print(
+        f"// Q in x^2 below {ERF_NEAR_REACH}, Q0 and Q1 in two doubles: rigorous relative error "
+        f"2^{log2_of_fraction(near_approximation)}, rounds of erf_near_pair_ 2^{log2_of_fraction(near_rounds)}, "
+        f"eps_near 2^{log2_of_fraction(eps_near)}"
+    )
+    u = Fraction(1, 2**53)
+    for exponent in (-71, -70):
+        near_margin = Fraction(1, 2**-exponent)
+        needed = (eps_near * (1 + eps_near) * (1 + near_ratio) + u * (near_ratio + near_margin)) / (1 - u)
+        print(
+            f"// below {ERF_NEAR_REACH} the rounding test needs a margin of 2^{log2_of_fraction(needed)} |hi|: "
+            f"2^{exponent} holds: {near_margin >= needed}"
+        )
+    block = [
+        "// clang-format off",
+        "// 2/sqrt(pi) in three parts for the tiny path.",
+        f"inline constexpr double kErfAlpha[3] = {{{', '.join(hex_double(part) for part in parts)}}};",
+        "// Q(z) of the fast path below 1/16, z = x^2: Q0 and Q1 in two doubles, then Q2 to Q5.",
+        f"inline constexpr double kErfNearQ[8] = {{{', '.join(hex_double(item) for item in near_doubles)}}};",
+        f"// The rows of the fast path: c = i/16 + 1/32 for i = 1 to {ERF_ROWS}, the coefficients of degree 0 to 3 in",
+        "// two doubles, then those of degree 4 to 10, then the margin of the rounding test of the row.",
+        f"inline constexpr ErfRow kErfRows[{ERF_ROWS}] = {{",
+    ]
+    half = ERF_ROW_WIDTH / 2
+    worst = Fraction(0)
+    worst_row = 0
+    rates: list[float] = []
+    fast_levels = [True] * ERF_ROW_PAIRS
+    for index in range(1, ERF_ROWS + 1):
+        center = ERF_ROW_WIDTH * index + half
+        center_value = mpf_of(center)
+
+        def target(point: Any, center_value: Any = center_value) -> Any:
+            return mp.erf(center_value + point)
+
+        def weight(point: Any, center_value: Any = center_value) -> Any:
+            return 1 / mp.erf(center_value + point)
+
+        fit = remez(target, weight, -mpf_of(half), mpf_of(half), ERF_ROW_DEGREE)
+        doubles, exact = split_pairs(fit, ERF_ROW_PAIRS)
+        rounds, ratio, fast = erf_row_budget(doubles, center)
+        error = erf_row_error(center, half, exact) + rounds
+        fast_levels = [held and now for held, now in zip(fast_levels, fast, strict=True)]
+        if error > worst:
+            worst, worst_row = error, index
+        margin = erf_row_margin(center, error, ratio)
+        rates.append(erf_row_slow_rate(center, margin))
+        block.append(f"    {{{{{', '.join(hex_double(item) for item in doubles)}}}, {hex_double(margin)}}},")
+    block.append("};")
+    print(
+        f"// eps_row, the largest rigorous relative error of a row with the rounds of erf_row_pair_: "
+        f"2^{log2_of_fraction(worst)} on row {worst_row}"
+    )
+    exact_levels = [ERF_ROW_PAIRS - 1 - position for position, held in enumerate(fast_levels) if held]
+    print(f"// FastTwoSum is exact on each row at the levels of degree {', '.join(map(str, exact_levels))}")
+    print_erf_rates(rates)
+    slow_lines, slow_summary = erf_slow_block()
+    block += [*slow_lines, "// clang-format on"]
+    print(slow_summary)
+    scan = ErfScan()
+    erf_scan_test()
+    entries, close, found = erf_scan_control(scan)
+    print(f"// scan control on [2^-61, 2^-60): {entries} inputs of erf.wc, {close} within 2^-44 ulp, {found} found")
+    for span, name in zip(scan.normal_ranges(), ("alpha m < 2^53", "alpha m >= 2^53"), strict=True):
+        position, distance = scan.least(span)
+        print(
+            f"// scan, normal results with {name}: least distance 2^{log2_of_fraction(distance)} ulp at "
+            f"m = {position:#x}"
+        )
+    position, distance = scan.least((1, 1 << 52, scan.scale, scan.scale // 2))
+    print(f"// scan, results below 2^-1021: least distance 2^{log2_of_fraction(distance)} ulp at n = {position}")
+    double_one = mp.findroot(lambda point: mp.erfc(point) - mp.ldexp(1, -54), mp.mpf("5.92"))
+    print(f"// erf rounds to 1 from x = {hex_double(first_at_or_above(double_one, 52))}")
+    print("\n".join(block))
+
+
 ERF_BOUNDED_INTERVALS = 44
 ERF_BOUNDED_DEGREE = 11
 
@@ -1666,6 +2395,8 @@ SUBCOMMANDS: dict[str, Callable[[], None]] = {
     "exp-coverage": print_exp_coverage,
     "log": print_log,
     "logf": print_logf,
+    "erf": print_erf,
+    "erf-scan": print_erf_scan,
     "erf-bounded-v1": print_erf_bounded_v1,
     "erff": print_erff,
 }

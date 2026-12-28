@@ -10772,6 +10772,32 @@ fixy_test(test_fp_exp_double)
 # log and through the slow path again.
 fixy_test(test_fp_log_double)
 
+# fp_tables_erf_scan checks the exact scan of utils/tools/fp_tables.py for the
+# input of the tiny range of erf(double) that is closest to a midpoint of two
+# doubles.  Its self-test compares min_linear_mod with a loop.  Its control
+# finds the same inputs in [2^-61, 2^-60) as the list erf.wc of the pinned
+# CORE-MATH.  The test needs the pinned mpmath and core-math, and a build
+# without them has no such test.
+set(_fp_tables_has_pins ON)
+foreach(_fp_tables_pin mpmath core-math)
+  execute_process(
+    COMMAND "${CRUCIBLE_PYTHON3}" -S "${CMAKE_SOURCE_DIR}/utils/bin/setup" install --print-bin ${_fp_tables_pin}
+    RESULT_VARIABLE _fp_tables_pin_status
+    OUTPUT_QUIET
+    ERROR_QUIET)
+  if(NOT _fp_tables_pin_status EQUAL 0)
+    set(_fp_tables_has_pins OFF)
+  endif()
+endforeach()
+if(_fp_tables_has_pins)
+  crucible_script_test(NAME fp_tables_erf_scan
+    COMMAND "${CRUCIBLE_PYTHON3}" -I "${CMAKE_SOURCE_DIR}/utils/tools/fp_tables.py" erf-scan)
+  set_tests_properties(fp_tables_erf_scan PROPERTIES LABELS "fixy")
+else()
+  message(STATUS "fp_tables_erf_scan: the test needs the pinned mpmath and core-math.  Install them with: python3 "
+                 "${CMAKE_SOURCE_DIR}/utils/bin/setup install mpmath core-math")
+endif()
+
 # test_fp_erf_float_exhaustive runs erf of float of fixy/fp on each of the
 # 2^32 floats, in 4 parts, against the pinned digests of CORE-MATH and the
 # round of erf(double).  The float form has no run-time rounding test, so this
