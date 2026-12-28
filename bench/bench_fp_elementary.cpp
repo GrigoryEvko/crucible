@@ -21,12 +21,13 @@
 // the core in one ns, from a chain of dependent adds of one cycle each.  The
 // TSC counts at 2.2466 GHz on luks-a, and the core can boost above that.
 //
-// Before the rows, the bench checks that the float results and the exp(double)
-// results of fixy/fp have the bits of CORE-MATH on each input of the rows: the
-// two are correctly rounded, so they agree.
+// Before the rows, the bench checks that each result of fixy/fp has the bits
+// of CORE-MATH on each input of the rows: the two are correctly rounded, so
+// they agree.
 
 #include <fixy/Core.h>
 #include <fixy/fp/Erf.h>
+#include <fixy/fp/ErfBounded.h>
 #include <fixy/fp/Exp.h>
 #include <fixy/fp/Log.h>
 #include <foundation/Quarantine.h>
@@ -55,7 +56,8 @@ constexpr std::size_t kRowWallMs = 1000;
 // The floor of each row in cycles of the core: the floor of the faster of two
 // codes of the function, fixy/fp and CORE-MATH.  Each code floor counts the
 // hot path in the assembly of the function out of line, on the path of the
-// inputs of the rows: the table path of log, and the interval path of erf.
+// inputs of the rows: the table path of log, the row path of erf(double) and
+// the interval path of erf(float).
 // fixy/fp compiles with the flags of this bench, -O3 -march=native, and
 // CORE-MATH with the flags of core_math_reference, -O2 -march=native.  The
 // core is the Zen 4c core of luks-a (EPYC 9754), with the model of the AMD
@@ -72,7 +74,8 @@ constexpr std::size_t kRowWallMs = 1000;
 //   fixy exp float      5    1    1    2   29   4.83, the dispatch
 //   fixy log double     6    4   10    1   50   8.33, the dispatch
 //   fixy log float      6    1    1    3   35   5.83, the dispatch
-//   fixy erf double    11    2    4    2   33   6.5, the fma pipes
+//   fixy erf double    15    9   24    1   80   13.33, the dispatch
+//   erf_bounded_v1     11    2    4    2   33   6.5, the fma pipes
 //   fixy erf float      8    4    1    4   32   6.0, the fma pipes
 //   cr_expf             6    2    1    3   30   5.0, the dispatch
 //   cr_logf             5    1    1    3   34   5.67, the dispatch
@@ -97,18 +100,20 @@ constexpr std::size_t kRowWallMs = 1000;
 // be above its floor.  The guide 58455 of Zen 5 gives the same loads but 2
 // cycles for an add, so these floors are for the Zen 4c core only.  The
 // chain x + 0 * y of the row adds a multiply and an add, 6 cycles:
-//   fixy exp double 40 + 6 = 46  fixy log double 37 + 6 = 43   fixy erf double 72 + 6 = 78
+//   fixy exp double 40 + 6 = 46  fixy log double 37 + 6 = 43   fixy erf double 68 + 6 = 74
 //   fixy exp float  29 + 6 = 35   fixy log float  30 + 6 = 36   fixy erf float  33 + 6 = 39
 //   cr_expf         28 + 6 = 34   cr_logf         26 + 6 = 32   cr_erff         33 + 6 = 39
-// The Horner chain of fixy erf double holds 11 dependent fma.  fixy erf float
-// and cr_erff take an Estrin form of degree 7.  After the table, fixy log
-// float takes a polynomial of degree 5 in r, and cr_logf one of degree 3.  The
-// rounding test of cr_logf admits an absolute error of about 2^-32, so more
-// inputs take its second path.  Each floor is a floor of the codes that it
-// counts, not a floor of the function.  The floors do not count glibc, SLEEF
-// and the double code of CORE-MATH, but each row prints its "to floor"
-// against the floor of its function.  So a row of such a reference can be
-// below 1.0 of the floor.
+//   erf_bounded_v1  72 + 6 = 78, with a Horner chain of 11 dependent fma
+// On a row, fixy erf double takes an Estrin form for the terms of degree 4 to
+// 10, then four levels of an exact product and a FastTwoSum, then its
+// rounding test.  fixy erf float and cr_erff take an Estrin form of degree 7.
+// After the table, fixy log float takes a polynomial of degree 5 in r, and
+// cr_logf one of degree 3.  The rounding test of cr_logf admits an absolute
+// error of about 2^-32, so more inputs take its second path.  Each floor is a
+// floor of the codes that it counts, not a floor of the function.  The floors
+// do not count glibc, SLEEF and the double code of CORE-MATH, but each row
+// prints its "to floor" against the floor of its function.  So a row of such
+// a reference can be below 1.0 of the floor.
 struct Floor {
     double throughput = 0.0;
     double latency = 0.0;
@@ -121,11 +126,14 @@ struct Floor {
         case Function::Log:
             return is_double ? Floor{50.0 / 6.0, 43.0} : Floor{34.0 / 6.0, 32.0};
         case Function::Erf:
-            return is_double ? Floor{13.0 / 2.0, 78.0} : Floor{6.0, 39.0};
+            return is_double ? Floor{80.0 / 6.0, 74.0} : Floor{6.0, 39.0};
         default:
             ::fixy::unreachable();
     }
 }
+
+// The floor of the code of erf_bounded_v1, on its path of the intervals.
+constexpr Floor kErfBoundedFloor{13.0 / 2.0, 78.0};
 
 [[nodiscard]] ::fixy::TextView name_of(Function function) noexcept {
     switch (function) {
@@ -189,6 +197,13 @@ struct FixyKernel {
         } else {
             return ::fixy::fp::erf(value);
         }
+    }
+};
+
+// The bounded recipe of erf of double.
+struct ErfBoundedKernel {
+    [[nodiscard, gnu::always_inline]] double operator()(double value) const noexcept {
+        return ::fixy::fp::erf_bounded_v1(value);
     }
 };
 
@@ -258,9 +273,10 @@ struct Pair {
     Cycles latency{};
 };
 
-// The reports of the two floor rows of each type, and of the two rows of four
-// implementations for three functions of two types.
-using RowReports = ::fixy::FixedList<bench::Report, 52>;
+// The reports of the two floor rows of each type, of the two rows of four
+// implementations for three functions of two types, and of the two rows of the
+// bounded recipe of erf.
+using RowReports = ::fixy::FixedList<bench::Report, 54>;
 
 // The names in a report of a pair: the implementation, the function and the
 // type.
@@ -349,6 +365,19 @@ void run_function(RowReports& reports, View<Value const> inputs, Value zero) {
 #endif
 }
 
+// The rows of a bounded recipe of a double function, with the floor of its own
+// code.  Its bits are not those of a reference, so the rows give no ratio to one.
+template <class Kernel>
+void run_bounded(RowReports& reports, ::fixy::TextView recipe, Floor floor, View<double const> inputs, double zero) {
+    Pair const bounded = measure_pair(
+        reports, PairName{.implementation = "fixy/fp", .function = recipe, .type = kTypeName<double>},
+        [inputs] { return rows::xor_of_results(Kernel{}, inputs); },
+        [inputs, zero] { return rows::chain_of_results(Kernel{}, inputs, zero); });
+    bench::print("{} double, {} inputs\n", recipe, kInputs);
+    print_row("fixy/fp    throughput", bounded.throughput, floor.throughput, 0.0);
+    print_row("fixy/fp    latency   ", bounded.latency, floor.latency, 0.0);
+}
+
 // The floor rows of one type: the loops of the two forms with the identity.
 template <class Value>
 void run_floor(RowReports& reports, View<Value const> inputs, Value zero) {
@@ -363,15 +392,17 @@ void run_floor(RowReports& reports, View<Value const> inputs, Value zero) {
 }
 
 #if defined(CRUCIBLE_BENCH_CORE_MATH)
-// The correctly rounded results of fixy/fp, each float function and exp and
-// log of double, have the bits of CORE-MATH on each input.
+// The correctly rounded results of fixy/fp, each function of each type, have
+// the bits of CORE-MATH on each input.
 void check_the_correct_rounds(View<double const> exp_doubles, View<double const> log_doubles,
-                              View<float const> exp_inputs, View<float const> log_inputs,
-                              View<float const> erf_inputs) noexcept {
+                              View<double const> erf_doubles, View<float const> exp_inputs,
+                              View<float const> log_inputs, View<float const> erf_inputs) noexcept {
     bool const is_same = rows::xor_of_results(FixyKernel<Function::Exp>{}, exp_doubles)
                           == rows::core_math::xor_of(Function::Exp, exp_doubles)
                       && rows::xor_of_results(FixyKernel<Function::Log>{}, log_doubles)
                              == rows::core_math::xor_of(Function::Log, log_doubles)
+                      && rows::xor_of_results(FixyKernel<Function::Erf>{}, erf_doubles)
+                             == rows::core_math::xor_of(Function::Erf, erf_doubles)
                       && rows::xor_of_results(FixyKernel<Function::Exp>{}, exp_inputs)
                              == rows::core_math::xor_of(Function::Exp, exp_inputs)
                       && rows::xor_of_results(FixyKernel<Function::Log>{}, log_inputs)
@@ -393,8 +424,8 @@ int main() {
     HeapArray<float> const log_floats = draw_floats(Function::Log);
     HeapArray<float> const erf_floats = draw_floats(Function::Erf);
 #if defined(CRUCIBLE_BENCH_CORE_MATH)
-    check_the_correct_rounds(exp_doubles.view(), log_doubles.view(), exp_floats.view(), log_floats.view(),
-                             erf_floats.view());
+    check_the_correct_rounds(exp_doubles.view(), log_doubles.view(), erf_doubles.view(), exp_floats.view(),
+                             log_floats.view(), erf_floats.view());
 #endif
     bench::print("=== {} cycles of the core in one ns at the start (the TSC counts 2.2466 GHz)\n",
                  ::fixy::Fixed<3>{measure_cycles_per_ns()});
@@ -406,6 +437,7 @@ int main() {
     run_function<double, Function::Exp>(reports, exp_doubles.view(), zero);
     run_function<double, Function::Log>(reports, log_doubles.view(), zero);
     run_function<double, Function::Erf>(reports, erf_doubles.view(), zero);
+    run_bounded<ErfBoundedKernel>(reports, "erf_bounded_v1", kErfBoundedFloor, erf_doubles.view(), zero);
     run_function<float, Function::Exp>(reports, exp_floats.view(), zero_float);
     run_function<float, Function::Log>(reports, log_floats.view(), zero_float);
     run_function<float, Function::Erf>(reports, erf_floats.view(), zero_float);
