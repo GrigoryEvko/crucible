@@ -141,9 +141,9 @@ struct TailCheck {
 
 // Runs body with a rig and a pipeline, and checks after a flush and the stop that each
 // region holds its tails, that at least least_regions came, and that the log holds no
-// tail that the pipeline read.
+// tail that the pipeline read.  Gives the count of the ops of the last region.
 template <class Body>
-void check_stream(uint64_t least_regions, Body const& body) {
+[[nodiscard]] uint64_t check_stream(uint64_t least_regions, Body const& body) {
     TailCheck check{};
     const BackgroundThread::RegionReadyCall on_ready =
         BackgroundThread::RegionReadyCall::bind<&TailCheck::on_region_ready>(check);
@@ -161,6 +161,7 @@ void check_stream(uint64_t least_regions, Body const& body) {
     CRUCIBLE_TEST_ASSERT(kTest, check.regions.load_acquire() >= least_regions && "the pipeline published no region");
     CRUCIBLE_TEST_ASSERT(kTest, check.wrong_regions.load_acquire() == 0
                                     && "a region held a tail on the wrong op, or other scalars");
+    return check.ops_of_last.load_acquire();
 }
 
 // Periods of some lengths, with a tail at each op, at some ops, at the last op alone
@@ -168,12 +169,14 @@ void check_stream(uint64_t least_regions, Body const& body) {
 void test_tails_pair_with_their_ops() {
     for (const uint64_t period : ::fixy::FixedArray<uint64_t, 4>{4, 7, 257, 700}) {
         for (const uint64_t step : ::fixy::FixedArray<uint64_t, 4>{1, 3, period, period + 1}) {
-            check_stream(1, [period, step](crucible::test::TraceRig& rig, BackgroundThread const&) noexcept {
-                for (uint64_t op = 0; op < 24 * period; ++op) {
-                    const uint64_t place = op % period;
-                    CRUCIBLE_TEST_ASSERT(kTest, record_op(rig, place, place % step == step - 1));
-                }
-            });
+            const uint64_t ops =
+                check_stream(1, [period, step](crucible::test::TraceRig& rig, BackgroundThread const&) noexcept {
+                    for (uint64_t op = 0; op < 24 * period; ++op) {
+                        const uint64_t place = op % period;
+                        CRUCIBLE_TEST_ASSERT(kTest, record_op(rig, place, place % step == step - 1));
+                    }
+                });
+            CRUCIBLE_TEST_ASSERT(kTest, ops % period == 0 && "a region holds a part of an iteration");
         }
     }
     ::fixy::check::pass(kTest, "  test_tails_pair_with_their_ops:     PASSED\n");
@@ -200,13 +203,15 @@ void record_forward(crucible::test::TraceRig& rig, BackgroundThread const& bt, u
 
 // The ops between two forwards are part of no region, and their tails go with them.
 void test_a_skipped_tail_goes_to_no_op() {
-    check_stream(8, [](crucible::test::TraceRig& rig, BackgroundThread const& bt) noexcept {
+    constexpr uint64_t kOps = 300;
+    const uint64_t ops = check_stream(8, [](crucible::test::TraceRig& rig, BackgroundThread const& bt) noexcept {
         for (uint64_t forward = 0; forward < 10; ++forward) {
-            record_forward(rig, bt, 300, 2);
+            record_forward(rig, bt, kOps, 2);
             for (uint64_t op = 0; op < 5 + forward; ++op)
                 CRUCIBLE_TEST_ASSERT(kTest, record_op(rig, 5000 + op, op % 3 != 1));
         }
     });
+    CRUCIBLE_TEST_ASSERT(kTest, ops == kOps && "a region is not one forward");
     ::fixy::check::pass(kTest, "  test_a_skipped_tail_goes_to_no_op:  PASSED\n");
 }
 
@@ -214,7 +219,7 @@ void test_a_skipped_tail_goes_to_no_op() {
 // Each round ends inside an iteration, and its flush publishes its regions before the
 // request makes them stale.
 void test_a_restart_drops_the_held_tails() {
-    check_stream(3, [](crucible::test::TraceRig& rig, BackgroundThread const& bt) noexcept {
+    const uint64_t ops = check_stream(3, [](crucible::test::TraceRig& rig, BackgroundThread const& bt) noexcept {
         for (uint64_t round = 0; round < 3; ++round) {
             if (round != 0) {
                 CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
@@ -225,6 +230,7 @@ void test_a_restart_drops_the_held_tails() {
                 CRUCIBLE_TEST_ASSERT(kTest, record_op(rig, 100 * round + op % 40, op % 40 % 3 == 1));
         }
     });
+    CRUCIBLE_TEST_ASSERT(kTest, ops % 40 == 0 && "a region holds a part of an iteration");
     ::fixy::check::pass(kTest, "  test_a_restart_drops_the_held_tails: PASSED\n");
 }
 
@@ -233,10 +239,11 @@ void test_a_restart_drops_the_held_tails() {
 // two equal forwards give a region of each op.
 void test_a_forward_can_have_more_tails_than_the_ring() {
     constexpr uint64_t kOps = crucible::MetaLog::TAIL_CAPACITY + 4096;
-    check_stream(1, [](crucible::test::TraceRig& rig, BackgroundThread const& bt) noexcept {
+    const uint64_t ops = check_stream(1, [](crucible::test::TraceRig& rig, BackgroundThread const& bt) noexcept {
         for (uint64_t forward = 0; forward < 2; ++forward)
             record_forward(rig, bt, kOps, 1);
     });
+    CRUCIBLE_TEST_ASSERT(kTest, ops == kOps && "the region misses an op of the forward");
     ::fixy::check::pass(kTest, "  test_a_forward_can_have_more_tails: PASSED\n");
 }
 
