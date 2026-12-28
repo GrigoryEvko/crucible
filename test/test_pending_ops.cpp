@@ -138,7 +138,8 @@ void check_a_cut(Stream stream, std::uint64_t dropped, std::uint64_t taken, std:
     for (std::uint64_t label = 0; label < count; ++label) {
         std::uint64_t const chunks = ops.chunk_count();
         push_op(ops, stream, label);
-        CRUCIBLE_TEST_ASSERT(kTest, ops.chunk_count() <= chunks + 3);
+        // An op with no tail touches only the queue of the ops.
+        CRUCIBLE_TEST_ASSERT(kTest, ops.chunk_count() <= chunks + (stream.has_tail_at(label) ? 3 : 1));
     }
     CRUCIBLE_TEST_ASSERT(kTest, counts_of(ops) == count_tails(stream, 0, count));
     ops.drop_oldest(dropped);
@@ -150,7 +151,8 @@ void check_a_cut(Stream stream, std::uint64_t dropped, std::uint64_t taken, std:
     CRUCIBLE_TEST_ASSERT(kTest, cut.size() == taken && ops.size() == kept);
     CRUCIBLE_TEST_ASSERT(kTest, counts_of(cut) == count_tails(stream, dropped, edge));
     CRUCIBLE_TEST_ASSERT(kTest, counts_of(ops) == count_tails(stream, edge, count));
-    CRUCIBLE_TEST_ASSERT(kTest, cut.chunk_count() + ops.chunk_count() <= chunks + 3);
+    // A cut that takes no tail divides a chunk of the ops alone.
+    CRUCIBLE_TEST_ASSERT(kTest, cut.chunk_count() + ops.chunk_count() <= chunks + (cut.tail_count() == 0 ? 1 : 3));
     if (kept != 0) CRUCIBLE_TEST_ASSERT(kTest, ops.record_start(0) == records_at(edge).record_start());
     if (taken != 0) CRUCIBLE_TEST_ASSERT(kTest, cut.record_start(taken - 1) == records_at(edge - 1).record_start());
 
@@ -219,6 +221,38 @@ void test_a_drop_takes_the_tails_of_its_ops() {
     ::fixy::check::pass(kTest, "  test_a_drop_takes_the_tails_of_its_ops: PASSED\n");
 }
 
+// A tail can have no scalar: the record path takes such a tail, and the op then has a
+// tail of no scalar.  Here each tail of a cut is empty, and the scalars of earlier ops
+// moved the queue of the scalars past its start.  The counts pass one run of the gather.
+void test_a_cut_can_hold_only_empty_tails() {
+    constexpr std::uint64_t kEarlier = 300;
+    constexpr Stream kEach{.step = 1};
+    for (std::uint64_t const empties : ::fixy::FixedArray<std::uint64_t, 6>{1, 3, 256, 257, 600, 1500}) {
+        for (std::uint64_t const dropped : ::fixy::FixedArray<std::uint64_t, 4>{0, 1, 256, 300}) {
+            if (dropped > empties) continue;
+            PendingOps ops{};
+            for (std::uint64_t label = 0; label < kEarlier; ++label)
+                push_op(ops, kEach, label);
+            ops.drop_oldest(kEarlier);
+            for (std::uint64_t op = 0; op < empties; ++op)
+                ops.push_tailed(kAlloc, {}, crucible::HeldRecords{}, {}, {}, {}, ScalarTail{});
+            for (std::uint64_t label = kEarlier; label < 2 * kEarlier; ++label)
+                push_op(ops, kEach, label);
+
+            PendingOps cut = ops.take_oldest(kAlloc, empties);
+            cut.drop_oldest(dropped);
+            std::uint64_t const left = empties - dropped;
+            CRUCIBLE_TEST_ASSERT(kTest, counts_of(cut) == (TailCounts{.tails = left, .scalars = 0}));
+            crucible::GatheredOps const gathered = cut.gather(kAlloc);
+            CRUCIBLE_TEST_ASSERT(kTest, gathered.ops.size() == left && gathered.tails.size() == left);
+            for (ScalarTail const& tail : gathered.tails.view().column(::fixy::index<0>()))
+                CRUCIBLE_TEST_ASSERT(kTest, tail == ScalarTail{});
+            CRUCIBLE_TEST_ASSERT(kTest, holds_labels_from(ops.gather(kAlloc), kEach, kEarlier));
+        }
+    }
+    ::fixy::check::pass(kTest, "  test_a_cut_can_hold_only_empty_tails: PASSED\n");
+}
+
 // The empty ops hold no chunk, a drop past the size drops each op, and a clear gives
 // each chunk back.  Ops with no tail take no chunk for tails.
 void test_empty_ops_hold_no_chunk() {
@@ -268,8 +302,9 @@ void test_a_wrong_position_ends_the_process() {
 int main() {
     test_a_cut_gathers_its_ops_in_order();
     test_a_drop_takes_the_tails_of_its_ops();
+    test_a_cut_can_hold_only_empty_tails();
     test_empty_ops_hold_no_chunk();
     test_a_wrong_position_ends_the_process();
-    ::fixy::check::pass(kTest, "test_pending_ops: 4 groups, all passed\n");
+    ::fixy::check::pass(kTest, "test_pending_ops: 5 groups, all passed\n");
     return 0;
 }

@@ -408,9 +408,13 @@ private:
     }
 
     // The position of the first scalar of the tails from position on, which is a
-    // held tail or the end of the tails.  O(1).
+    // held tail or the end of the tails.  A cut whose tails are all empty takes no
+    // scalar, so its queue of the scalars is a new one that ends at 0 (the front of a
+    // queue of foundation/core/ChunkQueue.h).  The rows of its tails still hold the
+    // position of the earlier queue, and the smaller one of the two is the end.  O(1).
     [[nodiscard]] uint64_t scalar_position_(uint64_t position) const noexcept {
-        return position == tails_.end() ? scalars_.end() : tails_.read<0>(position);
+        if (position == tails_.end()) return scalars_.end();
+        return ::fixy::min(tails_.read<0>(position), scalars_.end());
     }
 
     // The tail at a position that the queue holds.  O(the scalars of the tail).
@@ -1525,9 +1529,9 @@ private:
         // no work item when the iteration is empty.  The op of a boundary makes at
         // most two chunks in each of the three queues of the held ops: the chunk
         // that its push opens, and the chunk of the rows that stay
-        // (PendingOps::take_oldest).  So its cost does not grow with the count of
-        // the tails, and it grows with the count of the ops by the move of one
-        // pointer for each chunk.
+        // (PendingOps::take_oldest).  It reads no row of the iteration.  Its cost
+        // grows by the move of one pointer for each chunk: 256 ops, 256 tails or 256
+        // scalars of the tails.
         [[nodiscard]] ::fixy::Option<::fixy::Box<BgBuildWork>>
         prepare_iteration_build_work(DetectStage const& stage, ::foundation::effects::Alloc alloc,
                                      StreamPoint reset_point, uint32_t ops_past);
@@ -1977,8 +1981,8 @@ public:
     // Asks the drain stage after an op that a full tail ring refused, when the trace
     // ring holds no op.  The detect stage holds the ops before the gap, and their records
     // stay in the metadata log until the stage reads the gap (IterationDetector::note_gap).
-    // With no op in the trace ring, no batch brings the gap there.  The ask costs one futex
-    // wake when the drain stage parks.
+    // With no op in the trace ring, no later batch brings the gap there.  The ask costs one
+    // futex wake when the drain stage parks.
     void ask_drain_at_gap() const noexcept { ask_drain_(); }
 
     [[nodiscard]] StreamPoint requested_reset() const noexcept { return reset_.requested(); }
