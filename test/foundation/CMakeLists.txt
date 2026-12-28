@@ -8540,6 +8540,11 @@ foundation_neg_compile_test(neg_core_copy_store_class_from_bool
 foundation_neg_compile_test(neg_core_with_mut_named_owner
   "use of deleted function .void foundation::core::with_mut\\(Owner&&, Body&&\\) .with Owner = .*HeapArray<int>&"
   "with_mut takes the owner into its frame and gives it back: pass std::move\\(owner\\)")
+# A RefMut states that it refers to one object as its one writer, so a move
+# through it is a move of that object.
+foundation_neg_compile_test(neg_core_ref_mut_object_read_after_its_move
+  "neg_core_ref_mut_object_read_after_its_move\\.cpp:[0-9]+:[0-9]+: error: this use reads \\*items"
+  "after a move of \\*items")
 foundation_neg_compile_test(neg_core_ref_mut_copied
   "use of deleted function .foundation::core::RefMut<T, Brand>::RefMut\\(const foundation::core::RefMut<T, Brand>&\\)"
   "a RefMut is the one writer of its object: a copy would be a second writer")

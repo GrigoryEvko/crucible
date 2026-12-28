@@ -388,7 +388,8 @@ concept UniqueTarget = std::is_object_v<T> && !std::is_array_v<T> && !std::is_co
 // address (the head of this header).
 template <class T, ::foundation::brand::IsBrand Brand>
     requires UniqueTarget<T>
-class [[nodiscard]] RefMut final {
+class [[nodiscard]][[= ::foundation::transfer::refers_unique{^^T}]][[= ::foundation::transfer::names_one_object{}]]
+    RefMut final {
     static_assert(!::foundation::linear::is_loan_key_class(^^T),
                   "a RefMut of a LoanKey would keep a borrow of the key past the frame that lent it: borrow the key "
                   "with LoanKey<B>& for the call");
