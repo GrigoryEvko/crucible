@@ -60,6 +60,9 @@ void expect_agreement(Queue const& queue, Oracle const& oracle) {
     for (std::uint64_t position = oracle.first; position < oracle.end; ++position) {
         Row const row = oracle.rows.at(Oracle::place(position));
         CRUCIBLE_TEST_ASSERT(kTest, queue.holds(position));
+        // A hint for a held row changes no value.
+        queue.prefetch_row<0, ::foundation::core::PrefetchAccess::read>(position);
+        queue.prefetch_row<1, ::foundation::core::PrefetchAccess::write>(position);
         CRUCIBLE_TEST_ASSERT(kTest, queue.read<0>(position) == row.wide && queue.read<1>(position) == row.narrow);
         if (position == oracle.first || position % kRows == 0) ++chunks;
     }
@@ -280,6 +283,10 @@ void test_a_row_that_is_not_held_ends_the_process() {
     };
     expect_end([](Queue& queue) noexcept { static_cast<void>(queue.read<0>(8)); }, "holds(position)");
     expect_end([](Queue& queue) noexcept { static_cast<void>(queue.read<0>(20)); }, "holds(position)");
+    expect_end([](Queue& queue) noexcept { queue.prefetch_row<0, ::foundation::core::PrefetchAccess::read>(8); },
+               "holds(position)");
+    expect_end([](Queue& queue) noexcept { queue.prefetch_row<1, ::foundation::core::PrefetchAccess::write>(20); },
+               "holds(position)");
     expect_end([](Queue& queue) noexcept { queue.write<1>(20, 1); }, "holds(position)");
     expect_end([](Queue& queue) noexcept { queue.write<1>(~std::uint64_t{0}, 1); }, "holds(position)");
     expect_end([](Queue& queue) noexcept { queue.drop_before(21); }, "position <= end_");

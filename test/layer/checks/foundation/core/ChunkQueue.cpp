@@ -70,6 +70,11 @@ static_assert(!TakesFront<Queue&&, ::foundation::effects::Alloc>);
 static_assert(NamesChunkColumn<0, int, int> && NamesChunkColumn<1, int, int> && !NamesChunkColumn<2, int, int>);
 static_assert(std::is_same_v<decltype(static_cast<Queue const*>(nullptr)->read<1>(std::uint64_t{0})), std::uint32_t>);
 
+// A hint reads the queue alone, and it names a column of the queue.
+template <class Target, std::size_t I>
+concept HintsRow = requires(Target& queue) { queue.template prefetch_row<I, PrefetchAccess::read>(std::uint64_t{0}); };
+static_assert(HintsRow<Queue const, 0> && HintsRow<Queue const, 1> && !HintsRow<Queue const, 2>);
+
 // The test of two rows reads two elements of the column with no throw.
 inline constexpr auto is_equal_pair = [](std::uint32_t left, std::uint32_t right) noexcept { return left == right; };
 inline constexpr auto throws_at_pair = [](std::uint32_t left, std::uint32_t right) { return left == right; };

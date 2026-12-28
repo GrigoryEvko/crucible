@@ -23,6 +23,8 @@
 //   append_chunk(alloc) puts N rows of default values after the newest one.
 //                       The end of the queue is at the edge of a chunk
 //   read<I>(position)   the copy of column I of a held row
+//   prefetch_row<I, Access>(position)
+//                       asks the cache for the line of column I of a held row
 //   do_rows_match<I>(left, right, count, is_match)
 //                       true when is_match accepts column I of each pair of rows
 //                       of two runs of count held rows
@@ -345,6 +347,22 @@ public:
                     return chunk->at(index<I>()).at(place);
                 },
                 [] noexcept -> element_type<I> { report_no_chunk_(); });
+        });
+    }
+
+    // Asks the cache for the line of column I of the row at a position that the
+    // queue holds, for a walk that knows its next rows some steps ahead.  The hint
+    // changes no value.  Complexity: O(1), with a read of the directory.
+    template <std::size_t I, PrefetchAccess Access>
+        requires NamesChunkColumn<I, Ts...>
+    CRUCIBLE_INLINE void prefetch_row(std::uint64_t position) const noexcept {
+        CRUCIBLE_PRE(holds(position));
+        chunks_.with_masked(position / N, [place = place_of_(position)](HeldChunk const& held) noexcept {
+            held.match(
+                [place](Box<Chunk> const& chunk) noexcept {
+                    ::foundation::core::prefetch<Access, 3>(chunk->at(index<I>()).at(place));
+                },
+                [] noexcept { report_no_chunk_(); });
         });
     }
 
