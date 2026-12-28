@@ -257,7 +257,8 @@ concept FrameFunction =
 //   (the door of the base).
 class [[nodiscard]][[= ::foundation::transfer::refers{}]][[= calls_erased{}]] ErasedCall final {
 public:
-    // The empty call, of a task that has no work yet.
+    // The empty call, of a task that has no work yet.  A call of it ends the process
+    // with its reason.
     constexpr ErasedCall() noexcept = default;
 
     template <auto Run, class Frame>
@@ -272,11 +273,13 @@ public:
     of(Frame&&) = delete("a call of a temporary frame dangles at the end of the full expression.  Give of a "
                          "frame that a name holds");
 
-    // False for the empty call.
-    [[nodiscard]] constexpr bool holds_call() const noexcept { return thunk_ != nullptr; }
+    // False for the empty call.  Each shared library has a thunk of its own for the
+    // empty call, so an empty call from another library reads as true here.  A call of
+    // it ends the process all the same.
+    [[nodiscard]] constexpr bool holds_call() const noexcept { return thunk_ != &refuse_empty_; }
 
-    // Calls the function with its frame.  The call holds one.  It reads its two words
-    // before the function begins, so the function can end the object that holds it.
+    // Calls the function with its frame.  It reads its two words before the function
+    // begins, so the function can end the object that holds it.
     CRUCIBLE_INLINE void operator()() const noexcept { thunk_(frame_); }
 
 private:
@@ -289,8 +292,14 @@ private:
         Run(detail::restore_erased_<Frame>(frame));
     }
 
+    // The thunk of the empty call.  It stands in the place of a function, so a call
+    // needs no test.
+    [[noreturn]] CRUCIBLE_COLD static void refuse_empty_(ErasedAddress /*frame*/) noexcept {
+        fatal("a call of an ErasedCall that holds no function");
+    }
+
     ErasedAddress frame_{};
-    Thunk thunk_ = nullptr;
+    Thunk thunk_ = &refuse_empty_;
 };
 
 template <class Signature>

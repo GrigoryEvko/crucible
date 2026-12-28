@@ -2,11 +2,16 @@
 // function and a member function, the result of each form, and an argument
 // of a type that cannot move.  A test of ErasedAddress pins the one form of
 // static storage that the rule view-escape admits: a const erased address
-// with a constant initializer that names an object of static storage.
+// with a constant initializer that names an object of static storage.  The
+// tests of ErasedCall run a frame with its function, and a call of the empty
+// one ends its process.
 
 #include <foundation/core/CallRef.h>
 
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
 #include <foundation/core/Report.h>
+#include <foundation/effects/Effect.h>
 
 #include <cstdint>
 
@@ -174,6 +179,19 @@ void test_erased_call_of_a_frame() {
     CRUCIBLE_FATAL_INVARIANT(frame.count == 3 && frame.held.is_none());
 }
 
+// A call of the empty call ends the process with its reason, and it does not jump to a
+// null address.
+void test_empty_erased_call_ends_the_process() {
+    constexpr ::fixy::TestRunnerCtx test{::foundation::effects::testing::test()};
+    ::fixy::check::expect_dies(
+        test,
+        [] noexcept {
+            ErasedCall const call{};
+            call();
+        },
+        "a call of an ErasedCall that holds no function");
+}
+
 }  // namespace
 
 int main() {
@@ -186,5 +204,6 @@ int main() {
     test_walk_of_a_deep_chain();
     test_static_address_of_static_object();
     test_erased_call_of_a_frame();
+    test_empty_erased_call_ends_the_process();
     return 0;
 }
