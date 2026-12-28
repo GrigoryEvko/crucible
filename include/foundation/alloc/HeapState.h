@@ -197,7 +197,8 @@
 //   such a bin does not wait for a tick.  It goes home whole when its class had no refill and
 //   no flush in a period of kIdleBinPeriod slow paths, and the next page steps give its pages
 //   back.  A take that finds its bin ready runs no slow path, so it does not count as a use.
-//   A class with such takes alone pays one refill after each period.
+//   A class with such takes alone pays one refill in each second period: the refill is the use of
+//   one period, and the bin goes home at the end of the next one.
 //   The bins of the classes before that one hold less than 3 MiB together, and a thread with
 //   many small sizes comes back to them after more slow paths than one period.
 //   Each whole count of kIdleBinPeriod is a turn.  A turn reads the bins only when a class of
@@ -425,8 +426,10 @@ inline constexpr std::uint32_t kChunksPerKept = 8;
     return share < kLeastKeptChunks ? kLeastKeptChunks : share;
 }
 
-// The classes of a heap with a refill or a flush in the period of a tick, at
-// the key of each class (the ticks).
+// The classes of a heap with a refill or a flush in the present period, at the key
+// of each class.  The period of a class before kFirstIdleClass is the one of a tick,
+// and the period of each other class is kIdleBinPeriod slow paths (the ticks, the idle
+// bins of large blocks).
 using ActiveClasses = ::foundation::core::BitSet<kSizeClassCount, SizeClassKey>;
 // The classes before kFirstIdleClass, whose idle bins a tick shrinks.
 inline constexpr ActiveClasses kClassesOfTicks =
@@ -963,18 +966,19 @@ private:
     [[gnu::cold, gnu::noinline]] void give_idle_bins_(IdleClasses const& used) noexcept;
 
     // The tick (Remote.cpp): posts each open envelope of the outbox, starts a drain
-    // when none has a rest, gives half of each idle bin back to its slabs, gives the
-    // surplus of the empty chunks to the source, and starts a new period with the
-    // active class alone.  It reads no clock and issues no system call.
+    // when none has a rest, gives half of each idle bin of a class before
+    // kFirstIdleClass back to its slabs, gives the surplus of the empty chunks to the
+    // source, and starts a new period of these classes with the active class alone.
+    // It reads no clock and issues no system call.
     // Complexity: O(kOutboxSlots), O(m) for m blocks of the idle bins, and
     // give_surplus_chunks_ for a surplus.
     [[gnu::cold, gnu::noinline]] void tick_(::foundation::core::Option<SizeClass> active) noexcept;
 
-    // Gives the older half of the blocks of each bin whose class had no
-    // refill and no flush in the period back to their slabs (Flush.cpp, the
-    // ticks).  An active bin keeps its blocks, so the bin of a refill or of a
-    // flush in progress does not change.  Complexity: O(m) for m blocks of
-    // the idle bins.
+    // Gives the older half of the blocks of each bin of a class before
+    // kFirstIdleClass that had no refill and no flush in the period of the tick
+    // back to their slabs (Flush.cpp, the ticks).  An active bin keeps its blocks,
+    // so the bin of a refill or of a flush in progress does not change.
+    // Complexity: O(m) for m blocks of the idle bins.
     void shrink_idle_bins_() noexcept;
 
     // Takes each linked envelope out of the inbox (Remote.cpp, the waiting
@@ -1189,8 +1193,8 @@ private:
     // that each slow path reads.
     SlabView slab_records_{};
     ChunkView chunk_records_{};
-    // The classes with a refill or a flush of their bin in the period of the
-    // tick: the bit of class c is c - 1 (the ticks).
+    // The classes with a refill or a flush of their bin in the present period of
+    // the class: the bit of class c is c - 1 (ActiveClasses).
     ActiveClasses active_classes_{};
     // The head of the spare list of this heap: the link to the first spare
     // envelope, or none, and a tag (the envelope table of

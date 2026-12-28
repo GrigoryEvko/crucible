@@ -4499,6 +4499,11 @@ target_link_libraries(test_alloc_large_runs PRIVATE fixy)
 # epoch, from its next tick or from the end of a task on.
 foundation_test(test_alloc_page_return)
 target_link_libraries(test_alloc_page_return PRIVATE fixy)
+# The bins of a heap beside a model of the ticks and of the idle bins of large
+# blocks (foundation/alloc/HeapState.h): a Philox order of takes and releases of
+# all 64 classes, with no flip, with flips and with ends of tasks.
+foundation_test(test_alloc_bin_turns)
+target_link_libraries(test_alloc_bin_turns PRIVATE fixy)
 # The addresses of the blocks of a heap: random takes and releases of all 64
 # classes mix the chunks, and after each take the block lies at the alignment
 # of its class and overlaps no live block.
