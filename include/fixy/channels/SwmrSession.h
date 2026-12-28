@@ -268,14 +268,13 @@ public:
     using row_payload = T;
 
     // A session with no first value gives zero bytes to a reader that comes before the
-    // first publish, so T{} is zero bytes.
+    // first publish (EmptySnapshotValue of fixy/concurrent/AtomicSnapshot.h).
     explicit SwmrSession(::foundation::permissions::Permission<reader_tag, reader_brand>&& reader_root) noexcept
-        requires ::foundation::lifetime::ValueInitIsZeroBytes<T>
+        requires ::fixy::concurrent::EmptySnapshotValue<T>
         : snapshot_{}, reader_pool_{std::move(reader_root)} {}
     explicit SwmrSession(::foundation::permissions::Permission<reader_tag, reader_brand>&& reader_root)
-        requires(!::foundation::lifetime::ValueInitIsZeroBytes<T>)
-    = delete("a session with no first value gives zero bytes to its first reader, and T{} is a different value: give "
-             "the session its first value");
+        requires(!::fixy::concurrent::EmptySnapshotValue<T>)
+    = delete(CRUCIBLE_EMPTY_SNAPSHOT_REFUSAL);
 
     SwmrSession(::foundation::permissions::Permission<reader_tag, reader_brand>&& reader_root,
                 T const& initial) noexcept

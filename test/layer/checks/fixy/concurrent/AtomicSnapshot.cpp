@@ -54,6 +54,20 @@ struct HoldsRef {
 struct StartsAtThree {
     std::uint64_t count = 3;
 };
+// Two closed enumerations, one with no enumerator of the value zero, and a class with a
+// member of that one that no code gives a value.
+enum class NamesNoZero : std::uint32_t {
+    slow = 1,
+    fast = 2
+};
+enum class NamesZero : std::uint32_t {
+    idle,
+    busy
+};
+struct HoldsAnUnnamedZero {
+    NamesNoZero speed{};
+    std::uint32_t count = 0;
+};
 
 }  // namespace
 
@@ -102,6 +116,8 @@ static_assert(!SnapshotValue<HoldsView> && !SnapshotValue<HoldsRef>
 static_assert(std::is_default_constructible_v<CheckedSnapshot>
               && !std::is_default_constructible_v<SnapshotOf<StartsAtThree>>
               && std::is_constructible_v<SnapshotOf<StartsAtThree>, StartsAtThree const&>);
+static_assert(EmptySnapshotValue<NamesZero> && !EmptySnapshotValue<NamesNoZero>
+              && !EmptySnapshotValue<HoldsAnUnnamedZero> && EmptySnapshotValue<bool> && EmptySnapshotValue<double>);
 
 static_assert(std::atomic<std::uint64_t>::is_always_lock_free,
               "AtomicSnapshot's seq counter requires lock-free uint64_t atomic");

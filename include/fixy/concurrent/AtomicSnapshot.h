@@ -86,6 +86,24 @@ template <typename T>
 concept SnapshotValue = ::foundation::core::CopyElement<T> && sizeof(T) <= 256 && sizeof(T) > 0
                      && ::foundation::lifetime::ImplicitLifetimeThroughout<T>;
 
+// A payload that a snapshot can give with no publish.  An empty snapshot holds zero
+// bytes, so T{} is zero bytes, and these bytes name a value in each part of T: a
+// closed enumeration with no enumerator of the value 0 has none.  The concept gives
+// no for a payload that is a nested class of the holder of the snapshot, because T{}
+// is not known before the holder is complete.  It also gives no for a payload whose
+// default constructor is not constexpr.
+template <typename T>
+concept EmptySnapshotValue =
+    ::foundation::lifetime::ValueInitIsZeroBytes<T>
+    && ::foundation::core::detail::holds_value_of<T>(::foundation::core::detail::ByteImage<sizeof(T)>{}, 0);
+
+// The reason of the refused twin of each constructor that takes no first value.
+#define CRUCIBLE_EMPTY_SNAPSHOT_REFUSAL                                                                             \
+    "with no first value, the first reader gets zero bytes, and nothing shows here that they are a value of the "   \
+    "payload: T{} can be a different value, or have a constructor that is not constexpr, an enumeration can name "  \
+    "no zero, or the payload can be a nested class of a class that is not complete.  Give the constructor a first " \
+    "value"
+
 // The writer of a snapshot: the proof of the one writer, which only its owner
 // makes (foundation/SoleWriterProof.h).
 template <typename Writer>
@@ -110,17 +128,14 @@ public:
     using row_discipline = ::fixy::row_discipline::atomic_snapshot;
     using row_payload = T;
 
-    // An empty snapshot holds zero bytes, and a load before the first publish gives
-    // them as a value.  So its payload is one whose T{} is zero bytes.  A payload
-    // that is a nested class of the holder of the snapshot stands outside of it,
-    // because its T{} is not known before the holder is complete.
+    // An empty snapshot.  A load before the first publish gives its zero bytes as a
+    // value (EmptySnapshotValue).
     AtomicSnapshot() noexcept
-        requires ::foundation::lifetime::ValueInitIsZeroBytes<T>
+        requires EmptySnapshotValue<T>
     = default;
     AtomicSnapshot()
-        requires(!::foundation::lifetime::ValueInitIsZeroBytes<T>)
-    = delete("an empty snapshot gives zero bytes to its first reader, and T{} is a different value: give the snapshot "
-             "its first value");
+        requires(!EmptySnapshotValue<T>)
+    = delete(CRUCIBLE_EMPTY_SNAPSHOT_REFUSAL);
 
     // No other thread holds this address while the constructor runs, so the
     // counter starts at the count of one publish, and the write of the words
