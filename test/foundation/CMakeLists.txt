@@ -7530,12 +7530,18 @@ foundation_test(test_core_fixed_heap_array)
 # row, and ends the process at a row that it does not hold.
 foundation_test(test_core_chunk_queue)
 crucible_counted_heap_test(test_core_chunk_queue)
-# A queue does not copy, its append takes the allocation capability, and a const
-# queue has no writer.  The rows of a chunk are a power of two, and a column
-# copies by its bytes.
+# A queue does not copy and does not move, its append takes the allocation
+# capability, and a const queue has no writer and gives no front.  The rows of a
+# chunk are a power of two, and a column copies by its bytes.
 foundation_neg_compile_test(neg_core_chunk_queue_copied
   "use of deleted function .foundation::core::ChunkQueue<N, Ts>::ChunkQueue\\(const foundation::core::ChunkQueue<N, Ts>&\\)"
   "a copy would allocate with no allocation capability at its call")
+foundation_neg_compile_test(neg_core_chunk_queue_moved
+  "use of deleted function .foundation::core::ChunkQueue<N, Ts>::ChunkQueue\\(const foundation::core::ChunkQueue<N, Ts>&\\)"
+  "a copy would allocate with no allocation capability at its call")
+foundation_neg_compile_test(neg_core_chunk_queue_take_front_of_const
+  "passing .const foundation::core::ChunkQueue<8, int>. as .this. argument discards qualifiers"
+  "in call to .foundation::core::ChunkQueue<N, Ts> foundation::core::ChunkQueue<N, Ts>::take_front")
 foundation_neg_compile_test(neg_core_chunk_queue_assigned
   "use of deleted function .foundation::core::ChunkQueue<N, Ts>& foundation::core::ChunkQueue<N, Ts>::operator=\\(const foundation::core::ChunkQueue<N, Ts>&\\)"
   "a copy would allocate with no allocation capability at its call")

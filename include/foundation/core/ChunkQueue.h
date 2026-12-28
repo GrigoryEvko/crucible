@@ -34,7 +34,26 @@
 //   drop_before(position)
 //                       drops each row before position, and frees each chunk
 //                       with no row at or after it
+//   take_front(alloc, position)
+//                       gives the rows before position as a queue of their own
+//                       (the front of a queue, below)
 //   clear()             drops each row, and the next row has the position 0
+//
+// Front of a queue
+//   After front = queue.take_front(alloc, position), front holds the rows from
+//   the old first() to position, and queue holds the rows from position to
+//   end().  Each row keeps its position in both, so the two queues divide one
+//   count: front.end() == queue.first() == position.
+//     - Each chunk with rows of the front alone moves by its Box.  Its rows stay
+//       at their address.
+//     - A position inside a chunk divides that chunk.  The front keeps it, and
+//       the queue copies its own rows of it into one new chunk.
+//     - At first() the front is the empty queue of the default constructor, and
+//       the queue stays as it was.
+//     - At end() the queue holds no row, and its next append gets the position
+//       end().  When end() is inside a chunk, the new chunk is still made,
+//       because an append in the middle of a chunk finds its chunk.
+//   So the door makes at most one chunk, and the directory of the front.
 //
 // Chunks
 //   A chunk is one allocation, and it stays at its address from its first row
@@ -75,7 +94,9 @@
 #include <foundation/Platform.h>
 #include <foundation/core/AllocTag.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Compare.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Keyed.h>
 #include <foundation/core/Record.h>
@@ -230,11 +251,42 @@ class [[nodiscard]] ChunkQueue final {
         });
     }
 
+    // Writes a row at the end.  The body and each frame below it capture the
+    // parts by reference, so a wide row has one copy, into its columns.  The
+    // body is code of this class and it runs in the call, so no reference
+    // outlives the parts, which are the parameters of append.
     template <std::size_t... Is>
     CRUCIBLE_INLINE void write_row_(std::index_sequence<Is...> /*columns*/, Ts const&... row) noexcept {
-        write_chunk_(end_, [place = place_of_(end_), row...](Chunk& chunk) noexcept {
+        write_chunk_(end_, [place = place_of_(end_), &row...](Chunk& chunk) noexcept {
             (chunk.at(index<Is>()).set(place, row), ...);
         });
+    }
+
+    // Copies the rows of two chunks from position to the edge or to end, each
+    // to the same place of the other chunk.
+    template <std::size_t... Is>
+    static void copy_rows_(std::index_sequence<Is...> /*columns*/, Chunk const& from, Chunk& to, std::uint64_t position,
+                           std::uint64_t end) noexcept {
+        for (; position != end; ++position) {
+            Index<N> const place = place_of_(position);
+            (to.at(index<Is>()).set(place, from.at(index<Is>()).at(place)), ...);
+        }
+    }
+
+    // A new chunk with the rows from position to end of a chunk that holds the
+    // two.  Complexity: one allocation and O(N).
+    [[nodiscard]] static Box<Chunk> copy_rest_(Alloc allocation, Chunk const& from, std::uint64_t position,
+                                               std::uint64_t end) noexcept {
+        return ::foundation::core::with_mut(
+            mint_box<Chunk>(allocation), [&from, position, end](Chunk& rest) noexcept {
+                copy_rows_(std::index_sequence_for<Ts...>{}, from, rest, position, end);
+            });
+    }
+
+    // The queue of the rows from first to end in the chunks of a directory.
+    [[nodiscard]] ChunkQueue(MaskedArray<HeldChunk>&& chunks, std::uint64_t first, std::uint64_t end) noexcept
+        : first_{first}, end_{end} {
+        chunks_.replace(std::move(chunks));
     }
 
 public:
@@ -360,6 +412,35 @@ public:
             end_chunk_(chunk);
         }
         first_ = position;
+    }
+
+    // The rows before position, which is a held one or end(), as a queue of their
+    // own (the front of a queue).  Complexity: O(the chunks of the front), and
+    // O(N) for a position inside a chunk.  It allocates the directory of the
+    // front and at most one chunk, whatever the count of the rows is.
+    [[nodiscard]] ChunkQueue take_front(Alloc allocation, std::uint64_t position) & noexcept {
+        CRUCIBLE_PRE(position - first_ <= size());
+        if (position == first_) return ChunkQueue{};
+        std::uint64_t const first = first_;
+        std::uint64_t const shared = position / N;
+        bool const is_divided = position % N != 0;
+        std::uint64_t const slots = max(std::uint64_t{kFirstSlots}, shared - first / N + (is_divided ? 1 : 0));
+        MaskedArray<HeldChunk> front =
+            mint_masked_array<HeldChunk>(allocation, MaskedCount::check(bit_ceil(slots).expect("a count of chunks"))
+                                                         .expect("a ChunkQueue holds at most 2^31 chunks"));
+        MaskedArray<HeldChunk> kept = chunks_.take();
+        for (std::uint64_t chunk = first / N; chunk != shared; ++chunk) {
+            front.set_masked(chunk, kept.exchange_masked(chunk, HeldChunk{none}));
+        }
+        if (is_divided) {
+            Box<Chunk> divided = kept.exchange_masked(shared, HeldChunk{none}).expect("a held row has a chunk");
+            std::uint64_t const edge = min(end_, (shared + 1) * N);
+            kept.set_masked(shared, HeldChunk::some(copy_rest_(allocation, *std::as_const(divided), position, edge)));
+            front.set_masked(shared, HeldChunk::some(std::move(divided)));
+        }
+        chunks_.replace(std::move(kept));
+        first_ = position;
+        return ChunkQueue{std::move(front), first, position};
     }
 
     // Drops each row, and starts the positions at 0 again.  The directory keeps

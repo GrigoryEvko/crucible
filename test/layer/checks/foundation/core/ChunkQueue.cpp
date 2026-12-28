@@ -54,8 +54,17 @@ template <class Target>
 concept DropsRows = requires(Target& queue) { queue.drop_before(std::uint64_t{0}); };
 template <class Target>
 concept ClearsRows = requires(Target& queue) { queue.clear(); };
+template <class Target, class Capability>
+concept TakesFront =
+    requires(Target queue, Capability capability) { static_cast<Target&&>(queue).take_front(capability, 0u); };
 static_assert(WritesRows<Queue> && DropsRows<Queue> && ClearsRows<Queue>);
 static_assert(!WritesRows<Queue const> && !DropsRows<Queue const> && !ClearsRows<Queue const>);
+
+// Only a named queue that is not const gives its front, with the allocation
+// capability.  The rows of a temporary queue would end with the statement.
+static_assert(TakesFront<Queue&, ::foundation::effects::Alloc> && !TakesFront<Queue&, ::foundation::effects::IO>);
+static_assert(!TakesFront<Queue const&, ::foundation::effects::Alloc>);
+static_assert(!TakesFront<Queue&&, ::foundation::effects::Alloc>);
 
 // A read gives a value, and it names a column of the queue.
 static_assert(NamesChunkColumn<0, int, int> && NamesChunkColumn<1, int, int> && !NamesChunkColumn<2, int, int>);

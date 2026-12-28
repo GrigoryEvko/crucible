@@ -81,6 +81,7 @@
 #include <foundation/core/ArenaFrame.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/BumpArena.h>
+#include <foundation/core/ChunkQueue.h>
 #include <foundation/core/Columns.h>
 #include <foundation/core/Saturated.h>
 #include <foundation/core/DataAddress.h>
@@ -168,6 +169,7 @@ inline constexpr std::meta::info argument_carrying_payload_families[] = {
     ^^::foundation::core::OneOf,  // the alternatives of the sum, each held by value
     ^^::foundation::core::HeapColumns,  // the element of each column
     ^^::foundation::core::FixedColumns,  // the element of each column; the capacity holds no row
+    ^^::foundation::core::ChunkQueue,  // the element of each column; the rows of a chunk hold no row
 };
 
 // A family admitted as carrying nothing.  Every entry is a claim that

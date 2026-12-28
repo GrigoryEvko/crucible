@@ -41,7 +41,7 @@ int g_failures = 0;
 
 // The rosters, pinned.  A new family is one roster line plus one pin
 // here, which is what puts it in front of a reviewer.  The four rosters
-// hold twenty-nine entries, because one Graded entry stands for every band
+// hold thirty-one entries, because one Graded entry stands for every band
 // spelling.  The check file of the header pins the roster of the families
 // whose parts are their type arguments.
 static_assert(std::size(c::detail::row_carrying_payload_families) == 2,

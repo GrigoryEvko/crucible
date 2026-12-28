@@ -118,6 +118,92 @@ void test_agrees_with_an_oracle() {
     }
 }
 
+// Appends a row of random parts to a queue and to its oracle.
+void append_random_row(Queue& queue, Oracle& oracle, std::uint64_t& state) {
+    Row const row{.wide = next_random(state), .narrow = ::fixy::wrapping_narrow<std::uint32_t>(oracle.end), .pad = 0};
+    queue.append(kAlloc, row.wide, row.narrow);
+    oracle.rows.set(Oracle::place(oracle.end), row);
+    ++oracle.end;
+}
+
+// A take of the front divides the rows between two queues.  Each of the two then
+// lives on its own: it takes appends and drops, and it holds the rows of its
+// oracle after each step.  The positions of the takes are random, and each eighth
+// one is the first row, the end or the edge of a chunk.
+void test_a_take_of_the_front_agrees_with_an_oracle() {
+    std::uint64_t state = 11;
+    std::uint64_t empty_fronts = 0;
+    std::uint64_t whole_fronts = 0;
+    std::uint64_t takes_at_an_edge = 0;
+    for (std::uint32_t round = 0; round < 60; ++round) {
+        Queue queue{};
+        Oracle oracle{};
+        while (oracle.end + 8 * kRows < kMostRows) {
+            for (std::uint64_t count = next_random(state) % (6 * kRows); count != 0; --count)
+                append_random_row(queue, oracle, state);
+            oracle.first += next_random(state) % (oracle.end - oracle.first + 1) / 2;
+            queue.drop_before(oracle.first);
+
+            std::uint64_t position = oracle.first + next_random(state) % (oracle.end - oracle.first + 1);
+            std::uint64_t const kind = next_random(state) % 24;
+            if (kind == 0) position = oracle.first;
+            if (kind == 1) position = oracle.end;
+            if (kind == 2) position = ::fixy::max(oracle.first, position / kRows * kRows);
+            if (position == oracle.first) ++empty_fronts;
+            if (position == oracle.end) ++whole_fronts;
+            if (position % kRows == 0) ++takes_at_an_edge;
+
+            Queue front = queue.take_front(kAlloc, position);
+            Oracle front_oracle = oracle;
+            front_oracle.end = position;
+            // The front of no row is the empty queue, which starts at 0.
+            if (position == oracle.first) front_oracle = Oracle{};
+            oracle.first = position;
+            expect_agreement(front, front_oracle);
+            expect_agreement(queue, oracle);
+
+            for (std::uint64_t count = next_random(state) % (2 * kRows); count != 0; --count) {
+                append_random_row(front, front_oracle, state);
+                append_random_row(queue, oracle, state);
+            }
+            expect_agreement(front, front_oracle);
+            front_oracle.first += next_random(state) % (front_oracle.end - front_oracle.first + 1);
+            front.drop_before(front_oracle.first);
+            expect_agreement(front, front_oracle);
+            expect_agreement(queue, oracle);
+        }
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, empty_fronts > 20 && whole_fronts > 20 && takes_at_an_edge > 100);
+}
+
+void test_a_take_of_the_front_makes_at_most_one_chunk() {
+    // A chunk of 4 MiB has no size class, so each of its takes is a call that the
+    // wrappers of the test count.  A build can hold the take of a small directory
+    // in line, and the wrappers then see no call for it.
+    constexpr std::uint64_t kWide = std::uint64_t{1} << 19;
+    ::fixy::ChunkQueue<kWide, std::uint64_t> queue{};
+    for (std::uint64_t chunk = 0; chunk < 4; ++chunk)
+        queue.append_chunk(kAlloc);
+    queue.write<0>(kWide - 1, 5);
+    queue.write<0>(3 * kWide + 1, 6);
+
+    std::size_t const takes = ::crucible::test::heap_takes();
+    CRUCIBLE_TEST_ASSERT(kTest, queue.take_front(kAlloc, 0).chunk_count() == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, ::crucible::test::heap_takes() == takes);
+    // At the edge of a chunk, the door makes the directory of the front alone.
+    auto const at_an_edge = queue.take_front(kAlloc, kWide);
+    std::size_t const takes_at_the_edge = ::crucible::test::heap_takes() - takes;
+    CRUCIBLE_TEST_ASSERT(kTest, takes_at_the_edge <= 1);
+    CRUCIBLE_TEST_ASSERT(kTest, at_an_edge.chunk_count() == 1 && queue.chunk_count() == 3);
+    CRUCIBLE_TEST_ASSERT(kTest, at_an_edge.read<0>(kWide - 1) == 5);
+    // Inside a chunk, it makes one chunk more.
+    auto const inside = queue.take_front(kAlloc, 3 * kWide + 1);
+    CRUCIBLE_TEST_ASSERT(kTest, ::crucible::test::heap_takes() == takes + 2 * takes_at_the_edge + 1);
+    CRUCIBLE_TEST_ASSERT(kTest, inside.chunk_count() == 3 && queue.chunk_count() == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, queue.first() == inside.end() && queue.read<0>(3 * kWide + 1) == 6);
+    ::crucible::test::require_one_allocator(kTest);
+}
+
 void test_rows_match_as_a_loop_of_reads() {
     // The rows repeat with the period 13, and one row differs.  So two runs match
     // exactly when their distance is a multiple of 13 and one place of neither run
@@ -197,6 +283,10 @@ void test_a_row_that_is_not_held_ends_the_process() {
     expect_end([](Queue& queue) noexcept { queue.write<1>(20, 1); }, "holds(position)");
     expect_end([](Queue& queue) noexcept { queue.write<1>(~std::uint64_t{0}, 1); }, "holds(position)");
     expect_end([](Queue& queue) noexcept { queue.drop_before(21); }, "position <= end_");
+    expect_end([](Queue& queue) noexcept { static_cast<void>(queue.take_front(kAlloc, 8).size()); },
+               "position - first_ <= size()");
+    expect_end([](Queue& queue) noexcept { static_cast<void>(queue.take_front(kAlloc, 21).size()); },
+               "position - first_ <= size()");
     expect_end([](Queue& queue) noexcept { queue.append_chunk(kAlloc); }, "(end_ & (N - 1)) == 0");
     // The chunk from 8 lost its first row, the chunk from 16 is not full, and 10
     // starts no chunk.
@@ -214,6 +304,8 @@ void test_a_row_that_is_not_held_ends_the_process() {
 
 int main() {
     test_agrees_with_an_oracle();
+    test_a_take_of_the_front_agrees_with_an_oracle();
+    test_a_take_of_the_front_makes_at_most_one_chunk();
     test_rows_match_as_a_loop_of_reads();
     test_a_chunk_goes_back_at_the_drop_of_its_last_row();
     test_a_row_that_is_not_held_ends_the_process();
