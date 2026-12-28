@@ -803,6 +803,45 @@ void test_a_source_that_stops_falls_back() {
     ::fixy::check::pass(kTest, "  test_a_source_that_stops:        PASSED\n");
 }
 
+// The search after a source that stopped starts with a table of the whole
+// history.  So its first op finds the iterations that came while the marks lived,
+// and it waits for no new one.
+void test_the_search_after_the_marks_knows_the_history() {
+    constexpr uint64_t kOps = 30;
+    constexpr uint64_t kLastMark = 5 * kOps;
+    IterationDetector d;
+    uint64_t first_of_search = 0;
+    for (uint64_t op_index = 0; op_index < 9 * kOps && first_of_search == 0; ++op_index) {
+        if (op_index % kOps == 0 && op_index <= kLastMark) d.note_mark(MarkKind::iteration_entry, op_index, op_index);
+        const bool is_boundary = d.check(kAlloc, SchemaHash{0xF000 + op_index % kOps}, ShapeHash{0xF0});
+        if (is_boundary && d.boundary_source() == BoundarySource::periodicity) first_of_search = op_index;
+    }
+    // The marks live for two gaps after the last one.  The next op gives the
+    // boundaries to the search, and the op after it is the first one that searches.
+    CRUCIBLE_TEST_ASSERT(kTest, first_of_search == kLastMark + 2 * kOps + 1 && d.last_completed_len == kOps);
+    ::fixy::check::pass(kTest, "  test_search_after_the_marks:     PASSED\n");
+}
+
+// A period of three copies of a pair holds each window three times.  The newest
+// mark stands at the last op of the body, whose window is a later copy of the
+// second one.  Such a mark names no phase, so the iteration starts at the first op of
+// the body, and the search reports it at once.
+void test_a_mark_at_a_later_copy_names_no_phase() {
+    IterationDetector d;
+    uint64_t op_index = 0;
+    bool is_boundary = false;
+    for (; op_index < 40 && !is_boundary; ++op_index) {
+        if (op_index == 0 || op_index == 5) d.note_mark(MarkKind::forward_entry, op_index, op_index);
+        is_boundary = d.check(kAlloc, SchemaHash{0xF100 + op_index % 2}, ShapeHash{0xF1});
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, is_boundary && d.boundary_source() == BoundarySource::periodicity);
+    CRUCIBLE_TEST_ASSERT(kTest, d.last_completed_len == 6 && d.period_root_ == 2 && d.phase_is_unique);
+    // The marks live for two gaps of 5 ops after op 5, so op 16 is the first one that
+    // searches.  The body holds the ops 6 to 11.
+    CRUCIBLE_TEST_ASSERT(kTest, op_index == 17 && d.next_boundary_ == 12 + 6);
+    ::fixy::check::pass(kTest, "  test_mark_at_a_later_copy:       PASSED\n");
+}
+
 // A restart after a divergence keeps the source of marks: the stream resumes
 // at the second op of the first hidden layer, and the periodicity search would
 // report a layer square of 12 ops before the next step mark.  The marks keep
@@ -1690,6 +1729,8 @@ int main() {
     test_gradient_accumulation_cuts_at_the_step();
     test_marked_iterations_of_other_lengths();
     test_a_source_that_stops_falls_back();
+    test_the_search_after_the_marks_knows_the_history();
+    test_a_mark_at_a_later_copy_names_no_phase();
     test_a_restart_keeps_the_source_of_marks();
     test_exits_cut_the_forwards();
     test_exits_cut_short_forwards();

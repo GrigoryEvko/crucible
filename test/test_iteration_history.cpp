@@ -69,17 +69,28 @@ public:
         CRUCIBLE_TEST_ASSERT(kTest, table_.used() == distinct_);
     }
 
-    // Builds the table again from the held windows.
+    // Builds the table again, as the detector does after a period broke, and compares
+    // the link of each held window.  A later add compares the slots that the rebuild
+    // left.
     void rebuild() {
+        table_.rebuild(kAlloc, history_, base_, pos_);
+        for (uint64_t start = base_; start + K <= pos_; ++start)
+            newest_.set(window_of(start), 0);
+        for (uint64_t start = base_; start + K <= pos_; ++start) {
+            const uint64_t window = window_of(start);
+            CRUCIBLE_TEST_ASSERT(kTest, history_.earlier_link(start) == read(newest_, window)
+                                            && "a rebuild links each window to its newest earlier copy");
+            newest_.set(window, start + 1);
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, table_.used() == distinct_);
+        // The buckets have room for a new fingerprint of each held op.
+        CRUCIBLE_TEST_ASSERT(kTest, table_.bucket_count() == ((pos_ - base_) * 8 + 3 * 1024 - 1) / (3 * 1024));
+    }
+
+    // Empties the table and frees its buckets.  The next step is a rebuild.
+    void clear_table() {
         table_.clear();
         CRUCIBLE_TEST_ASSERT(kTest, table_.used() == 0 && table_.bucket_count() == 0);
-        for (uint64_t start = base_; start + K <= pos_; ++start) {
-            newest_.set(window_of(start), 0);
-            held_.set(window_of(start), 0);
-        }
-        distinct_ = 0;
-        for (uint64_t start = base_; start + K <= pos_; ++start)
-            link(start);
     }
 
     // Compares the reads of the history with the letters for two runs of held ops.
@@ -178,10 +189,50 @@ void test_links_across_trims_and_rebuilds() {
                 search.expect_reads(left, left + length, length);
                 search.expect_reads(left, left, length);
             }
-            if (next_random(state) % 3 == 0) search.rebuild();
+            if (next_random(state) % 3 == 0) {
+                if (next_random(state) % 2 == 0) search.clear_table();
+                search.rebuild();
+            }
             if (next_random(state) % 2 == 0) search.forget_before(search.base() + next_random(state) % (held + 1));
             if (next_random(state) % 9 == 0) search.forget_before(search.pos());
         }
+    }
+}
+
+// A stream repeats a body, and then other ops come.  So the rebuild meets copies of a
+// window one body apart, nearer copies inside the body, copies over the edge of two
+// bodies, and windows that only the ops behind the last body hold.
+void test_links_after_a_period_breaks() {
+    for (uint64_t seed = 1; seed <= 400; ++seed) {
+        uint64_t state = seed;
+        const uint64_t length = 5 + next_random(state) % 200;
+        const uint64_t letters = 2 + next_random(state) % 15;
+        ::fixy::HeapArray<uint8_t> body = ::fixy::mint_heap_array_with<uint8_t>(
+            kAlloc, ::fixy::HeapCount<uint8_t>::constant<205>(), [&state, letters](size_t) noexcept {
+                return ::fixy::narrow<uint8_t>(next_random(state) % letters).expect("a letter is below 16");
+            });
+        Search search{};
+        for (uint32_t part = 0; part < 3; ++part) {
+            for (uint64_t n = next_random(state) % 40; n > 0; --n)
+                search.add(next_random(state) % 16);
+            const uint64_t ops = length * (2 + next_random(state) % 3) + next_random(state) % length;
+            for (uint64_t n = 0; n < ops; ++n)
+                search.add(read(body, n % length));
+            if (part == 1) search.forget_before(search.base() + next_random(state) % (2 * length));
+            for (uint64_t n = next_random(state) % (2 * length); n > 0; --n)
+                search.add(next_random(state) % 16);
+            search.clear_table();
+            search.rebuild();
+        }
+    }
+}
+
+// A rebuild of each small count of windows, across the edges of its groups.
+void test_a_rebuild_of_each_small_history() {
+    Search search{};
+    for (uint64_t ops = 0; ops <= 140; ++ops) {
+        search.rebuild();
+        search.add(ops % 7);
     }
 }
 
@@ -232,6 +283,8 @@ void test_a_slot_gives_its_start_from_each_base() {
 int main() {
     test_links_across_the_eviction();
     test_links_across_trims_and_rebuilds();
+    test_links_after_a_period_breaks();
+    test_a_rebuild_of_each_small_history();
     test_a_long_square_with_one_different_key();
     test_two_windows_with_one_fingerprint_are_not_equal();
     test_a_slot_gives_its_start_from_each_base();

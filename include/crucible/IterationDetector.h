@@ -862,18 +862,6 @@ private:
         return earlier_link;
     }
 
-    // Builds the table from each complete window of the history, in order, and
-    // links each window to the newest earlier window of its fingerprint.  The
-    // table starts with the buckets for a new fingerprint of each window, so the
-    // rebuild splits no bucket.  Complexity: O(the history).  The body is out of
-    // line, so the path of each op holds no loop of this rebuild.
-    CRUCIBLE_COLD void rebuild_table_(::foundation::effects::Alloc alloc) {
-        table_.restart(alloc, pos_ - base_);
-        for (uint64_t start = base_; start + K <= pos_; ++start) {
-            static_cast<void>(link_window_(alloc, start));
-        }
-    }
-
     void restart_() {
         confirmed = false;
         phase_is_unique = false;
@@ -1117,7 +1105,7 @@ private:
         phase_is_unique = false;
         // The search starts again, and the table is empty since the accept.
         // Each complete window of the history goes into it.
-        rebuild_table_(alloc);
+        table_.rebuild(alloc, history_, base_, pos_);
         return false;
     }
 
@@ -1239,7 +1227,7 @@ private:
         drop_period_();
         next_boundary_ = kNoBoundary;
         if (to == BoundarySource::periodicity) {
-            rebuild_table_(alloc);
+            table_.rebuild(alloc, history_, base_, pos_);
             return;
         }
         next_boundary_ = next_mark_from_(track_of_(to), 0);

@@ -278,22 +278,50 @@ public:
         if (used_ * 8 >= slots_.size() * 3) [[unlikely]]
             split_(alloc, history, base);
         const uint64_t fingerprint = history.window_fingerprint(start);
-        const uint64_t hash = ::foundation::reflect::fmix64(fingerprint);
-        for (uint64_t probe = 0; probe < BUCKET_SLOTS; ++probe) {
-            const uint64_t position = position_of_(hash, probe);
-            const IterationWindowSlot slot = slots_.read<0>(position);
-            if (slot.is_empty()) {
-                slots_.write<0>(position, IterationWindowSlot::of(hash, start));
-                ++used_;
-                return 0;
+        return exchange_hashed_(history, base, start, fingerprint, ::foundation::reflect::fmix64(fingerprint));
+    }
+
+    // Empties the table, and records each complete window of the ops from base up to
+    // end, in order.  Each window gets its link in the history, as exchange() gives
+    // it.  The table starts with the buckets for a new fingerprint of each window, so
+    // no bucket splits.
+    //
+    // The slots of windows that follow each other lie all over the table.  So the walk
+    // takes a group of windows.  It hashes each one and asks the cache for its first
+    // slot, and then it records the group in order.  The waits for the slots of one
+    // group overlap.  Only the second step reads a slot, so two equal windows of one
+    // group link to each other too.  Complexity: O(end - base).
+    //
+    // The body is out of line, so the path of each op holds no loop of it.  It has no
+    // mark of a cold function, because such a mark makes the compiler save code and
+    // not time, and one run walks the whole history.
+    CRUCIBLE_NOINLINE void rebuild(::foundation::effects::Alloc alloc, IterationHistory& history, uint64_t base,
+                                   uint64_t end) noexcept {
+        CRUCIBLE_PRE(base <= end);
+        clear();
+        while (slots_.size() * 3 < (end - base) * 8)
+            slots_.append_chunk(alloc);
+        // Two arrays, and not one of pairs: a store of two words and then a load of the
+        // pair would wait for the stores.
+        ::fixy::FixedArray<uint64_t, GROUP_WINDOWS> fingerprints{};
+        ::fixy::FixedArray<uint64_t, GROUP_WINDOWS> hashes{};
+        for (uint64_t first = base; first + IterationHistory::K <= end; first += GROUP_WINDOWS) {
+            const uint64_t count = ::fixy::min(uint64_t{GROUP_WINDOWS}, end + 1 - IterationHistory::K - first);
+            for (const ::fixy::Index<GROUP_WINDOWS> place : hashes.indices()) {
+                if (place.raw() >= count) break;
+                const uint64_t fingerprint = history.window_fingerprint(first + place.raw());
+                const uint64_t hash = ::foundation::reflect::fmix64(fingerprint);
+                fingerprints.set(place, fingerprint);
+                hashes.set(place, hash);
+                slots_.prefetch_row<0, ::fixy::PrefetchAccess::write>(position_of_(hash, 0));
             }
-            if (!slot.has_tag_of(hash)) continue;
-            const uint64_t earlier = slot.start_from(base);
-            if (history.window_fingerprint(earlier) != fingerprint) continue;
-            slots_.write<0>(position, IterationWindowSlot::of(hash, start));
-            return earlier + 1;
+            for (const ::fixy::Index<GROUP_WINDOWS> place : hashes.indices()) {
+                if (place.raw() >= count) break;
+                const uint64_t start = first + place.raw();
+                history.set_earlier_link(
+                    start, exchange_hashed_(history, base, start, fingerprints.at(place), hashes.at(place)));
+            }
         }
-        ::fixy::fatal("a bucket of the window table is full");
     }
 
     // Removes the slot of the window at start when it is the newest window of its
@@ -318,17 +346,35 @@ public:
         used_ = 0;
     }
 
-    // Empties the table and makes the buckets for a count of fingerprints, so the
-    // record of that many splits no bucket.  Complexity: O(fingerprints).
-    void restart(::foundation::effects::Alloc alloc, uint64_t fingerprints) noexcept {
-        clear();
-        while (slots_.size() * 3 < fingerprints * 8)
-            slots_.append_chunk(alloc);
-    }
-
 private:
     static constexpr size_t BUCKET_SLOTS = 1024;
     using Bucket = ::fixy::FixedArray<IterationWindowSlot, BUCKET_SLOTS>;
+
+    // The windows of one group of a rebuild.
+    static constexpr size_t GROUP_WINDOWS = 32;
+
+    // Records start as the newest window of its fingerprint, in a table with room for
+    // one more, and returns the link to the window that it replaces (exchange).  The
+    // hash is the one of the fingerprint.
+    [[nodiscard]] CRUCIBLE_INLINE uint64_t exchange_hashed_(IterationHistory const& history, uint64_t base,
+                                                            uint64_t start, uint64_t fingerprint,
+                                                            uint64_t hash) noexcept {
+        for (uint64_t probe = 0; probe < BUCKET_SLOTS; ++probe) {
+            const uint64_t position = position_of_(hash, probe);
+            const IterationWindowSlot slot = slots_.read<0>(position);
+            if (slot.is_empty()) {
+                slots_.write<0>(position, IterationWindowSlot::of(hash, start));
+                ++used_;
+                return 0;
+            }
+            if (!slot.has_tag_of(hash)) continue;
+            const uint64_t earlier = slot.start_from(base);
+            if (history.window_fingerprint(earlier) != fingerprint) continue;
+            slots_.write<0>(position, IterationWindowSlot::of(hash, start));
+            return earlier + 1;
+        }
+        ::fixy::fatal("a bucket of the window table is full");
+    }
 
     [[nodiscard]] CRUCIBLE_INLINE static uint64_t hash_of_(IterationHistory const& history, uint64_t start) noexcept {
         return ::foundation::reflect::fmix64(history.window_fingerprint(start));
