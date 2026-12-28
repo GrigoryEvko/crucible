@@ -99,7 +99,7 @@ template <class ReadState, class Step>
 
 }  // namespace crucible::test::order
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[sail-x86-model]: the class of the generated model and its C runtime")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[sail-x86-model](downcast): the class of the generated model and its C runtime")
 
 #include <sail_x86_model.h>
 #include <x86-helpers.h>

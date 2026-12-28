@@ -303,7 +303,7 @@ public:
 // "+m,r" and "r,m", lose the value or its earlier stores when GCC picks the
 // register (GCC PR124958, PR109057 and PR105519).
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[empty-asm-statement]: an empty asm statement holds each value of a timed body, with no call")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[empty-asm-statement](forged-tag): an empty asm statement holds each value of a timed body, with no call")
 
 // The place of the operand of the sink for a type (the sink).
 enum class SinkOperand : std::uint8_t {

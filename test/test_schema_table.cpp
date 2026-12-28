@@ -584,7 +584,7 @@ static void register_through_a_moved_section() noexcept {
     static_cast<void>(table.try_enter_write_section(kTest).match(
         [&table, &view](WriteSection<SchemaTable> section) noexcept {
             take_section_away(section);
-            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[register-moved-section]: a writer door refuses a section that a move emptied")
+            CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[register-moved-section](moved-use): a writer door refuses a section that a move emptied")
             bool const is_registered = table.register_name(section, view, S(H(0x61), "aten::moved")).is_ok();
             CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
             return is_registered;

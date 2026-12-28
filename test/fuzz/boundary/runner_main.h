@@ -67,7 +67,7 @@ void arm_crash_file(::fixy::TextView path) noexcept;
 // byte between two inputs.  feed() sets it for the length of one input.  The
 // death callback of the sanitizer takes no argument, so the input is a global,
 // and the rule view-escape refuses a borrow in a global.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[death-callback-sanitizer]: the death callback of the sanitizer takes no argument, and it reads the input in flight.  The caller of feed() holds the bytes for the length of the call, and feed() clears the global before it returns")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[death-callback-sanitizer](static-borrow): the death callback of the sanitizer takes no argument, and it reads the input in flight.  The caller of feed() holds the bytes for the length of the call, and feed() clears the global before it returns")
 inline ::fixy::View<std::byte const> current_input{};
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
