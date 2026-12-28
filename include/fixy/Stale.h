@@ -152,8 +152,14 @@ template <typename Ctx>
     return SequenceSource{};
 }
 
+// A body that takes a temporary T too.  It takes the value by value, as T const& or
+// as T&&, and the first two lose each change of the value.  A body that takes T& takes
+// no temporary T.
+template <class Body, class T, class... Inputs>
+concept LosesItsChange = std::is_invocable_v<Body&, T&&, Inputs const&...>;
+
 // A body that changes a graded value of T in place: a class with no state that
-// takes the value and the inputs, throws nothing and gives nothing.  With no
+// takes the value as T& and the inputs, throws nothing and gives nothing.  With no
 // state it brings no other value along, so each value that it writes comes from
 // its arguments.  It can still read an object of static storage, and no type
 // shows that.  T can keep no borrow, because the value outlives the body
@@ -161,12 +167,16 @@ template <typename Ctx>
 template <class Body, class T, class... Inputs>
 concept StaleUpdate = std::is_class_v<Body> && std::is_empty_v<Body> && ::foundation::core::LentElement<T>
                    && ::foundation::linear::LentNothrowCall<Body&, T&, Inputs const&...>
-                   && std::is_void_v<::foundation::linear::lent_result_t<Body&, T&, Inputs const&...>>;
+                   && std::is_void_v<::foundation::linear::lent_result_t<Body&, T&, Inputs const&...>>
+                   && (!LosesItsChange<Body, T, Inputs...>);
 
-// The reason of the refused twins of update and update_from.
+// The reasons of the refused twins of update and update_from.
 #define CRUCIBLE_STALE_UPDATE_REFUSAL                                                                             \
     "the body holds a value whose age the grade does not know: give that value as a Stale to update_from, build " \
     "a new Stale from its source, or keep it a constant of a body with no capture"
+#define CRUCIBLE_STALE_LOST_CHANGE_REFUSAL                                                                      \
+    "the body also takes a temporary value, so it works on a copy or changes nothing, and its change is lost: " \
+    "take the value as T&"
 
 template <typename T>
 class [[nodiscard]] Stale : public graded_facade<::foundation::algebra::ModalityKind::Absolute,
@@ -295,14 +305,20 @@ public:
         impl_.set_grade(key_{}, joined);
     }
 
-    // A body with a state binds to these two overloads, so the refusal
-    // gives its reason.
+    // A body with a state and a body that loses its change bind to these
+    // overloads, so the refusal gives its reason.
     template <class Body>
         requires(!std::is_empty_v<Body>)
     void update(Body body) & = delete(CRUCIBLE_STALE_UPDATE_REFUSAL);
     template <class Input, class Body>
         requires(!std::is_empty_v<Body>)
     void update_from(Stale<Input> const& input, Body body) & = delete(CRUCIBLE_STALE_UPDATE_REFUSAL);
+    template <class Body>
+        requires(std::is_empty_v<Body> && LosesItsChange<Body, T>)
+    void update(Body body) & = delete(CRUCIBLE_STALE_LOST_CHANGE_REFUSAL);
+    template <class Input, class Body>
+        requires(std::is_empty_v<Body> && LosesItsChange<Body, T, Input>)
+    void update_from(Stale<Input> const& input, Body body) & = delete(CRUCIBLE_STALE_LOST_CHANGE_REFUSAL);
 
     [[nodiscard]] constexpr bool fresher_than(Stale const& other) const noexcept {
         return semiring_type::leq(staleness(), other.staleness()) && !(staleness() == other.staleness());

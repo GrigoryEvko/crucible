@@ -2210,6 +2210,9 @@ fixy_neg_compile_test(neg_stale_older_value_through_a_reference
 fixy_neg_compile_test(neg_stale_update_carries_an_older_value
   "use of deleted function .void fixy::Stale<T>::update\\(Body\\) &"
   "the body holds a value whose age the grade does not know")
+fixy_neg_compile_test(neg_stale_update_of_a_copy
+  "use of deleted function .void fixy::Stale<T>::update\\(Body\\) &"
+  "so it works on a copy or changes nothing, and its change is lost: take the value as T&")
 # A sequence source is minted only with a context that owns Init.
 fixy_neg_compile_test(neg_sequence_source_without_init
   "no matching function for call to .mint_sequence_source"

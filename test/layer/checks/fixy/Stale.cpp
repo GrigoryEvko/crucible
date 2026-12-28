@@ -248,6 +248,15 @@ static_assert(StaleUpdate<AddsOne, int> && !StaleUpdate<AddsACapture, int> && !S
               && !StaleUpdate<CanThrow, int> && !StaleUpdate<void (*)(int&) noexcept, int>);
 static_assert(!StaleUpdate<KeepsAView, ::foundation::core::View<int const>>);
 
+// A body that takes a copy or a const value loses its change, so it is no update.
+using TakesAnyReference = decltype([](auto& held) noexcept { held += 1; });
+using TakesACopy = decltype([](int held) noexcept { static_cast<void>(held); });
+using TakesAnyCopy = decltype([](auto held) noexcept { static_cast<void>(held); });
+using TakesAConst = decltype([](int const& held) noexcept { static_cast<void>(held); });
+using TakesACopyAndAnInput = decltype([](int held, int const& input) noexcept { static_cast<void>(held + input); });
+static_assert(StaleUpdate<TakesAnyReference, int> && !StaleUpdate<TakesACopy, int> && !StaleUpdate<TakesAnyCopy, int>
+              && !StaleUpdate<TakesAConst, int> && !StaleUpdate<TakesACopyAndAnInput, int, int>);
+
 struct payload {};
 using S_payload = Stale<payload>;
 

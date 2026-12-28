@@ -37,8 +37,9 @@
 // the retry-success path ends the byte lifetime and starts a T lifetime
 // in place, which makes the following dereference well defined.  That
 // is the whole of what it does.  The start goes through
-// foundation::lifetime::start_as_array, which also refuses a T with a
-// proof subobject at compile time.
+// start_over_own_bytes_ of foundation/core/Array.h, because the bytes come
+// from a T of the program.  It also refuses a T with a proof subobject at
+// compile time.
 //
 // The object is pinned because a reader can be holding the address of
 // the sequence counter at any moment.
