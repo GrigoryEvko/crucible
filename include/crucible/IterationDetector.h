@@ -471,11 +471,11 @@ struct IterationDetector {
     // Complexity: amortized O(1) per op.  While the detector searches, each
     // op inserts its window into the table and tests at most MAX_CANDIDATES
     // earlier windows, and each test costs O(1) unless the fingerprints of a
-    // square agree.  While a period holds, the detector does not update the
-    // table, and a break builds it again in O(history).  An accepted period
-    // costs O(P) one time.  An op makes at most one chunk of the history and
-    // one bucket of the table through the allocation capability, apart from a
-    // break, which makes the buckets of a table.
+    // square agree.  While a period holds, the table is empty, and a break
+    // builds it again in O(history).  An accepted period costs O(P) one time.
+    // An op makes at most one chunk of the history and one bucket of the table
+    // through the allocation capability, apart from a break, which makes the
+    // buckets of a table.
     //
     // The door is in line in its caller, and it holds the path of each op
     // while a period holds and the history has room: no call of the search, so
@@ -518,7 +518,8 @@ struct IterationDetector {
     // at once.  A mark of the source is the next test of a boundary when no
     // test waits.  A test waits for an earlier mark whose window is not
     // complete, or for the predicted boundary of an accepted period, and each
-    // test that ends names the next one (try_marked_boundary_).
+    // test that ends names the next one (try_marked_boundary_).  A takeover
+    // from the search frees each bucket of the table.
     void note_mark(MarkKind kind, uint64_t next_op, uint64_t entry) noexcept {
         if (kind == MarkKind::iteration_entry || (cuts_forwards_ && !is_between_forwards_)) stop_cutting_forwards_();
         is_between_forwards_ = false;
@@ -532,6 +533,7 @@ struct IterationDetector {
         if (source > source_ && is_live_(track)) {
             source_ = source;
             drop_period_();
+            table_.clear();
             next_boundary_ = kNoBoundary;
         }
         if (source != source_ || mark + K <= pos_ || cuts_forwards_) return;
@@ -586,7 +588,8 @@ struct IterationDetector {
     // Complexity: O(FORWARDS_HELD) fingerprint compares, and a compare of the
     // keys only for a forward whose fingerprint is equal, which is almost
     // surely the equal forward.  So forwards that differ in the last op alone
-    // cost FORWARDS_HELD fingerprints, whatever their length is.
+    // cost FORWARDS_HELD fingerprints, whatever their length is.  The first exit
+    // that cuts also frees each bucket of the table.
     [[nodiscard]] bool end_forward(ForwardEnd end) noexcept {
         if (is_live_(iteration_marks_)) return false;
         const bool has_entry = !is_between_forwards_ && forward_marks_.count() != 0;
@@ -596,6 +599,7 @@ struct IterationDetector {
             source_ = BoundarySource::forward_mark;
             next_boundary_ = kNoBoundary;
             drop_period_();
+            table_.clear();
         }
         is_between_forwards_ = true;
         if (!has_entry || !end.is_whole || end.length == 0 || begin + end.length != pos_ || begin < base_
@@ -1046,6 +1050,8 @@ private:
     // phase, and the rule of the rarest window holds.  A mark before the newest
     // gap names none either, because the refused ops are no part of its distance.
     //
+    // The accept ends the search, so it frees each bucket of the table.
+    //
     // Complexity: O(P), once per accepted period.  The body is out of line,
     // so the loop of the search holds no loop of the phase.
     [[nodiscard]] CRUCIBLE_COLD bool accept_(uint64_t start, Period period, uint64_t body_sum) {
@@ -1092,6 +1098,7 @@ private:
         phase_is_unique = best_count * root == length;
         confirmed = true;
         next_boundary_ = start + best_phase;
+        table_.clear();
         if (best_phase == 0) return fire_();
         return false;
     }
@@ -1108,9 +1115,8 @@ private:
         period_ = 0;
         confirmed = false;
         phase_is_unique = false;
-        // The search starts again, and the detector did not update the table
-        // while the period held.  Each complete window of the history goes
-        // into it again.
+        // The search starts again, and the table is empty since the accept.
+        // Each complete window of the history goes into it.
         rebuild_table_(alloc);
         return false;
     }
@@ -1295,8 +1301,8 @@ private:
 
     // The history and the window table.  Each one holds no storage before its
     // first use.  While a period holds, or a source of marks gives the
-    // boundaries, the detector does not update the table, so the table can name
-    // ops that left the history.  Each way back to the search builds it again.
+    // boundaries, the detector reads no window, so the table is empty and holds
+    // no bucket.  Each way back to the search builds it from the history.
     IterationHistory history_{};
     IterationWindowTable table_{};
 };

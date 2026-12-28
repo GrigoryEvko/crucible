@@ -1597,6 +1597,45 @@ void test_a_reset_after_marks_starts_the_search() {
     ::fixy::check::pass(kTest, "  test_reset_after_marks:          PASSED\n");
 }
 
+// Gives count ops that no earlier op of the detector equals, so the table of its
+// search holds more than one bucket after them.
+void search_through_new_ops(IterationDetector& detector) {
+    constexpr uint64_t kOps = 2000;
+    for (uint64_t i = 0; i < kOps; i++)
+        CRUCIBLE_TEST_ASSERT(kTest, !detector.check(kAlloc, H(0x10000 + i)));
+    CRUCIBLE_TEST_ASSERT(kTest, !detector.confirmed && detector.table_buckets() > 1);
+}
+
+// Only the search of the periodicity reads the table, so the end of the search
+// frees each bucket: the accept of a period, a mark that takes over, and the
+// first exit of a forward.  A period that breaks starts the search again, with
+// a table of the whole history.
+void test_the_table_holds_no_bucket_outside_the_search() {
+    IterationDetector accepted;
+    search_through_new_ops(accepted);
+    for (uint64_t i = 0; !accepted.confirmed; i++) {
+        CRUCIBLE_TEST_ASSERT(kTest, i < 40);
+        static_cast<void>(accepted.check(kAlloc, H(i % 8)));
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, accepted.table_buckets() == 0);
+    for (uint64_t i = 0; accepted.confirmed; i++) {
+        CRUCIBLE_TEST_ASSERT(kTest, i < 40 && accepted.table_buckets() == 0);
+        static_cast<void>(accepted.check(kAlloc, H(100 + i)));
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, accepted.table_buckets() == 1);
+
+    IterationDetector marked;
+    search_through_new_ops(marked);
+    marked.note_mark(MarkKind::forward_entry, marked.pos_, marked.pos_);
+    CRUCIBLE_TEST_ASSERT(kTest, marked.source() == BoundarySource::forward_mark && marked.table_buckets() == 0);
+
+    IterationDetector exited;
+    search_through_new_ops(exited);
+    CRUCIBLE_TEST_ASSERT(kTest, !exited.end_forward({}));
+    CRUCIBLE_TEST_ASSERT(kTest, exited.is_between_forwards() && exited.table_buckets() == 0);
+    ::fixy::check::pass(kTest, "  test_no_bucket_outside_a_search: PASSED\n");
+}
+
 void test_typestate_witness_minting() {
     // A mint gives a view in the state of the detector's phase, and no view in
     // the other state.  A negative-compile fixture pins the mismatched case in
@@ -1678,7 +1717,8 @@ int main() {
     test_reset_clears_everything();
     test_each_op_makes_at_most_one_chunk_and_one_bucket();
     test_a_reset_after_marks_starts_the_search();
+    test_the_table_holds_no_bucket_outside_the_search();
     test_typestate_witness_minting();
-    ::fixy::check::pass(kTest, "test_iteration_detector: 40 groups, all passed\n");
+    ::fixy::check::pass(kTest, "test_iteration_detector: 41 groups, all passed\n");
     return 0;
 }
