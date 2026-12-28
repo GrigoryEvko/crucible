@@ -149,6 +149,13 @@ struct IterationDetector {
 
     static constexpr uint32_t MAX_CANDIDATES = 256;
 
+    // The most stretches that end at one op (Stretch).  Each one holds six copies of
+    // its root or more.  Two of them with roots r < s share r + s ops or more when s
+    // is at most 5r, and then they have one root (Fine and Wilf).  So each root is
+    // more than five times the one before it.  From a root of one op, the ninth one
+    // would have more than 390,000 ops, and six copies of it pass the history.
+    static constexpr uint32_t MAX_STRETCHES = 8;
+
     // The one door into Period is ::fixy::mint_refined<kPeriodBound>(length).
     static constexpr auto kPeriodBound = IterationHistory::kPeriodBound;
     using Period = IterationHistory::Period;
@@ -470,9 +477,10 @@ struct IterationDetector {
     //
     // Complexity: amortized O(1) per op.  While the detector searches, each
     // op inserts its window into the table and tests at most MAX_CANDIDATES
-    // earlier windows, and each test costs O(1) unless the fingerprints of a
-    // square agree.  While a period holds, the table is empty, and a break
-    // builds it again in O(history).  An accepted period costs O(P) one time.
+    // earlier windows, and each test costs O(1) unless the search finds a square
+    // that no stretch and no refuted period shows (Stretch).  While a period
+    // holds, the table is empty, and a break builds it again in O(history).
+    // An accepted period costs O(P) one time.
     // An op makes at most one chunk of the history and one bucket of the table
     // through the allocation capability, apart from a break, which makes the
     // buckets of a table.
@@ -771,7 +779,35 @@ struct IterationDetector {
     [[nodiscard]] uint64_t history_chunks() const noexcept { return history_.chunk_count(); }
     [[nodiscard]] uint64_t table_buckets() const noexcept { return table_.bucket_count(); }
 
+    // The keys that the search compared since the construction, one count for each
+    // pair.  The tests hold the bound of the work of an op with it.
+    [[nodiscard]] uint64_t compared_keys() const noexcept { return compared_keys_; }
+
 private:
+    // A stretch of the stream that repeats a root: each op from begin + root up to end
+    // has the key of the op root ops before it.
+    //
+    // The root comes only from IterationHistory::root_length, so it is primitive: no
+    // shorter word has it as a power.  Then each square inside the stretch, of a period
+    // of two roots or more, has a multiple of the root as its period, and the root of its
+    // body is this root (Fine and Wilf).  So the search refuses each period of
+    // 2 * root + K or more that fits two times into the stretch, with no compare: it is
+    // the period of no square, or of a square that the search skips.  The bound
+    // MAX_STRETCHES also needs primitive roots.
+    //
+    // The end is the window start of the newest search.  Only the search of the next
+    // start extends the stretch, by one compare.  So a stretch ends with each event that
+    // lets an op pass with no search: a gap, a period that holds, its break, and a
+    // source of marks.  A restart ends it too, because the positions start again.
+    //
+    // The begin can stand before base_.  The search tests the room for a square first.
+    struct Stretch {
+        uint64_t begin = 0;
+        uint64_t end = 0;
+        uint32_t root = 0;
+        uint32_t pad = 0;
+    };
+
     // The refuted periods are the first refuted_count_ slots of the ring.
     using RefutedSlot = ::fixy::Index<REFUTED_CAPACITY>;
     [[nodiscard]] ::fixy::View<const RefutedPeriod> view_refuted_() const noexcept {
@@ -891,6 +927,9 @@ private:
         next_boundary_ = kNoBoundary;
         base_ = 0;
         newest_gap_ = 0;
+        // The positions start again, so the end of a stretch can name a start of the
+        // new history.
+        stretches_ = {};
         table_.clear();
         history_.clear();
         // The writes above state each counter, so the check is an oracle of
@@ -979,30 +1018,103 @@ private:
     // and P - 2r end at start, so the search tested them first.  It reached P
     // only because they were refuted, or skipped by this rule.
     //
+    // A run of many equal groups gives such a square for almost each candidate.  The
+    // first one costs a compare of its keys and notes its stretch (Stretch).  The
+    // stretch answers for each later one, so an op of the run compares one key for
+    // each stretch.  A refuted period needs no compare either, because the search
+    // passes it with a square and with none.
+    //
     // A run of equal groups inside one iteration thus gives at most two
     // periods, and the stream then gets its true period.  The next multiple
     // is the fallback for a true period that one divergence refuted: the
     // stream then gets a period of two iterations.  A divergence of the
     // fallback at another op lifts the refutation of the true period
     // (restart_after_divergence), and the stream gets it back.
+    //
+    // The walk in line only looks for the first body with the sum of the body before it,
+    // which most ops do not have.  The walk of search_squares_ goes on from there.
     [[nodiscard]] CRUCIBLE_INLINE bool search_(uint64_t start, uint64_t earlier_link) {
         uint64_t link = earlier_link;
-        for (uint32_t tested = 0; link != 0 && tested < MAX_CANDIDATES; ++tested) {
-            const uint64_t earlier = link - 1;
-            if (earlier < base_) break;
-            const uint64_t period = start - earlier;
-            if (start - base_ < 2 * period) break;
-            if (period >= K && has_real_op_since_(start - period) && history_.is_square(start, period)) {
-                const uint64_t body_sum = history_.window_sum(start - period, start);
-                const auto length = static_cast<uint32_t>(period);
-                if (!is_refuted(length, body_sum)) {
-                    const Period candidate = ::fixy::mint_refined<kPeriodBound>(length);
-                    if (period < 2 * history_.root_length(start, candidate) + K) {
-                        return accept_(start, candidate, body_sum);
-                    }
-                }
-            }
-            link = history_.earlier_link(earlier);
+        if (stretches_.size() != 0) [[unlikely]] {
+            extend_stretches_(start);
+            return search_squares_(start, link, 0);
+        }
+        for (uint32_t tested = 0; tested < MAX_CANDIDATES; ++tested) {
+            const uint64_t period = candidate_of_(start, link);
+            if (period == 0) return false;
+            const bool has_equal_bodies =
+                period >= K && has_real_op_since_(start - period) && history_.has_equal_sums(start, period);
+            if (has_equal_bodies) [[unlikely]]
+                return search_squares_(start, link, tested);
+            link = history_.earlier_link(start - period);
+        }
+        return false;
+    }
+
+    // The candidate period of the earlier window that the link names, or zero when the
+    // history holds no such window or no two bodies of that length before start.
+    [[nodiscard]] CRUCIBLE_INLINE uint64_t candidate_of_(uint64_t start, uint64_t link) const noexcept {
+        if (link == 0 || link - 1 < base_) return 0;
+        const uint64_t period = start - (link - 1);
+        return start - base_ < 2 * period ? 0 : period;
+    }
+
+    // Tests the candidates of the search from the one that the link names.  The search
+    // tested the given count of candidates before it.
+    [[nodiscard]] CRUCIBLE_NOINLINE bool search_squares_(uint64_t start, uint64_t link, uint32_t tested) {
+        for (; tested < MAX_CANDIDATES; ++tested) {
+            const uint64_t period = candidate_of_(start, link);
+            if (period == 0) return false;
+            link = history_.earlier_link(start - period);
+            if (period < K || !has_real_op_since_(start - period) || is_refused_by_a_stretch_(period)) continue;
+            if (!history_.can_be_square(start, period)) continue;
+            const uint64_t body_sum = history_.window_sum(start - period, start);
+            const auto length = static_cast<uint32_t>(period);
+            if (is_refuted(length, body_sum)) continue;
+            // The compare of the two bodies, and the compare of the body with itself in
+            // the scan of the root.
+            compared_keys_ += 2 * period;
+            if (!history_.is_square(start, period)) continue;
+            const Period candidate = ::fixy::mint_refined<kPeriodBound>(length);
+            const uint32_t root = history_.root_length(start, candidate);
+            if (period < 2 * uint64_t{root} + K) return accept_(start, candidate, body_sum);
+            note_stretch_(start, start - 2 * period, root);
+        }
+        return false;
+    }
+
+    // Extends each stretch to start by the op before start, and drops each one that
+    // this op does not repeat or that ends at another start than the one before.  The
+    // history holds the op one root earlier, because it held six copies of the root, and
+    // between two searches that follow each other it drops at most one op.
+    // O(MAX_STRETCHES).
+    CRUCIBLE_NOINLINE void extend_stretches_(uint64_t start) noexcept {
+        ::fixy::FixedList<Stretch, MAX_STRETCHES> kept{};
+        for (Stretch stretch : stretches_) {
+            if (stretch.end + 1 != start) continue;
+            ++compared_keys_;
+            if (!history_.is_repeated(start - 1, stretch.root)) continue;
+            stretch.end = start;
+            static_cast<void>(kept.append(stretch).expect("the two lists have one capacity"));
+        }
+        stretches_ = kept;
+    }
+
+    // Notes the stretch of a square that begins at square_begin, ends at start and has
+    // the root.  The stretch begins at the first op from which the stream repeats the
+    // root, so no square of a multiple of the root reaches before it.  A full list keeps
+    // its stretches, and the search then compares the keys.  O(the stretch).
+    CRUCIBLE_NOINLINE void note_stretch_(uint64_t start, uint64_t square_begin, uint32_t root) noexcept {
+        const uint64_t begin = history_.find_first_repeated(square_begin, base_, root);
+        compared_keys_ += square_begin - begin;
+        static_cast<void>(stretches_.append(Stretch{.begin = begin, .end = start, .root = root}).is_ok());
+    }
+
+    // True when a stretch tells that the search accepts no square of period at its end
+    // (Stretch).  Each stretch ends at the start of this search.
+    [[nodiscard]] CRUCIBLE_INLINE bool is_refused_by_a_stretch_(uint64_t period) const noexcept {
+        for (const Stretch& stretch : stretches_) {
+            if (period >= 2 * uint64_t{stretch.root} + K && 2 * period <= stretch.end - stretch.begin) return true;
         }
         return false;
     }
@@ -1301,6 +1413,10 @@ private:
     // no bucket.  Each way back to the search builds it from the history.
     IterationHistory history_{};
     IterationWindowTable table_{};
+
+    // The stretches that end at the newest searched start.  Most streams have none.
+    ::fixy::FixedList<Stretch, MAX_STRETCHES> stretches_{};
+    uint64_t compared_keys_ = 0;
 };
 
 }  // namespace crucible

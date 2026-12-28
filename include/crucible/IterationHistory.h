@@ -109,18 +109,56 @@ public:
         return prefix_sum_before(end) - prefix_sum_before(begin);
     }
 
-    // True when keys [left, left+length) equal keys [right, right+length).  The
-    // sums come first, because they need no power of the base, and they reject
-    // almost every pair with two different sets of keys.  The fingerprints
-    // reject almost every pair with one set of keys in two orders.  The compare of
-    // the keys makes the answer exact, and it runs O(length) only on a pair that
-    // is almost surely equal.
-    [[nodiscard]] CRUCIBLE_INLINE bool windows_equal(uint64_t left, uint64_t right, uint64_t length) const noexcept {
+    // False when keys [left, left+length) differ from keys [right, right+length), for
+    // almost every such pair.  The sums come first, because they need no power of the
+    // base, and they reject almost every pair with two different sets of keys.  The
+    // fingerprints reject almost every pair with one set of keys in two orders.
+    // O(log length).
+    [[nodiscard]] CRUCIBLE_INLINE bool can_windows_be_equal(uint64_t left, uint64_t right,
+                                                            uint64_t length) const noexcept {
         if (window_sum(left, left + length) != window_sum(right, right + length)) return false;
         const uint64_t power = power_of_base_(length);
         const uint64_t left_poly = prefix_poly_before(left + length) - prefix_poly_before(left) * power;
         const uint64_t right_poly = prefix_poly_before(right + length) - prefix_poly_before(right) * power;
-        return left_poly == right_poly && do_keys_match_(left, right, length);
+        return left_poly == right_poly;
+    }
+
+    // True when keys [left, left+length) equal keys [right, right+length).  The
+    // compare of the keys makes the answer exact, and it runs O(length) only on a pair
+    // that is almost surely equal.
+    [[nodiscard]] CRUCIBLE_INLINE bool windows_equal(uint64_t left, uint64_t right, uint64_t length) const noexcept {
+        return can_windows_be_equal(left, right, length) && do_keys_match_(left, right, length);
+    }
+
+    // True when the op at index has the key of the op one period before it.  The
+    // history holds both.  Two keys with one term in the sum are equal, because the
+    // mix of a term has an inverse.
+    [[nodiscard]] CRUCIBLE_INLINE bool is_repeated(uint64_t index, uint64_t period) const noexcept {
+        return window_sum(index, index + 1) == window_sum(index - period, index - period + 1);
+    }
+
+    // The begin of the longest run of ops before begin, not before oldest, where each op
+    // has the key of the op one period after it.  Complexity: O(the run).
+    [[nodiscard]] CRUCIBLE_NOINLINE uint64_t find_first_repeated(uint64_t begin, uint64_t oldest,
+                                                                 uint64_t period) const noexcept {
+        constexpr uint64_t BLOCK = 64;
+        while (begin >= oldest + BLOCK && do_keys_match_(begin - BLOCK, begin - BLOCK + period, BLOCK))
+            begin -= BLOCK;
+        while (begin > oldest && is_repeated(begin - 1 + period, period))
+            --begin;
+        return begin;
+    }
+
+    // True when the two halves of [start - 2P, start) have one sum, as two copies of one
+    // body have.  O(1).
+    [[nodiscard]] CRUCIBLE_INLINE bool has_equal_sums(uint64_t start, uint64_t period) const noexcept {
+        return window_sum(start - 2 * period, start - period) == window_sum(start - period, start);
+    }
+
+    // False for almost each [start - 2P, start) that is no two copies of one body of
+    // length P.  It compares no key.  O(log P).
+    [[nodiscard]] CRUCIBLE_INLINE bool can_be_square(uint64_t start, uint64_t period) const noexcept {
+        return can_windows_be_equal(start - 2 * period, start - period, period);
     }
 
     // Is [start - 2P, start) two copies of one body of length P?
