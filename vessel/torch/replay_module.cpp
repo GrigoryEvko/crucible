@@ -93,7 +93,7 @@
 //       watched_writes, the events of the watched dicts, stale_calls, the
 //       calls that a watched write or a changed reference sent to the eager
 //       path, and plans, the places that a plan holds.
-//   arm(handle, dicts) -> None, disarm() -> None | (dict, key)
+//   arm(handle, dicts) -> None, disarm(dicts) -> None | (dict, key)
 //       Watch the pinned dicts across one eager forward that can build a
 //       plan, and give the first write to one of them in that forward.  A
 //       replay runs no Python of the forward, so a forward that writes its
@@ -144,6 +144,9 @@
 //   - A fact of a tensor that C code reads through a bound method, such as
 //     operator.call(x.is_inference).  The pins know the function of the class,
 //     such as the one of map(torch.Tensor.is_inference, rows).
+//   - A fact of a tensor that the program holds and that no op of the forward
+//     takes, such as the sizes of a buffer or requires_grad of a parameter,
+//     after a change in place.  The plan compares the tensors of its ops only.
 //
 //   No follow finds this, because the bits of the result are equal:
 //   - A side effect of the forward, such as print.  Only an eager call has it.
@@ -1346,10 +1349,12 @@ static PyObject* arm(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nar
     Py_RETURN_NONE;
 }
 
-// disarm() -> None | tuple: ends the arm, and gives (dict, key) of the first
-// write to an armed dict during the forward, or None.
-static PyObject* disarm(PyObject* /*module*/, PyObject* const* /*args*/, Py_ssize_t /*nargs*/) {
-    PyObject* const written = end_arm();
+// disarm(dicts) -> None | tuple: ends the arm of this tuple of dicts, and gives
+// (dict, key) of the first write to one of them during the forward, or None.
+// With another tuple it changes nothing, so the end of a forward whose arm failed
+// leaves the arm of another one.  With no argument it ends each arm.
+static PyObject* disarm(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
+    PyObject* const written = nargs != 0 && args[0] != state.armed_dicts ? nullptr : end_arm();
     return written != nullptr || PyErr_Occurred() != nullptr ? written : Py_NewRef(Py_None);
 }
 

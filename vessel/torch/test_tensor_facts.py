@@ -7,10 +7,9 @@ between two arguments must end the plan, or no plan can exist.  Each case calls
 a forward 40 times with one tensor and 40 times with another one of the same
 size, and it compares each result with the one of eager.
 
-    census      each name of torch.Tensor and of torch._C that gives a fact has
-                a word in this file: compared by the plan, refused, or the same
-                for each tensor.  A name that a new PyTorch adds has none, and
-                the case fails with the name
+    census      the name of an operator of ATen that runs no op has its reason in
+                the tables of tensor_names.py, or it is a refused one, and each
+                listed name exists
     compared    no result is wrong, and the calls with the first tensor replay
     refused     no result is wrong, and the refusal holds the name
     identity    each form that asks for the identity of a tensor is refused
@@ -48,45 +47,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from case_runner import run_cases
 from crucible_native import CrucibleNative, ReplayOutcome
-from replay_pins import FACT_CALLS, TENSOR_FACTS, Read, ReadKind, reads_of
-from test_host_reads import FACTS_OF_A_TENSOR, FUNCTION_NAMES, TENSOR_NAMES
+from replay_pins import Read, ReadKind, reads_of
+from tensor_names import (AUTOGRAD_CALLS, FACT_CALLS, KNOWN_FUNCTIONS, KNOWN_NAMES, TENSOR_FACTS, known_functions,
+                          known_tensor_names, refused_names)
 
 SIZE = 4
 CALLS = 80
 # The call that brings the second tensor.  A plan has its proof long before it.
 CHANGE = 40
-
-# The names that the place of a tensor holds (TensorPlace of crucible_fallback.cpp), by the part of the place.
-COMPARED = {
-    "the device": "__dlpack_device__ _torchDeviceToDLDevice device get_device is_cpu is_cuda is_ipu is_maia is_meta "
-                  "is_mps is_mtia is_vulkan is_xla is_xpu",
-    "the element type": "dtype element_size is_complex is_floating_point is_signed itemsize",
-    "the sizes, the strides and the offset":
-        "__len__ _non_sym_sizes dim dim_order is_contiguous nbytes ndim ndimension nelement numel shape size "
-        "storage_offset stride",
-    "the negative and the conjugate bit": "_get_tensor_metadata is_conj is_neg",
-    "the gradient state": "_any_requires_grad is_leaf requires_grad",
-    # Each other kind has no place (TensorKind of tensor_kind.h).
-    "the kind of the tensor":
-        "_dispatch_isTensorSubclassLike _has_storage _has_storage_data _has_symbolic_sizes_strides _is_cow_tensor "
-        "_is_zerotensor _python_dispatch is_mkldnn is_nested is_quantized is_sparse is_sparse_csr layout",
-    "facts of this table, from which the function computes its result":
-        "_DTensor_compute_global_tensor_info _check_sparse_tensor_invariants _conv_determine_backend_memory_format "
-        "_get_cudnn_batch_norm_reserve_space_size _group_tensors_by_device_and_dtype _infer_size "
-        "_select_batch_norm_backend _select_conv_backend",
-}
-
-# The names that give no fact in which two tensors of one place can differ, by the reason.
-SAME = {
-    "Python cannot set the name of a tensor": "name",
-    "a constant of the class": "is_distributed volatile",
-    "the tensor itself for a tensor that is so already, and an op for each other one":
-        "conj conj_physical contiguous flatten positive real resolve_conj resolve_neg to to_dense",
-    "a write of the gradient state, which no plan holds": "detach_ requires_grad_",
-    "Python finds no operand of integers":
-        "__and__ __iand__ __ilshift__ __ior__ __irshift__ __ixor__ __lshift__ __or__ __rshift__ __xor__",
-}
-
 
 class OpCount(TorchDispatchMode):
     """A count of the ops that run in the mode."""
@@ -102,39 +70,52 @@ class OpCount(TorchDispatchMode):
         return func(*args, **(kwargs or {}))
 
 
-def runs_no_op(name: str) -> bool:
-    """True for a name of a tensor that gives a value with no op, as a field or as a call with no argument.
+def runs_no_op(call: Callable[[torch.Tensor], Any]) -> bool:
+    """True for a call that gives a value of a tensor with no op.
 
-    A name that raises an error of any class needs arguments or another kind of a tensor.
+    A call that raises an error of any class needs arguments or another kind of a tensor.
     """
-    tensor = torch.ones(SIZE)
     try:
         with OpCount() as ops, warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            value = getattr(tensor, name)
-            if callable(value):
-                value()
+            call(torch.ones(SIZE))
     except Exception:
         return False
     return ops.count == 0
 
 
-def judge_census() -> list[str]:
-    """Find each fact with no word, each one with two, and each word with no fact.
+def read_or_call(name: str) -> Callable[[torch.Tensor], Any]:
+    """The read of a field of a tensor, or the call of a method with no argument."""
 
-    An operator of ATen counts as a fact when its name runs no op.  Linear in the names.
+    def run(tensor: torch.Tensor) -> Any:
+        """Read the name, and call its value."""
+        value = getattr(tensor, name)
+        return value() if callable(value) else value
+
+    return run
+
+
+def judge_census() -> list[str]:
+    """Judge the tables of tensor_names.py against the PyTorch of this run.
+
+    The name of an operator of ATen is a known one.  So such a name that runs no op needs a reason in a table, or it is
+    a refused one.  Linear in the names.
     """
-    operators = {name.split("::")[1].split(".")[0] for name in torch._C._dispatch_get_all_op_names()
-                 if name.startswith("aten::")}
-    facts = {name for name in dir(torch.Tensor) if name in operators and runs_no_op(name)}
-    facts.update(*(table[FACTS_OF_A_TENSOR].split() for table in (TENSOR_NAMES, FUNCTION_NAMES)))
-    judged = [name for table in (COMPARED, SAME) for text in table.values() for name in text.split()]
-    judged += [*TENSOR_FACTS, *FACT_CALLS]
-    problems = [f"{name} has no word.  Put it into TENSOR_FACTS or FACT_CALLS of replay_pins.py, or into a table of "
-                f"this test when the plan compares it or when it cannot differ" for name in sorted(facts - set(judged))]
-    problems += [f"{name} has two words" for name in sorted({name for name in judged if judged.count(name) > 1})]
-    # is_pinned runs an op, and its result needs an accelerator, so no case of this test can show it.
-    problems += [f"{name} is no fact of a tensor" for name in sorted(set(judged) - facts - {"is_pinned"})]
+    listed = [name for names in KNOWN_NAMES.values() for name in names.split()]
+    functions = [name for names in KNOWN_FUNCTIONS.values() for name in names.split()]
+    judged = refused_names() | set(listed) | set(functions)
+    quiet = {name for name in dir(torch.Tensor)
+             if name in known_tensor_names() - judged and runs_no_op(read_or_call(name))}
+    owner = torch._C._VariableFunctions
+    quiet |= {name for name in dir(owner) if name in known_functions() - judged and runs_no_op(getattr(owner, name))}
+    problems = [f"{name} runs no op and has no reason.  Put it into a table of tensor_names.py: a known name when the "
+                f"plan compares its fact or when it is the same for each tensor, and else a refused one"
+                for name in sorted(quiet)]
+    problems += [f"{name} has two reasons" for name in sorted({name for name in listed if listed.count(name) > 1})]
+    problems += [f"{name} is a known and a refused name" for name in sorted(refused_names() & {*listed, *functions})]
+    problems += [f"torch.Tensor has no name {name}" for name in sorted(listed) if not hasattr(torch.Tensor, name)]
+    problems += [f"torch has no function {name}" for name in sorted(functions)
+                 if not any(hasattr(owner, name) for owner in (torch, torch._C, torch._C._nn))]
     return problems
 
 
@@ -247,7 +228,7 @@ REFUSES: dict[str, tuple[str, str, str, Callable[[torch.Tensor], Any]]] = {
     "_version by a text": ("_version", "plain", "written", lambda tensor: getattr(tensor, "_version")),
     "_version by a computed name": ("_version", "plain", "written",
                                     lambda tensor: getattr(tensor, "_ver" + str("sion"))),
-    "_version by C code": ("FACTS_BY_C", "plain", "written", lambda tensor: FACTS_BY_C(tensor)),
+    "_version by C code": ("_version", "plain", "written", lambda tensor: FACTS_BY_C(tensor)),
     "_version in another module": ("_version", "plain", "written", lambda tensor: HELPER.read_version(tensor)),
     "_cdata": ("_cdata", "plain", "plain", lambda tensor: tensor._cdata),
     "_use_count": ("_use_count", "plain", "held", lambda tensor: tensor._use_count()),
@@ -268,6 +249,18 @@ REFUSES: dict[str, tuple[str, str, str, Callable[[torch.Tensor], Any]]] = {
     "_dispatch_keys": ("_dispatch_keys", "plain", "inference", lambda tensor: torch._C._dispatch_keys(tensor)),
     "_dispatch_key_set": ("_dispatch_key_set", "plain", "inference",
                           lambda tensor: torch._C._dispatch_key_set(tensor)),
+    "_is_view by the class": ("_is_view", "plain", "view", lambda tensor: torch.Tensor._is_view(tensor)),
+    "_version by code of torch": ("grad_fn", "product", "sum",
+                                  lambda tensor: torch.autograd.graph.get_gradient_edge(tensor).node.name()),
+    "is_inference by a bound method": ("is_inference", "plain", "inference",
+                                       lambda tensor: operator.call(tensor.is_inference)),
+    "register_hook": ("register_hook", "leaf", "leaf", lambda tensor: tensor.register_hook(lambda _grad: None) and 1),
+    "register_post_accumulate_grad_hook": (
+        "register_post_accumulate_grad_hook", "leaf", "leaf",
+        lambda tensor: tensor.register_post_accumulate_grad_hook(lambda _leaf: None) and 1),
+    "retain_grad": ("retain_grad", "product", "product", lambda tensor: tensor.retain_grad()),
+    "backward": ("backward", "plain", "plain", lambda tensor: callable(tensor.backward)),
+    "reinforce": ("reinforce", "plain", "plain", lambda tensor: callable(tensor.reinforce)),
 }
 
 # Each form that asks for the identity of a tensor, with the function that the refusal names.
@@ -371,7 +364,7 @@ def judge_compared() -> list[str]:
 
 def judge_refused() -> list[str]:
     """Judge each forward of REFUSES, and find a refused name with no forward."""
-    names = TENSOR_FACTS.keys() | FACT_CALLS
+    names = TENSOR_FACTS.keys() | FACT_CALLS | AUTOGRAD_CALLS
     problems = [f"{name} has no forward" for name in sorted(names - {row[0] for row in REFUSES.values()})]
     return problems + [problem for name, (fact, first, second, read) in REFUSES.items()
                        for problem in judge(Asking(read), first, second, fact, name)]

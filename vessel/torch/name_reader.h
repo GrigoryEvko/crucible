@@ -471,13 +471,14 @@ static PyObject* read_names(PyObject* /*module*/, PyObject* const* args, Py_ssiz
         PyErr_SetString(PyExc_TypeError, "read_names takes the key of a trace, a frozenset of names and a function");
         return nullptr;
     }
-    if (!is_known_python(PY_VERSION_HEX, Py_Version) || THPVariableClass == nullptr) Py_RETURN_FALSE;
     const auto open = [args](TracePlace place) {
         reader.get()->objects[place.raw()] = TraceObjects{.known = Py_NewRef(args[1]), .on_name = Py_NewRef(args[2])};
         return visit_classes(_PyType_CAST(THPVariableClass), hold_class);
     };
-    return PyBool_FromLong(reader.get()->book.start(key_of(args[0]), PyThread_get_thread_ident(), has_each_slot(), open,
-                                                    release_objects, release_classes));
+    const bool can_read = is_known_python(PY_VERSION_HEX, Py_Version) && THPVariableClass != nullptr;
+    return PyBool_FromLong(can_read
+                           && reader.get()->book.start(key_of(args[0]), PyThread_get_thread_ident(), has_each_slot(),
+                                                       open, release_objects, release_classes));
 }
 
 // see_classes() -> bool.  True when each class holds the slot of the reader.  Else
@@ -488,10 +489,11 @@ static PyObject* see_classes(PyObject* /*module*/, PyObject* /*no_argument*/) {
 }
 
 // end_names(key) -> bool.  Ends the trace with a key, and tells whether it saw each
-// name.  False for a key with no trace.  Linear in the classes that derive from
-// torch.Tensor.
+// name.  False for a key with no trace, such as an object that is no integer.
+// Linear in the classes that derive from torch.Tensor.
 static PyObject* end_names(PyObject* /*module*/, PyObject* key) {
-    return PyBool_FromLong(reader.get()->book.end(key_of(key), has_each_slot(), release_objects, release_classes));
+    return PyBool_FromLong(PyLong_Check(key)
+                           && reader.get()->book.end(key_of(key), has_each_slot(), release_objects, release_classes));
 }
 
 // end_all_names() -> bool.  Ends each trace of each thread, for the child of a

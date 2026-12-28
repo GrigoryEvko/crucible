@@ -805,6 +805,9 @@ EAGER_REASONS: dict[str, EagerReason] = {
     "recorder": EagerReason("another trace of Python code runs, such as a debugger or a coverage tool, and the forward "
                             "computes a name for getattr", CALLS_TO_REASON),
     "getattr": EagerReason("the forward computes another name for getattr in each call", CALLS_TO_REASON),
+    "missed names": EagerReason("a class of tensors came into the process during the forward, or code changed how "
+                                "Python reads a tensor, so the session did not see each name that the forward asks of "
+                                "its tensors", CALLS_TO_REASON),
     "no region": EagerReason("the session still has no compiled region of this model. A region needs calls that run the "
                              "same ops", CALLS_TO_NO_REGION),
     "too long": EagerReason("the forward runs more ops than a region holds, which is about 262,000. A part of the "
@@ -3587,6 +3590,8 @@ class CrucibleNative:
         prepares = self.prepare_outcomes
         reasons = EagerReasons(type(model).__name__, self.replay_refusals)
         pace = VerifyPace()
+        # The pace of the calls after a trace that missed a name, for each region together.
+        pace_of_misses, has_missed = VerifyPace(), [False]
         done = ReplayOutcome.DONE
         self.replay_refusal = None
         # True once a refusal makes this model run eagerly for the rest of the
@@ -3746,6 +3751,8 @@ class CrucibleNative:
             region = module.region_of(self._handle, model_number)
             if region != 0 and not pace.should_verify(region):
                 return run_eagerly(*args)
+            if has_missed[0] and not pace_of_misses.should_verify(0):
+                return run_eagerly(*args)
             session_hooks = frozenset(handle.id for handle in self._hook_handles)
             pins = ReplayPins(model, session_hooks, frozenset(learned)) if region != 0 else None
             if pins is not None and not module.has_plain_classes(*pins.bound):
@@ -3755,7 +3762,7 @@ class CrucibleNative:
             if is_known_argument and has_traced_known[0]:
                 reasons.note("known argument")
                 return run_eagerly(*args)
-            trace = ForwardTrace(lambda: vessel.status(self._handle).replay_cursor)
+            trace = ForwardTrace(lambda: vessel.status(self._handle).replay_cursor, module)
             asked: frozenset[str] = frozenset()
             asked_of_tensors: frozenset[str] = frozenset()
             has_drawn = True
@@ -3763,21 +3770,35 @@ class CrucibleNative:
                 result = run_eagerly(*args)
             else:
                 recorder = NameRecorder(pins.reached) if pins.computes_names else None
-                if recorder is not None and not recorder.install():
-                    reasons.note("recorder")
-                    return run_eagerly(*args)
-                generator_before = read_generator()
+                armed = pins.dicts + pins.attribute_dicts
+                # A signal handler can raise an error after each call and at the
+                # start of each function.  So each part has an end that also
+                # takes a start that did not return, and the end of a part of
+                # Python code stands two times.
                 try:
-                    module.arm(self._handle, pins.dicts + pins.attribute_dicts)
-                    try:
-                        with trace:
-                            result = run_eagerly(*args)
-                    finally:
-                        written = module.disarm()
+                    if recorder is not None and not recorder.install():
+                        reasons.note("recorder")
+                        return run_eagerly(*args)
+                    generator_before = read_generator()
+                    module.arm(self._handle, armed)
+                    with trace:
+                        result = run_eagerly(*args)
                 finally:
-                    if recorder is not None:
-                        recorder.remove()
+                    try:
+                        trace.end()
+                    finally:
+                        try:
+                            written = module.disarm(armed)
+                        finally:
+                            if recorder is not None:
+                                try:
+                                    recorder.remove()
+                                finally:
+                                    recorder.remove()
                 has_drawn = not has_generator_state(generator_before)
+                has_missed[0] = trace.missed_names
+                if not trace.missed_names:
+                    pace_of_misses.note_answered()
                 if recorder is not None:
                     asked = frozenset(recorder.names)
                     asked_of_tensors = frozenset(recorder.tensor_names)
@@ -3807,6 +3828,9 @@ class CrucibleNative:
             refusal = pins.refusal_of(trace, asked, asked_of_tensors, args)
             if refusal is not None:
                 refuse(refusal)
+                return result
+            if trace.missed_names:
+                reasons.note("missed names")
                 return result
             if is_known_argument:
                 has_traced_known[0] = True
