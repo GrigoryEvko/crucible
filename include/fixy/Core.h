@@ -357,6 +357,7 @@ using ::foundation::core::try_mint_heap_array_zeroed;
 using ::foundation::core::mint_bit_set_from_bits;
 using ::foundation::core::mint_heap_bit_set;
 using ::foundation::core::mint_heap_columns;
+using ::foundation::core::mint_heap_columns_in_runs;
 using ::foundation::core::HeapColumnsTake;
 using ::foundation::core::try_mint_heap_columns;
 using ::foundation::core::mint_keyed;

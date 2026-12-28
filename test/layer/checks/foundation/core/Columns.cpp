@@ -203,6 +203,27 @@ static_assert(!CanMintHeapColumns<Alloc, GivesWord, GivesThrough<std::uint64_t&>
 static_assert(CanMintHeapColumns<Alloc, GivesThrough<Atomic<std::uint64_t>&>>);
 static_assert(InitOnlyReads<GivesWord> && !InitOnlyReads<GivesThrough<std::uint64_t&>>);
 
+// The mint in runs takes a run of at least one row, the inits of the plain mint,
+// and an after_run that takes the count of the built rows, throws nothing and
+// gives nothing.  after_run can write state of its caller, and an init cannot.
+struct EndsRun final {
+    constexpr void operator()(std::size_t) const noexcept {}
+};
+struct EndsRunWithThrow final {
+    void operator()(std::size_t) const {}
+};
+struct WritesAtTheEnd final {
+    std::size_t& ended;
+    constexpr void operator()(std::size_t end) const noexcept { ended = end; }
+};
+static_assert(CanMintHeapColumnsInRuns<1, Alloc, EndsRun, GivesWord, GivesHalfWord>);
+static_assert(CanMintHeapColumnsInRuns<256, Alloc, WritesAtTheEnd, GivesWord>);
+static_assert(!CanMintHeapColumnsInRuns<0, Alloc, EndsRun, GivesWord>);
+static_assert(!CanMintHeapColumnsInRuns<8, int, EndsRun, GivesWord>);
+static_assert(!CanMintHeapColumnsInRuns<8, Alloc, EndsRunWithThrow, GivesWord>);
+static_assert(!CanMintHeapColumnsInRuns<8, Alloc, GivesWord, GivesWord>);
+static_assert(!CanMintHeapColumnsInRuns<8, Alloc, EndsRun, GivesThrough<std::uint64_t&>>);
+
 // The columns of a FixedColumns in a constant evaluation: append, the Full of
 // a full set, and the rows of a scope.
 [[nodiscard]] consteval std::uint64_t fixed_rows_sum() noexcept {

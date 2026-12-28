@@ -31,6 +31,7 @@ using ::foundation::core::HeapColumns;
 using ::foundation::core::Index;
 using ::foundation::core::index;
 using ::foundation::core::mint_heap_columns;
+using ::foundation::core::mint_heap_columns_in_runs;
 using ::foundation::core::Record;
 using ::foundation::core::take_prefix_up_to;
 using ::foundation::core::try_mint_heap_columns;
@@ -96,6 +97,41 @@ void test_mint_calls_each_init_once_in_column_order() {
         CRUCIBLE_TEST_ASSERT(kTest, calls.load_acquire() == 3 * count && calls_out_of_order.load_acquire() == 0);
         CRUCIBLE_TEST_ASSERT(kTest, columns.size() == count);
         CRUCIBLE_TEST_ASSERT(kTest, holds_model_rows(columns));
+    }
+}
+
+// The mint in runs gives the rows of the plain mint for each count from 0 to 40.
+// Each call of after_run gets the count of the rows that stand in each column,
+// one run more than the call before it, and the last call gets the count.  No
+// init reads a position that a call of after_run ended, so a caller can free it.
+void test_mint_in_runs_reads_no_row_after_its_run() {
+    constexpr std::size_t kRun = 8;
+    for (std::size_t count = 0; count <= 40; ++count) {
+        Atomic<std::size_t> ended{0};
+        Atomic<std::size_t> calls{0};
+        Atomic<std::size_t> reads_outside_the_run{0};
+        auto const checked = [&ended, &calls, &reads_outside_the_run]<std::size_t I>(::foundation::core::StaticIndex<I>) {
+            return [&ended, &calls, &reads_outside_the_run](std::size_t position) noexcept {
+                std::size_t const begin = ended.load_acquire();
+                static_cast<void>(calls.fetch_add_acq_rel(1));
+                if (position < begin || position >= begin + kRun)
+                    static_cast<void>(reads_outside_the_run.fetch_add_acq_rel(1));
+                return model_part<I>(position);
+            };
+        };
+        std::size_t runs = 0;
+        auto const end_run = [&ended, &calls, &runs, count](std::size_t end) noexcept {
+            CRUCIBLE_TEST_ASSERT(kTest, end == ::fixy::min(ended.load_acquire() + kRun, count));
+            CRUCIBLE_TEST_ASSERT(kTest, calls.load_acquire() == 3 * end);
+            ended.store_release(end);
+            ++runs;
+        };
+        auto const columns = mint_heap_columns_in_runs<kRun>(
+            ::foundation::effects::testing::test().alloc, ElementCount{count}, end_run, checked(index<0>()),
+            checked(index<1>()), checked(index<2>()));
+        CRUCIBLE_TEST_ASSERT(kTest, runs == (count + kRun - 1) / kRun && ended.load_acquire() == count);
+        CRUCIBLE_TEST_ASSERT(kTest, calls.load_acquire() == 3 * count && reads_outside_the_run.load_acquire() == 0);
+        CRUCIBLE_TEST_ASSERT(kTest, columns.size() == count && holds_model_rows(columns));
     }
 }
 
@@ -444,6 +480,7 @@ void test_refusals_abort(::fixy::TestRunnerCtx const& test) {
 int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
     test_mint_calls_each_init_once_in_column_order();
+    test_mint_in_runs_reads_no_row_after_its_run();
     test_mint_builds_each_element_in_place();
     test_try_mint_builds_the_rows_of_the_plain_mint();
     test_refused_later_column_gives_back_the_earlier();

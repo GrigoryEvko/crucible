@@ -8651,6 +8651,14 @@ foundation_neg_compile_test(neg_core_heap_columns_init_bumps_a_counter
   "use of deleted function .void foundation::core::mint_heap_columns\\(Marker, ElementCount, Inits ...\\)"
   "an init of the mint of a HeapColumns reaches a place that it could write")
 
+# The mint in runs takes a run of at least one row, and inits that only read.
+foundation_neg_compile_test(neg_core_heap_columns_in_runs_of_no_row
+  "no matching function for call to .mint_heap_columns_in_runs<0>\\("
+  "the expression .RunRows > 0 \\[with RunRows = 0\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_core_heap_columns_in_runs_init_writes
+  "no matching function for call to .mint_heap_columns_in_runs<2>\\("
+  "InitOnlyReads<")
+
 # try_mint_heap_columns takes the inits of mint_heap_columns, and an init that
 # holds a linear value by value binds to its deleted twin.
 foundation_neg_compile_test(neg_core_heap_columns_try_init_of_no_element

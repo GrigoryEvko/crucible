@@ -31,6 +31,15 @@
 //                       foundation/alloc/Layout.h).  The columns before it
 //                       give their storage back, no later column takes
 //                       storage, and no init runs
+//   mint_heap_columns_in_runs<RunRows>(alloc, count, after_run, inits...)
+//                       the same rows, built RunRows rows at a time.  Each run
+//                       of rows stands in each column before after_run(end)
+//                       gets the count of the built rows, and the next run
+//                       starts after that call.  So a caller that copies its
+//                       rows out of an owner in chunks frees each chunk there,
+//                       and the pages of the columns fill as those of the
+//                       owner go.  The last run can be shorter.  A count of
+//                       zero calls nothing
 //   Order of the calls: the mint builds the columns one after the other.  It
 //   calls the first init for each position in order, then the second init for
 //   each position, and so on.  So an init only reads: the mint calls it as a
@@ -258,6 +267,24 @@ template <class... Refused, class Marker, class... Inits>
     requires(sizeof...(Refused) == 0) && CanMintHeapColumns<Marker, Inits...>
 [[nodiscard]] heap_columns_t<Inits...> mint_heap_columns(Marker allocation, ElementCount count,
                                                          Inits... inits) noexcept;
+
+// The arguments of mint_heap_columns_in_runs: a run of at least one row, the
+// arguments of mint_heap_columns, and after_run, which takes the count of the
+// built rows, throws nothing and gives nothing.  The mint lends it no borrow of
+// a column, so it has no store gate, and it can write what the inits read: no
+// init runs during its call.
+template <std::size_t RunRows, class Marker, class AfterRun, class... Inits>
+concept CanMintHeapColumnsInRuns =
+    RunRows > 0 && CanMintHeapColumns<Marker, Inits...> && ::foundation::linear::HoldsNoLinearValue<AfterRun>
+    && ::foundation::linear::LentNothrowCall<AfterRun&, std::size_t>
+    && std::is_void_v<::foundation::linear::lent_result_t<AfterRun&, std::size_t>>;
+
+// The mint of a HeapColumns in runs.  HeapColumns names it as a friend, and
+// this header defines it after HeapColumns.
+template <std::size_t RunRows, class... Refused, class Marker, class AfterRun, class... Inits>
+    requires(sizeof...(Refused) == 0) && CanMintHeapColumnsInRuns<RunRows, Marker, AfterRun, Inits...>
+[[nodiscard]] heap_columns_t<Inits...> mint_heap_columns_in_runs(Marker allocation, ElementCount count,
+                                                                 AfterRun after_run, Inits... inits) noexcept;
 
 // The HeapColumns of the try mint, or the AllocError of its storage.
 template <class... Inits>
@@ -591,6 +618,10 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns fina
     template <class... Refused, class Marker, class... Inits>
         requires(sizeof...(Refused) == 0) && CanMintHeapColumns<Marker, Inits...>
     friend heap_columns_t<Inits...> mint_heap_columns(Marker allocation, ElementCount count, Inits... inits) noexcept;
+    template <std::size_t RunRows, class... Refused, class Marker, class AfterRun, class... Inits>
+        requires(sizeof...(Refused) == 0) && CanMintHeapColumnsInRuns<RunRows, Marker, AfterRun, Inits...>
+    friend heap_columns_t<Inits...> mint_heap_columns_in_runs(Marker allocation, ElementCount count, AfterRun after_run,
+                                                              Inits... inits) noexcept;
     template <class... Refused, class Marker, class... Inits>
         requires(sizeof...(Refused) == 0) && CanMintHeapColumns<Marker, Inits...>
     friend HeapColumnsTake<Inits...> try_mint_heap_columns(Marker allocation, ElementCount count,
@@ -607,27 +638,63 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns fina
     // that the allocation door refuses.
     using FreshTake = Result<Record<FreshColumn<Ts>...>, ::foundation::alloc::AllocError>;
 
-    // The array of one column: each of its count elements starts in its place
-    // in the fresh storage, from one call of init at its position, in the
-    // order of the positions.  The call of init gives the element itself, so
-    // the element is built one time, with no copy and no move, and no object
-    // of it exists outside the column.  The first element gives the address
-    // of the column, and the array takes the storage after the last element,
-    // so no array names a column with a part of its elements.  count is above
-    // zero, and it is the count of the token.  The allocation door bounds the
-    // count, so each position stays in the storage.  The array takes the
-    // HeapCount of the token.  Complexity: O(count) calls of init.
+    // The first element of one column, which starts in the fresh storage from
+    // the call of init at the position 0.  It gives the address of the column.
+    // The token holds at least one element.
+    template <class T, class Init>
+    [[nodiscard]] CRUCIBLE_INLINE static T* start_column_(FreshColumn<T>&& fresh, Init const& init) noexcept {
+        T* const storage = ColumnsFrameKeyDoor::take_fresh_<T>(std::move(fresh));
+        return ::new(static_cast<void*>(storage)) T(::foundation::linear::call_lent(init, std::size_t{0}));
+    }
+
+    // The elements of one column from position up to end: each starts in its
+    // place from one call of init at its position, in the order of the
+    // positions.  The call of init gives the element itself, so the element is
+    // built one time, with no copy and no move, and no object of it exists
+    // outside the column.  Complexity: O(end - position) calls of init.
+    template <class T, class Init>
+    CRUCIBLE_INLINE static void extend_column_(T* first, std::size_t position, std::size_t end,
+                                               Init const& init) noexcept {
+        for (; position != end; ++position) {
+            static_cast<void>(::new(static_cast<void*>(first + position))
+                                  T(::foundation::linear::call_lent(init, position)));
+        }
+    }
+
+    // The array of one column of count elements.  The array takes the storage
+    // after the last element, so no array names a column with a part of its
+    // elements.  count is above zero, and it is the count of the token.  The
+    // allocation door bounds the count, so each position stays in the storage.
+    // The array takes the HeapCount of the token.  Complexity: O(count) calls
+    // of init.
     template <class T, class Init>
     [[nodiscard]] CRUCIBLE_INLINE static HeapArray<T> build_column_(FreshColumn<T>&& fresh, std::size_t count,
                                                                     Init const& init) noexcept {
         HeapCount<T> const counted = fresh.count();
-        T* const storage = ColumnsFrameKeyDoor::take_fresh_<T>(std::move(fresh));
-        T* const first = ::new(static_cast<void*>(storage)) T(::foundation::linear::call_lent(init, std::size_t{0}));
-        for (std::size_t position = 1; position != count; ++position) {
-            static_cast<void>(::new(static_cast<void*>(storage + position))
-                                  T(::foundation::linear::call_lent(init, position)));
-        }
+        T* const first = start_column_<T>(std::move(fresh), init);
+        extend_column_<T>(first, 1, count, init);
         return ColumnsFrameKeyDoor::take_storage_<T>(first, counted);
+    }
+
+    // The columns of count rows, built RunRows rows at a time from their first
+    // elements.  Each run stands in each column before the call of after_run
+    // with the count of the built rows.  The arrays take the storage after the
+    // last run.  count is above zero, and counted holds it for each column.
+    // Complexity: O(count) calls of each init, and one call of after_run for
+    // each run.
+    template <std::size_t RunRows, class AfterRun, class... Inits>
+    [[nodiscard]] static HeapColumns fill_runs_(std::size_t count, AfterRun& after_run, HeapCount<Ts>... counted,
+                                                Ts*... first, Inits const&... inits) noexcept {
+        std::size_t begin = 1;
+        std::size_t end = min(RunRows, count);
+        while (true) {
+            (extend_column_<Ts>(first, begin, end, inits), ...);
+            ::foundation::linear::call_lent(after_run, end);
+            if (end == count) break;
+            begin = end;
+            end += min(RunRows, count - end);
+        }
+        return HeapColumns{Record<HeapArray<Ts>...>{ColumnsFrameKeyDoor::take_storage_<Ts>(first, counted)...}};
     }
 
     // The columns of count rows in the fresh storage of each column.  The
@@ -658,9 +725,32 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns fina
         if (count == 0) {
             return HeapColumns{};
         }
-        Record<FreshColumn<Ts>...> fresh{detail::fresh_heap_elements_<Ts, alignof(Ts), Alloc>(
+        return fill_columns_(expect_fresh_columns_(alloc, count), count, std::index_sequence_for<Ts...>{}, inits...);
+    }
+
+    // The fresh storage of count elements of each column, from the door that
+    // does not fail, in the order of the columns.
+    [[nodiscard]] static Record<FreshColumn<Ts>...> expect_fresh_columns_(Alloc const& alloc,
+                                                                          std::size_t count) noexcept {
+        return Record<FreshColumn<Ts>...>{detail::fresh_heap_elements_<Ts, alignof(Ts), Alloc>(
             alloc, HeapCount<Ts>::expect_fits(count, "the rows of the columns fit a layout of each column"))...};
-        return fill_columns_(std::move(fresh), count, std::index_sequence_for<Ts...>{}, inits...);
+    }
+
+    // count rows of the mint in runs, with the storage of each column as in the
+    // plain mint.  The list starts the first element of each column, in the
+    // order of the columns.  Complexity: one allocation for each column, and
+    // the cost of the runs.
+    template <std::size_t RunRows, class AfterRun, std::size_t... Is, class... Inits>
+    [[nodiscard]] static HeapColumns build_in_runs_(Alloc const& alloc, std::size_t count, AfterRun& after_run,
+                                                    std::index_sequence<Is...> /*positions*/,
+                                                    Inits const&... inits) noexcept {
+        if (count == 0) {
+            return HeapColumns{};
+        }
+        Record<FreshColumn<Ts>...> fresh = expect_fresh_columns_(alloc, count);
+        Record<HeapCount<Ts>...> const counted{fresh.at(index<Is>()).count()...};
+        return fill_runs_<RunRows>(count, after_run, counted.at(index<Is>())...,
+                                   start_column_<Ts>(std::move(fresh.at(index<Is>())), inits)..., inits...);
     }
 
     // The fresh storage of count elements of each column, taken in the order
@@ -784,6 +874,19 @@ template <class... Refused, class Marker, class... Inits>
     requires(sizeof...(Refused) == 0) && CanMintHeapColumns<Marker, Inits...>
 heap_columns_t<Inits...> mint_heap_columns(Marker allocation, ElementCount count, Inits... inits) noexcept {
     return heap_columns_t<Inits...>::build_(allocation, count.raw(), inits...);
+}
+
+// count rows, built RunRows rows at a time, with a call of after_run(end) after
+// each run: the rows before end stand in each column, and no later call of an
+// init has a position before end.  So after_run can end what the inits read
+// there.  Complexity: one allocation for each column, O(count) calls of each
+// init, and one call of after_run for each run.
+template <std::size_t RunRows, class... Refused, class Marker, class AfterRun, class... Inits>
+    requires(sizeof...(Refused) == 0) && CanMintHeapColumnsInRuns<RunRows, Marker, AfterRun, Inits...>
+heap_columns_t<Inits...> mint_heap_columns_in_runs(Marker allocation, ElementCount count, AfterRun after_run,
+                                                   Inits... inits) noexcept {
+    return heap_columns_t<Inits...>::template build_in_runs_<RunRows>(allocation, count.raw(), after_run,
+                                                                      std::index_sequence_for<Inits...>{}, inits...);
 }
 
 // An init that holds a linear value by value binds to this overload, so the
