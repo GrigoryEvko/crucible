@@ -432,21 +432,8 @@ public:
         requires CtxFitsWaitPolicy<Ctx, Policy>
     [[nodiscard]] ::foundation::core::OneOf<item_type, StreamEnded> receive_waiting(Ctx const& ctx, EventCount& events,
                                                                                     nondet_ nondet) & noexcept {
-        using Got = ::foundation::core::OneOf<item_type, StreamEnded>;
-        ::foundation::core::Option<Got> got{::foundation::core::none};
-        wait_for<Policy>(ctx, events, [this, &got, nondet]() noexcept {
-            return try_receive(nondet).match(
-                [&got](item_type item) noexcept {
-                    got.fill(Got{std::move(item)});
-                    return true;
-                },
-                [](RingEmpty) noexcept { return false; },
-                [&got](StreamEnded end) noexcept {
-                    got.fill(Got{end});
-                    return true;
-                });
-        });
-        return std::move(got).expect("the wait ends after a receive with an item or with the end");
+        return receive_by_waiting<Policy, item_type>(ctx, events,
+                                                     [this, nondet]() noexcept { return try_receive(nondet); });
     }
 
     // Ends the consumer, and a send of a producer then learns it (the end of the

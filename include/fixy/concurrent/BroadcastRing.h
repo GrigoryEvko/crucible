@@ -9,6 +9,7 @@
 //   ring.try_push_proven(proof, own, item)          the push of the producer
 //   ring.try_push_batch_proven(proof, own, items)   the same for many items, one publish
 //   ring.try_visit_proven(proof, own, body)         the items that one consumer did not read
+//   ring.try_read_proven(proof, own)                a copy of the next one
 //   ring.end_producer_proven(proof, std::move(own))
 //   ring.end_consumer_proven(proof, std::move(own))
 //
@@ -409,21 +410,26 @@ public:
         using Visited = ::foundation::core::Result<std::size_t, NoItem>;
         std::uint64_t const passed = own.passed_.get();
         BroadcastCount const published = cursor_->load_acquire();
-        if (published.count() <= passed) {
-            // A consumer that waits runs this path, so it stands in line.  An emptied
-            // position passed more items than each producer pushes.
-            if (published == BroadcastCount::ended(own.passed_)) {
-                return Visited{::foundation::core::err(NoItem::Closed)};
-            }
-            if (passed == no_holder_) [[unlikely]] {
-                emptied_position_abort_();
-            }
-            return Visited{::foundation::core::err(NoItem::Empty)};
-        }
+        if (published.count() <= passed) return Visited{::foundation::core::err(why_no_item_(published, own))};
         std::size_t const count = cells_.lend_run(cell_of_(passed), published.count() - passed, body);
         own.passed_.advance(::fixy::WideStep<Capacity>::check_within_bound(count));
         count_of_(own.index_)->store_release(prove_line_writer_(), BroadcastCount::running(own.passed_));
         return Visited{count};
+    }
+
+    // Gives a copy of the next item of this consumer, with the answers of a visit.  Each read
+    // publishes the count of the consumer, so a visit is cheaper for a dense stream.
+    // Complexity: constant.
+    [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Result<T, NoItem> try_read_proven(consumer_proof const& /*proof*/,
+                                                                                     ConsumerPosition& own) noexcept {
+        using Read = ::foundation::core::Result<T, NoItem>;
+        std::uint64_t const passed = own.passed_.get();
+        BroadcastCount const published = cursor_->load_acquire();
+        if (published.count() <= passed) return Read{::foundation::core::err(why_no_item_(published, own))};
+        T const item = cells_.load(cell_of_(passed));
+        own.passed_.bump();
+        count_of_(own.index_)->store_release(prove_line_writer_(), BroadcastCount::running(own.passed_));
+        return Read{item};
     }
 
     // Ends the stream after the last item.  Each push published its item.
@@ -448,6 +454,16 @@ public:
     // The count of the consumers that the constructor took.
     [[nodiscard]] std::size_t count_consumers() const noexcept { return counts_.size(); }
 
+    // True when the producer and each consumer ended.  It stays true.  Each read has acquire
+    // order, so a true answer comes after the last touch of each side.  Complexity: linear in
+    // the consumers.
+    [[nodiscard]] bool has_each_side_ended() const noexcept {
+        if (!cursor_->load_acquire().has_ended()) return false;
+        for (count_line_ const& line : counts_)
+            if (!line->load_acquire().has_ended()) return false;
+        return true;
+    }
+
 private:
     // The writers of the cursor and of the counts.  The ring is the owner of each proof, and
     // each door of a side makes one after its Owner gave the proof of the side.
@@ -458,6 +474,17 @@ private:
     [[nodiscard, gnu::always_inline]] count_line_& count_of_(std::uint32_t consumer) noexcept {
         return first_of_(::foundation::core::detail::BaseLayerRead{},
                          frame_run_(::foundation::core::BroadcastRingFrameKeyDoor::key_(), counts_))[consumer];
+    }
+
+    // Why a consumer finds no item.  A consumer that waits runs this path, so it stands in line.
+    // An emptied position passed more items than each producer pushes.
+    [[nodiscard, gnu::always_inline]] static NoItem why_no_item_(BroadcastCount published,
+                                                                 ConsumerPosition const& own) noexcept {
+        if (published == BroadcastCount::ended(own.passed_)) return NoItem::Closed;
+        if (own.passed_.get() == no_holder_) [[unlikely]] {
+            emptied_position_abort_();
+        }
+        return NoItem::Empty;
     }
 
     // The walk of a producer with no known room, and whether it found some.  The call takes

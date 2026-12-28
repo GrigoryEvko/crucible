@@ -5891,6 +5891,10 @@ set_tests_properties(test_merge_box_channel PROPERTIES PROCESSORS 17)
 fixy_test(test_broadcast_ring)
 set_tests_properties(test_broadcast_ring PROPERTIES PROCESSORS 16)
 
+# The broadcast channel with the producer and up to 15 consumers.
+fixy_test(test_broadcast_channel)
+set_tests_properties(test_broadcast_channel PROPERTIES PROCESSORS 16)
+
 # The parked merge channel with 64 producers of 10^6 items each, and the
 # consumer, in four races of a quarter of the items.  Only the tsan preset
 # builds it: there, a missing order of a lane, a claim, a wake or the roster is
@@ -7460,6 +7464,36 @@ fixy_neg_compile_test(neg_merge_box_batch_receive
 fixy_neg_compile_test(neg_merge_box_of_a_borrow
   "required for the satisfaction of .MergeItem<T>. .with T = foundation::core::Box<Letter"
   "neg_merge_box_of_a_borrow\\.cpp:[0-9]+:[0-9]+: error")
+
+# The mint of a broadcast channel.  No end fits another channel, no side opens a second time, and
+# no thread and no code loses an end.
+fixy_neg_compile_test(neg_broadcast_end_enters_a_second_mint
+  "use of deleted function .void fixy::concurrent::mint_broadcast\\("
+  "It holds no linear value, and no capture of it can store a borrow outside the call")
+fixy_neg_compile_test(neg_broadcast_consumer_of_another_channel
+  "no matching function for call to .fixy::concurrent::BroadcastConsumer<fixy::concurrent::BroadcastChannel<int, "
+  "neg_broadcast_consumer_of_another_channel\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_broadcast_late_consumer
+  "no matching function for call to .with_consumer\\(fixy::concurrent::BroadcastChannel<int, "
+  "neg_broadcast_late_consumer\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_broadcast_second_producer
+  "is private within this context"
+  "neg_broadcast_second_producer\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_broadcast_consumer_discarded
+  "the code discards a temporary linear sum, so its payload can drop: .*temporary .foundation::core::Option<fixy::concurrent::BroadcastConsumer<fixy::concurrent::BroadcastChannel<int, .*>"
+  "neg_broadcast_consumer_discarded\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_broadcast_thread_loses_its_consumer
+  "use of deleted function .void fixy::thread::run_beside_rights\\("
+  "the body gives back no proof that its right ended at its consumer, so a thread can end with no arrival")
+fixy_neg_compile_test(neg_mint_broadcast_result_holds_the_producer
+  "use of deleted function .void fixy::concurrent::mint_broadcast\\("
+  "Its result holds no right and no borrow, because the object ends with the call")
+fixy_neg_compile_test(neg_mint_broadcast_body_stores_the_channel
+  "use of deleted function .void fixy::concurrent::mint_broadcast\\("
+  "no capture of it can store a borrow outside the call")
+fixy_neg_compile_test(neg_broadcast_of_a_box
+  "required for the satisfaction of .BroadcastValue<T>. .with T = foundation::core::Box<int"
+  "neg_broadcast_of_a_box\\.cpp:[0-9]+:[0-9]+: error")
 
 # ── The marked link and the wait door of one posted link ──────────────
 #

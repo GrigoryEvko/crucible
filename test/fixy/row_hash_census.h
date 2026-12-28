@@ -35,6 +35,7 @@
 #include <fixy/Collision.h>
 #include <fixy/concurrent/AtomicSnapshot.h>
 #include <fixy/concurrent/Barrier.h>
+#include <fixy/concurrent/BroadcastChannel.h>
 #include <fixy/concurrent/BroadcastRing.h>
 #include <fixy/concurrent/ChaseLevDeque.h>
 #include <fixy/concurrent/CountLatch.h>
@@ -812,6 +813,8 @@ using SwmrWitness =
 // a handle on the scope brand of its call, and no code names that brand, so
 // the witnesses name a brand of their own.
 struct FrameScopeBrand {};
+using BroadcastWitness = ::fixy::concurrent::BroadcastChannel<int, ::fixy::concurrent::LaneCells{8},
+                                                              ::fixy::concurrent::LaneCount{2}, FrameScopeBrand>;
 using MergeWitness = ::fixy::concurrent::MergeChannel<int, ::fixy::concurrent::LaneCells{8},
                                                       ::fixy::concurrent::LaneCount{2}, FrameScopeBrand>;
 using BoxMergeWitness = ::fixy::concurrent::MergeChannel<::foundation::core::Box<int>, ::fixy::concurrent::LaneCells{8},
@@ -959,6 +962,9 @@ inline constexpr CarrierWitness kCarriers[] = {
     {^^::fixy::concurrent::LaneRing, ^^::fixy::concurrent::LaneRing<int, 8, ::fixy::concurrent::LaneCount{2}, void>},
     {^^::fixy::concurrent::MergeRing,
      ^^::fixy::concurrent::MergeRing<int, ::fixy::concurrent::LaneCells{8}, ::fixy::concurrent::LaneCount{2}, void>},
+    {^^::fixy::concurrent::BroadcastChannel, ^^BroadcastWitness},
+    {^^::fixy::concurrent::BroadcastProducer, ^^BroadcastWitness::ProducerEnd},
+    {^^::fixy::concurrent::BroadcastConsumer, ^^BroadcastWitness::ConsumerEnd},
     {^^::fixy::concurrent::MergeChannel, ^^MergeWitness},
     {^^::fixy::concurrent::MergeProducer, ^^MergeWitness::ProducerEnd},
     {^^::fixy::concurrent::MergeBoxProducer, ^^BoxMergeWitness::ProducerEnd},
@@ -2932,6 +2938,8 @@ inline constexpr StatedZero kZeros[] = {
      "a barrier of phases: an owner that its parties hold in place, never a value in a kernel signature"},
     {^^::fixy::concurrent::BarrierSlotTag, "the tag of the slot of a barrier, a latch or a phaser: it holds no value"},
     {^^::fixy::concurrent::MintedLaneTag, "the tag of the index of a lane of a lane block: it holds no value"},
+    {^^::fixy::concurrent::BroadcastOf,
+     "the shape of a broadcast channel, a list of arguments of its mint: it is no value"},
     {^^::fixy::concurrent::MergeOf, "the shape of a merge channel, a list of arguments of its mint: it is no value"},
     {^^::fixy::concurrent::RingEmpty, "the answer of a receive that found no item: an empty class with no claim"},
     {^^::fixy::concurrent::StreamEnded, "the answer of a receive after the last item: an empty class with no claim"},

@@ -44,6 +44,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/concurrent/BroadcastChannel.h>
 #include <fixy/concurrent/BroadcastRing.h>
 #include <fixy/concurrent/ChaseLevDeque.h>
 #include <fixy/concurrent/MergeChannel.h>
@@ -306,6 +307,64 @@ struct BroadcastOwner final {
         }
     }
 };
+
+// The ends of mint_broadcast after a move or a close.  Their push and their receive have no
+// binding to test, so the emptied position stops them (the guard of an end of fixy/concurrent/
+// BroadcastChannel.h).  A holder keeps the end, because no rule reads the member of a holder.
+enum class SpentBroadcastEnd : std::uint8_t {
+    push_after_a_move,
+    push_after_the_close,
+    second_close,
+    receive_after_a_move,
+    batch_receive_after_the_close,
+};
+template <class End>
+struct SpentBroadcastHolder final {
+    End end;
+
+    [[nodiscard]] End& after_the_close() && noexcept {
+        static_cast<void>(std::move(end).close());
+        return opaque_ref(end);
+    }
+    [[nodiscard]] End& after_a_move() && noexcept {
+        End taken{std::move(end)};
+        static_cast<void>(std::move(taken).close());
+        return opaque_ref(end);
+    }
+    void close_twice() && noexcept {
+        static_cast<void>(std::move(end).close());
+        static_cast<void>(std::move(opaque_ref(end)).close());
+    }
+};
+
+template <SpentBroadcastEnd Attack>
+void use_a_spent_broadcast_end() {
+    using Shape = c::BroadcastOf<int, c::LaneCells{4}, c::LaneCount{1}>;
+    auto attack = [](auto&, auto producer, auto consumers) noexcept {
+        SpentBroadcastHolder sender{std::move(producer)};
+        SpentBroadcastHolder receiver{consumers.take_last().expect("the channel has one consumer")};
+        if constexpr (Attack == SpentBroadcastEnd::receive_after_a_move) {
+            static_cast<void>(std::move(sender.end).close());
+            static_cast<void>(std::move(receiver).after_a_move().try_receive());
+        } else if constexpr (Attack == SpentBroadcastEnd::batch_receive_after_the_close) {
+            static_cast<void>(std::move(sender.end).close());
+            auto const read = [](::fixy::View<int const> /*items*/) noexcept {};
+            static_cast<void>(std::move(receiver).after_the_close().try_receive_batch(read));
+        } else {
+            static_cast<void>(std::move(receiver.end).close());
+            if constexpr (Attack == SpentBroadcastEnd::push_after_a_move) {
+                static_cast<void>(std::move(sender).after_a_move().try_push(1));
+            } else if constexpr (Attack == SpentBroadcastEnd::push_after_the_close) {
+                static_cast<void>(std::move(sender).after_the_close().try_push(1));
+            } else {
+                std::move(sender).close_twice();
+            }
+        }
+        std::move(consumers).expect_empty("the channel has one consumer");
+    };
+    static_cast<void>(c::mint_broadcast<Shape>(::foundation::effects::testing::test().alloc,
+                                               Shape::consumer_count::constant<1>(), attack));
+}
 
 // The SPSC producer moved out through a callee, then pushed under its old name.
 void spsc_producer_moved_through_callee() {
@@ -622,6 +681,12 @@ void moved_from_handles_end_the_process(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(test, BroadcastOwner::attack<BroadcastAttack::second_end_of_the_producer>, kEmptied);
     ::fixy::check::expect_dies(test, BroadcastOwner::attack<BroadcastAttack::visit_after_a_move>, kEmptied);
     ::fixy::check::expect_dies(test, BroadcastOwner::attack<BroadcastAttack::second_end_of_a_consumer>, kEmptied);
+    ::fixy::check::expect_dies(test, use_a_spent_broadcast_end<SpentBroadcastEnd::push_after_a_move>, kEmptied);
+    ::fixy::check::expect_dies(test, use_a_spent_broadcast_end<SpentBroadcastEnd::push_after_the_close>, kEmptied);
+    ::fixy::check::expect_dies(test, use_a_spent_broadcast_end<SpentBroadcastEnd::second_close>, kNoChannel);
+    ::fixy::check::expect_dies(test, use_a_spent_broadcast_end<SpentBroadcastEnd::receive_after_a_move>, kEmptied);
+    ::fixy::check::expect_dies(test, use_a_spent_broadcast_end<SpentBroadcastEnd::batch_receive_after_the_close>,
+                               kEmptied);
     ::fixy::check::pass(test, "  each use of a moved-from handle or binding ends the process\n");
 }
 
@@ -775,6 +840,6 @@ int main() {
     CRUCIBLE_TEST_ASSERT(test, moved_into_handles_work() == 0 && "a moved-into handle lost its channel");
     CRUCIBLE_TEST_ASSERT(test, moved_into_owner_end_works() == 0 && "a moved-into OwnerEnd lost its deque");
     CRUCIBLE_TEST_ASSERT(test, handle_moved_into_a_thread() == 0 && "a handle moved into a thread lost items");
-    ::fixy::check::pass(test, "test_channel_moved_from: 35 attacks refused\n");
+    ::fixy::check::pass(test, "test_channel_moved_from: 40 attacks refused\n");
     return 0;
 }

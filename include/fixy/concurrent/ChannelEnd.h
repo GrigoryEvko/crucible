@@ -39,11 +39,14 @@
 //     word has a cache line of its own, because the producers write it and
 //     the consumer reads it.
 
+#include <fixy/concurrent/EventCount.h>
+
 #include <foundation/Lifetime.h>
 #include <foundation/Linear.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/Choice.h>
 #include <foundation/core/OneOf.h>
 
 #include <cstdint>
@@ -179,5 +182,29 @@ private:
 
     ::foundation::core::CacheLine<::foundation::core::Atomic<std::uint64_t>> state_{};
 };
+
+// Waits by Policy until receive gives an item or the end of the stream, and gives that
+// answer.  receive gives a Received<T>.  The condition of the wait is a receive, so a producer
+// that notifies events after each push and after its close loses no wake.
+template <WaitPolicy Policy, class T, class Ctx, class Receive>
+    requires CtxFitsWaitPolicy<Ctx, Policy>
+[[nodiscard]] ::foundation::core::OneOf<T, StreamEnded> receive_by_waiting(Ctx const& ctx, EventCount& events,
+                                                                           Receive receive) noexcept {
+    using Got = ::foundation::core::OneOf<T, StreamEnded>;
+    ::foundation::core::Option<Got> got{::foundation::core::none};
+    wait_for<Policy>(ctx, events, [receive, &got]() noexcept {
+        return ::foundation::linear::call_lent(receive).match(
+            [&got](T item) noexcept {
+                got.fill(Got{std::move(item)});
+                return true;
+            },
+            [](RingEmpty) noexcept { return false; },
+            [&got](StreamEnded end) noexcept {
+                got.fill(Got{end});
+                return true;
+            });
+    });
+    return std::move(got).expect("the wait ends after a receive with an item or with the end");
+}
 
 }  // namespace fixy::concurrent
