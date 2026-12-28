@@ -28,11 +28,11 @@ enum class StartsAtOne : std::uint8_t {
     second = 2
 };
 struct NamedSlot {
-    char const* name = nullptr;
+    bool is_last = false;
     NamesZero state = NamesZero::empty;
 };
 struct FullSlot {
-    char const* name = nullptr;
+    bool is_last = false;
     NamesZero state = NamesZero::full;
 };
 struct KindSlot {

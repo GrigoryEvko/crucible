@@ -6,10 +6,12 @@
 
 #include <foundation/core/Array.h>
 
+#include <cstddef>
 #include <cstdint>
 
 int main() {
-    alignas(std::uint64_t*) unsigned char bytes[sizeof(std::uint64_t*)]{};
-    ::foundation::lifetime::start_as_array<std::uint64_t const*>(&bytes[0], 1);
+    alignas(std::uint64_t*) foundation::core::FixedArray<unsigned char, 8> bytes{};
+    foundation::lifetime::start_as_array<std::uint64_t const*>(&*bytes.get(0).expect("the array holds 8 bytes"),
+                                                               std::size_t{1});
     return 0;
 }
