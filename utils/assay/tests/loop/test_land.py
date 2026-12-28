@@ -120,6 +120,9 @@ CHILD_S = 60.0
 WAIT_S = 30.0
 # A command of the loop whose work is one long step.  The step runs in a process group of its own, as a build does, and
 # it writes its process number to a file.  The arguments are the package directory, the command and that file.
+#
+# The kernel ends the step on SIGINT, as it ends a compiler.  With the handler of Python, a SIGINT gets lost when it
+# comes in the close of the file, whose exceptions Python ignores, or just before the sleep enters the kernel.
 STOPPED_COMMAND = """\
 import sys
 from unittest import mock
@@ -128,7 +131,8 @@ sys.path.insert(0, sys.argv[1])
 from assay.core import proc
 from assay.loop import fuzz, land
 
-STEP = "import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(600)"
+STEP = ("import os, signal, sys, time; signal.signal(signal.SIGINT, signal.SIG_DFL); "
+        "open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(600)")
 
 
 def work(*_words):
