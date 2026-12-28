@@ -7,15 +7,24 @@ Claim
     each read.  GCC 16 turns an assume of a plain comparison into a branch to
     unreachable code.  The vectorizer keeps this branch, so each step of the
     loop does a compare, a test and a jump more.  An assume that calls a
-    predicate gives the same bound and leaves no branch.
+    predicate leaves no branch, but some later checks of the value then stay.
+    A door of a branded scope that reads or writes an element at a proven index
+    has no check, so it states no bound.
 
 Rows
-    Each row of LOOPS names a function of test/shape/bound_loops.cpp and the
-    jumps of its vector loop:
-      clean     the vector loop holds one jump, its own end
-      branched  the vector loop holds more than one jump, or the function has
-                no vector loop.  Such a row is the control: it shows that the
-                check sees the branch of an assume.
+    Each row of LOOPS names a function of test/shape/bound_loops.cpp and one of
+    these:
+      a plain function  the vector loop holds one jump, its own end, and at
+                        most the instructions of the loop of that function
+      CLEAN             the vector loop holds one jump, its own end.  The read
+                        of a stored number states its bound, and GCC can then
+                        take one more counter for the address.
+      BRANCHED          the vector loop holds more than one jump, or the
+                        function has no vector loop.  compared_sum is the
+                        control: it shows that the check sees the branch of an
+                        assume.  index_sum states the known cost of raw() of an
+                        Index in a loop over stored indexes.  When raw() gets a
+                        form with no branch, its row becomes CLEAN.
 
 Loop
     The vector loop of a function is the shortest run of its hot part from the
@@ -48,6 +57,10 @@ BRANCHED = "branched"
 LOOPS = {
     "crucible::shape::plain_sum": CLEAN,
     "crucible::shape::ranged_sum": CLEAN,
+    "crucible::shape::place_sum": "crucible::shape::plain_sum",
+    "crucible::shape::scope_dot": "crucible::shape::plain_dot",
+    "crucible::shape::scope_step": "crucible::shape::plain_step",
+    "crucible::shape::index_sum": BRANCHED,
     "crucible::shape::compared_sum": BRANCHED,
 }
 
@@ -63,17 +76,25 @@ def vector_loop(flow) -> list | None:
     return None
 
 
-def loop_problems(name: str, kind: str, flow) -> list[str]:
-    """Return the problems of the vector loop of one function against its row (the rows)."""
-    body = vector_loop(flow)
+def loop_problems(name: str, kind: str, body: list | None) -> list[str]:
+    """Return the problems of the jumps of the vector loop of one function (the rows)."""
     jumps = [item.shown for item in body if item.is_jump] if body is not None else []
     if kind == BRANCHED:
         if body is None or len(jumps) > 1:
             return []
-        return [f"{name} has a vector loop with no branch of its assume, so the control does not hold"]
+        return [f"{name} has a vector loop with no branch of its assume, so its row does not hold"]
     if body is None:
         return [f"{name} has no vector loop"]
     return [f"the vector loop of {name} holds a jump that is not its end: {shown}" for shown in jumps[:-1]]
+
+
+def length_problems(name: str, body: list | None, plain: list | None) -> list[str]:
+    """Return the problem of a vector loop that is longer than the loop of its plain function."""
+    if plain is None:
+        return [f"the plain function of {name} has no vector loop"]
+    if body is None or len(body) <= len(plain):
+        return []
+    return [f"the vector loop of {name} holds {len(body)} instructions, and the plain loop {len(plain)}"]
 
 
 def check_loops(build: Path) -> list[str]:
@@ -83,12 +104,20 @@ def check_loops(build: Path) -> list[str]:
 
     codes = source_codes(build, SOURCE)
     problems: list[str] = []
-    for part, kind in LOOPS.items():
-        names = sorted(name for name in codes if part in name)
-        if not names:
-            problems.append(f"the object of {SOURCE} holds no function named {part}")
-        for name in names:
-            problems += loop_problems(name, kind, shapes.flow_of(codes[name]))
+
+    def loop_of(part: str) -> list | None:
+        """Return the vector loop of the one function whose name holds part."""
+        names = [name for name in codes if part in name]
+        if len(names) != 1:
+            problems.append(f"the object of {SOURCE} holds {len(names)} functions named {part}, not one")
+            return None
+        return vector_loop(shapes.flow_of(codes[names[0]]))
+
+    for name, kind in LOOPS.items():
+        body = loop_of(name)
+        problems += loop_problems(name, kind, body)
+        if kind not in (CLEAN, BRANCHED):
+            problems += length_problems(name, body, loop_of(kind))
     return problems
 
 
@@ -113,7 +142,7 @@ def main(arguments: list[str]) -> int:
         print(f"check_bound_loops: {problem}")
     if problems:
         return 1
-    clean = [name for name, kind in LOOPS.items() if kind == CLEAN]
+    clean = [name for name, kind in LOOPS.items() if kind != BRANCHED]
     print(f"check_bound_loops: the vector loops of {', '.join(clean)} hold one jump each, and the control holds more.")
     return 0
 

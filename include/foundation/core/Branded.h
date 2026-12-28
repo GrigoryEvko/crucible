@@ -474,15 +474,11 @@ public:
     }
 
     // The element at an index of this view.  The brand proves the index below
-    // the count, so the read has no check.  The assume reads a local copy of
-    // the count.  An assume that reads the member of the count makes GCC 16
-    // keep the view in memory, and a loop then stores the view again for each
-    // read.
+    // the count, so the read has no check.  The read states no bound to the
+    // optimizer.  An assume of the bound leaves a branch in each step of a loop
+    // over two runs of the scope, and such a loop is then no plain vector loop.
     [[nodiscard]] constexpr T& at(BrandedIndex<Brand> index) const noexcept {
-        std::size_t const position = index.raw();
-        std::size_t const count = size();
-        [[assume(position < count)]];
-        return first_of_(detail::BaseLayerRead{}, run_)[position];
+        return first_of_(detail::BaseLayerRead{}, run_)[index.raw()];
     }
 
     // The loop `for (auto [index, element] : view.enumerate())`: each element

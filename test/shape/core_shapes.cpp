@@ -2393,10 +2393,16 @@ struct RawMasked final {
     std::size_t mask;
 };
 
-// The two words of a BrandedView: the base pointer and the count of 4 bytes.
+// The two words of a BrandedView: the base pointer and the count.
 struct RawColumn final {
     std::uint32_t const* first;
-    std::uint32_t count;
+    std::size_t count;
+};
+
+// The two words of the cursor of indices() of a BrandedView.
+struct RawIndexCursor final {
+    std::size_t at;
+    std::size_t count;
 };
 
 [[gnu::used]] std::uint64_t atomic_load_raw(std::atomic<std::uint64_t> const& cell) noexcept {
@@ -3015,8 +3021,12 @@ struct RawWindowStack final {
 
 [[gnu::used]] void branded_columns_raw(std::atomic<std::uint32_t>& cell, RawColumn first, RawColumn second,
                                        RawColumn third) noexcept {
-    for (std::size_t index = 0; index < first.count; ++index) {
-        cell.store(first.first[index] + second.first[index] + third.first[index], std::memory_order_release);
+    // A View states that the bytes of its count do not wrap.
+    std::size_t const count = first.count;
+    [[assume(count <= static_cast<std::size_t>(__PTRDIFF_MAX__) / sizeof(std::uint32_t))]];
+    for (RawIndexCursor cursor{0, count}; cursor.at < cursor.count; ++cursor.at) {
+        cell.store(first.first[cursor.at] + second.first[cursor.at] + third.first[cursor.at],
+                   std::memory_order_release);
     }
 }
 

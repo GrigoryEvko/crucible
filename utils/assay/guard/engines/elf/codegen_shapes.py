@@ -1069,8 +1069,8 @@ PROBES: tuple[Probe, ...] = (
         "branded_columns",
         "a loop over three parallel BrandedViews that a function takes by value is the loop of three raw columns.  "
         "Each read keeps the base pointer of its column in a register, so the loop loads and stores no view on the "
-        "stack.  at() gives its assume a local copy of the count.  An assume that reads the member count_ keeps each "
-        "view in memory, and the loop then loads the base pointer of each column from the stack for each element",
+        "stack.  at() states no bound of its index.  An assume that reads the member count_ keeps each view in "
+        "memory, and the loop then loads the base pointer of each column from the stack for each element",
     ),
     Probe(
         "owner_take_and_end",
