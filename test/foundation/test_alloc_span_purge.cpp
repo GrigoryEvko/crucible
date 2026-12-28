@@ -445,10 +445,10 @@ struct TakerSpans final {
     // The takes of the case.  Each second round takes the most spans, and each other one takes one.
     [[nodiscard]] constexpr std::size_t takes() const noexcept { return kTakers * (rounds / 2) * (most + 1); }
 };
-// Spans of more than one step, and spans of which a step holds eight.  The time of a take grows with
+// Spans of more than one step, and spans of which a step holds sixteen.  The time of a take grows with
 // the bytes of a span, mostly in a build with a sanitizer, so the large ones have fewer rounds.
-constexpr TakerSpans kLargeSpans{.bytes = 2 * kStepBytes, .most = 2, .rounds = 76};
-constexpr TakerSpans kSmallSpans{.bytes = kStepBytes / 8, .most = 8, .rounds = 300};
+constexpr TakerSpans kLargeSpans{.bytes = 2 * kStepBytes, .most = 2, .rounds = 38};
+constexpr TakerSpans kSmallSpans{.bytes = kStepBytes / 16, .most = 8, .rounds = 300};
 
 // Takes spans, reads the first byte of each unit as zero, writes a stamp there, and reads it
 // again before the end of the span.

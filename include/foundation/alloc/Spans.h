@@ -236,7 +236,7 @@
 //     miss this one span, and it can then give a refusal although the span fits.
 //
 //     A take that nothing refused can miss them.  The purger holds the spans of one step, of
-//     which kSpanPurgeBytesPerStep bytes at most go back, for one call of about 2 ms.  A take
+//     which kSpanPurgeBytesPerStep bytes at most go back, for one call of about 4 ms.  A take
 //     that finds no other free span of its class in that time does not wait, and it maps a fresh
 //     one.
 //
@@ -463,10 +463,10 @@ inline constexpr ::foundation::os::Nanoseconds kRefusalTurnWait{std::uint64_t{50
 inline constexpr ::foundation::os::Nanoseconds kRefusalTurnSpin{std::uint64_t{50} * 1000};
 inline constexpr ::foundation::os::Nanoseconds kRefusalTurnSleep{std::uint64_t{100} * 1000};
 
-// The most bytes that one step of the purge gives back (the purge): 16 MiB.  A step makes one call of
-// the kernel, which took about 2.2 ms for them on the development host, and a purger with other work
-// waits that long for a step.
-inline constexpr ::foundation::core::ByteCount kSpanPurgeBytesPerStep{std::size_t{16} << 20};
+// The most bytes that one step of the purge gives back (the purge): 32 MiB, as for a step of the chunks.
+// A step makes one call of the kernel, which took about 4.4 ms for them on the development host, and a
+// purger with other work waits that long for a step.
+inline constexpr ::foundation::core::ByteCount kSpanPurgeBytesPerStep{std::size_t{32} << 20};
 
 // The longest wait of a take for the end of a flip (the purge): 200 us.  A flip took less than 30 us
 // on the development host, for each count of spans.  Only a purger that loses its CPU takes longer.
