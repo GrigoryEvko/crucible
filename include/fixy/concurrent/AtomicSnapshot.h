@@ -135,7 +135,7 @@ public:
     = default;
     AtomicSnapshot()
         requires(!EmptySnapshotValue<T>)
-    = delete(CRUCIBLE_EMPTY_SNAPSHOT_REFUSAL);
+    = delete("AtomicSnapshot: " CRUCIBLE_EMPTY_SNAPSHOT_REFUSAL);
 
     // No other thread holds this address while the constructor runs, so the
     // counter starts at the count of one publish, and the write of the words

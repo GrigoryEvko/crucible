@@ -274,7 +274,7 @@ public:
         : snapshot_{}, reader_pool_{std::move(reader_root)} {}
     explicit SwmrSession(::foundation::permissions::Permission<reader_tag, reader_brand>&& reader_root)
         requires(!::fixy::concurrent::EmptySnapshotValue<T>)
-    = delete(CRUCIBLE_EMPTY_SNAPSHOT_REFUSAL);
+    = delete("SwmrSession: " CRUCIBLE_EMPTY_SNAPSHOT_REFUSAL);
 
     SwmrSession(::foundation::permissions::Permission<reader_tag, reader_brand>&& reader_root,
                 T const& initial) noexcept
