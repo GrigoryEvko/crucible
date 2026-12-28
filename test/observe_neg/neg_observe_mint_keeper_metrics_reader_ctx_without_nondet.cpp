@@ -21,7 +21,7 @@ int main() {
     auto reader_root = ::foundation::permissions::mint_permission_root<crucible::observe::RuntimeMetricsReaderTag>();
     using Channel =
         crucible::observe::RuntimeMetricsChannel<::foundation::brand::brand_of_t<decltype(reader_root)>, WriterBrand>;
-    Channel channel{std::move(reader_root)};
+    Channel channel{std::move(reader_root), {}};
     (void)crucible::observe::with_keeper_metrics_reader(ctx, channel,
                                                         [](auto reader) noexcept -> void { (void)reader.version(); });
     return 0;
