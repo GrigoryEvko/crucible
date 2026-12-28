@@ -23,6 +23,9 @@ from the usual one.
     region            a call whose input is not the one of the region that stands runs
                       with no verify, and an input that runs the region anyway
                       verifies from its next call on (RegionInputs)
+    first trace       the first call of an input verifies under any region, so a
+                      forward that writes a state for a short input refuses that input
+                      alone, also when its rows end before it has a region
     guess             the same for the rule alone (InputHistory), over random
                       orders of inputs and with a model of the cost of a new
                       row.  A wrong guess costs one call, so an order can lose
@@ -76,11 +79,13 @@ from torch import nn
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from case_runner import run_cases
-from crucible_native import (CALLS_BETWEEN_TRIES, FOLLOW_DIVERGENCES_TO_EAGER, INPUTS_WITH_A_RECORD, MOST_REFUSED_INPUTS,
-                             REGIONS_WITH_A_PACE, TRY_CALLS, CrucibleNative, InputHistory, RegionInputs, ReplayFollow,
+from crucible_native import (CALLS_BETWEEN_TRIES, FOLLOW_DIVERGENCES_TO_EAGER, INPUTS_WITH_A_RECORD, INPUTS_WITH_A_TRACE,
+                             MOST_REFUSED_INPUTS, REGIONS_WITH_A_PACE, TRY_CALLS, CrucibleNative, InputHistory, RegionInputs, ReplayFollow,
                              ReplayOutcome)
 
 WIDTH = 8
+# The rows of a short batch of ShortNet.
+SHORT_ROWS = 3
 CALLS = 240
 # The calls up to a sure replay of a new model.
 WARM_CALLS = 24
@@ -269,6 +274,48 @@ def make_rows_of_two_inputs() -> list[int]:
             current = draw.choices(range(count), weights)[0]
         order.append(4 + current if draw.random() > 0.02 else 1000 + len(order))
     return order
+
+
+class ShortNet(nn.Module):
+    """A layer that counts its short batches, as a program does for a log."""
+
+    short = 0
+
+    def __init__(self) -> None:
+        """Make the layer."""
+        super().__init__()
+        self.lin = nn.Linear(WIDTH, WIDTH)
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """Count a short batch, and run the layer."""
+        if source.shape[0] == SHORT_ROWS:
+            self.short += 1
+        return self.lin(source)
+
+
+def judge_first_trace() -> list[str]:
+    """Call a net with rows of five usual inputs and two short ones, and look at the replays and at the refusal."""
+    model, calls = ShortNet(), 350
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        for call in range(calls):
+            model(torch.rand(5 if call % 7 < 5 else SHORT_ROWS, WIDTH))
+            ctx.flush()
+        replays, refusal = ctx.replay_outcomes[ReplayOutcome.DONE], str(ctx.replay_refusal)
+    problems = [] if replays > calls // 5 else [f"{replays} of {calls} calls replay"]
+    if "short" not in refusal:
+        problems.append(f"no trace saw the write, and the refusal is {refusal}")
+    # Each input gets one trace, and many new inputs get them at a pace.
+    inputs = RegionInputs()
+    traced = [inputs.should_trace(call_input) for call_input in range(2000)]
+    inputs.note_trace(7)
+    if not traced[0] or sum(traced) > 40 or inputs.should_trace(7):
+        problems.append(f"{sum(traced)} of 2000 new inputs get a trace, and the known one {inputs.should_trace(7)}")
+    for call_input in range(10, 10 + INPUTS_WITH_A_TRACE):
+        inputs.note_trace(call_input)
+    if len(inputs._traced) != INPUTS_WITH_A_TRACE or 7 in inputs._traced:
+        problems.append(f"{len(inputs._traced)} inputs are remembered as traced")
+    return problems
 
 
 def judge_region() -> list[str]:
@@ -783,6 +830,7 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "divergent": judge_divergent,
     "orders": judge_orders,
     "region": judge_region,
+    "first trace": judge_first_trace,
     "guess": judge_guess,
     "one input": judge_one_input,
     "refused usual": judge_refused_usual,

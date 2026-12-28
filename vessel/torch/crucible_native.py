@@ -806,6 +806,8 @@ MOST_REFUSED_INPUTS = 8
 # shapes that each come back: the usual batch, the last batch of an epoch, one input
 # of a check, and some lengths of a sequence.
 INPUTS_WITH_A_RECORD = 16
+# The most inputs that a model remembers as traced (RegionInputs).  A forgotten one gets one more trace.
+INPUTS_WITH_A_TRACE = 1024
 
 
 class EagerReason(NamedTuple):
@@ -995,20 +997,38 @@ class RegionInputs:
     cost a traced forward, and it would count for a region whose own calls then
     wait longer (VerifyPace).  So such a call runs with no trace.
 
+    But the first call of an input verifies under any region.  Only a trace sees that
+    its forward writes a state of the program, and that refuses the input alone.
+    With no such trace, the rows of the input would take the region of the other
+    inputs again and again.  These first traces count for no region, and they have a
+    pace of their own, because each call of a program can have another size.
+
     Two inputs can run one region, when only an argument that no op reads
     differs.  The Vigil counts the iterations of each recorded call, so the first
     call of the second input shows that, and the next ones verify.
     """
 
     def __init__(self) -> None:
-        """Start with no region."""
+        """Start with no region and no traced input."""
         self._inputs: dict[int, set[int]] = {}
+        self._traced: dict[int, None] = {}
+        self._pace = VerifyPace()
 
     def can_run(self, region: int, call_input: int) -> bool:
         """True when a call with an input can run one iteration of the region with this content hash, as far as the
         calls before tell.  A region with INPUTS_WITH_A_RECORD inputs keeps no more, so it takes each one."""
         known = self._inputs.get(region)
         return known is None or call_input in known or len(known) >= INPUTS_WITH_A_RECORD
+
+    def should_trace(self, call_input: int) -> bool:
+        """True when a call with an input verifies although it cannot run the region: no trace saw the input so far."""
+        return call_input not in self._traced and self._pace.should_verify(0)
+
+    def note_trace(self, call_input: int) -> None:
+        """Keep the input of a call that runs under a trace.  A new input can take the place of the oldest one."""
+        if call_input not in self._traced and len(self._traced) >= INPUTS_WITH_A_TRACE:
+            del self._traced[next(iter(self._traced))]
+        self._traced[call_input] = None
 
     def note_iteration(self, region: int, call_input: int) -> None:
         """Keep the input of a call that ran one iteration of a region.  A new region can take the place of the
@@ -4148,7 +4168,8 @@ class CrucibleNative:
             # The region of this model, or 0.  The Vigil can replay the region of
             # another model up to the entry of the forward.
             region = module.region_of(self._handle, model_number)
-            if region != 0 and not region_inputs.can_run(region, call_input):
+            can_run = region == 0 or region_inputs.can_run(region, call_input)
+            if not can_run and not region_inputs.should_trace(call_input):
                 result = run_eagerly(*args)
                 after = vessel.status(self._handle)
                 if is_one_iteration(before, after):
@@ -4158,7 +4179,7 @@ class CrucibleNative:
                 return result
             # A try of a refused input has a pace of its own.
             if not history.is_refused(call_input):
-                if region != 0 and not pace.should_verify(region):
+                if region != 0 and can_run and not pace.should_verify(region):
                     return run_eagerly(*args)
                 if has_missed[0] and not pace_of_misses.should_verify(0):
                     return run_eagerly(*args)
@@ -4171,6 +4192,8 @@ class CrucibleNative:
             if is_known_argument and has_traced_known[0]:
                 reasons.note("known argument")
                 return run_eagerly(*args)
+            if pins is not None:
+                region_inputs.note_trace(call_input)
             trace = ForwardTrace(lambda: vessel.status(self._handle).replay_cursor, module,
                                  {} if pins is None else pins.held_tensors, args, dispatch.generation_at)
             asked: frozenset[str] = frozenset()
