@@ -799,26 +799,35 @@ template <typename Ctx, typename BodyCtx, typename Body>
 }
 
 // The frame of one body of run_joined: the slot that holds the body, the
-// context of the call and the slot of the value of the body.  The two slots live
-// in the frame of the door, which waits for each thread (the context of a body,
-// the bodies by move, the results).  The thread writes both.  It reads the
+// context of the call and the slot of the value of the body.  It lives in the
+// frame of the door, which waits for each thread (the context of a body, the
+// bodies by move, the results).  The thread writes the two slots.  It reads the
 // context of the call only to mint the context of its body, so its address is a
 // pointer to const.
 template <typename Ctx, typename BodyCtx, typename Body>
 struct joined_frame_ {
     using Value = ::foundation::core::Option<joined_result_t_<BodyCtx, Body>>;
 
-    FrameSlot<Body>* body = nullptr;
+    FrameSlot<Body> body;
     Ctx const* ctx = nullptr;
-    Value* value = nullptr;
+    Value value{};
 
     // Takes the body out of its slot, calls it one time, and writes its value.
     // The slot is empty after the take, so the door reads that the thread took
     // the body (the bodies by move).  A body that moves storage: only this thread
-    // empties the slot of its frame.
-    [[= ::foundation::linear::moves_own_storage{}]]
-        CRUCIBLE_INLINE static void run(joined_frame_ const& frame) noexcept {
-        *frame.value = Value::some(call_joined_body_<Ctx, BodyCtx, Body>(std::move(*frame.body).take(), *frame.ctx));
+    // empties the slot of its frame.  The frame gets no body back, so the thread
+    // takes it through the address of the slot and not out of a lent frame.
+    [[= ::foundation::linear::moves_own_storage{}]] CRUCIBLE_INLINE static void run(joined_frame_& frame) noexcept {
+        FrameSlot<Body>* const slot = __builtin_addressof(frame.body);
+        frame.value = Value::some(call_joined_body_<Ctx, BodyCtx, Body>(std::move(*slot).take(), *frame.ctx));
+    }
+
+    // The value of the body, after the join.  The process ends with the reason when
+    // the thread left the body in its slot or wrote no value.  A door whose bodies
+    // give no value tests only the slot.
+    [[nodiscard]] joined_result_t_<BodyCtx, Body> take_value() && noexcept {
+        std::move(body).expect_taken("the thread of a joined body took it");
+        return std::move(value).expect("a joined body ran one time");
     }
 };
 
@@ -916,12 +925,9 @@ template <typename Ctx, typename Site, std::size_t... Is, typename... Bodies>
 [[nodiscard]] ::foundation::core::Result<joined_values_t<Ctx, Site, Bodies...>, start_error_t<Bodies...>>
 run_joined_(Ctx const& ctx, ThreadOptions const& options, std::index_sequence<Is...> /*order*/,
             Bodies... bodies) noexcept {
-    ::foundation::core::Record<FrameSlot<Bodies>...> owned{FrameSlot<Bodies>{static_cast<Bodies&&>(bodies)}...};
-    ::foundation::core::Record<::foundation::core::Option<joined_result_t_<body_context_t<Ctx, Site, Is>, Bodies>>...>
-        slots{};
     ::foundation::core::Record<joined_frame_<Ctx, body_context_t<Ctx, Site, Is>, Bodies>...> frames{
-        joined_frame_<Ctx, body_context_t<Ctx, Site, Is>, Bodies>{&owned.at(::foundation::core::index<Is>()), &ctx,
-                                                                  &slots.at(::foundation::core::index<Is>())}...};
+        joined_frame_<Ctx, body_context_t<Ctx, Site, Is>, Bodies>{
+            .body = FrameSlot<Bodies>{static_cast<Bodies&&>(bodies)}, .ctx = &ctx}...};
     thread_task tasks[sizeof...(Bodies)]{
         thread_task{::foundation::core::ErasedCall::of<&joined_frame_<Ctx, body_context_t<Ctx, Site, Is>, Bodies>::run>(
             frames.at(::foundation::core::index<Is>()))}...};
@@ -934,20 +940,20 @@ run_joined_(Ctx const& ctx, ThreadOptions const& options, std::index_sequence<Is
         // No thread ran its task, so each slot still holds its body (the
         // errors).
         if constexpr (holds_linear_part_<Bodies...>) {
-            return Joined{::foundation::core::err(
-                RefusedStart<Bodies...>{error, ::foundation::core::Record<Bodies...>{
-                                                   std::move(owned.at(::foundation::core::index<Is>())).take()...}})};
+            return Joined{::foundation::core::err(RefusedStart<Bodies...>{
+                error, ::foundation::core::Record<Bodies...>{
+                           std::move(frames.at(::foundation::core::index<Is>()).body).take()...}})};
         } else {
-            (static_cast<void>(std::move(owned.at(::foundation::core::index<Is>())).take()), ...);
+            (static_cast<void>(std::move(frames.at(::foundation::core::index<Is>()).body).take()), ...);
             return Joined{::foundation::core::err(error)};
         }
     }
-    (std::move(owned.at(::foundation::core::index<Is>())).expect_taken("the thread of each body took it"), ...);
     if constexpr (std::same_as<Values, ::foundation::core::Unit>) {
+        (std::move(frames.at(::foundation::core::index<Is>()).body).expect_taken("the thread of each body took it"),
+         ...);
         return Joined{::foundation::core::Unit{}};
     } else {
-        return Joined{Values{
-            std::move(slots.at(::foundation::core::index<Is>())).expect("each body of the call ran one time")...}};
+        return Joined{Values{std::move(frames.at(::foundation::core::index<Is>())).take_value()...}};
     }
 }
 
@@ -1109,9 +1115,7 @@ run_beside_(Ctx const& ctx, ThreadOptions const& options, Body body, Continuatio
     using BodyCtx = body_context_t<Ctx, Site, 0>;
     using Values = beside_values_t<Ctx, Site, Body, Continuation>;
     using Beside = ::foundation::core::Result<Values, start_error_t<Body, Continuation>>;
-    FrameSlot<Body> owned{static_cast<Body&&>(body)};
-    ::foundation::core::Option<joined_result_t_<BodyCtx, Body>> slot{};
-    joined_frame_<Ctx, BodyCtx, Body> frame{&owned, &ctx, &slot};
+    joined_frame_<Ctx, BodyCtx, Body> frame{.body = FrameSlot<Body>{static_cast<Body&&>(body)}, .ctx = &ctx};
     // The task names the name of the options, which live until the join.
     thread_task task{::foundation::core::ErasedCall::of<&joined_frame_<Ctx, BodyCtx, Body>::run>(frame), &options.name};
     // The start keeps a test and an expect.  The refusal gives the body and
@@ -1124,10 +1128,10 @@ run_beside_(Ctx const& ctx, ThreadOptions const& options, Body body, Continuatio
         // No thread ran, so the slot still holds the body (the errors).
         if constexpr (holds_linear_part_<Body, Continuation>) {
             return Beside{::foundation::core::err(RefusedStart<Body, Continuation>{
-                error, ::foundation::core::Record<Body, Continuation>{std::move(owned).take(),
+                error, ::foundation::core::Record<Body, Continuation>{std::move(frame.body).take(),
                                                                       static_cast<Continuation&&>(continuation)}})};
         } else {
-            static_cast<void>(std::move(owned).take());
+            static_cast<void>(std::move(frame.body).take());
             return Beside{::foundation::core::err(error)};
         }
     }
@@ -1137,19 +1141,17 @@ run_beside_(Ctx const& ctx, ThreadOptions const& options, Body body, Continuatio
     if constexpr (std::is_void_v<::foundation::linear::once_result_t<Continuation>>) {
         ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
         join_thread_task(task, alloc);
-        std::move(owned).expect_taken("the thread of the body took it");
         if constexpr (std::same_as<Values, ::foundation::core::Unit>) {
+            std::move(frame.body).expect_taken("the thread of the body took it");
             return Beside{::foundation::core::Unit{}};
         } else {
-            return Beside{
-                Values{std::move(slot).expect("the body of the thread ran one time"), ::foundation::core::Unit{}}};
+            return Beside{Values{std::move(frame).take_value(), ::foundation::core::Unit{}}};
         }
     } else {
         beside_result_t_<Continuation> continued =
             ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
         join_thread_task(task, alloc);
-        std::move(owned).expect_taken("the thread of the body took it");
-        return Beside{Values{std::move(slot).expect("the body of the thread ran one time"), std::move(continued)}};
+        return Beside{Values{std::move(frame).take_value(), std::move(continued)}};
     }
 }
 

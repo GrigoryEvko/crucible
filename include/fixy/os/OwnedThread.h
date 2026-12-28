@@ -250,9 +250,6 @@ public:
         return start_thread_task(frame.part_.task, options);
     }
 
-    // The part of the frame that the owner keeps.
-    [[nodiscard]] static owned_part_& part_of(owned_frame_& frame) noexcept { return frame.part_; }
-
     // Runs on the owned thread.  The body leaves the frame for a local, and
     // the once door calls it one time as an rvalue and ends it (the frame).
     // A body that moves storage: only the owned thread empties its frame.
@@ -283,6 +280,11 @@ public:
     }
 
 private:
+    // The door of the mint keeps the part of the frame in the owner.
+    friend struct owned_thread_door;
+
+    [[nodiscard]] static owned_part_& part_of(owned_frame_& frame) noexcept { return frame.part_; }
+
     owned_part_ part_{};
     ThreadName name_{};
     [[no_unique_address]] ::foundation::core::Alloc alloc_;
