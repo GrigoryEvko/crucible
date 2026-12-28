@@ -3,11 +3,17 @@
 // A merge channel: a fixed set of producers and one consumer, whose stream ends one
 // time.
 //
+// A producer has two doors for an item.  Use try_push in a stage whose graph ends the
+// producers before the consumer: a full lane there always gets room again.  Use try_send
+// in each producer that can live longer than its consumer.  It tells a full lane from a
+// consumer that is gone, and a loop on try_push never ends there.
+//
 //   using Shape = MergeOf<T, LaneCells{1024}, LaneCount{14}>;
 //   mint_merge<Shape>(alloc, count, [&](auto& channel, auto consumer, auto producers) noexcept {
 //       ... each thread owns one producer, and one thread owns the consumer ...
 //   });
 //   producer.try_push(item);                  // false when the lane is full
+//   producer.try_send(item).match(on_taken, on_full, on_gone);
 //   std::move(producer).close();              // the end of this producer
 //   consumer.try_receive(nondet).match(on_item, on_empty, on_end);
 //
@@ -24,10 +30,21 @@
 //   of a right of fixy/concurrent/SlotScope.h).  A lost producer keeps the count above
 //   zero, so the consumer gets no end.  When the body then returns, the mint ends the
 //   process, because a thread with that producer could still write a lane.
-//   A producer does not learn that the consumer closed.  After that close, a push still
-//   answers true until its lane is full, and no receive takes those items.  Then each push
-//   answers false for ever.  So the consumer receives until StreamEnded before it closes,
-//   or the producers have a sign of their own to stop.
+//
+// End of the consumer
+//   The consumer can close before its producers.  After that close, a lane still takes the
+//   items that it has room for, and those items reach nobody.  Then try_push answers false
+//   for ever, and try_send answers ConsumerGone.  A send reads the end of the consumer only
+//   after a push that found the lane full, and it then pushes one more time.  Only a second
+//   full lane gives ConsumerGone, so it is final:
+//     1. Each publish of a tail by the consumer comes before its close().
+//     2. The last step of close() stores the end of the consumer with release order.
+//     3. The send reads that end with acquire order, so the read comes after each publish
+//        of a tail.
+//     4. The second push loads a tail that no step changes any more.  If the lane is full
+//        there, no later push finds room.
+//   Without the second push, a send can answer ConsumerGone and the next one ItemTaken: the
+//   consumer can make room and close between the push and the read.
 //
 // End of the stream
 //   The channel counts its live producers.  The count starts at the count of the
@@ -48,7 +65,9 @@
 //   walk left, and close, before the consumer reads the count.
 //   The count never leaves zero, so StreamEnded is the last answer of each receive.
 //
-// Answer of a receive
+// Answer of a receive and of a send
+//   try_send gives a Sent, whose match has an arm for an item that the lane took, for a
+//   full lane and for a consumer that is gone.
 //   A receive gives a Received (fixy/concurrent/ChannelEnd.h), whose match has an arm for
 //   an item, for an empty ring and for the end of the stream.  The wire, the lanes, the
 //   pool, the Box channel and the parked channel give a Result with a NoItem, and their
@@ -67,7 +86,8 @@
 //
 // Life of the channel
 //   The channel lives in the frame of the mint, and the lanes end with it.  The last
-//   touch of a producer is its step of the count in close().  The body consumes each
+//   touch of a producer is its step of the count in close(), and the last touch of the
+//   consumer is the store of its end in close().  The body consumes each
 //   end, or it gives the end to a thread door that joins the thread before the door
 //   returns.  So each last touch comes before the return of the body, and the channel
 //   ends after that return.  An item that the consumer left ends with the lanes.
@@ -79,7 +99,9 @@
 //
 // Costs
 //   A push is the push of one SPSC ring, with no other test: the producer binds its
-//   lane.  A receive that finds an item reads no count.  An empty receive reads the
+//   lane.  A send that finds room is the same push.  A send into a full lane loads the end
+//   of the consumer, on a line that changes only when an end closes.
+//   A receive that finds an item reads no count.  An empty receive reads the
 //   head of each lane and then the count.  The step of the count in close() is the only
 //   read-modify-write of a producer.
 
@@ -175,6 +197,33 @@ public:
         return lane_.try_push_batch(rest);
     }
 
+    // Pushes the item, and tells a full lane from a consumer that is gone (the end of the
+    // consumer).  ItemTaken says that the lane holds the item, and no more: an item that
+    // the lane took after the close of the consumer reaches nobody.
+    [[nodiscard]] CRUCIBLE_HOT Sent<ItemTaken> try_send(item_type const& item) & noexcept {
+        if (lane_.try_push(item)) [[likely]] {
+            return Sent<ItemTaken>{ItemTaken{}};
+        }
+        if (!channel_->has_consumer_ended()) return Sent<ItemTaken>{LaneFull{}};
+        if (lane_.try_push(item)) return Sent<ItemTaken>{ItemTaken{}};
+        return Sent<ItemTaken>{ConsumerGone{}};
+    }
+
+    // The batch push with the answers of try_send: the count of the items that the lane
+    // took, LaneFull or ConsumerGone.  The items of that count can reach nobody too.  An
+    // empty rest gives the count zero.  Complexity: linear in the pushed items.
+    [[nodiscard, gnu::hot]] Sent<std::size_t>
+    try_send_batch(::foundation::core::View<item_type const>& rest) & noexcept {
+        std::size_t count = lane_.try_push_batch(rest);
+        if (count != 0 || rest.size() == 0) [[likely]] {
+            return Sent<std::size_t>{count};
+        }
+        if (!channel_->has_consumer_ended()) return Sent<std::size_t>{LaneFull{}};
+        count = lane_.try_push_batch(rest);
+        if (count != 0) return Sent<std::size_t>{count};
+        return Sent<std::size_t>{ConsumerGone{}};
+    }
+
     // Ends this producer of the stream (the end of the stream).  The proof says so.
     // Complexity: one read-modify-write.
     auto close() && noexcept -> ::foundation::EndProof<MergeProducer> {
@@ -265,9 +314,11 @@ public:
         return std::move(got).expect("the wait ends after a receive with an item or with the end");
     }
 
-    // Ends the consumer.  The proof says so.  An item that is still in a lane ends with
-    // the channel.
+    // Ends the consumer, and a send of a producer then learns it (the end of the
+    // consumer).  The proof says so.  An item that is still in a lane ends with the
+    // channel.  Complexity: one store.
     auto close() && noexcept -> ::foundation::EndProof<MergeConsumer> {
+        channel_->end_consumer(key_{});
         channel_.unbind();
         return {};
     }
@@ -288,6 +339,34 @@ template <LaneCount Most>
 struct LanesOfMint final {
     ::foundation::effects::Alloc alloc;
     ProducerCount<Most> count;
+};
+
+// Whether the consumer of a merge channel closed.
+enum class ConsumerState : std::uint64_t {
+    receives = 0,
+    gone = 1,
+};
+
+// The ends of the two sides of a merge channel.  Each close writes them one time.  The
+// consumer reads the count of the live producers after an empty walk, and a producer reads
+// the state of the consumer after a send into a full lane.
+class EndsOfSides final {
+    ::foundation::core::Atomic<std::uint64_t> live_producers_;
+    ::foundation::core::Atomic<ConsumerState> consumer_{ConsumerState::receives};
+
+public:
+    explicit EndsOfSides(std::uint64_t producers) noexcept : live_producers_{producers} {}
+
+    [[nodiscard]] std::uint64_t live_producers() const noexcept { return live_producers_.load_acquire(); }
+    [[nodiscard]] bool has_consumer_ended() const noexcept { return consumer_.load_acquire() == ConsumerState::gone; }
+
+    // The step of a producer that ends (the end of the stream).
+    void end_producer() noexcept {
+        std::uint64_t const live_before = live_producers_.fetch_sub_acq_rel(1);
+        CRUCIBLE_FATAL_INVARIANT(live_before != 0);
+    }
+    // The store of the consumer that ends (the end of the consumer).
+    void end_consumer() noexcept { consumer_.store_release(ConsumerState::gone); }
 };
 
 // The receive of the end of the stream (the end of the stream): walk gives the next item
@@ -340,13 +419,13 @@ public:
     // A channel of one empty lane for each producer.  Only the scope of the channel calls
     // it.  Complexity: one allocation, and linear in the cells.
     MergeChannel(detail::slot_scope::ScopeKey const& /*key*/, detail::merge::LanesOfMint<Most> const& lanes) noexcept
-        : ring_{lanes.alloc, lanes.count}, live_{static_cast<std::uint64_t>(lanes.count.raw())} {}
+        : ring_{lanes.alloc, lanes.count}, ends_{static_cast<std::uint64_t>(lanes.count.raw())} {}
 
     // The consumer, and the producer of each lane in the order of the lanes.  The scope
     // calls it one time for a channel.  Complexity: linear in the lanes.
     [[nodiscard]] Rights rights_of_each_slot(detail::slot_scope::ScopeKey const& /*key*/) noexcept {
         Producers producers{};
-        std::uint32_t const count = static_cast<std::uint32_t>(live_->load_acquire());
+        std::uint32_t const count = static_cast<std::uint32_t>(ends_->live_producers());
         for (std::uint32_t lane = 0; lane < count; ++lane) {
             static_cast<void>(producers
                                   .append(ProducerEnd{*this, ::foundation::BindingKey<MergeChannel>{},
@@ -356,12 +435,10 @@ public:
         return Rights{ConsumerEnd{*this, ::foundation::BindingKey<MergeChannel>{}}, std::move(producers)};
     }
 
-    // The step of a producer that ends (the end of the stream).  It is the last touch of
-    // that producer.
-    void end_producer(::foundation::algebra::grade_key<ProducerEnd> const& /*key*/) noexcept {
-        std::uint64_t const live_before = live_->fetch_sub_acq_rel(1);
-        CRUCIBLE_FATAL_INVARIANT(live_before != 0);
-    }
+    // The end of a producer, and the end of the consumer.  Each one is the last touch of
+    // that end.
+    void end_producer(::foundation::algebra::grade_key<ProducerEnd> const& /*key*/) noexcept { ends_->end_producer(); }
+    void end_consumer(::foundation::algebra::grade_key<ConsumerEnd> const& /*key*/) noexcept { ends_->end_consumer(); }
 
     // The receives of the one consumer.
     [[nodiscard, gnu::always_inline]] ::foundation::core::Option<T>
@@ -391,7 +468,10 @@ public:
     }
 
     // True when each producer ended.  Items can still wait in the lanes.
-    [[nodiscard]] bool has_ended() const noexcept { return live_->load_acquire() == 0; }
+    [[nodiscard]] bool has_ended() const noexcept { return ends_->live_producers() == 0; }
+
+    // True when the consumer closed.  A lane can still have room.
+    [[nodiscard]] bool has_consumer_ended() const noexcept { return ends_->has_consumer_ended(); }
 
     // Snapshots of the lanes, for telemetry.  Complexity: linear in the lanes.
     [[nodiscard]] bool empty_approx(nondet_ nondet) const noexcept { return ring_.empty_approx(nondet); }
@@ -399,9 +479,8 @@ public:
 
 private:
     ring_type ring_;
-    // The live producers, on a line of its own: each close writes it, and the consumer
-    // reads it after an empty walk.
-    ::foundation::core::CacheLine<::foundation::core::Atomic<std::uint64_t>> live_;
+    // The ends of the two sides, on a line of their own.
+    ::foundation::core::CacheLine<detail::merge::EndsOfSides> ends_;
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 

@@ -55,6 +55,9 @@ static_assert(HasAShape<1> && HasAShape<1024> && !HasAShape<1025> && !HasAShape<
 static_assert(sizeof(CheckChannel)
               == sizeof(MergeOf<std::uint64_t, LaneCells{64}, LaneCount{1024}>::channel<CheckBrand>));
 
+// The three lines of the ring, and one line for the ends of the two sides.
+static_assert(sizeof(CheckChannel) == 4 * 64);
+
 // The schedule of one producer beside one consumer: the last push and the end of the producer
 // come together, just before the call at place event of the walks and the reads of the
 // count.

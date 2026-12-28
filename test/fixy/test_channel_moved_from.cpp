@@ -308,6 +308,7 @@ enum class SpentMergeEnd : std::uint8_t {
     push_after_a_move,
     batch_after_a_move,
     push_after_the_close,
+    send_after_the_close,
     second_close,
     receive_after_the_close,
 };
@@ -334,6 +335,8 @@ struct SpentHolder final {
             static_cast<void>(std::move(end).close());
             if constexpr (Attack == SpentMergeEnd::push_after_the_close) {
                 static_cast<void>(opaque_ref(end).try_push(1));
+            } else if constexpr (Attack == SpentMergeEnd::send_after_the_close) {
+                static_cast<void>(opaque_ref(end).try_send(1));
             } else if constexpr (Attack == SpentMergeEnd::second_close) {
                 static_cast<void>(std::move(opaque_ref(end)).close());
             } else {
@@ -540,6 +543,7 @@ void moved_from_handles_end_the_process(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(test, use_a_spent_merge_end<SpentMergeEnd::push_after_a_move>, kGivenAway);
     ::fixy::check::expect_dies(test, use_a_spent_merge_end<SpentMergeEnd::batch_after_a_move>, kGivenAway);
     ::fixy::check::expect_dies(test, use_a_spent_merge_end<SpentMergeEnd::push_after_the_close>, kGivenAway);
+    ::fixy::check::expect_dies(test, use_a_spent_merge_end<SpentMergeEnd::send_after_the_close>, kGivenAway);
     ::fixy::check::expect_dies(test, use_a_spent_merge_end<SpentMergeEnd::second_close>, kNoChannel);
     ::fixy::check::expect_dies(test, use_a_spent_merge_end<SpentMergeEnd::receive_after_the_close>, kNoChannel);
     ::fixy::check::pass(test, "  each use of a moved-from handle or binding ends the process\n");
@@ -695,6 +699,6 @@ int main() {
     CRUCIBLE_TEST_ASSERT(test, moved_into_handles_work() == 0 && "a moved-into handle lost its channel");
     CRUCIBLE_TEST_ASSERT(test, moved_into_owner_end_works() == 0 && "a moved-into OwnerEnd lost its deque");
     CRUCIBLE_TEST_ASSERT(test, handle_moved_into_a_thread() == 0 && "a handle moved into a thread lost items");
-    ::fixy::check::pass(test, "test_channel_moved_from: 28 attacks refused\n");
+    ::fixy::check::pass(test, "test_channel_moved_from: 29 attacks refused\n");
     return 0;
 }

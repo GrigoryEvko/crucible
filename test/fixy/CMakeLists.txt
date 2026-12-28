@@ -7399,6 +7399,9 @@ fixy_neg_compile_test(neg_merge_producer_discarded
 fixy_neg_compile_test(neg_merge_receive_with_no_arm_for_the_end
   "no matching function for call to .foundation::core::OneOf<int, fixy::concurrent::RingEmpty, fixy::concurrent::StreamEnded>::match\\("
   "neg_merge_receive_with_no_arm_for_the_end\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_merge_send_with_no_arm_for_a_gone_consumer
+  "no matching function for call to .foundation::core::OneOf<fixy::concurrent::ItemTaken, fixy::concurrent::LaneFull, fixy::concurrent::ConsumerGone>::match\\("
+  "neg_merge_send_with_no_arm_for_a_gone_consumer\\.cpp:[0-9]+:[0-9]+: error")
 
 # ── The marked link and the wait door of one posted link ──────────────
 #

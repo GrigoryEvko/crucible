@@ -70,6 +70,20 @@ struct StreamEnded final {};
 template <class T>
 using Received = ::foundation::core::OneOf<T, RingEmpty, StreamEnded>;
 
+// The three answers of a send, as types of their own (Sent).  The lane holds the item.
+// That is no promise of a receive: the consumer can close before it takes the item.
+struct ItemTaken final {};
+// The lane has no room, and the consumer can still make some.
+struct LaneFull final {};
+// The consumer closed, and the lane has no room.  No later send of the producer finds room.
+struct ConsumerGone final {};
+
+// The answer of a send with one arm for each case.  Taken is ItemTaken, or the count of
+// the items that a lane took from a batch.  A producer of a merge channel gives it
+// (fixy/concurrent/MergeChannel.h).
+template <class Taken>
+using Sent = ::foundation::core::OneOf<Taken, LaneFull, ConsumerGone>;
+
 // The live producer handles of one channel, and the end of its stream (the
 // word of the roster).  Each producer handle of the channel writes it, and
 // the consumer reads it.

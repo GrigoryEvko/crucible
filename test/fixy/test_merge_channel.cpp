@@ -5,6 +5,8 @@
 //                     the second.  The second producer goes to a next holder.
 //   walk_the_batches  The batch push and the batch receive, with a full lane.
 //   walk_each_lane    One item in either of two lanes, with the cursor at either lane.
+//   walk_the_sends    A send into a lane with room, into a full lane, and after the close of
+//                     the consumer, alone and in a batch.
 //   lose_a_producer   A producer ends with no close, and the mint ends the process.
 //   race_the_end      Each producer is on a thread of its own and closes directly
 //                     after its last push.  The consumer receives from the start, so
@@ -12,6 +14,8 @@
 //                     each item, in the order of its producer, before StreamEnded.
 //                     The race runs with 2 to 64 producers and with each form of the
 //                     receive.  The tsan preset runs the same binary.
+//   race_the_close    The consumer closes after some items, and each producer sends until
+//                     it learns that.  With a push in place of the send, no producer ends.
 //
 // A lane of the race holds fewer items than its producer pushes, so a producer also
 // waits for room.  The check file of the header drives the receive with a script of the
@@ -27,7 +31,9 @@
 #include <foundation/Platform.h>
 #include <foundation/effects/Ctx.h>
 
+#include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 
 #include "slot_rig.h"
@@ -150,6 +156,58 @@ void walk_each_lane() noexcept {
             static_cast<void>(std::move(first).close());
             static_cast<void>(std::move(second).close());
             static_cast<void>(std::move(consumer).close());
+            std::move(producers).expect_empty("the list held two producers");
+            return true;
+        });
+    CRUCIBLE_TEST_ASSERT(kTest, is_walked);
+}
+
+// The count of the items that a send gave to the lane, or the code of the case.
+constexpr Item kFull = ~Item{2};
+constexpr Item kGone = ~Item{3};
+template <class Taken>
+[[nodiscard]] Item code_of(c::Sent<Taken> sent) noexcept {
+    return std::move(sent).match(
+        [](Taken taken) noexcept -> Item {
+            if constexpr (std::is_same_v<Taken, c::ItemTaken>) {
+                static_cast<void>(taken);
+                return 1;
+            } else {
+                return taken;
+            }
+        },
+        [](c::LaneFull) noexcept { return kFull; }, [](c::ConsumerGone) noexcept { return kGone; });
+}
+
+// The consumer closes with room for one item in the first lane and with an empty second
+// lane.  The lanes still take the items that they have room for, and nobody receives them.
+void walk_the_sends() noexcept {
+    using Shape = c::MergeOf<Item, c::LaneCells{4}, c::LaneCount{2}>;
+    bool const is_walked = c::mint_merge<Shape>(
+        eff::testing::test().alloc, Shape::producer_count::check(2).expect("two producers fit the shape"),
+        [](auto& channel, auto consumer, auto producers) noexcept {
+            auto second = producers.take_last().expect("the list holds two producers");
+            auto first = producers.take_last().expect("the list holds two producers");
+            for (Item item = 1; item <= 4; ++item)
+                CRUCIBLE_TEST_ASSERT(kTest, code_of(first.try_send(item)) == 1);
+            CRUCIBLE_TEST_ASSERT(kTest, code_of(first.try_send(5)) == kFull && !channel.has_consumer_ended());
+            CRUCIBLE_TEST_ASSERT(kTest, code_of(consumer.try_receive(kNondet)) == 1);
+            CRUCIBLE_TEST_ASSERT(kTest, code_of(first.try_send(5)) == 1 && code_of(first.try_send(6)) == kFull);
+            CRUCIBLE_TEST_ASSERT(kTest, code_of(consumer.try_receive(kNondet)) == 2);
+            static_cast<void>(std::move(consumer).close());
+
+            CRUCIBLE_TEST_ASSERT(kTest, channel.has_consumer_ended() && code_of(first.try_send(6)) == 1);
+            CRUCIBLE_TEST_ASSERT(kTest, code_of(first.try_send(7)) == kGone && code_of(first.try_send(7)) == kGone);
+            CRUCIBLE_TEST_ASSERT(kTest, !first.try_push(7));
+
+            ::fixy::FixedArray<Item, 6> const items{1, 2, 3, 4, 5, 6};
+            ::fixy::View<Item const> rest{items.view()};
+            CRUCIBLE_TEST_ASSERT(kTest, code_of(second.try_send_batch(rest)) == 4 && rest.size() == 2);
+            CRUCIBLE_TEST_ASSERT(kTest, code_of(second.try_send_batch(rest)) == kGone && rest.size() == 2);
+            rest = rest.suffix_after(2);
+            CRUCIBLE_TEST_ASSERT(kTest, code_of(second.try_send_batch(rest)) == 0);
+            static_cast<void>(std::move(first).close());
+            static_cast<void>(std::move(second).close());
             std::move(producers).expect_empty("the list held two producers");
             return true;
         });
@@ -283,6 +341,37 @@ void race_each_count() noexcept {
     }
 }
 
+// The consumer takes one item for each producer and closes.  Each producer sends until the
+// consumer is gone, so the door joins each thread.
+void race_the_close(std::uint32_t producer_count) noexcept {
+    WorkerCtx const ctx{eff::testing::bg()};
+    bool const has_joined = c::mint_merge<RaceShape>(
+        eff::testing::test().alloc,
+        RaceShape::producer_count::check(producer_count).expect("the race has 1 to 64 producers"),
+        [&ctx, producer_count](auto&, auto consumer, auto producers) noexcept {
+            auto const send_until_gone = [](::fixy::thread::BesideIndex, auto producer, auto const&) noexcept {
+                bool is_gone = false;
+                while (!is_gone)
+                    producer.try_send(7).match([](c::ItemTaken) noexcept {},
+                                               [](c::LaneFull) noexcept { CRUCIBLE_SPIN_PAUSE; },
+                                               [&is_gone](c::ConsumerGone) noexcept { is_gone = true; });
+                CRUCIBLE_TEST_ASSERT(kTest, code_of(producer.try_send(7)) == kGone);
+                return std::move(producer).close();
+            };
+            auto receive = [producer_count, own = std::move(consumer)]() mutable noexcept {
+                for (std::uint32_t taken = 0; taken < producer_count;)
+                    if (own.try_pop(kNondet).is_some()) ++taken;
+                static_cast<void>(std::move(own).close());
+                return true;
+            };
+            return ::fixy::thread::run_beside_rights(ctx, ::fixy::thread::ThreadOptions{}, std::move(producers),
+                                                     send_until_gone, std::move(receive))
+                .match([](bool is_joined) noexcept { return is_joined; },
+                       [](auto /*refusal*/) noexcept -> bool { ::fixy::fatal("the door starts each producer"); });
+        });
+    CRUCIBLE_TEST_ASSERT(kTest, has_joined);
+}
+
 }  // namespace
 
 int main() {
@@ -291,10 +380,16 @@ int main() {
     walk_the_end();
     walk_the_batches();
     walk_each_lane();
+    walk_the_sends();
     ::fixy::check::pass(kTest, "  the walk gets each item before the end of the stream\n");
     race_each_count<Receive::single>();
     race_each_count<Receive::batch>();
     race_each_count<Receive::waiting>();
     ::fixy::check::pass(kTest, "  each race gets the last push of each producer before the end of the stream\n");
+    for (std::uint32_t round = 0; round < 100; ++round) {
+        race_the_close(2);
+        if (round % 10 == 0) race_the_close(16);
+    }
+    ::fixy::check::pass(kTest, "  each producer learns that its consumer is gone\n");
     return 0;
 }

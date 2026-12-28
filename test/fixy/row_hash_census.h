@@ -2917,6 +2917,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::MergeOf, "the shape of a merge channel, a list of arguments of its mint: it is no value"},
     {^^::fixy::concurrent::RingEmpty, "the answer of a receive that found no item: an empty class with no claim"},
     {^^::fixy::concurrent::StreamEnded, "the answer of a receive after the last item: an empty class with no claim"},
+    {^^::fixy::concurrent::ItemTaken, "the answer of a send that the lane took: an empty class with no claim"},
+    {^^::fixy::concurrent::LaneFull, "the answer of a send into a full lane: an empty class with no claim"},
+    {^^::fixy::concurrent::ConsumerGone, "the answer of a send with no consumer left: an empty class with no claim"},
     {^^::fixy::concurrent::WorkerPlan,
      "the places, the CPUs and the steal order of the workers of a pool, which the pool reads, never a value in "
      "a kernel signature"},
