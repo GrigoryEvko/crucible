@@ -9,10 +9,15 @@ A region holds at most about 262,000 ops, and the detector keeps the newest
                        again after it
     past a region      forwards with more ops than a region holds.  Each one
                        runs eagerly, and replay_refusals counts the reason
-    refused ops        forwards with more ops of many scalars than the tail ring
-                       holds, and fewer ops than a region holds.  The recording
-                       loses the same ops of each one.  Each one runs eagerly,
-                       and replay_refusals counts the reason
+    past the tails     forwards with more ops of many scalars than the tail ring
+                       holds, and fewer ops than a region holds.  The pipeline
+                       copies each tail out of the ring while the forward runs,
+                       so the forwards get a region, and later ones replay
+    refused ops        forwards with more records of tensors than the metadata
+                       log holds, and fewer ops than a region holds.  The log
+                       holds the records of a forward until its exit, so it
+                       refuses the last ones.  Each forward runs eagerly, and
+                       replay_refusals counts the reason
     the reason         a model whose calls are all too long says so in the log,
                        one time
     two branches       a forward with two branches after one prefix, whose
@@ -40,10 +45,14 @@ from crucible_native import CALLS_TO_REASON, EAGER_REASONS, CrucibleNative, Eage
 SHORT_TURNS = 4
 PAST_A_REGION = 400_000
 PAST_THE_HISTORY = 700_000
-# The convolutions of a forward that fills the tail ring, which holds 65,536 tails (TAIL_CAPACITY of
+# The convolutions of a forward with more tails than the tail ring, which holds 65,536 (TAIL_CAPACITY of
 # crucible/MetaLog.h).  PyTorch 2.16 records about 10 ops for one convolution, and about 5 of them have a tail.  So the
-# forward has about 80,000 tails and 160,000 ops, fewer than a region holds.
-PAST_THE_TAILS = 16_000
+# forward has about 70,000 tails and 140,000 ops, fewer than a region holds.
+PAST_THE_TAILS = 14_000
+# The tensors of one concatenation, and the concatenations of a forward that fills the metadata log.  The log holds
+# 1,048,576 records (DEFAULT_CAPACITY of crucible/MetaLog.h), and one op of the forward has 31.
+TENSORS_OF_A_CAT = 30
+PAST_THE_LOG = 40_000
 # The calls that give a short forward its replay.
 WARM_CALLS = 12
 # The ops of the common prefix and of the tail of a forward with two branches.  Each op gives one slot.
@@ -79,6 +88,22 @@ class Convolutions(nn.Module):
         for _ in range(self.turns):
             source = torch.conv2d(source, self.kernel)
         return source
+
+
+class Concatenations(nn.Module):
+    """Some turns of one concatenation of many tensors, each with a record in the metadata log."""
+
+    def __init__(self, turns: int) -> None:
+        """Keep the count of the turns."""
+        super().__init__()
+        self.turns = turns
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """Concatenate the source with itself in each turn, and return the last result."""
+        result = source
+        for _ in range(self.turns):
+            result = torch.cat([source] * TENSORS_OF_A_CAT)
+        return result
 
 
 class Branch(nn.Module):
@@ -146,9 +171,13 @@ def judge_past_a_region() -> list[str]:
     return problems
 
 
-def judge_refused_ops() -> list[str]:
-    """Run some forwards whose last ops find a full tail ring."""
-    calls = 3
+def judge_past_the_tails() -> list[str]:
+    """Run some forwards with more tails than the tail ring holds, and look for a replay of the last ones.
+
+    A busy host can delay the pipeline until a ring refuses an op, and such a forward gets no region.  So the case asks
+    for a replay only when the recording lost nothing.  The session replays a call after five calls of the same forward.
+    """
+    calls = 7
     model = Convolutions(PAST_THE_TAILS).eval()
     problems = []
     with CrucibleNative() as ctx, torch.no_grad():
@@ -158,12 +187,33 @@ def judge_refused_ops() -> list[str]:
             if not torch.equal(model(source), source):
                 problems.append(f"call {call} gives another result than its source")
             ctx.flush()
+        status = ctx.status()
+        lost = status.metalog_refused_tails + status.ring_drops
+        replays = replays_of(ctx)
         counts = dict(ctx.replay_refusals)
-        lost = ctx.status().metalog_refused_tails
+    if lost == 0 and replays == 0:
+        problems.append(f"no call of {PAST_THE_TAILS} convolutions replayed, and replay_refusals counts {counts}")
+    return problems
+
+
+def judge_refused_ops() -> list[str]:
+    """Run some forwards whose last ops find a full metadata log."""
+    calls = 3
+    model = Concatenations(PAST_THE_LOG).eval()
+    problems = []
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        for call in range(calls):
+            source = torch.full((1,), float(call))
+            if not torch.equal(model(source), torch.full((TENSORS_OF_A_CAT,), float(call))):
+                problems.append(f"call {call} gives another result than its source")
+            ctx.flush()
+        counts = dict(ctx.replay_refusals)
+        lost = ctx.status().metalog_refused_ops
         if ctx.is_compiled() or ctx.diverged_count() != 0:
-            problems.append("a forward that misses ops got a region")
+            problems.append("a forward that misses records got a region")
     if lost == 0:
-        problems.append(f"{PAST_THE_TAILS} convolutions did not fill the tail ring")
+        problems.append(f"{PAST_THE_LOG} concatenations did not fill the metadata log")
     if counts != {"refused ops": calls}:
         problems.append(f"replay_refusals counts {counts}")
     return problems
@@ -219,6 +269,7 @@ def main() -> int:
     judges: dict[str, Callable[[], list[str]]] = {
         "past the history": judge_past_the_history,
         "past a region": judge_past_a_region,
+        "past the tails": judge_past_the_tails,
         "refused ops": judge_refused_ops,
         "the reason": judge_the_reason,
         "two branches": judge_two_branches,

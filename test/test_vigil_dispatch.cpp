@@ -205,10 +205,8 @@ int main() {
     test_dispatch_binds_each_data_scalar();
     test_dispatch_binds_each_scalar_of_a_tail();
     test_a_data_scalar_past_the_tail_is_counted();
-    test_a_forward_with_a_refused_op_gets_no_region();
-    test_an_exit_frees_a_full_tail_ring();
-    test_steps_with_refused_ops_give_no_region();
-    test_a_gap_frees_a_full_tail_ring();
+    test_a_forward_with_more_tails_than_the_ring_gets_a_region();
+    test_steps_with_more_tails_than_the_ring_give_a_region();
     test_a_forward_with_refused_records_gets_no_region();
     test_output_watch_names_the_slot_of_each_output();
     ::fixy::check::pass(kTest, "test_vigil_dispatch: all tests passed\n");

@@ -22,6 +22,7 @@
 #include <fixy/Core.h>
 #include <fixy/check/Check.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/WaitBudget.h>
 #include "test_harness.h"
 #include "trace_rig.h"
 #include <cstdint>
@@ -201,30 +202,78 @@ void record_steps(TraceRig& rig, BackgroundThread const& bt, bool takes_tails) {
     }
 }
 
-// One long step fills the tail ring, and the detect stage holds its tails.  The full tail
-// ring then refuses the one tailed op of each later step, and the ring takes the plain
-// ops after it.  No pipeline runs in that time, so the stage reads the four gaps inside
-// one batch.
+// Fills the tail ring with the tails of the ops from position on, which the trace ring
+// does not hold.  The detect stage takes a tail with the op at its position, so the ring
+// stays full until those ops come, at each pace of the pipeline.
+void fill_tail_ring(TraceRig& rig, uint64_t position) {
+    for (uint64_t op = 0; op < crucible::MetaLog::TAIL_CAPACITY; ++op) {
+        crucible::ScalarTail tail{};
+        CRUCIBLE_TEST_ASSERT(kTest, tail.try_append(17, 5, crucible::ScalarType2::INT));
+        tail.set_trace_position(crucible::TracePosition{position + op});
+        CRUCIBLE_TEST_ASSERT(kTest, rig.append_tail(tail));
+    }
+}
+
+// The full tail ring refuses the one tailed op of each of four steps, and the trace ring
+// takes the plain ops after it.  No pipeline runs in that time, so the stage reads the
+// four gaps inside one batch.
 template <class Stopped>
 void check_gaps_inside_a_batch(TraceRig& rig, BackgroundThread const& bt, Stopped stopped) noexcept {
-    bt.note_mark(crucible::IterationDetector::MarkKind::iteration_entry, 0);
-    auto running = std::move(stopped).start(::fixy::InitLoadCtx{::foundation::effects::testing::init()});
-    for (uint64_t op = 0; op < crucible::MetaLog::TAIL_CAPACITY; ++op) {
-        CRUCIBLE_TEST_ASSERT(kTest, record_tailed(rig, kSchemaBase + 0x1000 + op));
-        if (op % 4096 == 4095) wait_for_pipeline(bt, rig);
-    }
-    auto full = std::move(running).stop();
-
+    fill_tail_ring(rig, 4 * kPlainOps);
     record_steps(rig, bt, false);
-    auto running_again = std::move(full).start(::fixy::InitLoadCtx{::foundation::effects::testing::init()});
+    auto running = std::move(stopped).start(::fixy::InitLoadCtx{::foundation::effects::testing::init()});
     wait_for_pipeline(bt, rig);
     CRUCIBLE_TEST_ASSERT(kTest, bt.uncompiled_regions().total() == 0 && "a region misses the op of each step");
 
-    // The gaps gave the tails back, so the next steps are whole.
+    // The ops of the tails take them out of the ring, so the next steps are whole.
+    for (uint64_t op = 0; op < crucible::MetaLog::TAIL_CAPACITY; ++op) {
+        TraceRing::Entry entry{};
+        entry.schema_hash = crucible::SchemaHash{kSchemaBase + 0x1000 + op};
+        CRUCIBLE_TEST_ASSERT(kTest, rig.append_entry(entry, MetaIndex::none()));
+        if (op % 4096 == 4095) wait_for_pipeline(bt, rig);
+    }
     record_steps(rig, bt, true);
     wait_for_pipeline(bt, rig);
-    static_cast<void>(std::move(running_again).stop());
+    static_cast<void>(std::move(running).stop());
     CRUCIBLE_TEST_ASSERT(kTest, bt.uncompiled_regions().total() > 0 && "whole steps gave no region");
+}
+
+// The full tail ring refuses an op of an open forward while the trace ring holds no op.
+// The detect stage holds the ops before the gap, and the log holds their records.  The
+// ask brings the gap to the stage with no later op, and the log gets the records back.
+// The drain takes no deadline, so no clock brings the gap there.
+template <class Stopped>
+void check_an_ask_at_a_gap(TraceRig& rig, BackgroundThread const& bt, Stopped stopped) noexcept {
+    constexpr uint64_t kOps = 9 * kPeriod;
+    stopped.fix_drain_budget(kTest, ::foundation::os::WaitBudget::zero());
+    auto running = std::move(stopped).start(::fixy::InitLoadCtx{::foundation::effects::testing::init()});
+    bt.note_mark(crucible::IterationDetector::MarkKind::forward_entry, 0);
+    for (uint64_t index = 0; index < kOps; ++index) {
+        TraceRing::Entry entry{};
+        entry.schema_hash = crucible::SchemaHash{kSchemaBase + index};
+        entry.num_outputs = 1;
+        const ::fixy::FixedArray<crucible::TensorMeta, 1> record{};
+        CRUCIBLE_TEST_ASSERT(kTest, rig.append_entry(entry, rig.append_metas(record.view())));
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, bt.flush(kTest).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, rig.log_total_produced() == MetaIndex{kOps});
+    CRUCIBLE_TEST_ASSERT(kTest, rig.log_total_released() == MetaIndex{0} && "the log lost a record of an open forward");
+
+    fill_tail_ring(rig, 2 * kOps);
+    CRUCIBLE_TEST_ASSERT(kTest, !record_tailed(rig, kSchemaBase));
+    bt.ask_drain_at_gap();
+    const auto pause = ::fixy::time::mint_bounded_sleep<kPollNanos>(kTest);
+    while (rig.log_total_released() != rig.log_total_produced())
+        (void)pause.sleep_for(kPollNanos);
+    static_cast<void>(std::move(running).stop());
+}
+
+void test_an_ask_at_a_gap_frees_the_records() {
+    TraceRig rig{};
+    crucible::with_background_thread(::foundation::effects::testing::test().alloc, rig.ring_side(), rig.log_side(), {},
+                                     [&rig](BackgroundThread const& bt, auto stopped) noexcept {
+                                         check_an_ask_at_a_gap(rig, bt, std::move(stopped));
+                                     });
 }
 
 void test_gaps_inside_a_batch_give_no_region() {
@@ -248,5 +297,6 @@ int main() {
     test_refused_ops_give_no_wrong_region();
     test_iterations_that_miss_the_same_ops_give_no_region();
     test_gaps_inside_a_batch_give_no_region();
+    test_an_ask_at_a_gap_frees_the_records();
     return 0;
 }

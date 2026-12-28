@@ -30,6 +30,52 @@ template <class Proof>
 
 }  // namespace
 
+// The count of the tails from the ordinal of a position to the ordinal of the
+// position that comes count tails later.
+[[nodiscard]] consteval bool counts_tails_from(uint64_t position, uint64_t count) noexcept {
+    return count_tails_between(tail_ordinal_of(position), tail_ordinal_of(position + count)) == count;
+}
+
+// The count is exact for each distance below 2^31: no tail, one tail, the largest
+// distance, and the distances whose ordinals pass the wrap.  A distance of 2^31 reads
+// as zero, so the bound is 2^31 - 1.
+inline constexpr uint64_t kLargestTailDistance = kTailOrdinals - 1;
+static_assert(counts_tails_from(0, 0) && counts_tails_from(0, 1) && counts_tails_from(0, kLargestTailDistance));
+static_assert(counts_tails_from(kLargestTailDistance, 0) && counts_tails_from(kLargestTailDistance, 1)
+              && counts_tails_from(kLargestTailDistance, kLargestTailDistance));
+static_assert(counts_tails_from(uint64_t{kTailOrdinals} - 3, 3) && counts_tails_from(uint64_t{kTailOrdinals} - 3, 7)
+              && counts_tails_from(uint64_t{kTailOrdinals} + 5, kLargestTailDistance));
+static_assert(counts_tails_from((uint64_t{1} << 40) - 1, 2) && counts_tails_from(~uint64_t{0} - 9, 4));
+static_assert(!counts_tails_from(0, kTailOrdinals) && !counts_tails_from(12, kTailOrdinals));
+
+// The detect stage holds at most MAX_HELD_OPS ops and the op that it reads, and an op
+// has at most one tail, so each distance between two held tails is below the bound.
+static_assert(uint64_t{IterationDetector::MAX_HELD_OPS} + 1 <= kLargestTailDistance);
+
+// The place of a held op among the tails keeps the ordinal and the bit of its own
+// tail, on both sides of the wrap.
+static_assert(sizeof(HeldTail) == sizeof(uint32_t) && std::is_trivially_copyable_v<HeldTail>);
+static_assert(HeldTail::at(kTailOrdinals - 1).has_tail() && !HeldTail::before(kTailOrdinals - 1).has_tail());
+static_assert(HeldTail::at(kTailOrdinals - 1).ordinal() == tail_ordinal_of(kLargestTailDistance)
+              && HeldTail::before(kTailOrdinals).ordinal() == tail_ordinal_of(0)
+              && HeldTail::at(uint64_t{kTailOrdinals} + 6).ordinal() == tail_ordinal_of(6));
+
+// The records of a held op are one word.  It keeps the position of the op, and the
+// index of its entry, or the index none.
+static_assert(sizeof(HeldRecords) == sizeof(uint64_t) && std::is_trivially_copyable_v<HeldRecords>);
+static_assert(HeldRecords::named_at(MetaIndex{77}).record_start() == MetaIndex{77}
+              && HeldRecords::named_at(MetaIndex{77}).meta_start() == MetaIndex{77});
+static_assert(HeldRecords::unnamed_at(MetaIndex{77}).record_start() == MetaIndex{77}
+              && !HeldRecords::unnamed_at(MetaIndex{77}).meta_start().is_valid());
+static_assert(HeldRecords::named_at(MetaIndex{(uint64_t{1} << 63) - 1}).meta_start()
+              == MetaIndex{(uint64_t{1} << 63) - 1});
+
+// A held op takes 94 bytes, and a scalar of a tail 10 (PendingOps).
+static_assert(sizeof(TraceRing::Entry) + sizeof(HeldRecords) + sizeof(HeldTail) + sizeof(ScopeHash)
+                  + sizeof(CallsiteHash) + sizeof(OpDepth)
+              == 94);
+static_assert(sizeof(int64_t) + sizeof(TailMark) == 10);
+
 // The proof of each stage of the pipeline (BackgroundThread::StageProof).
 static_assert(is_sealed_stage_proof<BackgroundThread::DrainStage>()
               && is_sealed_stage_proof<BackgroundThread::DetectStage>()

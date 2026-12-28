@@ -113,10 +113,8 @@ void test_a_live_tail_that_the_region_does_not_bind_is_refused(::fixy::TestRunne
 void test_a_second_live_tail_is_refused(::fixy::TestRunnerCtx const& test);
 void test_dispatch_binds_each_scalar_of_a_tail();
 void test_a_data_scalar_past_the_tail_is_counted();
-void test_a_forward_with_a_refused_op_gets_no_region();
-void test_an_exit_frees_a_full_tail_ring();
-void test_steps_with_refused_ops_give_no_region();
-void test_a_gap_frees_a_full_tail_ring();
+void test_a_forward_with_more_tails_than_the_ring_gets_a_region();
+void test_steps_with_more_tails_than_the_ring_give_a_region();
 void test_a_forward_with_refused_records_gets_no_region();
 
 // The watch of the outputs of an iteration (test_vigil_dispatch_watch.cpp).

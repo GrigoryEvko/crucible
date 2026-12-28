@@ -611,24 +611,24 @@ BackgroundThread::BackgroundThread(BackgroundThreadKey const& /*key*/, ::foundat
                                                                          ::foundation::effects::Alloc alloc,
                                                                          uint32_t count) const {
     MetaIndex const meta_floor = this->meta_floor(stage);
-    TailRecord const tail_floor = this->tail_floor(stage);
-    return ::fixy::mint_box_built<BgBuildWork>(alloc, [count, meta_floor, tail_floor]() noexcept {
+    return ::fixy::mint_box_built<BgBuildWork>(alloc, [count, meta_floor, tail_floor = tail_cursor]() noexcept {
         return BgBuildWork{
             .commit_only = true, .commit_count = count, .meta_floor = meta_floor, .tail_floor = tail_floor};
     });
 }
 
-HeldTail BackgroundThread::DetectState::take_tail(DetectStage const& /*stage*/, MetaLogConsumerView log) noexcept {
+::fixy::Option<TailRecord> BackgroundThread::DetectState::take_tail(DetectStage const& /*stage*/,
+                                                                    MetaLogConsumerView log) noexcept {
     const uint64_t position = ::fixy::bit_cast<uint64_t>(trace_cursor);
     trace_cursor = TracePosition{position + 1};
-    const HeldTail no_tail{.start = tail_cursor};
-    if (tail_cursor == log->tails_produced()) [[likely]]
-        return no_tail;
-    const uint64_t paired = ::fixy::bit_cast<uint64_t>(log->copy_tail(tail_cursor).trace_position());
+    const TailRecord next = tail_cursor;
+    if (next == log->tails_produced()) [[likely]]
+        return ::fixy::none;
+    const uint64_t paired = ::fixy::bit_cast<uint64_t>(log->copy_tail(next).trace_position());
     CRUCIBLE_FATAL_INVARIANT(paired >= position);
-    if (paired != position) return no_tail;
-    tail_cursor = TailRecord{::fixy::bit_cast<uint64_t>(tail_cursor) + 1};
-    return HeldTail{.start = no_tail.start, .has_tail = true};
+    if (paired != position) return ::fixy::none;
+    tail_cursor = TailRecord{::fixy::bit_cast<uint64_t>(next) + 1};
+    return ::fixy::some(next);
 }
 
 // The record path reserves the slot of the ring before the log takes the
@@ -637,44 +637,65 @@ HeldTail BackgroundThread::DetectState::take_tail(DetectStage const& /*stage*/, 
 // as in a test, leaves records that no op names.  A later valid index is
 // then past the cursor, and the records between the two are dead.  The
 // floor passes them with the next op.
-MetaIndex BackgroundThread::DetectState::take_record_start(DetectStage const& /*stage*/, TraceRing::Entry const& entry,
-                                                           MetaIndex meta_start) noexcept {
-    if (!meta_start.is_valid()) return meta_cursor;
+HeldRecords BackgroundThread::DetectState::take_records(DetectStage const& /*stage*/, TraceRing::Entry const& entry,
+                                                        MetaIndex meta_start) noexcept {
+    if (!meta_start.is_valid()) return HeldRecords::unnamed_at(meta_cursor);
     CRUCIBLE_FATAL_INVARIANT(is_at_or_after(meta_start, meta_cursor));
     // Two counts of 16 bits sum to less than the capacity of the log, so the
     // check of the refinement folds away.
     meta_cursor = advance_meta_index(
         meta_start, ::fixy::mint_refined<ValidMetaAppendCount::predicate_type{}, ValidMetaAppendCount::value_type>(
                         uint32_t{entry.num_inputs} + uint32_t{entry.num_outputs}));
-    return meta_start;
+    return HeldRecords::named_at(meta_start);
+}
+
+void BackgroundThread::DetectState::hold_op(DetectStage const& stage, ::foundation::effects::Alloc alloc,
+                                            MetaLogConsumerView log, TraceRing::Entry const& entry,
+                                            MetaIndex meta_start, ScopeHash scope_hash, CallsiteHash callsite_hash,
+                                            OpDepth depth) noexcept {
+    const HeldRecords records = take_records(stage, entry, meta_start);
+    take_tail(stage, log)
+        .match(
+            [&ops = pending_ops, alloc, log, &entry, records, scope_hash, callsite_hash,
+             depth](TailRecord tail) noexcept {
+                ops.push_tailed(alloc, entry, records, scope_hash, callsite_hash, depth, log->copy_tail(tail));
+            },
+            [&ops = pending_ops, alloc, &entry, records, scope_hash, callsite_hash, depth]() noexcept {
+                ops.push(alloc, entry, records, scope_hash, callsite_hash, depth);
+            });
 }
 
 // Each init reads the ops through a reference to const, and the end of a run
-// drops the chunks whose ops stand in the columns.  A run has the ops of one
-// chunk, but the first op can lie inside a chunk, so the ops of a run lie in at
-// most two chunks.
-TraceOpColumns PendingOps::gather(::foundation::effects::Alloc alloc, TailRecord first_tail) noexcept {
-    Rows const& held = rows_;
-    const uint64_t first = held.first();
-    const uint64_t tails_before = ::fixy::bit_cast<uint64_t>(first_tail);
-    TraceOpColumns columns = ::fixy::mint_heap_columns_in_runs<CHUNK_OPS>(
-        alloc, ::fixy::ElementCount{held.size()},
-        [&rows = rows_, first](size_t end) noexcept { rows.drop_before(first + end); },
-        [&held, first](size_t index) noexcept -> TraceRing::Entry { return held.read<ENTRY>(first + index); },
-        [&held, first](size_t index) noexcept -> MetaIndex { return held.read<META_START>(first + index); },
-        [&held, first](size_t index) noexcept -> ScopeHash { return held.read<SCOPE_HASH>(first + index); },
-        [&held, first](size_t index) noexcept -> CallsiteHash { return held.read<CALLSITE_HASH>(first + index); },
-        [&held, first](size_t index) noexcept -> OpDepth { return held.read<DEPTH>(first + index); },
-        [&held, first, tails_before](size_t index) noexcept -> OpTail {
-            const HeldTail tail = held.read<TAIL>(first + index);
-            if (!tail.has_tail) return OpTail{};
-            return OpTail::at(::fixy::narrow<uint32_t>(::fixy::bit_cast<uint64_t>(tail.start) - tails_before)
-                                  .expect("an iteration holds fewer tails than 2^32"));
+// drops the chunks whose rows stand in the result.  A run has the rows of one
+// chunk, but the first row can lie inside a chunk, so the rows of a run lie in at
+// most two chunks.  The scalars of the tails of a run can lie in more.  A drop
+// keeps a chunk with free places after its last row, so the last chunk of each
+// queue ends at the clear.
+GatheredOps PendingOps::gather(::foundation::effects::Alloc alloc) noexcept {
+    PendingOps const& held = *this;
+    const uint64_t first = ops_.first();
+    const uint64_t first_tail = tails_.first();
+    TraceOpColumns columns = ::fixy::mint_heap_columns_in_runs<CHUNK_ROWS>(
+        alloc, ::fixy::ElementCount{ops_.size()},
+        [&ops = ops_, first](size_t end) noexcept { ops.drop_before(first + end); },
+        [&held, first](size_t index) noexcept -> TraceRing::Entry { return held.ops_.read<ENTRY>(first + index); },
+        [&held, first](size_t index) noexcept -> MetaIndex {
+            return held.ops_.read<RECORDS>(first + index).meta_start();
+        },
+        [&held, first](size_t index) noexcept -> ScopeHash { return held.ops_.read<SCOPE_HASH>(first + index); },
+        [&held, first](size_t index) noexcept -> CallsiteHash { return held.ops_.read<CALLSITE_HASH>(first + index); },
+        [&held, first](size_t index) noexcept -> OpDepth { return held.ops_.read<DEPTH>(first + index); },
+        [&held, first, first_tail](size_t index) noexcept -> OpTail {
+            const HeldTail tail = held.ops_.read<TAIL>(first + index);
+            if (!tail.has_tail()) return OpTail{};
+            return OpTail::at(count_tails_between(tail_ordinal_of(first_tail), tail.ordinal()));
         });
-    // A drop keeps a chunk with free places after its last op, so the last chunk
-    // ends here.
-    rows_.clear();
-    return columns;
+    ::fixy::HeapColumns<ScalarTail> tails = ::fixy::mint_heap_columns_in_runs<CHUNK_ROWS>(
+        alloc, ::fixy::ElementCount{tails_.size()},
+        [&ops = *this, first_tail](size_t end) noexcept { ops.drop_tails_before_(first_tail + end); },
+        [&held, first_tail](size_t index) noexcept -> ScalarTail { return held.read_tail_(first_tail + index); });
+    clear();
+    return GatheredOps{.ops = std::move(columns), .tails = std::move(tails)};
 }
 
 void BackgroundThread::DetectState::drop_unclaimable_ops(DetectStage const& /*stage*/) noexcept {
@@ -683,10 +704,8 @@ void BackgroundThread::DetectState::drop_unclaimable_ops(DetectStage const& /*st
     if (oldest_claimable > first_held) pending_ops.drop_oldest(oldest_claimable - first_held);
 }
 
-::fixy::Option<::fixy::Box<BgBuildWork>>
-BackgroundThread::DetectState::prepare_iteration_build_work(DetectStage const& /*stage*/,
-                                                            ::foundation::effects::Alloc alloc, MetaLogConsumerView log,
-                                                            StreamPoint reset_point, uint32_t ops_past) {
+::fixy::Option<::fixy::Box<BgBuildWork>> BackgroundThread::DetectState::prepare_iteration_build_work(
+    DetectStage const& /*stage*/, ::foundation::effects::Alloc alloc, StreamPoint reset_point, uint32_t ops_past) {
     uint32_t total = static_cast<uint32_t>(pending_ops.size());
     const uint32_t iter_len = detector.last_completed_len;
 
@@ -698,38 +717,19 @@ BackgroundThread::DetectState::prepare_iteration_build_work(DetectStage const& /
 
     ::fixy::Option<::fixy::Box<BgBuildWork>> built{::fixy::none};
     if (completed_len > 0) {
-        // The chunks of the oldest completed_len held ops move into the work.
-        // The ops past the iteration begin the next one, and the stage keeps
-        // them, in at most one new chunk.  The object starts in the storage of
-        // the Box.
-        PendingOps const& held = pending_ops;
+        // The chunks of the oldest completed_len held ops and of their tails move
+        // into the work.  The ops past the iteration begin the next one, and the
+        // stage keeps them, in at most one new chunk of each queue.  The object
+        // starts in the storage of the Box.
         FoldableNumericsHash const numerics = stream_numerics;
-        // The tails of the ops of the iteration: one pass counts them, and
-        // the second copies each from the log in the order of the ops.  The
-        // tails of the held ops are one run of the log from the tail start
-        // of the first op.  O(completed_len) for the count, and one copy for
-        // each tail.
-        uint32_t tail_count = 0;
-        for (uint32_t index = 0; index < completed_len; ++index) {
-            if (held.tail(index).has_tail) ++tail_count;
-        }
-        const uint64_t first_tail = ::fixy::bit_cast<uint64_t>(held.tail(0).start);
-        ::fixy::HeapArray<ScalarTail> tails =
-            ::fixy::mint_heap_array_with<ScalarTail>(alloc, ::fixy::HeapCount<ScalarTail>::of_width(tail_count),
-                                                     [log, first_tail](size_t position) noexcept -> ScalarTail {
-                                                         return log->copy_tail(TailRecord{first_tail + position});
-                                                     });
         // The exit of a forward leaves no op past the iteration.
         const IterationDetector::ForwardOwner forward =
             ops_past == 0 ? detector.last_forward() : IterationDetector::ForwardOwner{};
-        built = ::fixy::some(
-            ::fixy::mint_box_built<BgBuildWork>(alloc, [&stage_ops = pending_ops, alloc, completed_len, reset_point,
-                                                        numerics, &tails, first_tail, forward]() noexcept {
+        built = ::fixy::some(::fixy::mint_box_built<BgBuildWork>(
+            alloc, [&stage_ops = pending_ops, alloc, completed_len, reset_point, numerics, forward]() noexcept {
                 return BgBuildWork{.reset_point = reset_point,
                                    .numerics = numerics,
                                    .ops = stage_ops.take_oldest(alloc, completed_len),
-                                   .first_tail = TailRecord{first_tail},
-                                   .tails = std::move(tails),
                                    .forward = forward};
             }));
     }
@@ -738,7 +738,7 @@ BackgroundThread::DetectState::prepare_iteration_build_work(DetectStage const& /
 
 void BackgroundThread::DetectState::skip_op(DetectStage const& stage, MetaLogConsumerView log,
                                             TraceRing::Entry const& entry, MetaIndex meta_start) noexcept {
-    static_cast<void>(take_record_start(stage, entry, meta_start));
+    static_cast<void>(take_records(stage, entry, meta_start));
     static_cast<void>(take_tail(stage, log));
     drop_unclaimable_ops(stage);
 }
@@ -1243,15 +1243,15 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
         CRUCIBLE_LET_ELSE(batch, detail::bg_pipeline::receive_for_stage(ctx, input, can_spin), StageStep::End);
         // The iteration that the detector reports, with ops_past held ops after
         // it, goes to the build stage.
-        const auto push_iteration = [&stage, &ctx, alloc, log, can_spin](ResetCells& reset,
-                                                                         ::fixy::AtomicMonotonic<uint32_t>& iterations,
-                                                                         BoundarySources& sources, DetectState& state,
-                                                                         Output& output, uint32_t ops_past) noexcept {
+        const auto push_iteration = [&stage, &ctx, alloc, can_spin](ResetCells& reset,
+                                                                    ::fixy::AtomicMonotonic<uint32_t>& iterations,
+                                                                    BoundarySources& sources, DetectState& state,
+                                                                    Output& output, uint32_t ops_past) noexcept {
             (void)iterations.bump();
             sources.bump(state.detector.boundary_source());
             detail::bg_pipeline::push_some(
                 ctx, output,
-                state.prepare_iteration_build_work(stage, alloc, log, reset.applied_by_detect_stage(stage), ops_past),
+                state.prepare_iteration_build_work(stage, alloc, reset.applied_by_detect_stage(stage), ops_past),
                 can_spin);
         };
         const auto detect_rows = [&stage, &push_iteration, alloc, log,
@@ -1272,13 +1272,8 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
                     continue;
                 }
 
-                state.pending_ops.push(
-                    alloc, entry,
-                    HeldRecordPositions{.meta_start = meta_start,
-                                        .record_start = state.take_record_start(stage, entry, meta_start),
-                                        .tail = state.take_tail(stage, log)},
-                    rows.at(::fixy::index<2>(), row), rows.at(::fixy::index<3>(), row),
-                    rows.at(::fixy::index<4>(), row));
+                state.hold_op(stage, alloc, log, entry, meta_start, rows.at(::fixy::index<2>(), row),
+                              rows.at(::fixy::index<3>(), row), rows.at(::fixy::index<4>(), row));
 
                 if (state.detector.check(alloc, entry.schema_hash, entry.shape_hash))
                     push_iteration(reset, iterations, sources, state, output, IterationDetector::K);
@@ -1310,8 +1305,8 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
             detect.detector.note_gap();
         // No later iteration can hold the ops of a forward that ended, or an op before a
         // gap.  The stage drops them here and not at its next op, so the commit marker of
-        // this batch releases their records and their tails.  A full log or a full tail
-        // ring can refuse the next op, so a wait for that op could have no end.
+        // this batch releases their records.  A full log refuses the records of the next
+        // op, and that op can come late.
         detect.drop_unclaimable_ops(stage);
 
         // The snapshot goes out before the commit marker, so a flush that
@@ -1364,10 +1359,10 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         // of its own.
         if (item->reset_point != owner.requested_reset()) return StageStep::Next;
 
-        // The columns of the ops, for which each chunk of the work ends.
+        // The columns and the tails of the ops, for which each chunk of the work ends.
         ::foundation::effects::Alloc const alloc = ctx.cap().alloc;
-        auto const [ops, work] = ::fixy::with_mut(
-            std::move(item), [alloc](BgBuildWork& cut) noexcept { return cut.ops.gather(alloc, cut.first_tail); });
+        auto const [gathered, work] =
+            ::fixy::with_mut(std::move(item), [alloc](BgBuildWork& cut) noexcept { return cut.ops.gather(alloc); });
 
         // One epoch of the build scratch covers this work item, with the slot
         // of the graph as its plan (TraceGraphPlan).  The graph
@@ -1393,11 +1388,12 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
         BuildRefusal refused = BuildRefusal::MetaLogOverflow;
         TraceBuildState& build_state = build.trace;
         const MetaLogConsumerView meta_log = owner.meta_log_->owner_view();
-        build.scratch.arena.with_epoch<TraceGraphPlan>([&build_state, meta_log, alloc, &ops, &work, &publish,
+        build.scratch.arena.with_epoch<TraceGraphPlan>([&build_state, meta_log, alloc, &gathered, &work, &publish,
                                                         &is_refused, &refused](TraceScratch::Epoch& epoch,
                                                                                TraceGraphSlot graph_slot) noexcept {
-            BackgroundThread::build_trace_(build_state, meta_log, alloc, epoch, std::move(graph_slot), ops.view(),
-                                           work->tails.view(), work->numerics)
+            BackgroundThread::build_trace_(build_state, meta_log, alloc, epoch, std::move(graph_slot),
+                                           gathered.ops.view(), gathered.tails.view().column(::fixy::index<0>()),
+                                           work->numerics)
                 .match(
                     [&](BuiltTrace trace) noexcept {
                         publish = ::fixy::some(

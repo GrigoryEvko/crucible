@@ -220,9 +220,9 @@ struct LongForwards {
     // loop after the fused one, and then one op between two forwards, whose flush
     // covers the exit.  Gives the count of the ops of the forward that the ring took.
     //
-    // The flushes inside the forward keep the trace ring far from full on each host.
-    // They release no tail and no record of the forward, which the detect stage holds
-    // until the exit.
+    // The flushes inside the forward keep the trace ring and the tail ring far from full
+    // on each host.  They release no record of the forward, because the detect stage
+    // holds its ops until the exit.
     uint64_t run(uint32_t op_index, uint32_t count) {
         const uint64_t before = vigil.ring_total_produced();
         enter_and_give(op_index, count);
@@ -251,70 +251,29 @@ struct LongForwards {
         return is_whole;
     }
 
-    // Runs one forward of count tailed ops and no other op, with no op and no flush
-    // after its exit.  Gives the count of its ops that the ring took.
-    uint64_t run_tailed_only(uint32_t count) {
-        const uint64_t before = vigil.ring_total_produced();
-        enter_and_give(kFusedOp, count);
-        vigil.mark_forward_exit(vigil.mint_producer_context(), kLongModel, ForwardExit::returned);
-        ++iteration;
-        return vigil.ring_total_produced() - before;
-    }
-
     // The entry of a forward and count ops at the index of the loop.
     void enter_and_give(uint32_t op_index, uint32_t count) {
         vigil.mark_forward_entry(vigil.mint_producer_context(), kLongModel);
         give(op_index, count);
     }
 
-    // Gives the op at the index of the loop count times.  The op is built one time.
+    // Gives the op at the index of the loop count times, each with its tail.  The op is
+    // built one time.
     void give(uint32_t op_index, uint32_t count) {
         constexpr uint32_t kOpsPerFlush = 4096;
         const OpData repeated = make_tailed_op(iteration, op_index, fused_of(iteration));
         for (uint32_t op = 0; op < count; ++op) {
-            give_one(op_index, repeated);
+            (void)vigil.take_entry_marks(vigil.mint_producer_context());
+            if (op_index == kFusedOp) give_tail(vigil, fused_of(iteration));
+            (void)crucible::test::dispatch_synthetic(vigil, repeated.entry, repeated.metas, repeated.n_metas);
             if (op % kOpsPerFlush == kOpsPerFlush - 1) flush();
         }
     }
 
-    // Gives the op at the index of the loop, which repeated holds, with its tail.
-    void give_one(uint32_t op_index, OpData const& repeated) {
-        (void)vigil.take_entry_marks(vigil.mint_producer_context());
-        if (op_index == kFusedOp) give_tail(vigil, fused_of(iteration));
-        (void)crucible::test::dispatch_synthetic(vigil, repeated.entry, repeated.metas, repeated.n_metas);
-    }
-
-    // Waits until the pipeline released the records of each op, and their tails with
-    // them.  No op and no flush asks for it, so only the exit of the last forward can.
-    void wait_until_released() {
-        uint64_t spins = 0;
-        while (vigil.meta_log_size().peek() != 0) {
-            CRUCIBLE_FATAL_INVARIANT(++spins < 100000000 && "the exit of the forward released no op of it");
-            CRUCIBLE_SPIN_PAUSE;
-        }
-    }
-
-    // Gives tailed ops until the recording refuses one.  The first refusal of a Vigil
-    // comes just after a flush, so the trace ring then holds no op that brings the gap to
-    // the detect stage.
-    void fill_the_tail_ring() {
-        const OpData repeated = make_tailed_op(iteration, kFusedOp, fused_of(iteration));
-        const uint64_t refused = vigil.meta_log_figures().refused_tails;
-        for (uint32_t op = 0; vigil.meta_log_figures().refused_tails == refused; ++op) {
-            CRUCIBLE_FATAL_INVARIANT(op <= MetaLog::TAIL_CAPACITY);
-            if (op % 4096 == 0) flush();
-            give_one(kFusedOp, repeated);
-        }
-    }
-
-    // Gives a tailed op again until the ring takes it.
-    void give_until_the_ring_takes_one() {
-        const OpData repeated = make_tailed_op(iteration, kFusedOp, fused_of(iteration));
-        const uint64_t before = vigil.ring_total_produced();
-        for (uint64_t tries = 0; vigil.ring_total_produced() == before; ++tries) {
-            CRUCIBLE_FATAL_INVARIANT(tries < 20000000 && "the gap of the refused op released no op before it");
-            give_one(kFusedOp, repeated);
-        }
+    // True when no ring and no log refused a part of an op.
+    [[nodiscard]] bool has_lost_nothing() const {
+        const auto figures = vigil.meta_log_figures();
+        return vigil.ring_drops() == 0 && figures.refused_ops == 0 && figures.refused_tails == 0;
     }
 
     // True when the pipeline published a region, also one that the Vigil took.
@@ -340,77 +299,38 @@ struct LongForwards {
 
 }  // namespace
 
-// A forward holds each of its tails until its exit or a gap, so a forward with more
-// tailed ops than the tail ring has records loses some of them, at each pace of the
-// program.  The first op past the ring is always lost.  Its gap frees the ring, so the
-// ring can take the ops after it.  The Vigil counts each lost op.  No region holds a
-// forward that misses ops, also when two of them record equal streams.
+// The pipeline copies each tail out of the tail ring with the batch of its op, so an
+// open forward can have more tailed ops than the ring has records.  The recording loses
+// none of them, and two equal forwards give a region.
 //
-// No test here fills the trace ring inside a marked forward, because the pipeline of a
-// Vigil drains the ring at its own pace.  test_background_thread_refused_ops fills it
-// with no pipeline.
-void test_a_forward_with_a_refused_op_gets_no_region() {
+// No test here fills the trace ring or the tail ring inside a marked forward, because the
+// pipeline of a Vigil drains the two at its own pace.  test_background_thread_refused_ops
+// fills each of them with no race, and it checks that no region misses a refused op.
+void test_a_forward_with_more_tails_than_the_ring_gets_a_region() {
     constexpr uint32_t kOps = MetaLog::TAIL_CAPACITY + 8;
     LongForwards forwards{crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {})};
-    uint64_t lost = 0;
-    for (uint32_t forward = 0; forward < 3; ++forward) {
-        const uint64_t taken = forwards.run(kFusedOp, kOps);
-        CRUCIBLE_FATAL_INVARIANT(taken >= MetaLog::TAIL_CAPACITY + kLastOps && taken < kOps + kLastOps);
-        lost += kOps + kLastOps - taken;
-        CRUCIBLE_FATAL_INVARIANT(forwards.vigil.meta_log_figures().refused_tails == lost);
-        CRUCIBLE_FATAL_INVARIANT(forwards.vigil.has_forward_with_refused_ops());
-        CRUCIBLE_FATAL_INVARIANT(!forwards.has_region() && "a region holds a forward that misses ops");
+    for (uint32_t forward = 0; forward < 2; ++forward) {
+        CRUCIBLE_FATAL_INVARIANT(forwards.run(kFusedOp, kOps) == kOps + kLastOps);
+        CRUCIBLE_FATAL_INVARIANT(!forwards.vigil.has_forward_with_refused_ops());
     }
-    CRUCIBLE_FATAL_INVARIANT(forwards.vigil.ring_drops() == 0 && forwards.vigil.meta_log_figures().refused_ops == 0);
-    forwards.expect_a_region_of_short_forwards();
-    ::fixy::check::pass(kTest, "  test_a_forward_with_a_refused_op: PASSED\n");
+    CRUCIBLE_FATAL_INVARIANT(forwards.has_lost_nothing());
+    CRUCIBLE_FATAL_INVARIANT(forwards.has_region() && "two equal forwards that lose no op give a region");
+    ::fixy::check::pass(kTest, "  test_a_forward_with_more_tails:   PASSED\n");
 }
 
-// The exit of a forward frees the tail ring that the forward filled, with no op after
-// the exit.  Else the full ring refuses each later op with a tail, and a program that
-// gives no other op records nothing more.  A forward whose ops the ring takes frees
-// it in the same way.
-void test_an_exit_frees_a_full_tail_ring() {
-    LongForwards forwards{crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {})};
-    CRUCIBLE_FATAL_INVARIANT(forwards.run_tailed_only(MetaLog::TAIL_CAPACITY + 8) >= MetaLog::TAIL_CAPACITY);
-    CRUCIBLE_FATAL_INVARIANT(forwards.vigil.has_forward_with_refused_ops());
-    forwards.wait_until_released();
-    CRUCIBLE_FATAL_INVARIANT(forwards.run_tailed_only(MetaLog::TAIL_CAPACITY) == MetaLog::TAIL_CAPACITY);
-    CRUCIBLE_FATAL_INVARIANT(!forwards.vigil.has_forward_with_refused_ops());
-    forwards.wait_until_released();
-    ::fixy::check::pass(kTest, "  test_an_exit_frees_a_full_tail_ring: PASSED\n");
-}
-
-// The detect stage holds the tails of two optimizer steps, so two steps with more tailed
-// ops than the tail ring has records never record in full one after the other.  The
-// steps that lose their tailed ops hold only the ops of the loop after them, and those
-// are equal.  No region comes from such steps, and short steps after them give one.
-void test_steps_with_refused_ops_give_no_region() {
+// The detect stage holds the ops of two optimizer steps, and the two can have more tailed
+// ops than the tail ring has records.  Each step records in full, and equal steps give a
+// region.
+void test_steps_with_more_tails_than_the_ring_give_a_region() {
     constexpr uint32_t kOps = 40000;
-    static_assert(kOps < MetaLog::TAIL_CAPACITY && 2 * kOps > MetaLog::TAIL_CAPACITY);
+    static_assert(2 * kOps > MetaLog::TAIL_CAPACITY);
     LongForwards steps{crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {})};
     CRUCIBLE_FATAL_INVARIANT(steps.run_step(kOps));
-    CRUCIBLE_FATAL_INVARIANT(!steps.run_step(kOps));
-    for (uint32_t step = 2; step < 5; ++step) {
-        static_cast<void>(steps.run_step(kOps));
-        CRUCIBLE_FATAL_INVARIANT(!steps.has_any_region() && "a region holds a step that misses ops");
-    }
-    for (uint32_t step = 0; step < 6; ++step)
-        static_cast<void>(steps.run_step(1));
+    CRUCIBLE_FATAL_INVARIANT(steps.run_step(kOps));
+    static_cast<void>(steps.run_step(kOps));
+    CRUCIBLE_FATAL_INVARIANT(steps.has_lost_nothing());
     CRUCIBLE_FATAL_INVARIANT(steps.has_any_region() && "equal steps that lose no op give a region");
-    ::fixy::check::pass(kTest, "  test_steps_with_refused_ops:      PASSED\n");
-}
-
-// A step with only tailed ops fills the tail ring, and no exit frees it.  The gap of the
-// first refused op does, with no flush and no other op after it.
-void test_a_gap_frees_a_full_tail_ring() {
-    LongForwards steps{crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {})};
-    for (uint32_t step = 0; step < 2; ++step) {
-        steps.vigil.mark_iteration_entry(steps.vigil.mint_producer_context());
-        steps.fill_the_tail_ring();
-        steps.give_until_the_ring_takes_one();
-    }
-    ::fixy::check::pass(kTest, "  test_a_gap_frees_a_full_tail_ring: PASSED\n");
+    ::fixy::check::pass(kTest, "  test_steps_with_more_tails:       PASSED\n");
 }
 
 // The metadata log also holds the records of a forward until its exit.  A log of the
