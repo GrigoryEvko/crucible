@@ -2007,10 +2007,10 @@ witness <fixy/os/Sched.h> deleted | fixy::sched::SchedProofDoor | fixy::sched::S
 # apply_affinity_to_mask, which makes the pin.
 witness <fixy/os/Sched.h> private | fixy::sched::PriorAffinity | fixy::sched::PriorAffinity{forge::rvalue<fixy::GrantKey<fixy::atom::syscall::SyscallId::sched_setaffinity>>()}
 witness <fixy/os/Sched.h> deleted | fixy::sched::PriorAffinityDoor | fixy::sched::PriorAffinityDoor{}
-# A held pin gives the mask back at the end of its scope.  Its constructor from the
-# replaced mask is private, and its sole friend is PriorAffinity, so each held pin
-# comes from hold() of the prior mask of one pin.
-witness <fixy/os/Sched.h> private | fixy::sched::HeldAffinity | fixy::sched::HeldAffinity{forge::lvalue<fixy::sched::detail::ReplacedMask const>()}
+# A held pin gives the mask back at the end of its scope.  Its constructors are
+# private, and its sole friend is PriorAffinity, so each held pin comes from hold() of
+# the prior mask of one pin.
+witness <fixy/os/Sched.h> private | fixy::sched::HeldAffinity | fixy::sched::HeldAffinity{forge::rvalue<fixy::GrantKey<fixy::atom::syscall::SyscallId::sched_setaffinity>>()}
 witness <fixy/os/OwnedMmap.h> private | fixy::OwnedMmap<int, fixy::mmap::prot::ReadOnly, fixy::mmap::share::Private> | fixy::OwnedMmap<int, fixy::mmap::prot::ReadOnly, fixy::mmap::share::Private>{static_cast<void*>(nullptr), std::size_t{0}}
 # The key of munmap with no context comes only from the release of an
 # OwnedMmap, whose owner state cannot hold a key.  No object of its source

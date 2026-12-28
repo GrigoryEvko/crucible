@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::sched::HeldAffinity{forge::lvalue<fixy::sched::detail::ReplacedMask const>()};
+    [[maybe_unused]] auto forged = fixy::sched::HeldAffinity{forge::rvalue<fixy::GrantKey<fixy::atom::syscall::SyscallId::sched_setaffinity>>()};
     return 0;
 }

@@ -105,8 +105,9 @@ static_assert(std::is_same_v<decltype(std::declval<PriorAffinity>().hold()), Hel
 static_assert(!std::is_default_constructible_v<HeldAffinity> && !std::is_copy_constructible_v<HeldAffinity>
               && std::is_nothrow_move_constructible_v<HeldAffinity> && !std::is_move_assignable_v<HeldAffinity>);
 static_assert(!std::is_trivially_copyable_v<HeldAffinity> && !std::is_implicit_lifetime_v<HeldAffinity>
-              && !std::is_constructible_v<HeldAffinity, detail::ReplacedMask>);
-static_assert(!::foundation::linear::is_linear_v<HeldAffinity> && !::foundation::transfer::Sendable<HeldAffinity>);
+              && !std::is_constructible_v<HeldAffinity, ::fixy::GrantKey<sc::SyscallId::sched_setaffinity>>);
+static_assert(!::foundation::linear::is_linear_v<HeldAffinity> && !::foundation::transfer::Sendable<HeldAffinity>
+              && !::foundation::transfer::Sendable<PriorAffinity>);
 // The two runtime doors and the restore give the error of the kernel in the
 // one error form of the base.
 static_assert(std::is_same_v<decltype(apply_affinity_to_mask(
