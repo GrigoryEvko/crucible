@@ -5961,6 +5961,15 @@ foundation_neg_compile_test(neg_core_view_past_a_frame_of_its_box
 foundation_neg_compile_test(neg_core_view_past_a_refill_in_a_different_unit
   "neg_core_view_past_a_refill_in_a_different_unit\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of items in old"
   "after a call of .*refill with items, which reaches a function with no body in this unit")
+# A borrow of one object that a body got as a parameter names an object with no name
+# in the body.  A helper that takes the borrow by value can still end the storage of
+# that object.
+foundation_neg_compile_test(neg_core_view_past_a_helper_of_a_ref_by_value
+  "neg_core_view_past_a_helper_of_a_ref_by_value\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of \\*items in old"
+  "after a call of .*replace_items with \\*items")
+foundation_neg_compile_test(neg_core_view_past_a_helper_of_a_ref_mut_by_value
+  "neg_core_view_past_a_helper_of_a_ref_mut_by_value\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of \\*items in old"
+  "after a call of .*replace_items with \\*items")
 # A call that stores a borrow of one argument into its object or into a
 # different argument gives that object a loan, so stale-borrow ends the borrow
 # at the end of the borrowed object.

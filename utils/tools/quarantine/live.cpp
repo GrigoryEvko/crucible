@@ -7005,14 +7005,20 @@ private:
             end.callee = facts.callee;
             end.taking = taking_of_parameter(facts.callee, index, argument.held);
             end.is_body_only = true;
-            for (std::size_t other = 0; other < loans_.size(); ++other) {
-                int const ended = static_cast<int>(other);
-                End made = end;
-                if (std::find(argument.loans.begin(), argument.loans.end(), ended) == argument.loans.end()
-                    && places_.overlaps(loans_[other].place, place)
-                    && ends_loan(loans_[other], place, made, places_.type(place))) {
-                    end_loan(ended, made);
-                }
+            end_other_loans(argument, place, end);
+        }
+    }
+
+    // END of the object at PLACE ends each loan of that object that ARGUMENT does not
+    // hold.  Complexity: linear in the loans of the body.
+    void end_other_loans(const Argument& argument, int place, const End& end) {
+        for (std::size_t other = 0; other < loans_.size(); ++other) {
+            int const ended = static_cast<int>(other);
+            End made = end;
+            if (std::find(argument.loans.begin(), argument.loans.end(), ended) == argument.loans.end()
+                && places_.overlaps(loans_[other].place, place)
+                && ends_loan(loans_[other], place, made, places_.type(place))) {
+                end_loan(ended, made);
             }
         }
     }
@@ -7044,15 +7050,7 @@ private:
             if (!state_.is_reachable) {
                 continue;
             }
-            for (std::size_t other = 0; other < loans_.size(); ++other) {
-                int const ended = static_cast<int>(other);
-                End made = end;
-                if (std::find(argument.loans.begin(), argument.loans.end(), ended) == argument.loans.end()
-                    && places_.overlaps(loans_[other].place, place)
-                    && ends_loan(loans_[other], place, made, places_.type(place))) {
-                    end_loan(ended, made);
-                }
-            }
+            end_other_loans(argument, place, end);
             note_taking(place, end.taking);
             // A frame door gives a unique borrow of the object to its body.
             if (facts.is_body_call) {
@@ -7072,7 +7070,26 @@ private:
         add_parameters_of(argument.node, parameters);
         for (int place : parameters) {
             note_taking(place, taking_of_parameter(facts.callee, index, argument.held));
+            end_object_behind(facts, argument, index, place);
         }
+    }
+
+    // The borrow at PLACE is a parameter that names one object of the caller, as a
+    // Ref or a RefMut, and the call takes it by value.  The object has no name in the
+    // body, so ARGUMENT holds no loan of it.  Each loan that the body took through the
+    // borrow ends when a body that the call reaches ends a class of the loan.  A View
+    // through a local that copies the borrow names a different place, so it stays
+    // (fail open).
+    void end_object_behind(const CallFacts& facts, const Argument& argument, std::size_t index, int place) {
+        if (!state_.is_reachable || !names_one_object(places_.type(place))) {
+            return;
+        }
+        int const object = places_.dereference(place);
+        End end = make_end(EndKind::call, object);
+        end.callee = facts.callee;
+        end.taking = taking_of_parameter(facts.callee, index, argument.held);
+        end.is_body_only = true;
+        end_other_loans(argument, object, end);
     }
 
     // A call that consumes an owner runs a closure that holds a loan of the owner.
