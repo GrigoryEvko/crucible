@@ -86,6 +86,47 @@ using WatchdogSource = ::fixy::Option<::fixy::Box<::crucible::perf::Senses>>;
 // A reading of the boot clock in nanoseconds: the time of an observation.
 using BootReading = ::fixy::BootClockBytes<uint64_t>;
 
+// The preemptions between two observations, and the time between the two.
+struct ObservedSpan {
+    uint64_t misses = 0;
+    BootReading::span_type elapsed{0};
+};
+
+// The preemptions that a policy tolerates in one window, and the length of
+// the window.
+struct MissLimit {
+    uint64_t budget = 0;
+    BootReading::span_type window{0};
+};
+
+// The verdict that a span proves under a limit.  A caller observes at its own
+// pace, so a span can be much longer than the window of the limit, and the
+// count does not tell when each preemption came.
+//
+//   Healthy           the span is a whole window or longer, and all of it
+//                     holds at most one budget.  So each window in it does.
+//   Downgrade         the span holds more than one budget for each window
+//                     that it takes to cover the span.  So at least one
+//                     window holds more than the budget.
+//   InsufficientData  the span proves neither.  It is shorter than a window
+//                     and within the budget, or it is longer and its
+//                     preemptions can lie in one window or in all of them.
+//
+// A budget or a window of zero turns the watchdog off, and no span proves a
+// verdict then.
+[[nodiscard]] constexpr WatchdogVerdict judge_span(ObservedSpan const& span, MissLimit const& limit) noexcept {
+    if (limit.budget == 0 || limit.window.raw() == 0) return WatchdogVerdict::InsufficientData;
+    if (span.misses <= limit.budget) {
+        bool const is_whole_window = span.elapsed.raw() >= limit.window.raw();
+        return is_whole_window ? WatchdogVerdict::Healthy : WatchdogVerdict::InsufficientData;
+    }
+    // The product saturates, and no count is above its largest value.  So a
+    // product that does not fit proves no Downgrade.
+    uint64_t const windows = ::fixy::div_ceil(span.elapsed.raw(), limit.window.raw());
+    bool const is_over_in_one_window = span.misses > ::fixy::saturating_mul(limit.budget, windows);
+    return is_over_in_one_window ? WatchdogVerdict::Downgrade : WatchdogVerdict::InsufficientData;
+}
+
 template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsDeadlineWatchdogMint<Ctx>
 [[nodiscard]] constexpr DeadlineWatchdog mint_deadline_watchdog(Ctx const&, WatchdogSource senses,
@@ -156,11 +197,11 @@ public:
                       [](::foundation::os::Errno const&) noexcept { return ::fixy::Option<BootReading>{}; }),
             WatchdogVerdict::InsufficientData);
 
-        // The first reading opens the window.
-        if (window_start_.is_none()) {
-            window_start_ = ::fixy::Option<BootReading>::some(reading);
-            baseline_count_ = count;
-            latest_count_ = count;
+        // The first reading opens the window.  A count below the baseline
+        // comes from another run of the counter.  The preemptions between
+        // the two are then unknown, so the reading opens a window as well.
+        if (window_start_.is_none() || count < baseline_count_) {
+            open_window_(reading, count);
             return WatchdogVerdict::InsufficientData;
         }
 
@@ -175,35 +216,20 @@ public:
 
         latest_count_ = count;
 
-        // The verdict describes the window that just closed, and the
-        // rebase below opens the next one.
-        //
-        // The subtraction saturates because the counter is not
-        // guaranteed monotonic across a reload of the telemetry
-        // source. A plain subtraction would underflow to a huge
-        // positive number and manufacture a Downgrade out of nothing.
-        if (elapsed.raw() >= window_ns_) {
-            const uint64_t misses = ::fixy::saturating_sub<uint64_t>(count, baseline_count_);
-            const WatchdogVerdict v = (misses > miss_budget_) ? WatchdogVerdict::Downgrade : WatchdogVerdict::Healthy;
-
-            window_start_ = ::fixy::Option<BootReading>::some(reading);
-            baseline_count_ = count;
-            return v;
-        }
-
         // A budget already blown mid-window is reported at once rather
         // than a whole window later, which matters during a storm of
-        // misses.
-        const uint64_t misses = ::fixy::saturating_sub<uint64_t>(count, baseline_count_);
-        if (misses > miss_budget_) {
-            // The window is deliberately left running, so every
-            // further call keeps reporting Downgrade until it closes.
-            // A caller that acts on the verdict calls reset() or
-            // rebuilds the watchdog against the new policy.
-            return WatchdogVerdict::Downgrade;
-        }
+        // misses.  The window is deliberately left running then, so every
+        // further call keeps reporting Downgrade until it closes.  A
+        // caller that acts on the verdict calls reset() or rebuilds the
+        // watchdog against the new policy.
+        const WatchdogVerdict verdict =
+            judge_span(ObservedSpan{.misses = misses_in_window(), .elapsed = elapsed},
+                       MissLimit{.budget = miss_budget_, .window = BootReading::span_type{window_ns_}});
 
-        return WatchdogVerdict::InsufficientData;
+        // The verdict describes the window that just closed, and this
+        // reading opens the next one.
+        if (elapsed.raw() >= window_ns_) open_window_(reading, count);
+        return verdict;
 #else
         // Only a build with the BPF substrate defines the scheduler
         // counter.  In a build with no BPF substrate, a Senses attaches no
@@ -228,7 +254,8 @@ public:
     CRUCIBLE_PURE uint32_t miss_budget() const noexcept { return miss_budget_; }
     CRUCIBLE_PURE uint64_t window_ns() const noexcept { return window_ns_; }
 
-    // Saturating, for the same reason the subtraction in observe() is.
+    // The preemptions since the start of the open window.  An observation
+    // keeps the latest count at or above the baseline.
     CRUCIBLE_PURE uint64_t misses_in_window() const noexcept {
         return ::fixy::saturating_sub<uint64_t>(latest_count_, baseline_count_);
     }
@@ -243,6 +270,13 @@ public:
 
 private:
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
+    // Opens a window at reading, with count as its baseline.
+    void open_window_(BootReading const& reading, uint64_t count) noexcept {
+        window_start_ = ::fixy::Option<BootReading>::some(reading);
+        baseline_count_ = count;
+        latest_count_ = count;
+    }
+
     // The count of the preemptions of the dispatcher thread of the source,
     // or none for a watchdog with no source and for a source with no
     // counter.  The read frame of the Box of the source gives the count as

@@ -14,9 +14,9 @@ namespace crucible::warden {
 // InsufficientData carries no information. A caller must not read it
 // as "healthy" and must not act on it.
 enum class WatchdogVerdict : uint8_t {
-    InsufficientData = 0,  // nothing to observe, or the window has not closed
-    Healthy = 1,  // the miss count for the closed window is within budget
-    Downgrade = 2,  // the budget is exceeded; a weaker class is advised
+    InsufficientData = 0,  // nothing to observe, or the observed time proves neither verdict
+    Healthy = 1,  // each window of the observed time is within the budget
+    Downgrade = 2,  // a window of the observed time is over the budget, and a weaker class is advised
 };
 
 [[nodiscard, gnu::pure]] constexpr ::fixy::TextView watchdog_verdict_name(WatchdogVerdict v) noexcept {

@@ -72,6 +72,81 @@ static_assert(std::is_move_assignable_v<DeadlineWatchdog>, "see move-ctor ration
 static_assert(sizeof(DeadlineWatchdog) <= 64, "A watchdog must fit in one cache line, because callers place it "
                                               "on the stack beside other hot state.");
 
+// The oracle of judge_span tries each placement of the preemptions of a span.
+// The span is a run of cells of one time unit, and a placement gives each cell
+// 0 to kMostMisses preemptions.  Its code holds the count of each cell as one
+// digit of the base kMostMisses + 1.
+constexpr std::uint64_t kMostCells = 5;
+constexpr std::uint64_t kMostMisses = 5;
+constexpr std::uint64_t kMostBudget = 2;
+constexpr std::uint64_t kMostWindow = 3;
+
+// The preemptions of the cells from first to the cell before last, in the
+// placement of code.
+[[nodiscard]] std::uint64_t misses_between(std::uint64_t code, std::uint64_t first, std::uint64_t last) noexcept {
+    std::uint64_t sum = 0;
+    for (std::uint64_t cell = 0; cell < last; ++cell) {
+        if (cell >= first) sum += code % (kMostMisses + 1);
+        code /= kMostMisses + 1;
+    }
+    return sum;
+}
+
+// The preemptions of the fullest window of the placement of code.
+[[nodiscard]] std::uint64_t fullest_window(std::uint64_t code, std::uint64_t cells, std::uint64_t window) noexcept {
+    std::uint64_t fullest = 0;
+    for (std::uint64_t start = 0; start < cells; ++start) {
+        fullest = ::fixy::max(fullest, misses_between(code, start, ::fixy::min(start + window, cells)));
+    }
+    return fullest;
+}
+
+// The verdict that holds for each placement of misses in cells, or
+// InsufficientData when the placements differ.  Complexity: linear in the
+// placements.
+[[nodiscard]] WatchdogVerdict judge_each_placement(std::uint64_t misses, std::uint64_t cells, std::uint64_t budget,
+                                                   std::uint64_t window) noexcept {
+    std::uint64_t codes = 1;
+    for (std::uint64_t cell = 0; cell < cells; ++cell)
+        codes *= kMostMisses + 1;
+    bool is_each_over = true;
+    bool is_each_within = true;
+    for (std::uint64_t code = 0; code < codes; ++code) {
+        if (misses_between(code, 0, cells) != misses) continue;
+        bool const is_over = fullest_window(code, cells, window) > budget;
+        is_each_over = is_each_over && is_over;
+        is_each_within = is_each_within && !is_over;
+    }
+    if (is_each_over) return WatchdogVerdict::Downgrade;
+    return is_each_within && cells >= window ? WatchdogVerdict::Healthy : WatchdogVerdict::InsufficientData;
+}
+
+// The number of spans for which judge_span and the oracle give two verdicts.
+[[nodiscard]] int count_verdicts_against_oracle() noexcept {
+    using Span = crucible::warden::BootReading::span_type;
+    int failures = 0;
+    for (std::uint64_t cells = 1; cells <= kMostCells; ++cells) {
+        for (std::uint64_t window = 1; window <= kMostWindow; ++window) {
+            for (std::uint64_t budget = 1; budget <= kMostBudget; ++budget) {
+                for (std::uint64_t misses = 0; misses <= kMostMisses; ++misses) {
+                    WatchdogVerdict const judged = crucible::warden::judge_span(
+                        crucible::warden::ObservedSpan{.misses = misses, .elapsed = Span{cells}},
+                        crucible::warden::MissLimit{.budget = budget, .window = Span{window}});
+                    WatchdogVerdict const expected = judge_each_placement(misses, cells, budget, window);
+                    if (judged == expected) continue;
+                    ::fixy::report(::fixy::Sink::Err,
+                                   "{} misses in {} units with {} for each {} units: judge_span gives {}, and the "
+                                   "placements give {}\n",
+                                   misses, cells, budget, window, watchdog_verdict_name(judged),
+                                   watchdog_verdict_name(expected));
+                    ++failures;
+                }
+            }
+        }
+    }
+    return failures;
+}
+
 }  // namespace
 
 int main() {
@@ -93,6 +168,10 @@ int main() {
                        watchdog_verdict_name(WatchdogVerdict::Downgrade));
         ++failures;
     }
+
+    // A verdict claims only what holds for each placement of the counted
+    // preemptions in the observed time.
+    failures += count_verdicts_against_oracle();
 
     // With no observation source the verdict never changes, however
     // many times it is asked for.
