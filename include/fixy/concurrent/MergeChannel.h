@@ -434,8 +434,8 @@ public:
         requires CtxFitsWaitPolicy<Ctx, Policy>
     [[nodiscard]] ::foundation::core::OneOf<item_type, StreamEnded> receive_waiting(Ctx const& ctx, EventCount& events,
                                                                                     nondet_ nondet) & noexcept {
-        return receive_by_waiting<Policy, item_type>(ctx, events,
-                                                     [this, nondet]() noexcept { return try_receive(nondet); });
+        return detail::receive_by_waiting<Policy, item_type>(ctx, events,
+                                                             [this, nondet]() noexcept { return try_receive(nondet); });
     }
 
     // Ends the consumer, and a send of a producer then learns it (the end of the

@@ -453,13 +453,12 @@ private:
     [[gnu::cold, gnu::noinline]]
     static FoundKernel await_claimed_(::foundation::effects::cap::Nondet nondet,
                                       const KernelCacheSlot& entry) noexcept {
-        FoundKernel kernel{};
         const ::fixy::time::SpinDeadline deadline = ::fixy::time::SpinDeadline::after(nondet, kClaimedSpinBudget);
-        static_cast<void>(::fixy::time::spin_until(nondet, deadline, [&entry, &kernel]() noexcept {
-            kernel = entry.kernel_.load_acquire();
-            return kernel.is_some();
-        }));
-        return kernel;
+        static_cast<void>(::fixy::time::spin_until(
+            nondet, deadline, [&entry]() noexcept { return entry.kernel_.load_acquire().is_some(); }));
+        // A slot that holds a kernel never loses it, so this read gives a kernel
+        // when the spin saw one.
+        return entry.kernel_.load_acquire();
     }
 
     ::fixy::MaskedArray<KernelCacheSlot, 64> table_;

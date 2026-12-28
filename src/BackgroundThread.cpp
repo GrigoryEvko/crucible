@@ -1509,13 +1509,13 @@ void BackgroundThread::Pipeline::MakeRegionFn(Input&& in, BgSinkProducerHandle&&
     // later cause wakes it.  The stage ends only at the end of its input, so
     // the check does not read the stop: a stop reaches this stage as the close
     // of the build stage.
-    auto const has_work = [&ctx, &stashed, &owner](Input& input) noexcept {
+    auto const has_work = [&ctx, &stashed, &mailbox = std::as_const(owner.owner_mailbox_)](Input& input) noexcept {
         Received received = input.try_receive(ctx);
         const bool is_item_or_end = received.match(
             [](auto const&) noexcept { return true; },
             [](::fixy::concurrent::NoItem refusal) noexcept { return refusal == ::fixy::concurrent::NoItem::Closed; });
         if (is_item_or_end) stashed = ::fixy::some(std::move(received));
-        return is_item_or_end || owner.has_owner_job_(PublishStage{});
+        return is_item_or_end || has_owner_job_(PublishStage{}, mailbox);
     };
     StageStep step = StageStep::Next;
     while (step != StageStep::End) {

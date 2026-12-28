@@ -381,8 +381,12 @@ template <InBody Act>
             static_cast<void>(steps.acted.fetch_add_acq_rel(1));
             steps.events.notify_all(bg);
             while (rest.size() != 0) {
-                cc::wait_for<WaitPolicy>(bg, steps.events,
-                                         [&end, &rest]() noexcept { return end.try_push_batch(rest) != 0; });
+                std::size_t taken = 0;
+                cc::wait_for<WaitPolicy>(bg, steps.events, [&end, rest, &taken]() mutable noexcept {
+                    taken = end.try_push_batch(rest);
+                    return taken != 0;
+                });
+                rest = rest.suffix_after(taken);
                 steps.events.notify_all(bg);
             }
             std::move(end).close();
@@ -461,8 +465,12 @@ template <std::size_t Producers>
             std::uint64_t const count = ::fixy::min(std::uint64_t{size}, kItemsEach - place);
             ::fixy::View<Item const> rest = batch.view().prefix_up_to(count);
             while (rest.size() != 0) {
-                cc::wait_for<WaitPolicy>(bg, waits.room,
-                                         [&end, &rest]() noexcept { return end.try_push_batch(rest) != 0; });
+                std::size_t taken = 0;
+                cc::wait_for<WaitPolicy>(bg, waits.room, [&end, rest, &taken]() mutable noexcept {
+                    taken = end.try_push_batch(rest);
+                    return taken != 0;
+                });
+                rest = rest.suffix_after(taken);
                 waits.items.notify_one(bg);
             }
             place += count;

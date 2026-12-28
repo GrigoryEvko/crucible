@@ -281,7 +281,7 @@ public:
         requires CtxFitsWaitPolicy<Ctx, Policy>
     [[nodiscard]] ::foundation::core::OneOf<item_type, StreamEnded>
     receive_waiting(Ctx const& ctx, GroupEventCount& events) & noexcept {
-        return receive_by_waiting<Policy, item_type>(ctx, events, [this]() noexcept { return try_receive(); });
+        return detail::receive_by_waiting<Policy, item_type>(ctx, events, [this]() noexcept { return try_receive(); });
     }
 
     // Ends this consumer.  The producer does not wait for it after this call.  The proof says

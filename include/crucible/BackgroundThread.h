@@ -1844,13 +1844,16 @@ public:
         CRUCIBLE_FATAL_INVARIANT(!holds_stage_on_this_thread_());
         const uint64_t target_produced =
             ring_->with_owner([](TraceRing const& ring) noexcept { return ring.total_produced(); });
-        const auto is_settled = [this, target_produced]() noexcept {
-            if (flush_target_.load_acquire() > target_produced) {
-                static_cast<void>(flush_target_.fetch_min_acq_rel(target_produced));
+        // The test captures the cells that it reads and not this object, which
+        // holds borrows (StoresNoBorrowOutside of
+        // foundation/core/CaptureStore.h).
+        const auto is_settled = [&asked = flush_target_, &processed = total_processed, &run = pipeline_run_,
+                                 base = ring_base_, target_produced]() noexcept {
+            if (asked.load_acquire() > target_produced) {
+                static_cast<void>(asked.fetch_min_acq_rel(target_produced));
             }
             ::fixy::fence_seq_cst();
-            return count_processed_ring_ops() >= target_produced
-                || pipeline_run_.load_acquire() != PipelineRun::running;
+            return base + processed.load_acquire() >= target_produced || run.load_acquire() != PipelineRun::running;
         };
         // The drain stage can wait for more ops, so the flush asks it for the
         // ops that the ring holds.
@@ -2238,10 +2241,12 @@ private:
 
     // Whether the owner mailbox holds a posted job, with an acquire read, so
     // a park of the stage reads a job that a post stored before its notify.
-    [[nodiscard]] bool has_owner_job_(PublishStage const&) const noexcept {
-        return owner_mailbox_.load_acquire().match([] noexcept { return false; },
-                                                   [](JobLink::LinkRef) noexcept { return true; },
-                                                   [](MailboxMark) noexcept { return false; });
+    // The test of the park captures the mailbox and not the owner, which holds
+    // borrows (ParkCheck of fixy/concurrent/ParkWord.h).
+    [[nodiscard]] static bool has_owner_job_(PublishStage const&, ::fixy::Atomic<JobLink> const& mailbox) noexcept {
+        return mailbox.load_acquire().match([] noexcept { return false; },
+                                            [](JobLink::LinkRef) noexcept { return true; },
+                                            [](MailboxMark) noexcept { return false; });
     }
 
     void close_owner_mailbox_(PublishStage const&) noexcept {

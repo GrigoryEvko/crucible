@@ -183,17 +183,21 @@ private:
     ::foundation::core::CacheLine<::foundation::core::Atomic<std::uint64_t>> state_{};
 };
 
+namespace detail {
+
 // Waits by Policy until receive gives an item or the end of the stream, and gives that
 // answer.  receive gives a Received<T>.  The condition of the wait is a receive, so a producer
 // that notifies events after each push and after its close loses no wake.  events is the
 // EventCount of one consumer, or the GroupEventCount of the consumers of a broadcast.
+// receive captures the consumer end that calls this function, so the wait does not ask its
+// captures (wait_unasked_ of fixy/concurrent/EventCount.h).
 template <WaitPolicy Policy, class T, class Ctx, class Events, class Receive>
     requires CtxFitsWaitPolicy<Ctx, Policy>
 [[nodiscard]] ::foundation::core::OneOf<T, StreamEnded> receive_by_waiting(Ctx const& ctx, Events& events,
                                                                            Receive receive) noexcept {
     using Got = ::foundation::core::OneOf<T, StreamEnded>;
     ::foundation::core::Option<Got> got{::foundation::core::none};
-    wait_for<Policy>(ctx, events, [receive, &got]() noexcept {
+    wait_unasked_<Policy>(ctx, events, [receive, &got]() noexcept {
         return ::foundation::linear::call_lent(receive).match(
             [&got](T item) noexcept {
                 got.fill(Got{std::move(item)});
@@ -207,5 +211,7 @@ template <WaitPolicy Policy, class T, class Ctx, class Events, class Receive>
     });
     return std::move(got).expect("the wait ends after a receive with an item or with the end");
 }
+
+}  // namespace detail
 
 }  // namespace fixy::concurrent

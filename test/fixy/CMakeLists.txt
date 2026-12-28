@@ -2724,6 +2724,18 @@ fixy_neg_compile_test(neg_spin_until_argument_keeps_a_view
 fixy_neg_compile_test(neg_wait_for_argument_keeps_a_view
   "use of deleted function .void fixy::concurrent::wait_for\\(const Ctx&, EventCount&, Lent&, Condition&&\\)"
   "a body of a frame door stores no borrow outside the frame.*same holds for an argument that the door forwards")
+# No capture of the condition of a wait, of the predicate of a spin and of the
+# check of a park keeps a borrow of a local of that body (StoresNoBorrowOutside
+# of foundation/core/CaptureStore.h).
+fixy_neg_compile_test(neg_wait_for_condition_stores_a_view_in_a_capture
+  "use of deleted function .void fixy::concurrent::wait_for\\(const Ctx&, EventCount&, Condition&&\\)"
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_spin_until_predicate_stores_a_view_in_a_capture
+  "use of deleted function .void fixy::time::spin_until\\("
+  "a body of a frame door stores no borrow outside the frame")
+fixy_neg_compile_test(neg_park_check_stores_a_view_in_a_capture
+  "use of deleted function .void fixy::concurrent::ParkWord::park_unless\\("
+  "a body of a frame door stores no borrow outside the frame")
 fixy_neg_compile_test(neg_cyclic_buffer_capacity_not_a_power_of_two
   "template constraint failure for .template<class T, long unsigned int N, class HolderBrand> +requires \\(IsBrand<HolderBrand>\\) && \\(N > 0"
   "== 0 && \\(DroppablePayload<T>\\)\\) class fixy::CyclicBuffer.")

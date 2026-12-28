@@ -607,8 +607,8 @@ public:
             };
             PushRefusal refusal = PushRefusal::ConsumerGone;
             if constexpr (sizeof...(Bound) == 0) {
-                wait_for<Policy>(ctx, room, condition);
-            } else if (wait_for<Policy>(ctx, room, condition, bound...) == EventWaitEnd::deadline_passed) {
+                detail::wait_unasked_<Policy>(ctx, room, condition);
+            } else if (detail::wait_unasked_<Policy>(ctx, room, condition, bound...) == EventWaitEnd::deadline_passed) {
                 refusal = PushRefusal::Full;
             }
             if (!is_pushed) {
@@ -724,7 +724,7 @@ public:
         [[nodiscard]] ::foundation::core::Result<value_type, NoItem>
         receive_waiting_until(Ctx const& ctx, ::fixy::futex::Deadline const& deadline) noexcept {
             ::foundation::core::Option<::foundation::core::Result<value_type, NoItem>> got{::foundation::core::none};
-            static_cast<void>(wait_for<Policy>(
+            static_cast<void>(detail::wait_unasked_<Policy>(
                 ctx, channel_->items_, [this, &ctx, &got]() noexcept { return has_received_(ctx, got); }, deadline));
             ::foundation::core::Result<value_type, NoItem> received =
                 std::move(got).value_or(::foundation::core::err(NoItem::Empty));
@@ -751,13 +751,13 @@ public:
         [[nodiscard]] CRUCIBLE_COLD EventWaitEnd wait_for_item_until(Ctx const& ctx,
                                                                      ::fixy::futex::Deadline const& deadline) noexcept {
             if constexpr (is_lanes) {
-                return wait_for<Policy>(
+                return detail::wait_unasked_<Policy>(
                     ctx, channel_->items_,
                     [this, &ctx]() noexcept { return inner_.is_next_ready(wake_lane_producer_(ctx)); }, deadline);
             } else {
                 ::foundation::effects::cap::Nondet const nondet =
                     ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx);
-                return wait_for<Policy>(
+                return detail::wait_unasked_<Policy>(
                     ctx, channel_->items_,
                     [this, nondet]() noexcept { return !inner_.empty_approx(nondet) || inner_.is_closed(); }, deadline);
             }
@@ -861,7 +861,8 @@ public:
         [[nodiscard]] CRUCIBLE_COLD ::foundation::core::Result<value_type, NoItem>
         receive_after_wait_(Ctx const& ctx) noexcept {
             ::foundation::core::Option<::foundation::core::Result<value_type, NoItem>> got{::foundation::core::none};
-            wait_for<Policy>(ctx, channel_->items_, [this, &ctx, &got]() noexcept { return has_received_(ctx, got); });
+            detail::wait_unasked_<Policy>(ctx, channel_->items_,
+                                          [this, &ctx, &got]() noexcept { return has_received_(ctx, got); });
             ::foundation::core::Result<value_type, NoItem> received =
                 std::move(got).value_or(::foundation::core::err(NoItem::Empty));
             if (received.is_ok()) notify_room_of_item_(ctx);
