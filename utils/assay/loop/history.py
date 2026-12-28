@@ -8,7 +8,8 @@ History
                   the start of the call (ISO 8601, UTC), the commit of the
                   source tree, "clean" or "dirty", and the number of tracked
                   files that differ from the commit
-      kind, jobs, cpus, load
+      host, kind, jobs, cpus, load
+                  the name of the host that ran the call (assay.loop.away),
                   the build kind (build-kind.txt), the job count, the CPUs
                   that the process can use, and the one-minute load average
                   at the start
@@ -96,6 +97,12 @@ Table
     as a table.  Each measure is a plain number with its unit, and no rule
     judges it.  Examples are the wall time of the build, the CMake run in it,
     its plugin build and the peak concurrent memory.
+
+Kept calls
+    A build directory goes with its tree.  `loop history --kept` prints the
+    lines of the last calls of each tree and each host from the files of
+    assay.loop.runs, which nothing removes.  With --rows, it prints each
+    measurement of these calls as one object of JSON on a line of its own.
 
     `guard selftest loop.history` does a test of the module.
 
@@ -668,6 +675,7 @@ class Recorder:
         self.test_timer = StepTimer()
         try:
             self.line.update(git_state(source))
+            self.line["host"] = os.uname().nodename
             self.line["kind"] = cost_meter.read_kind(str(build))
             self.line["jobs"] = jobs
             self.line["cpus"] = len(os.sched_getaffinity(0))
@@ -811,7 +819,8 @@ def row_cells(line: dict[str, object]) -> list[str]:
     assert isinstance(kinds, dict)
     others = f"{cell(number(build, 'others_pct'), 0)}/{cell(number(tests, 'others_pct'), 0)}"
     when = str(line.get("time", "-")).replace("T", " ").rstrip("Z")[:16]
-    return [when, (str(commit)[:9] if commit else "-"), cell(line.get("tree")), cell(jobs), cell(line.get("load")),
+    return [when, (str(commit)[:9] if commit else "-"), cell(line.get("tree")), cell(line.get("host")), cell(jobs),
+            cell(line.get("load")),
             others, cell(number(build, "wall_s")), cell(number(build, "reconfigure_s")),
             cell(number(build, "plugin_build_s")), cell(number(build, "critical_path_s")), cell(cpu_bound),
             cell(cpu, 0), cell(kinds.get("compile")), cell(build.get("ccache_hits")), cell(kinds.get("link")),
@@ -819,7 +828,7 @@ def row_cells(line: dict[str, object]) -> list[str]:
             cell(tests.get("selected")), cell(tests.get("failed"))]
 
 
-TABLE_HEADER = ("when (UTC)", "commit", "tree", "jobs", "load", "others %", "build s", "cmake s", "plugin s", "path s",
+TABLE_HEADER = ("when (UTC)", "commit", "tree", "host", "jobs", "load", "others %", "build s", "cmake s", "plugin s", "path s",
                 "CPU/jobs s", "build CPU s", "compiles", "hits", "links", "peak GB", "tests s", "test CPU s", "tests",
                 "failed")
 
@@ -858,6 +867,37 @@ def show(build: Path, count: int) -> int:
             print(f"{line.get('time')}: critical path {' -> '.join(str(item) for item in path)}")
         for problem in line.get("problems") or []:
             print(f"{line.get('time')}: problem of the history: {problem}")
+    return 0
+
+
+def show_kept(count: int, has_rows: bool) -> int:
+    """Print the last kept calls of all trees and hosts, or each measurement of them (the kept calls).
+
+    Args:
+        count: The number of calls
+        has_rows: True for the measurements
+
+    Returns:
+        0 when a call is there and each file reads, 2 otherwise
+    """
+    from assay.loop import runs
+
+    paths = runs.kept_runs(count)
+    try:
+        if has_rows:
+            for text in runs.row_lines(paths):
+                print(text)
+        elif paths:
+            calls = [runs.read_run(path)[0] for path in paths]
+            names = [f"{Path(call['tree']).name}/{Path(call['build']).name}, exit {call['exit']}" for call in calls]
+            shown = table([call["history"] for call in calls]).splitlines()
+            print("\n".join(f"{text}  {name}" for text, name in zip(shown, ("build directory", *names), strict=True)))
+    except (OSError, ValueError) as problem:
+        print(f"loop history: {problem}", file=sys.stderr)
+        return 2
+    if not paths:
+        print("loop history: no call is kept.  `loop test BUILD_DIR` keeps one.")
+        return 2
     return 0
 
 
@@ -1051,7 +1091,7 @@ def main(argv: list[str]) -> int:
     """Print the history of a build directory as a table, or run the self-test.
 
     Args:
-        argv: The words after `loop history`: BUILD_DIR [-n N], or --self-test
+        argv: The words after `loop history`: BUILD_DIR [-n N], --kept [-n N] [--rows], or --self-test
 
     Returns:
         The exit status
@@ -1060,10 +1100,17 @@ def main(argv: list[str]) -> int:
         return self_test()
     parser = argparse.ArgumentParser(prog="loop history",
                                      description="Print the last lines of the loop history of a build directory.")
-    parser.add_argument("build_dir", type=Path)
+    parser.add_argument("build_dir", type=Path, nargs="?")
     parser.add_argument("-n", "--lines", type=int, default=DEFAULT_LINES)
+    parser.add_argument("--kept", action="store_true", help="print the last calls of each tree and each host")
+    parser.add_argument("--rows", action="store_true", help="with --kept: print each measurement as an object of JSON")
     options = parser.parse_args(argv)
     if options.lines < 1:
         print("loop history: give -n a positive number.", file=sys.stderr)
         return 2
+    if options.kept == (options.build_dir is not None) or (options.rows and not options.kept):
+        print("loop history: give a build directory, or --kept with or without --rows.", file=sys.stderr)
+        return 2
+    if options.kept:
+        return show_kept(options.lines, options.rows)
     return show(options.build_dir.resolve(), options.lines)

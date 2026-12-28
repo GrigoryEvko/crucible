@@ -19,6 +19,7 @@ The format
     A record of a build step or of a test is a JSON object with one key on
     each line:
       format        1
+      host          the name of the host that ran the step
       step          "compile", "link" or "test"
       result        a compile or a link: "built", "failed", "rejected" (the
                     launcher refused the output after the step) or "hit"
@@ -42,7 +43,7 @@ The format
     after it holds the path of `realpath()` of one file that the compile read.
     The record names each file one time.  A header that the compile opened
     through a link of layer-roots/ has the path of the file of the tree.  The
-    object holds format (1), fixture (the name of the fixture) and result
+    object holds format (1), host, fixture (the name of the fixture) and result
     ("compiled", or "stored" for a result of the store of the driver).  It
     also holds user_s and system_s (the CPU times of the compile),
     instructions (the user instructions of the compile, or null), and
@@ -393,14 +394,23 @@ def cost_from_text(text: str) -> Cost | None:
     return Cost(times[0], times[1], times[2], times[3], peak, times[4], times[5], counts)
 
 
+def host_text() -> str:
+    """Return the name of this host as JSON text."""
+    return quote(os.uname().nodename)
+
+
 def object_text(fields: Sequence[tuple[str, str]]) -> str:
-    """Return a JSON object with one key on each line, from each key and its value as JSON text."""
-    return "{\n" + ",\n".join(f"{quote(key)}: {value}" for key, value in fields) + "\n}\n"
+    """Return a record as a JSON object with one key on each line, from each key and its value as JSON text.
+
+    The format and the host come first.
+    """
+    named = [("format", str(FORMAT)), ("host", host_text()), *fields]
+    return "{\n" + ",\n".join(f"{quote(key)}: {value}" for key, value in named) + "\n}\n"
 
 
 def build_text(record: CostRecord) -> str:
     """Return the text of the record of a compile or a link (the format)."""
-    fields = [("format", str(FORMAT)), ("step", quote(record.step)), ("result", quote(record.result))]
+    fields = [("step", quote(record.step)), ("result", quote(record.result))]
     if record.source is not None:
         fields.append(("source", quote(record.source)))
     if record.output is not None:
@@ -420,7 +430,6 @@ def test_text(record: TestRecord) -> str:
     """Return the text of the record of a test (the format)."""
     return object_text(
         [
-            ("format", str(FORMAT)),
             ("step", quote(TEST)),
             ("result", quote(record.result)),
             ("test", quote(record.name)),
@@ -452,7 +461,8 @@ def fixture_text(record: FixtureRecord) -> str:
             + "]"
         )
     header = (
-        f'{{"format": {FORMAT}, "fixture": {quote(record.name)}, "result": {quote(record.result)}, '
+        f'{{"format": {FORMAT}, "host": {host_text()}, "fixture": {quote(record.name)}, '
+        f'"result": {quote(record.result)}, '
         f'"user_s": {record.user_s:.3f}, "system_s": {record.system_s:.3f}, "instructions": {instructions}, '
         f'"peak_rss_kb": {peak}, "has_inputs": {"true" if inputs is not None else "false"}, "census_stamp": {stamp}, "census": {census}}}'
     )

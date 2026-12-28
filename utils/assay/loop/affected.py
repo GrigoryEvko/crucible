@@ -550,9 +550,13 @@ Programs
     no cmake and no ctest of PATH, because PATH can hold a ctest of another
     version.
 
+Kept measurements
+    Each call that is no part of a different step also keeps its measurements in a file of assay.loop.runs, which stays
+    when the build directory goes.
+
 Usage:
     loop test BUILD_DIR [-j N] [--no-build] [--all] [--own-passes] [--only FILE] [--build-only] [--labels REGEX]
-              [--parse-apart] [--plan] [-- CTEST_ARGUMENT...]
+              [--parse-apart] [--no-keep] [--plan] [-- CTEST_ARGUMENT...]
     guard selftest loop.affected [--ctest CTEST]
 
 --no-build  Do not build first.  Then a stale executable can look unchanged.
@@ -564,6 +568,7 @@ Usage:
               test of the parse builds.  Parse no parse build, and remove the records of the fixtures of the build.
 --parse-apart  Parse no parse build, and skip the test of the parse builds.  The gate judges them beside the call.
 --labels    Select only the tests with a label that REGEX matches in full.
+--no-keep   Keep no file of the measurements of the call.  The caller keeps them.
 --plan     Print what the script would run, and run nothing.
 --ctest     The ctest of the fake build tree of the self-test.  The default
             is the ctest of PATH, when it gives the pinned version.
@@ -2502,6 +2507,26 @@ def save_history(recorder: loop_history.Recorder, build_dir: Path) -> None:
         print(f"loop test: {'; '.join(parts)}.  `loop history {build_dir}` prints the history.")
 
 
+def keep_run(build_dir: Path, started_ns: int, status: int) -> None:
+    """Keep the measurements of this call in a file of assay.loop.runs.  A failure changes nothing for the caller.
+
+    A call with a private slot pool is a planted one of a self-test, so it keeps none (the pool of assay.loop.heavy).
+    """
+    from assay.loop import runs
+
+    if heavy.POOL_VARIABLE in os.environ:
+        return
+    lines = loop_history.read_lines(build_dir)
+    try:
+        rows = runs.rows_since(build_dir, started_ns)
+        path = runs.write_run(Path(read_trees(build_dir).source_root), build_dir, status, lines[-1] if lines else {}, rows)
+    except (OSError, RunnerError) as problem:
+        check_report.write_line(f"loop test: the measurements of the call are not kept: {problem}")
+        return
+    if path is not None:
+        check_report.write_line(f"loop test: {path} keeps the {len(rows)} measurements of this call")
+
+
 def unsettled_fixtures(build_dir: Path, source_root: Path,
                        tests: tuple[ctest_reader.TestEntry, ...]) -> frozenset[str]:
     """Return each fixture that --only must run, because the census check refuses its record (the tests that read the
@@ -4064,6 +4089,27 @@ def missing_build_cases(expect: DetailedExpect) -> None:
     expect("a missing build directory gives exit code 2", status == 2, output)
 
 
+def keep_cases(expect: DetailedExpect) -> None:
+    """Check the calls that keep a file of their measurements: a call of a person, and no planted one."""
+    from assay.loop import runs
+
+    with tempfile.TemporaryDirectory(prefix="affected-keep-") as folder:
+        build = Path(folder, "tree", "build")
+        record = cost_record.TestRecord("test_a", "passed", "test_a", 0, cost_record.Cost(1.0, 1.0, 0.0, 1.0, 1, 0.0, 1.0))
+        cost_record.write(cost_record.test_record_file(build, "test_a"), record)
+        kept = mock.Mock(return_value=None)
+        trees = mock.patch.dict(globals(), {"read_trees": lambda _build: Trees(str(build.parent), str(build))})
+        with mock.patch.object(runs, "write_run", kept), trees:
+            keep_run(build, 0, 0)
+            is_planted = kept.call_count == 0
+            with testing.environment_variable(heavy.POOL_VARIABLE, None):
+                keep_run(build, 0, 5)
+        expect("a planted call keeps no measurement", is_planted, "")
+        words = kept.call_args.args if kept.call_count == 1 else ()
+        is_whole = bool(words) and words[2] == 5 and [row.name for row in words[4]] == ["test_a"]
+        expect("a call of a person keeps its exit and its rows", is_whole, str(words))
+
+
 def self_test(ctest: str) -> int:
     """Run each group of plants with `ctest` as the ctest of the fake build tree, and return 0 when each case holds.
 
@@ -4091,6 +4137,7 @@ def self_test(ctest: str) -> int:
     def missing(expect: testing.Expect) -> None:
         """A build directory that is not there."""
         missing_build_cases(detailed(expect))
+        keep_cases(detailed(expect))
 
     def parses(expect: testing.Expect) -> None:
         """The parse builds."""
@@ -4129,6 +4176,7 @@ def main(argv: list[str]) -> int:
                                                                   "build (THE TESTS THAT READ THE BUILD)")
     parser.add_argument("--parse-apart", action="store_true", help="parse no parse build, and skip the test that "
                                                                    "judges them: the caller judges them itself")
+    parser.add_argument("--no-keep", action="store_true", help="keep no file of the measurements of the call")
     parser.add_argument("--labels", default=None, help="select only the tests with a label that REGEX matches in full")
     parser.add_argument("--ctest", help="the ctest of the fake build tree of --self-test; the default is the ctest "
                                         "of PATH, when it gives the pinned version")
@@ -4166,7 +4214,8 @@ def main(argv: list[str]) -> int:
         # A signal such as the SIGTERM of timeout(1) then stops the build and the tests as an interrupt of the
         # terminal does (the stop of a command of assay.loop.heavy).
         stack.enter_context(heavy.stop_signals_handled(signal.default_int_handler))
-        if not options.plan and jobserver.client_path(os.environ) is None:
+        is_own = jobserver.client_path(os.environ) is None
+        if not options.plan and is_own:
             try:
                 share = stack.enter_context(heavy.step_leased(build_dir, min(options.jobs, heavy.SLICE)))
             except (jobserver.JobserverError, OSError) as error:
@@ -4175,9 +4224,13 @@ def main(argv: list[str]) -> int:
             if share is not None:
                 os.environ[jobserver.VARIABLE] = share.server.makeflags
                 stack.callback(os.environ.pop, jobserver.VARIABLE, None)
+        started_ns = time.time_ns()
         try:
-            return run(build_dir, options.jobs, not options.no_build, options.all, options.plan, ctest_arguments,
-                       only, options.build_only, labels, options.own_passes, options.parse_apart)
+            status = run(build_dir, options.jobs, not options.no_build, options.all, options.plan, ctest_arguments,
+                         only, options.build_only, labels, options.own_passes, options.parse_apart)
+            if is_own and not options.no_keep and not options.plan:
+                keep_run(build_dir, started_ns, status)
+            return status
         except RunnerError as error:
             print(f"loop test: {error}")
             return 2

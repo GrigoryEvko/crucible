@@ -6534,6 +6534,8 @@ foreach(_assay_test core.test_rows core.test_registry core.test_ledger core.test
         loop.test_database
         loop.test_machine
         loop.test_metrics
+        loop.test_runs
+        loop.test_away_records
         loop.test_suite
         loop.test_levels
         loop.test_cells
