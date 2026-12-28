@@ -7418,7 +7418,7 @@ fixy_neg_compile_test(neg_mint_merge_box_with_no_taker_of_the_rest
   "so a channel of Boxes asks what happens to a Box that is left")
 fixy_neg_compile_test(neg_mint_merge_box_taker_takes_a_reference
   "use of deleted function .void fixy::concurrent::mint_merge\\("
-  "on_rest takes a Box by value, gives void, is noexcept and holds no linear value")
+  "on_rest takes a Box by value or by &&, gives void, is noexcept and holds no linear value")
 fixy_neg_compile_test(neg_merge_box_send_answer_discarded
   "the code discards a temporary linear sum, so its payload can drop: .*temporary .foundation::core::OneOf<fixy::concurrent::ItemTaken, fixy::concurrent::GivenBack<"
   "neg_merge_box_send_answer_discarded\\.cpp:[0-9]+:[0-9]+: error")

@@ -104,6 +104,8 @@
 //   A lane takes items after the close of the consumer (the end of the consumer), so a Box
 //   can be left there on a correct path.  on_rest has no preset, so each caller says what
 //   happens to such a Box.  A body that only drops it is [](Box<T>) noexcept {}.
+//   on_rest takes the Box by value or by &&, so that it can own it.  An on_rest that takes
+//   the Box by && and does not move it leaves the end of the object to the mint.
 //   After the body, the thread of the mint pops each lane until the lanes are empty, and it
 //   gives each Box to on_rest.  First it reads that each end closed.  No rule sees an end
 //   that is lost in a holder, and a thread with such an end could take the same Box.
@@ -448,8 +450,8 @@ public:
     }
 
     // Ends the consumer, and a send of a producer then learns it (the end of the
-    // consumer).  The proof says so.  An item that is still in a lane ends with the
-    // channel.  Complexity: one store.
+    // consumer).  The proof says so.  A value that is still in a lane ends with the
+    // channel, and a Box there goes to on_rest (the channel of Boxes).  Complexity: one store.
     auto close() && noexcept -> ::foundation::EndProof<MergeConsumer> {
         channel_->end_consumer(key_{});
         channel_.unbind();
@@ -717,11 +719,13 @@ void mint_merge(::foundation::effects::Alloc alloc, typename Shape::producer_cou
                 Body&& body) = delete("mint_merge: " CRUCIBLE_SLOT_SCOPE_BODY_REFUSAL);
 
 // A callable that takes each Box that is left in a merge channel of Boxes (the channel of
-// Boxes): it takes the Box by value, gives void and does not throw.  A callable that a const
-// Box fits only looks at the Box, and the object would end after it with no word of the caller.
+// Boxes): it takes the Box by value or by &&, gives void and does not throw.  A callable that a
+// const Box fits can only look at the Box, and the object would end after it with no word of the
+// caller.  A callable that takes the Box by && and does not move it passes, because no type
+// tells it from one that does.
 template <class OnRest, class Item>
 concept RestTaker =
-    ::foundation::linear::LentNothrowCall<OnRest&, Item> && !::foundation::linear::LentCall<OnRest&, Item const&>
+    ::foundation::linear::LentNothrowCall<OnRest&, Item> && !::foundation::linear::LentCall<OnRest&, Item const>
     && std::is_void_v<::foundation::linear::lent_result_t<OnRest&, Item>>
     && ::foundation::linear::HoldsNoLinearValue<OnRest>;
 
@@ -755,7 +759,7 @@ template <class Shape, class... Refused, class OnRest, class Body,
               && (!RestTaker<OnRest, typename Shape::item_type> || !MergeBody<Shape, Body, Fresh>)
 void mint_merge(::foundation::effects::Alloc alloc, ::foundation::effects::cap::Nondet nondet,
                 typename Shape::producer_count count, OnRest&& on_rest, Body&& body) =
-    delete("mint_merge: on_rest takes a Box by value, gives void, is noexcept and holds no linear value, "
+    delete("mint_merge: on_rest takes a Box by value or by &&, gives void, is noexcept and holds no linear value, "
            "or " CRUCIBLE_SLOT_SCOPE_BODY_REFUSAL);
 
 }  // namespace fixy::concurrent

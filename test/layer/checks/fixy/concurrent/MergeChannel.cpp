@@ -88,16 +88,19 @@ static_assert(ChannelBox<::foundation::core::Box<int>> && !ChannelBox<int>
 static_assert(!ChannelBox<::foundation::core::Box<Borrower>>);
 static_assert(!MergeItem<::foundation::core::Box<Borrower>>);
 
-// The taker of the rest owns each Box.  A callable that only looks at it, or that can throw, is
-// no taker.
+// The taker of the rest can own each Box.  A callable that only looks at it, that can throw, or
+// that gives a value which the mint would drop, is no taker.
 using CheckBox = ::foundation::core::Box<int>;
 constexpr auto kOwns = [](CheckBox) noexcept {};
 constexpr auto kOwnsAny = [](auto /*box*/) noexcept {};
 constexpr auto kLooks = [](CheckBox const&) noexcept {};
 constexpr auto kLooksAtAny = [](auto const& /*box*/) noexcept {};
+constexpr auto kLooksAtAnRvalue = [](CheckBox const&&) noexcept {};
+constexpr auto kGivesTheBoxBack = [](CheckBox box) noexcept { return box; };
 constexpr auto kThrows = [](CheckBox) {};
 static_assert(RestTaker<decltype(kOwns), CheckBox> && RestTaker<decltype(kOwnsAny), CheckBox>);
 static_assert(!RestTaker<decltype(kLooks), CheckBox> && !RestTaker<decltype(kLooksAtAny), CheckBox>);
+static_assert(!RestTaker<decltype(kLooksAtAnRvalue), CheckBox> && !RestTaker<decltype(kGivesTheBoxBack), CheckBox>);
 static_assert(!RestTaker<decltype(kThrows), CheckBox>);
 
 // The refusal of a send holds the Box and is linear, so its arm takes the Box back.
