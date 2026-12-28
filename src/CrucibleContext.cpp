@@ -120,32 +120,43 @@ struct SlotPairs {
         }
     }
 
-    uint32_t live_slots = 0;
-    uint32_t new_id = 0;
-    for (TensorSlot const& new_slot : new_slots) {
-        const SlotId new_sid{new_id++};
-        const bool is_alive = !new_slot.is_external && new_slot.nbytes != 0 && new_slot.birth_op.raw() < div_pos
-                           && new_slot.death_op.raw() >= div_pos;
-        if (!is_alive) {
-            pairs.old_of_new.set(new_sid.raw(), SlotId{});
-            continue;
-        }
-        const SlotId old_sid = *pairs.old_of_new.get(new_sid.raw()).expect("the caller gives one place for each slot");
-        if (!old_sid.is_valid()) {
-            if (has_output_before(alt, div_pos, new_sid)) return ::fixy::none;
-            // No op wrote the slot, so it has no content.
-            continue;
-        }
-        const TensorSlot& old_slot =
-            *old_slots.get(old_sid.raw()).expect("the caller gives one place for each slot of the old plan");
-        const bool holds_last_write =
-            *pairs.new_of_old.get(old_sid.raw()).expect("the caller gives one place for each slot") == new_sid;
-        // The pool of the old region never held the bytes of an external slot.
-        if (old_slot.is_external || !holds_last_write || !keeps_bytes_until(old_slots, old_slot, div_pos))
-            return ::fixy::none;
-        ++live_slots;
-    }
-    return ::fixy::some(live_slots);
+    // One scope over the sources and the slots of the new plan: each index names a
+    // slot and its source.
+    auto [live_slots, old_of_new] = ::fixy::with_mut(std::move(pairs.old_of_new), [&](auto run) noexcept {
+        return ::fixy::mint_branded_scope(std::move(run), [&](auto& writer) noexcept -> ::fixy::Option<uint32_t> {
+            const auto sources = writer.view();
+            const auto slots = sources.parallel(new_slots).expect("the caller gives one place for each slot");
+            uint32_t live_count = 0;
+            uint32_t new_id = 0;
+            for (const auto place : writer.indices()) {
+                const TensorSlot& new_slot = slots.at(place);
+                const SlotId new_sid{new_id++};
+                const bool is_alive = !new_slot.is_external && new_slot.nbytes != 0 && new_slot.birth_op.raw() < div_pos
+                                   && new_slot.death_op.raw() >= div_pos;
+                if (!is_alive) {
+                    writer.set(place, SlotId{});
+                    continue;
+                }
+                const SlotId old_sid = sources.at(place);
+                if (!old_sid.is_valid()) {
+                    if (has_output_before(alt, div_pos, new_sid)) return ::fixy::none;
+                    // No op wrote the slot, so it has no content.
+                    continue;
+                }
+                const TensorSlot& old_slot =
+                    *old_slots.get(old_sid.raw()).expect("the caller gives one place for each slot of the old plan");
+                const bool holds_last_write =
+                    *pairs.new_of_old.get(old_sid.raw()).expect("the caller gives one place for each slot") == new_sid;
+                // The pool of the old region never held the bytes of an external slot.
+                if (old_slot.is_external || !holds_last_write || !keeps_bytes_until(old_slots, old_slot, div_pos))
+                    return ::fixy::none;
+                ++live_count;
+            }
+            return ::fixy::some(live_count);
+        });
+    });
+    pairs.old_of_new = std::move(old_of_new);
+    return live_slots;
 }
 
 }  // namespace
