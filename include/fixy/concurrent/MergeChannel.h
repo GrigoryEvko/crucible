@@ -28,8 +28,10 @@
 //   hand to hand by move, and the next holder goes on in the same lane.
 //   No rule sees an end that ends in a holder whose own && member returns early (the end
 //   of a right of fixy/concurrent/SlotScope.h).  A lost producer keeps the count above
-//   zero, so the consumer gets no end.  When the body then returns, the mint ends the
-//   process, because a thread with that producer could still write a lane.
+//   zero, so the consumer gets no end.  A lost consumer stores no end, so the items in the
+//   lanes reach nobody, and a send into a full lane answers LaneFull for ever.  When the
+//   body then returns, the mint ends the process, because a thread with the lost end could
+//   still touch a lane.
 //
 // End of the consumer
 //   The consumer can close before its producers.  After that close, a lane still takes the
@@ -633,6 +635,9 @@ public:
     // True when the consumer closed.  A lane can still have room.
     [[nodiscard]] bool has_consumer_ended() const noexcept { return ends_->has_consumer_ended(); }
 
+    // True when each producer and the consumer closed, so no end touches the channel again.
+    [[nodiscard]] bool has_each_side_ended() const noexcept { return has_ended() && has_consumer_ended(); }
+
     // Snapshots of the lanes, for telemetry.  Complexity: linear in the lanes.
     [[nodiscard]] bool empty_approx(nondet_ nondet) const noexcept { return ring_.empty_approx(nondet); }
     [[nodiscard]] std::size_t size_approx(nondet_ nondet) const noexcept { return ring_.size_approx(nondet); }
@@ -693,7 +698,7 @@ mint_merge(::foundation::effects::Alloc alloc, typename Shape::producer_count co
     return detail::slot_scope::ScopeDoor::run<typename Shape::template channel<Fresh>>(
         typename Shape::lanes_of_mint{alloc, count}, static_cast<Body&&>(body),
         [](auto const& channel, detail::slot_scope::ScopeKey const& /*key*/) noexcept {
-            CRUCIBLE_FATAL_INVARIANT(channel.has_ended());
+            CRUCIBLE_FATAL_INVARIANT(channel.has_each_side_ended());
         });
 }
 

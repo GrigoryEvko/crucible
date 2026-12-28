@@ -7,7 +7,8 @@
 //   walk_each_lane    One item in either of two lanes, with the cursor at either lane.
 //   walk_the_sends    A send into a lane with room, into a full lane, and after the close of
 //                     the consumer, alone and in a batch.
-//   lose_a_producer   A producer ends with no close, and the mint ends the process.
+//   lose_an_end       A producer or the consumer ends with no close, and the mint ends the
+//                     process.
 //   race_the_end      Each producer is on a thread of its own and closes directly
 //                     after its last push.  The consumer receives from the start, so
 //                     its empty walks meet the last pushes and the ends.  It must get
@@ -214,8 +215,8 @@ void walk_the_sends() noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, is_walked);
 }
 
-// A holder whose member returns early, so its producer ends with no close and no rule sees
-// it (the ends of fixy/concurrent/MergeChannel.h).
+// A holder whose member returns early, so its end is lost and no rule sees it (the ends of
+// fixy/concurrent/MergeChannel.h).
 template <class End>
 struct ForgetfulHolder final {
     End end;
@@ -226,18 +227,20 @@ struct ForgetfulHolder final {
     }
 };
 
-// The body returns while the count still holds the lost producer, so the mint ends the
-// process.
-void lose_a_producer() noexcept {
+// The body returns while a thread with the lost end could still touch a lane, so the mint ends
+// the process.  The item in the lane of a lost consumer reaches nobody.
+template <bool LosesTheConsumer>
+void lose_an_end() noexcept {
     using Shape = c::MergeOf<Item, c::LaneCells{4}, c::LaneCount{1}>;
-    static_cast<void>(c::mint_merge<Shape>(
-        eff::testing::test().alloc, Shape::producer_count::check(1).expect("one producer fits the shape"),
-        [](auto&, auto consumer, auto producers) noexcept {
-            ForgetfulHolder holder{producers.take_last().expect("the list holds one producer")};
-            std::move(holder).finish(true);
-            static_cast<void>(std::move(consumer).close());
-            std::move(producers).expect_empty("the list held one producer");
-        }));
+    auto body = [](auto&, auto consumer, auto producers) noexcept {
+        ForgetfulHolder sender{producers.take_last().expect("the list holds one producer")};
+        ForgetfulHolder receiver{std::move(consumer)};
+        CRUCIBLE_TEST_ASSERT(kTest, sender.end.try_push(1));
+        std::move(sender).finish(!LosesTheConsumer);
+        std::move(receiver).finish(LosesTheConsumer);
+        std::move(producers).expect_empty("the list held one producer");
+    };
+    static_cast<void>(c::mint_merge<Shape>(eff::testing::test().alloc, Shape::producer_count::constant<1>(), body));
 }
 
 // The form of the receive of a race.
@@ -375,8 +378,10 @@ void race_the_close(std::uint32_t producer_count) noexcept {
 }  // namespace
 
 int main() {
-    // The child starts while the test has one thread.
-    ::fixy::check::expect_dies(kTest, lose_a_producer, ::fixy::TextView{"fatal invariant failed: channel.has_ended()"});
+    // The children start while the test has one thread.
+    constexpr ::fixy::TextView kLost{"fatal invariant failed: channel.has_each_side_ended()"};
+    ::fixy::check::expect_dies(kTest, lose_an_end<false>, kLost);
+    ::fixy::check::expect_dies(kTest, lose_an_end<true>, kLost);
     walk_the_end();
     walk_the_batches();
     walk_each_lane();
