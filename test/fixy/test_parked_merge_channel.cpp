@@ -1,288 +1,360 @@
-// The merge form of the parked channel (fixy/concurrent/ParkedChannel.h over a
-// merge of fixy/concurrent/PermissionedChannel.h).  Three producer threads
-// each open a frame of their own, which lends a share of the pool and claims a
-// lane, and one consumer pops.  A pop that publishes the tail of a lane
-// notifies the room of that lane and wakes its parked producer.  The close of the last
-// producer ends the stream, and the close of the consumer wakes each parked
-// producer.
+// Tests of the parked merge channel of fixy/concurrent/ParkedMergeChannel.h.
+//
+//   race_a_full_channel   Three producers send values through lanes of four cells to a slow
+//                         consumer, so each side parks.  Each item comes in the order of its
+//                         producer, and then the end of the stream.
+//   race_the_boxes        The same with two producers of Boxes.
+//   close_beside_waiters  Each of three producers parks on the room of its own lane.  The close of
+//                         the consumer wakes all of them, and each one learns that it is gone.
+//   walk_the_deadlines    A send into a full lane and a receive with no item end at their deadline.
+//                         The end of the stream ends a wait that takes no item.
+//   walk_the_refusals     A full lane and a consumer that is gone give the Box back.
+//   walk_a_gone_consumer  A send of a value names a consumer that is gone, also with a deadline.
+//   lose_an_end           A producer or the consumer ends with no close, and the mint ends the
+//                         process.
+//
+// test_model_parked_merge searches the wakes.  test_merge_channel_race runs 64 producers.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
-#include <fixy/concurrent/ParkedChannel.h>
-#include <fixy/concurrent/PermissionedBoxChannel.h>
-#include <fixy/concurrent/PermissionedChannel.h>
+#include <fixy/check/Check.h>
+#include <fixy/concurrent/MergeChannel.h>
+#include <fixy/concurrent/ParkedMergeChannel.h>
+#include <fixy/os/ClockSource.h>
+#include <fixy/os/Futex.h>
 #include <fixy/os/ThreadTasks.h>
-#include <foundation/Linear.h>
+#include <fixy/os/Time.h>
+
 #include <foundation/Platform.h>
 #include <foundation/effects/Ctx.h>
-#include <foundation/permissions/Permission.h>
 
 #include "../foundation/philox_stream.h"
+#include "slot_rig.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <utility>
 
 namespace {
 
+namespace c = ::fixy::concurrent;
 namespace eff = ::foundation::effects;
-namespace cc = ::fixy::concurrent;
-namespace perm = ::foundation::permissions;
+using ::slot_rig::ParkAtOnce;
+using ::slot_rig::WorkerCtx;
 
-using ParkAtOnce = cc::SpinThenPark<0>;
 using Item = std::uint64_t;
+using Box = ::fixy::Box<Item>;
+constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
+constexpr eff::cap::Nondet kNondet = eff::testing::test().nondet;
+constexpr std::uint64_t kStepNanos = 1000000;
 
-struct MergeTag {};
+constexpr std::size_t kMostProducers = 4;
+template <class T, c::LaneCells Cells>
+using ShapeOf = c::ParkedMergeOf<T, Cells, c::LaneCount{kMostProducers}>;
 
-constexpr std::uint64_t kProducers = 3;
-constexpr std::uint64_t kItemsEach = 1000;
-// The producers and the Boxes of each producer of the merge of Box objects.
-constexpr std::uint64_t kBoxProducers = 2;
-constexpr std::uint64_t kBoxesEach = 500;
+// The ends of a channel of values and of one of Boxes, for the checks of their doors.
+struct CheckBrand final {};
+using ValueProducer = ShapeOf<Item, c::LaneCells{4}>::channel<CheckBrand>::ProducerEnd;
+using ValueConsumer = ShapeOf<Item, c::LaneCells{4}>::channel<CheckBrand>::ConsumerEnd;
+using BoxProducer = ShapeOf<Box, c::LaneCells{4}>::channel<CheckBrand>::ProducerEnd;
 
-using ItemBox = ::fixy::Box<Item>;
-using BoxRefused = cc::PushRefused<ItemBox>;
-// The turns of the pause after the producers report their wait.
-constexpr std::uint64_t kSettleTurns = 60000;
+// A push can wake a thread, a wait can park, and a receive reads the schedule of the producers.
+template <class Ctx>
+concept Pushes = requires(ValueProducer& producer, Ctx const& ctx, Item const& item) { producer.try_push(ctx, item); };
+template <class Ctx>
+concept SendsWaiting = requires(ValueProducer& producer, Ctx const& ctx, Item const& item) {
+    producer.template send_waiting<ParkAtOnce>(ctx, item);
+};
+template <class Ctx>
+concept Receives = requires(ValueConsumer& consumer, Ctx const& ctx) { consumer.try_receive(ctx); };
+template <class Ctx>
+concept ReceivesWaiting =
+    requires(ValueConsumer& consumer, Ctx const& ctx) { consumer.template receive_waiting<ParkAtOnce>(ctx); };
+using NoScheduleCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Block>>;
+using NoParkCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
+static_assert(Pushes<WorkerCtx> && SendsWaiting<WorkerCtx> && Receives<WorkerCtx> && ReceivesWaiting<WorkerCtx>);
+static_assert(!Receives<NoScheduleCtx> && !ReceivesWaiting<NoScheduleCtx>);
+static_assert(!Pushes<NoParkCtx> && !SendsWaiting<NoParkCtx> && !Receives<NoParkCtx> && !ReceivesWaiting<NoParkCtx>);
 
-[[nodiscard]] eff::cap::Nondet nondet_of(auto const& ctx) noexcept {
-    return eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx);
+// A push of a Box takes it, so a name or a const Box is refused.
+template <class Given>
+concept TakesABox = requires(BoxProducer& producer, WorkerCtx const& ctx, Given given) {
+    producer.try_push(ctx, static_cast<Given>(given));
+};
+static_assert(TakesABox<Box&&> && !TakesABox<Box&> && !TakesABox<Box const&>);
+
+// The item of a producer: its index in the high word and its place in the low word.
+[[nodiscard]] Item item_of(::fixy::thread::BesideIndex producer, Item place) noexcept {
+    return Item{producer.raw()} << 32 | place;
 }
 
-// The item of a producer: its index in the high word and its place in the low
-// word.
-[[nodiscard]] Item item_of(std::uint64_t producer, std::uint64_t place) noexcept { return (producer << 32) | place; }
+// Takes the items of each producer, which come in its order with no gap.
+class NextPlaces final {
+    ::fixy::FixedArray<Item, kMostProducers> next_{};
+    Item count_ = 0;
 
-// A delay of the consumer: short for most items and long for some, so the
-// producers wait for room.
+public:
+    void take(Item item) noexcept {
+        auto const producer = ::fixy::Index<kMostProducers>::check(item >> 32).expect("an item names its producer");
+        CRUCIBLE_TEST_ASSERT(kTest, (item & 0xFFFFFFFFu) == next_.at(producer));
+        next_.set(producer, next_.at(producer) + 1);
+        ++count_;
+    }
+    [[nodiscard]] Item count() const noexcept { return count_; }
+};
+
+// A delay of the consumer: short for most items and long for some, so the producers park.
 void delay(::crucible::test::PhiloxStream& delays) noexcept {
-    std::uint64_t const draw = delays.below(100);
-    std::uint64_t const turns = draw < 90 ? delays.below(200) : 2000 + delays.below(10000);
-    for (std::uint64_t turn = 0; turn < turns; ++turn) {
+    std::uint64_t const turns = delays.below(100) < 90 ? delays.below(200) : 2000 + delays.below(10000);
+    for (std::uint64_t turn = 0; turn < turns; ++turn)
         CRUCIBLE_SPIN_PAUSE;
+}
+
+// Gives each producer to feed on a thread of its own, and the consumer to drain on this thread.
+template <class Consumer, class Producers, class Feed, class Drain>
+[[nodiscard]] Item run_beside_the_consumer(WorkerCtx const& ctx, Consumer consumer, Producers producers,
+                                           Feed const& feed, Drain const& drain) noexcept {
+    auto beside = [&drain, own = std::move(consumer)]() mutable noexcept -> Item { return drain(std::move(own)); };
+    return ::fixy::thread::run_beside_rights(ctx, ::fixy::thread::ThreadOptions{}, std::move(producers), feed,
+                                             std::move(beside))
+        .match([](Item value) noexcept { return value; },
+               [](auto /*refusal*/) noexcept -> Item { ::fixy::fatal("the door starts each producer"); });
+}
+
+// Receives to the end of the stream, closes, and gives the count of the items.  value_of gives
+// the item of what a receive gave.
+template <class Consumer, class ValueOf>
+[[nodiscard]] Item drain_slowly(WorkerCtx const& ctx, Consumer consumer, std::uint32_t seed,
+                                ValueOf const& value_of) noexcept {
+    ::crucible::test::PhiloxStream delays{seed};
+    NextPlaces next{};
+    for (bool has_ended = false; !has_ended;) {
+        consumer.template receive_waiting<ParkAtOnce>(ctx).match(
+            [&next, &value_of](auto got) noexcept { next.take(value_of(std::move(got))); },
+            [&has_ended](c::StreamEnded) noexcept { has_ended = true; });
+        delay(delays);
     }
+    static_cast<void>(std::move(consumer).close(ctx));
+    return next.count();
 }
 
-// The lent value of a producer frame.  A test lends while the root is in the
-// pool, so an empty lend ends the process.
-template <class Value>
-[[nodiscard]] Value expect_lent(::fixy::Option<Value>&& lent) noexcept {
-    return std::move(lent).expect("the merge lends a producer while its root is in the pool");
+void race_a_full_channel() noexcept {
+    using Shape = ShapeOf<Item, c::LaneCells{4}>;
+    constexpr Item kItemsEach = 1000;
+    WorkerCtx const ctx{eff::testing::bg()};
+    auto const feed = [](::fixy::thread::BesideIndex index, auto producer, auto const& own_ctx) noexcept {
+        for (Item place = 0; place < kItemsEach; ++place) {
+            auto const sent = producer.template send_waiting<ParkAtOnce>(own_ctx, item_of(index, place));
+            CRUCIBLE_TEST_ASSERT(kTest, sent.template is<c::ItemTaken>());
+        }
+        return std::move(producer).close(own_ctx);
+    };
+    auto const drain = [&ctx](auto consumer) noexcept {
+        return drain_slowly(ctx, std::move(consumer), 71, [](Item item) noexcept { return item; });
+    };
+    auto body = [&ctx, &feed, &drain](auto&, auto consumer, auto producers) noexcept {
+        return run_beside_the_consumer(ctx, std::move(consumer), std::move(producers), feed, drain);
+    };
+    auto const three = Shape::producer_count::constant<3>();
+    CRUCIBLE_TEST_ASSERT(kTest, c::mint_merge<Shape>(eff::testing::test().alloc, three, body) == 3 * kItemsEach);
 }
 
-// True when the ring took the Box.  A refusal ends its Box here.
-[[nodiscard]] bool is_pushed(::fixy::Result<::fixy::Unit, BoxRefused>&& pushed) noexcept {
-    return std::move(pushed).match([](::fixy::Unit) noexcept { return true; },
-                                   [](BoxRefused refused) noexcept {
-                                       ::foundation::linear::drop(std::move(refused));
-                                       return false;
-                                   });
+void race_the_boxes() noexcept {
+    using Shape = ShapeOf<Box, c::LaneCells{4}>;
+    constexpr Item kBoxesEach = 500;
+    WorkerCtx const ctx{eff::testing::bg()};
+    auto const feed = [](::fixy::thread::BesideIndex index, auto producer, auto const& own_ctx) noexcept {
+        for (Item place = 0; place < kBoxesEach; ++place) {
+            Box box = ::fixy::mint_box<Item>(eff::testing::test().alloc, item_of(index, place));
+            producer.template send_waiting<ParkAtOnce>(own_ctx, std::move(box))
+                .match([](c::ItemTaken) noexcept {},
+                       [](auto /*gone*/) noexcept { ::fixy::fatal("the consumer receives each Box"); });
+        }
+        return std::move(producer).close(own_ctx);
+    };
+    auto const drain = [&ctx](auto consumer) noexcept {
+        return drain_slowly(ctx, std::move(consumer), 81, [](Box const& box) noexcept { return *box; });
+    };
+    auto body = [&ctx, &feed, &drain](auto&, auto consumer, auto producers) noexcept {
+        return run_beside_the_consumer(ctx, std::move(consumer), std::move(producers), feed, drain);
+    };
+    auto const on_rest = [](Box) noexcept { ::fixy::fatal("the consumer received each Box"); };
+    auto const two = Shape::producer_count::constant<2>();
+    Item const count = c::mint_merge<Shape>(eff::testing::test().alloc, kNondet, two, on_rest, body);
+    CRUCIBLE_TEST_ASSERT(kTest, count == 2 * kBoxesEach);
 }
 
-// The value of a Box.  The Box can be a temporary, which lives until the end
-// of the full expression of the call.
-[[nodiscard]] Item value_of(ItemBox const& box) noexcept {
-    return ::foundation::core::with_view(box, [](Item const& item) noexcept { return item; });
+void close_beside_waiters() noexcept {
+    using Shape = ShapeOf<Item, c::LaneCells{2}>;
+    WorkerCtx const ctx{eff::testing::bg()};
+    auto const feed = [](::fixy::thread::BesideIndex, auto producer, auto const& own_ctx) noexcept {
+        while (producer.try_push(own_ctx, 1)) {}
+        auto const sent = producer.template send_waiting<ParkAtOnce>(own_ctx, 2);
+        CRUCIBLE_TEST_ASSERT(kTest, sent.template is<c::ConsumerGone>());
+        return std::move(producer).close(own_ctx);
+    };
+    auto body = [&ctx, &feed](auto& channel, auto consumer, auto producers) noexcept {
+        // Each lane has a waiter of its own before the close.
+        auto const drain = [&ctx, &channel](auto own) noexcept {
+            while (channel.count_parked_lanes(kNondet) != 3)
+                CRUCIBLE_SPIN_PAUSE;
+            static_cast<void>(std::move(own).close(ctx));
+            return Item{0};
+        };
+        return run_beside_the_consumer(ctx, std::move(consumer), std::move(producers), feed, drain);
+    };
+    static_cast<void>(c::mint_merge<Shape>(eff::testing::test().alloc, Shape::producer_count::constant<3>(), body));
 }
 
-// Waits until count reaches the goal.
-void wait_until(::fixy::Atomic<std::uint64_t> const& count, std::uint64_t goal) noexcept {
-    while (count.load_acquire() < goal) {
-        CRUCIBLE_SPIN_PAUSE;
+// A deadline that passes after one step of the test.
+[[nodiscard]] ::fixy::futex::Deadline after_a_step(WorkerCtx const& ctx) noexcept {
+    auto const clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(ctx);
+    return ::fixy::futex::Deadline::after(clock, kNondet, kStepNanos).expect("the clock reads");
+}
+
+void walk_the_deadlines() noexcept {
+    using Shape = ShapeOf<Item, c::LaneCells{2}>;
+    WorkerCtx const ctx{eff::testing::bg()};
+    auto body = [&ctx](auto& channel, auto consumer, auto producers) noexcept {
+        auto producer = producers.take_last().expect("the channel has one producer");
+        auto const wait_for_item = [&ctx](auto& waiter) noexcept {
+            return waiter.template wait_for_item_until<ParkAtOnce>(ctx, after_a_step(ctx));
+        };
+        CRUCIBLE_TEST_ASSERT(
+            kTest,
+            consumer.template receive_waiting_until<ParkAtOnce>(ctx, after_a_step(ctx)).template is<c::RingEmpty>());
+        CRUCIBLE_TEST_ASSERT(kTest, wait_for_item(consumer) == c::EventWaitEnd::deadline_passed);
+        CRUCIBLE_TEST_ASSERT(kTest, producer.try_push(ctx, 1) && producer.try_push(ctx, 2));
+        CRUCIBLE_TEST_ASSERT(
+            kTest,
+            producer.template send_waiting_until<ParkAtOnce>(ctx, 3, after_a_step(ctx)).template is<c::LaneFull>());
+        CRUCIBLE_TEST_ASSERT(kTest, producer.try_send(ctx, 3).template is<c::LaneFull>());
+        CRUCIBLE_TEST_ASSERT(kTest, wait_for_item(consumer) == c::EventWaitEnd::notified);
+        Item sum = 0;
+        auto const add = [&sum](Item item) noexcept { sum += item; };
+        consumer.template receive_waiting_until<ParkAtOnce>(ctx, after_a_step(ctx))
+            .match(add, [](c::RingEmpty) noexcept {}, [](c::StreamEnded) noexcept {});
+        sum += consumer.try_pop(ctx).expect("the lane holds a second item");
+        // The pop with no item publishes the tail of the lane, so the lane has room.
+        CRUCIBLE_TEST_ASSERT(kTest, sum == 3 && consumer.try_pop(ctx).is_none());
+        CRUCIBLE_TEST_ASSERT(kTest, consumer.try_receive(ctx).template is<c::RingEmpty>());
+        CRUCIBLE_TEST_ASSERT(
+            kTest,
+            producer.template send_waiting_until<ParkAtOnce>(ctx, 3, after_a_step(ctx)).template is<c::ItemTaken>());
+        static_cast<void>(std::move(producer).close(ctx));
+        CRUCIBLE_TEST_ASSERT(kTest, channel.has_stream_ended() && !channel.has_each_side_ended());
+        consumer.try_receive(ctx).match(add, [](c::RingEmpty) noexcept {}, [](c::StreamEnded) noexcept {});
+        CRUCIBLE_TEST_ASSERT(kTest, sum == 6 && consumer.try_receive(ctx).template is<c::StreamEnded>());
+        // The end of the stream ends a wait that takes no item, and a pop finds no item.
+        CRUCIBLE_TEST_ASSERT(kTest, wait_for_item(consumer) == c::EventWaitEnd::notified);
+        CRUCIBLE_TEST_ASSERT(kTest, consumer.try_pop(ctx).is_none());
+        CRUCIBLE_TEST_ASSERT(kTest, !channel.has_parked_consumer(kNondet));
+        static_cast<void>(std::move(consumer).close(ctx));
+        CRUCIBLE_TEST_ASSERT(kTest, channel.has_each_side_ended());
+        std::move(producers).expect_empty("the channel has one producer");
+    };
+    static_cast<void>(c::mint_merge<Shape>(eff::testing::test().alloc, Shape::producer_count::constant<1>(), body));
+}
+
+void walk_the_refusals() noexcept {
+    using Shape = ShapeOf<Box, c::LaneCells{2}>;
+    WorkerCtx const ctx{eff::testing::bg()};
+    auto const box_of = [](Item item) noexcept { return ::fixy::mint_box<Item>(eff::testing::test().alloc, item); };
+    Item back = 0;
+    Item rest = 0;
+    auto body = [&ctx, &box_of, &back](auto&, auto consumer, auto producers) noexcept {
+        auto producer = producers.take_last().expect("the channel has one producer");
+        auto const add_back = [&back](auto refusal) noexcept {
+            Box const box = std::move(refusal).take_item();
+            back += *box;
+        };
+        CRUCIBLE_TEST_ASSERT(kTest, producer.try_push(ctx, box_of(1)).is_none());
+        CRUCIBLE_TEST_ASSERT(kTest, producer.try_push(ctx, box_of(2)).is_none());
+        Box const refused = producer.try_push(ctx, box_of(10)).expect("a full lane gives the Box back");
+        CRUCIBLE_TEST_ASSERT(kTest, *refused == 10);
+        producer.try_send(ctx, box_of(100)).match([](c::ItemTaken) noexcept {}, add_back, add_back);
+        CRUCIBLE_TEST_ASSERT(kTest, back == 100);
+        static_cast<void>(std::move(consumer).close(ctx));
+        producer.template send_waiting<ParkAtOnce>(ctx, box_of(1000)).match([](c::ItemTaken) noexcept {}, add_back);
+        // A send with a deadline names the consumer that is gone, and not a full lane.
+        producer.template send_waiting_until<ParkAtOnce>(ctx, box_of(10000), after_a_step(ctx))
+            .match([](c::ItemTaken) noexcept {},
+                   [](c::GivenBack<c::LaneFull, Box>) noexcept { ::fixy::fatal("the consumer is gone"); }, add_back);
+        static_cast<void>(std::move(producer).close(ctx));
+        std::move(producers).expect_empty("the channel has one producer");
+    };
+    static_cast<void>(c::mint_merge<Shape>(
+        eff::testing::test().alloc, kNondet, Shape::producer_count::constant<1>(),
+        [&rest](Box box) noexcept { rest += *box; }, body));
+    CRUCIBLE_TEST_ASSERT(kTest, back == 11100 && rest == 3);
+}
+
+// The same answers for a value, which stays with its sender.
+void walk_a_gone_consumer() noexcept {
+    using Shape = ShapeOf<Item, c::LaneCells{2}>;
+    WorkerCtx const ctx{eff::testing::bg()};
+    auto body = [&ctx](auto&, auto consumer, auto producers) noexcept {
+        auto producer = producers.take_last().expect("the channel has one producer");
+        CRUCIBLE_TEST_ASSERT(kTest, producer.try_push(ctx, 1) && producer.try_push(ctx, 2));
+        static_cast<void>(std::move(consumer).close(ctx));
+        CRUCIBLE_TEST_ASSERT(kTest, producer.try_send(ctx, 3).template is<c::ConsumerGone>());
+        CRUCIBLE_TEST_ASSERT(
+            kTest,
+            producer.template send_waiting_until<ParkAtOnce>(ctx, 3, after_a_step(ctx)).template is<c::ConsumerGone>());
+        static_cast<void>(std::move(producer).close(ctx));
+        std::move(producers).expect_empty("the channel has one producer");
+    };
+    static_cast<void>(c::mint_merge<Shape>(eff::testing::test().alloc, Shape::producer_count::constant<1>(), body));
+}
+
+// A holder whose member returns early, so its end is lost and no rule sees it.
+template <class End>
+struct ForgetfulHolder final {
+    End end;
+
+    void finish(WorkerCtx const& ctx, bool is_early) && noexcept {
+        if (is_early) return;
+        static_cast<void>(std::move(end).close(ctx));
     }
-}
-
-// The count of the consumer: the items, the items that came out of the order
-// of their producer, and whether the end came after the last item.
-struct MergeCount {
-    std::uint64_t received = 0;
-    std::uint64_t out_of_order = 0;
 };
 
-// The next place of each producer, read by the index of the producer.
-struct NextPlaces {
-    std::uint64_t first = 0;
-    std::uint64_t second = 0;
-    std::uint64_t third = 0;
-
-    // True when item comes at the next place of its producer, and the place
-    // after it is then the next one.
-    [[nodiscard]] bool take(Item item) noexcept {
-        std::uint64_t const producer = item >> 32;
-        std::uint64_t const place = item & 0xFFFFFFFFu;
-        std::uint64_t& next = producer == 0 ? first : (producer == 1 ? second : third);
-        bool const is_next = producer < kProducers && place == next;
-        next = place + 1;
-        return is_next;
+template <class T, bool LosesTheConsumer>
+void lose_an_end() noexcept {
+    using Shape = ShapeOf<T, c::LaneCells{2}>;
+    auto body = [](auto&, auto consumer, auto producers) noexcept {
+        WorkerCtx const ctx{eff::testing::bg()};
+        ForgetfulHolder sender{producers.take_last().expect("the list holds one producer")};
+        ForgetfulHolder receiver{std::move(consumer)};
+        std::move(sender).finish(ctx, !LosesTheConsumer);
+        std::move(receiver).finish(ctx, LosesTheConsumer);
+        std::move(producers).expect_empty("the list held one producer");
+    };
+    auto const count = Shape::producer_count::template constant<1>();
+    if constexpr (c::ChannelBox<T>) {
+        static_cast<void>(c::mint_merge<Shape>(eff::testing::test().alloc, kNondet, count, [](T) noexcept {}, body));
+    } else {
+        static_cast<void>(c::mint_merge<Shape>(eff::testing::test().alloc, count, body));
     }
-};
-
-// Three producers push into a merge of three lanes of 4 cells with
-// push_waiting, and a slow consumer takes each item with receive_waiting.  The
-// producers park on the room of their lanes, and a pop that publishes the tail
-// of a lane wakes the producer of that lane.  Each producer opens its frame and waits for
-// the others before its first push, so no producer closes the stream before
-// each one opened.  The stream ends at the close of the last producer, and
-// the items of each producer come in its order.
-void expect_three_producers_through_a_full_merge(::fixy::BgLoadCtx const& ctx) {
-    auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, MergeTag>>();
-    using Parked = cc::ParkedChannel<cc::channel_t<Item, 4, decltype(root), cc::LaneCount{kProducers}>>;
-    static_assert(Parked::is_merge);
-    auto [producer_root, consumer_perm] =
-        perm::mint_permission_split<Parked::producer_tag, Parked::consumer_tag>(std::move(root));
-    Parked channel{std::move(producer_root)};
-    // The count of the producers that opened their frame.
-    ::fixy::Atomic<std::uint64_t> opened{0};
-    MergeCount const count =
-        cc::with_consumer(channel, std::move(consumer_perm), [&ctx, &channel, &opened](auto consumer) noexcept {
-            auto feed = [&channel, &opened](std::uint64_t producer) noexcept {
-                return [&channel, &opened, producer](auto const& bg) noexcept {
-                    static_cast<void>(expect_lent(
-                        cc::with_producer(channel, nondet_of(bg), [&bg, &opened, producer](auto handle) noexcept {
-                            static_cast<void>(opened.fetch_add_acq_rel(1));
-                            wait_until(opened, kProducers);
-                            for (std::uint64_t place = 0; place < kItemsEach; ++place) {
-                                CRUCIBLE_FATAL_INVARIANT(
-                                    handle.template push_waiting<ParkAtOnce>(bg, item_of(producer, place)).is_ok());
-                            }
-                            std::move(handle).close(bg);
-                        })));
-                };
-            };
-            auto drain = [owned = std::move(consumer)](auto const& bg) mutable noexcept {
-                ::crucible::test::PhiloxStream delays{71};
-                MergeCount got{};
-                NextPlaces next{};
-                ::fixy::Result<Item, cc::NoItem> received = owned.template receive_waiting<ParkAtOnce>(bg);
-                while (received.is_ok()) {
-                    if (!next.take(std::move(received).expect("the test above found an item"))) ++got.out_of_order;
-                    ++got.received;
-                    delay(delays);
-                    received = owned.template receive_waiting<ParkAtOnce>(bg);
-                }
-                std::move(owned).close(bg);
-                return got;
-            };
-            auto joined = ::fixy::thread::run_joined(ctx, ::fixy::thread::ThreadOptions{}, feed(0), feed(1), feed(2),
-                                                     std::move(drain))
-                              .expect("the test starts the three producers and the consumer");
-            return joined.at(::fixy::index<3>());
-        });
-    CRUCIBLE_FATAL_INVARIANT(count.received == kProducers * kItemsEach);
-    CRUCIBLE_FATAL_INVARIANT(count.out_of_order == 0);
-}
-
-// Three producers park on a full merge of three lanes of 2 cells, each on the
-// room of its own lane.  The consumer closes after the room of each lane counts
-// its producer as a waiter and some more turns, and its close must wake each
-// of them: each ends with ConsumerGone.  A close that woke the room of one
-// lane would leave two parked.  A producer that parked on the room of a lane
-// other than its own would leave the room of its own lane with no waiter, and
-// the consumer would not close.
-void expect_a_consumer_close_wakes_each_parked_producer(::fixy::BgLoadCtx const& ctx) {
-    auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, MergeTag>>();
-    using Parked = cc::ParkedChannel<cc::channel_t<Item, 2, decltype(root), cc::LaneCount{kProducers}>>;
-    auto [producer_root, consumer_perm] =
-        perm::mint_permission_split<Parked::producer_tag, Parked::consumer_tag>(std::move(root));
-    Parked channel{std::move(producer_root)};
-    std::uint64_t const gone =
-        cc::with_consumer(channel, std::move(consumer_perm), [&ctx, &channel](auto consumer) noexcept {
-            auto wait_to_push = [&channel](std::uint64_t producer) noexcept {
-                return [&channel, producer](auto const& bg) noexcept {
-                    return expect_lent(cc::with_producer(channel, nondet_of(bg), [&bg, producer](auto handle) noexcept {
-                        std::uint64_t place = 0;
-                        while (handle.try_push(bg, item_of(producer, place)).is_ok()) {
-                            ++place;
-                        }
-                        bool const is_gone = handle.template push_waiting<ParkAtOnce>(bg, item_of(producer, place))
-                                                 .is_err_and([](cc::PushRefusal why) noexcept {
-                                                     return why == cc::PushRefusal::ConsumerGone;
-                                                 });
-                        std::move(handle).close(bg);
-                        return is_gone ? std::uint64_t{1} : std::uint64_t{0};
-                    }));
-                };
-            };
-            auto close_after_the_waits = [&channel, owned = std::move(consumer)](auto const& bg) mutable noexcept {
-                for (Parked::lane_index const lane : ::fixy::IndexRange<kProducers>{}) {
-                    while (!channel.has_parked_producer(nondet_of(bg), lane)) {
-                        CRUCIBLE_SPIN_PAUSE;
-                    }
-                }
-                for (std::uint64_t turn = 0; turn < kSettleTurns; ++turn) {
-                    CRUCIBLE_SPIN_PAUSE;
-                }
-                std::move(owned).close(bg);
-                return std::uint64_t{0};
-            };
-            auto joined = ::fixy::thread::run_joined(ctx, ::fixy::thread::ThreadOptions{}, wait_to_push(0),
-                                                     wait_to_push(1), wait_to_push(2), std::move(close_after_the_waits))
-                              .expect("the test starts the three producers and the consumer");
-            return joined.at(::fixy::index<0>()) + joined.at(::fixy::index<1>()) + joined.at(::fixy::index<2>());
-        });
-    CRUCIBLE_FATAL_INVARIANT(gone == kProducers);
-}
-
-// Two producer threads push Boxes into a merge of two lanes of 4 Box cells
-// with push_waiting, and a slow consumer takes each Box with receive_waiting.
-// Each Box comes one time, in the order of its producer, and then the end.
-void expect_two_box_producers_through_a_full_merge(::fixy::BgLoadCtx const& ctx) {
-    auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, MergeTag>>();
-    using Parked = cc::ParkedChannel<cc::box_channel_t<Item, 4, decltype(root), cc::LaneCount{kBoxProducers}>>;
-    static_assert(Parked::is_merge && Parked::moves_its_items);
-    auto [producer_root, consumer_perm] =
-        perm::mint_permission_split<Parked::producer_tag, Parked::consumer_tag>(std::move(root));
-    Parked channel{std::move(producer_root)};
-    // The count of the producers that opened their frame.
-    ::fixy::Atomic<std::uint64_t> opened{0};
-    MergeCount const count =
-        cc::with_consumer(channel, std::move(consumer_perm), [&ctx, &channel, &opened](auto consumer) noexcept {
-            auto feed = [&channel, &opened](std::uint64_t producer) noexcept {
-                return [&channel, &opened, producer](auto const& bg) noexcept {
-                    static_cast<void>(expect_lent(
-                        cc::with_producer(channel, nondet_of(bg), [&bg, &opened, producer](auto handle) noexcept {
-                            static_cast<void>(opened.fetch_add_acq_rel(1));
-                            wait_until(opened, kBoxProducers);
-                            for (std::uint64_t place = 0; place < kBoxesEach; ++place) {
-                                ItemBox box =
-                                    ::fixy::mint_box<Item>(eff::testing::test().alloc, item_of(producer, place));
-                                CRUCIBLE_FATAL_INVARIANT(
-                                    is_pushed(handle.template push_waiting<ParkAtOnce>(bg, std::move(box))));
-                            }
-                            std::move(handle).close(bg);
-                        })));
-                };
-            };
-            auto drain = [owned = std::move(consumer)](auto const& bg) mutable noexcept {
-                ::crucible::test::PhiloxStream delays{81};
-                MergeCount got{};
-                NextPlaces next{};
-                ::fixy::Result<ItemBox, cc::NoItem> received = owned.template receive_waiting<ParkAtOnce>(bg);
-                while (received.is_ok()) {
-                    if (!next.take(value_of(std::move(received).expect("the test above found a Box")))) {
-                        ++got.out_of_order;
-                    }
-                    ++got.received;
-                    delay(delays);
-                    received = owned.template receive_waiting<ParkAtOnce>(bg);
-                }
-                std::move(owned).close(bg);
-                return got;
-            };
-            auto joined =
-                ::fixy::thread::run_joined(ctx, ::fixy::thread::ThreadOptions{}, feed(0), feed(1), std::move(drain))
-                    .expect("the test starts the two producers and the consumer");
-            return joined.at(::fixy::index<2>());
-        });
-    CRUCIBLE_FATAL_INVARIANT(count.received == kBoxProducers * kBoxesEach);
-    CRUCIBLE_FATAL_INVARIANT(count.out_of_order == 0);
 }
 
 }  // namespace
 
 int main() {
-    ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
-    expect_three_producers_through_a_full_merge(ctx);
-    expect_a_consumer_close_wakes_each_parked_producer(ctx);
-    expect_two_box_producers_through_a_full_merge(ctx);
+    // The children start while the test has one thread.
+    constexpr ::fixy::TextView kLostValue{"fatal invariant failed: channel.has_each_side_ended()"};
+    constexpr ::fixy::TextView kLostBox{"fatal invariant failed: has_each_side_ended()"};
+    ::fixy::check::expect_dies(kTest, lose_an_end<Item, false>, kLostValue);
+    ::fixy::check::expect_dies(kTest, lose_an_end<Item, true>, kLostValue);
+    ::fixy::check::expect_dies(kTest, lose_an_end<Box, false>, kLostBox);
+    ::fixy::check::expect_dies(kTest, lose_an_end<Box, true>, kLostBox);
+    walk_the_deadlines();
+    walk_the_refusals();
+    walk_a_gone_consumer();
+    ::fixy::check::pass(kTest, "  each refusal and each deadline has its answer\n");
+    race_a_full_channel();
+    race_the_boxes();
+    for (std::uint32_t round = 0; round < 20; ++round)
+        close_beside_waiters();
+    ::fixy::check::pass(kTest, "test_parked_merge_channel: PASSED\n");
     return 0;
 }

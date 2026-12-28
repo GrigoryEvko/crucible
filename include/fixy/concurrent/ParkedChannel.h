@@ -14,9 +14,10 @@
 //     that the consumer is gone and notifies each waiter of room.  The
 //     producer parks on room.
 //
-// A wire holds one count of room.  A lanes channel and a merge hold one count
-// of room for each lane (the lanes form and the merge form), so a pop of one
-// lane wakes no producer of another lane.
+// A wire holds one count of room.  A lanes channel holds one count of room for
+// each lane (the lanes form), so a pop of one lane wakes no producer of another
+// lane.  The parked form of a merge is the class ParkedMergeChannel of
+// fixy/concurrent/ParkedMergeChannel.h.
 //
 // No door of a parked end takes an event count, so no caller can pair a wait
 // with the wrong count.  Each door that notifies takes the context of the
@@ -185,12 +186,12 @@ class ParkedConsumerHandle;
 
 namespace detail {
 
-// The counts of room of a parked channel: one for each lane of a lanes channel
-// and of a merge, and one for a wire.
+// The counts of room of a parked channel: one for each lane of a lanes channel,
+// and one for a wire.
 template <class Channel>
 inline constexpr std::size_t parked_room_count_v = 1;
 template <class Channel>
-    requires ChannelOfForm<Channel, ChannelForm::lanes> || ChannelOfForm<Channel, ChannelForm::merge>
+    requires ChannelOfForm<Channel, ChannelForm::lanes>
 inline constexpr std::size_t parked_room_count_v<Channel> = static_cast<std::size_t>(Channel::lane_count);
 
 }  // namespace detail
@@ -202,22 +203,11 @@ inline constexpr std::size_t parked_room_count_v<Channel> = static_cast<std::siz
 // PushRefusal, and the caller keeps its value.  A push door of a wire that
 // moves its items refuses with a PushRefused, which gives the item back.
 //
-// Channel can also be a merge of the two headers (the merge form).  The pool
-// of the merge holds the producer root, and each producer handle holds one
-// share, which a frame door lends, and the lane that it claimed.  The producer
-// end of a merge has close and no release: the close of the last producer ends
-// the stream.  A pop of a merge reads the schedule, so each pop door takes a
-// context that owns Nondet.  A producer parks on the count of room of its
-// lane.  The consumer frees the cells of a lane only when it publishes the
-// tail of that lane (the room of fixy/concurrent/MergeRing.h), and each
-// publish notifies the count of its lane, on which at most one producer
-// waits.  The close of the consumer wakes each parked producer.
-//
 // Channel can also be a lanes channel of fixy/concurrent/PermissionedChannel.h
-// (the lanes form).  Its producer handles come from the pool too, and the
-// producer end has close and no release: the close of a producer ends its
-// lane.  Its order is a function of the items of the lanes, so a pop takes
-// each context.
+// (the lanes form).  Its pool holds the producer root, and each producer handle
+// holds one share.  The producer end has close and no release: the close of a
+// producer ends its lane.  Its order is a function of the items of the lanes, so
+// a pop takes each context.
 //
 // The producers and the consumer use the channel on their threads at the same
 // time by design.  Each part is private: the inner channel states
@@ -225,8 +215,7 @@ inline constexpr std::size_t parked_room_count_v<Channel> = static_cast<std::siz
 // cells.  So the parked channel states synchronized{} (foundation/
 // Transfer.h).
 template <class Channel>
-    requires ChannelOfForm<Channel, ChannelForm::wire> || ChannelOfForm<Channel, ChannelForm::merge>
-          || ChannelOfForm<Channel, ChannelForm::lanes>
+    requires ChannelOfForm<Channel, ChannelForm::wire> || ChannelOfForm<Channel, ChannelForm::lanes>
 class[[= ::foundation::transfer::synchronized{}]] ParkedChannel : public ::foundation::Pinned<ParkedChannel<Channel>> {
 public:
     using value_type = typename Channel::row_payload;
@@ -239,24 +228,13 @@ public:
     static constexpr LaneCount lane_count = Channel::lane_count;
 
     // The index of a count of room, which is the index of its lane in the
-    // lanes form and in the merge form.  A wire has one count of room, and no
-    // door of it takes a lane.
+    // lanes form.  A wire has one count of room, and no door of it takes a
+    // lane.
     using lane_index = ::foundation::core::Index<detail::parked_room_count_v<Channel>>;
 
-    // True for the merge form.
-    static constexpr bool is_merge = channel_form == ChannelForm::merge;
-    // True for the lanes form.
-    static constexpr bool is_lanes = channel_form == ChannelForm::lanes;
-    // True for a form whose producer root lives in a pool, so a producer
+    // True for the lanes form.  Its producer root lives in a pool, so a producer
     // handle holds a share and no token.
-    static constexpr bool is_pooled = is_merge || is_lanes;
-
-    // True when a pop door can take the context: each context for a wire and
-    // for a lanes channel, and a context that owns Nondet for a merge, whose
-    // pop reads the schedule.
-    template <class Ctx>
-    static constexpr bool pops_with =
-        !is_merge || ::foundation::effects::CtxOwnsAllOf<Ctx, ::foundation::effects::Effect::Nondet>;
+    static constexpr bool is_lanes = channel_form == ChannelForm::lanes;
 
     // True when the push of the wire takes its item by move, as the push of a
     // wire of Box objects does.  Such a push gives a refused item back.
@@ -270,18 +248,13 @@ public:
 
     // A wire starts with no handle.  The caller keeps the two tokens.
     ParkedChannel() noexcept
-        requires(!is_pooled)
+        requires(!is_lanes)
     = default;
-
-    // The pool of a merge or of a lanes channel parks the producer root, and
-    // each producer handle holds one share of it.
-    explicit ParkedChannel(::foundation::permissions::Permission<producer_tag, brand_type>&& producer_root) noexcept
-        requires is_merge
-        : inner_{std::move(producer_root)} {}
 
     // A parked lanes channel comes only from mint_lanes_channel, as a plain
     // lanes channel does, and the key of the mint gives the key of the inner
-    // channel.
+    // channel.  Its pool parks the producer root, and each producer handle holds
+    // one share of it.
     ParkedChannel(LanesBuildKey<ParkedChannel> const& key,
                   ::foundation::permissions::Permission<producer_tag, brand_type>&& producer_root) noexcept
         requires is_lanes
@@ -291,8 +264,7 @@ public:
     // parked lanes channel gives.
     using inner_channel_type = Channel;
 
-    // The share of the pool that a producer handle of a merge or of a lanes
-    // channel holds.  Only the lanes form names it in a door.
+    // The share of the pool that a producer handle of a lanes channel holds.
     using producer_share = ::foundation::permissions::SharedPermissionGuard<producer_tag, brand_type>;
 
     // The token of one lane of a parked lanes channel (the lanes form): the
@@ -526,19 +498,17 @@ public:
         }
 
         // Gives the token back and keeps the stream open.  No condition of a
-        // wait changes, so the door notifies nothing.  A producer of a merge or
-        // of a lanes channel holds a share of the pool and no token, so it has
-        // no release.
+        // wait changes, so the door notifies nothing.  A producer of a lanes
+        // channel holds a share of the pool and no token, so it has no release.
         [[nodiscard]] ::foundation::permissions::Permission<producer_tag, brand_type> release() && noexcept
-            requires(!is_pooled)
+            requires(!is_lanes)
         {
             return std::move(inner_).release();
         }
 
-        // The lane of the producer of a lanes channel, or the lane that the
-        // producer of a merge claimed.
+        // The lane of the producer of a lanes channel.
         [[nodiscard]] lane_index lane() const noexcept
-            requires is_pooled
+            requires is_lanes
         {
             return inner_.lane();
         }
@@ -547,7 +517,7 @@ public:
         // The count of room on which this producer parks: the count of its
         // lane, or the one count of a wire.
         [[nodiscard]] EventCount& room_() const noexcept {
-            if constexpr (is_pooled) {
+            if constexpr (is_lanes) {
                 return channel_->rooms_.at(inner_.lane());
             } else {
                 return channel_->rooms_.at(::foundation::core::index<0>());
@@ -681,7 +651,7 @@ public:
         // The oldest item, or no value when the ring is empty.  A pop that
         // takes an item notifies room.
         template <class Ctx>
-            requires ::fixy::futex::CtxMayUseFutex<Ctx> && pops_with<Ctx>
+            requires ::fixy::futex::CtxMayUseFutex<Ctx>
         [[nodiscard]] ::foundation::core::Option<value_type> try_pop(Ctx const& ctx) noexcept {
             ::foundation::core::Option<value_type> popped = pop_(ctx);
             if (popped.is_some()) notify_room_of_item_(ctx);
@@ -692,7 +662,7 @@ public:
         // item of a closed channel.  A receive that takes an item notifies
         // room.
         template <class Ctx>
-            requires ::fixy::futex::CtxMayUseFutex<Ctx> && pops_with<Ctx>
+            requires ::fixy::futex::CtxMayUseFutex<Ctx>
         [[nodiscard]] ::foundation::core::Result<value_type, NoItem> try_receive(Ctx const& ctx) noexcept {
             ::foundation::core::Result<value_type, NoItem> received = receive_(ctx);
             if (received.is_ok()) notify_room_of_item_(ctx);
@@ -703,7 +673,7 @@ public:
         // ring is empty and the stream is open, the call waits by Policy on
         // items.  A receive that takes an item notifies room.
         template <WaitPolicy Policy, class Ctx>
-            requires CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx> && pops_with<Ctx>
+            requires CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx>
         [[nodiscard]] ::foundation::core::Result<value_type, NoItem> receive_waiting(Ctx const& ctx) noexcept {
             ::foundation::core::Result<value_type, NoItem> received = receive_(ctx);
             if (received.is_ok()) {
@@ -719,8 +689,7 @@ public:
         // and it stores that receive in got.  So a wait that passed its
         // deadline left got with no receive, and got alone tells the result.
         template <WaitPolicy Policy, class Ctx>
-            requires CtxFitsWaitPolicy<Ctx, Policy> && (Policy::should_park)
-                  && ::fixy::futex::CtxMayUseFutex<Ctx> && pops_with<Ctx>
+            requires CtxFitsWaitPolicy<Ctx, Policy> && (Policy::should_park) && ::fixy::futex::CtxMayUseFutex<Ctx>
         [[nodiscard]] ::foundation::core::Result<value_type, NoItem>
         receive_waiting_until(Ctx const& ctx, ::fixy::futex::Deadline const& deadline) noexcept {
             ::foundation::core::Option<::foundation::core::Result<value_type, NoItem>> got{::foundation::core::none};
@@ -739,13 +708,8 @@ public:
         // deadline_passed when the ring is still empty and the stream is still
         // open.  A lanes channel waits for an item of the lane of its turn or
         // for the end of the stream, and it publishes its tails before it waits
-        // (the lanes form).  A merge reads a snapshot of its lanes, which counts
-        // the deferred pops of the lane of its cursor as items.  A receive with
-        // no item publishes each tail, so after such a receive the snapshot
-        // counts only items, and after a receive that took an item the wait
-        // can end at once (the room of fixy/concurrent/MergeRing.h).  A
-        // deadline needs the park, so Policy parks.  The call is out of line,
-        // so its caller holds no code of the wait.
+        // (the lanes form).  A deadline needs the park, so Policy parks.  The
+        // call is out of line, so its caller holds no code of the wait.
         template <WaitPolicy Policy, class Ctx>
             requires CtxFitsWaitPolicy<Ctx, Policy> && (Policy::should_park) && ::fixy::futex::CtxMayUseFutex<Ctx>
         [[nodiscard]] CRUCIBLE_COLD EventWaitEnd wait_for_item_until(Ctx const& ctx,
@@ -787,37 +751,29 @@ public:
 
     private:
         // The notify of room after a receive that took an item.  A lanes channel
-        // and a merge notify in their receive, at each publish of a tail, so
-        // their notify here does nothing.
+        // notifies in its receive, at each publish of a tail, so its notify here
+        // does nothing.
         template <class Ctx>
         [[gnu::always_inline]] void notify_room_of_item_(Ctx const& ctx) noexcept {
-            if constexpr (!is_pooled) {
+            if constexpr (!is_lanes) {
                 channel_->rooms_.at(::foundation::core::index<0>()).notify_one(ctx);
             } else {
                 static_cast<void>(ctx);
             }
         }
 
-        // The callable that a receive of a lanes channel or of a merge calls
-        // after it published the tail of a lane: it notifies the count of room
-        // of that lane, on which at most one producer waits.
+        // The callable that a receive of a lanes channel calls after it published
+        // the tail of a lane: it notifies the count of room of that lane, on
+        // which at most one producer waits.
         template <class Ctx>
         [[nodiscard]] auto wake_lane_producer_(Ctx const& ctx) noexcept {
             return [this, &ctx](lane_index lane) noexcept { channel_->rooms_.at(lane).notify_one(ctx); };
         }
 
-        // The pop and the receive of the inner end.  The pop of a merge reads
-        // the schedule, so it takes the tag of Nondet from the context, and the
-        // pop of a wire and of a lanes channel takes none.
+        // The pop and the receive of the inner end.
         template <class Ctx>
         [[nodiscard]] ::foundation::core::Option<value_type> pop_(Ctx const& ctx) noexcept {
-            if constexpr (is_merge) {
-                return inner_
-                    .try_receive_freeing(
-                        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx),
-                        wake_lane_producer_(ctx))
-                    .ok();
-            } else if constexpr (is_lanes) {
+            if constexpr (is_lanes) {
                 return inner_.try_receive_freeing(wake_lane_producer_(ctx)).ok();
             } else {
                 static_cast<void>(ctx);
@@ -827,11 +783,7 @@ public:
 
         template <class Ctx>
         [[nodiscard]] ::foundation::core::Result<value_type, NoItem> receive_(Ctx const& ctx) noexcept {
-            if constexpr (is_merge) {
-                return inner_.try_receive_freeing(
-                    ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx),
-                    wake_lane_producer_(ctx));
-            } else if constexpr (is_lanes) {
+            if constexpr (is_lanes) {
                 return inner_.try_receive_freeing(wake_lane_producer_(ctx));
             } else {
                 static_cast<void>(ctx);
@@ -884,23 +836,9 @@ public:
     [[nodiscard]] HandleKey<ProducerEnd>
     producer(ChannelFrameKey const& key,
              ::foundation::permissions::Permission<producer_tag, brand_type>&& token) noexcept
-        requires(!is_pooled)
+        requires(!is_lanes)
     {
         return HandleKey<ProducerEnd>{ProducerEnd{inner_.producer(key, std::move(token)), *this}};
-    }
-
-    // The producer door of a merge.  It lends a share of the pool and claims a
-    // lane, as the door of the inner merge does.  It gives no value while the
-    // producer root is out of the pool or while each lane is claimed.  The
-    // lane comes from the race of the claims, so the door takes the tag of
-    // Nondet, as the door of the merge does.
-    [[nodiscard]] ::foundation::core::Option<HandleKey<ProducerEnd>>
-    producer(ChannelFrameKey const& key, ::foundation::effects::cap::Nondet nondet) noexcept
-        requires is_merge
-    {
-        CRUCIBLE_TRY(lent, inner_.producer(key, nondet));
-        return ::foundation::core::Option<HandleKey<ProducerEnd>>::some(
-            HandleKey<ProducerEnd>{ProducerEnd{std::move(lent), *this}});
     }
 
     // The lend of the producer door of a parked lanes channel: the lend of the
@@ -957,25 +895,15 @@ public:
     // changes with the threads, so the read takes the bare tag of Nondet.  A
     // test reads it to know that a producer waits before it changes the
     // condition of the wait.
-    // A merge reads the count of each lane, so the answer tells that a
-    // producer of some lane waits.  Complexity: linear in the lanes of a merge.
     [[nodiscard]] bool has_parked_producer(::foundation::effects::cap::Nondet nondet) const noexcept
         requires(!is_lanes)
     {
-        if constexpr (is_merge) {
-            for (lane_index const lane : ::foundation::core::IndexRange<detail::parked_room_count_v<Channel>>{}) {
-                if (rooms_.at(lane).has_waiters(nondet)) return true;
-            }
-            return false;
-        } else {
-            return rooms_.at(::foundation::core::index<0>()).has_waiters(nondet);
-        }
+        return rooms_.at(::foundation::core::index<0>()).has_waiters(nondet);
     }
 
-    // As has_parked_producer, for the producer of one lane of a lanes channel
-    // or of a merge.
+    // As has_parked_producer, for the producer of one lane of a lanes channel.
     [[nodiscard]] bool has_parked_producer(::foundation::effects::cap::Nondet nondet, lane_index lane) const noexcept
-        requires is_pooled
+        requires is_lanes
     {
         return rooms_.at(lane).has_waiters(nondet);
     }
@@ -1096,18 +1024,17 @@ public:
         static_cast<End&&>(*this).close(ctx);
     }
 
-    // A producer of a merge or of a lanes channel holds a share of the pool and
-    // no token, so its handle has no release.
+    // A producer of a lanes channel holds a share of the pool and no token, so
+    // its handle has no release.
     [[nodiscard]] auto release() && noexcept
-        requires(!Channel::is_pooled)
+        requires(!Channel::is_lanes)
     {
         return static_cast<End&&>(*this).release();
     }
 
-    // The lane of the producer of a lanes channel, or the lane that the
-    // producer of a merge claimed.
+    // The lane of the producer of a lanes channel.
     [[nodiscard]] auto lane() const noexcept
-        requires(Channel::is_pooled)
+        requires(Channel::is_lanes)
     {
         return End::lane();
     }
@@ -1144,33 +1071,30 @@ public:
 
     [[nodiscard]] constexpr auto channel_identity() const noexcept { return End::channel_identity(); }
 
-    // A pop door of a merge takes a context that owns Nondet.  Each pop door
-    // names that gate first (pops_with), so a refusal of a context names it.
     template <class Ctx>
     [[nodiscard]] auto try_pop(Ctx const& ctx) noexcept
-        requires(Channel::template pops_with<Ctx>) && requires(End& end) { end.try_pop(ctx); }
+        requires requires(End& end) { end.try_pop(ctx); }
     {
         return End::try_pop(ctx);
     }
 
     template <class Ctx>
     [[nodiscard]] auto try_receive(Ctx const& ctx) noexcept
-        requires(Channel::template pops_with<Ctx>) && requires(End& end) { end.try_receive(ctx); }
+        requires requires(End& end) { end.try_receive(ctx); }
     {
         return End::try_receive(ctx);
     }
 
     template <WaitPolicy Policy, class Ctx>
     [[nodiscard]] auto receive_waiting(Ctx const& ctx) noexcept
-        requires(Channel::template pops_with<Ctx>) && requires(End& end) { end.template receive_waiting<Policy>(ctx); }
+        requires requires(End& end) { end.template receive_waiting<Policy>(ctx); }
     {
         return End::template receive_waiting<Policy>(ctx);
     }
 
     template <WaitPolicy Policy, class Ctx>
     [[nodiscard]] auto receive_waiting_until(Ctx const& ctx, ::fixy::futex::Deadline const& deadline) noexcept
-        requires(Channel::template pops_with<Ctx>)
-             && requires(End& end) { end.template receive_waiting_until<Policy>(ctx, deadline); }
+        requires requires(End& end) { end.template receive_waiting_until<Policy>(ctx, deadline); }
     {
         return End::template receive_waiting_until<Policy>(ctx, deadline);
     }

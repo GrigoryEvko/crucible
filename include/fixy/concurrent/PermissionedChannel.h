@@ -1062,9 +1062,9 @@ public:
 
 // The door of a consumer handle of a merge that the other forms do not have:
 // a receive that tells the producer of each lane whose tail it published (the
-// room of fixy/concurrent/MergeRing.h).  The parked form of a merge wakes the
-// producer of that lane there.  The pop of a merge reads the schedule, so the
-// door takes the tag of Nondet, as the pops of a merge do.
+// room of fixy/concurrent/MergeRing.h).  A caller that parks its producers wakes
+// the producer of that lane there.  The pop of a merge reads the schedule, so
+// the door takes the tag of Nondet, as the pops of a merge do.
 template <typename T, typename Handle, typename Lane>
 class consumer_lane_doors<ChannelForm::merge, T, Handle, Lane> {
 public:

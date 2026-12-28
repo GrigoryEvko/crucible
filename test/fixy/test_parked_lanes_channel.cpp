@@ -208,7 +208,7 @@ void wait_for_ended_lanes(LaneFlags const& flags, std::uint64_t count) noexcept 
 void expect_three_lanes_through_full_lanes(::fixy::BgLoadCtx const& ctx) {
     auto root = perm::mint_permission_root<RootTag>();
     using Parked = ParkedLanes<decltype(root)>;
-    static_assert(Parked::is_lanes && Parked::is_pooled && !Parked::is_merge && !Parked::moves_its_items);
+    static_assert(Parked::is_lanes && !Parked::moves_its_items);
     auto [producer_root, consumer_perm] =
         perm::mint_permission_split<Parked::producer_tag, Parked::consumer_tag>(std::move(root));
     auto parts = cc::mint_lanes_channel<Parked>(std::move(producer_root));

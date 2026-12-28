@@ -1,30 +1,31 @@
-// A producer of a merge holds a share of the pool of the producer root, and
-// no token, so a parked producer of a merge has close and no release.  The
-// same body with close compiles.
+// Negative-compile test.  This file must fail to compile.
+//
+// The producer of a parked merge channel is the one right to its lane, and the end of the stream
+// counts it.  So it has close and no release: a producer that ended with no close would keep the
+// consumer in its wait for ever.  The same body with close compiles.
+//
+// Expected diagnostic: the producer has no member release.
 
-#include <fixy/Ctx.h>
-#include <fixy/concurrent/ParkedChannel.h>
-#include <fixy/concurrent/PermissionedChannel.h>
+#include <fixy/Core.h>
+#include <fixy/concurrent/MergeChannel.h>
+#include <fixy/concurrent/ParkedMergeChannel.h>
 #include <foundation/effects/Ctx.h>
-#include <foundation/permissions/Permission.h>
 
-#include <cstdint>
 #include <utility>
-
-struct MergeTag {};
 
 int main() {
     namespace eff = ::foundation::effects;
     namespace cc = ::fixy::concurrent;
-    auto root =
-        ::foundation::permissions::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, MergeTag>>();
-    using Parked = cc::ParkedChannel<cc::channel_t<std::uint64_t, 2, decltype(root), cc::LaneCount{2}>>;
-    auto tokens =
-        ::foundation::permissions::mint_permission_split<Parked::producer_tag, Parked::consumer_tag>(std::move(root));
-    Parked channel{std::move(tokens.at(::foundation::core::index<0>()))};
-    ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
-    static_cast<void>(
-        cc::with_producer(channel, eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx),
-                          [](auto producer) noexcept -> void { static_cast<void>(std::move(producer).release()); }));
+    using Shape = cc::ParkedMergeOf<int, cc::LaneCells{8}, cc::LaneCount{1}>;
+    using WaitCtx =
+        eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Block, eff::Effect::Nondet>>;
+    auto body = [](auto& /*channel*/, auto consumer, auto producers) noexcept {
+        WaitCtx const ctx{eff::testing::bg()};
+        auto producer = producers.take_last().expect("the channel has one producer");
+        std::move(producers).expect_empty("the channel has one producer");
+        static_cast<void>(std::move(producer).release());
+        static_cast<void>(std::move(consumer).close(ctx));
+    };
+    static_cast<void>(cc::mint_merge<Shape>(eff::testing::test().alloc, Shape::producer_count::constant<1>(), body));
     return 0;
 }

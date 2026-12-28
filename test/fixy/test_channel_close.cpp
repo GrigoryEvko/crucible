@@ -29,7 +29,9 @@
 #include <fixy/Ctx.h>
 #include <fixy/concurrent/ChannelEnd.h>
 #include <fixy/concurrent/EventCount.h>
+#include <fixy/concurrent/MergeChannel.h>
 #include <fixy/concurrent/ParkedChannel.h>
+#include <fixy/concurrent/ParkedMergeChannel.h>
 #include <fixy/concurrent/PermissionedChannel.h>
 #include <fixy/concurrent/Pipeline.h>
 #include <fixy/concurrent/Stage.h>
@@ -68,6 +70,12 @@ template <class Received>
     return std::forward<Received>(received).match(
         [](int item) noexcept { return item; },
         [](cc::NoItem why) noexcept { return why == cc::NoItem::Empty ? kEmpty : kClosed; });
+}
+
+[[nodiscard]] int code_of(cc::Received<int> received) noexcept {
+    return std::move(received).match([](int item) noexcept { return item; },
+                                     [](cc::RingEmpty) noexcept { return kEmpty; },
+                                     [](cc::StreamEnded) noexcept { return kClosed; });
 }
 
 // Zero when the code is the expected code.  Else it reports the step and
@@ -567,56 +575,34 @@ struct ParkedRoundDrain {
                          });
 }
 
-// The opens of the producer frames of a parked MPSC round.  A merge with no
-// open producer frame reads as closed after its last producer, so each
-// producer counts its open and waits for each other one before its first push.
-// The wait parks on events, and each open notifies it.
-struct OpenGate {
-    Atomic<int> opened{0};
-    cc::EventCount events{};
-};
-
-// One MPSC round on the parked form of the merge: three producers push their
-// items and close, and the consumer receives each item, in the order of each
-// producer, before Closed.  Each producer opens its frame on its own thread,
-// so its parked handle stays in the frame that opened it, and it holds a lane
-// of its own.
+// One round on the parked merge channel: three producers send their items and
+// close, and the consumer receives each item, in the order of each producer,
+// before the end of the stream.  The mint gives all ends at once, so no
+// producer waits for the open of a different one.
 [[nodiscard]] int parked_mpsc_round() noexcept {
-    auto root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::merge, MpscTag>>();
-    using Mpsc = cc::ParkedChannel<cc::channel_t<int, 8, decltype(root), cc::LaneCount{kMpscProducers}>>;
-    auto [producer_root, consumer_perm] =
-        perm::mint_permission_split<typename Mpsc::producer_tag, typename Mpsc::consumer_tag>(std::move(root));
-    Mpsc channel{std::move(producer_root)};
+    using Shape = cc::ParkedMergeOf<int, cc::LaneCells{8}, cc::LaneCount{kMpscProducers}>;
+    ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
     Atomic<int> ended_producers{0};
-    OpenGate gate{};
-    return cc::with_consumer(
-        channel, std::move(consumer_perm), [&channel, &ended_producers, &gate](auto consumer) noexcept {
-            auto feed = [&channel, &ended_producers, &gate](int base) noexcept {
-                return [&channel, &ended_producers, &gate, base](auto const& bg) noexcept {
-                    static_cast<void>(expect_lent(cc::with_producer(
-                        channel, eff::extract_bare_from_ctx<eff::Effect::Nondet>(bg),
-                        [&bg, &gate, base](auto handle) noexcept {
-                            static_cast<void>(gate.opened.fetch_add_acq_rel(1));
-                            gate.events.notify_all(bg);
-                            cc::wait_for<WaitPolicy>(bg, gate.events, [&gate]() noexcept {
-                                return gate.opened.load_acquire() == kMpscProducers;
-                            });
-                            for (int item = 0; item < kItemsOfProducer; ++item) {
-                                CRUCIBLE_FATAL_INVARIANT(
-                                    handle.template push_waiting<WaitPolicy>(bg, base + item).is_ok());
-                            }
-                            std::move(handle).close(bg);
-                        })));
-                    static_cast<void>(ended_producers.fetch_add_acq_rel(1));
-                };
-            };
-            ParkedRoundDrain drain{std::move(consumer), ::foundation::core::to(ended_producers), kMpscProducers};
-            auto const joined = ::fixy::thread::run_joined(
-                                    ::fixy::BgLoadCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{}, feed(0),
-                                    feed(kItemsOfProducer), feed(2 * kItemsOfProducer), std::move(drain))
-                                    .expect("the test starts the producer threads and the consumer thread");
-            return expect_drained("a parked MPSC round", joined.at(::fixy::index<3>()), kMpscProducers);
-        });
+    auto const feed = [&ended_producers](::fixy::thread::BesideIndex index, auto producer, auto const& bg) noexcept {
+        int const base = ::fixy::narrow<int>(index.raw()).expect("a round has three producers") * kItemsOfProducer;
+        for (int item = 0; item < kItemsOfProducer; ++item)
+            CRUCIBLE_FATAL_INVARIANT(
+                producer.template send_waiting<WaitPolicy>(bg, base + item).template is<cc::ItemTaken>());
+        auto proof = std::move(producer).close(bg);
+        static_cast<void>(ended_producers.fetch_add_acq_rel(1));
+        return proof;
+    };
+    auto body = [&ctx, &ended_producers, &feed](auto&, auto consumer, auto producers) noexcept {
+        ParkedRoundDrain drain{std::move(consumer), ::foundation::core::to(ended_producers), kMpscProducers};
+        auto receive = [&ctx, own = std::move(drain)]() mutable noexcept { return std::move(own)(ctx); };
+        return ::fixy::thread::run_beside_rights(ctx, ::fixy::thread::ThreadOptions{}, std::move(producers), feed,
+                                                 std::move(receive))
+            .match([](DrainCount count) noexcept { return count; },
+                   [](auto /*refusal*/) noexcept -> DrainCount { ::fixy::fatal("the test starts each producer"); });
+    };
+    auto const three = Shape::producer_count::constant<kMpscProducers>();
+    DrainCount const count = cc::mint_merge<Shape>(eff::testing::test().alloc, three, body);
+    return expect_drained("a parked MPSC round", count, kMpscProducers);
 }
 
 // The plain rounds keep the concurrent end of the plain channel covered, and

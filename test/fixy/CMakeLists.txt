@@ -5969,9 +5969,9 @@ set_tests_properties(test_channel_farm PROPERTIES PROCESSORS 16)
 
 # The parked merge channel with 64 producers of 10^6 items each, and the
 # consumer, in four races of a quarter of the items.  Only the tsan preset
-# builds it: there, a missing order of a lane, a claim, a wake or the roster is
-# a race that ThreadSanitizer reports.  The other presets run the smaller races
-# of test_merge_ring and test_parked_merge_channel.
+# builds it: there, a missing order of a lane, a wake or the ends of the
+# producers is a race that ThreadSanitizer reports.  The other presets run the
+# smaller races of test_merge_channel and test_parked_merge_channel.
 if(CRUCIBLE_TSAN)
   fixy_parted_test(test_merge_channel_race 4)
   set_tests_properties(test_merge_channel_race_0 test_merge_channel_race_1 test_merge_channel_race_2
@@ -6592,8 +6592,8 @@ fixy_test(test_parked_channel)
 # The parked form of a wire of Box objects: a refused push gives its Box
 # back with the reason, and no parcel leaks.
 fixy_test(test_parked_box_channel)
-# The merge form of the parked channel: three producers through a full merge,
-# and a consumer close that wakes each parked producer.
+# The parked merge channel: three producers through full lanes, a consumer close
+# that wakes each parked producer, and the end of the process for a lost end.
 fixy_test(test_parked_merge_channel)
 # The lanes form of the parked channel: the order of the lanes through full
 # lanes, and a wake at each notify of a lane, of its end and of the close of
@@ -6625,19 +6625,22 @@ fixy_neg_compile_test(neg_stage_handle_holds_a_tag
 fixy_neg_compile_test(neg_stage_handles_park_through_their_context
   "no matching function for call to .mint_stage<\\(& body<neg_stage_handles_park_through_their_context_types::WaitingConsumer<.*\\(const fixy::BgDrainCtx&"
   "required for the satisfaction of .StageHandlesReachNoEffect<FnPtr>.")
-# A pop of a parked merge takes a context that owns Nondet, and a parked
-# producer of a merge has no release.
+# A receive of a parked merge channel takes a context that owns Nondet.  Its
+# producer has no release, and no close that wakes nobody.
 fixy_neg_compile_test(neg_parked_merge_pop_without_nondet
-  "no matching function for call to .*try_pop"
-  "pops_with")
+  "no matching function for call to .fixy::concurrent::ParkedMergeConsumer<.*try_receive\\(const NoScheduleCtx&\\)"
+  "required for the satisfaction of .CtxReceivesParked<Ctx>.")
 fixy_neg_compile_test(neg_parked_merge_producer_release
-  "no matching function for call to .*release"
-  "is_pooled")
+  "class fixy::concurrent::ParkedMergeProducer<.*has no member named .release."
+  "neg_parked_merge_producer_release\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_parked_merge_close_without_a_context
+  "no matching function for call to .fixy::concurrent::ParkedMergeProducer<.*::close\\(\\)"
+  "neg_parked_merge_close_without_a_context\\.cpp:[0-9]+:[0-9]+: error")
 # A parked producer of a lane has no release, and its producer door takes the
 # token of the lane.
 fixy_neg_compile_test(neg_parked_lanes_producer_release
   "no matching function for call to .*release"
-  "is_pooled")
+  "is_lanes")
 fixy_neg_compile_test(neg_parked_lanes_producer_without_a_lane
   "no matching function for call to .with_producer\\("
   "PooledProducerChannel<Channel>")

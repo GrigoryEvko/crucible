@@ -6,12 +6,17 @@
 // from it.  The channels hold 2 items and each wait parks at once, so each
 // stage parks on a full output and on an empty input many times.  Each item
 // comes out in order, and no boxed item leaks.
+//
+// A second pipeline has a parked merge channel between its two stages
+// (fixy/concurrent/ParkedMergeChannel.h).
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/concurrent/HandleTraits.h>
+#include <fixy/concurrent/MergeChannel.h>
 #include <fixy/concurrent/ParkedChannel.h>
+#include <fixy/concurrent/ParkedMergeChannel.h>
 #include <fixy/concurrent/PermissionedBoxChannel.h>
 #include <fixy/concurrent/PermissionedChannel.h>
 #include <fixy/concurrent/Pipeline.h>
@@ -45,6 +50,8 @@ struct SquareTag {};
 struct SourceStage {};
 struct SquareStage {};
 struct CollectStage {};
+struct NumberStage {};
+struct MergeStage {};
 
 template <class Tag>
 using StageCtx = cc::stage_context_t<::fixy::BgLoadCtx, Tag>;
@@ -251,6 +258,75 @@ void run_parked_pipeline(MainLoadCtx const& ctx, fixy::Atomic<std::uint64_t>& it
         });
 }
 
+// The numbers of the source stage go from zero up, and those of the other producer from
+// kEarlyStart.
+constexpr std::uint64_t kNumbers = 1000;
+constexpr std::uint64_t kEarlyStart = 1000000;
+constexpr std::uint64_t kEarlyNumbers = 2;
+
+// Waits for the start signal, sends each number into its lane, and closes its two handles.
+template <class Input, class Output>
+void send_numbers(Input&& in, Output&& out, StageCtx<NumberStage> const& ctx) noexcept {
+    CRUCIBLE_FATAL_INVARIANT(in.template receive_waiting<ParkAtOnce>(ctx).is_ok());
+    for (std::uint64_t number = 0; number < kNumbers; ++number)
+        CRUCIBLE_FATAL_INVARIANT(out.template send_waiting<ParkAtOnce>(ctx, number).template is<cc::ItemTaken>());
+    static_cast<void>(std::move(out).close(ctx));
+    std::move(in).close(ctx);
+}
+
+// Receives the numbers of both producers to the end of the stream.  Each producer keeps its order.
+template <class Input, class Sink>
+void merge_numbers(Input&& in, Sink&& out, StageCtx<MergeStage> const& ctx) noexcept {
+    std::uint64_t next = 0;
+    std::uint64_t next_early = kEarlyStart;
+    Summary summary{};
+    for (bool has_ended = false; !has_ended;)
+        in.template receive_waiting<ParkAtOnce>(ctx).match(
+            [&](std::uint64_t number) noexcept {
+                std::uint64_t& expected = number < kEarlyStart ? next : next_early;
+                summary.is_ordered = summary.is_ordered && number == expected;
+                ++expected;
+                ++summary.items;
+            },
+            [&has_ended](cc::StreamEnded) noexcept { has_ended = true; });
+    CRUCIBLE_FATAL_INVARIANT(out.try_push(summary));
+    static_cast<void>(std::move(in).close(ctx));
+}
+
+// A source stage and a merge stage over a parked merge channel.  The second producer fills its lane
+// and closes before the pipeline starts.
+void run_a_pipeline_with_a_merge(MainLoadCtx const& ctx, fixy::Atomic<std::uint64_t>& items) noexcept {
+    auto start_root = perm::mint_permission_root<cc::channel_tag::Whole<cc::ChannelForm::wire, StartTag>>();
+    using Start = cc::ParkedChannel<cc::channel_t<Go, 1, decltype(start_root)>>;
+    using Merge = cc::ParkedMergeOf<std::uint64_t, cc::LaneCells{2}, cc::LaneCount{2}>;
+    Start start{};
+    auto [start_out, start_in] =
+        perm::mint_permission_split<Start::producer_tag, Start::consumer_tag>(std::move(start_root));
+    auto body = [&, start_out = std::move(start_out), start_in = std::move(start_in)](auto&, auto merged,
+                                                                                      auto producers) mutable noexcept {
+        auto early = producers.take_last().expect("the channel has two producers");
+        auto from_stage = producers.take_last().expect("the channel has two producers");
+        for (std::uint64_t number = 0; number < kEarlyNumbers; ++number)
+            CRUCIBLE_FATAL_INVARIANT(early.try_push(ctx, kEarlyStart + number));
+        static_cast<void>(std::move(early).close(ctx));
+        auto run_stages = [&ctx, &items, merged = std::move(merged),
+                           from_stage = std::move(from_stage)](auto go, auto start_end) mutable noexcept {
+            CRUCIBLE_FATAL_INVARIANT(go.try_push(ctx, Go{}).is_ok());
+            std::move(go).close(ctx);
+            auto source = cc::mint_stage<&send_numbers<decltype(start_end), decltype(from_stage)>>(
+                ctx, std::move(start_end), std::move(from_stage));
+            auto sink = SummarySink{fixy::to(items)};
+            auto merger = cc::mint_stage<&merge_numbers<decltype(merged), decltype(sink)>>(ctx, std::move(merged),
+                                                                                           std::move(sink));
+            CRUCIBLE_FATAL_INVARIANT(cc::mint_pipeline(ctx, std::move(source), std::move(merger)).run(ctx).is_ok());
+        };
+        cc::with_ends(start, std::move(start_out), std::move(start_in), std::move(run_stages));
+        std::move(producers).expect_empty("the channel has two producers");
+    };
+    static_cast<void>(
+        cc::mint_merge<Merge>(eff::testing::test().alloc, Merge::producer_count::constant<2>(), std::move(body)));
+}
+
 }  // namespace
 
 int main() {
@@ -260,5 +336,7 @@ int main() {
     run_parked_pipeline(::fixy::check::on_main_thread(test, ctx), items);
     CRUCIBLE_FATAL_INVARIANT(items.load_acquire() == kParcels);
     CRUCIBLE_FATAL_INVARIANT(live_parcels.load_acquire() == 0);
+    run_a_pipeline_with_a_merge(::fixy::check::on_main_thread(test, ctx), items);
+    CRUCIBLE_FATAL_INVARIANT(items.load_acquire() == kNumbers + kEarlyNumbers);
     return 0;
 }
