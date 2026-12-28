@@ -15,6 +15,10 @@
 //   phase, and it writes the release words while the calling thread goes on.  With one shard, both
 //   parties share it.  With two shards, the last release word is that of an empty shard.
 //
+// Body of the scope
+//   A raw thread also reads a value of the body of a latch after the body returned, and only then it
+//   arrives.  A body with no linear value lives until the latch opened, so the value is still there.
+//
 // Runs
 //   With no argument, the thread only ends its right.  The mint returns as soon as the other side can
 //   go on, and the program then writes the stack bytes that the object had, while the raw thread can
@@ -162,6 +166,46 @@ void outlive_an_object(std::uint64_t mark, AfterRight after) noexcept {
     outside.join();
 }
 
+// A value of a body.  Its end takes the mark back, so a later read does not find it.
+class BodyMark final {
+public:
+    BodyMark() noexcept = default;
+    BodyMark(BodyMark&&) noexcept {}
+    BodyMark(BodyMark const&) = delete("one body holds the mark");
+    BodyMark& operator=(BodyMark const&) = delete("one body holds the mark");
+    BodyMark& operator=(BodyMark&&) = delete("one body holds the mark");
+    ~BodyMark() { is_here_.store_release(false); }
+
+    [[nodiscard]] bool is_here() const noexcept { return is_here_.load_acquire(); }
+
+private:
+    ::fixy::Atomic<bool> is_here_{true};
+};
+
+// The thread reads a value of the body for kLateReads turns after the body returned, and then it
+// arrives.  The body holds no linear value, so it lives until the latch opened (the body of a scope
+// of fixy/concurrent/SlotScope.h).
+void read_a_body_after_its_return() noexcept {
+    constexpr std::uint32_t kLateReads = 100000;
+    WorkerCtx const ctx{eff::testing::bg()};
+    ::fixy::FixedArray<std::uint32_t, 1> const one_slot{1U};
+    OutsideThread outside{};
+    racing_turns::Steps returned{0};
+    static_cast<void>(c::mint_count_latch<c::Spin, 1>(
+        ctx, one_slot.view(), [mark = BodyMark{}, &outside, &returned](auto& /*latch*/, auto arrivals) noexcept {
+            auto read_late = [&mark, &returned](auto arrival) noexcept {
+                racing_turns::wait_for_steps(returned, 1);
+                for (std::uint32_t turn = 0; turn < kLateReads; ++turn)
+                    CRUCIBLE_TEST_ASSERT(kTest, mark.is_here());
+                static_cast<void>(std::move(arrival).arrive(WorkerCtx{eff::testing::bg()}));
+            };
+            outside.start(read_late, arrivals.take_last().expect("the one slot has an arrival"));
+            std::move(arrivals).expect_empty("the latch has one slot");
+            static_cast<void>(returned.fetch_add_relaxed(1));
+        }));
+    outside.join();
+}
+
 // The three policies of one scene, for kObjects objects each.
 template <Scene Object>
 void outlive_each_object() noexcept {
@@ -205,6 +249,7 @@ int main() {
     outlive_each_object<Scene::latch>();
     outlive_each_object<Scene::phaser_of_one_shard>();
     outlive_each_object<Scene::phaser_of_two_shards>();
+    read_a_body_after_its_return();
     ::fixy::check::pass(kTest, "  no arrival touches an open latch, and no party a phaser that has ended\n");
     return 0;
 }

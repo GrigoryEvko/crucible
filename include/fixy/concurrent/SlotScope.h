@@ -1,8 +1,8 @@
 #pragma once
 
 // The scope of an object that gives one right for each of its slots.
-// mint_count_latch, mint_tree_barrier, mint_central_barrier, mint_phaser and
-// mint_merge share it.
+// mint_count_latch, mint_tree_barrier, mint_central_barrier, mint_phaser,
+// mint_merge and mint_broadcast share it.
 //
 // Scope
 //   A mint builds its object in its frame, and it gives the body the object
@@ -13,6 +13,24 @@
 //   The object and its rights carry the brand of the call site of the mint
 //   (foundation/Brand.h).  The result of the body names no value of that
 //   brand, so no right leaves the scope.
+//
+// Body of a scope
+//   The scope runs its body one time.  A closure that holds a linear value, such as an end of
+//   an outer channel, moves into the scope, which calls it through call_once
+//   (foundation/Linear.h).  So the caller gives it up, and one thread can hold ends of two
+//   objects.  Each other body stays with the caller, and the scope calls it as a lent body.  A
+//   named body could run again, so it holds no linear value.  No body reaches an outer end by
+//   reference.
+//
+//   A lent body lives to the end of the scope.  A closure with a linear value ends when its call
+//   returns, and mint_count_latch waits for its last arrival only after that.  So no thread that
+//   arrives later can read a value of that closure.  Each thread door of fixy/os joins its thread
+//   in the call or refuses the reference, so only a raw thread can break this.
+//
+//   An end of an outer object does not come back as the result of an inner scope.  That end
+//   holds a borrow of the outer object, and the scope cannot tell it from a borrow of its own
+//   frame: FrameResult of foundation/core/Choice.h knows only a Ref, a Link and an ArenaRun as
+//   loans of an outer call.  So the inner body closes that end, or gives it to a thread.
 //
 // Count of the slots
 //   An object lives in the frame of the caller of its mint, and it has lines for
@@ -101,27 +119,56 @@ private:
     std::uint32_t groups_ = 0;
 };
 
-// The one builder of an object of a scope: the five mints call it.
+// The one builder of an object of a scope: each mint of a scope calls it.
 class ScopeDoor;
 
 // The key of the two doors of an object that only the scope calls.
 using ScopeKey = ::foundation::algebra::grade_key<ScopeDoor>;
+
+// A closure with a linear value that the caller gives up (the body of a scope).  Body is the
+// deduced type of a forwarding parameter, so a named body deduces a reference and is none.
+template <class Body>
+concept GivenUpBody = std::is_class_v<Body> && !std::is_const_v<Body> && ::foundation::linear::is_linear_type(^^Body);
+
+// Such a closure that the scope can call with Given: it reaches no linear value by a reference
+// that can consume it, and the call does not throw.  The references come first, because the test
+// of a call compiles the body, and an error there would hide the reason.
+template <class Body, class... Given>
+concept OwnedCall =
+    (!::foundation::linear::borrows_linear_to_consume(^^Body))
+    && ::foundation::linear::OnceClosure<Body, Given...> && ::foundation::linear::OnceNothrowClosure<Body, Given...>;
+
+// True when the scope can call the body with Given and the call does not throw.
+template <class Body, class... Given>
+inline constexpr bool is_nothrow_call_v = ::foundation::linear::LentNothrowCall<Body&&, Given...>;
+template <GivenUpBody Body, class... Given>
+inline constexpr bool is_nothrow_call_v<Body, Given...> = OwnedCall<Body, Given...>;
+
+// The type that this call gives.
+template <class Body, class... Given>
+struct CallResult final {
+    using type = ::foundation::linear::lent_result_t<Body&&, Given...>;
+};
+template <GivenUpBody Body, class... Given>
+struct CallResult<Body, Given...> final {
+    using type = ::foundation::linear::once_result_t<Body, Given...>;
+};
 
 // The call of a body with an object and its rights (the object of a scope): the one
 // list of its rights, or each part of a Record in the order of the parts.
 template <class Rights>
 struct BodyCall final {
     template <class Body, class Object>
-    using result_t = ::foundation::linear::lent_result_t<Body&&, Object&, Rights>;
+    using result_t = typename CallResult<Body, Object&, Rights>::type;
     template <class Body, class Object>
-    static constexpr bool is_nothrow = ::foundation::linear::LentNothrowCall<Body&&, Object&, Rights>;
+    static constexpr bool is_nothrow = is_nothrow_call_v<Body, Object&, Rights>;
 };
 template <class... Parts>
 struct BodyCall<::foundation::core::Record<Parts...>> final {
     template <class Body, class Object>
-    using result_t = ::foundation::linear::lent_result_t<Body&&, Object&, Parts...>;
+    using result_t = typename CallResult<Body, Object&, Parts...>::type;
     template <class Body, class Object>
-    static constexpr bool is_nothrow = ::foundation::linear::LentNothrowCall<Body&&, Object&, Parts...>;
+    static constexpr bool is_nothrow = is_nothrow_call_v<Body, Object&, Parts...>;
 };
 
 // What a body of the scope of an object gives.
@@ -129,11 +176,11 @@ template <class Body, class Object>
 using body_result_t = typename BodyCall<typename Object::Rights>::template result_t<Body, Object>;
 
 // A body of the scope of an object: it takes the object by reference and its
-// rights by value, it does not throw, and it passes the gates of a frame
-// (FrameGates of foundation/core/DoorGates.h).
+// rights by value, it does not throw, and it stores no borrow outside the call.  Only a
+// body that the caller gives up can hold a linear value (the body of a scope).
 template <class Body, class Object>
-concept ScopeBody =
-    BodyCall<typename Object::Rights>::template is_nothrow<Body, Object> && ::foundation::core::FrameGates<Body>;
+concept ScopeBody = BodyCall<typename Object::Rights>::template is_nothrow<Body, Object>
+                 && ::foundation::core::StoresNoBorrowOutside<Body>;
 
 // Such a body whose result leaves the scope: void, or a value that holds no
 // borrow of the scope and no value of its brand.
@@ -154,14 +201,24 @@ struct EndsWithTheBody final {
 };
 
 class ScopeDoor final : ::foundation::NoObject<ScopeDoor> {
+    // Calls the body: one time through the once door, or lent (the body of a scope).
+    template <class Body, class... Given>
+    CRUCIBLE_INLINE static decltype(auto) call_(Body&& body, Given&&... given) noexcept {
+        if constexpr (GivenUpBody<Body>) {
+            return ::foundation::linear::call_once(static_cast<Body&&>(body), static_cast<Given&&>(given)...);
+        } else {
+            return ::foundation::linear::call_lent(static_cast<Body&&>(body), static_cast<Given&&>(given)...);
+        }
+    }
+
     // The value of the body, or Unit for a body that gives void.
     template <class Value, class Body, class Object, class... Given>
     [[nodiscard]] CRUCIBLE_INLINE static Value value_of_(Body&& body, Object& object, Given&&... given) noexcept {
-        if constexpr (std::is_void_v<::foundation::linear::lent_result_t<Body&&, Object&, Given&&...>>) {
-            ::foundation::linear::call_lent(static_cast<Body&&>(body), object, static_cast<Given&&>(given)...);
+        if constexpr (std::is_void_v<typename CallResult<Body, Object&, Given&&...>::type>) {
+            call_(static_cast<Body&&>(body), object, static_cast<Given&&>(given)...);
             return ::foundation::core::Unit{};
         } else {
-            return ::foundation::linear::call_lent(static_cast<Body&&>(body), object, static_cast<Given&&>(given)...);
+            return call_(static_cast<Body&&>(body), object, static_cast<Given&&>(given)...);
         }
     }
 
@@ -197,5 +254,6 @@ public:
 // scope.  Each twin puts the name of its mint before it.
 #define CRUCIBLE_SLOT_SCOPE_BODY_REFUSAL                                                                              \
     "the body does not fit the scope.  It takes the object by reference and the list of the rights by value, and it " \
-    "is noexcept.  It holds no linear value, and no capture of it can store a borrow outside the call.  Its result "  \
+    "is noexcept.  It holds no linear value, unless the caller gives the closure up with std::move.  It reaches "     \
+    "none by a reference that can consume it, and no capture of it can store a borrow outside the call.  Its result " \
     "holds no right and no borrow, because the object ends with the call"

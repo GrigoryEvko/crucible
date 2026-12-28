@@ -66,10 +66,9 @@
 //   address that a copy would give to a second holder.  A Box is thus no item.
 //
 // Beside a second channel
-//   The body of a scope mint takes no end of an outer channel, by value or by reference.  So
-//   one thread cannot hold an end of this channel and an end of mint_merge.  A wire has no such
-//   limit: with_ends of fixy/concurrent/PermissionedChannel.h owns its body, and the body can
-//   own the ends of this channel.  So workers that send results back each get a wire.
+//   One thread can hold ends of two channels.  A body that the caller gives up to an inner mint,
+//   such as mint_merge, or to with_ends of fixy/concurrent/PermissionedChannel.h owns the ends
+//   of this channel that move into it (the body of a scope of fixy/concurrent/SlotScope.h).
 
 #include <fixy/concurrent/BroadcastRing.h>
 #include <fixy/concurrent/ChannelEnd.h>

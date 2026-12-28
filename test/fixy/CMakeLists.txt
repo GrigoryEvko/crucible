@@ -7510,7 +7510,10 @@ fixy_neg_compile_test(neg_merge_box_of_a_borrow
 # no thread and no code loses an end.
 fixy_neg_compile_test(neg_broadcast_end_enters_a_second_mint
   "use of deleted function .void fixy::concurrent::mint_broadcast\\("
-  "It holds no linear value, and no capture of it can store a borrow outside the call")
+  "It reaches none by a reference that can consume it, and no capture of it can store a borrow outside the call")
+fixy_neg_compile_test(neg_scope_owned_slot_carries_a_view_out
+  "use of deleted function .void fixy::concurrent::mint_broadcast\\("
+  "Its result holds no right and no borrow, because the object ends with the call")
 fixy_neg_compile_test(neg_broadcast_consumer_of_another_channel
   "no matching function for call to .fixy::concurrent::BroadcastConsumer<fixy::concurrent::BroadcastChannel<int, "
   "neg_broadcast_consumer_of_another_channel\\.cpp:[0-9]+:[0-9]+: error")

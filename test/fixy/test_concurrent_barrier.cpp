@@ -298,6 +298,53 @@ void end_two_seats_from_two_closures() noexcept {
     });
 }
 
+// ── A body with no linear value ──────────────────────────────────────────
+
+// Arrives for the one slot of a latch.
+template <class Arrivals>
+void arrive_alone(WorkerCtx const& ctx, Arrivals arrivals) noexcept {
+    static_cast<void>(arrivals.take_last().expect("the latch has one slot").arrive(ctx));
+    std::move(arrivals).expect_empty("the latch has one slot");
+}
+
+// A value that counts its moves.
+class MoveCount final {
+    std::uint32_t moves_ = 0;
+
+public:
+    MoveCount() noexcept = default;
+    MoveCount(MoveCount&& from) noexcept : moves_{from.moves_ + 1} {}
+    MoveCount(MoveCount const&) = delete("a copy would hide a move");
+    MoveCount& operator=(MoveCount const&) = delete("a value counts from its start");
+    MoveCount& operator=(MoveCount&&) = delete("a value counts from its start");
+    ~MoveCount() = default;
+    [[nodiscard]] std::uint32_t moves() const noexcept { return moves_; }
+};
+
+// The body stays with the caller, also when the caller gives it up (the body of a scope of
+// fixy/concurrent/SlotScope.h).  So no move takes its values out of it.
+void run_a_body_that_counts_its_moves() noexcept {
+    WorkerCtx const ctx{eff::testing::bg()};
+    auto body = [&ctx, count = MoveCount{}](auto& /*latch*/, auto arrivals) noexcept {
+        arrive_alone(ctx, std::move(arrivals));
+        return count.moves();
+    };
+    std::uint32_t const moves = c::mint_count_latch<c::Spin, 1>(ctx, sizes_of(1U).view(), std::move(body));
+    CRUCIBLE_TEST_ASSERT(kTest, moves == 0);
+}
+
+// So a body can also hold a value that cannot move.
+void run_a_body_that_cannot_move() noexcept {
+    WorkerCtx const ctx{eff::testing::bg()};
+    std::uint32_t const calls = c::mint_count_latch<c::Spin, 1>(
+        ctx, sizes_of(1U).view(),
+        [&ctx, count = Atomic<std::uint32_t>{0}](auto& /*latch*/, auto arrivals) mutable noexcept {
+            arrive_alone(ctx, std::move(arrivals));
+            return count.fetch_add_acq_rel(1) + 1;
+        });
+    CRUCIBLE_TEST_ASSERT(kTest, calls == 1);
+}
+
 // The latch run of a plant, with the next seed until one sees the defect.
 // Gives the seed that saw it, or zero.
 template <class Policy>
@@ -352,6 +399,8 @@ int main() {
     arrive_from_two_closures();
     end_two_seats_from_two_closures<Form::tree>();
     end_two_seats_from_two_closures<Form::central>();
+    run_a_body_that_counts_its_moves();
+    run_a_body_that_cannot_move();
     ::fixy::check::pass(kTest, "  the barrier and the latch pass each stress run\n");
 
     // The planted defects (planted defects): each stress test sees its plant.
