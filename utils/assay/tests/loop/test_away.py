@@ -509,6 +509,97 @@ def word_cases(expect: testing.Expect) -> None:
         expect("the file of --only goes over", calls[0].given == b"test_a\n" and not calls[0].must_build)
 
 
+def tree_change_cases(expect: testing.Expect) -> None:
+    """Hold the changes of a command in the far tree: each one comes back, and an edit here during the run stays."""
+    with planted() as host:
+        near = host.tree
+        (near / "old").mkdir()
+        (near / "old" / "gone.txt").write_text("a file that the command removes\n", encoding="utf-8")
+        commit(near, "a file more")
+        kept_ns = (near / "src" / "b.cpp").stat().st_mtime_ns
+        script = (
+            "echo changed > src/a.cpp; mkdir -p new/deep; echo new > new/deep/file.txt; ln -s a.cpp src/link; "
+            "chmod +x tool.sh; rm -r old; mkdir -p build; echo > build/a.o"
+        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = host.run(f"{script}; exit 3")
+        expect("a command with changes keeps its exit", code == 3)
+        expect("each change of the tree is here, also with a red exit", content(near) == content(host.far))
+        is_whole = (near / "new" / "deep" / "file.txt").read_text(encoding="utf-8") == "new\n"
+        expect("a new file, a link and a mode came back", is_whole and os.access(near / "tool.sh", os.X_OK))
+        expect("a removed folder is gone here too", not (near / "old").exists())
+        expect("no build directory came back", not (near / "build" / "a.o").exists())
+        expect("a file with no change keeps its time", (near / "src" / "b.cpp").stat().st_mtime_ns == kept_ns)
+        expect("a line names the changes", "src/a.cpp" in out.getvalue() and "new/deep/file.txt" in out.getvalue())
+
+        go_on, edited, removed = host.work / "go on", near / "src" / "a.cpp", near / "src" / "b.cpp"
+        script = (
+            f"echo > '{host.work}/started'; while [ ! -e '{go_on}' ]; do sleep 0.02; done; "
+            "echo there > src/a.cpp; rm src/b.cpp; echo there > tool.sh"
+        )
+        out = io.StringIO()
+        codes: list[int | None] = []
+        with contextlib.redirect_stdout(out):
+            running = threading.Thread(target=lambda: codes.append(host.run(script)))
+            running.start()
+            testing.wait_until((host.work / "started").exists, WAIT_S)
+            edited.write_text("an edit here\n", encoding="utf-8")
+            removed.write_text("an edit of a file that the command removes\n", encoding="utf-8")
+            go_on.write_text("", encoding="utf-8")
+            running.join()
+        texts = [path.read_text(encoding="utf-8") for path in (edited, removed, near / "tool.sh")]
+        wanted = ["an edit here\n", "an edit of a file that the command removes\n", "there\n"]
+        expect("an edit here during the run stays, and the other changes come", codes == [0] and texts == wanted)
+        named = [line for line in out.getvalue().splitlines() if "changed on both hosts" in line]
+        expect(f"one line names each such file: {named}", len(named) == 2)
+
+
+def command_cases(expect: testing.Expect) -> None:
+    """Hold `loop heavy` with a second host: its words, its choice of the host, and the records of its builds."""
+    with planted() as host:
+        calls: list[away.Call] = []
+
+        @contextlib.contextmanager
+        def called(call: away.Call, on: str) -> Iterator[int]:
+            """Keep the call, and give an exit."""
+            calls.append(call)
+            yield 44 if on == "vm" else 45
+
+        folder = host.tree / "src"
+        with mock.patch.object(away, "called", called):
+            words = ["-C", str(folder), "-j", "7", "--on", "vm", "--", "cmake", "--build", "build-tsan"]
+            expect("the exit of a far command is the one of the call", heavy.main(words) == 44)
+            heavy.main(["-C", str(host.tree), "--on", "vm", "--", "ctest", "--test-dir", "build", "-R", "x"])
+            heavy.main(["-C", str(host.tree), "--on", "vm", "--", "bash", "-c", "cmake --build 'build' && ls"])
+            heavy.main(["-C", str(host.tree), "--on", "vm", "--", "ls"])
+            count = len(calls)
+            with mock.patch.object(heavy, "run_step", mock.Mock(return_value=None)) as here:
+                heavy.main(["-C", str(host.tree), "--", "ls"])
+            expect("with no --on, a command runs here", len(calls) == count and here.call_count == 1)
+        found = calls[0].command("/far/tree", "")
+        wanted = ["/far/tree/utils/bin/loop", "heavy", "-C", "/far/tree/src", "-j", "7", "--", *words[7:]]
+        expect(f"the command goes to the loop of the far tree: {found[1:]}", found[1:] == wanted)
+        expect("the call has the slots of the command", calls[0].jobs == 7 and calls[0].title == "loop heavy")
+        named = [(call.build, call.must_build) for call in calls]
+        expect(
+            f"a build can go to each host, and a ctest goes to the host of its programs: {named}",
+            named == [("build-tsan", True), ("build", False), ("build", True), ("", False)],
+        )
+        cost = cost_record.Cost(1.0, 0.5, 0.5, 2.0, 100, 1.0, 3.0)
+        for build in ("build", "build-tsan"):
+            record = cost_record.TestRecord(f"test_{build}", "passed", "test", 0, cost)
+            cost_record.write(cost_record.test_record_file(host.work / "plants" / build, f"test_{build}"), record)
+        script = f"cp -r '{host.work}/plants/.' .; touch build*/*/*"
+        call = replace(host.call(script), build="", title="loop heavy")
+        with environment(host.work), away.called(call, FAR, (), [host.host()]) as code:
+            expect("a command that names no build runs there", code == 0)
+        tests = [
+            Path(cost_record.test_record_file(host.tree / build, f"test_{build}")) for build in ("build", "build-tsan")
+        ]
+        expect("the records of each of its build directories come back", all(path.is_file() for path in tests))
+
+
 def clean_cases(expect: testing.Expect) -> None:
     """Hold the removal of the far trees whose near tree is gone."""
     with planted() as host:
@@ -560,5 +651,5 @@ def configure_cases(expect: testing.Expect) -> None:
 def main(argv: list[str]) -> int:
     """Run each case, and return 0 when each case holds."""
     cases = (copy_cases, change_cases, verdict_cases, end_cases, lost_cases, share_cases, reason_cases)
-    rest = (record_cases, word_cases, clean_cases, configure_cases)
+    rest = (record_cases, word_cases, tree_change_cases, command_cases, clean_cases, configure_cases)
     return testing.run(__name__.removeprefix("assay."), argv, (*cases, *rest))

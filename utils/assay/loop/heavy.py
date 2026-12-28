@@ -370,8 +370,17 @@ Budget
     each slot at UNKNOWN_GB_PER_JOB.  Such a lease does not obey the budget
     until it ends.
 
+Second host
+    With --on HOST or --on auto, the command runs in the copy of the tree on
+    a different build host, in a lease of the pool of that host
+    (assay.loop.away).  Its output, its exit and each change that it made in
+    the tree come back, and its build directories stay there.  A command
+    names no host itself, so a file that it writes outside the tree, such as
+    /tmp/log, is on that host too.  The preset value is here, because the
+    caller of a build mostly runs its programs next.
+
 Usage
-    loop heavy [-C DIR] [-j N] -- COMMAND [ARGUMENT]...
+    loop heavy [-C DIR] [-j N] [--on auto|here|HOST] -- COMMAND [ARGUMENT]...
 
     `loop heavy` runs one command with a lease of at most N slots, SLICE as
     the default, in the directory DIR (the command of a step).  It exits
@@ -387,20 +396,25 @@ import itertools
 import math
 import os
 import random
+import re
 import secrets
 import signal
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import FrameType
-from typing import IO
+from typing import IO, TYPE_CHECKING
 
 from assay.core import cache, cli, git, jobserver, proc, scratch
 from assay.core import report as check_report
 from assay.core.exit import ExitCode
 from assay.core.paths import REPO_ROOT
+
+if TYPE_CHECKING:
+    from assay.loop import away
 
 # The directory of the lock files of this host, relative to the main work tree of the repository (the lock).
 HOST_DIR = Path(".worktrees/.grun") / os.uname().nodename
@@ -492,6 +506,10 @@ STOP_GRACE_S = 20.0
 BUILD_LOCK_NAME = "crucible-build.lock"
 BUILD_DIRECTORY_WORDS = frozenset({"--build", "-C"})
 BUILD_LOCKS_VARIABLE = "CRUCIBLE_BUILD_LOCKS"
+# The name of a build directory of a preset in a command, and the words of a command that builds, so its programs are new
+# on each host (the second host).
+BUILD_NAME = re.compile(r"build(-[\w.-]+)?")
+BUILDING_WORDS = frozenset({"--build", "ninja", "test"})
 # The variable that the command of a step gets, and its value (the command of a step).
 STEP_VARIABLE = "CRUCIBLE_HEAVY_STEP"
 STEP_VALUE = "1"
@@ -1927,6 +1945,28 @@ def run_step(directory: Path, jobs: int, command: Sequence[str], stop: threading
             return completed
 
 
+def away_call(directory: Path, jobs: int, command: Sequence[str]) -> away.Call:
+    """Return the call of a command for a second host (the second host)."""
+    from assay.loop import away
+
+    try:
+        tree = git.toplevel(directory)
+        repo = git.common_dir(tree).parent
+    except git.GitError:
+        tree = repo = directory
+    inside = os.path.relpath(directory, tree)
+    parts = [part.strip("\"';") for word in command for part in word.split()]
+    build = next((part for part in parts if BUILD_NAME.fullmatch(part)), "")
+
+    def words(far_tree: str, _given: str) -> list[str]:
+        """Return the words of the call on the far host."""
+        own = [sys.executable, os.path.join(far_tree, "utils", "bin", "loop"), "heavy"]
+        return [*own, "-C", os.path.normpath(os.path.join(far_tree, inside)), "-j", str(jobs), "--", *command]
+
+    must_build = not BUILDING_WORDS.isdisjoint(parts)
+    return away.Call(str(repo), str(tree), build, jobs, words, b"", must_build, "loop heavy")
+
+
 def exit_of(completed: proc.Completed) -> int:
     """Return the exit of a command as a shell gives it: the status, or SIGNAL_EXIT_BASE plus the number of a signal."""
     return completed.exit if completed.exit >= 0 else SIGNAL_EXIT_BASE - completed.exit
@@ -1948,6 +1988,12 @@ def main(argv: list[str]) -> int:
     parser = cli.parser("loop heavy", "Run one command with a lease of the slot pool of the host.")
     parser.add_argument("-C", dest="directory", type=Path, default=Path.cwd(), help="the directory of the command")
     parser.add_argument("-j", dest="jobs", type=int, default=SLICE, help="the most slots of the lease")
+    parser.add_argument(
+        "--on",
+        metavar="HOST",
+        default="here",
+        help="the host of the command: here, auto for the least busy one, or the name of a build host",
+    )
     options = parser.parse_args(argv[:split])
     command = argv[split + 1 :]
     if not command:
@@ -1956,6 +2002,26 @@ def main(argv: list[str]) -> int:
     if options.jobs < 1:
         check_report.write_line(f"loop heavy: -j takes a number above 0, not {options.jobs}", is_error=True)
         return ExitCode.USAGE
+    with contextlib.ExitStack() as stack:
+        if options.on != "here":
+            from assay.loop import away
+            from assay.loop.away_far import AwayError
+
+            # A signal then stops the run on the far host as an interrupt of the terminal does.
+            stack.enter_context(stop_signals_handled(signal.default_int_handler))
+            try:
+                call = away_call(options.directory.resolve(), options.jobs, command)
+                far_exit = stack.enter_context(away.called(call, options.on))
+            except AwayError as problem:
+                check_report.write_line(f"loop heavy: {problem}", is_error=True)
+                return ExitCode.USAGE
+            if far_exit is not None:
+                return far_exit
+        return run_here(options.directory.resolve(), options.jobs, command)
+
+
+def run_here(directory: Path, jobs: int, command: Sequence[str]) -> int:
+    """Run one command as a heavy step of this host, and return its exit (the stop of a command)."""
     stop = threading.Event()
     received: list[int] = []
 
@@ -1966,7 +2032,7 @@ def main(argv: list[str]) -> int:
 
     try:
         with stop_signals_handled(request_stop):
-            completed = run_step(options.directory.resolve(), options.jobs, command, stop)
+            completed = run_step(directory, jobs, command, stop)
     except (proc.ToolFailed, jobserver.JobserverError, OSError) as problem:
         check_report.write_line(f"loop heavy: {problem}", is_error=True)
         return ExitCode.TOOL_FAILED

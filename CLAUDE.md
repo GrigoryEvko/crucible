@@ -79,13 +79,16 @@ Tests and benches move onto the base after step 1. They do not stop step 2.
 ### Each day
 
 ```bash
-cmake --preset default                                   # configure the Debug build with ASan, in build/
-python3 utils/bin/loop heavy -j 64 -- cmake --build build     # build; give cmake no -j
-python3 utils/bin/loop test build -j 64                  # build, then run each test whose input changed
+python3 utils/bin/loop test build -j 64                  # configure, build, then run each test whose input changed
+python3 utils/bin/loop heavy -j 64 --on auto -- COMMAND  # run a command that builds, such as a guard write
+cmake --preset default                                   # configure the Debug build with ASan here, in build/
+python3 utils/bin/loop heavy -j 64 -- cmake --build build     # build here; give cmake no -j
 python3 utils/bin/loop heavy -j 64 -- ctest --test-dir build -R REGEX -j 64 --output-on-failure
 ```
 
-`loop heavy` and `loop test` take at most 64 slots of the shared slot pool of the host. Then many jobs can run at the same time.
+- `loop heavy` and `loop test` take at most 64 slots of the shared slot pool of the host. Then many jobs can run at the same time.
+- `loop test` and `--on auto` run on the least busy build host, on a copy of your tree with its uncommitted changes. The records and the changed files come back, but the programs stay there. `--on here` keeps a run here.
+- `loop history --kept` prints the last runs of each tree and each host. With `--rows`, it prints each measurement as JSON.
 
 ### Landing a change
 

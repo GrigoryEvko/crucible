@@ -1,6 +1,7 @@
-"""away — run a call of `loop test` on the least busy build host, with the result that it has here.
+"""away — run a call of `loop test` or of `loop heavy` on the least busy build host, with the result that it has here.
 
-usage: loop test BUILD_DIR [--on auto|here|HOST] ...  (assay.loop.affected)
+usage: loop test BUILD_DIR [--on auto|here|HOST] ...           (assay.loop.affected, the preset value is auto)
+       loop heavy [--on auto|here|HOST] ... -- COMMAND...      (assay.loop.heavy, the preset value is here)
 
 Hosts
     The file HOST_FILE of the work directory of the gate names the other build hosts, each one by its name for ssh, with
@@ -24,7 +25,8 @@ Choice
       * a call in a different heavy step, such as a step of a landing or a command of `loop heavy`
       * a call with --plan, and a call with a word for ctest that names a path, because its file must be here
       * a call for the main work tree, or for a tree that is no work tree of the repository.
-    With --no-build, a call goes to the host of the last call of the build directory, because its programs are there.
+    With --no-build, a call goes to the host of the last call of the build directory, because its programs are there.  A
+    command of `loop heavy` with no build in it, such as a ctest, goes there too.
 
 Tree
     The near host sends the text of each file of the tree: its mode and its digest.  The far host answers with the names
@@ -42,6 +44,11 @@ Build
     A build directory never goes over.  The far host configures its own one with the CMake cache of the near one, so an
     option that a person gave to CMake holds there too.  The first build of a tree on a host compiles each unit that the
     ccache of that host does not hold.
+
+Changes
+    A command can change files of the tree, as `loop derive --write` does.  Each such change comes back, and each new
+    and each removed file, so the tree here is as after a run here.  No build directory comes back.  When the same file
+    changed here during the run, the file here stays, and one line names it.
 
 Verdict
     Only a message with the exit of the command gives a verdict.  When the connection ends before it, when a step before
@@ -114,6 +121,8 @@ LOST_S = 60.0
 LOGINS = 4
 # The seconds between two looks at the lock of a far tree that a different call holds.
 TAKE_S = 2.0
+# The names of the changed files that a line shows.
+SHOWN = 12
 # The most compares of a tree that changes while it goes over, and the bytes of the files of one message.
 COMPARES = 6
 MESSAGE_BYTES = 32 << 20
@@ -493,6 +502,47 @@ def sent_environment() -> dict[str, str]:
 # ── The records ────────────────────────────────────────────────────
 
 
+def take_changes(line: Line, call: Call, files: away_far.Files, names: Mapping[str, str]) -> None:
+    """Take each change that the command made in the far tree into the near one (the changes).
+
+    `names` holds the text of each file at the start of the run.  A file that changed here since then stays.
+    """
+    line.send({"kind": "changes"})
+    now = files.names()
+    taken: list[str] = []
+    kept: list[str] = []
+    while True:
+        head, body = line.receive()
+        if head["kind"] == "changes":
+            break
+        name = str(head["name"])
+        if now.get(name) == head["text"]:
+            continue
+        if now.get(name) != names.get(name):
+            kept.append(name)
+            continue
+        path = os.path.join(call.tree, name)
+        if head["text"] == away_far.FOLDER:
+            away_far.make_folders(call.tree, [name])
+        else:
+            farm.store_file(path, int(head["mode"]), head["link"], memoryview(body), None)
+        taken.append(name)
+    gone = [str(name) for name in head["gone"] if str(name) in now]
+    changed = {name for name in gone if now[name] != names.get(name)}
+    away_far.remove_strange(call.tree, set(gone) - changed)
+    taken += sorted(set(gone) - changed)
+    kept += sorted(changed)
+    if taken:
+        more = f" and {len(taken) - SHOWN} more" if len(taken) > SHOWN else ""
+        check_report.write_line(
+            f"{call.title}: the command changed the tree, also here now: {' '.join(taken[:SHOWN])}{more}"
+        )
+    for name in kept:
+        check_report.write_line(
+            f"{call.title}: {name} changed on both hosts, and the file of this host stays.  Run the command again"
+        )
+
+
 def take_records(line: Line, call: Call, code: int) -> tuple[away_records.Records, list[Path]]:
     """Take the records of the run that ended into the build directories here, and add its lines to the loop histories.
 
@@ -608,19 +658,21 @@ def run_there(line: Line, call: Call, files: away_far.Files, given: str) -> int:
         )
     code = follow(line, call, far_tree, given, environment)
     try:
+        take_changes(line, call, files, names)
         records, kept = take_records(line, call, code)
         trees = [line.host.tree_of(call.repo, str(tree)) for tree in work_trees(call.tree)]
         gone = line.ask({"kind": "clean", "repo": line.host.repo, "trees": trees})["removed"]
     except (AwayError, OSError, ValueError) as problem:
         check_report.write_line(
-            f"{call.title}: the exit {code} stands, but not each record of the run is here: {problem}"
+            f"{call.title}: the exit {code} stands, but not each change and each record of the run is here: {problem}"
         )
         return code
     tests, steps = records.count(cost_record.TEST), records.count(*cost_record.BUILD_STEPS)
-    check_report.write_line(
-        f"{call.title}: this run was on {line.host.name}, with {state}.  The records of its {tests} tests and {steps} "
-        f"compiles and links are here, and its programs are not.  Give --on here for a build with its programs here."
-    )
+    text = f"{call.title}: this run was on {line.host.name}, with {state}"
+    if tests or steps:
+        text += f".  The records of its {tests} tests and {steps} compiles and links are here, and its programs are not"
+        text += ".  Give --on here for a build with its programs here"
+    check_report.write_line(f"{text}.")
     for path in kept:
         check_report.write_line(f"{call.title}: {path} keeps the measurements of this call")
     for tree in gone:
