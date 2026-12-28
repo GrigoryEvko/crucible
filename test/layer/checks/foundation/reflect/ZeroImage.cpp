@@ -58,6 +58,10 @@ struct NegativeZero {
 static_assert(!ZeroImage<NonzeroWord> && !ZeroImage<NonzeroState>);
 static_assert(!ZeroImage<NonzeroAtomic> && !ZeroImage<NegativeZero>);
 
+// The null value of a pointer to a data member has no zero byte.
+static_assert(!ZeroImage<::foundation::core::FixedArray<decltype(&Inner::count), 1>>);
+static_assert(ZeroImage<::foundation::core::FixedArray<decltype(Inner::count), 1>>);
+
 // A scalar is no record of the gate.
 static_assert(!ZeroImage<int> && !ZeroImage<std::uint64_t>);
 

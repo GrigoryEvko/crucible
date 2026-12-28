@@ -47,10 +47,12 @@ inline constexpr std::int8_t swiss_table_empty_control = std::int8_t{-128};
 
 // True when an object of zero bytes is a value of the slot: each bit pattern is a
 // value, or T{} is zero in each scalar part and each closed enumeration names zero.
+// A pointer to a member is no slot, because its null value can have other bytes.
 template <typename SlotPtr>
-concept ZeroBytesAreASlot = core::BitValid<SlotPtr>
-                         || ((std::is_scalar_v<SlotPtr> || ::foundation::reflect::ZeroImage<SlotPtr>)
-                             && core::detail::names_zero_throughout_at(^^SlotPtr));
+concept ZeroBytesAreASlot =
+    core::BitValid<SlotPtr>
+    || (((std::is_scalar_v<SlotPtr> && !std::is_member_pointer_v<SlotPtr>) || ::foundation::reflect::ZeroImage<SlotPtr>)
+        && core::detail::names_zero_throughout_at(^^SlotPtr));
 
 template <typename SlotPtr>
 concept SwissTableSlot = alignof(SlotPtr) <= swiss_table_group_width

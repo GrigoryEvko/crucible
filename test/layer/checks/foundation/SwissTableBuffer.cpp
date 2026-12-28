@@ -41,6 +41,10 @@ struct KindSlot {
 };
 static_assert(SwissTableSlot<bool> && SwissTableSlot<NamesZero> && SwissTableSlot<NamedSlot>);
 static_assert(!SwissTableSlot<StartsAtOne> && !SwissTableSlot<FullSlot> && !SwissTableSlot<KindSlot>);
+// The null value of a pointer to a data member has other bytes than zero.
+using MemberOfASlot = decltype(&NamedSlot::is_last);
+static_assert(!SwissTableSlot<MemberOfASlot> && !SwissTableSlot<core::FixedArray<MemberOfASlot, 1>>);
+static_assert(SwissTableSlot<core::FixedArray<NamedSlot, 1>>);
 static_assert(is_swiss_table_capacity(0) && is_swiss_table_capacity(16) && is_swiss_table_capacity(1024));
 static_assert(!is_swiss_table_capacity(8) && !is_swiss_table_capacity(24) && !is_swiss_table_capacity(1)
               && !is_swiss_table_capacity(swiss_table_max_capacity * 2));

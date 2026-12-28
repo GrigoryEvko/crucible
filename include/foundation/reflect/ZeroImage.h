@@ -8,9 +8,10 @@
 //                    at each depth: each base, each member, each element of
 //                    an array, also a private member and the word inside a
 //                    std::atomic.  A float or a double reads zero only as
-//                    +0.  A union, a reference member and a long double
-//                    fail, because a zero byte names no value of them on
-//                    each platform
+//                    +0.  A union, a reference member, a pointer to a member
+//                    and a long double fail, because a zero byte names no
+//                    value of them on each platform.  A null pointer to a data
+//                    member has no zero byte
 //
 // The walk value-initializes T in constant evaluation and reads each scalar
 // through a splice of the parts that record_parts_ of
@@ -36,7 +37,7 @@ template <class T>
         return __builtin_bit_cast(unsigned int, object) == 0U;
     } else if constexpr (std::is_same_v<T, double>) {
         return __builtin_bit_cast(unsigned long, object) == 0UL;
-    } else if constexpr (std::is_floating_point_v<T> || std::is_union_v<T>) {
+    } else if constexpr (std::is_floating_point_v<T> || std::is_union_v<T> || std::is_member_pointer_v<T>) {
         return false;
     } else if constexpr (std::is_scalar_v<T>) {
         return object == T{};
