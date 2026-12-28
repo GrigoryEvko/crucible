@@ -3,13 +3,14 @@
 //
 // Each set of 16 positions, one for each word of 16 bits, compares each verb
 // with a plain walk of the positions.  first_run of a count of zero gives no
-// value.  Sets of 130 positions, three words,
-// compare the same verbs on runs that cross a word, from a fixed walk of a
-// linear congruential sequence.
+// value.  Sets of 64 positions compare longest_run for each run of a whole word.
+// Sets of 130 positions, three words, compare the same verbs on runs that cross a
+// word, from a fixed walk of a linear congruential sequence.
 
 #include <foundation/core/BitSet.h>
 
 #include <foundation/Platform.h>
+#include <foundation/core/Array.h>
 #include <foundation/core/Convert.h>
 
 #include <cstddef>
@@ -76,6 +77,24 @@ template <std::size_t N, class Holds>
     return 0;
 }
 
+// Each run of a whole word, alone and among other keys.  The run of 64 keys shifts by no more than the
+// word has.  Complexity: 2,080 runs times 3 patterns times 64 positions.
+[[nodiscard]] int check_runs_of_a_whole_word() noexcept {
+    constexpr core::FixedArray<std::uint64_t, 3> kOthers{0U, 0x5555555555555555ULL, 0x9DB9D27F40B76E13ULL};
+    for (std::uint64_t const others : kOthers) {
+        for (std::size_t first = 0; first < 64; ++first) {
+            for (std::size_t length = 1; length <= 64 - first; ++length) {
+                std::uint64_t const word = others | ~std::uint64_t{0} >> (64 - length) << first;
+                auto const holds = [word](std::size_t position) noexcept { return ((word >> position) & 1U) != 0; };
+                auto const set = core::mint_bit_set_from_bits<64, core::Index<64>>(word)
+                                     .expect("each word of 64 bits is a set of 64 positions");
+                if (set.longest_run().raw() != plain_longest_run<64>(holds)) return 16;
+            }
+        }
+    }
+    return 0;
+}
+
 // Complexity: 64 sets of 130 positions times 130 counts times 130 positions.
 [[nodiscard]] int check_wide_sets() noexcept {
     std::uint64_t state = 0x2545F4914F6CDD1DULL;
@@ -125,5 +144,6 @@ template <std::size_t N, class Holds>
 
 int main() {
     if (int const rc = check_each_narrow_set(); rc != 0) return rc;
+    if (int const rc = check_runs_of_a_whole_word(); rc != 0) return rc;
     return check_wide_sets();
 }

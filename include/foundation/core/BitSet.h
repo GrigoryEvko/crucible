@@ -711,14 +711,26 @@ public:
     }
 
     // The length of the longest run of keys of the set, 0 to N.  Complexity:
-    // one step for each key of that length for one word, O(N) else.
+    // O(log n) for a longest run of n keys in one word, O(N) else.
     [[nodiscard]] constexpr ElementCount longest_run() const noexcept {
         std::size_t longest = 0;
         if constexpr (word_count_ == 1) {
-            std::uint64_t bits = words_.at(index<0>());
-            while (bits != 0) {
-                bits &= bits >> 1;
-                ++longest;
+            // starts holds the first key of each run of longest keys.  Two of these runs whose
+            // starts are at most that length apart are one run, so the starts of the longer runs
+            // come from starts alone.
+            std::uint64_t starts = words_.at(index<0>());
+            if (starts != 0) longest = 1;
+            while (starts != 0 && longest < 64) {
+                std::uint64_t const longer = starts & starts >> longest;
+                if (longer == 0) break;
+                starts = longer;
+                longest *= 2;
+            }
+            for (std::size_t more = longest / 2; more != 0; more /= 2) {
+                std::uint64_t const longer = starts & starts >> more;
+                if (longer == 0) continue;
+                starts = longer;
+                longest += more;
             }
         } else {
             std::size_t run = 0;
