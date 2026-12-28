@@ -4394,6 +4394,13 @@ foundation_neg_compile_test(neg_alloc_page_box_of_another_type
 foundation_neg_compile_test(neg_alloc_page_box_with_a_destructor
   "no matching function for call to .mint_page_box<.anonymous.::EndsWithAReport>"
   "required for the satisfaction of .PageObject<T>.")
+# An owner whose end runs no code for its object holds no linear value.
+foundation_neg_compile_test(neg_alloc_page_box_of_a_linear_value
+  "static assertion failed: PageBox: the release of the pages runs no code of the object, so a linear object would be lost"
+  "In instantiation of .static foundation::alloc::PageBox<T> foundation::alloc::detail::PageOwnerBuild::box")
+foundation_neg_compile_test(neg_core_immortal_of_a_linear_value
+  "static assertion failed: Immortal: the object never ends, so no code consumes a linear value that it holds"
+  "In instantiation of .foundation::core::Ref<.*> foundation::core::Immortal<T, Proof>::fill")
 # One window has one set of the commit words: a source takes its window by
 # move, it does not copy, and a window alone has no door that claims a chunk.
 foundation_neg_compile_test(neg_alloc_chunk_source_of_a_borrowed_window

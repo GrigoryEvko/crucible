@@ -123,6 +123,9 @@ public:
     // no value.  A slot that is not empty keeps its value and gives value
     // back (state).
     [[nodiscard]] Option<T> fill(proof_type const& /*proof*/, T&& value) noexcept {
+        static_assert(DroppablePayload<T>,
+                      "HandoffSlot: a full slot ends its value with no consume, so a linear value would be lost: give "
+                      "it to the other thread through a channel or a join");
         if (state_.load_acquire() != HandoffState::empty) return Option<T>::some(static_cast<T&&>(value));
         ::new(static_cast<void*>(storage_)) T(static_cast<T&&>(value));
         state_.store_release(HandoffState::full);

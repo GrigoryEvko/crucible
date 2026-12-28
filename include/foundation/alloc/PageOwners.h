@@ -349,11 +349,17 @@ struct PageOwnerBuild {
 
     template <class T, std::size_t N>
     [[nodiscard]] static PageArray<T, N> array(ResidentSpan&& span, T* first) noexcept {
+        static_assert(core::DroppablePayload<T>,
+                      "PageArray: the release of the pages runs no code of an element, so a linear element would be "
+                      "lost: hold it in a HeapArray");
         return PageArray<T, N>{static_cast<ResidentSpan&&>(span), first};
     }
 
     template <class T>
     [[nodiscard]] static PageBox<T> box(ResidentSpan&& span, T* object) noexcept {
+        static_assert(core::DroppablePayload<T>,
+                      "PageBox: the release of the pages runs no code of the object, so a linear object would be lost: "
+                      "hold it in a Box");
         return PageBox<T>{static_cast<ResidentSpan&&>(span), object};
     }
 };

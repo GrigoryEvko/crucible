@@ -8407,6 +8407,13 @@ fixy_neg_compile_test(neg_handle_once_call_holds_a_linear_value
 fixy_neg_compile_test(neg_handle_lazy_init_holds_a_linear_value
   "use of deleted function .void fixy::handle::Lazy<T, End>::get_or_init\\("
   "the body holds a linear value by value, and the door calls it with no consume")
+# A gate or a slot that ends its value with no consume holds no linear value.
+fixy_neg_compile_test(neg_handle_lazy_of_a_linear_value
+  "static assertion failed: Lazy: the gate lends its value and never gives it out, so a linear value would be lost"
+  "In instantiation of .*fixy::handle::Lazy<T, End>::get_or_init")
+fixy_neg_compile_test(neg_core_handoff_slot_of_a_linear_value
+  "static assertion failed: HandoffSlot: a full slot ends its value with no consume, so a linear value would be lost"
+  "In instantiation of .*foundation::core::HandoffSlot<T, Owner, Role>::fill")
 # A loser of Once::call and a load of AtomicSnapshot spin with no exit, so
 # each takes a context that owns Div.  The first fixture of each pair names
 # no context, which the old forms took.  The second gives the foreground
