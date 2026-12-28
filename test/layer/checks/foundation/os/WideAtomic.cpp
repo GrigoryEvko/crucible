@@ -2,6 +2,8 @@
 
 #include <foundation/os/WideAtomic.h>
 
+#include <foundation/core/Region.h>
+
 #include <cstdint>
 #include <type_traits>
 
@@ -52,5 +54,24 @@ static_assert(!std::is_copy_constructible_v<WideAtomic<Generation>>
 // Two threads read and write one cell of each form (foundation/Transfer.h).
 static_assert(::foundation::transfer::Synchronized<WideAtomicByLock<Generation>>
               && ::foundation::transfer::Synchronized<WideAtomic<Generation>>);
+
+// The head of a lock-free stack: the address of a node, which is a borrow, and a tag.  The
+// node holds a View, so a body that captures the cell reaches a place that can keep a
+// borrow.  The compiler builds each step of the lock form for it.  So a wait of the cell
+// that captures more than the lock word stops this unit.
+struct StackNode {
+    ::foundation::core::View<int const> values{};
+};
+template <class Node>
+struct[[= ::foundation::transfer::refers{}]][[= ::foundation::transfer::refers_by_number{}]] StackHead {
+    std::uint64_t first = 0;
+    std::uint64_t tag = 0;
+};
+[[maybe_unused]] static StackHead<StackNode> swap_head(WideAtomicByLock<StackHead<StackNode>>& cell,
+                                                       StackHead<StackNode> next) noexcept {
+    StackHead<StackNode> const seen = cell.load_acquire();
+    cell.store_release(next);
+    return seen;
+}
 
 }  // namespace foundation::os::detail::wide_atomic_checks

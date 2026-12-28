@@ -60,7 +60,7 @@ concept SpinsThenParksLent = requires(WaitBudget budget, int lent, Predicate tes
     WaitEngine::spin_then_park_lent(budget, lent, test, park);
 };
 template <class Predicate>
-concept BacksOff =
+inline constexpr bool backs_off_v =
     requires(BackOffTurns backoff, Predicate test) { WaitEngine::back_off_until(SpinSite::once_wait, backoff, test); };
 template <class TryClaim, class IsFree>
 concept Claims = requires(TryClaim try_claim, IsFree is_free) {
@@ -73,7 +73,7 @@ static_assert(SpinsThenParks<Test<int>, Park<int>> && !SpinsThenParks<Test<View>
               && !SpinsThenParks<Test<int>, Park<View>>);
 static_assert(SpinsThenParksLent<Test<int>, Park<int>> && !SpinsThenParksLent<Test<View>, Park<int>>
               && !SpinsThenParksLent<Test<int>, Park<View>>);
-static_assert(BacksOff<Test<int>> && !BacksOff<Test<View>>);
+static_assert(backs_off_v<Test<int>> && !backs_off_v<Test<View>>);
 static_assert(Claims<Test<int>, Test<int>> && !Claims<Test<View>, Test<int>> && !Claims<Test<int>, Test<View>>);
 static_assert(WaitsUnasked<Test<View>, Park<View>>);
 

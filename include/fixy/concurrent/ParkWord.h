@@ -306,16 +306,16 @@ public:
     template <class Ctx, class HasWork, class... Parts>
         requires(!::foundation::core::StoresNoBorrowOutside<HasWork>)
     void park_unless(Ctx const&, ::foundation::os::WakeWord const&, HasWork&&,
-                     Parts&...) const = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+                     Parts&...) const = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
     template <class Ctx, class HasWork, class... Parts>
         requires(!::foundation::core::StoresNoBorrowOutside<HasWork>)
     void park_unless_until(Ctx const&, ::foundation::os::WakeWord const&, ::fixy::futex::Deadline, HasWork&&,
-                           Parts&...) const = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+                           Parts&...) const = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
     template <class Ctx, class HasWork, class... Parts>
         requires(!::foundation::core::StoresNoBorrowOutside<HasWork>)
     void park_at(Ctx const&, ::foundation::os::WakeWord const&, ::foundation::os::WakePosition,
                  ::foundation::core::Option<::fixy::futex::Deadline>, HasWork&&,
-                 Parts&...) const = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+                 Parts&...) const = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
 
     // The kind of the fence of the parker.
     [[nodiscard]] FenceKind fence_kind() const noexcept { return fence_.kind(); }
@@ -384,15 +384,15 @@ public:
     // WordParker.
     template <class Ctx, class HasWork, class... Parts>
         requires(!::foundation::core::StoresNoBorrowOutside<HasWork>)
-    void park_unless(Ctx const&, HasWork&&, Parts&...) const = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+    void park_unless(Ctx const&, HasWork&&, Parts&...) const = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
     template <class Ctx, class HasWork, class... Parts>
         requires(!::foundation::core::StoresNoBorrowOutside<HasWork>)
     void park_unless_until(Ctx const&, ::fixy::futex::Deadline, HasWork&&,
-                           Parts&...) const = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+                           Parts&...) const = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
     template <class Ctx, class HasWork, class... Parts>
         requires(!::foundation::core::StoresNoBorrowOutside<HasWork>)
     void park_at(Ctx const&, ::foundation::os::WakePosition, ::foundation::core::Option<::fixy::futex::Deadline>,
-                 HasWork&&, Parts&...) const = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+                 HasWork&&, Parts&...) const = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
 
     // The futex wakes that the word issued, for a test.
     [[nodiscard]] std::uint32_t count_wakes() const noexcept { return word_.count_wakes(); }

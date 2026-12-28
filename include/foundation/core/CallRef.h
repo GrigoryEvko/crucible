@@ -41,6 +41,23 @@
 //     CallRef, and a call through it then reads an object that ended.  The
 //     holder keeps the callable alive while a CallRef of it can run.
 //
+// Door of the base
+//     A callable can put a View of its own array into an object that it captures,
+//     and it can keep an argument.  The type of a CallRef shows neither.  So a
+//     frame door, a wait and a step of a session refuse a CallRef as their body,
+//     and they refuse a body that captures one (calls_erased of
+//     foundation/core/TypeParts.h, which the store check of
+//     foundation/core/CaptureStore.h reads).  A caller has these ways:
+//       - It gives the door the callable itself.  A function that takes a body for
+//         a door is a template of the body, and it takes no CallRef.
+//       - The body calls no CallRef.  It gives a value out, and the caller calls
+//         the CallRef after the door returned.
+//     A CallRef stays right where no door of the base calls it: as a parameter of
+//     a function in a source file, or as a member that its holder calls.  So an
+//     object can bind its own member function to itself, as a Vigil does with the
+//     callback of its background thread.  The holder calls it outside each door,
+//     or in a body of a ProofCell, whose gate does not count a CallRef.
+//
 // Scope brand
 //     A CallRef erases the type of its callable, so its own type names no
 //     brand of the callable.  The rule brand-escape reads the brands in the
@@ -73,6 +90,7 @@
 #include <foundation/Transfer.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/ScopeMint.h>
+#include <foundation/core/TypeParts.h>
 
 #include <cstddef>
 #include <meta>
@@ -212,7 +230,7 @@ template <class Signature>
 class CallRef;
 
 template <class R, class... Args>
-class [[nodiscard]] CallRef<R(Args...) noexcept> final {
+class [[nodiscard]][[= calls_erased{}]] CallRef<R(Args...) noexcept> final {
 public:
     // The callable that a name holds, which holds no scope brand.  The address
     // of the callable is the address of the reference.

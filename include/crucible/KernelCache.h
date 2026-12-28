@@ -448,8 +448,8 @@ private:
     }
 
     // Outlined so that the hot lookup body stays compact.
-    // The kernel of a claimed slot, or no value when kClaimedSpinBudget
-    // passes first.
+    // The kernel of a claimed slot, or no value when the slot still holds none
+    // after kClaimedSpinBudget.
     [[gnu::cold, gnu::noinline]]
     static FoundKernel await_claimed_(::foundation::effects::cap::Nondet nondet,
                                       const KernelCacheSlot& entry) noexcept {

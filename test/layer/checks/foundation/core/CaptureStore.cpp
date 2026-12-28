@@ -456,6 +456,29 @@ struct CapturesUnmarkedHandleOfTheBase {
 static_assert(!is_refused<CapturesEpoch>() && !is_refused<CapturesMarkedHandleOfTheBase>());
 static_assert(is_refused<CapturesUnmarkedHandleOfTheBase>());
 
+// A CallRef hides the captures of its callable (calls_erased{}), so the walk reads it as
+// a borrow slot, whatever its signature: in a capture by const reference, in a member of
+// a captured object, and as the body itself, which the caller names or gives as an
+// rvalue.
+template <class Signature>
+struct CapturesCallRef {
+    CallRef<Signature> const& call;
+};
+struct HoldsACallRef {
+    CallRef<void() noexcept> call;
+};
+struct CapturesHolderOfACallRef {
+    HoldsACallRef const& holder;
+};
+static_assert(is_refused<CapturesCallRef<void(View<int const>) noexcept>>());
+static_assert(is_refused<CapturesCallRef<void(int) noexcept>>());
+static_assert(is_refused<CapturesCallRef<bool() noexcept>>());
+static_assert(is_refused<CapturesHolderOfACallRef>());
+static_assert(!StoresNoBorrowOutside<CallRef<bool() noexcept>>);
+static_assert(!StoresNoBorrowOutside<CallRef<bool() noexcept>&>);
+static_assert(!StoresNoBorrowOutside<CallRef<bool() noexcept> const&>);
+static_assert(!LentElement<CallRef<bool() noexcept> const> && !LentArgument<CallRef<bool() noexcept> const&>);
+
 // The pointer of a StaticText names static storage (refers_static{} of
 // foundation/Transfer.h), so a capture by reference of an Option of a
 // StaticText passes.  The mark covers only the pointer members of the

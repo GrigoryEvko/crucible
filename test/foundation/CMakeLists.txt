@@ -1484,10 +1484,10 @@ foundation_neg_compile_test(neg_os_wait_engine_argument_keeps_a_view
 # (StoresNoBorrowOutside of foundation/core/CaptureStore.h).
 foundation_neg_compile_test(neg_os_wait_engine_predicate_stores_a_view_in_a_capture
   "use of deleted function .static void foundation::os::WaitEngine::spin_then_park\\("
-  "a body of a frame door stores no borrow outside the frame")
+  "a body of a wait keeps no borrow of its own local past the call")
 foundation_neg_compile_test(neg_os_wait_engine_back_off_stores_a_view_in_a_capture
   "use of deleted function .static void foundation::os::WaitEngine::back_off_until\\("
-  "a body of a frame door stores no borrow outside the frame")
+  "a body of a wait keeps no borrow of its own local past the call")
 # The body owns an rvalue argument that can keep a borrow.  So the argument moves with no
 # throw, and the result of the body borrows no part of it (BorrowsNoRvalueArgument of
 # foundation/core/Choice.h).  test_moved_argument of test/fixy gives such an argument to
@@ -6250,7 +6250,7 @@ foundation_neg_compile_test(neg_core_box_read_nested_closure
   "a body of the read frame of a Box reaches a writer of a Box of the type of the frame")
 foundation_neg_compile_test(neg_core_box_read_erased_closure
   "neg_core_box_read_erased_closure\\.cpp:18:[0-9]+: error: use of deleted function .void foundation::core::with_view\\(const Box<T, Place>&, Body&&\\)"
-  "a body of the read frame of a Box reaches a writer of a Box of the type of the frame, or an erased object")
+  "A CallRef hides the captures of its callable, so give the door the callable itself")
 foundation_neg_compile_test(neg_core_box_read_argument_box
   "neg_core_box_read_argument_box\\.cpp:16:[0-9]+: error: use of deleted function .void foundation::core::with_view\\(const Box<T, Place>&, Body&&, Args&& \\.\\.\\.\\)"
   "a body of the read frame of a Box reaches a writer of a Box of the type of the frame")
@@ -9928,10 +9928,10 @@ foundation_neg_compile_test(neg_core_keyed_door_takes_no_key
 # into storage that the holder gave back.
 foundation_neg_compile_test(neg_core_keyed_body_reaches_call_ref
   "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_masked\\(uint64_t, Body&&\\) &"
-  "a body of a door of a keyed holder reaches an erased object")
+  "A CallRef hides the captures of its callable, so give the door the callable itself")
 foundation_neg_compile_test(neg_core_keyed_body_reaches_call_ref_parameter
   "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_masked\\(uint64_t, Body&&\\) &"
-  "a body of a door of a keyed holder reaches an erased object")
+  "A CallRef hides the captures of its callable, so give the door the callable itself")
 foundation_neg_compile_test(neg_core_keyed_arm_reaches_erased_address
   "use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_element\\(std::size_t, OnSome&&, OnNone&&\\) &"
   "a body of a door of a keyed holder reaches an erased object")

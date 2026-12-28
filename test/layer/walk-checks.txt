@@ -111,6 +111,7 @@ fixy/concurrent/HugePageBroker.cpp | 0.8 | ::foundation::effects::cap, ::foundat
 fixy/concurrent/LaneRing.cpp | 2.3 | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/MergeChannel.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/MergeRing.cpp | 3.0 | ::foundation::transfer::door_probe_contexts, unknown
+fixy/concurrent/ParkWord.cpp | unmeasured | ::foundation::effects::cap
 fixy/concurrent/ParkedChannel.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/PayloadRow.cpp | 1.9 | ::foundation::effects::cap
 fixy/concurrent/PermissionedChannel.cpp | 14.7 | ::foundation::transfer::door_probe_contexts, unknown

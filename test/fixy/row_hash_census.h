@@ -1362,6 +1362,8 @@ inline constexpr StatedZero kZeros[] = {
      "nothing"},
     {^^::foundation::core::stated_address,
      "the mark of a class whose void* is an address that no reader follows: an empty tag that holds nothing"},
+    {^^::foundation::core::calls_erased,
+     "the mark of a class that calls a callable whose type it hides: an empty tag that holds nothing"},
     {^^::foundation::core::family_base,
      "the mark of the base class of a class family: an empty tag that holds nothing"},
     {^^::foundation::core::ClassFamily,

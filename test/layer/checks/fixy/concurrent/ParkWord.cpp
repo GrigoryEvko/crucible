@@ -1,84 +1,211 @@
 // The compile-time checks of the waits of fixy/concurrent/EventCount.h, of
-// fixy/os/SpinBudget.h and of fixy/concurrent/ParkWord.h.
+// fixy/os/SpinBudget.h, of fixy/concurrent/PairLatch.h and of
+// fixy/concurrent/ParkWord.h: the bodies that each one refuses, and the correct
+// bodies that each one takes.
 
 #include <fixy/concurrent/ParkWord.h>
 
 #include <fixy/Ctx.h>
 #include <fixy/concurrent/EventCount.h>
+#include <fixy/concurrent/PairLatch.h>
 #include <fixy/os/SpinBudget.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Atomic.h>
+#include <foundation/core/CallRef.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
+#include <foundation/os/WaitEngine.h>
+
+#include <utility>
 
 namespace fixy::concurrent::detail::wait_capture_checks {
 
-// Each form of a wait asks StoresNoBorrowOutside of its condition.  A condition
-// that captures by reference an Option of a View can keep a View past the wait,
-// so each form refuses it.  The same condition with an Option of a number passes.
-// A condition takes no object, or the object that the wait lends.
-template <class Kept>
-struct Condition {
-    ::foundation::core::Option<Kept>& kept;
-    bool operator()(auto&... /*lent*/) const noexcept { return true; }
-};
-using KeepsAView = Condition<::foundation::core::View<int const>>;
-using KeepsANumber = Condition<int>;
-
+namespace core = ::foundation::core;
 using Ctx = ::fixy::BgLoadCtx;
 using Policy = SpinThenPark<1000>;
 using Nondet = ::foundation::effects::cap::Nondet;
 using ::fixy::futex::Deadline;
 using ::fixy::time::SpinDeadline;
+using ::foundation::os::WaitBudget;
+using ::foundation::os::WaitEngine;
 using ::foundation::os::WakePosition;
 using ::foundation::os::WakeWord;
 
+// Each form of a wait.  Body is a type that a door deduces: a plain type for an rvalue,
+// and an lvalue reference for a body that the caller names.
 template <class Body>
-concept Waits = requires(Ctx ctx, EventCount events, Body body) { wait_for<Policy>(ctx, events, body); };
+inline constexpr bool waits_v =
+    requires(Ctx ctx, EventCount events, Body&& body) { wait_for<Policy>(ctx, events, static_cast<Body&&>(body)); };
 template <class Body>
-concept WaitsWithAnObject =
-    requires(Ctx ctx, EventCount events, Body body, int lent) { wait_for<Policy>(ctx, events, lent, body); };
-template <class Body>
-concept WaitsToADeadline =
-    requires(Ctx ctx, EventCount events, Body body, Deadline end) { wait_for<Policy>(ctx, events, body, end); };
-template <class Body>
-concept WaitsInAGroup = requires(Ctx ctx, GroupEventCount events, Body body) { wait_for<Policy>(ctx, events, body); };
-template <class Body>
-concept Spins = requires(Nondet nondet, SpinDeadline end, Body body) { ::fixy::time::spin_until(nondet, end, body); };
-template <class Body>
-concept SpinsWithAnObject = requires(Nondet nondet, SpinDeadline end, Body body, int lent) {
-    ::fixy::time::spin_until(nondet, end, body, lent);
+inline constexpr bool waits_with_an_object_v = requires(Ctx ctx, EventCount events, Body&& body, int lent) {
+    wait_for<Policy>(ctx, events, lent, static_cast<Body&&>(body));
 };
-static_assert(Waits<KeepsANumber> && !Waits<KeepsAView>);
-static_assert(WaitsWithAnObject<KeepsANumber> && !WaitsWithAnObject<KeepsAView>);
-static_assert(WaitsToADeadline<KeepsANumber> && !WaitsToADeadline<KeepsAView>);
-static_assert(WaitsInAGroup<KeepsANumber> && !WaitsInAGroup<KeepsAView>);
-static_assert(Spins<KeepsANumber> && !Spins<KeepsAView>);
-static_assert(SpinsWithAnObject<KeepsANumber> && !SpinsWithAnObject<KeepsAView>);
+template <class Body>
+inline constexpr bool waits_to_a_deadline_v = requires(Ctx ctx, EventCount events, Body&& body, Deadline end) {
+    wait_for<Policy>(ctx, events, static_cast<Body&&>(body), end);
+};
+template <class Body>
+inline constexpr bool waits_in_a_group_v = requires(Ctx ctx, GroupEventCount events, Body&& body) {
+    wait_for<Policy>(ctx, events, static_cast<Body&&>(body));
+};
+template <class Body>
+inline constexpr bool spins_v = requires(Nondet nondet, SpinDeadline end, Body&& body) {
+    ::fixy::time::spin_until(nondet, end, static_cast<Body&&>(body));
+};
+template <class Body>
+inline constexpr bool spins_with_an_object_v = requires(Nondet nondet, SpinDeadline end, Body&& body, int lent) {
+    ::fixy::time::spin_until(nondet, end, static_cast<Body&&>(body), lent);
+};
+template <class Body>
+inline constexpr bool polls_v =
+    requires(Ctx ctx, PairLatch latch, Body&& body) { latch.template wait<Policy>(ctx, static_cast<Body&&>(body)); };
 
 // The three parks of a word, and of the parker of a word of another owner.
 template <class Body>
-concept Parks = requires(Ctx ctx, ParkWord const& word, Body body) { word.park_unless(ctx, body); };
+inline constexpr bool parks_v =
+    requires(Ctx ctx, ParkWord const& word, Body&& body) { word.park_unless(ctx, static_cast<Body&&>(body)); };
 template <class Body>
-concept ParksToADeadline =
-    requires(Ctx ctx, ParkWord const& word, Deadline end, Body body) { word.park_unless_until(ctx, end, body); };
-template <class Body>
-concept ParksAtAPosition = requires(Ctx ctx, ParkWord const& word, Body body) {
-    word.park_at(ctx, WakePosition{0}, ::foundation::core::none, body);
+inline constexpr bool parks_to_a_deadline_v = requires(Ctx ctx, ParkWord const& word, Deadline end, Body&& body) {
+    word.park_unless_until(ctx, end, static_cast<Body&&>(body));
 };
 template <class Body>
-concept ParkerParks = requires(Ctx ctx, WordParker const& parker, WakeWord const& word, Body body) {
-    parker.park_unless(ctx, word, body);
+inline constexpr bool parks_at_a_position_v = requires(Ctx ctx, ParkWord const& word, Body&& body) {
+    word.park_at(ctx, WakePosition{0}, core::none, static_cast<Body&&>(body));
 };
 template <class Body>
-concept ParkerParksToADeadline = requires(Ctx ctx, WordParker const& parker, WakeWord const& word, Deadline end,
-                                          Body body) { parker.park_unless_until(ctx, word, end, body); };
-template <class Body>
-concept ParkerParksAtAPosition = requires(Ctx ctx, WordParker const& parker, WakeWord const& word, Body body) {
-    parker.park_at(ctx, word, WakePosition{0}, ::foundation::core::none, body);
+inline constexpr bool parker_parks_v = requires(Ctx ctx, WordParker const& parker, WakeWord const& word, Body&& body) {
+    parker.park_unless(ctx, word, static_cast<Body&&>(body));
 };
-static_assert(Parks<KeepsANumber> && !Parks<KeepsAView>);
-static_assert(ParksToADeadline<KeepsANumber> && !ParksToADeadline<KeepsAView>);
-static_assert(ParksAtAPosition<KeepsANumber> && !ParksAtAPosition<KeepsAView>);
-static_assert(ParkerParks<KeepsANumber> && !ParkerParks<KeepsAView>);
-static_assert(ParkerParksToADeadline<KeepsANumber> && !ParkerParksToADeadline<KeepsAView>);
-static_assert(ParkerParksAtAPosition<KeepsANumber> && !ParkerParksAtAPosition<KeepsAView>);
+template <class Body>
+inline constexpr bool parker_parks_to_a_deadline_v =
+    requires(Ctx ctx, WordParker const& parker, WakeWord const& word, Deadline end, Body&& body) {
+        parker.park_unless_until(ctx, word, end, static_cast<Body&&>(body));
+    };
+template <class Body>
+inline constexpr bool parker_parks_at_a_position_v =
+    requires(Ctx ctx, WordParker const& parker, WakeWord const& word, Body&& body) {
+        parker.park_at(ctx, word, WakePosition{0}, core::none, static_cast<Body&&>(body));
+    };
+
+// A condition that captures by reference an Option of a View can keep a View past the
+// wait, so each form refuses it.  The same condition with an Option of a number passes.
+// A condition takes no object, or the object that the wait lends.
+template <class Kept>
+struct Condition {
+    core::Option<Kept>& kept;
+    bool operator()(auto&... /*lent*/) const noexcept { return true; }
+};
+using KeepsAView = Condition<core::View<int const>>;
+using KeepsANumber = Condition<int>;
+static_assert(waits_v<KeepsANumber> && !waits_v<KeepsAView>);
+static_assert(waits_with_an_object_v<KeepsANumber> && !waits_with_an_object_v<KeepsAView>);
+static_assert(waits_to_a_deadline_v<KeepsANumber> && !waits_to_a_deadline_v<KeepsAView>);
+static_assert(waits_in_a_group_v<KeepsANumber> && !waits_in_a_group_v<KeepsAView>);
+static_assert(spins_v<KeepsANumber> && !spins_v<KeepsAView>);
+static_assert(spins_with_an_object_v<KeepsANumber> && !spins_with_an_object_v<KeepsAView>);
+static_assert(polls_v<KeepsANumber> && !polls_v<KeepsAView>);
+static_assert(parks_v<KeepsANumber> && !parks_v<KeepsAView>);
+static_assert(parks_to_a_deadline_v<KeepsANumber> && !parks_to_a_deadline_v<KeepsAView>);
+static_assert(parks_at_a_position_v<KeepsANumber> && !parks_at_a_position_v<KeepsAView>);
+static_assert(parker_parks_v<KeepsANumber> && !parker_parks_v<KeepsAView>);
+static_assert(parker_parks_to_a_deadline_v<KeepsANumber> && !parker_parks_to_a_deadline_v<KeepsAView>);
+static_assert(parker_parks_at_a_position_v<KeepsANumber> && !parker_parks_at_a_position_v<KeepsAView>);
+
+// An rvalue that holds a View by value and writes it in its call keeps the View for its
+// next call.  So each form that calls its body many times refuses it, and a park, which
+// calls its check one time, takes it.
+[[maybe_unused]] inline auto keeps_a_view_of_its_own() noexcept {
+    return [kept = core::View<int const>{}](auto&... /*lent*/) mutable noexcept {
+        kept = core::View<int const>{};
+        return kept.size() == 0;
+    };
+}
+using KeepsItsOwnView = decltype(keeps_a_view_of_its_own());
+static_assert(!waits_v<KeepsItsOwnView> && !waits_with_an_object_v<KeepsItsOwnView>
+              && !waits_to_a_deadline_v<KeepsItsOwnView> && !waits_in_a_group_v<KeepsItsOwnView>
+              && !spins_v<KeepsItsOwnView> && !spins_with_an_object_v<KeepsItsOwnView> && !polls_v<KeepsItsOwnView>);
+static_assert(parks_v<KeepsItsOwnView> && !parks_v<KeepsItsOwnView&>);
+
+// The correct bodies of usual shapes: each wait, the wait engine and a park take them as an
+// rvalue and as a named body.
+template <class Kept>
+[[maybe_unused]] auto capture_by_reference(Kept& kept) noexcept {
+    return [&kept]() noexcept { return sizeof(kept) != 0; };
+}
+template <class Kept>
+[[maybe_unused]] auto capture_by_value(Kept kept) noexcept {
+    return [kept]() noexcept { return sizeof(kept) != 0; };
+}
+[[maybe_unused]] inline auto count_its_calls() noexcept {
+    return [turn = 0]() mutable noexcept { return ++turn == 3; };
+}
+struct WordBrand final {};
+using WordRef = core::Ref<core::Atomic<int>, WordBrand>;
+struct OwnerWithARef {
+    core::Atomic<int> word{0};
+    WordRef other;
+    [[nodiscard]] auto read_as_const() const noexcept {
+        return [this]() noexcept { return word.load_acquire() == 1; };
+    }
+};
+struct HoldsAView {
+    core::View<int const> seen;
+    bool operator()() const noexcept { return seen.size() == 0; }
+};
+template <class Body>
+inline constexpr bool spins_in_the_engine_v =
+    requires(WaitBudget budget, Body& body, ::foundation::os::ParkOutcome (*&park)() noexcept) {
+        WaitEngine::spin_then_park(budget, body, park);
+    };
+template <class Body>
+inline constexpr bool is_taken_by_name_v =
+    waits_v<Body&> && spins_v<Body&> && polls_v<Body&> && parks_v<Body&> && spins_in_the_engine_v<Body>;
+template <class Body>
+inline constexpr bool is_taken_v =
+    waits_v<Body> && spins_v<Body> && polls_v<Body> && parks_v<Body> && is_taken_by_name_v<Body>;
+template <class Kept>
+using ByReference = decltype(capture_by_reference(std::declval<Kept&>()));
+template <class Kept>
+using ByValue = decltype(capture_by_value(std::declval<Kept>()));
+static_assert(is_taken_v<ByReference<core::Atomic<int>>> && is_taken_v<ByReference<int>>);
+static_assert(is_taken_v<ByReference<core::Option<core::Box<int>>>>
+              && is_taken_v<ByReference<core::FixedList<int, 8>>>);
+static_assert(is_taken_v<ByReference<core::View<int const> const>> && is_taken_v<ByValue<core::View<int const>>>);
+static_assert(is_taken_v<ByReference<WordRef const>> && is_taken_v<ByValue<WordRef>>);
+static_assert(is_taken_v<decltype(count_its_calls())>);
+static_assert(is_taken_v<decltype(std::declval<OwnerWithARef const&>().read_as_const())>);
+// The gate cannot see which call of a class writes its members, so a functor with a View
+// goes in as a const object.
+static_assert(is_taken_by_name_v<HoldsAView const> && !waits_v<HoldsAView>);
+
+// A CallRef hides the captures of its callable, so no wait takes one: as an rvalue, as a
+// named body, as a const one, or in a capture.
+using Erased = core::CallRef<bool() noexcept>;
+template <class Body>
+inline constexpr bool is_taken_somewhere_v =
+    waits_v<Body> || waits_to_a_deadline_v<Body> || waits_in_a_group_v<Body> || spins_v<Body> || polls_v<Body>
+    || parks_v<Body> || parks_to_a_deadline_v<Body> || parks_at_a_position_v<Body>;
+static_assert(!is_taken_somewhere_v<Erased> && !is_taken_somewhere_v<Erased&> && !is_taken_somewhere_v<Erased const&>);
+static_assert(!is_taken_somewhere_v<ByReference<Erased const>>);
+static_assert(!spins_in_the_engine_v<Erased> && !spins_in_the_engine_v<Erased const>);
+
+// A wait can wrap its body in a closure of its own and give that one to a second wait.  A
+// question about that closure would refuse a correct body, and no check above reads the
+// inside of a wait.  So the compiler builds each wait here, with a body that holds a View
+// by value.
+[[maybe_unused]] static void wait_with_a_view(Ctx const& ctx, Nondet nondet, EventCount& events, GroupEventCount& group,
+                                              PairLatch& latch, ParkWord const& word, Deadline const& end,
+                                              SpinDeadline const& spin_end, core::View<int const> seen) noexcept {
+    auto const is_empty = [seen](auto&... /*lent*/) noexcept { return seen.size() == 0; };
+    int lent = 0;
+    wait_for<Policy>(ctx, events, is_empty);
+    wait_for<Policy>(ctx, events, lent, is_empty);
+    static_cast<void>(wait_for<Policy>(ctx, events, is_empty, end));
+    wait_for<Policy>(ctx, group, is_empty);
+    static_cast<void>(::fixy::time::spin_until(nondet, spin_end, is_empty));
+    latch.wait<Policy>(ctx, is_empty);
+    static_cast<void>(word.park_unless(ctx, is_empty));
+}
 
 }  // namespace fixy::concurrent::detail::wait_capture_checks

@@ -1,8 +1,9 @@
 // Negative-compile test.  This file must fail to compile.
 //
-// The body of a batch receive holds a CallRef, which erases its callable.  So no gate
-// sees that the call pops from the channel of the receive (the erased object of
-// foundation/core/Frame.h and the pop inside a visit of fixy/concurrent/SpscRing.h).
+// The body of a batch receive holds an ErasedAddress, which hides the type of its
+// object.  So no gate sees that a thunk can pop from the channel of the receive through
+// it (the erased object of foundation/core/Frame.h and the pop inside a visit of
+// fixy/concurrent/SpscRing.h).
 //
 // Expected diagnostic: the handle refuses the body by the gate of the erased objects.
 
@@ -22,11 +23,11 @@ struct WireBrand final {};
 struct FrameBrand final {};
 
 using Wire = cc::PermissionedChannel<cc::ChannelForm::wire, std::uint64_t, 8, WireTag, WireBrand>;
-using Pop = ::foundation::core::CallRef<void() noexcept>;
+using Hidden = ::foundation::core::ErasedAddress;
 
-[[maybe_unused]] void pop_in_the_body(Wire::consumer_handle<FrameBrand>& consumer, Pop const& pop) noexcept {
+[[maybe_unused]] void pop_in_the_body(Wire::consumer_handle<FrameBrand>& consumer, Hidden const& hidden) noexcept {
     static_cast<void>(consumer.try_receive_batch(
-        [&pop](::foundation::core::View<std::uint64_t const> /*items*/) noexcept { pop(); }));
+        [&hidden](::foundation::core::View<std::uint64_t const> /*items*/) noexcept { static_cast<void>(hidden); }));
 }
 
 }  // namespace

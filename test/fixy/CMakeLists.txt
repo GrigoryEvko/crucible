@@ -2723,19 +2723,28 @@ fixy_neg_compile_test(neg_spin_until_argument_keeps_a_view
   "the expression .\\(LentArgument<Lent&> && \\.\\.\\.\\) \\[with Lent = \\{<unnamed>::Holder\\}\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_wait_for_argument_keeps_a_view
   "use of deleted function .void fixy::concurrent::wait_for\\(const Ctx&, EventCount&, Lent&, Condition&&\\)"
-  "a body of a frame door stores no borrow outside the frame.*same holds for an argument that the door forwards")
-# No capture of the condition of a wait, of the predicate of a spin and of the
-# check of a park keeps a borrow of a local of that body (StoresNoBorrowOutside
-# of foundation/core/CaptureStore.h).
+  "a body of a wait keeps no borrow of its own local past the call.*same holds for an object that the wait lends")
+# No capture of the condition of a wait, of the predicate of a spin, of the poll
+# of a latch and of the check of a park keeps a borrow of a local of that body
+# (StoresNoBorrowOutside of foundation/core/CaptureStore.h).
 fixy_neg_compile_test(neg_wait_for_condition_stores_a_view_in_a_capture
   "use of deleted function .void fixy::concurrent::wait_for\\(const Ctx&, EventCount&, Condition&&\\)"
-  "a body of a frame door stores no borrow outside the frame")
+  "a body of a wait keeps no borrow of its own local past the call")
+fixy_neg_compile_test(neg_wait_for_condition_keeps_a_view_for_its_next_call
+  "use of deleted function .void fixy::concurrent::wait_for\\(const Ctx&, EventCount&, Condition&&\\)"
+  "a body of a wait keeps no borrow of its own local past the call")
 fixy_neg_compile_test(neg_spin_until_predicate_stores_a_view_in_a_capture
   "use of deleted function .void fixy::time::spin_until\\("
-  "a body of a frame door stores no borrow outside the frame")
+  "a body of a wait keeps no borrow of its own local past the call")
+fixy_neg_compile_test(neg_pair_latch_poll_stores_a_view_in_a_capture
+  "use of deleted function .void fixy::concurrent::PairLatch::wait\\(const Ctx&, Poll&&\\)"
+  "a body of a wait keeps no borrow of its own local past the call")
 fixy_neg_compile_test(neg_park_check_stores_a_view_in_a_capture
   "use of deleted function .void fixy::concurrent::ParkWord::park_unless\\("
-  "a body of a frame door stores no borrow outside the frame")
+  "a body of a wait keeps no borrow of its own local past the call")
+fixy_neg_compile_test(neg_wait_for_condition_gives_a_view_to_a_call_ref
+  "use of deleted function .void fixy::concurrent::wait_for\\(const Ctx&, EventCount&, Condition&&\\)"
+  "A CallRef hides the captures of its callable, so give the wait the callable itself, and capture no CallRef")
 fixy_neg_compile_test(neg_cyclic_buffer_capacity_not_a_power_of_two
   "template constraint failure for .template<class T, long unsigned int N, class HolderBrand> +requires \\(IsBrand<HolderBrand>\\) && \\(N > 0"
   "== 0 && \\(DroppablePayload<T>\\)\\) class fixy::CyclicBuffer.")
@@ -7373,7 +7382,7 @@ fixy_neg_compile_test(neg_sleep_roster_find_work_from_the_foreground
 # No capture of a search keeps a borrow of a local of the search.
 fixy_neg_compile_test(neg_sleep_roster_search_stores_a_view_in_a_capture
   "use of deleted function .void fixy::concurrent::SleepRoster<MaxWorkers>::Seat::find_work\\(const Ctx&, Search&&\\)"
-  "a body of a frame door stores no borrow outside the frame")
+  "a body of a wait keeps no borrow of its own local past the call")
 # find_work is a door of the seat of a worker only, and a seat binds its
 # roster, so a temporary roster gives no seat.
 fixy_neg_compile_test(neg_sleep_roster_find_work_with_no_seat
@@ -8695,7 +8704,7 @@ fixy_neg_compile_test(neg_merge_ring_batch_push_of_a_temporary
 fixy_neg_compile_test(neg_merge_ring_visit_body_reaches_the_ring
   "no matching function for call to .fixy::concurrent::MergeRing<long unsigned int, .fixy::concurrent::LaneCells.8, .fixy::concurrent::LaneCount.2, .anonymous.::Owner>::try_visit\\("
   "required for the satisfaction of .ReachesNoWriterOf<")
-fixy_neg_compile_test(neg_merge_ring_visit_body_holds_a_call_ref
+fixy_neg_compile_test(neg_merge_ring_visit_body_holds_an_erased_address
   "no matching function for call to .fixy::concurrent::MergeRing<long unsigned int, .fixy::concurrent::LaneCells.8, .fixy::concurrent::LaneCount.2, .anonymous.::Owner>::try_visit\\("
   "required for the satisfaction of .ReachesNoErasedObject<Body>")
 fixy_neg_compile_test(neg_merge_ring_visit_of_a_box_word

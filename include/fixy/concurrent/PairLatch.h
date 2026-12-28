@@ -61,6 +61,7 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/SpinHint.h>
 #include <foundation/os/WaitBudget.h>
@@ -131,10 +132,14 @@ public:
     // policy that parks posts the open envelopes of the heap of the thread
     // before it sleeps, so no remote free waits in its outbox while it sleeps
     // (foundation/alloc/Outbox.h).  The context owns Alloc for that policy
-    // (CtxFitsWaitPolicy).
+    // (CtxFitsWaitPolicy).  No capture of the poll can keep a borrow of a
+    // local of the poll past one call (RepeatGates of
+    // foundation/core/DoorGates.h).  The wait calls the poll from a closure of
+    // its own, so it asks the poll here, and it waits with no second question
+    // (UnaskedWait of foundation/os/WaitEngine.h).
     template <class Policy, class Ctx, LatchPoll Poll>
         requires CtxFitsWaitPolicy<Ctx, Policy> && ::fixy::futex::CtxMayUseFutex<Ctx>
-              && ::foundation::linear::HoldsNoLinearValue<Poll>
+              && ::foundation::core::RepeatGates<Poll>
     void wait(Ctx const& ctx, Poll&& poll) noexcept {
         auto has_opened = [this, &poll]() noexcept {
             static_cast<void>(::foundation::linear::call_lent(poll));
@@ -170,10 +175,16 @@ public:
                 return ::foundation::os::ParkOutcome::woke;
             };
             ::foundation::os::WaitOutcome const outcome =
-                ::foundation::os::WaitEngine::spin_then_park(budget, has_opened, park);
+                ::foundation::os::detail::UnaskedWait::spin_then_park(budget, has_opened, park);
             CRUCIBLE_FATAL_INVARIANT(outcome == ::foundation::os::WaitOutcome::held);
         }
     }
+
+    // A poll that keeps a borrow past its call binds to this overload, so the
+    // refusal gives its reason.
+    template <class Policy, class Ctx, LatchPoll Poll>
+        requires ::foundation::core::StoringRepeatBody<Poll>
+    void wait(Ctx const&, Poll&&) = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
 
 private:
     // The state of the latch (the protocol).

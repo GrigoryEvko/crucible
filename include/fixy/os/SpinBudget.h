@@ -245,14 +245,15 @@ private:
 // each call of the predicate by reference.  A predicate that must reach a
 // linear object of its caller takes the object as a parameter there, and the
 // caller keeps the object as its own value.  No object of LENT and no capture of
-// the predicate can keep a borrow of a local of the predicate past the spin
-// (LentArgument and StoresNoBorrowOutside of foundation/core/CaptureStore.h).
+// the predicate can keep a borrow of a local of the predicate past one call
+// (LentArgument of foundation/core/CaptureStore.h and RepeatGates of
+// foundation/core/DoorGates.h).
 // Complexity: one call of the predicate and one read of the counter for each
 // turn of the arm.
 template <class Predicate, class... Lent>
     requires(::foundation::core::LentArgument<Lent&> && ...)
          && ::foundation::linear::LentNothrowCallTo<bool, Predicate&, Lent&...>
-         && ::foundation::core::FrameGates<Predicate>
+         && ::foundation::core::RepeatGates<Predicate>
 [[nodiscard]] bool spin_until(eff::cap::Nondet nondet, SpinDeadline const& deadline, Predicate&& predicate,
                               Lent&... lent) noexcept {
     ::foundation::os::SpinArm const arm = ::foundation::os::spin_choice_of_process().plain;
@@ -272,12 +273,12 @@ template <class Predicate, class... Lent>
 void spin_until(eff::cap::Nondet nondet, SpinDeadline const& deadline, Predicate&& predicate,
                 Lent&... lent) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
-// A predicate that stores a borrow outside its call binds to this overload, so
-// the refusal gives its reason (StoringBody of foundation/core/DoorGates.h).
+// A predicate that keeps a borrow past its call binds to this overload, so the
+// refusal gives its reason (StoringRepeatBody of foundation/core/DoorGates.h).
 template <class Predicate, class... Lent>
-    requires ::foundation::core::StoringBody<Predicate>
+    requires ::foundation::core::StoringRepeatBody<Predicate>
               && ::foundation::linear::LentNothrowCallTo<bool, Predicate&, Lent&...>
 void spin_until(eff::cap::Nondet nondet, SpinDeadline const& deadline, Predicate&& predicate,
-                Lent&... lent) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+                Lent&... lent) = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
 
 }  // namespace fixy::time

@@ -2,7 +2,8 @@
 // a keyed holder captures it.  The caller hides a closure in the CallRef that
 // reaches the object which holds the holder, so no part of the function names
 // that object a second time.  The gate of the key reads no class behind the
-// CallRef.  The gate of an erased object refuses the body.
+// CallRef.  The store gate refuses the body, because a CallRef hides the captures
+// of its callable.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/CallRef.h>

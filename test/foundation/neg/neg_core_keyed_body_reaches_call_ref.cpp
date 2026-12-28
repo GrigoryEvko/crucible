@@ -1,8 +1,8 @@
 // A body of the element door of a keyed holder captures a CallRef.  The
 // CallRef hides a closure that reaches the object which holds the holder, so
 // the call gives the holder new storage under the element that the door lends.
-// The gate of the key reads no class behind the CallRef.  The gate of an erased
-// object refuses the body.
+// The gate of the key reads no class behind the CallRef.  The store gate refuses the
+// body, because a CallRef hides the captures of its callable.
 
 #include <foundation/core/Array.h>
 #include <foundation/core/CallRef.h>

@@ -1,8 +1,8 @@
 // The body of the read frame of a Box holds a const reference to the object.
 // A CallRef hides a closure that assigns the Box a new Box, and the body calls
 // the CallRef and then reads the old object.  The walk of the writers reads
-// nothing behind the erased address of the CallRef.  So the gate of the
-// captures of the door refuses a body that reaches an erased object.
+// nothing behind the erased address of the CallRef.  So the store gate of the
+// door refuses the body, because a CallRef hides the captures of its callable.
 
 #include <foundation/core/CallRef.h>
 #include <foundation/core/Ref.h>

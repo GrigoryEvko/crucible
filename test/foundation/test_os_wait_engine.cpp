@@ -15,8 +15,10 @@
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <foundation/core/Array.h>
 #include <foundation/core/Backoff.h>
 #include <foundation/core/IoTag.h>
+#include <foundation/core/Region.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/WaitBudget.h>
@@ -241,6 +243,12 @@ void test_a_gap_of_a_back_off_counts_one_sign(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, os::spin_signs_of(nondet, os::SpinSite::once_wait).raw() == before_other.raw());
 }
 
+// A predicate of a class that holds a View by value and has a const call.
+struct HoldsTwoNumbers {
+    ::foundation::core::View<int const> numbers{};
+    bool operator()() const noexcept { return numbers.size() == 2; }
+};
+
 // A claim that takes the lock at once reads is_free never.  A claim that
 // fails twice backs off on is_free between two claims, and ends at the third
 // claim.
@@ -260,6 +268,14 @@ void test_a_claim_with_a_back_off(TestRunnerCtx const& test) {
     takes_at = 3;
     os::WaitEngine::claim_with_back_off(os::SpinSite::locked_claim, try_claim, is_free);
     CRUCIBLE_TEST_ASSERT(test, claims == 3 && reads == 2);
+
+    // A const functor that holds a View passes the gate of the claim, and the
+    // cold path takes its own copy of it.
+    ::foundation::core::FixedArray<int, 2> const numbers{1, 2};
+    HoldsTwoNumbers const holds_two{numbers.view()};
+    claims = 0;
+    os::WaitEngine::claim_with_back_off(os::SpinSite::locked_claim, try_claim, holds_two);
+    CRUCIBLE_TEST_ASSERT(test, claims == 3);
 }
 
 // The back-off with the counter of the core and the budget of the process

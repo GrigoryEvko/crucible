@@ -23,6 +23,9 @@
 //                                                      (foundation/Linear.h)
 //   holds none, and stores a borrow      StoringBody   CRUCIBLE_STORING_BODY_REFUSAL
 //   outside the door                                   (foundation/core/CaptureStore.h)
+//   holds none, runs many times, and     StoringRepeatBody
+//   keeps a borrow past one call                       CRUCIBLE_WAIT_BODY_REFUSAL
+//                                                      (foundation/core/CaptureStore.h)
 //   passes the two gates, and is no      FrameGates    CRUCIBLE_FRAME_BODY_REFUSAL
 //   frame callable
 //
@@ -98,6 +101,18 @@ concept LinearBody = !::foundation::linear::HoldsNoLinearValue<Body>;
 // two faults gets the reason of the linear twin alone.
 template <class Body>
 concept StoringBody = (!StoresNoBorrowOutside<Body>) && ::foundation::linear::HoldsNoLinearValue<Body>;
+
+// The gates of a body that a door calls many times, such as the condition of a
+// wait.  A call that is not const can store a borrow of its own local in the body
+// itself, and the next call reads it.  So the store gate reads the body as one that
+// the caller names, also when the caller gives an rvalue.
+template <class Body>
+concept RepeatGates = ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body&>;
+
+// A body that holds no linear value by value and does not pass RepeatGates.  The
+// store twin of a door that calls its body many times states it.
+template <class Body>
+concept StoringRepeatBody = (!StoresNoBorrowOutside<Body&>) && ::foundation::linear::HoldsNoLinearValue<Body>;
 
 // A body that holds no linear value by value, and that stores a borrow outside
 // the door or gets an element that can keep one (LentElement).  The store twin of

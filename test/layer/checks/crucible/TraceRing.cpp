@@ -2,6 +2,8 @@
 
 #include <crucible/TraceRing.h>
 
+#include <fixy/Ctx.h>
+
 #include <cstddef>
 #include <meta>
 #include <type_traits>
@@ -80,5 +82,25 @@ static_assert(sizeof(TraceRing::Consumer) == 128 && alignof(TraceRing::Consumer)
 // The tail ring of the metadata log holds a tail for each op of a full trace
 // ring (MetaLog::TAIL_CAPACITY).
 static_assert(MetaLog::TAIL_CAPACITY == TraceRing::CAPACITY);
+
+// The park of the consumer refuses a stop that can keep a View of its own local in an
+// object of the caller.  It takes a stop that holds a View by value, and the compiler
+// builds that park, because the refusal of a correct stop would stand inside it.
+template <class Kept>
+struct StopThatWrites {
+    ::fixy::Option<Kept>& kept;
+    bool operator()() const noexcept { return kept.is_some(); }
+};
+template <class Stop>
+concept ParksUntil =
+    requires(TraceRing::Consumer& consumer, ::fixy::BgLoadCtx const& ctx, TraceRing::ParkBound const& bound,
+             Stop stop) { TraceRing::park_consumer(consumer, ctx, bound, static_cast<Stop&&>(stop)); };
+static_assert(ParksUntil<StopThatWrites<int>> && !ParksUntil<StopThatWrites<::fixy::View<int const>>>);
+[[maybe_unused]] static ::fixy::concurrent::ParkEnd park_with_a_view(TraceRing::Consumer& consumer,
+                                                                     ::fixy::BgLoadCtx const& ctx,
+                                                                     TraceRing::ParkBound const& bound,
+                                                                     ::fixy::View<int const> seen) noexcept {
+    return TraceRing::park_consumer(consumer, ctx, bound, [seen]() noexcept { return seen.size() == 0; });
+}
 
 }  // namespace crucible

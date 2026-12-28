@@ -460,26 +460,28 @@ template <class Policy, class Ctx, class Condition>
 // condition before each notify (park_wait_).  The wait calls the condition
 // many times with no consume, so the condition holds no linear value by value
 // (HoldsNoLinearValue of foundation/Linear.h).  No capture of the condition can
-// keep a borrow of a local of the condition past the wait
-// (StoresNoBorrowOutside of foundation/core/CaptureStore.h).  Each form of the
-// wait asks both facts (FrameGates of foundation/core/DoorGates.h).
+// keep a borrow of a local of the condition past one call, neither for the caller
+// nor for the next call (StoresNoBorrowOutside of foundation/core/CaptureStore.h).
+// Each form of the wait asks both facts (RepeatGates of
+// foundation/core/DoorGates.h).
 template <class Policy, class Ctx, class Condition>
-    requires CtxFitsWaitPolicy<Ctx, Policy> && WaitCondition<Condition> && ::foundation::core::FrameGates<Condition>
+    requires CtxFitsWaitPolicy<Ctx, Policy> && WaitCondition<Condition> && ::foundation::core::RepeatGates<Condition>
 CRUCIBLE_INLINE void wait_for(Ctx const& ctx, EventCount& events, Condition&& condition) noexcept {
     detail::wait_unasked_<Policy>(ctx, events, static_cast<Condition&&>(condition));
 }
 
 // A condition that holds a linear value by value binds to the first overload,
-// and one that stores a borrow outside its call to the second, so each refusal
-// gives its reason (LinearBody and StoringBody of foundation/core/DoorGates.h).
+// and one that keeps a borrow past its call to the second, so each refusal gives
+// its reason (LinearBody and StoringRepeatBody of foundation/core/DoorGates.h).
 // The first overload tests no call, as the twin of call_lent does: WaitCondition
 // refuses a linear condition.
 template <class Policy, class Ctx, class Condition>
     requires CtxFitsWaitPolicy<Ctx, Policy> && ::foundation::core::LinearBody<Condition>
 void wait_for(Ctx const& ctx, EventCount& events, Condition&& condition) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 template <class Policy, class Ctx, class Condition>
-    requires CtxFitsWaitPolicy<Ctx, Policy> && ::foundation::core::StoringBody<Condition> && WaitCondition<Condition>
-void wait_for(Ctx const& ctx, EventCount& events, Condition&& condition) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+    requires CtxFitsWaitPolicy<Ctx, Policy> && ::foundation::core::StoringRepeatBody<Condition>
+              && WaitCondition<Condition>
+void wait_for(Ctx const& ctx, EventCount& events, Condition&& condition) = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
 
 // A condition of a wait that borrows one object of its caller: a call with
 // a reference to a LENT object that gives a bool and does not throw.
@@ -495,7 +497,7 @@ concept LentWaitCondition =
 // wait of a policy that parks is park_wait_, as in the form above.
 template <class Policy, class Ctx, class Lent, class Condition>
     requires CtxFitsWaitPolicy<Ctx, Policy> && LentWaitCondition<Condition, Lent>
-          && ::foundation::core::FrameGates<Condition>
+          && ::foundation::core::RepeatGates<Condition>
 void wait_for(Ctx const& ctx, EventCount& events, Lent& lent, Condition&& condition) noexcept {
     if constexpr (!Policy::should_park) {
         static_cast<void>(ctx);
@@ -524,18 +526,18 @@ void wait_for(Ctx const& ctx, EventCount& events, Lent& lent,
 // tests of the two come first, so the overload reads no call of an admitted pair.
 template <class Policy, class Ctx, class Lent, class Condition>
     requires CtxFitsWaitPolicy<Ctx, Policy>
-              && (!::foundation::core::LentArgument<Lent&> || !::foundation::core::StoresNoBorrowOutside<Condition>)
+              && (!::foundation::core::LentArgument<Lent&> || !::foundation::core::StoresNoBorrowOutside<Condition&>)
               && ::foundation::linear::LentNothrowCallTo<bool, Condition&, Lent&>
               && ::foundation::linear::HoldsNoLinearValue<Condition>
 void wait_for(Ctx const& ctx, EventCount& events, Lent& lent,
-              Condition&& condition) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+              Condition&& condition) = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
 
 // Waits by POLICY until CONDITION holds or DEADLINE passes.  A deadline needs
 // the park, so POLICY parks (park_wait_).  The result is notified when the
 // condition holds.  The condition passes the same two gates as above.
 template <class Policy, class Ctx, class Condition>
     requires CtxFitsWaitPolicy<Ctx, Policy> && WaitCondition<Condition> && (Policy::should_park)
-          && ::foundation::core::FrameGates<Condition>
+          && ::foundation::core::RepeatGates<Condition>
 [[nodiscard]] CRUCIBLE_INLINE EventWaitEnd wait_for(Ctx const& ctx, EventCount& events, Condition&& condition,
                                                     ::fixy::futex::Deadline const& deadline) noexcept {
     return detail::wait_unasked_<Policy>(ctx, events, static_cast<Condition&&>(condition), deadline);
@@ -548,9 +550,9 @@ void wait_for(Ctx const& ctx, EventCount& events, Condition&& condition,
               ::fixy::futex::Deadline const& deadline) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 template <class Policy, class Ctx, class Condition>
     requires CtxFitsWaitPolicy<Ctx, Policy> && (Policy::should_park)
-              && ::foundation::core::StoringBody<Condition> && WaitCondition<Condition>
+              && ::foundation::core::StoringRepeatBody<Condition> && WaitCondition<Condition>
 void wait_for(Ctx const& ctx, EventCount& events, Condition&& condition,
-              ::fixy::futex::Deadline const& deadline) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+              ::fixy::futex::Deadline const& deadline) = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
 
 class GroupEventCount;
 
@@ -581,15 +583,16 @@ public:
     // The wait of wait_for with no deadline, with the same two gates, and its
     // overload for a condition that stores a borrow outside its call.
     template <class Policy, class Ctx, class Condition>
-        requires CtxFitsWaitPolicy<Ctx, Policy> && WaitCondition<Condition> && ::foundation::core::FrameGates<Condition>
+        requires CtxFitsWaitPolicy<Ctx, Policy> && WaitCondition<Condition>
+              && ::foundation::core::RepeatGates<Condition>
     friend void wait_for(Ctx const& ctx, GroupEventCount& events, Condition&& condition) noexcept {
         wait_for<Policy>(ctx, events.events_, static_cast<Condition&&>(condition));
     }
     template <class Policy, class Ctx, class Condition>
-        requires CtxFitsWaitPolicy<Ctx, Policy> && ::foundation::core::StoringBody<Condition>
+        requires CtxFitsWaitPolicy<Ctx, Policy> && ::foundation::core::StoringRepeatBody<Condition>
                   && WaitCondition<Condition>
     friend void wait_for(Ctx const& ctx, GroupEventCount& events,
-                         Condition&& condition) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+                         Condition&& condition) = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
 
 private:
     template <class Policy, class Ctx, class Condition>

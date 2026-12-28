@@ -737,9 +737,12 @@ public:
     // wakes the consumer.  A cause that no publish carries, such as a stop,
     // ends the park through wake_consumer.  The end tells whether the consumer
     // waited, and whether a notifier paid a futex wake that the test of the
-    // consumer raced (ParkEnd of fixy/concurrent/ParkWord.h).
+    // consumer raced (ParkEnd of fixy/concurrent/ParkWord.h).  The door asks
+    // what the captures of stop can keep (StoresNoBorrowOutside of
+    // foundation/core/CaptureStore.h), and stop goes to the check of the park as
+    // a part, so the check does not hold it by reference.
     template <class Ctx, class Stop>
-        requires ::fixy::concurrent::CtxMayParkOnWord<Ctx>
+        requires ::fixy::concurrent::CtxMayParkOnWord<Ctx> && ::foundation::core::StoresNoBorrowOutside<Stop>
     [[nodiscard]] static ::fixy::concurrent::ParkEnd park_consumer(Consumer& consumer, Ctx const& ctx,
                                                                    ParkBound const& bound, Stop&& stop) noexcept
         CRUCIBLE_NO_THREAD_SAFETY {
@@ -747,7 +750,10 @@ public:
         uint64_t const position = consumer.state_.own_tail.get() + bound.entries.raw();
         return ring.park_.park_at(
             ctx, ::foundation::os::WakePosition{position}, bound.deadline,
-            [&consumer, &bound, &stop]() noexcept { return has_published_entries(consumer, bound.entries) || stop(); });
+            [&consumer, &bound](auto& stops) noexcept {
+                return has_published_entries(consumer, bound.entries) || stops();
+            },
+            stop);
     }
 
     // True when the ring holds at least so many published entries that the

@@ -2047,7 +2047,9 @@ consteval void push_capture_(StoreWalk& walk, std::meta::info declared) {
 // reference to the value, or to a part of it, into an object that the caller
 // reads after the call.  StoresNoBorrowOutside refuses each borrow slot in the
 // writable region, and this concept refuses only the slots whose target can be
-// a part of an end.  Body is the type that the door deduces for its forwarding
+// a part of an end.  It does not count a CallRef (calls_erased of
+// foundation/core/TypeParts.h), so a callable behind one can keep a part that the
+// body gives it.  Body is the type that the door deduces for its forwarding
 // parameter, so an lvalue reference names a body that the caller holds.
 template <class Body, class... Ends>
 concept StoresNoBorrowOfPart = !detail::stores_borrow_of_part_(

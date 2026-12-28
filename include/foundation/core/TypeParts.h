@@ -109,6 +109,13 @@ struct synchronized_by_proof final {};
 // Option<void*>.
 struct stated_address final {};
 
+// The mark of a class template that calls a callable whose type it hides, such as
+// CallRef of foundation/core/CallRef.h.  No walk can read what such a callable
+// captures or keeps.  So the store check of foundation/core/CaptureStore.h reads the
+// class as a borrow slot, also behind a const reference.  The mark only refuses more,
+// so it counts in each class.
+struct calls_erased final {};
+
 // The statement of a class family with a tag (foundation/core/ClassFamily.h).
 // The base class of the family states the mark family_base{}, and in its own
 // body the member alias class_family, a ClassFamily: the pointer to its tag
@@ -291,6 +298,9 @@ struct TypeParts {
     std::meta::info owner_brand{};
     // A class of the base that states stated_address{}.
     bool states_stated_address = false;
+    // A class that states calls_erased{}: it calls a callable whose type it
+    // hides.
+    bool states_calls_erased = false;
     // A class with an array of bytes or a union in a member.  Such a member can
     // hold a value of a type argument.  A class with no such member holds a
     // value of a type argument only in a member of a type that names it, which
@@ -1004,8 +1014,8 @@ consteval void refuse_slots_outside_the_base_(std::meta::info type) {
 // and gives_const_access, is_storage_owner and the marks of an owner, the key
 // mark, keeps_own_borrows, filled_by_frame, refers_static, is_share, the
 // statement of synchronized_by_proof, owner_brand, states_stated_address,
-// states_class_family, states_secret, and the marks that only the record of
-// the bytes of the class reads (foundation/core/ByteFacts.h).
+// states_calls_erased, states_class_family, states_secret, and the marks that
+// only the record of the bytes of the class reads (foundation/core/ByteFacts.h).
 consteval void read_marks_(TypeParts& parts, std::meta::info type) {
     namespace tr = ::foundation::transfer;
     bool states_owner = false;
@@ -1059,6 +1069,8 @@ consteval void read_marks_(TypeParts& parts, std::meta::info type) {
             names_owner = true;
         } else if (mark == ^^stated_address) {
             states_address = true;
+        } else if (mark == ^^calls_erased) {
+            parts.states_calls_erased = true;
         } else if (mark == ^^family_base) {
             parts.states_class_family = true;
         } else if (mark == ^^secret_payload) {

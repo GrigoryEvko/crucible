@@ -267,11 +267,12 @@ class[[= ::foundation::transfer::payload_cell{}]] WideAtomicByLock : ::foundatio
     // The section after a first exchange that found the lock held.  A thread
     // that finds the lock held reads the word until it is free, so the wait
     // writes no line.  The reads back off and count each sign of a lost core
-    // (claim_with_back_off of foundation/os/WaitEngine.h).
+    // (claim_with_back_off of foundation/os/WaitEngine.h).  The two bodies capture
+    // the lock word and not the cell, whose payload can hold a pointer.
     template <class Section>
     [[nodiscard]] CRUCIBLE_COLD auto with_lock_after_a_wait_(Section section) const noexcept {
-        auto const try_claim = [this]() noexcept { return lock_word_.exchange_acq_rel(1) == 0; };
-        auto const is_free = [this]() noexcept { return lock_word_.load_acquire() == 0; };
+        auto const try_claim = [&lock = lock_word_]() noexcept { return lock.exchange_acq_rel(1) == 0; };
+        auto const is_free = [&lock = lock_word_]() noexcept { return lock.load_acquire() == 0; };
         WaitEngine::claim_with_back_off(SpinSite::wide_atomic_lock, try_claim, is_free);
         auto result = ::foundation::linear::call_lent(section);
         give_lock_();

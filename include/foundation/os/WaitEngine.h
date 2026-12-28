@@ -275,7 +275,7 @@ public:
     // its door, here and below, so the refusal gives its reason.
     template <class Predicate, class Park>
         requires StoringWaitBodies<Predicate, Park>
-    static void spin_then_park(WaitBudget const&, Predicate&, Park&) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+    static void spin_then_park(WaitBudget const&, Predicate&, Park&) = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
 
     // The wait with the counter of the core and an object that the caller
     // lends to each call of the predicate and of the park (lent).  A
@@ -292,8 +292,7 @@ public:
     }
     template <class Lent, class Predicate, class Park>
         requires StoringWaitBodies<Predicate, Park>
-    static void spin_then_park_lent(WaitBudget const&, Lent&, Predicate&,
-                                    Park&) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+    static void spin_then_park_lent(WaitBudget const&, Lent&, Predicate&, Park&) = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
 
     // The wait with a counter of a test, which fakes the time between two
     // reads: the test door of the sign and of the budget.
@@ -328,7 +327,7 @@ public:
     template <class Domain, std::int64_t Most, class Predicate>
         requires(!::foundation::core::StoresNoBorrowOutside<Predicate&>)
     static void back_off_until(SpinSite, ::foundation::core::Backoff<::foundation::core::unit::Count<Domain>, 1, Most>&,
-                               Predicate&) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+                               Predicate&) = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
 
     // The back-off with a counter of a test and the budget of the test, which
     // fake the time between two reads: the test door of the sign of a
@@ -361,7 +360,7 @@ public:
     }
     template <class TryClaim, class IsFree>
         requires StoringWaitBodies<TryClaim, IsFree>
-    static void claim_with_back_off(SpinSite, TryClaim&, IsFree&) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+    static void claim_with_back_off(SpinSite, TryClaim&, IsFree&) = delete(CRUCIBLE_WAIT_BODY_REFUSAL);
 
 private:
     friend class detail::UnaskedWait;
@@ -369,13 +368,17 @@ private:
     // The claims after a first claim that failed (claim with a back-off).
     // It takes copies of the two calls, which hold the same references, so
     // the path of a first claim that takes the lock stores neither of them.
-    // The claim runs through call_lent, and back_off_until lends is_free to
-    // the same door (foundation/Linear.h).
+    // Each call runs through call_lent (foundation/Linear.h).  The back-off
+    // is the one of back_off_until with no question about the captures:
+    // claim_with_back_off asked the object of the caller, and a copy of a
+    // const object is not const.
     template <class TryClaim, class IsFree>
     CRUCIBLE_COLD static void claim_after_a_back_off_(SpinSite site, TryClaim try_claim, IsFree is_free) noexcept {
         BackOffTurns backoff = BackOffTurns::first();
         do {
-            back_off_until(site, backoff, is_free);
+            if (!::foundation::linear::call_lent(is_free)) {
+                backoff = back_off_with_the_core_counter_(site, backoff, is_free);
+            }
         } while (!::foundation::linear::call_lent(try_claim));
     }
 
@@ -474,6 +477,12 @@ namespace detail {
 // as an object of the caller, and it would refuse a body that holds a View by value.
 // Such a wait asks the body itself, in the form that its caller gave.  The plugin rule
 // owners refuses this name outside the base.
+//
+// The function repeats the body of the public doors.  One common function would add a
+// layer to inline, and the compiler then picks other registers in the loop of a pool.  A
+// mark as an empty parameter costs no instruction, but it moves an inlining decision too.
+// So the mark of a search is a template argument (UnaskedSearch of
+// fixy/concurrent/SleepRoster.h).
 class UnaskedWait final : ::foundation::NoObject<UnaskedWait> {
 public:
     template <class Predicate, class Park, class... Lent>

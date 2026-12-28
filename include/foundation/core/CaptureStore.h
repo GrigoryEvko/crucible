@@ -68,6 +68,16 @@
 //       each region, with an error that names the class and the cause.  A
 //       unit that captures such an object includes the header that completes
 //       its class
+//     * a class that states calls_erased{} (foundation/core/TypeParts.h), such as
+//       a CallRef, hides the captures of its callable, and the callable can keep an
+//       argument too.  So the class is a borrow slot in each region, also behind a
+//       const reference and also as the body itself.  A door takes the callable
+//       itself in its place.  One limit stays: the two checks that list the target
+//       of each slot do not count the class.  They are the check of
+//       synchronized_by_proof below and StoresNoBorrowOfPart of
+//       foundation/core/Choice.h.  So a body of a ProofCell can still give a part
+//       of the value to such a callable, and only the contract of the callable
+//       bounds how long it keeps the part
 //     * a borrow of a frame, a class of the base with the scope brand of a call
 //       (foundation/Brand.h) as a type argument, is no borrow slot.  Only that
 //       frame makes a value of its brand, so a body of an inner frame writes
@@ -418,7 +428,9 @@ struct SlotPlan {
 // walk.  A plan that reads each slot puts the target of each one on the list
 // of targets and goes on into the target: the type that a pointer names, the
 // target of a borrow (borrow_target), and a null type, which is erased, for a
-// borrow with no target and for a class whose state the walk cannot read.
+// borrow with no target and for a class whose state the walk cannot read.  A plan
+// that stops at the first slot also counts a class that calls a callable whose type
+// it hides.
 [[nodiscard]] consteval bool drain_slots_(StoreWalk& walk, SlotPlan const& plan,
                                           ::foundation::reflect::TypeNodeList& targets) {
     constexpr StoreRegion read_only = StoreRegion::read_only;
@@ -457,6 +469,7 @@ struct SlotPlan {
             static_cast<void>(proves_synchronized_by_proof_(type));
             continue;
         }
+        if (plan.read == SlotRead::first && parts.states_calls_erased) return true;
         if (parts.is_unreadable) {
             if (plan.read == SlotRead::first) return true;
             has_slot = true;
@@ -1186,6 +1199,12 @@ inline constexpr bool calls_as_const_v = calls_as_const_<Closure, TwinArgument>(
                                                     StoreFacts facts = StoreFacts::each_borrow) {
     std::meta::info const root = ::foundation::reflect::bare_type(body);
     if (!std::meta::is_class_type(root)) return false;
+    // A body that hides its callable, such as a CallRef, is a specialization, and no
+    // closure is one, so a closure costs no read of its parts here.
+    if (std::meta::has_template_arguments(root) && std::meta::is_complete_type(root)
+        && std::meta::extract<TypeParts const&>(kept_parts_of(root)).states_calls_erased) {
+        return true;
+    }
     StoreRegion const region = region_of_body_(body, form);
     if (region != StoreRegion::owned) return reaches_slot_(root, region, facts);
     std::meta::access_context const unchecked = std::meta::access_context::unchecked();
@@ -1318,11 +1337,25 @@ constexpr void call_with_arguments_(Body&& body,
 
 // The reason of the refused twin of a frame door whose body stores a borrow
 // outside the frame, or whose element or argument can keep one.
-#define CRUCIBLE_STORING_BODY_REFUSAL                                                                              \
-    "a body of a frame door stores no borrow outside the frame: capture a View or a Ref by value or by a const "   \
-    "reference, and capture only the part of an object that the body writes (StoresNoBorrowOutside of "            \
-    "foundation/core/CaptureStore.h).  The door also lends no element that can keep a borrow of a local of the "   \
-    "body: give the element its value with set or exchange (LentElement of foundation/core/CaptureStore.h).  The " \
-    "same holds for an argument that the door forwards to the body: " CRUCIBLE_LENT_ARGUMENT_CURE
+#define CRUCIBLE_STORING_BODY_REFUSAL                                                                            \
+    "a body of a frame door stores no borrow outside the frame: capture a View or a Ref by value or by a const " \
+    "reference, and capture only the part of an object that the body writes (StoresNoBorrowOutside of "          \
+    "foundation/core/CaptureStore.h).  A CallRef hides the captures of its callable, so give the door the "      \
+    "callable itself, and capture no CallRef.  The door also lends no element that can keep a borrow of a "      \
+    "local of the body: give the element its value with set or exchange (LentElement of "                        \
+    "foundation/core/CaptureStore.h).  The same holds for an argument that the door forwards to "                \
+    "the body: " CRUCIBLE_LENT_ARGUMENT_CURE
+
+// The reason of the refused twin of a wait, of a park or of a search, which call their
+// body from a loop (RepeatGates of foundation/core/DoorGates.h).  A reason is one text for
+// each caller, so it names no capture.
+#define CRUCIBLE_WAIT_BODY_REFUSAL                                                                               \
+    "a body of a wait keeps no borrow of its own local past the call, but a capture of this body can hold one: " \
+    "a View, a Ref, a pointer, or an object with such a part, that the body captures by reference, or by value " \
+    "with a call that is not const.  Capture the object as const, as in [&name = std::as_const(object)], or "    \
+    "capture only the part that the body reads or writes, or copy the View into a local of the body, or give a " \
+    "functor as a const object (StoresNoBorrowOutside of foundation/core/CaptureStore.h).  A CallRef hides the " \
+    "captures of its callable, so give the wait the callable itself, and capture no CallRef.  The same holds "   \
+    "for an object that the wait lends to the body: " CRUCIBLE_LENT_ARGUMENT_CURE
 
 }  // namespace foundation::core
