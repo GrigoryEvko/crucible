@@ -916,20 +916,21 @@ PurgeStep SpanSource::purge_older_() noexcept {
     PurgeStep step{.progress = PurgeProgress::flipped};
     if (!has_aged_()) return step;
     detail::RefusalTurn turn{refusal_turn_, os::Nanoseconds{std::uint64_t{0}}};
-    static_cast<void>(turn.try_take());
+    // A refused take that has the turn can miss the spans in the hand of this step.
+    core::ElementCount const most{turn.try_take() ? kMostPurgeParts : 1};
     PurgeParts parts{};
-    step.progress = pop_parts_(parts);
+    step.progress = pop_parts_(parts, most);
     if (parts.size() != 0) give_parts_back_(parts, step.census);
     return step;
 }
 
-PurgeProgress SpanSource::pop_parts_(PurgeParts& parts) noexcept {
+PurgeProgress SpanSource::pop_parts_(PurgeParts& parts, core::ElementCount most) noexcept {
     std::size_t left = kSpanPurgeBytesPerStep.raw();
     for (SpanClass const span_class : core::IndexRange<kSpanClassCount>{}) {
         for (NodeStackIndex const node : core::IndexRange<kNodeStackCount>{}) {
             if (!has_aged_of_(node)) break;
             core::Atomic<StackHead>& older = aged_of_(node).older[span_class.raw()];
-            while (left != 0) {
+            while (left != 0 && parts.size() < most.raw()) {
                 core::Option<SpanBuilt> popped = pop_(older);
                 if (popped.is_none()) break;
                 SpanBuilt const record = std::move(popped).expect("the test above found a record");
@@ -944,7 +945,8 @@ PurgeProgress SpanSource::pop_parts_(PurgeParts& parts) noexcept {
                 // The span comes back onto its older stack after the step.
                 if (bytes != written) return PurgeProgress::carried;
             }
-            if (left == 0 && !older.load_acquire().link().is_none()) return PurgeProgress::carried;
+            // A bound of the step ended the loop, and the next step takes the rest of the stack.
+            if (!older.load_acquire().link().is_none()) return PurgeProgress::carried;
         }
     }
     return PurgeProgress::flipped;

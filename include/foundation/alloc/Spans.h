@@ -231,7 +231,9 @@
 //     One thread at a time purges a source, which the SpanPurgeWriter of the caller proves.  So
 //     only one thread puts a chain onto an older stack, and nothing can come there between the
 //     two exchanges.  The purger holds the turn of the refused takes while it holds the spans of a
-//     step, when the turn is free.  A refused take thus does not miss these spans.
+//     step, when the turn is free.  A refused take thus does not miss these spans.  When a refused
+//     take has the turn, the step does not wait for it, and it holds one span only.  That take can
+//     miss this one span, and it can then give a refusal although the span fits.
 //
 //     A take that nothing refused can miss them.  The purger holds the spans of one step, of
 //     which kSpanPurgeBytesPerStep bytes at most go back, for one call of about 2 ms.  A take
@@ -997,7 +999,10 @@ public:
     // older stacks, at most kSpanPurgeBytesPerStep bytes.  Its progress is carried when
     // an older stack still holds a span at the end, and else flipped: the caller can end
     // the period with flip().  The writer proves the one purger of the source.
-    // Complexity: O(kNodeStackCount * kSpanClassCount) reads, and one call of the kernel.
+    // Complexity: O(kNodeStackCount * kSpanClassCount) reads, and one call of the kernel.  A
+    // process with no call for many ranges takes one call for each span of the step, and so
+    // does each span after one that the kernel refuses (decommit_each of
+    // foundation/os/PageSource.h).
     template <class Owner>
     [[nodiscard]] PurgeStep purge_older(SpanPurgeWriter<Owner> const& /*writer*/) noexcept {
         return purge_older_();
@@ -1186,9 +1191,9 @@ private:
     [[nodiscard]] ::foundation::core::Option<FreeSpan> pop_past_node_stack_(SpanStack own) noexcept;
     void wait_for_flip_() const noexcept;
     [[nodiscard]] PurgeStep purge_older_() noexcept;
-    // Pops spans off the older stacks for one step, up to the bytes of a step, and gives the progress
-    // of the step.
-    [[nodiscard]] PurgeProgress pop_parts_(PurgeParts& parts) noexcept;
+    // Pops spans off the older stacks for one step, up to the bytes of a step and to the most spans,
+    // and gives the progress of the step.
+    [[nodiscard]] PurgeProgress pop_parts_(PurgeParts& parts, ::foundation::core::ElementCount most) noexcept;
     // Gives the pages of the parts back in one call, and puts each span onto its next stack.
     void give_parts_back_(PurgeParts const& parts, PurgeCensus& census) noexcept;
     void settle_part_(PurgePart const& part, bool is_refused, PurgeCensus& census) noexcept;

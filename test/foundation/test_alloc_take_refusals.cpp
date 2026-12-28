@@ -40,6 +40,8 @@
 //     system calls refuses it, so the unmap of a sanitizer runs up to the kernel.
 //   - A take that unmaps free spans gets a span that another thread gives in that
 //     time, and it unmaps no more of them.
+//   - A step of the purge beside a take that has the turn holds one span at a time, so the
+//     take finds each of the others.
 //   - Two refused takes that both fit are both served, because the second one waits
 //     for the turn while the first one holds a span that it unmaps.  The wait is a
 //     spin up to kRefusalTurnSpin of the clock, and then it sleeps.
@@ -1149,6 +1151,43 @@ void given_span_serves_in_place_of_an_unmap(TestRunnerCtx const& test) {
     pass(test, "  given_span_serves_in_place_of_an_unmap: PASSED\n");
 }
 
+// A refused take has the turn and unmaps a free span.  A step of the purge runs on another thread in
+// that time, and it takes one of the free spans and not each of them.  The span is on a stack again
+// before the take goes on, so the take unmaps each of the spans before it gives its refusal.
+void step_beside_a_refused_take_holds_one_span(TestRunnerCtx const& test) {
+    // The free spans have the bytes of the request, so the take unmaps them.  The request needs one
+    // period of the places of spans more, so it does not fit after the last unmap.
+    constexpr std::size_t kSpans = 16;
+    constexpr std::size_t kWanted = kSpans * 4 * kMiB;
+    static_assert(kRoomOfNoSpan.raw() < os::kSpanPlacePeriod.raw() && 4 * kMiB < alloc::kSpanPurgeBytesPerStep.raw());
+    fp::ChildReport const report = run_child(test, [&test](fp::ForkedChild const& forked) noexcept {
+        static_cast<void>(free_spans<kSpans>(4 * kMiB));
+        ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+        auto purging = ::fixy::thread::mint_owned_thread(bg, ::fixy::thread::ThreadOptions{}, [] noexcept {
+                           TestRunnerCtx const context{::foundation::effects::testing::test()};
+                           ::fixy::Box<::fixy::pages::HostChunkPurger> purger =
+                               ::fixy::pages::mint_host_chunk_purger(context, ::fixy::pages::kHostChunkDecay)
+                                   .expect("no other purger of the host lives in the case");
+                           while (purger->step(context).progress == alloc::PurgeProgress::carried) {}
+                           static_cast<void>(takers_ready.fetch_add_acq_rel(1));
+                           wait_for(is_gift_due);
+                           alloc::PurgeStep const step = purger->step(context);
+                           CRUCIBLE_TEST_ASSERT(context, step.census.purged_spans.raw() == 1);
+                           CRUCIBLE_TEST_ASSERT(context, step.progress == alloc::PurgeProgress::carried);
+                           is_gift_given.store_release(1);
+                       }).expect("the host starts the thread of the purger");
+        wait_for(takers_ready);
+        CRUCIBLE_TEST_ASSERT(test, fp::limit_address_space(test, forked, kRoomOfNoSpan).is_ok());
+        std::uint64_t const unmaps = alloc::process_span_counts().unmaps;
+        unmap_plan.store_release(UnmapPlan::gift);
+        CRUCIBLE_TEST_ASSERT(test, alloc::mint_node_span(alloc_of_test(), on_node_zero(kWanted)).is_err());
+        CRUCIBLE_TEST_ASSERT(test, alloc::process_span_counts().unmaps == unmaps + kSpans);
+        std::move(purging).join();
+    });
+    require_clean_exit(test, report);
+    pass(test, "  step_beside_a_refused_take_holds_one_span: PASSED\n");
+}
+
 // The answer of a take on its thread.
 enum class TakeState : std::uint8_t {
     running,
@@ -1937,6 +1976,7 @@ int main() {
         refused_unmap_keeps_each_span(test, 3);
         pass(test, "  refused_unmap_keeps_each_span: PASSED\n");
         given_span_serves_in_place_of_an_unmap(test);
+        step_beside_a_refused_take_holds_one_span(test);
         refused_takes_take_turns(test);
         stopped_holder_delays_for_the_stated_time(test);
         given_span_ends_the_wait_for_the_turn(test);
