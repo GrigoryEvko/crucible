@@ -21,7 +21,7 @@ bool Vigil::is_region_of_a_model_(ContentHash hash) const noexcept {
 void Vigil::take_region_of_model_(VigilFgCtx const& fg, IterationDetector::ModelNumber model) noexcept {
     // A region that the pipeline published since the last op can be the first
     // one of this model.
-    if (pending_region_.load_acquire().is_some()) consume_pending_region_();
+    end_alignment_();
     const ContentHash active = hash_in_context_();
     const ContentHash wanted = regions_of_models_.at(place_of_model_(model));
     // The model waits up to the search, so no insert before it drops its region.
@@ -31,19 +31,10 @@ void Vigil::take_region_of_model_(VigilFgCtx const& fg, IterationDetector::Model
         if (active) held_regions_.hold(taken_, replay_.context().active_lease());
         return;
     }
-    // A region that no forward ended yet can be the one of this model, so it
-    // stays, and the ops of the forward decide.
-    const ContentHash waiting =
-        is_region_waiting_
-            ? held_regions_.with_region(taken_, [](RegionNode const& region) noexcept { return region.content_hash; })
-                  .value_or(ContentHash{})
-            : ContentHash{};
-    // The cache takes its lease of each region that leaves its place.
-    if (wanted || is_region_of_a_model_(waiting)) {
-        if (is_region_waiting_) keep_region_(taken_);
-        is_region_waiting_ = false;
-    }
-    if (active && (wanted || is_region_of_a_model_(active))) {
+    // The region in the context is no region of this model.  The pipeline cut it from
+    // other ops of this session, so it leaves its place, and the cache takes a lease of
+    // it first.  Only a region of the caller can hold the ops of the first forward.
+    if (active && (wanted || replay_.giver() == ReplayState::RegionGiver::pipeline || is_region_of_a_model_(active))) {
         keep_region_(replay_.context().active_lease());
         replay_.deactivate();
     }
@@ -51,7 +42,7 @@ void Vigil::take_region_of_model_(VigilFgCtx const& fg, IterationDetector::Model
     waited_regions_.set(place_of_model_(model), ContentHash{});
     for (RegionCache::Slot const slot : region_cache_.find(wanted)) {
         region_cache_.lend(held_regions_, slot, taken_);
-        if (!replay_.activate(held_regions_, taken_)) return;
+        if (!replay_.activate(held_regions_, taken_, ReplayState::RegionGiver::pipeline)) return;
         register_inputs_from_region_(
             fg, *held_regions_.region_of(replay_.context().active_lease()).expect("an active context holds a region"),
             0);
@@ -86,19 +77,16 @@ void Vigil::forget_model(VigilFgCtx const& /*fg*/, IterationDetector::ModelNumbe
 void Vigil::mark_forward_entry(VigilFgCtx const& fg, IterationDetector::ModelNumber model) noexcept {
     pending_entry_marks_ = joined_marks(pending_entry_marks_, EntryMarks::forward);
     // A forward inside a training iteration has no exit before it, and it
-    // changes no region.
+    // changes no region.  No region holds a forward that never ran, so the first one
+    // of the session ends a loop before it.  The mark makes each region stale that the
+    // pipeline cut from the loop and that comes later.
     const bool is_after_exit = ::fixy::exchange(is_between_forwards_, false);
+    const bool is_first = !::fixy::exchange(has_forward_marks_, true);
     running_model_ = model;
     replay_.resume();
-    if (is_after_exit) take_region_of_model_(fg, model);
-    // No walk opens while the context replays (handle_divergence_), so a region
-    // waits on until a divergence.  The walk starts at the first op of the
-    // region, because a match of the last forward ended with it.
-    if (is_region_waiting_ && !replay_.context().is_compiled()) {
-        is_region_waiting_ = false;
-        held_regions_.hold(pending_activation_, taken_);
-        alignment_pos_ = alignment_pos_at(0);
-    }
+    const bool ends_a_loop = !is_after_exit && is_first && !has_iteration_marks_;
+    if (ends_a_loop) bg_.shared().request_mark(ring_total_produced());
+    if (is_after_exit || ends_a_loop) take_region_of_model_(fg, model);
     forward_start_ = ring_total_produced();
     is_forward_recorded_ = !replay_.context().is_compiled();
     is_forward_too_long_ = false;
@@ -131,7 +119,7 @@ void Vigil::mark_forward_exit(VigilFgCtx const& fg, IterationDetector::ModelNumb
         }
     }
     is_between_forwards_ = true;
-    park_alignment_();
+    end_alignment_();
     const uint64_t end = ring_total_produced();
     const uint64_t length = end - forward_start_;
     is_forward_too_long_ = length > IterationDetector::MAX_PERIOD;
@@ -153,8 +141,6 @@ void Vigil::mark_iteration_entry(VigilFgCtx const& /*fg*/) noexcept {
     exits_of_iteration_ = ::fixy::exchange(exits_since_step_, 0u);
     is_between_forwards_ = false;
     replay_.resume();
-    if (is_region_waiting_) region_cache_.insert(held_regions_, taken_);
-    is_region_waiting_ = false;
 }
 
 }  // namespace crucible

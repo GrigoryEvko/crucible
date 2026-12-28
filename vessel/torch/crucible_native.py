@@ -4220,7 +4220,7 @@ class CrucibleNative:
             if not can_run and not region_inputs.should_trace(call_input):
                 result = run(*args)
                 after = vessel.status(self._handle)
-                if is_one_iteration(before, after):
+                if is_iteration_of(region, before, after):
                     region_inputs.note_iteration(region, call_input)
                 else:
                     reasons.note(reason_of_recording(after) or "other ops")
@@ -4300,7 +4300,7 @@ class CrucibleNative:
                 reasons.note(reason_of_recording(after) or ("PHASE" if has_wider_region else "no region"),
                              is_verify=False)
                 return result
-            if not is_one_iteration(before, after):
+            if not is_iteration_of(region, before, after):
                 reasons.note(reason_of_recording(after) or "other ops")
                 return result
             region_inputs.note_iteration(region, call_input)
@@ -4383,13 +4383,16 @@ class CrucibleNative:
                 since_prepare[0] = 0
             return result
 
-        def is_one_iteration(before: CrucibleStatus, after: CrucibleStatus) -> bool:
-            """True when an eager forward ran exactly one iteration of the region of after, with no divergence.
+        def is_iteration_of(region: int, before: CrucibleStatus, after: CrucibleStatus) -> bool:
+            """True when an eager forward ran exactly one iteration of region, with no divergence.
 
             The region of before can be the one of another model: the entry of
-            the forward goes on with the region of its own model.
+            the forward starts the region of its own model.  That can be another
+            one than region, when the pipeline publishes a new region of the
+            model between the read of region and the entry.
             """
-            return (after.is_compiled and after.compiled_iterations == before.compiled_iterations + 1
+            return (after.is_compiled and after.active_content_hash == region
+                    and after.compiled_iterations == before.compiled_iterations + 1
                     and after.diverged_count == before.diverged_count)
 
         def keeps_plan(region: int, before: CrucibleStatus, after: CrucibleStatus) -> bool:
@@ -4401,8 +4404,7 @@ class CrucibleNative:
             or with one of other calls of the model, the counts tell nothing of
             the plan, and the bits alone decide.
             """
-            return region != planned_region[0] or (
-                is_one_iteration(before, after) and after.active_content_hash == region)
+            return region != planned_region[0] or is_iteration_of(region, before, after)
 
         def run_in_iteration(*args: Any) -> Any:
             """Run a call eagerly that is a part of a training iteration (PHASE), and keep the plan for later calls.

@@ -1105,7 +1105,7 @@ public:
     // of them.  An alignment and a switch of the region resume at a later op, so the
     // slots of the ops before that one hold addresses of the recording.  A caller of
     // read_external_data first makes sure that the whole iteration ran with no
-    // divergence.  A switch counts as one (is_one_iteration of
+    // divergence.  A switch counts as one (is_iteration_of in
     // vessel/torch/crucible_native.py).  Complexity: O(1).
     [[nodiscard, gnu::cold]] ::fixy::Result<::fixy::Unit, ExternalRefusal> register_external(SlotId sid,
                                                                                              TensorData data) & {

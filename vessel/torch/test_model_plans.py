@@ -22,6 +22,10 @@ replay_module.cpp).
                attached, and in a cycle of the program
     after      600 models one after the other in one session each replay, and no
                result is the one of an earlier model
+    fill       a session that records the fill of the weights replays that loop,
+               and the first forward of a model ends it with no divergence
+    numerics   a change of the numerics between the calls of two models, whose
+               first ops are equal, gives no wrong result and no wrong plan
     running    the kernel of a replay runs Python code that drops the model,
                ends its wrap, or collects the garbage, also on another thread.
                The replay gives the right result, and the plan goes after it
@@ -67,6 +71,11 @@ PLACE_CALLS = 400
 # The models that a session wraps one after the other, and the calls of each one.
 SERIAL_MODELS = 600
 SERIAL_CALLS = 10
+# The most layers that judge_fill makes before their fill must replay.
+MOST_FILLS = 200
+# The changes of the numerics of judge_numerics, and the calls of each model after one.
+NUMERICS = ("medium", "highest", "medium", "highest")
+NUMERICS_CALLS = 16
 # The sessions of judge_repeats, their models, and the most rounds up to the last plan.
 REPEATS = 36
 REPEAT_MODELS = 17
@@ -512,6 +521,7 @@ def judge_one_after_the_other() -> list[str]:
     region of an old model shows as a wrong result or as a missing replay.
     """
     problems = []
+    first_divergence = ""
     with CrucibleNative() as ctx, torch.no_grad():
         plans = count_plans(ctx)
         for seed in range(SERIAL_MODELS):
@@ -521,6 +531,9 @@ def judge_one_after_the_other() -> list[str]:
             for call, source in enumerate(INPUTS[:SERIAL_CALLS]):
                 if not torch.equal(model(source), twin(source)):
                     problems.append(f"model {seed} gives a wrong result")
+                if not first_divergence and ctx.diverged_count() != 0:
+                    first_divergence = (f"the first time in call {call} of model {seed} with {2 + seed % 2} layers, and the "
+                                        f"last region has {ctx.active_num_ops()} ops")
                 # Half of the models end with their last ops still in the ring.
                 if seed % 4 < 2 or call < SERIAL_CALLS - 1:
                     ctx.flush()
@@ -532,7 +545,66 @@ def judge_one_after_the_other() -> list[str]:
             problems.append(f"{count_plans(ctx) - plans} plans live after their models, and "
                             f"{ctx.follow_counts['follow_divergences']} follows diverge")
         if ctx.diverged_count() != 0:
-            problems.append(f"the Vigil diverges {ctx.diverged_count()} times")
+            problems.append(f"the Vigil diverges {ctx.diverged_count()} times, {first_divergence}")
+    return problems
+
+
+def judge_fill() -> list[str]:
+    """Make layers in the session until the loop of their fill replays, then call a model of the first two of them."""
+    problems = []
+    with CrucibleNative() as ctx, torch.no_grad():
+        layers = [nn.Linear(WIDTH, WIDTH), nn.Linear(WIDTH, WIDTH)]
+        while not ctx.is_compiled() and len(layers) < MOST_FILLS:
+            layers.append(nn.Linear(WIDTH, WIDTH))
+            ctx.flush()
+        if not ctx.is_compiled():
+            problems.append(f"the fill of {MOST_FILLS} layers does not replay, so the case proves nothing")
+        model = nn.Sequential(layers[0], nn.ReLU(), layers[1])
+        ctx.enable_region_replay(model)
+        for source in INPUTS:
+            result = model(source)
+            with ctx.unrecorded():
+                if not torch.equal(result, layers[1](torch.relu(layers[0](source)))):
+                    problems.append("a call gives a wrong result")
+            ctx.flush()
+        if ctx.diverged_count() != 0 or ctx.replay_outcomes[ReplayOutcome.DONE] == 0:
+            problems.append(f"the Vigil diverges {ctx.diverged_count()} times in "
+                            f"{ctx.replay_outcomes[ReplayOutcome.DONE]} replays")
+    return problems
+
+
+def judge_numerics() -> list[str]:
+    """Change the numerics between the calls of two models that start with the same ops, and compare each result.
+
+    The Vigil refuses each region of the numerics before, so no model has a
+    region to start, and the region of the other model has the same first ops.
+    The background is late for half of the calls.
+    """
+    models, twins = [Net(1, 2), Net(2, 3)], [Net(1, 2), Net(2, 3)]
+    problems = []
+    before = torch.get_float32_matmul_precision()
+    with CrucibleNative() as ctx, torch.no_grad():
+        plans = count_plans(ctx)
+        for model in models:
+            ctx.enable_region_replay(model)
+        try:
+            for change, precision in enumerate((before, *NUMERICS)):
+                torch.set_float32_matmul_precision(precision)
+                replays = ctx.replay_outcomes[ReplayOutcome.DONE]
+                for call, source in enumerate(INPUTS[:NUMERICS_CALLS]):
+                    for model, twin in zip(models, twins, strict=True):
+                        if not torch.equal(model(source), twin(source)):
+                            problems.append(f"a call after change {change} gives a wrong result")
+                        if call % 2 == 0:
+                            ctx.flush()
+                if count_plans(ctx) != plans + 2 or ctx.replay_outcomes[ReplayOutcome.DONE] == replays:
+                    problems.append(f"{count_plans(ctx) - plans} plans and "
+                                    f"{ctx.replay_outcomes[ReplayOutcome.DONE] - replays} replays after change {change}")
+                if ctx.follow_counts["follow_divergences"] != 0 or ctx.diverged_count() > change:
+                    problems.append(f"{ctx.follow_counts['follow_divergences']} follows and {ctx.diverged_count()} regions "
+                                    f"diverge after change {change}")
+        finally:
+            torch.set_float32_matmul_precision(before)
     return problems
 
 
@@ -675,6 +747,8 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "dropped after an attach and a wrap": lambda: judge_dropped(lambda: Net(1), is_attached=True),
     "model dropped in its replay": lambda: judge_running(drop_model, ends_plan=True),
     "models one after the other": judge_one_after_the_other,
+    "fill of the weights before the first forward": judge_fill,
+    "numerics that change between two models": judge_numerics,
     "wrap ended in its replay": lambda: judge_running(end_wrap, ends_plan=True),
     "call and end of the wrap in a replay": lambda: judge_running(call_and_end_wrap, ends_plan=True),
     "collection on another thread in a replay": lambda: judge_running(collect_elsewhere, ends_plan=False),

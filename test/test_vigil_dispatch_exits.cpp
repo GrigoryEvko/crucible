@@ -50,6 +50,8 @@ enum class AfterExit : uint8_t {
 enum class Flush : uint8_t {
     Yes,
     No,
+    // As Yes, and the thread gets time to publish a region after the first op too.
+    AfterFirstOp,
 };
 
 // The three ways of the forward of run_reads to read its tensors.  Each one has
@@ -63,6 +65,9 @@ enum class Reads : uint8_t {
     OtherResult,
 };
 constexpr uint32_t READ_OPS = 4;
+
+// The ops of one round of run_loop.
+constexpr uint32_t LOOP_OPS = 6;
 
 // Whether the front end watches a forward, as it does for a prepare.
 enum class Watch : uint8_t {
@@ -117,10 +122,12 @@ public:
             OpData op = forward_op(position);
             op.entry.schema_hash = SchemaHash{op.entry.schema_hash.raw() + 0x1000 * kind};
             compiled += give(op).is_compiled() ? 1u : 0u;
+            for (uint32_t tries = 0; flushes == Flush::AfterFirstOp && position == 0 && tries < 64; ++tries)
+                if (!vigil.has_pending_region()) flush();
         }
         ++iteration_;
         vigil.mark_forward_exit(context(), model, ForwardExit::returned);
-        if (flushes == Flush::Yes) (void)run_other_ops(1);
+        if (flushes != Flush::No) (void)run_other_ops(1);
         return compiled;
     }
 
@@ -191,6 +198,20 @@ public:
             (void)give(loss);
         }
         flush();
+    }
+
+    // Runs count ops of a loop with no mark, such as the fill of the weights, whose
+    // round has LOOP_OPS ops.  Gives how many of them replayed.
+    uint32_t run_loop(uint32_t count, Flush flushes = Flush::Yes) {
+        uint32_t compiled = 0;
+        for (uint32_t op = 0; op < count; ++op) {
+            OpData fill = make_op(iteration_, op % LOOP_OPS);
+            fill.entry.schema_hash = SchemaHash{0xF800 + op % LOOP_OPS};
+            compiled += give(fill).is_compiled() ? 1u : 0u;
+            if (op % LOOP_OPS == LOOP_OPS - 1) ++iteration_;
+        }
+        if (flushes != Flush::No) flush();
+        return compiled;
     }
 
     // The count of the ops of the newest region, or 0 with no region.
@@ -657,6 +678,55 @@ void test_a_branch_switches_to_a_region_of_many_slots() {
         CRUCIBLE_TEST_ASSERT(kTest, program.run_branch(Branch::Second) == 2 * BRANCH_OPS);
     }
     ::fixy::check::pass(kTest, "  test_a_branch_switches_to_a_region_of_many_slots: PASSED\n");
+}
+
+// A program runs a loop with no mark before its first forward, such as one that fills
+// the weights of its layers.  The loop replays its region, and it can end at each op.
+// The first forward ends that region with no divergence, and it is recorded in full,
+// so the third one replays.  The same holds when the region comes after the loop, or
+// in the middle of the first forward.
+void test_a_loop_before_the_first_forward_gives_way() {
+    for (const uint32_t last_ops : ::fixy::FixedArray<uint32_t, 4>{0u, 1u, 3u, LOOP_OPS - 1}) {
+        Program program{};
+        (void)program.run_loop(4 * LOOP_OPS);
+        crucible::test::flush_and_wait_region_published(kTest, program.vigil);
+        CRUCIBLE_TEST_ASSERT(kTest, program.run_loop(3 * LOOP_OPS) > LOOP_OPS && program.region_ops() == LOOP_OPS);
+        CRUCIBLE_TEST_ASSERT(kTest, program.run_loop(last_ops) == last_ops && program.vigil.is_compiled());
+        CRUCIBLE_TEST_ASSERT(kTest, program.run_model(0, 1, NUM_OPS) == 0);
+        CRUCIBLE_TEST_ASSERT(kTest, program.run_model(0, 1, NUM_OPS) == 0);
+        CRUCIBLE_TEST_ASSERT(kTest, program.run_model(0, 1, NUM_OPS) == NUM_OPS);
+        CRUCIBLE_TEST_ASSERT(kTest, program.vigil.diverged_count() == 0);
+    }
+    for (const bool comes_in_the_forward : ::fixy::FixedArray<bool, 2>{false, true}) {
+        Program program{};
+        (void)program.run_loop(4 * LOOP_OPS, comes_in_the_forward ? Flush::No : Flush::Yes);
+        if (!comes_in_the_forward) crucible::test::flush_and_wait_region_published(kTest, program.vigil);
+        (void)program.run_model(0, 1, NUM_OPS, comes_in_the_forward ? Flush::AfterFirstOp : Flush::Yes);
+        (void)program.run_model(0, 1, NUM_OPS);
+        CRUCIBLE_TEST_ASSERT(kTest, program.run_model(0, 1, NUM_OPS) == NUM_OPS);
+        CRUCIBLE_TEST_ASSERT(kTest, program.vigil.diverged_count() == 0);
+    }
+    ::fixy::check::pass(kTest, "  test_a_loop_before_the_first_forward_gives_way: PASSED\n");
+}
+
+// The first forward of a model starts no region of a model that ended, although its
+// ops are the same.  A rollback gives that region for the next ops, so the first
+// forward after it replays.
+void test_only_a_region_of_the_caller_starts_a_first_forward() {
+    for (const bool rolls_back : ::fixy::FixedArray<bool, 2>{false, true}) {
+        Program program{};
+        for (uint32_t call = 0; call < 4; ++call)
+            (void)program.run_model(0, 1, NUM_OPS);
+        for (uint32_t call = 0; call < 4; ++call)
+            (void)program.run_model(1, 2, NUM_OPS - 1);
+        CRUCIBLE_TEST_ASSERT(kTest, program.region_ops() == NUM_OPS - 1);
+        program.vigil.forget_model(program.context(), IterationDetector::ModelNumber{0});
+        while (rolls_back && program.region_ops() != NUM_OPS)
+            CRUCIBLE_TEST_ASSERT(kTest, program.vigil.rollback());
+        CRUCIBLE_TEST_ASSERT(kTest, program.run_model(2, 1, NUM_OPS) == (rolls_back ? NUM_OPS : 0u));
+        CRUCIBLE_TEST_ASSERT(kTest, program.vigil.diverged_count() == 0);
+    }
+    ::fixy::check::pass(kTest, "  test_only_a_region_of_the_caller_starts_a_first_forward: PASSED\n");
 }
 
 // A pause keeps the storage of each external slot, which the front end reads

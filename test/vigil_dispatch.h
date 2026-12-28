@@ -93,6 +93,8 @@ void test_one_storage_in_two_slots_is_no_divergence();
 void test_many_models_in_turns_replay();
 void test_a_teacher_leaves_its_iteration_whole();
 void test_a_branch_switches_to_a_region_of_many_slots();
+void test_a_loop_before_the_first_forward_gives_way();
+void test_only_a_region_of_the_caller_starts_a_first_forward();
 void test_a_change_of_the_eager_word_ends_a_pause();
 
 // The pool behind the compiled iterations (test_vigil_dispatch_pool.cpp).

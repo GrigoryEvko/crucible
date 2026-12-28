@@ -174,10 +174,9 @@ void Vigil::adopt_region_(VigilFgCtx const& fg, Origin origin, RegionNode const&
     // that the slot can hold before the mark.
     cache_pending_region_();
     held_regions_.drop(pending_activation_);
-    is_region_waiting_ = false;
     alignment_pos_ = alignment_pos_at(0);
     alignment_ops_ = 0;
-    if (replay_.activate(held_regions_, taken_)) {
+    if (replay_.activate(held_regions_, taken_, ReplayState::RegionGiver::caller)) {
         // A rollback or a load resumes the replay at the first op, and between
         // two forwards that op comes with the next entry.
         register_inputs_from_region_(fg, region, 0);

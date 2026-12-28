@@ -555,15 +555,25 @@ public:
 
     // Marks the entry of a forward of a wrapped module: the next op that the
     // front end gives takes the mark (take_entry_marks).  A second mark
-    // before that op changes nothing.  A region that an exit paused goes on,
-    // and a region that waits for an entry starts its alignment.  The body is in
-    // src/VigilForwards.cpp, because a forward gives one call and each op none.
+    // before that op changes nothing.  A region that an exit paused goes on.  The
+    // body is in src/VigilForwards.cpp, because a forward gives one call and each
+    // op none.
     //
-    // The front end gives the number of the model.  When the paused region is
-    // the one of another model, the replay goes on with the region that the last
-    // whole forward of this model ended, from the cache.  With no such region,
-    // the Vigil records the forward.  Neither one is a divergence, so models
-    // that take turns keep the history of the detector and their regions.
+    // The front end gives the number of the model.  A forward starts the region of
+    // its own model and no other one: the region that the last whole forward of the
+    // model ended, from the cache.  With no such region, the Vigil records the
+    // forward, and a region of other ops goes to the cache.  Neither one is a
+    // divergence, so models that take turns keep the history of the detector and
+    // their regions.  A region of a rollback or of a load stays, because the caller
+    // gave it for the next ops (RegionGiver).
+    //
+    // An entry with no exit before it belongs to an iteration that began before it,
+    // such as the forward of a student in a training loop, and it changes no region.
+    // So an iteration that the steps mark goes on through each entry.  But when no
+    // step marked an iteration, the first entry of a session ends the region in the
+    // context, because no region holds a forward that never ran.  So a loop before it,
+    // such as the fill of the weights, ends there with no divergence.  After that entry
+    // the detector cuts at the marks alone, so no later loop with no mark gets a region.
     void mark_forward_entry(VigilFgCtx const& fg, IterationDetector::ModelNumber model) noexcept;
 
     // True from the exit of a forward to the next entry of a forward or the next
@@ -618,9 +628,7 @@ public:
     // Marks the end of the step of an optimizer: the next op that the front
     // end gives is the first op of an iteration, and takes the mark
     // (take_entry_marks).  A second mark before that op changes nothing.  An
-    // iteration is no op between two forwards, so a paused region goes on.  A
-    // region that waits for the entry of a forward goes to the cache, because
-    // the iteration starts at another op.
+    // iteration is no op between two forwards, so a paused region goes on.
     void mark_iteration_entry(VigilFgCtx const& fg) noexcept;
 
     // False when no region can hold an op that the front end gives now: the
@@ -1054,6 +1062,11 @@ public:
     }
 
     [[nodiscard]] uint64_t compiled_iterations() const { return replay_.context().compiled_iterations(); }
+    // The count of the replays that the program left in the middle of a forward or of
+    // a loop: at an op that is no op of the region there, at the exit of a watched
+    // forward that read other storages (start_output_watch), or at a change of the
+    // numerics.  An entry or an exit of a forward that puts another region into the
+    // context, or none, counts nothing.
     [[nodiscard]] uint64_t diverged_count() const { return replay_.context().diverged_count(); }
     [[nodiscard]] const CrucibleContext& context() const& { return replay_.context(); }
     const CrucibleContext& context() const&& =
@@ -1829,9 +1842,6 @@ private:
         // the reset request below.  The reset point of that region is not
         // the requested point, so consume_pending_region_ caches it too.
         cache_pending_region_();
-        // A region that waits for an entry is one of them.
-        if (is_region_waiting_) region_cache_.insert(held_regions_, taken_);
-        is_region_waiting_ = false;
         is_forward_recorded_ = false;
         end_region_of_running_model_();
 
@@ -1912,10 +1922,10 @@ private:
                                                                                    OpDepth depth,
                                                                                    ScalarTail const& tail = kNoTail) {
         const TraceRing::Entry& entry = op.entry();
-        // Between two forwards no op aligns, because the region starts at an
-        // entry.  The region waits, and the op goes to the ring.
+        // Between two forwards no op aligns, because the next region starts at an
+        // entry.  An open walk ends, and the op goes to the ring.
         if (is_between_forwards_) {
-            park_alignment_();
+            end_alignment_();
             (void)record_proven_tailed_(fg, op, scope_hash, callsite_hash, depth, tail);
             return DispatchResult::record();
         }
@@ -1948,11 +1958,8 @@ private:
     // region cut before the point, so none reaches the slot after it.
     [[gnu::cold]] CRUCIBLE_NOINLINE void change_eager_numerics_(EagerNumerics live) {
         eager_ = live;
-        // A paused region ends as a replayed one does, and a region that waits
-        // for an entry goes to the cache as an aligned one does.
+        // A paused region ends as a replayed one does.
         replay_.resume();
-        if (is_region_waiting_) region_cache_.insert(held_regions_, taken_);
-        is_region_waiting_ = false;
         const FoldableNumericsHash numerics = compute_numerics_hash(cfg_.numerics, live);
         cache_pending_region_();
         region_cache_.insert(held_regions_, pending_activation_);
@@ -2059,7 +2066,12 @@ private:
     // regions in the order of the publications, so a cache that drops its oldest
     // region would drop each one before its model comes.  With no place, the
     // region does not enter, and its model records again.
-    [[gnu::cold]] void keep_region_(HeldRegions::Holder const& source) noexcept {
+    //
+    // Each caller takes the body in place.  A call of it at the end of a cold body gives
+    // that body an entry in its exception table.  The dispatch library then holds the
+    // body in two forms, one with exceptions and one of the archive with none, and
+    // test/vessel_boundary/check_inline_copies.py refuses that.
+    CRUCIBLE_INLINE void keep_region_(HeldRegions::Holder const& source) noexcept {
         static_cast<void>(region_cache_.insert_beside(held_regions_, source, waited_regions_.view()));
     }
 
@@ -2078,15 +2090,16 @@ private:
 
     // Takes a published region and an open alignment off the path of the ops
     // between two forwards: each dispatch tests the slot and the lease of the
-    // alignment, so one op moves the region and the later ones find nothing.
-    // The lease of taken_ keeps the region until the next entry of a forward.
-    // The count of the ops of the alignment stays, so its bound holds over the
-    // forwards (alignment_bound).
-    [[gnu::cold]] void park_alignment_() noexcept {
+    // alignment, so one op moves the region and the later ones find nothing.  The
+    // region of the alignment goes to the cache.  It is the region of no model
+    // (take_published_region_), and an entry starts only the region of its model.
+    [[gnu::cold]] void end_alignment_() noexcept {
         if (pending_region_.load_acquire().is_some()) consume_pending_region_();
         if (!pending_activation_.is_held()) return;
+        keep_region_(pending_activation_);
         held_regions_.drop(pending_activation_);
-        is_region_waiting_ = true;
+        alignment_pos_ = alignment_pos_at(0);
+        alignment_ops_ = 0;
     }
 
     // The first change of a lease after the take is the lease of the taken
@@ -2195,7 +2208,7 @@ private:
         const uint32_t threshold = (region.num_ops() < ALIGNMENT_K) ? region.num_ops() : ALIGNMENT_K;
 
         if (uint32_t{alignment_pos_.value()} >= threshold) {
-            if (!replay_.activate(held_regions_, pending_activation_)) {
+            if (!replay_.activate(held_regions_, pending_activation_, ReplayState::RegionGiver::pipeline)) {
                 // A region with no memory plan, with other numerics than the
                 // run, or with a pool that the host refuses does not replay.
                 // The lease of the alignment ends here, so the next op
@@ -2525,8 +2538,8 @@ private:
     bool is_between_forwards_ = false;
     // The ring holds each op of the forward that runs now.
     bool is_forward_recorded_ = false;
-    // The region of taken_ waits for the next entry (park_alignment_).
-    bool is_region_waiting_ = false;
+    // The front end marked the entry of a forward.
+    bool has_forward_marks_ = false;
     // A step of an optimizer marked an iteration.
     bool has_iteration_marks_ = false;
     // The last forward recorded more ops than a region holds.
@@ -2615,6 +2628,14 @@ private:
     // Vigil reaches a door that changes the mode only through this class.
     class ReplayState {
     public:
+        // Who gave the region that the context replays: the pipeline, which cut it from
+        // the ops of this session, or the caller, with a rollback or a load.  A switch
+        // of the region keeps the giver, because the cache holds the regions of both.
+        enum class RegionGiver : uint8_t {
+            pipeline,
+            caller,
+        };
+
         // The context allocates the pool of each region that it activates,
         // through the allocation capability of the startup context.  The guard
         // of the context holds its lease in the table of the foreground, which
@@ -2636,7 +2657,7 @@ private:
         // run, or when the host refuses the pool of its plan
         // (CrucibleContext::activate).  The table gives the region for the
         // check of the numerics.  Returns true when the context replays.
-        [[nodiscard]] bool activate(HeldRegions const& held, Holder const& source) {
+        [[nodiscard]] bool activate(HeldRegions const& held, Holder const& source, RegionGiver giver) {
             const bool is_of_run =
                 held.with_region(source, [numerics = numerics_.value()](
                                              RegionNode const& region) noexcept { return region.numerics == numerics; })
@@ -2648,9 +2669,13 @@ private:
                 deactivate();
                 return false;
             }
+            giver_ = giver;
             mode_.publish_compiled(mode_writer_);
             return true;
         }
+
+        // The giver of the region of the last activation.
+        [[nodiscard]] RegionGiver giver() const noexcept { return giver_; }
 
         // Records from the next op, and the guard of the context ends its
         // lease.
@@ -2745,6 +2770,7 @@ private:
 
         CrucibleContext ctx_;
         FoldableNumericsHash numerics_ = kDefaultNumerics;
+        RegionGiver giver_ = RegionGiver::pipeline;
         // The one writer of the mode cell.  The producer thread holds it, so
         // only the producer thread publishes a mode.  It stands before the
         // cell, which keeps its id.
