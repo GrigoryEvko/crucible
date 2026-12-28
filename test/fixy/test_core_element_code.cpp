@@ -112,13 +112,13 @@ private:
 }
 
 [[nodiscard]] core::Box<Turning>& reached_box() noexcept {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[order-owner-element]: an oracle of the order of an owner: its element reaches it through a static")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[order-owner-element](loan-key-static): an oracle of the order of an owner: its element reaches it through a static")
     static core::Box<Turning> box = make_box(1);
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return box;
 }
 [[nodiscard]] core::HeapArray<Turning>& reached_array() noexcept {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[reached-array]: an oracle of the order of an owner: its element reaches it through a static")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[reached-array](loan-key-static): an oracle of the order of an owner: its element reaches it through a static")
     static core::HeapArray<Turning> array = make_array(4);
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return array;
@@ -128,7 +128,7 @@ private:
                                             core::MaskedCount::check(count).expect("the test states a power of two"));
 }
 [[nodiscard]] core::MaskedArray<Turning>& reached_masked_array() noexcept {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[reached-masked-array]: an oracle of the order of an owner: its element reaches it through a static")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[reached-masked-array](loan-key-static): an oracle of the order of an owner: its element reaches it through a static")
     static core::MaskedArray<Turning> array = make_masked_array(4);
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return array;
@@ -289,7 +289,7 @@ using Map = decltype(make_map());
 // body with no capture reaches a static too, so the rule process-wide-state
 // refuses a static that reaches a map outside such a region.
 [[nodiscard]] Map& reached_map() noexcept {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[code-value-slotmap]: the code of a value reaches its SlotMap through a static, as the test needs")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[code-value-slotmap](loan-key-static): the code of a value reaches its SlotMap through a static, as the test needs")
     static Map map = make_map();
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return map;
@@ -439,7 +439,7 @@ private:
 };
 
 [[nodiscard]] core::Option<Payload>& reached_option() noexcept {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[reached-option]: an oracle of the order of an owner: its element reaches it through a static")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[reached-option](loan-key-static): an oracle of the order of an owner: its element reaches it through a static")
     static core::Option<Payload> option{core::none};
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return option;

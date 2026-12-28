@@ -397,7 +397,7 @@ struct Holder {
 }
 
 [[noreturn]] void static_handle_at_exit() {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[end-process-session]: an oracle of the end of the process: a session handle lives in a static")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[end-process-session](loan-key-static, static-linear): an oracle of the end of the process: a session handle lives in a static")
     static FreshHandle kept = fresh();
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     static_cast<void>(kept);
@@ -477,7 +477,7 @@ struct Holder {
 
 [[noreturn]] void self_move_through_two_names() {
     auto handle = fresh();
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[move-assignment-session]: a move assignment of a session handle into itself through two parameters")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[move-assignment-session](moved-use, two-names): a move assignment of a session handle into itself through two parameters")
     move_into(handle, handle);
     auto after = std::move(handle).send(Ping{3}, [](Wire&, Ping&) noexcept { return true; });
     std::move(after).detach(s::detach_reason::TestInstrumentation{});
@@ -550,7 +550,7 @@ Task hold_across_suspension(FreshHandle handle) {
 }
 
 [[noreturn]] void quick_exit_with_static_handle() {
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[quick-exit-static-handle]: an oracle of the end of the process: a session handle lives in a static")
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[quick-exit-static-handle](loan-key-static, static-linear): an oracle of the end of the process: a session handle lives in a static")
     static FreshHandle kept = fresh();
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     static_cast<void>(kept);
@@ -627,7 +627,7 @@ using RightDone =
 
 // The attack moves the handle through a global, where no fork put it, and a
 // handle holds a borrow, which the rule view-escape refuses in a global.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[attack-moves-session]: the attack moves a session handle through a global slot")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[attack-moves-session](loan-key-static, static-borrow, static-linear): the attack moves a session handle through a global slot")
 Slot<RightTracked> g_right_endpoint;
 Slot<RightDone> g_right_done;
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
@@ -736,7 +736,7 @@ using CycleDoneA =
 using CycleDoneB =
     decltype(std::declval<CycleTrackedB>().send(Ping{}, [](RightEnd const&, Ping&) noexcept { return true; }));
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[cycle-endpoint]: the attack moves a session handle through a global slot")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[cycle-endpoint](loan-key-static, static-borrow, static-linear): the attack moves a session handle through a global slot")
 Slot<CycleTrackedA> g_cycle_endpoint_a;
 Slot<CycleTrackedB> g_cycle_endpoint_b;
 Slot<CycleDoneA> g_cycle_done_a;

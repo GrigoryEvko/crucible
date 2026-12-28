@@ -295,7 +295,7 @@ struct ImmortalHolder final {
     void fill() noexcept { static_cast<void>(immortal.fill(SecretKind::make())); }
 };
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[secret-holder-leaves]: a holder of a secret in raw bytes leaves no byte of it in its storage after its end")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[secret-holder-leaves](stale-borrow): a holder of a secret in raw bytes leaves no byte of it in its storage after its end")
 // True when the bytes hold the first and the second byte of the key pattern
 // side by side.  A holder also keeps a state word and the address of its value,
 // so one byte at or above the pattern tells nothing.

@@ -17,7 +17,7 @@
 #include <fixy/atoms/Sync.h>
 #include <foundation/Quarantine.h>
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[orphan-atom-roster]: the fixture plants a declaration in a base namespace, and a check refuses it")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[orphan-atom-roster](declaration): the fixture plants a declaration in a base namespace, and a check refuses it")
 namespace fixy::atom::detail {
 using probe_orphan_atom_roster = Pack<int>;
 using probe_joined_atom_roster = sync_atom_roster;
