@@ -195,12 +195,23 @@
 // Page steps
 //   A heap gives its free pages back to the kernel once for each flip of the
 //   purge epoch of the chunk source (the free pages of
-//   foundation/alloc/FreePages.h).  The heap reads the epoch at each tick and at
-//   each flush of its outbox, such as the one at a task boundary of a pool.  The
-//   first read of a new epoch starts a step.  A step runs in slices of kPageSlice,
-//   and the next slice comes kPageSliceGap slow paths later, so a refill waits for
-//   at most one decommit.  A step with a rest goes on through a flip, and the next
-//   step starts after it.
+//   foundation/alloc/FreePages.h).  Each slow path looks at one word of the root,
+//   which changes at each flip and in a child of a fork (the look of
+//   foundation/alloc/Purge.h).  A task boundary of a pool looks too.  So a thread
+//   with few slow paths starts a step at its first one after a flip, and not at its
+//   next tick.  A look costs two loads and one compare.
+//   A step runs in slices of kPageSlice, and the next slice comes kPageSliceGap slow
+//   paths later, so a refill waits for at most one decommit.  A step with a rest
+//   goes on through a flip, and the next step starts kPageSliceGap slow paths after
+//   its end.  A step reads the record of each chunk of the heap, and it walks only the
+//   chunks that can have a free page with a frame (the page sets of
+//   foundation/alloc/Metadata.h).  So a heap that gives no block back has nothing to walk.
+//   A slow heap has too few slow paths for these slices.  A thread that gives a block back
+//   and takes one 100 times in a second has about 20 slow paths in that time.  So the look
+//   of a slow heap runs one larger slice, kLookSlice: at most 16 runs and 32 MiB in one call
+//   of the kernel, one time for each flip.  A heap is slow when it had fewer than kSlowHeapPaths
+//   slow paths since its last look.  The first look of a thread knows no such count, so it
+//   runs a usual slice.
 //   The end of a thread runs one slice too, when an epoch is new or a step has a
 //   rest.  So a program of many threads that end before their first tick gives its
 //   free pages back, one slice for each thread.
@@ -267,6 +278,7 @@
 #include <foundation/alloc/HeapFront.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Metadata.h>
+#include <foundation/alloc/Purge.h>
 #include <foundation/alloc/Records.h>
 #include <foundation/alloc/ReturnedBlocks.h>
 #include <foundation/alloc/SlabHeap.h>
@@ -335,6 +347,19 @@ inline constexpr bool kWordsPassTheBitmap = false;
 // second.
 inline constexpr PageSliceBound kPageSlice{.map_entries = 512, .chunks = 1, .runs = 1};
 inline constexpr std::uint64_t kPageSliceGap = 4;
+
+// The most work of the slice of a look of a slow heap (the page steps).  A run lies in
+// one chunk, so the slice gives back at most 32 MiB, in one call of the kernel.
+// This is the bound of one step of the purger (kChunkPurgeBytesPerStep of
+// foundation/alloc/Window.h).  Scattered free pages make short runs: with a live block on
+// each second page, one look gives back 64 KiB.  The slice reads the bitmaps of at most
+// 128 chunks.  A chunk that got no block back since the last step costs one read of its entry
+// in the chunk map and one of its record, so an idle look costs about 2 ns for each chunk.
+inline constexpr PageSliceBound kLookSlice{.map_entries = 8192, .chunks = 128, .runs = 16};
+
+// A heap is slow when it had fewer slow paths than this count between two looks.  Its other
+// slices give back fewer runs in that time than one slice of a look.
+inline constexpr std::uint32_t kSlowHeapPaths = kLookSlice.runs * std::uint32_t{kPageSliceGap};
 
 // The waiting envelopes that one slice of the drain of a tick gives home, the slow
 // paths from one slice to the next, and the value of the cursor of a drain when no
@@ -813,9 +838,25 @@ private:
     // for size, whose copy of the newer half takes two branches for each word.
     [[gnu::noinline]] void flush_bin_(SizeClass size_class, AddressWord word) noexcept;
 
+    // Looks at the present word of the root for a fork and for a flip (the page steps).
+    // Each slow path of a claimed heap calls it first, with look_word of
+    // foundation/alloc/Root.h.  It comes before the count, because the slice of a look
+    // sets the next event, and that event must lie after the last count.  Complexity:
+    // one load and one compare.
+    [[gnu::always_inline]] void look_(LookWord now) noexcept {
+        if (!has_seen(now, seen_look_)) [[unlikely]] {
+            run_look_();
+        }
+    }
+
+    // The look that finds a different word (Remote.cpp): the repair of a child of a fork,
+    // and then one slice of a page step, whose start is due after a flip.  Complexity:
+    // the repair, and kPageSlice, or kLookSlice for a slow heap.
+    [[gnu::cold, gnu::noinline]] void run_look_() noexcept;
+
     // Counts one slow path, and runs the event at its count: the tick at each
     // kHeapTickPeriod-th one, and the slices of a page step (the ticks, the page
-    // steps).  Each slow path of a claimed heap calls it first.  The count grows by
+    // steps).  Each slow path calls it after the look.  The count grows by
     // one, and the next event is at most kHeapTickPeriod ahead, so one compare of
     // 32 bits meets each event.  Complexity: O(1) between two events.
     // The class of the slow path, a refill or a flush of its bin, is active
@@ -843,8 +884,9 @@ private:
     // first slice of a step when the epoch of the source is new and no step has a
     // rest, else the next slice of a rest, else nothing.  Then it sets the next
     // event: the next whole count of the smallest gap that has a rest, or the next
-    // tick.  So a flip of the epoch moves no turn of a drain.  Complexity: kPageSlice.
-    [[gnu::cold, gnu::noinline]] void run_page_slice_() noexcept;
+    // tick.  A flip in the middle of a step counts as a rest too.  So a flip of the
+    // epoch moves no turn of a drain.  Complexity: the bound.
+    [[gnu::cold, gnu::noinline]] void run_page_slice_(PageSliceBound bound) noexcept;
 
     // Puts the class, when there is one, into the active classes of the
     // period, at its key.  Complexity: O(1).
@@ -1044,9 +1086,11 @@ private:
     // foundation/alloc/FreePages.h).  Gives the cursor of the rest, or a cursor with
     // no rest when the step looked at each chunk.  It moves no block and no slab, so
     // it changes no address that a later take gives.  Only the owner thread of a
-    // claimed heap calls it.  Complexity: the bound of the slice, with at most
-    // kPagesPerChunk pages for each chunk.
-    [[nodiscard, gnu::cold, gnu::noinline]] PageCursor step_pages_(PageCursor from, PageSliceBound bound) noexcept;
+    // claimed heap calls it.  Only a test states a page that is not the one of the
+    // host.  Complexity: the bound of the slice, with at most kPagesPerChunk pages for
+    // each chunk.
+    [[nodiscard, gnu::cold, gnu::noinline]] PageCursor step_pages_(PageCursor from, PageSliceBound bound,
+                                                                   HostPage host) noexcept;
 
     // Moves the chunk of the record of its unit 0 from the slab heap of the
     // longest free run of the map before to the one of the map after.  A
@@ -1104,7 +1148,9 @@ private:
     HeapNode node_{::foundation::core::StaticIndex<0>{}};
     // The open HeapScopes of the heap (lend_to_scope).
     ::foundation::core::LendCount<std::uint32_t> scope_lends_{};
-    std::uint32_t life_padding_ = 0;
+    // The word of the look that the heap saw last (the page steps).  A claim of a fresh
+    // slot sets it, and an orphan keeps it, so the next thread looks at once after a flip.
+    SeenLook seen_look_{};
     // The empty slabs of each slab kind (the slab heap of
     // foundation/alloc/SlabHeap.h).
     SlabHeap empty_small_{kEmptySmallHeap};
@@ -1129,8 +1175,11 @@ private:
     // The class whose waiting envelopes the drain of a tick takes next, or kNoDrain
     // (the ticks).  Past kLastWaitingClass, only the list at the index 0 is left.
     std::uint32_t drain_class_ = kNoDrain;
+    // The low 32 bits of the count of the slow paths at the last look of the thread, or
+    // none before its first one (the page steps).
+    ::foundation::core::Option<std::uint32_t> look_tick_{};
     // The bytes to the end of the last cache line.
-    std::uint8_t tail_spare_[12]{};
+    std::uint8_t tail_spare_[4]{};
 };
 
 namespace detail {
@@ -1176,13 +1225,10 @@ namespace detail {
 
 // The repair after a fork (the repair after a fork of
 // foundation/alloc/Root.h): the child hook of the root runs it at once after
-// a fork of the C library, and each slow path of a heap runs it, so a fork
+// a fork of the C library, and the look of a slow path runs it, so a fork
 // with no hook repairs at the first slow path of the child.  It reads the
 // canary and returns when the canary is live, before the init, and after the
-// repair of this process.  src/foundation/alloc/Root.cpp holds the body.  The
-// function is not cold: GCC takes each function that always calls a cold one for
-// cold code too, and the flush of a full bin and the post of a block would then
-// be code for size.
+// repair of this process.  src/foundation/alloc/Root.cpp holds the body.
 [[gnu::noinline]] void repair_after_fork_() noexcept;
 
 // True when a repair after a fork sealed the heap of the entry: its thread is

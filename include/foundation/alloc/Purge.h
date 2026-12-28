@@ -18,6 +18,15 @@
 //                            the start of the purge of an aged chunk
 //   end_purge(entry, chunk, epoch, is_returned)
 //                            its end, after the decommit
+//   LookWord, SeenLook       the word of the look, and the live word that a heap
+//                            saw last
+//   read_look(word), has_seen(now, seen)
+//                            the present word, and true when no fork and no flip
+//                            came since the heap saw one
+//   try_begin_repair(word), end_repair(word, epoch)
+//                            the repair of the word in a child of a fork
+//   try_tell_flip(word, epoch)
+//                            the news of a flip for each heap
 //   ChunkPurgeWriter<Owner>  the proof of the one purger of a source that
 //                            Owner holds
 //   SpanPurgeWriter<Owner>   the same proof for a span source
@@ -78,6 +87,28 @@
 //
 // The programs of test/model/test_model_chunks_at_rest.cpp search these four
 // functions, and they weaken each order of this file.
+//
+// Look
+//   A heap learns of a fork and of a flip from one word of the root, which it
+//   reads on each slow path (the page steps of foundation/alloc/HeapState.h).  The
+//   heap keeps the live word that it saw last, so one compare tells both:
+//
+//     word           who writes it    when
+//     wiped          the kernel       in a child of a fork
+//     repairing      one thread       from the start to the end of the repair of a
+//                                     child
+//     live, epoch    that thread      at the end of the repair
+//     live, epoch    the purger       after each flip of the source
+//     wiped          the purger       after a flip in a child that nobody repaired yet
+//
+//   The purger writes nothing into a heap, and it knows no heap.  So it leaves the
+//   repair of a child to the first slow path or claim of the child, and that repair
+//   tells the flip.  The epoch in the word has 30 bits.  A heap that makes no slow
+//   path for 2^30 flips can pass over one look, and its next tick reads the epoch of
+//   the source.
+//
+// The programs of test/model/test_model_look.cpp search the functions of the
+// look beside a flip, a fork, a claim and the end of a thread.
 //
 // The header reads no type of the heap, so a purger includes it with no
 // header of the window or of the root.  This header is in the layer
@@ -173,6 +204,93 @@ private:
     ::foundation::core::Atomic<std::uint32_t> epoch_{0};
     ::foundation::core::Atomic<std::uint64_t> step_{0};
 };
+
+// The live word of the look that a heap saw last: the count of the flips modulo 2^30 (the
+// look).  Each constructor gives a live word.  So a heap cannot keep a wiped word as seen, and
+// a child cannot pass over its repair.
+class SeenLook final {
+public:
+    // The word of a source that never flipped.
+    constexpr SeenLook() noexcept = default;
+    constexpr explicit SeenLook(std::uint32_t epoch) noexcept : word_{(epoch << 2) | kLive} {}
+    // A user-provided copy, so no bit_cast makes a seen word from a number.
+    constexpr SeenLook(SeenLook const& other) noexcept : word_{other.word_} {}
+    constexpr SeenLook& operator=(SeenLook const& other) noexcept {
+        word_ = other.word_;
+        return *this;
+    }
+
+private:
+    friend class LookWord;
+    static constexpr std::uint32_t kLive = 1;
+
+    std::uint32_t word_ = kLive;
+};
+
+// The word of the look.  A child of a fork reads it as wiped, the zero bytes of a page of
+// MADV_WIPEONFORK.
+class LookWord final {
+public:
+    // The wiped word.
+    constexpr LookWord() noexcept = default;
+    constexpr explicit LookWord(SeenLook const& seen) noexcept : word_{seen.word_} {}
+    // The word while a thread of the process repairs it.
+    [[nodiscard]] static constexpr LookWord repairing() noexcept {
+        LookWord word{};
+        word.word_ = kRepairing;
+        return word;
+    }
+
+    // The live word, or none for a wiped word and for a repair in progress.
+    [[nodiscard]] constexpr ::foundation::core::Option<SeenLook> live() const noexcept {
+        if ((word_ & kPhase) != SeenLook::kLive) return ::foundation::core::none;
+        return ::foundation::core::some(SeenLook{word_ >> 2});
+    }
+
+    [[nodiscard]] friend constexpr bool operator==(LookWord left, LookWord right) noexcept = default;
+
+private:
+    static constexpr std::uint32_t kRepairing = 2;
+    static constexpr std::uint32_t kPhase = 3;
+
+    std::uint32_t word_ = 0;
+};
+
+// The present word of the look.  A thread that reads a live word sees each write of the repair
+// before it.  Complexity: one acquire load.
+[[nodiscard]] inline LookWord read_look(::foundation::core::Atomic<LookWord> const& word) noexcept {
+    return word.load_acquire();
+}
+
+// True when no fork and no flip came between the word that the heap saw last and the present one.
+[[nodiscard]] constexpr bool has_seen(LookWord now, SeenLook const& seen) noexcept { return now == LookWord{seen}; }
+
+// Starts the repair of a wiped word, or is false when the word is live or another thread
+// repairs it.  The caller of a repair that it started ends it with end_repair.
+[[nodiscard]] inline bool try_begin_repair(::foundation::core::Atomic<LookWord>& word) noexcept {
+    return word.cas_acq_rel(LookWord{}, LookWord::repairing()).is_ok();
+}
+
+// Makes the word live at the epoch of the source.  A thread that then sees the word also sees
+// each write of the repair.
+inline void end_repair(::foundation::core::Atomic<LookWord>& word, std::uint32_t epoch) noexcept {
+    word.store_release(LookWord{SeenLook{epoch}});
+}
+
+// Tells the heaps the epoch of a flip that is through, or is false while a thread of the
+// process repairs the word.  The purger then waits for the live word and tells the flip again,
+// because a repair can give the epoch before the flip.
+//
+// The purger makes no repair, because the repair keeps the heap of its own thread alone, and
+// the purger can have none.  It swaps a wiped word for itself.  The swap that starts the repair
+// reads the word of this swap, so the end of the repair gives the epoch of the flip.
+// Complexity: one load and one compare-and-swap.
+[[nodiscard]] inline bool try_tell_flip(::foundation::core::Atomic<LookWord>& word, std::uint32_t epoch) noexcept {
+    LookWord const seen = word.load_acquire();
+    if (seen == LookWord::repairing()) return false;
+    LookWord const told = seen.live().is_some() ? LookWord{SeenLook{epoch}} : LookWord{};
+    return word.cas_acq_rel(seen, told).is_ok();
+}
 
 // The steps on the record of one chunk for the functions below (the chunks at rest).
 // A chunk source gives its own record, and a model gives a small one.  Each function

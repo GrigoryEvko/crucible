@@ -13,10 +13,13 @@
 //     repairs at its next claim.
 //   - A free in a child of a block of a sealed heap drops the block and
 //     counts it.
+//   - A purger of a child that reads a wiped canary makes no repair.  The next claim
+//     repairs, and the heap of its thread takes each block back.
 
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Outbox.h>
+#include <foundation/alloc/Purge.h>
 #include <foundation/alloc/Root.h>
 #include <foundation/heap/RawHeap.h>
 #include <foundation/heap/RootTesting.h>
@@ -24,11 +27,15 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/ChunkPurger.h>
 #include <fixy/os/ThreadTasks.h>
+#include <foundation/core/Array.h>
 #include <foundation/core/Fatal.h>
+#include <foundation/core/Index.h>
 #include <foundation/core/Text.h>
 #include <foundation/effects/Effect.h>
 
+#include <cstddef>
 #include <cstdint>
 
 #include "this_cpu.h"
@@ -156,6 +163,49 @@ void free_into_a_sealed_heap_is_dropped(TestRunnerCtx const& test) {
     pass(test, "  free_into_a_sealed_heap_is_dropped: PASSED\n");
 }
 
+// A purger of a child with no hook flips before the first slow path of the child.  It makes no
+// repair, because a purger with no heap would seal the heap of the thread that forked.  The next
+// slow path repairs and keeps its own heap, which then takes each of its blocks back from a different
+// thread.
+void purger_of_a_child_repairs_nothing(TestRunnerCtx const& test) {
+    expect_dies(
+        test,
+        [] noexcept {
+            TestRunnerCtx const child{::foundation::effects::testing::test()};
+            constexpr std::size_t kBlocks = 64;
+            using BlockIndex = ::foundation::core::Index<kBlocks>;
+            alloc::HeapState& own = alloc::claim_thread_heap(grant_alloc());
+            ::foundation::core::FixedArray<alloc::AddressWord, kBlocks> blocks{};
+            for (BlockIndex const index : ::foundation::core::IndexRange<kBlocks>{})
+                blocks.set(index,
+                           ::foundation::heap::RawHeap::allocate(::foundation::effects::testing::test(), own, kClass));
+            ::foundation::heap::RootTesting::wipe_canary(::foundation::effects::testing::test());
+            bool const is_flipped =
+                ::fixy::pages::with_host_chunk_purger(child, [&child](::fixy::pages::HostChunkPurger& purger) noexcept {
+                    while (purger.step(child).progress == alloc::PurgeProgress::carried) {}
+                });
+            CRUCIBLE_TEST_ASSERT(child, is_flipped && alloc::alloc_root_.repairs() == 1);
+            // Some takes empty the bin, and the next one makes a slow path.
+            constexpr std::size_t kMostTakes = 4096;
+            for (std::size_t taken = 0; taken < kMostTakes && alloc::alloc_root_.repairs() == 1; ++taken)
+                static_cast<void>(
+                    ::foundation::heap::RawHeap::allocate(::foundation::effects::testing::test(), own, kClass));
+            CRUCIBLE_TEST_ASSERT(child, alloc::alloc_root_.repairs() == 2 && alloc::alloc_root_.live_heaps() == 1);
+            ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+            ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, [blocks] noexcept {
+                alloc::HeapState& other = alloc::claim_thread_heap(grant_alloc());
+                for (alloc::AddressWord const block : blocks)
+                    ::foundation::heap::RawHeap::release_any(::foundation::effects::testing::test(), other, kClass,
+                                                             block);
+                static_cast<void>(alloc::flush_thread_outbox(grant_alloc()));
+            }).expect("the host starts the thread of the test");
+            CRUCIBLE_TEST_ASSERT(child, alloc::alloc_root_.dropped_blocks() == 0);
+            ::foundation::core::fatal("the purger of the child left the repair to its heap");
+        },
+        "the purger of the child left the repair to its heap");
+    pass(test, "  purger_of_a_child_repairs_nothing: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
@@ -164,6 +214,7 @@ int main() {
     child_hook_repairs_at_the_fork(test);
     wiped_canary_repairs_at_the_next_claim(test);
     free_into_a_sealed_heap_is_dropped(test);
+    purger_of_a_child_repairs_nothing(test);
     pass(test, "test_alloc_fork: PASSED\n");
     return 0;
 }

@@ -3,7 +3,7 @@
 // The purger of the host source in the process of a test.
 //
 //   TestPurger::flip()              the steps of the purge of the host up to its next
-//                                   flip of the epoch
+//                                   flip of the epoch, and the word of the look after it
 //   TestPurger::purge_each_chunk()  gives each chunk that went to the source before the
 //                                   call back to the kernel
 //
@@ -24,6 +24,7 @@ public:
                 ::foundation::alloc::ChunkPurgeWriter<TestPurger> const writer{};
                 while (source.purge_step(writer).progress == ::foundation::alloc::PurgeProgress::carried) {}
             });
+        ::foundation::heap::RootTesting::tell_flip(::foundation::effects::testing::test());
     }
 
     // A chunk of the current generation goes back at the second flip.

@@ -314,6 +314,8 @@ core::Option<ByteCount> read_host_memory() noexcept {
         .map([](std::uint64_t bytes) noexcept { return ByteCount{bytes}; });
 }
 
+ByteCount host_page_bytes() noexcept { return ByteCount{read_page_bytes()}; }
+
 bool admits_commit(ByteCount bytes) noexcept {
     // A page with no access at each end keeps the committed part apart from each
     // neighbor map, so the end of the trial unmaps no range inside one mapping.

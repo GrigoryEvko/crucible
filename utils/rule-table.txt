@@ -1133,9 +1133,9 @@ witness <foundation/alloc/Outbox.h> private | foundation::alloc::OutboxFlushed |
 # The proof of a claimed heap.  Only the test of the owner entry of a heap
 # makes one.
 witness <foundation/alloc/HeapState.h> private | foundation::alloc::ClaimedHeap | foundation::alloc::ClaimedHeap{forge::rvalue<foundation::alloc::ChunkOwner>()}
-# A run of pages of an owned chunk that no live block uses.  Only the page step
-# makes one, from the bitmap of a slab or the unit map of a chunk.
-witness <foundation/alloc/FreePages.h> private | foundation::alloc::FreePages | foundation::alloc::FreePages{forge::rvalue<foundation::alloc::OwnedChunk>(), forge::rvalue<foundation::alloc::ChunkPageIndex>(), std::uint32_t{1}}
+# The runs of pages of owned chunks that no live block uses.  Only the page step
+# makes the list, from the bitmap of a slab or the unit map of a chunk.
+witness <foundation/alloc/FreePages.h> private | foundation::alloc::FreePages | foundation::alloc::FreePages{}
 # The token of the consumer of the inbox of a heap.  Only a HeapState makes
 # one, as its member.
 witness <foundation/alloc/HeapState.h> private | foundation::alloc::HeapInboxConsumer | foundation::alloc::HeapInboxConsumer{}

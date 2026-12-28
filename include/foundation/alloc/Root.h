@@ -153,7 +153,8 @@
 //   foundation/alloc/Window.h).  Each step of HostChunkPurge gives the pages
 //   of the older generation back to the kernel, in a bounded step.  The same steps
 //   purge the free spans, whose source has two generations of its own (the purge of
-//   foundation/alloc/Spans.h), and the two sources flip together.  The step
+//   foundation/alloc/Spans.h), and the two sources flip together.  Then the step
+//   tells the epoch to the heaps, with one write to the word of the look.  The step
 //   is a private member, and its one friend is the door of the purger of
 //   fixy/os/ChunkPurger.h.  That purger holds the singleton claim of its tag,
 //   so the process has one purger of the host at a time.  A step reads the
@@ -200,13 +201,17 @@
 //   A heap of a thread that the child lacks can be in the middle of a change
 //   of its owner, so the child never reads it.  The init maps one page with
 //   MADV_WIPEONFORK and writes the live word to it, and a child reads zero
-//   there.  The repair runs at the first read of zero: the child hook of the
+//   there.  The live word also holds the epoch of the purge, so one read tells a
+//   heap of a fork and of a flip (the look of foundation/alloc/Purge.h).  The
+//   repair runs at the first read of zero: the child hook of the
 //   root runs it at once after a fork of the C library, and each slow path
 //   of a heap reads the canary for a fork with no hook.  The fast paths read
 //   no canary: they touch only the heap of the calling thread.  One thread
 //   takes the repair with a compare-and-swap of the word, and a thread that
 //   reads the repair in progress waits for the live word, because the
-//   repairing thread is in its process.
+//   repairing thread is in its process.  A purger of the child makes no
+//   repair, because it can hold no heap, and the repair would then seal the
+//   heap of the thread that forked.
 //
 //   The repair seals each slot that a claim took, but the heap of the
 //   calling thread: the root keeps the count of the taken slots and the
@@ -342,14 +347,6 @@ private:
     std::uint64_t word_ = 0;
 };
 
-// The word of the canary of a fork (the repair after a fork).  A child of a
-// fork reads it as wiped, the zero bytes of a page of MADV_WIPEONFORK.
-enum class CanaryWord : std::uint64_t {
-    wiped = 0,
-    live = 1,
-    repairing = 2,
-};
-
 namespace detail {
 
 // The one writer of the root.  src/foundation/alloc/Root.cpp defines it.
@@ -388,10 +385,10 @@ try_claim_calling_heap_() noexcept;
 //                                    heap, built in zero bytes and marked
 //                                    built
 //   return_window_pages_(claimed, pages)
-//                                    the frames of a run of free pages of a
-//                                    chunk of the heap back to the kernel, or
-//                                    false when the kernel refused (the free
-//                                    pages of foundation/alloc/FreePages.h)
+//                                    the frames of runs of free pages of chunks
+//                                    of the heap back to the kernel, and the
+//                                    set of the runs that the kernel refused (the
+//                                    free pages of foundation/alloc/FreePages.h)
 //   give_window_chunks_(claimed, chunks)
 //                                    chunks of the heap with no live block to
 //                                    the dirty chunks of the node of the heap,
@@ -401,7 +398,8 @@ try_claim_calling_heap_() noexcept;
 claim_window_chunk_(ClaimedHeap const& claimed) noexcept;
 [[nodiscard, gnu::cold]] SlabBuilt start_window_slab_(ClaimedHeap const& claimed, OwnedChunk chunk,
                                                       UnitIndex unit) noexcept;
-[[nodiscard, gnu::cold]] bool return_window_pages_(ClaimedHeap const& claimed, FreePages const& pages) noexcept;
+[[nodiscard, gnu::cold]] ::foundation::os::DecommitRangeSet return_window_pages_(ClaimedHeap const& claimed,
+                                                                                 FreePages const& pages) noexcept;
 [[gnu::cold]] void give_window_chunks_(ClaimedHeap const& claimed,
                                        ::foundation::core::View<OwnedChunk const> chunks) noexcept;
 
@@ -429,6 +427,14 @@ public:
     [[nodiscard]] std::uint32_t purge_epoch(ClaimedHeap const& heap) noexcept {
         return host_source_.get(heap)->purge_epoch();
     }
+
+    // The present word of the look, for each slow path of a claimed heap (the look of
+    // foundation/alloc/Purge.h).  The proof of the claim shows that the root is ready, so
+    // the read makes no test of it.  Complexity: two loads.
+    [[nodiscard]] LookWord look_word(ClaimedHeap const& /*heap*/) const noexcept { return read_look(canary_()); }
+
+    // The live word of the look, for a heap whose process made its repair already.
+    [[nodiscard]] SeenLook live_look(ClaimedHeap const& /*heap*/) const noexcept { return live_look_(); }
 
     // The count of the slots of the heap table that claims took (the heap
     // table).
@@ -459,6 +465,15 @@ public:
 private:
     friend struct detail::RootDoor;
     friend class detail::RootTestingDoor;
+
+    // The word of the look on the page of the canary.  The init wrote its address before
+    // ready.
+    [[nodiscard]] ::foundation::core::Atomic<LookWord>& canary_() const noexcept {
+        return *__builtin_bit_cast(::foundation::core::Atomic<LookWord>*, canary_address_);
+    }
+    [[nodiscard]] SeenLook live_look_() const noexcept {
+        return read_look(canary_()).live().expect("a process that made its repair has a live word");
+    }
 
     ::foundation::core::Atomic<RootWord> state_{RootWord{}};
     WindowTable windows_{};

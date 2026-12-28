@@ -4419,6 +4419,14 @@ foundation_neg_compile_test(neg_alloc_helper_turn_outside_its_class
 foundation_neg_compile_test(neg_alloc_helper_start_with_no_turn
   "no matching function for call to .foundation::alloc::HeldMemory::arm\\("
   "neg_alloc_helper_start_with_no_turn\\.cpp:[0-9]+:[0-9]+: error:")
+# A heap keeps only a live word of the look as seen, so no child of a fork
+# passes over its repair.
+foundation_neg_compile_test(neg_alloc_wiped_look_kept_as_seen
+  "no match for .operator=. \\(operand types are .foundation::alloc::SeenLook. and .foundation::alloc::LookWord.\\)"
+  "neg_alloc_wiped_look_kept_as_seen\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_alloc_seen_look_from_the_bits_of_a_number
+  ".__builtin_bit_cast. destination type .foundation::alloc::SeenLook. is not trivially copyable"
+  "neg_alloc_seen_look_from_the_bits_of_a_number\\.cpp:[0-9]+:[0-9]+: error:")
 # A span source takes only the registry that reserve_span_registry makes, so
 # no source holds a reservation of more records than a link names.
 foundation_neg_compile_test(neg_alloc_span_source_over_a_plain_reservation
@@ -4741,11 +4749,11 @@ foundation_neg_compile_test(neg_claimed_heap_made_for_the_sentinel
 foundation_neg_compile_test(neg_claimed_heap_from_bytes
   "__builtin_bit_cast.*foundation::alloc::ClaimedHeap.*is not trivially copyable"
   "neg_claimed_heap_from_bytes\\.cpp:[0-9]+:[0-9]+: error:")
-# A run of free pages holds in the frame of the step that found it, and the door
-# that gives it back takes the proof of the claim of its heap
+# The runs of free pages hold in the frame of the step that found them, and the
+# door that gives them back takes the proof of the claim of their heap
 # (foundation/alloc/FreePages.h).
 foundation_neg_compile_test(neg_alloc_free_pages_copied
-  "use of deleted function .foundation::alloc::FreePages::FreePages\\(const foundation::alloc::FreePages&\\).: a run of free pages holds in the frame of the step that found it"
+  "use of deleted function .foundation::alloc::FreePages::FreePages\\(const foundation::alloc::FreePages&\\).: the runs of free pages hold in the frame of the step that found them"
   "neg_alloc_free_pages_copied\\.cpp:[0-9]+:[0-9]+: error:")
 foundation_neg_compile_test(neg_alloc_window_pages_returned_with_no_claim
   "invalid initialization of reference of type .const foundation::alloc::ClaimedHeap&. from expression of type .const foundation::alloc::HeapState."

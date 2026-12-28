@@ -63,6 +63,7 @@
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Metadata.h>
 #include <foundation/alloc/Records.h>
+#include <foundation/alloc/Root.h>
 #include <foundation/alloc/SlabHeap.h>
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
@@ -152,7 +153,7 @@ void HeapFront::flush_(SizeClass size_class, AddressWord word) noexcept {
 
 void HeapState::flush_bin_(SizeClass size_class, AddressWord word) noexcept {
     // A child of a fork with no hook repairs before its first drain.
-    detail::repair_after_fork_();
+    look_(alloc_root_.look_word(claimed_()));
     count_slow_path_(core::Option<SizeClass>::some(size_class));
     // The envelopes of the inbox go to the lists of their classes, so the inbox
     // stays short for the next refill (the waiting envelopes).
@@ -411,6 +412,7 @@ void detail::GiveBackDoor::add_free_slots_(HeapState& heap, RunFacts const& fact
     std::uint16_t const free_after =
         core::narrow<std::uint16_t>(free_sum).expect("the slots of a slab fit the free count");
     meta->set_free_count(SlabSlotCount{free_after});
+    facts.chunk_records.at(ChunkVoucher::chunk_of(slab))->note_free_frames();
     // A full slab is in no slab heap: the take of its last free slot was an
     // earlier call, so the record mint proves it detached here.  That take left the
     // page marks as they were, and each page of the slab held a block after it, so
@@ -557,6 +559,7 @@ void HeapState::give_back_large_(SizeClass size_class, AddressWord const* first,
         run->clear_size_class();
         UnitMap const after{static_cast<std::uint32_t>(before) | bits};
         record->set_free_units(after);
+        record->note_free_frames();
         file_large_chunk_(ChunkVoucher::slab_of(chunk_records_, chunk_built, kFirstUnit)
                               .expect("a chunk of large runs has the record of each unit built"),
                           before, after);

@@ -145,6 +145,13 @@
 //   small slabs whose slab did not start.  A fresh chunk and a purged chunk start
 //   with each unit clean, and a dirty chunk with none.
 //
+//   One mark of the record of a chunk tells if a free page of the chunk can have a
+//   frame (can_hold_free_frames).  A step looks only at a chunk with the mark, so a
+//   heap with many live blocks and few gives has a short step.  Each give-back into
+//   the chunk sets the mark, and so does the take of a dirty chunk.  A step ends it
+//   when it leaves no page that is free and not clean.  A give-back writes the mark
+//   on a cache line that its check of the slab read.
+//
 // This header is in the layer F0_primitives of utils/rule-table.txt.  It
 // holds plain arrays and includes no core/Array.h, because core/Array.h
 // includes core/Heap.h, and the allocation door of core/Heap.h reads the
@@ -533,6 +540,12 @@ public:
     // A new life of the chunk starts with no slab.
     constexpr void clear_empty_slabs() noexcept { empty_slabs_ = 0; }
 
+    // False only when each free page of the chunk is clean, so a page step has nothing to
+    // find in it (the page sets).
+    [[nodiscard]] constexpr bool can_hold_free_frames() const noexcept { return can_hold_free_frames_; }
+    constexpr void note_free_frames() noexcept { can_hold_free_frames_ = true; }
+    constexpr void forget_free_frames() noexcept { can_hold_free_frames_ = false; }
+
 private:
     friend class detail::BuiltUnitsMint;
     friend class detail::DirtyChunkDoor;
@@ -557,7 +570,10 @@ private:
     PurgeRefusals purge_refusals_{};
     // The slabs of a chunk of small slabs that are empty (add_empty_slab).
     std::uint8_t empty_slabs_ = 0;
-    std::uint8_t spare_[2]{};
+    // The mark of the page steps, which only the owner heap and the take of the chunk
+    // write (the page sets).
+    bool can_hold_free_frames_ = false;
+    std::uint8_t spare_{};
     // The aged and the clean units that no slab holds, which only the owner
     // heap and the take of the chunk write (the page sets).
     UnitBits aged_units_{};

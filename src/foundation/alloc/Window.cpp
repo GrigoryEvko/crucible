@@ -508,6 +508,8 @@ OwnedChunk ChunkSource::restart_chunk_(ChunkBuilt chunk, RestKind kind, ChunkOwn
     // each of its frames (the page sets of foundation/alloc/Metadata.h).
     meta->set_unit_set(PageSet::aged, UnitBits{});
     meta->set_unit_set(PageSet::clean, kind == RestKind::purged ? kEachUnit : UnitBits{});
+    meta->forget_free_frames();
+    if (kind == RestKind::dirty) meta->note_free_frames();
     meta->set_owner(owner);
     mint_record_lease<ChunkOwned>(detail::RecordLeaseKey{}, view, chunk).park(detail::RecordLeaseKey{});
     ChunkIndex const index{chunk.index().raw()};
@@ -595,21 +597,25 @@ core::Option<core::View<std::uint8_t>> ChunkSource::bytes_of_chunk_(OwnedChunk c
         window_.window_.bytes_of(std::move(part).expect("the test above found the part")));
 }
 
-bool ChunkSource::return_pages(FreePages const& pages) noexcept {
-    return decommit_range_(pages.chunk(), core::ByteCount{pages.first().raw() << kPageShift},
-                           core::ByteCount{std::size_t{pages.count()} << kPageShift});
+os::DecommitRangeSet ChunkSource::return_pages(FreePages const& pages) noexcept {
+    os::DecommitRanges ranges{};
+    for (FreeRun const& run : pages.runs()) {
+        os::CommittedRange const range =
+            committed_part_of_(run.chunk.chunk(), core::ByteCount{run.first.raw() << kPageShift},
+                               core::ByteCount{std::size_t{run.count} << kPageShift})
+                .expect("an owned chunk lies in a committed extent");
+        static_cast<void>(ranges.append(range).expect("a FreePages holds at most the ranges of one call"));
+    }
+    return window_.window_.decommit_all(ranges);
 }
 
-bool ChunkSource::decommit_range_(ChunkIndex chunk, core::ByteCount offset, core::ByteCount bytes) noexcept {
+core::Option<os::CommittedRange> ChunkSource::committed_part_of_(ChunkIndex chunk, core::ByteCount offset,
+                                                                 core::ByteCount bytes) const noexcept {
     core::Option<os::CommittedRange> extent = committed_extent_of_(chunk);
-    if (extent.is_none()) return false;
+    if (extent.is_none()) return core::none;
     std::size_t const start = (std::size_t{chunk.raw()} << kChunkShift) + offset.raw();
-    core::Option<os::CommittedRange> run =
-        window_.window_.part_of(std::move(extent).expect("the test above found the range of the extent"),
-                                start_at(core::ByteCount{start}), bytes);
-    if (run.is_none()) return false;
-    return window_.window_.decommit(std::move(run).expect("the test above found the run"), os::PurgeKind::dont_need)
-        .is_ok();
+    return window_.window_.part_of(std::move(extent).expect("the test above found the range of the extent"),
+                                   start_at(core::ByteCount{start}), bytes);
 }
 
 void ChunkSource::purge_batch_(PurgeBatch const& batch, std::uint32_t epoch, PurgeCensus& census) noexcept {
@@ -625,7 +631,10 @@ void ChunkSource::purge_batch_(PurgeBatch const& batch, std::uint32_t epoch, Pur
             ++length;
         }
         bool const is_returned =
-            decommit_range_(ChunkIndex{first}, core::ByteCount{0}, core::ByteCount{length * kChunkBytes});
+            committed_part_of_(ChunkIndex{first}, core::ByteCount{0}, core::ByteCount{length * kChunkBytes})
+                .is_some_and([this](os::CommittedRange const& range) noexcept {
+                    return window_.window_.decommit(range, os::PurgeKind::dont_need).is_ok();
+                });
         if (is_returned) {
             process_held_memory.note_returned(core::ByteCount{length * kChunkBytes});
             census.runs = core::ElementCount{census.runs.raw() + 1};

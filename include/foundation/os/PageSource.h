@@ -88,6 +88,7 @@
 //   current_node()         the node of the CPU of the calling thread, through
 //                          the getcpu of the vDSO door (foundation/os/Vdso.h)
 //   read_host_memory()     sysinfo: the memory and the swap of the host
+//   host_page_bytes()      the bytes of a page of the host, with no call
 //   admits_commit(bytes)   whether the kernel admits a commit of the bytes, by
 //                          a map that ends in the call
 //
@@ -922,6 +923,11 @@ private:
 // the read.  Under vm.overcommit_memory=0, the kernel refuses each single commit
 // of more bytes, whatever the process unmaps.  Complexity: one system call.
 [[nodiscard]] core::Option<ByteCount> read_host_memory() noexcept;
+
+// The bytes of a page of the host, the unit of each range of the door: 4 KiB on x86_64, and
+// 4 KiB, 16 KiB or 64 KiB on aarch64.  A host that does not tell its page gives 64 KiB, a whole
+// count of each of the three.
+[[nodiscard]] ByteCount host_page_bytes() noexcept;
 
 // True when the kernel admits a map and a commit of the bytes, rounded up to a
 // whole count of pages, beside each map that the process has at the call.  The door

@@ -52,9 +52,10 @@ struct HeapStateDoor {
     // the facts of its window and the three addresses of each bin into the
     // bin stacks in the tail of the slot (the bin stacks of
     // foundation/alloc/HeapState.h).  It writes the HeapState, and no word of
-    // the stacks.
+    // the stacks.  The heap has no page yet, so it takes the present word of the look as
+    // seen, and its first slow path starts no step.
     static void start(RecordView<HeapState, HeapSlotTag> slots, Built<HeapState, HeapSlotTag> slot, HeapId id,
-                      ChunkSource const& source, HeapNode node) noexcept {
+                      ChunkSource const& source, HeapNode node, SeenLook const& seen) noexcept {
         auto const heap = slots.at(slot);
         WindowRecord const record = source.record();
         HeapFront& front = heap->front_;
@@ -63,6 +64,7 @@ struct HeapStateDoor {
         front.window_base_ = record.base();
         front.window_bytes_ = record.length().raw();
         heap->node_ = node;
+        heap->seen_look_ = seen;
         heap->slab_records_ = source.slab_view();
         heap->chunk_records_ = source.chunk_view();
         std::uint64_t const stacks = slots.tail_of(slot);
@@ -96,7 +98,7 @@ struct HeapStateDoor {
         heap.flush_outbox();
         heap.flush_bins();
         give_empty_chunks(heap, source);
-        heap.run_page_slice_();
+        heap.run_page_slice_(kPageSlice);
     }
 
     // Frees the holder of a heap that the calling thread emptied (the life of a
@@ -116,6 +118,7 @@ struct HeapStateDoor {
     static void start_ticks(HeapState& heap) noexcept {
         heap.front_.ticks_ = HeapTick{};
         heap.front_.next_event_ = std::uint32_t{kHeapTickPeriod};
+        heap.look_tick_ = core::none;
         heap.active_classes_.clear();
     }
 
@@ -319,13 +322,31 @@ struct RootDoor {
     // Writes the live word of the canary to its page.
     static void start_canary(AllocRoot& root, os::Reservation const& page) noexcept {
         std::uint64_t const address = page.address_of(page.whole());
-        ::new(__builtin_bit_cast(void*, address)) core::Atomic<CanaryWord>{CanaryWord::live};
+        ::new(__builtin_bit_cast(void*, address)) core::Atomic<LookWord>{LookWord{SeenLook{}}};
         root.canary_address_ = address;
     }
 
-    // The word of the canary.  The init wrote its address before ready.
-    [[nodiscard]] static core::Atomic<CanaryWord>& canary(AllocRoot& root) noexcept {
-        return *__builtin_bit_cast(core::Atomic<CanaryWord>*, root.canary_address_);
+    // Tells each heap that the host source flipped (the look of
+    // foundation/alloc/Purge.h).  Only the one purger of the host has the proof.  In a child
+    // of a fork that nobody repaired yet, the later repair tells the flip.  Complexity: one
+    // compare-and-swap, and the rest of a repair that another thread of the child makes.
+    static void tell_flip(AllocRoot& root, ChunkPurgeWriter<HostChunkPurge> const& /*writer*/) noexcept {
+        std::uint32_t const epoch = root.host_source_.get()->purge_epoch();
+        while (!try_tell_flip(root.canary_(), epoch))
+            wait_for_live(root);
+    }
+
+    [[nodiscard]] static bool is_live(AllocRoot const& root) noexcept {
+        return read_look(root.canary_()).live().is_some();
+    }
+
+    // Waits for the end of a repair, which a thread of this process makes.  The wait backs
+    // off and counts each sign of a lost core for SpinSite::root_repair (back_off_until of
+    // foundation/os/WaitEngine.h).
+    static void wait_for_live(AllocRoot const& root) noexcept {
+        os::BackOffTurns backoff = os::BackOffTurns::first();
+        auto const is_repaired = [&root]() noexcept { return is_live(root); };
+        os::WaitEngine::back_off_until(os::SpinSite::root_repair, backoff, is_repaired);
     }
 
     // The repair after a fork, when the canary reads other than live (the
@@ -333,20 +354,15 @@ struct RootDoor {
     // the word from wiped to repairing seals each taken slot but its own heap,
     // empties the orphan stacks and counts its heap as the one held heap.  A
     // thread that reads repairing waits for live: the repairing thread is in
-    // its process.  The wait backs off and counts each sign of a lost core
-    // for SpinSite::root_repair (back_off_until of
-    // foundation/os/WaitEngine.h).  Complexity: O(kMaxNumaNodes).
+    // its process.  Complexity: O(kMaxNumaNodes).
     static void repair(AllocRoot& root) noexcept {
-        core::Atomic<CanaryWord>& word = canary(root);
-        if (word.load_acquire() == CanaryWord::live) [[likely]] {
+        core::Atomic<LookWord>& word = root.canary_();
+        if (is_live(root)) [[likely]] {
             return;
         }
-        if (word.cas_acq_rel(CanaryWord::wiped, CanaryWord::repairing).is_err()) {
-            auto const is_live = [&word]() noexcept { return word.load_acquire() == CanaryWord::live; };
-            os::BackOffTurns backoff = os::BackOffTurns::first();
-            os::WaitEngine::back_off_until(os::SpinSite::root_repair, backoff, is_live);
-            return;
-        }
+        // The purger can swap the wiped word for itself between the read and this swap, and that
+        // changes no value, so the swap fails only beside another repair.
+        if (!try_begin_repair(word)) return wait_for_live(root);
         HeapState& caller = current_heap();
         ChunkOwner const kept = is_sentinel(caller) ? ChunkOwner::none : caller.self();
         root.kept_heap_.store_release(kept);
@@ -358,7 +374,7 @@ struct RootDoor {
         // back reaches no slow path that reads the canary.
         if (kept != ChunkOwner::none) HeapStateDoor::reset_inbox_after_fork(caller);
         static_cast<void>(root.repairs_.fetch_add_acq_rel(std::uint32_t{1}));
-        word.store_release(CanaryWord::live);
+        end_repair(word, root.host_source_.get()->purge_epoch());
     }
 
     // True when the heap of the entry is sealed: its slot is below the seal
@@ -457,7 +473,7 @@ struct RootDoor {
         HeapSlot const index = HeapSlot::check(seen).expect("the test above holds the slot below the count");
         // The slot of a heap is the record of its index in the heap table.
         Built<HeapState, HeapSlotTag> const built = slots.build(RecordIndex{seen});
-        HeapStateDoor::start(slots.view(), built, heap_id_of(index), *root.host_source_.get(), node);
+        HeapStateDoor::start(slots.view(), built, heap_id_of(index), *root.host_source_.get(), node, root.live_look_());
         return built;
     }
 
@@ -541,9 +557,10 @@ struct RootDoor {
         return root.host_source_.get(heap)->start_slab(chunk, unit);
     }
 
-    // The give-back of a run of free pages of a chunk of a heap (the doors of
+    // The give-back of runs of free pages of chunks of a heap (the doors of
     // the window of foundation/alloc/Root.h).
-    [[nodiscard]] static bool return_pages(AllocRoot& root, ClaimedHeap const& heap, FreePages const& pages) noexcept {
+    [[nodiscard]] static os::DecommitRangeSet return_pages(AllocRoot& root, ClaimedHeap const& heap,
+                                                           FreePages const& pages) noexcept {
         return root.host_source_.get(heap)->return_pages(pages);
     }
 
@@ -577,7 +594,10 @@ struct RootDoor {
         PurgeStep const spans = root.spans_.get()->purge_older(span_writer);
         if (spans.progress == PurgeProgress::carried) return spans;
         PurgeStep const chunks = root.host_source_.get()->purge_step(chunk_writer);
-        if (chunks.progress == PurgeProgress::flipped) root.spans_.get()->flip(span_writer);
+        if (chunks.progress == PurgeProgress::flipped) {
+            root.spans_.get()->flip(span_writer);
+            tell_flip(root, chunk_writer);
+        }
         return PurgeStep{.census = add_census(spans.census, chunks.census), .progress = chunks.progress};
     }
 
@@ -610,7 +630,7 @@ SlabBuilt start_window_slab_(ClaimedHeap const& claimed, OwnedChunk chunk, UnitI
     return RootDoor::start_slab(alloc_root_, claimed, chunk, unit);
 }
 
-bool return_window_pages_(ClaimedHeap const& claimed, FreePages const& pages) noexcept {
+os::DecommitRangeSet return_window_pages_(ClaimedHeap const& claimed, FreePages const& pages) noexcept {
     return RootDoor::return_pages(alloc_root_, claimed, pages);
 }
 

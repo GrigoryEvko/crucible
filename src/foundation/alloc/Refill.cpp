@@ -287,10 +287,10 @@ struct RefillDoor {
     template <class Refused>
     [[nodiscard, gnu::always_inline]] static AddressWord refill(HeapState& heap, SizeClass size_class,
                                                                 Refused const& refused) noexcept {
-        // A child of a fork with no hook repairs before its first drain.
-        repair_after_fork_();
-        heap.count_slow_path_(core::Option<SizeClass>::some(size_class));
         ClaimedHeap const claimed = heap.claimed_();
+        // A child of a fork with no hook repairs before its first drain.
+        heap.look_(alloc_root_.look_word(claimed));
+        heap.count_slow_path_(core::Option<SizeClass>::some(size_class));
         HeapFront::Bin& bin = heap.front_.bins_[size_class.row().raw()];
         // A bin holds at least two addresses, so the half is at least one.
         auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);

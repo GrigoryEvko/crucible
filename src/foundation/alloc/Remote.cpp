@@ -141,15 +141,11 @@ struct RemoteDoor {
         return heap.front_.open_envelopes_ != 0;
     }
 
-    // Starts a page step when the purge epoch of the source changed after the start
-    // of the last one, and no step has a rest (the page steps of
+    // The look of a heap at a task boundary (the page steps of
     // foundation/alloc/HeapState.h).  The sentinel heap has no source and no page.
-    // Complexity: O(1), four loads, and one slice at a new epoch.
-    static void step_at_new_epoch(HeapState& heap) noexcept {
-        if (is_sentinel(heap) || heap.page_cursor_.has_rest()) return;
-        if (alloc_root_.purge_epoch(heap.claimed_()) != heap.page_epoch_) [[unlikely]] {
-            heap.run_page_slice_();
-        }
+    // Complexity: the look.
+    static void look_at_boundary(HeapState& heap) noexcept {
+        if (!is_sentinel(heap)) heap.look_(alloc_root_.look_word(heap.claimed_()));
     }
 
     // Posts the open envelope of the slot of the heap to the inbox of its
@@ -334,7 +330,7 @@ void HeapFront::post_and_open_(SizeClass size_class, AddressWord block) noexcept
 void HeapState::post_block_(SizeClass size_class, AddressWord block) noexcept {
     // A child of a fork with no hook repairs before its first post, so the
     // post knows the sealed heaps.
-    detail::repair_after_fork_();
+    look_(alloc_root_.look_word(claimed_()));
     count_slow_path_(core::none);
     if (static_cast<std::uint64_t>(block) - static_cast<std::uint64_t>(front_.window_base_) >= front_.window_bytes_) {
         die_outside_window(block, self());
@@ -384,12 +380,25 @@ void HeapState::tick_(core::Option<SizeClass> active) noexcept {
     note_active_(active);
 }
 
+void HeapState::run_look_() noexcept {
+    detail::repair_after_fork_();
+    // The word comes before the epoch that the slice reads, and the purger writes them
+    // the other way round.  So the slice sees each flip whose word the heap keeps.
+    seen_look_ = alloc_root_.live_look(claimed_());
+    std::uint32_t const now = core::wrapping_narrow<std::uint32_t>(front_.ticks_.word());
+    bool const is_slow = look_tick_.match(
+        [now](std::uint32_t before) noexcept { return core::wrapping_sub(now, before) < kSlowHeapPaths; },
+        []() noexcept { return false; });
+    look_tick_ = core::some(now);
+    run_page_slice_(is_slow ? kLookSlice : kPageSlice);
+}
+
 void HeapState::run_event_(core::Option<SizeClass> active) noexcept {
     if (front_.ticks_.word() % kHeapTickPeriod == 0) tick_(active);
     // The drain gives its blocks home first, so the slice of the page step sees their
     // pages free.
     if (front_.ticks_.word() % kDrainSliceGap == 0) run_drain_slice_();
-    run_page_slice_();
+    run_page_slice_(kPageSlice);
 }
 
 void HeapState::run_drain_slice_() noexcept {
@@ -417,9 +426,9 @@ OutboxFlushed detail::flush_calling_outbox_() noexcept {
     if (detail::RemoteDoor::has_open_envelope(heap)) [[unlikely]] {
         heap.flush_outbox();
     }
-    // A thread with few slow paths, such as a worker of a pool, reads a new epoch
-    // here (the page steps).
-    detail::RemoteDoor::step_at_new_epoch(heap);
+    // A thread with no slow path, such as a worker of a pool, sees a flip here (the
+    // page steps).
+    detail::RemoteDoor::look_at_boundary(heap);
     return OutboxFlushed{};
 }
 

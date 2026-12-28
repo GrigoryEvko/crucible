@@ -4,38 +4,58 @@
 
 #include <foundation/Transfer.h>
 #include <foundation/alloc/ChunkMap.h>
+#include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Metadata.h>
 #include <foundation/core/Index.h>
+#include <foundation/core/Quantity.h>
+#include <foundation/os/PageSource.h>
 #include <foundation/reflect/NamedBytes.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 
 namespace foundation::alloc {
 
-// Only the page step makes a run of free pages.  The run stays in the frame of its
-// step, on the thread of the heap (the proof).
-static_assert(!std::is_default_constructible_v<FreePages>
-              && !std::is_constructible_v<FreePages, OwnedChunk, ChunkPageIndex, std::uint32_t>);
+// Only the page step makes a list of runs of free pages.  The list stays in the frame of its
+// step, on the thread of the heap (the proof).  One call of the page source takes a full list.
+static_assert(!std::is_default_constructible_v<FreePages> && !std::is_constructible_v<FreePages, FreeRun>);
+static_assert(kMaxFreeRuns == ::foundation::os::kMaxDecommitRanges);
+static_assert(kLookSlice.runs <= kMaxFreeRuns && kPageSlice.runs <= kMaxFreeRuns);
 static_assert(!std::is_copy_constructible_v<FreePages> && !std::is_move_constructible_v<FreePages>);
 static_assert(!std::is_copy_assignable_v<FreePages> && !std::is_move_assignable_v<FreePages>);
 static_assert(!std::is_trivially_copyable_v<FreePages> && !::foundation::transfer::Sendable<FreePages>);
-static_assert(::foundation::reflect::NamedBytes<FreePages>);
+static_assert(::foundation::reflect::names_each_byte<FreeRun>());
 
-// A cursor gives back its chunk and its area, also for the last chunk of a window
-// of 1 TiB.  Each cursor of a place has a rest, also the one of the area 0 of the
+// The whole pages of the host in a set of the pages of a unit (the pages of the host).  With
+// pages of 4 KiB, each set is whole.  Each other set loses the pages of a host page that lies in
+// it only in part, and a run of whole ones stays.
+namespace host_page_check {
+[[nodiscard]] consteval std::uint32_t whole(std::size_t kibibytes, std::uint32_t pages) {
+    return HostPage{::foundation::core::ByteCount{kibibytes << 10}}.whole(pages);
+}
+}  // namespace host_page_check
+static_assert(host_page_check::whole(4, 0xA5C3) == 0xA5C3 && host_page_check::whole(4, 0) == 0);
+static_assert(host_page_check::whole(16, 0xFFFF) == 0xFFFF && host_page_check::whole(16, 0xF7FE) == 0xF0F0);
+static_assert(host_page_check::whole(16, 0x1FF8) == 0x0FF0 && host_page_check::whole(16, 0x3C3C) == 0);
+static_assert(host_page_check::whole(64, 0xFFFF) == 0xFFFF && host_page_check::whole(64, 0xFFFE) == 0);
+static_assert(host_page_check::whole(64, 0x7FFF) == 0);
+
+// A cursor gives back its chunk and its unit, also for the last chunk of a window
+// of 1 TiB.  Each cursor of a place has a rest, also the one of the unit 0 of the
 // chunk 0, and only the zero value has none (the slice).
 namespace page_cursor_check {
 inline constexpr ChunkIndex kLastChunk{(std::uint32_t{1} << 19) - 1};
-[[nodiscard]] consteval bool holds(ChunkIndex chunk, std::uint32_t area) {
-    PageCursor const cursor{chunk, area};
-    return cursor.chunk().raw() == chunk.raw() && cursor.area() == area && cursor.has_rest();
+[[nodiscard]] consteval bool holds(ChunkIndex chunk, std::uint32_t unit) {
+    PageCursor const cursor{chunk, unit};
+    return cursor.chunk().raw() == chunk.raw() && cursor.unit() == unit && cursor.has_rest();
 }
 }  // namespace page_cursor_check
-static_assert(!PageCursor{}.has_rest() && PageCursor{}.chunk().raw() == 0 && PageCursor{}.area() == 0);
+static_assert(!PageCursor{}.has_rest() && PageCursor{}.chunk().raw() == 0 && PageCursor{}.unit() == 0);
 static_assert(page_cursor_check::holds(ChunkIndex{0}, 0));
-static_assert(page_cursor_check::holds(ChunkIndex{0}, kPageAreas - 1) && page_cursor_check::holds(ChunkIndex{7}, 0));
-static_assert(page_cursor_check::holds(page_cursor_check::kLastChunk, kPageAreas - 1));
-static_assert(kPageAreas == 33 && sizeof(PageCursor) == 4);
+static_assert(page_cursor_check::holds(ChunkIndex{0}, kUnitsPerChunk - 1)
+              && page_cursor_check::holds(ChunkIndex{7}, 0));
+static_assert(page_cursor_check::holds(page_cursor_check::kLastChunk, kUnitsPerChunk - 1));
+static_assert(sizeof(PageCursor) == 4);
 
 }  // namespace foundation::alloc

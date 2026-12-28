@@ -39,6 +39,7 @@
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/PageSource.h>
 
 namespace foundation::heap {
 
@@ -68,8 +69,9 @@ class RawHeapDoor final : ::foundation::NoObject<RawHeapDoor> {
         HeapState::release_any(heap.front_, size_class, block);
     }
 
-    [[nodiscard]] static PageCursor step_pages_(HeapState& heap, PageCursor from, PageSliceBound bound) noexcept {
-        return heap.step_pages_(from, bound);
+    [[nodiscard]] static PageCursor step_pages_(HeapState& heap, PageCursor from, PageSliceBound bound,
+                                                HostPage host) noexcept {
+        return heap.step_pages_(from, bound, host);
     }
 };
 
@@ -128,12 +130,16 @@ public:
 
     // One slice of a step over the pages of the heap, and the cursor of the next
     // one (the free pages of foundation/alloc/FreePages.h).  The heap belongs to
-    // the calling thread and is not the sentinel.  Complexity: the bound.
+    // the calling thread and is not the sentinel.  A test can state a page of the host
+    // that is a whole count of the real ones, so it runs the step of an aarch64 host.
+    // Complexity: the bound.
     [[nodiscard]] static ::foundation::alloc::PageCursor
     step_pages(::foundation::effects::Test const& test, ::foundation::alloc::HeapState& heap,
-               ::foundation::alloc::PageCursor from, ::foundation::alloc::PageSliceBound bound) noexcept {
+               ::foundation::alloc::PageCursor from, ::foundation::alloc::PageSliceBound bound,
+               ::foundation::alloc::HostPage host = ::foundation::alloc::HostPage{
+                   ::foundation::os::host_page_bytes()}) noexcept {
         static_cast<void>(test);
-        return ::foundation::alloc::detail::RawHeapDoor::step_pages_(heap, from, bound);
+        return ::foundation::alloc::detail::RawHeapDoor::step_pages_(heap, from, bound, host);
     }
 };
 

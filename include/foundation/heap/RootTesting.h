@@ -74,6 +74,7 @@
 
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
+#include <foundation/Platform.h>
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Metadata.h>
 #include <foundation/alloc/Purge.h>
@@ -109,8 +110,7 @@ class RootTestingDoor final : ::foundation::NoObject<RootTestingDoor> {
 
     static void wipe_canary_() noexcept {
         CRUCIBLE_PRE(alloc_root_.is_ready());
-        __builtin_bit_cast(::foundation::core::Atomic<CanaryWord>*, alloc_root_.canary_address_)
-            ->store_release(CanaryWord::wiped);
+        alloc_root_.canary_().store_release(LookWord{});
     }
 
     // The pairs of chunks of the host source, the first of each released
@@ -132,6 +132,14 @@ class RootTestingDoor final : ::foundation::NoObject<RootTestingDoor> {
     [[nodiscard]] static ChunkSource& host_source_() noexcept {
         CRUCIBLE_PRE(alloc_root_.is_ready());
         return *alloc_root_.host_source_.get();
+    }
+
+    // Tells the heaps the epoch of the host source, as the step of the purger does after
+    // its flip (the look of foundation/alloc/Purge.h).
+    static void tell_flip_() noexcept {
+        std::uint32_t const epoch = host_source_().purge_epoch();
+        while (!try_tell_flip(alloc_root_.canary_(), epoch))
+            CRUCIBLE_SPIN_PAUSE;
     }
 
     // A flip of one stack of the span source of the process that stands still between
@@ -223,6 +231,13 @@ public:
     static void with_host_source(::foundation::effects::Test const& test, Body const& body) noexcept {
         static_cast<void>(test);
         ::foundation::linear::call_lent(body, ::foundation::alloc::detail::RootTestingDoor::host_source_());
+    }
+
+    // Tells the heaps that the host source flipped, for a test that flips the source with
+    // a purger of its own.  Complexity: one compare-and-swap.
+    static void tell_flip(::foundation::effects::Test const& test) noexcept {
+        static_cast<void>(test);
+        ::foundation::alloc::detail::RootTestingDoor::tell_flip_();
     }
 
     // Calls body in the middle of a flip of one node stack of the span source of the

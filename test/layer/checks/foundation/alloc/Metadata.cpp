@@ -48,6 +48,7 @@ static_assert(::foundation::reflect::ZeroImage<ChunkMeta> && ::foundation::refle
 static_assert(ChunkMeta{}.owner() == ChunkOwner::none);
 static_assert(ChunkMeta{}.role() == ChunkRole::slabs && ChunkMeta{}.free_units() == UnitMap{});
 static_assert(ChunkMeta{}.built_units() == BuiltUnits{});
+static_assert(!ChunkMeta{}.can_hold_free_frames());
 
 // The pages of a unit and of a chunk (the page sets).  A page of the slot facts and
 // a page of the sets is the same 4096 bytes.

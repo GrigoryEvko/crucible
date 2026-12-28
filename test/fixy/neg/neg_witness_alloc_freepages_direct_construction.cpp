@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = foundation::alloc::FreePages{forge::rvalue<foundation::alloc::OwnedChunk>(), forge::rvalue<foundation::alloc::ChunkPageIndex>(), std::uint32_t{1}};
+    [[maybe_unused]] auto forged = foundation::alloc::FreePages{};
     return 0;
 }
