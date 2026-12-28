@@ -35,7 +35,7 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 // it never changes.
 constexpr fe::FpDigests kDigests{
     0x10BAF092FEFD09FDULL, 0x48B3390E0E753230ULL, 0x81567B07633715BFULL, 0x578109E55FF5FA19ULL,
-    0x13CAEAE827152888ULL, 0x466D780B813F634AULL, 0x13CAEAE827152888ULL,
+    0xFBE93239CFDEE804ULL, 0x466D780B813F634AULL, 0x13CAEAE827152888ULL,
 };
 
 // One input and its expected result, as bits.
@@ -141,10 +141,13 @@ constexpr ::fixy::FixedArray<DoubleCase, 17> kLogDoubleCases{
 };
 
 // erf of double: the zeros with their signs, the infinities, a NaN, the
-// smallest subnormal of each sign, the largest subnormal, 2^-28 (the first
-// input of the odd polynomial), 1/2 (the first input of the intervals), 1,
-// the edge to ±1 and the value below it, and 6.
-constexpr ::fixy::FixedArray<DoubleCase, 15> kErfDoubleCases{
+// smallest subnormal of each sign, the largest subnormal, 2^-61 (the first
+// input of the polynomial near 0), 2^-28 and 1/2 (the first inputs of the odd
+// polynomial and of the intervals of erf_bounded_v1), 1/16 (the first input
+// of the rows), 1, the edge to ±1 and the value below it, and 6.
+constexpr ::fixy::FixedArray<DoubleCase, 17> kErfDoubleCases{
+    DoubleCase{0x3C20000000000000ULL, 0x3C220DD750429B6DULL},
+    DoubleCase{0x3FB0000000000000ULL, 0x3FB207D480E90658ULL},
     DoubleCase{0x0000000000000000ULL, 0x0000000000000000ULL},
     DoubleCase{0x8000000000000000ULL, 0x8000000000000000ULL},
     DoubleCase{0x7FF0000000000000ULL, 0x3FF0000000000000ULL},

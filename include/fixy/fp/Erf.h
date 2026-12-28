@@ -3,10 +3,14 @@
 // erf of a double and of a float, with the same bits on each target and each
 // level of the instruction set.
 //
-//   fixy::fp::erf(double)   the default recipe of erf.  It gives the result of
-//                           erf_bounded_v1 (fixy/fp/ErfBounded.h), with an
-//                           error of at most 0.8 units in the last place
+//   fixy::fp::erf(double)   the correctly rounded result for each input
 //   fixy::fp::erf(float)    the correctly rounded result for each input
+//
+// The two are the default recipe and the reference of erf.  Their bits are a
+// property of the function erf and not of the algorithm below, so another
+// correct algorithm on another device gives the same bits.  The bounded
+// recipe erf_bounded_v1 of fixy/fp/ErfBounded.h is a different recipe with
+// bits of its own.
 //
 // Each function is total and odd: erf(-x) = -erf(x) for each x, ±0 keep their
 // sign, and ±inf give ±1.  A NaN gives the canonical quiet NaN
@@ -24,10 +28,100 @@
 //
 // Operations
 //   As in fixy/fp/Exp.h: IEEE 754 add, subtract and multiply, explicit fma of
-//   detail::fma_of_finite, integer operations on the bits, table reads and one conversion
-//   of a bounded value to an integer, in the order of the source, under the
-//   floor crucible_fp_strict (-ffp-contract=off).  The functions are in the
-//   inline namespace CRUCIBLE_SIMD_TARGET.
+//   detail::fma_of_finite, integer operations on the bits and on the limbs of
+//   the slow path, table reads and conversions of bounded values to integers,
+//   in the order of the source, under the floor crucible_fp_strict
+//   (-ffp-contract=off).  The functions are in the inline namespace
+//   CRUCIBLE_SIMD_TARGET.
+//
+// Algorithm of erf(double)
+//   Each path computes erf(z) for z = |x|, and the result takes the sign of x,
+//   because the round to nearest is symmetric.
+//   z < 2^-61: the tiny path rounds alpha z one time, with alpha = 2/sqrt(pi)
+//     in the three parts of kErfAlpha.  The term z^2/3 of the series is below
+//     2^-123.6 of the result.  A normal z takes the scale 2^106, and a
+//     subnormal z = n 2^-1074 gives k 2^-1074 for the integer k nearest
+//     alpha n.  The pair of alpha z has an error of at most 2^-53 units in the
+//     last place of the result.
+//   The fast path gives a pair hi + lo for 2^-61 <= z < kErfOneFrom:
+//     z < 1/16: z Q(z^2), with Q of degree 5, Q0 and Q1 in two doubles, and
+//       z^2 as an exact pair.
+//     1/16 <= z: the 94 rows of kErfRows of width 1/16, c = i/16 + 1/32, and
+//       t = z - c exact.  A row holds the minimax polynomial of degree 10 in t
+//       for the relative error, with the coefficients of degree 0 to 3 in two
+//       doubles.  The terms of degree 4 to 10 take the form of Estrin.  Each
+//       level of degree 3 to 0 adds t h as an exact pair to the high part of
+//       its coefficient with FastTwoSum, exact as |c_k| >= |t h| on each row.
+//       The levels of degree 3 and 2 keep a local low part.  The low parts
+//       join in two sums while the high chain runs, with t, t^2 and t^3 as
+//       factors, so their chain does not wait for each level.  The low part of
+//       the last FastTwoSum takes one add after the two sums.
+//     The rounding test: with a margin m, if RN(hi + RN(lo + m)) and
+//     RN(hi + RN(lo - m)) are the same value, that value is the correctly
+//     rounded result, because RN is monotone and erf(z) is between the two
+//     sums.  Each sum takes an inner round of at most u (|lo| + m), and m
+//     covers the error of the pair and that round.  Below 1/16 the need is
+//     2^-70.59 hi, and m is 2^-70 hi.  On a row, m is the last double of the
+//     row: the least double that covers the error bound of this row at
+//     erf(c + 1/32), the largest value of the row.
+//   z >= kErfOneFrom gives 1, the round of erf(z), above 1 - 2^-54.
+//   The slow path computes in fixed point: signed integers of four limbs of
+//     64 bits in units of 2^-192.  An add, a negation and a product with a
+//     small integer are exact.  A product with a double and a shift right
+//     round one time each, by less than one unit.  A division by a small
+//     integer k is the exact product with floor((2^256 - 1) / k) of
+//     kErfReciprocals and a shift right by 256: one round of less than 3/2
+//     units, with no division instruction.
+//     2^-61 <= z < 1/8: erf(z) = z sum (-1)^n q_n / (2n + 1), q_0 =
+//       2/sqrt(pi), q_n = q_(n-1) z^2 / n, with 24 terms.  The product with z
+//       is exact, so the result has the relative error of the sum.
+//     1/8 <= z: the 47 rows of kErfSlowRows of width 1/8, c = i/8 + 1/16, and
+//       t = z - c exact.  A row holds erf(c) and D = (2/sqrt(pi)) e^(-c^2).
+//       The Taylor coefficients g_k of erf' at c follow the Hermite recurrence
+//       (k + 1) g_(k+1) = -2 (c g_k + g_(k-1)), so u_k = g_k t^k follows u_0 = D,
+//       u_(k+1) = -2 t (c u_k + t u_(k-1)) / (k + 1), and erf(z) = erf(c) +
+//       sum u_k t / (k + 1), with 39 terms.
+//     The value of 256 bits rounds to a double exactly, from its leading 53
+//     bits, its round bit and a sticky bit.
+//
+// Error budget, from `fp_tables.py erf` (exact fractions)
+//   2/sqrt(pi) less its three parts                       2^-165.27 relative
+//   eps_near, below 1/16: Q 2^-71.93, the rounds 2^-71.32  2^-70.59
+//   eps_row, the worst row (row 1): the polynomial and the
+//     rounds, relative at each point of the row           2^-69.96
+//   The slow path, relative to the least result of its range:
+//     the rows, with each value below 2^4, so at most 4 of
+//     the 64 bits before the point                        2^-183.21
+//     below 1/8                                           2^-186.92
+//
+// Coverage of the correct round
+//   The list erf.wc of the pinned CORE-MATH, a run of BaCSeL with -m 44, holds
+//   each x in [2^-61, kErfOneFrom) with erf(x) within 2^-44 units in the last
+//   place of a midpoint: 65944 positive inputs.  The closest of them,
+//   0x1.51f3182edb17ap-36, is 2^-61.65 units in the last place from a
+//   midpoint.  So a slow result with a relative error below 2^-114.65 is the
+//   correctly rounded result for each x of that range, and the bound of the
+//   slow path is far below it.  The fast path is correct by its test.
+//   Below 2^-61, the exact scan of `fp_tables.py erf` gives the least distance
+//   of alpha z to a midpoint over each input, in units in the last place of
+//   the result:
+//     normal results with alpha m below 2^53    2^-52.77 at m = 0x12108a266754bf
+//     normal results with alpha m from 2^53     2^-48.52 at m = 0x1fe8daa2988b6e
+//     results below 2^-1021                     2^-52.65 at n = 1670167534151242
+//   The term z^2/3 moves these by less than 2^-68.6 units, so the round of the
+//   pair of the tiny path is correct.  The control of the scan on
+//   [2^-61, 2^-60) finds the same 513 inputs as erf.wc within 2^-44 units, each
+//   distance within 2^-68 units.  The test fp_tables_erf_scan of the gate runs
+//   the control and the self-test of the scan.
+//
+// Cost
+//   kErfRows is 12 KB.  The bench loop keeps it in L1, and a kernel that streams
+//   other data can see misses that the bench does not show.  The generator
+//   estimates the rate of the slow path from the margin of each row: one input
+//   in 2^16 on row 1, the worst one, and one in 2^20 on a mean row.  One slow
+//   call takes about 6100 cycles of the core on average and at most 6500, over
+//   64 inputs of each slow row and of the range below 1/8 and the least of 32
+//   calls of each, on the Zen 4c host.
 //
 // Algorithm of erf(float)
 //   The form computes in double and rounds the double result to a float one
@@ -48,13 +142,17 @@
 //   proves it too.
 //
 // Tables
-//   `python3 utils/tools/fp_tables.py erff` prints Q, kErfFloatTable and
-//   kErfFloatOneFrom, with the pinned mpmath.
+//   `python3 utils/tools/fp_tables.py erf` prints each table and constant of
+//   the double path in fixy/fp/ErfTables.h, its bounds and the scan, and
+//   `python3 utils/tools/fp_tables.py erff` prints Q and kErfFloatTable, with
+//   the pinned mpmath.
 
 #include <foundation/Platform.h>
 #include <foundation/core/Float.h>
 #include <foundation/core/Number.h>
-#include <fixy/fp/ErfBounded.h>
+#include <foundation/core/WideShift.h>
+#include <fixy/fp/DoubleWord.h>
+#include <fixy/fp/ErfTables.h>
 #include <fixy/fp/FmaOfFinite.h>
 
 #include <cstddef>
@@ -67,8 +165,14 @@
 
 namespace fixy::fp::detail {
 
-// The first x with erf(x) rounded to 1 in float.
+// The first x with erf(x) rounded to 1: in double and in float.
+inline constexpr double kErfOneFrom = 0x1.7afb48dc96627p+2;
 inline constexpr float kErfFloatOneFrom = 0x1.f5a88ap+1f;
+
+// The margin of the rounding test of the fast path of erf(double) below 1/16,
+// relative to hi.  It is a power of 2, so its product with hi is exact.  Each
+// row of kErfRows holds its own margin.
+inline constexpr double kErfMargin = 0x1p-70;
 
 // The degrees of the float form, in the intervals of kErfFloatTable and of Q
 // in z.
@@ -161,6 +265,261 @@ inline constexpr ErfFloatInterval kErfFloatTable[kErfFloatIntervals] = {
 
 inline namespace CRUCIBLE_SIMD_TARGET {
 
+// alpha s as a pair, for alpha = 2/sqrt(pi) in the three parts of kErfAlpha.
+// The two products with the first parts are exact pairs, and the pair of the
+// result has an error below 2^-53.9 units in the last place of its high part.
+[[nodiscard, gnu::always_inline]] constexpr DoubleWord erf_alpha_pair_(double scaled) noexcept {
+    using ::fixy::fp::detail::fma_of_finite;
+    double const high = kErfAlpha[0] * scaled;
+    double const high_error = fma_of_finite(kErfAlpha[0], scaled, -high);
+    double const middle = kErfAlpha[1] * scaled;
+    double const middle_error = fma_of_finite(kErfAlpha[1], scaled, -middle);
+    DoubleWord const errors = two_sum_(high_error, middle);
+    DoubleWord const head = fast_two_sum_(high, errors.high);
+    return DoubleWord{head.high, head.low + (errors.low + (middle_error + kErfAlpha[2] * scaled))};
+}
+
+// erf(z) for 0 <= z < 2^-61: the round of alpha z.  The term z^2/3 of the
+// series is below 2^-123.6 of the result, and the scan of the comment of the
+// header proves that alpha z is at least 2^-52.78 units in the last place
+// from a midpoint, so one round of the pair is the correct round.  A normal z
+// takes the scale 2^106, which keeps each part normal, and the result is
+// normal, so the multiply by 2^-106 is exact.  A subnormal z is n 2^-1074, and
+// the result is k 2^-1074 for the integer k nearest alpha n, below 2^53.
+[[nodiscard]] constexpr double erf_tiny_(double magnitude) noexcept {
+    if (magnitude >= 0x1p-1022) {
+        DoubleWord const pair = erf_alpha_pair_(magnitude * 0x1p106);
+        return (pair.high + pair.low) * 0x1p-106;
+    }
+    DoubleWord const pair = erf_alpha_pair_(magnitude * 0x1p1000 * 0x1p74);
+    // whole is the integer nearest the high part, so its difference is exact,
+    // and the exact sum rest decides the side of 1/2.
+    double const whole = pair.high >= 0x1p52 ? pair.high : (pair.high + 0x1p52) - 0x1p52;
+    DoubleWord const rest = two_sum_(pair.high - whole, pair.low);
+    bool const is_up = rest.high > 0.5 || (!__builtin_islessgreater(rest.high, 0.5) && rest.low > 0.0);
+    bool const is_down = rest.high < -0.5 || (!__builtin_islessgreater(rest.high, -0.5) && rest.low < 0.0);
+    double const nearest = whole + (is_up ? 1.0 : 0.0) - (is_down ? 1.0 : 0.0);
+    return __builtin_bit_cast(double, static_cast<std::uint64_t>(nearest));
+}
+
+// A signed value of the slow path: a two's complement integer of four limbs
+// of 64 bits, the low limb first, in units of 2^-192.  The comment of the
+// header bounds each value below 2^4.
+struct ErfWide {
+    std::uint64_t limbs[4] = {};
+};
+
+[[nodiscard]] constexpr ErfWide erf_wide_load_(std::uint64_t const (&limbs)[4]) noexcept {
+    return ErfWide{{limbs[0], limbs[1], limbs[2], limbs[3]}};
+}
+
+[[nodiscard]] constexpr bool erf_wide_is_negative_(ErfWide const& value) noexcept {
+    return (value.limbs[3] >> 63) != 0;
+}
+
+[[nodiscard]] constexpr ErfWide erf_wide_add_(ErfWide const& left, ErfWide const& right) noexcept {
+    using ::foundation::core::WideWord;
+    ErfWide sum{};
+    WideWord carry = 0;
+    for (int limb = 0; limb < 4; ++limb) {
+        WideWord const total = static_cast<WideWord>(left.limbs[limb]) + right.limbs[limb] + carry;
+        sum.limbs[limb] = static_cast<std::uint64_t>(total);
+        carry = total >> 64;
+    }
+    return sum;
+}
+
+[[nodiscard]] constexpr ErfWide erf_wide_negate_(ErfWide const& value) noexcept {
+    ErfWide inverted{};
+    for (int limb = 0; limb < 4; ++limb)
+        inverted.limbs[limb] = ~value.limbs[limb];
+    return erf_wide_add_(inverted, ErfWide{{1, 0, 0, 0}});
+}
+
+// value times a small positive integer, exact: the product stays below 2^255.
+[[nodiscard]] constexpr ErfWide erf_wide_scale_(ErfWide const& value, std::uint32_t factor) noexcept {
+    using ::foundation::core::WideWord;
+    ErfWide product{};
+    WideWord carry = 0;
+    for (int limb = 0; limb < 4; ++limb) {
+        WideWord const total = static_cast<WideWord>(value.limbs[limb]) * factor + carry;
+        product.limbs[limb] = static_cast<std::uint64_t>(total);
+        carry = total >> 64;
+    }
+    return product;
+}
+
+// value / 16 with the floor: one round, of less than one unit.
+[[nodiscard]] constexpr ErfWide erf_wide_sixteenth_(ErfWide const& value) noexcept {
+    ErfWide shifted{};
+    for (int limb = 0; limb < 3; ++limb)
+        shifted.limbs[limb] = (value.limbs[limb] >> 4) | (value.limbs[limb + 1] << 60);
+    shifted.limbs[3] = static_cast<std::uint64_t>(static_cast<std::int64_t>(value.limbs[3]) >> 4);
+    return shifted;
+}
+
+// value / divisor for 1 <= divisor <= the count of kErfReciprocals: the exact
+// product of the magnitude with R = floor((2^256 - 1) / divisor), shifted
+// right by 256 with a truncation, and the sign of value.  2^256 / divisor - R
+// is at most 1 and the magnitude is below 2^255 units, so the quotient is
+// below the exact one by less than 3/2 units.  The check file proves that the
+// table holds each divisor of the slow path.
+[[nodiscard]] constexpr ErfWide erf_wide_divide_(ErfWide const& value, std::uint32_t divisor) noexcept {
+    using ::foundation::core::WideWord;
+    bool const is_negative = erf_wide_is_negative_(value);
+    ErfWide const magnitude = is_negative ? erf_wide_negate_(value) : value;
+    std::uint64_t const(&reciprocal)[4] = kErfReciprocals[divisor - 1];
+    // Each product of two limbs splits at once into two words, and each sum
+    // is an add with carry of 64 bits, so no sum of 128 bits goes through the
+    // vector registers.
+    std::uint64_t product[8] = {};
+    for (int left = 0; left < 4; ++left) {
+        std::uint64_t lows[4] = {};
+        std::uint64_t highs[4] = {};
+        for (int right = 0; right < 4; ++right) {
+            WideWord const full = static_cast<WideWord>(magnitude.limbs[left]) * reciprocal[right];
+            lows[right] = static_cast<std::uint64_t>(full);
+            highs[right] = static_cast<std::uint64_t>(full >> 64);
+        }
+        std::uint64_t carry = 0;
+        std::uint64_t row[5] = {lows[0]};
+        for (int right = 1; right < 4; ++right)
+            row[right] = __builtin_addcl(lows[right], highs[right - 1], carry, &carry);
+        row[4] = highs[3] + carry;
+        carry = 0;
+        for (int word = 0; word < 5; ++word)
+            product[left + word] = __builtin_addcl(product[left + word], row[word], carry, &carry);
+    }
+    ErfWide const quotient{{product[4], product[5], product[6], product[7]}};
+    return is_negative ? erf_wide_negate_(quotient) : quotient;
+}
+
+// The product of the magnitude of value with the 53-bit significand of factor
+// in five limbs, for a normal factor, and the shift of factor: factor is the
+// significand times 2^-shift.
+struct ErfWideProduct {
+    std::uint64_t limbs[5] = {};
+    int shift = 0;
+};
+
+[[nodiscard]] constexpr ErfWideProduct erf_wide_product_(ErfWide const& magnitude, double factor) noexcept {
+    using ::foundation::core::WideWord;
+    std::uint64_t const bits = __builtin_bit_cast(std::uint64_t, factor);
+    std::uint64_t const significand = (bits & 0x000FFFFFFFFFFFFFULL) | 0x0010000000000000ULL;
+    ErfWideProduct product{};
+    product.shift = 1075 - static_cast<int>((bits >> 52) & 0x7ffu);
+    WideWord carry = 0;
+    for (int limb = 0; limb < 4; ++limb) {
+        WideWord const total = static_cast<WideWord>(magnitude.limbs[limb]) * significand + carry;
+        product.limbs[limb] = static_cast<std::uint64_t>(total);
+        carry = total >> 64;
+    }
+    product.limbs[4] = static_cast<std::uint64_t>(carry);
+    return product;
+}
+
+// value times factor for |factor| < 1: the exact product shifted right with a
+// truncation, and the sign of the product.  One round of less than one unit.
+// A zero or subnormal factor gives 0, below one unit as well.
+[[nodiscard]] constexpr ErfWide erf_wide_times_(ErfWide const& value, double factor) noexcept {
+    std::uint64_t const bits = __builtin_bit_cast(std::uint64_t, factor);
+    if (((bits >> 52) & 0x7ffu) == 0) return ErfWide{};
+    bool const is_negative = erf_wide_is_negative_(value) != ((bits >> 63) != 0);
+    ErfWideProduct const product =
+        erf_wide_product_(erf_wide_is_negative_(value) ? erf_wide_negate_(value) : value, factor);
+    int const words = product.shift / 64;
+    int const offset = product.shift % 64;
+    ErfWide result{};
+    for (int limb = 0; limb < 4; ++limb) {
+        int const source = limb + words;
+        std::uint64_t const low = source < 5 ? product.limbs[source] : 0;
+        std::uint64_t const high = source + 1 < 5 ? product.limbs[source + 1] : 0;
+        result.limbs[limb] = offset == 0 ? low : (low >> offset) | (high << (64 - offset));
+    }
+    return is_negative ? erf_wide_negate_(result) : result;
+}
+
+// The double nearest value 2^exponent, ties to even, for a positive integer
+// value of five limbs with its leading bit at 52 or above, and a normal
+// result: the leading 53 bits, the round bit and a sticky bit.
+[[nodiscard]] constexpr double erf_wide_round_(std::uint64_t const (&limbs)[5], int exponent) noexcept {
+    int top = 4;
+    while (top > 0 && limbs[top] == 0)
+        --top;
+    int leading = 64 * top + 63 - __builtin_clzll(limbs[top]);
+    int const start = leading - 52;
+    int const word = start / 64;
+    int const offset = start % 64;
+    std::uint64_t const upper = word + 1 < 5 ? limbs[word + 1] : 0;
+    std::uint64_t significand = offset == 0 ? limbs[word] : (limbs[word] >> offset) | (upper << (64 - offset));
+    significand &= 0x001FFFFFFFFFFFFFULL;
+    bool is_round = false;
+    bool is_sticky = false;
+    if (start > 0) {
+        int const below = start - 1;
+        is_round = ((limbs[below / 64] >> (below % 64)) & 1u) != 0;
+        is_sticky = (limbs[below / 64] & ((std::uint64_t{1} << (below % 64)) - 1)) != 0;
+        for (int limb = 0; limb < below / 64; ++limb)
+            is_sticky = is_sticky || limbs[limb] != 0;
+    }
+    if (is_round && (is_sticky || (significand & 1u) != 0)) {
+        ++significand;
+        if (significand == 0x0020000000000000ULL) {
+            significand >>= 1;
+            ++leading;
+        }
+    }
+    auto const biased = static_cast<std::uint64_t>(leading + exponent + 1023);
+    return __builtin_bit_cast(double, (biased << 52) | (significand & 0x000FFFFFFFFFFFFFULL));
+}
+
+// The slow path for 1/8 <= z < kErfOneFrom: c = i/8 + 1/16 and t = z - c,
+// exact, |t| <= 1/16.  With g the Taylor coefficients of erf' at c, u_k =
+// g_k t^k follows u_0 = D, u_(k+1) = -2 t (c u_k + t u_(k-1)) / (k + 1), and
+// erf(z) = erf(c) + sum u_k t / (k + 1).  Each step rounds as the generator
+// counts it.
+[[nodiscard]] constexpr double erf_accurate_row_(double magnitude) noexcept {
+    auto const index = static_cast<std::uint32_t>(magnitude * 8.0);
+    double const offset = magnitude - static_cast<double>(2 * index + 1) * 0.0625;
+    ErfSlowRow const& row = kErfSlowRows[index - 1];
+    ErfWide sum = erf_wide_load_(row.value);
+    ErfWide current = erf_wide_load_(row.scale);
+    ErfWide previous{};
+    for (int term = 0; term < kErfSlowRowTerms; ++term) {
+        auto const count = static_cast<std::uint32_t>(term + 1);
+        sum = erf_wide_add_(sum, erf_wide_divide_(erf_wide_times_(current, offset), count));
+        ErfWide const inner = erf_wide_add_(erf_wide_sixteenth_(erf_wide_scale_(current, 2 * index + 1)),
+                                            erf_wide_times_(previous, offset));
+        ErfWide const product = erf_wide_times_(inner, offset);
+        ErfWide const next = erf_wide_divide_(erf_wide_negate_(erf_wide_add_(product, product)), count);
+        previous = current;
+        current = next;
+    }
+    std::uint64_t const limbs[5] = {sum.limbs[0], sum.limbs[1], sum.limbs[2], sum.limbs[3], 0};
+    return erf_wide_round_(limbs, -192);
+}
+
+// The slow path for 2^-61 <= z < 1/8: q_0 = 2/sqrt(pi), q_n = q_(n-1) z z / n,
+// and erf(z) = z sum (-1)^n q_n / (2n + 1).  The product with z is exact, so
+// the result has the relative error of the sum.
+[[nodiscard]] constexpr double erf_accurate_near_(double magnitude) noexcept {
+    ErfWide term = erf_wide_load_(kErfSlowRoot);
+    ErfWide sum = term;
+    for (int order = 1; order < kErfSlowNearTerms; ++order) {
+        term = erf_wide_divide_(erf_wide_times_(erf_wide_times_(term, magnitude), magnitude),
+                                static_cast<std::uint32_t>(order));
+        ErfWide const part = erf_wide_divide_(term, static_cast<std::uint32_t>(2 * order + 1));
+        sum = erf_wide_add_(sum, (order & 1) != 0 ? erf_wide_negate_(part) : part);
+    }
+    ErfWideProduct const product = erf_wide_product_(sum, magnitude);
+    return erf_wide_round_(product.limbs, -192 - product.shift);
+}
+
+// The slow path: erf(z) correctly rounded for 2^-61 <= z < kErfOneFrom.
+[[gnu::cold, gnu::noinline, nodiscard]] constexpr double erf_accurate_(double magnitude) noexcept {
+    return magnitude < 0.125 ? erf_accurate_near_(magnitude) : erf_accurate_row_(magnitude);
+}
+
 // floor(t) for 0 <= t < 2^52, exact.  With SSE4.1 and on aarch64 it is the
 // round instruction.  At x86-64 the add of 2^52 rounds t to an integer, and
 // the compare takes one off when that round went up.
@@ -210,6 +569,97 @@ template <std::size_t Count>
     return erf_estrin_eight_(offset, kErfFloatTable[index].terms);
 }
 
+// The pair of the fast path for 2^-61 <= z < 1/16: z Q(z^2), with z^2 as an
+// exact pair, the terms Q2 to Q5 in the form of Estrin, and the levels of Q1
+// and Q0 in pairs.  Its error is the budget eps_near of the comment of the
+// header.
+[[nodiscard, gnu::always_inline]] constexpr DoubleWord erf_near_pair_(double magnitude) noexcept {
+    using ::fixy::fp::detail::fma_of_finite;
+    double const square = magnitude * magnitude;
+    double const square_low = fma_of_finite(magnitude, magnitude, -square);
+    double const fourth = square * square;
+    double const lower = fma_of_finite(square, kErfNearQ[5], kErfNearQ[4]);
+    double const upper = fma_of_finite(square, kErfNearQ[7], kErfNearQ[6]);
+    double const rest = fma_of_finite(fourth, upper, lower);
+    double const first = square * rest;
+    DoubleWord const one = fast_two_sum_(kErfNearQ[2], first);
+    double const one_low = one.low + (kErfNearQ[3] + (fma_of_finite(square, rest, -first) + square_low * rest));
+    double const second = square * one.high;
+    DoubleWord const zero = fast_two_sum_(kErfNearQ[0], second);
+    double const zero_low =
+        zero.low
+        + (kErfNearQ[1]
+           + (fma_of_finite(square, one.high, -second) + fma_of_finite(square, one_low, square_low * one.high)));
+    double const high = magnitude * zero.high;
+    return DoubleWord{high, fma_of_finite(magnitude, zero.high, -high) + magnitude * zero_low};
+}
+
+// One level of the rows: c + t h as a high part and a local low part, with
+// t h as an exact pair and an exact FastTwoSum with the high part of c.  The
+// generator proves |c_k| >= |t h| on each row for each level, so FastTwoSum
+// is exact.  erf_row_pair_ joins the low parts while the high chain runs, so
+// the chain of the low parts does not wait for each level.
+[[nodiscard, gnu::always_inline]] constexpr DoubleWord erf_row_level_(double coefficient_high, double coefficient_low,
+                                                                      double offset, double inner_high) noexcept {
+    using ::fixy::fp::detail::fma_of_finite;
+    double const product = offset * inner_high;
+    double const product_low = fma_of_finite(offset, inner_high, -product);
+    DoubleWord const sum = fast_two_sum_(coefficient_high, product);
+    return DoubleWord{sum.high, sum.low + (coefficient_low + product_low)};
+}
+
+// The row of z for 1/16 <= z < kErfOneFrom, the row floor(16 z) of kErfRows.
+// It comes from the bits of z on the integer side: with z = 2^(e - 1023)
+// (1 + f), it is the significand with its leading bit at 63, shifted right by
+// 1082 - e.  On the rows the shift is 57 to 63, so the and with 63 changes no
+// shift.  It tells the compiler that the shift is below 64, and the shift
+// instruction takes it for free.  The address of the row does not wait for a
+// multiply and a conversion.
+[[nodiscard, gnu::always_inline]] constexpr ErfRow const& erf_row_of_(double magnitude) noexcept {
+    std::uint64_t const bits = __builtin_bit_cast(std::uint64_t, magnitude);
+    std::uint64_t const significand = (bits << 11) | (std::uint64_t{1} << 63);
+    auto const index = static_cast<std::uint32_t>(significand >> ((1082 - (bits >> 52)) & 63));
+    return kErfRows[index - 1];
+}
+
+// The pair of the fast path for 1/16 <= z < kErfOneFrom: the row of
+// floor(16 z), t = z - c exact as in erf(float), the terms of degree 4 to 10
+// in the form of Estrin, and the levels of degree 3 to 0 in pairs.  Its error
+// is the budget eps_row of the comment of the header.
+[[nodiscard, gnu::always_inline]] constexpr DoubleWord erf_row_pair_(double magnitude) noexcept {
+    using ::fixy::fp::detail::fma_of_finite;
+    double const offset = fma_of_finite(-0.0625, erf_floor_(16.0 * magnitude), magnitude - 0.03125);
+    double const(&terms)[15] = erf_row_of_(magnitude).terms;
+    double const square = offset * offset;
+    double const cube = square * offset;
+    double const fourth = square * square;
+    double const four_five = fma_of_finite(offset, terms[9], terms[8]);
+    double const six_seven = fma_of_finite(offset, terms[11], terms[10]);
+    double const eight_nine = fma_of_finite(offset, terms[13], terms[12]);
+    double const four_seven = fma_of_finite(square, six_seven, four_five);
+    double const eight_ten = fma_of_finite(square, terms[14], eight_nine);
+    double const tail = fma_of_finite(fourth, eight_ten, four_seven);
+    DoubleWord const three = erf_row_level_(terms[6], terms[7], offset, tail);
+    DoubleWord const two = erf_row_level_(terms[4], terms[5], offset, three.high);
+    // The levels of degree 1 and 0 keep the low parts of their FastTwoSum, of
+    // their coefficient and of their t h apart.  Two sums join the low parts
+    // while the high chain runs.  The first sum takes the low parts of the
+    // coefficients, of degree 3 with t^3, of degree 2 with t^2 and of t h of
+    // degree 0.  The second sum takes the low parts of degree 1 with t.  The
+    // low part of the last FastTwoSum takes one add after the two sums.
+    double const product_one = offset * two.high;
+    double const product_one_low = fma_of_finite(offset, two.high, -product_one);
+    DoubleWord const one = fast_two_sum_(terms[2], product_one);
+    double const product_zero = offset * one.high;
+    double const product_zero_low = fma_of_finite(offset, one.high, -product_zero);
+    DoubleWord const zero = fast_two_sum_(terms[0], product_zero);
+    double const coefficient_lows = fma_of_finite(offset, terms[3], terms[1]);
+    double const deep = fma_of_finite(cube, three.low, coefficient_lows);
+    double const middle = fma_of_finite(square, two.low, deep) + product_zero_low;
+    double const outer = fma_of_finite(offset, one.low, offset * product_one_low);
+    return DoubleWord{zero.high, zero.low + (outer + middle)};
+}
+
 }  // namespace CRUCIBLE_SIMD_TARGET
 
 }  // namespace fixy::fp::detail
@@ -218,7 +668,40 @@ namespace fixy::fp {
 
 inline namespace CRUCIBLE_SIMD_TARGET {
 
-[[nodiscard]] constexpr double erf(double value) noexcept { return erf_bounded_v1(value); }
+[[nodiscard]] constexpr double erf(double value) noexcept {
+    // The and of the sign on the float register keeps the value off the
+    // integer registers, as in erf(float), so the chain of the result has no
+    // move there and back.
+    double const magnitude = ::foundation::core::fp::abs(value);
+    // One quiet compare holds the edge to 1, the infinities and the NaNs, as
+    // in erf(float).  It is true for a NaN, so after it the compiler knows that
+    // the magnitude is in [0, kErfOneFrom).
+    if (!__builtin_isless(magnitude, detail::kErfOneFrom)) [[unlikely]] {
+        if (__builtin_bit_cast(std::uint64_t, magnitude) > 0x7ff0000000000000ULL) [[unlikely]]
+            return ::foundation::core::quiet_nan_of<double>;
+        return ::foundation::core::fp::copy_sign(1.0, value);
+    }
+    if (magnitude < 0x1p-61) return ::foundation::core::fp::copy_sign(detail::erf_tiny_(magnitude), value);
+    // Below 1/16 the margin of the rounding test is relative to the high part.
+    // On a row it is the margin of the row, a load that does not wait for the
+    // pair.
+    detail::DoubleWord pair{};
+    double margin = 0.0;
+    if (magnitude < 0.0625) {
+        pair = detail::erf_near_pair_(magnitude);
+        margin = pair.high * detail::kErfMargin;
+    } else {
+        pair = detail::erf_row_pair_(magnitude);
+        margin = detail::erf_row_of_(magnitude).margin;
+    }
+    // The round is symmetric, so the test of the magnitude gives the round of
+    // erf(x) with the sign of x.
+    double const up = pair.high + (pair.low + margin);
+    double const down = pair.high + (pair.low - margin);
+    if (__builtin_islessgreater(up, down)) [[unlikely]]
+        return ::foundation::core::fp::copy_sign(detail::erf_accurate_(magnitude), value);
+    return ::foundation::core::fp::copy_sign(up, value);
+}
 
 [[nodiscard]] constexpr float erf(float value) noexcept {
     std::uint32_t const magnitude_bits = __builtin_bit_cast(std::uint32_t, value) & 0x7fffffffu;
