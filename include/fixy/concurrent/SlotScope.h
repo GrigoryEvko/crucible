@@ -15,7 +15,7 @@
 //   brand, so no right leaves the scope.
 //
 // Count of the slots
-//   The object lives in the frame of the caller of the mint, and it has lines for
+//   An object lives in the frame of the caller of its mint, and it has lines for
 //   each slot that its type admits.  So max_slots bounds the slots of each object.
 //   With 1024 slots, a tree barrier has 217 KB, a phaser 205 KB and a count latch
 //   74 KB.  The build refuses a frame of more than 512 KiB (-Wstack-usage).
@@ -32,10 +32,12 @@
 //   foundation::Locked or in a class with scope_end_door.
 //
 // Object of a scope
-//   The object states the list of its rights as Rights.  It has two public
-//   doors that take the ScopeKey: the constructor, with the sizes of its
-//   groups, and rights_of_each_slot, which the scope calls one time.  Only the
-//   scope makes a key.  So the two doors need no friend, and the door check of
+//   The object states the list of its rights as Rights.  An object with more than
+//   one role, such as a producer and a consumer, states a Record with the rights of
+//   each role, and the body gets each part as an argument of its own.  The object has
+//   two public doors that take the ScopeKey: the constructor, with the shape of the
+//   object, and rights_of_each_slot, which the scope calls one time.  Only the scope
+//   makes a key.  So the two doors need no friend, and the door check of
 //   foundation/Transfer.h reads them.
 
 #include <foundation/Linear.h>
@@ -44,6 +46,7 @@
 #include <foundation/algebra/Graded.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
+#include <foundation/core/Record.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/ScopeMint.h>
 
@@ -102,16 +105,33 @@ class ScopeDoor;
 // The key of the two doors of an object that only the scope calls.
 using ScopeKey = ::foundation::algebra::grade_key<ScopeDoor>;
 
+// The call of a body with an object and its rights (the object of a scope): the one
+// list of its rights, or each part of a Record in the order of the parts.
+template <class Rights>
+struct BodyCall final {
+    template <class Body, class Object>
+    using result_t = ::foundation::linear::lent_result_t<Body&&, Object&, Rights>;
+    template <class Body, class Object>
+    static constexpr bool is_nothrow = ::foundation::linear::LentNothrowCall<Body&&, Object&, Rights>;
+};
+template <class... Parts>
+struct BodyCall<::foundation::core::Record<Parts...>> final {
+    template <class Body, class Object>
+    using result_t = ::foundation::linear::lent_result_t<Body&&, Object&, Parts...>;
+    template <class Body, class Object>
+    static constexpr bool is_nothrow = ::foundation::linear::LentNothrowCall<Body&&, Object&, Parts...>;
+};
+
 // What a body of the scope of an object gives.
 template <class Body, class Object>
-using body_result_t = ::foundation::linear::lent_result_t<Body&&, Object&, typename Object::Rights>;
+using body_result_t = typename BodyCall<typename Object::Rights>::template result_t<Body, Object>;
 
 // A body of the scope of an object: it takes the object by reference and its
 // rights by value, it does not throw, and it passes the gates of a frame
 // (FrameGates of foundation/core/DoorGates.h).
 template <class Body, class Object>
-concept ScopeBody = ::foundation::linear::LentNothrowCall<Body&&, Object&, typename Object::Rights>
-                 && ::foundation::core::FrameGates<Body>;
+concept ScopeBody =
+    BodyCall<typename Object::Rights>::template is_nothrow<Body, Object> && ::foundation::core::FrameGates<Body>;
 
 // Such a body whose result leaves the scope: void, or a value that holds no
 // borrow of the scope and no value of its brand.
@@ -132,25 +152,39 @@ struct EndsWithTheBody final {
 };
 
 class ScopeDoor final : ::foundation::NoObject<ScopeDoor> {
-public:
-    // Builds the object, calls the body with it and with its rights, calls
-    // at_end with it, and gives the value of the body.  Each call site has its
-    // own brand, so it has its own instance, and the inline mark copies no code.
-    template <class Object, class Body, class AtEnd = EndsWithTheBody>
-    [[nodiscard]] CRUCIBLE_INLINE static ::foundation::core::body_value_t<body_result_t<Body, Object>>
-    run(::foundation::core::View<std::uint32_t const> group_sizes, Body&& body, AtEnd const& at_end = {}) noexcept {
-        ScopeKey const key{};
-        Object object{key, group_sizes};
-        if constexpr (std::is_void_v<body_result_t<Body, Object>>) {
-            ::foundation::linear::call_lent(static_cast<Body&&>(body), object, object.rights_of_each_slot(key));
-            ::foundation::linear::call_lent(at_end, object);
+    // The value of the body, or Unit for a body that gives void.
+    template <class Value, class Body, class Object, class... Given>
+    [[nodiscard]] CRUCIBLE_INLINE static Value value_of_(Body&& body, Object& object, Given&&... given) noexcept {
+        if constexpr (std::is_void_v<::foundation::linear::lent_result_t<Body&&, Object&, Given&&...>>) {
+            ::foundation::linear::call_lent(static_cast<Body&&>(body), object, static_cast<Given&&>(given)...);
             return ::foundation::core::Unit{};
         } else {
-            ::foundation::core::body_value_t<body_result_t<Body, Object>> value =
-                ::foundation::linear::call_lent(static_cast<Body&&>(body), object, object.rights_of_each_slot(key));
-            ::foundation::linear::call_lent(at_end, object);
-            return value;
+            return ::foundation::linear::call_lent(static_cast<Body&&>(body), object, static_cast<Given&&>(given)...);
         }
+    }
+
+    // The same with each part of the Record as an argument of its own (BodyCall).
+    template <class Value, class Body, class Object, class... Parts>
+    [[nodiscard]] CRUCIBLE_INLINE static Value value_of_(Body&& body, Object& object,
+                                                         ::foundation::core::Record<Parts...>&& rights) noexcept {
+        auto [... parts] = static_cast<::foundation::core::Record<Parts...>&&>(rights);
+        return value_of_<Value>(static_cast<Body&&>(body), object, static_cast<Parts&&>(parts)...);
+    }
+
+public:
+    // Builds the object from the key and its shape, such as the sizes of its groups,
+    // calls the body with it and with its rights, calls at_end with it, and gives the
+    // value of the body.  Each call site has its own brand, so it has its own
+    // instance, and the inline mark copies no code.
+    template <class Object, class Shape, class Body, class AtEnd = EndsWithTheBody>
+    [[nodiscard]] CRUCIBLE_INLINE static ::foundation::core::body_value_t<body_result_t<Body, Object>>
+    run(Shape const& shape, Body&& body, AtEnd const& at_end = {}) noexcept {
+        ScopeKey const key{};
+        Object object{key, shape};
+        using Value = ::foundation::core::body_value_t<body_result_t<Body, Object>>;
+        Value value = value_of_<Value>(static_cast<Body&&>(body), object, object.rights_of_each_slot(key));
+        ::foundation::linear::call_lent(at_end, object);
+        return value;
     }
 };
 
