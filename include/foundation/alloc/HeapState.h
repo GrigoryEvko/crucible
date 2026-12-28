@@ -205,11 +205,16 @@
 //   gives a block back and takes one 100 times in a second has about 20 slow paths between
 //   two flips, so a slice holds many runs, and few slices end the step.  A slow path that
 //   sees a flip is an event, and an event runs one slice.  So a refill waits for at most one
-//   call of the kernel.
+//   call of the kernel, when the kernel takes each run.  When it refuses a run, that run and
+//   each later one of the slice take a call of their own.
 //   A busy heap has the turn of a slice many times in that period, so its slices are
 //   smaller, kBusyPageSlice, and each wait is shorter.  A heap is busy when it had
 //   kBusyHeapPaths or more slow paths between the last two looks that found a flip.  Before
 //   the second such look, a thread knows no such count, and its heap counts as busy.
+//   A kernel before Linux 6.15 has no call for many runs, and a filter of system calls can
+//   refuse it (has_call_for_ranges of foundation/os/PageSource.h).  Each run then costs a
+//   call, so a slice is kSingleRunSlice there.  Behind a filter, the first slice of the
+//   process learns that, and it alone makes a call for each of its runs.
 //   A step with a rest goes on through a flip, and the next step starts kPageSliceGap
 //   slow paths after its end.  A step reads the record of each chunk of the heap, and it
 //   walks only the chunks that can have a free page with a frame (the page sets of
@@ -345,7 +350,8 @@ inline constexpr bool kWordsPassTheBitmap = false;
 // The most work of one slice of a page step, and the slow paths from one slice to the next
 // (the page steps).  One slice gives back at most 16 MiB in one call of the kernel, for which
 // the thread waits.  Scattered free pages make short runs: with a live block on each second
-// page, one slice gives back 256 KiB.  The slice reads the bitmaps of at most 128 chunks.  A
+// page, one slice gives back 256 KiB.  The slice reads the bitmaps of at most 128 chunks.  With
+// cold caches that takes up to 340 us on the development host, also when no page is due.  A
 // chunk that got no block back since the last step costs one read of its entry in the chunk
 // map and one of its record, so an idle look costs about 2 ns for each chunk.
 inline constexpr PageSliceBound kPageSlice{
@@ -353,10 +359,14 @@ inline constexpr PageSliceBound kPageSlice{
 inline constexpr std::uint64_t kPageSliceGap = 4;
 
 // The most work of one slice of a busy heap, and the slow paths between two looks that make a
-// heap busy (the page steps).  A slice gives back at most 2 MiB in 16 runs.  In the shortest such
-// period, the slices of a busy heap give back 2 GiB of whole chunks, or 64 MiB of single pages.
-inline constexpr PageSliceBound kBusyPageSlice{.map_entries = 512, .chunks = 16, .runs = 16, .pages = kPagesPerChunk};
+// heap busy (the page steps).  A slice reads the bitmaps of one chunk, and it gives back at most
+// 2 MiB in 16 runs.  In the shortest such period, the slices of a busy heap give back 2 GiB of
+// whole chunks, or 64 MiB of single pages.
+inline constexpr PageSliceBound kBusyPageSlice{.map_entries = 512, .chunks = 1, .runs = 16, .pages = kPagesPerChunk};
 inline constexpr std::uint32_t kBusyHeapPaths = 4096;
+
+// The most work of one slice in a process with no call for many ranges (the page steps).
+inline constexpr PageSliceBound kSingleRunSlice{.map_entries = 512, .chunks = 1, .runs = 1, .pages = kPagesPerChunk};
 
 // The waiting envelopes that one slice of the drain of a tick gives home, the slow
 // paths from one slice to the next, and the value of the cursor of a drain when no
@@ -883,7 +893,8 @@ private:
     // rest, else the next slice of a rest, else nothing.  Then it sets the next
     // event: the next whole count of the smallest gap that has a rest, or the next
     // tick.  A flip in the middle of a step counts as a rest too.  So a flip of the
-    // epoch moves no turn of a drain.  Complexity: the bound.
+    // epoch moves no turn of a drain.  With no call for many ranges, the slice is
+    // kSingleRunSlice in place of the bound.  Complexity: the bound.
     [[gnu::cold, gnu::noinline]] void run_page_slice_(PageSliceBound const& bound) noexcept;
 
     // The bound of a slice for which a take or the end of a task waits (the page steps).

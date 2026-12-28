@@ -375,7 +375,8 @@ void HeapState::run_page_slice_(PageSliceBound const& bound) noexcept {
     bool const is_start = !page_cursor_.has_rest() && epoch != page_epoch_;
     if (is_start) page_epoch_ = epoch;
     if (is_start || page_cursor_.has_rest()) {
-        page_cursor_ = step_pages_(page_cursor_, bound, HostPage{os::host_page_bytes()});
+        PageSliceBound const& taken = os::has_call_for_ranges() ? bound : kSingleRunSlice;
+        page_cursor_ = step_pages_(page_cursor_, taken, HostPage{os::host_page_bytes()});
     }
     // Each gap divides the next larger one, so an event of a small gap passes no turn of
     // a larger one.  The turns of a drain depend on the count of the slow paths alone,

@@ -910,8 +910,10 @@ void test_decommit_all_learns_a_refused_call(::fixy::TestRunnerCtx const& test) 
         auto const body = [test, refusal]() noexcept {
             ::crucible::test::FilteredCall refused = kManyRangesCall;
             refused.error = ::fixy::some(refusal);
+            CRUCIBLE_TEST_ASSERT(test, os::has_call_for_ranges() == has_many_ranges_call());
             if (!::crucible::test::filter_call(refused)) return false;
             require_ranges_go_back(test);
+            CRUCIBLE_TEST_ASSERT(test, !os::has_call_for_ranges());
             if (!::crucible::test::end_process_at(kManyRangesCall)) return false;
             require_ranges_go_back(test);
             return true;
@@ -939,6 +941,7 @@ void test_decommit_all_asks_again_after_a_lack_of_memory(::fixy::TestRunnerCtx c
         refused.error = ::fixy::some(os::Errno::enomem);
         if (!::crucible::test::filter_call(refused)) return false;
         require_ranges_go_back(test);
+        CRUCIBLE_TEST_ASSERT(test, os::has_call_for_ranges());
         if (!::crucible::test::end_process_at(kManyRangesCall)) return false;
         require_ranges_go_back(test);
         return true;

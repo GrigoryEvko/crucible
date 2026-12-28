@@ -557,6 +557,12 @@ inline constexpr std::size_t kMaxDecommitRanges = 64;
 using DecommitRanges = core::FixedList<CommittedRange, kMaxDecommitRanges>;
 using DecommitRangeSet = core::BitSet<kMaxDecommitRanges>;
 
+// True while the process can give many ranges back in one call.  It is false on a kernel before
+// 6.15, and for good after a refusal of the call itself (the fallbacks).  Then decommit_all
+// takes one call for each range.  A caller that waits for that work then asks for fewer ranges.
+// Complexity: O(1), with no call.
+[[nodiscard]] bool has_call_for_ranges() noexcept;
+
 // The census of a committed range of whole 2 MiB units (the spans): the
 // Identity of its reservation and the start of the range, the count of its
 // units, and the units that a huge page maps.  The kernel gave each bit at the

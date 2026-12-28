@@ -30,11 +30,11 @@ static_assert(::foundation::reflect::NamedBytes<HeapState> && HeapState::has_pro
 static_assert(kDrainSliceGap % kPageSliceGap == 0 && kHeapTickPeriod % kDrainSliceGap == 0);
 static_assert(kDrainSliceGap < kHeapTickPeriod && kPageSlice.runs != 0 && kPageSlice.runs <= kMaxFreeRuns);
 static_assert(kPageSlice.chunks != 0 && kPageSlice.map_entries != 0 && kPageSlice.pages >= kPagesPerChunk);
-// The slice of a busy heap has the same properties, and no part of it is larger.
-static_assert(kBusyPageSlice.runs != 0 && kBusyPageSlice.runs <= kPageSlice.runs);
-static_assert(kBusyPageSlice.chunks != 0 && kBusyPageSlice.chunks <= kPageSlice.chunks);
-static_assert(kBusyPageSlice.map_entries != 0 && kBusyPageSlice.map_entries <= kPageSlice.map_entries);
-static_assert(kBusyPageSlice.pages >= kPagesPerChunk && kBusyPageSlice.pages <= kPageSlice.pages);
+// The slice of a busy heap and the one with no call for many ranges walk one chunk each.
+static_assert(kBusyPageSlice.chunks == 1 && kBusyPageSlice.map_entries != 0);
+static_assert(kBusyPageSlice.runs > 1 && kBusyPageSlice.runs < kPageSlice.runs);
+static_assert(kBusyPageSlice.pages == kPagesPerChunk && kSingleRunSlice.pages == kPagesPerChunk);
+static_assert(kSingleRunSlice.chunks == 1 && kSingleRunSlice.map_entries != 0 && kSingleRunSlice.runs == 1);
 // A heap keeps two empty chunks, and one for each eight chunks from 24 on (the
 // empty chunks).
 static_assert(kept_empty_chunks(0) == 2 && kept_empty_chunks(23) == 2);

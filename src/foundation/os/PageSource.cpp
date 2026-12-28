@@ -464,6 +464,11 @@ core::Result<PurgeKind, DecommitRefusal> Reservation::decommit(CommittedRange co
     return Decommitted{core::err(DecommitRefusal{released_locked.err().value_or(Errno::einval)})};
 }
 
+bool has_call_for_ranges() noexcept {
+    return mint_flag_admitted<KernelFlag::advise_ranges>(running_kernel()).is_some()
+        && detail::ranges_call_.load_acquire() == detail::RangesCall::possible;
+}
+
 namespace {
 
 // The answer of one process_madvise: the bytes that it went through from the first byte
@@ -476,9 +481,7 @@ struct RangesAnswer final {
 // The answer for the ranges.  A process that has no such call gets the answer of zero
 // bytes, with no call.
 [[nodiscard]] RangesAnswer release_in_one_call(KernelRange const* ranges, std::size_t count) noexcept {
-    bool const has_call = mint_flag_admitted<KernelFlag::advise_ranges>(running_kernel()).is_some()
-                       && detail::ranges_call_.load_acquire() == detail::RangesCall::possible;
-    if (!has_call) return RangesAnswer{};
+    if (!has_call_for_ranges()) return RangesAnswer{};
     return result_of(raw_syscall(key_of<Syscall::process_madvise>(), kCallingThread, static_cast<void const*>(ranges),
                                  count, kAdviseDontNeedLocked, 0))
         .match([](std::uint64_t bytes) noexcept { return RangesAnswer{.bytes = bytes}; },
