@@ -10785,8 +10785,17 @@ fixy_test(test_fp_erf_double)
 # input of the tiny range of erf(double) that is closest to a midpoint of two
 # doubles.  Its self-test compares min_linear_mod with a loop.  Its control
 # finds the same inputs in [2^-61, 2^-60) as the list erf.wc of the pinned
-# CORE-MATH.  The test needs the pinned mpmath and core-math, and a build
-# without them has no such test.
+# CORE-MATH.
+#
+# fp_tables_erf_margins proves the margin of each rounding test of erf(double)
+# again in exact fractions, from the doubles of fixy/fp/ErfTables.h and Erf.h.
+# So a margin of a row that differs by one bit from the proven one fails the
+# test, and so does a changed coefficient whose row needs another margin.  It
+# also computes the tables of the slow path and of the tiny path again, and one
+# wrong bit in them fails the test.
+#
+# The two tests need the pinned mpmath and core-math, and a build without them
+# has no such test.
 set(_fp_tables_has_pins ON)
 foreach(_fp_tables_pin mpmath core-math)
   execute_process(
@@ -10799,12 +10808,14 @@ foreach(_fp_tables_pin mpmath core-math)
   endif()
 endforeach()
 if(_fp_tables_has_pins)
-  crucible_script_test(NAME fp_tables_erf_scan
-    COMMAND "${CRUCIBLE_PYTHON3}" -I "${CMAKE_SOURCE_DIR}/utils/tools/fp_tables.py" erf-scan)
-  set_tests_properties(fp_tables_erf_scan PROPERTIES LABELS "fixy")
+  foreach(_fp_tables_check scan margins)
+    crucible_script_test(NAME fp_tables_erf_${_fp_tables_check}
+      COMMAND "${CRUCIBLE_PYTHON3}" -I "${CMAKE_SOURCE_DIR}/utils/tools/fp_tables.py" erf-${_fp_tables_check})
+    set_tests_properties(fp_tables_erf_${_fp_tables_check} PROPERTIES LABELS "fixy")
+  endforeach()
 else()
-  message(STATUS "fp_tables_erf_scan: the test needs the pinned mpmath and core-math.  Install them with: python3 "
-                 "${CMAKE_SOURCE_DIR}/utils/bin/setup install mpmath core-math")
+  message(STATUS "fp_tables_erf_scan, fp_tables_erf_margins: the tests need the pinned mpmath and core-math.  Install "
+                 "them with: python3 ${CMAKE_SOURCE_DIR}/utils/bin/setup install mpmath core-math")
 endif()
 
 # test_fp_erf_float_exhaustive runs erf of float of fixy/fp on each of the

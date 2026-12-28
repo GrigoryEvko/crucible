@@ -31,6 +31,9 @@ mpmath`, so it reads no mpmath of the Python of the user.
     python3 utils/tools/fp_tables.py logf    the tables of Log.h, float
     python3 utils/tools/fp_tables.py erf     the tables and the error budgets of the correctly rounded
                                              erf(double), and the exact scan of its tiny range
+    python3 utils/tools/fp_tables.py erf-margins
+                                             the proof of each margin of the rounding test of erf(double) and of
+                                             its slow tables, from the text of ErfTables.h and Erf.h
     python3 utils/tools/fp_tables.py erf-scan
                                              the self-test and the control of that scan, against the list
                                              erf.wc of the pinned CORE-MATH
@@ -49,6 +52,7 @@ import bisect
 import math
 import multiprocessing
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -1907,6 +1911,15 @@ def erf_row_margin(center: Fraction, error: Fraction, ratio: Fraction) -> float:
     return double_above((error * top + u * ratio * high_most) / (1 - u))
 
 
+def erf_near_margin(error: Fraction, ratio: Fraction) -> Fraction:
+    """Return the least margin of the rounding test below 1/16, relative to |hi|, for a power of 2 of at most 2^-69.
+
+    The algebra is that of erf_row_margin, relative to |hi| in place of erf(c + 1/32).  Exact.
+    """
+    u = Fraction(1, 2**53)
+    return (error * (1 + error) * (1 + ratio) + u * (ratio + Fraction(1, 2**69))) / (1 - u)
+
+
 def erf_row_slow_rate(center: Fraction, margin: float) -> float:
     """Return an estimate of the rate of the slow path on the row of c, the mean of 2 margin / ulp(erf(z)).
 
@@ -1949,12 +1962,98 @@ def split_pairs(values: Sequence[Any], pairs: int) -> tuple[list[float], list[Fr
     return doubles, exact
 
 
+def erf_row_proof(doubles: Sequence[float], center: Fraction) -> tuple[Fraction, Fraction, list[bool]]:
+    """Return the relative error of the fast path on the row of c from its 15 doubles, the bound of |lo / hi|, and
+    the levels of degree 3 to 0 where FastTwoSum is exact.  The error is that of the polynomial plus the rounds.  Exact.
+    """
+    exact = [Fraction(doubles[2 * k]) + Fraction(doubles[2 * k + 1]) for k in range(ERF_ROW_PAIRS)]
+    exact += [Fraction(value) for value in doubles[2 * ERF_ROW_PAIRS :]]
+    rounds, ratio, fast = erf_row_budget(doubles, center)
+    return erf_row_error(center, ERF_ROW_WIDTH / 2, exact) + rounds, ratio, fast
+
+
+def header_doubles(text: str, name: str) -> list[float]:
+    """Return each hexadecimal double of the initializer of a constant of a header, in its order.
+
+    Raises:
+        SystemExit: If the header does not define the constant one time
+    """
+    found = re.findall(rf" {name}(?:\[\d+\])? = ([^;]*);", text)
+    if len(found) != 1:
+        raise SystemExit(f"fp_tables: the header defines {name} {len(found)} times")
+    return [float.fromhex(number) for number in re.findall(r"-?0x1[.0-9a-f]*p[+-]\d+", found[0])]
+
+
+def erf_alpha_parts() -> list[float]:
+    """Return 2/sqrt(pi) as the three doubles of kErfAlpha, each the nearest one of the rest."""
+    rest = 2 / mp.sqrt(mp.pi)
+    parts: list[float] = []
+    for _ in range(3):
+        parts.append(round_double(rest))
+        rest -= mp.mpf(parts[-1])
+    return parts
+
+
+def check_erf_margins() -> None:
+    """Prove the margins and the slow tables of erf(double) again, from the text of ErfTables.h and Erf.h.
+
+    The margin of a row must be the least double that holds the test for the error of the coefficients of the
+    header.  So a margin that differs by one bit ends the check.  A changed coefficient ends it too, unless its row
+    needs the same margin, and then the proof holds for the changed row.  Below 1/16, kErfMargin must hold the
+    test.  O(ERF_ROWS) proofs.
+
+    The error of a row is that of the operations that the budgets count.  This check does not read the code, and
+    test_fp_erf_double finds a change of an operation (kPairWitnesses of test/fixy/fp_erf_margins.h).
+
+    The slow path and the tiny path have no margin, so no test at run time sees a wrong bit of their tables.  Their
+    values come again from the exact ones, and each line of the header must be the same.
+
+    Raises:
+        SystemExit: If a margin or a value of a table is not the proven one
+    """
+    headers = ROOT / "include" / "fixy" / "fp"
+    tables = (headers / "ErfTables.h").read_text()
+    slow_lines, _ = erf_slow_block()
+    if "\n".join(slow_lines) not in tables:
+        held = set(tables.splitlines())
+        raise SystemExit(
+            "fp_tables: the slow tables of ErfTables.h are not the exact ones.  Lines that the header does not hold:\n"
+            + "\n".join([line for line in slow_lines if line not in held][:4])
+        )
+    if header_doubles(tables, "kErfAlpha") != erf_alpha_parts():
+        raise SystemExit("fp_tables: kErfAlpha of ErfTables.h is not 2/sqrt(pi) in three doubles")
+    values = header_doubles(tables, "kErfRows")
+    if len(values) != 16 * ERF_ROWS:
+        raise SystemExit(f"fp_tables: kErfRows holds {len(values)} doubles, and {ERF_ROWS} rows of 16 are necessary")
+    wrong = []
+    for index in range(1, ERF_ROWS + 1):
+        *doubles, margin = values[16 * (index - 1) : 16 * index]
+        center = ERF_ROW_WIDTH * index + ERF_ROW_WIDTH / 2
+        error, ratio, fast = erf_row_proof(doubles, center)
+        if margin != erf_row_margin(center, error, ratio) or not all(fast):
+            wrong.append(index)
+    near = header_doubles(tables, "kErfNearQ")
+    exact = [Fraction(near[0]) + Fraction(near[1]), Fraction(near[2]) + Fraction(near[3]), *map(Fraction, near[4:])]
+    rounds, ratio = erf_near_budget(near)
+    needed = erf_near_margin(erf_near_error(ERF_NEAR_REACH, exact) + rounds, ratio)
+    (near_margin,) = header_doubles((headers / "Erf.h").read_text(), "kErfMargin")
+    if wrong or Fraction(near_margin) < needed:
+        raise SystemExit(
+            f"fp_tables: the rows {wrong} of kErfRows do not hold the margin that their coefficients need, and "
+            f"kErfMargin holds the test below {ERF_NEAR_REACH}: {Fraction(near_margin) >= needed}"
+        )
+    print("// the slow tables and kErfAlpha hold the exact values")
+    print(f"// each of the {ERF_ROWS} rows of kErfRows holds the least margin that its coefficients need")
+    print(
+        f"// below {ERF_NEAR_REACH} the test needs a margin of 2^{log2_of_fraction(needed)} |hi|, and kErfMargin is "
+        f"2^{math.log2(near_margin):.2f}"
+    )
+
+
 def print_erf() -> None:
     """Print the constants, the tables and the bounds of erf(double) of Erf.h, and the proof of the tiny range."""
     root = 2 / mp.sqrt(mp.pi)
-    parts = [round_double(root)]
-    parts.append(round_double(root - mp.mpf(parts[0])))
-    parts.append(round_double(root - mp.mpf(parts[0]) - mp.mpf(parts[1])))
+    parts = erf_alpha_parts()
     print(f"// 2/sqrt(pi) in three parts: {', '.join(hex_double(part) for part in parts)}")
     print(f"// the rest: 2^{log2_text(abs(root - sum(mp.mpf(part) for part in parts)) / root)} relative")
 
@@ -1975,14 +2074,8 @@ def print_erf() -> None:
         f"2^{log2_of_fraction(near_approximation)}, rounds of erf_near_pair_ 2^{log2_of_fraction(near_rounds)}, "
         f"eps_near 2^{log2_of_fraction(eps_near)}"
     )
-    u = Fraction(1, 2**53)
-    for exponent in (-71, -70):
-        near_margin = Fraction(1, 2**-exponent)
-        needed = (eps_near * (1 + eps_near) * (1 + near_ratio) + u * (near_ratio + near_margin)) / (1 - u)
-        print(
-            f"// below {ERF_NEAR_REACH} the rounding test needs a margin of 2^{log2_of_fraction(needed)} |hi|: "
-            f"2^{exponent} holds: {near_margin >= needed}"
-        )
+    needed = erf_near_margin(eps_near, near_ratio)
+    print(f"// below {ERF_NEAR_REACH} the rounding test needs a margin of 2^{log2_of_fraction(needed)} |hi|")
     block = [
         "// clang-format off",
         "// 2/sqrt(pi) in three parts for the tiny path.",
@@ -2009,9 +2102,8 @@ def print_erf() -> None:
             return 1 / mp.erf(center_value + point)
 
         fit = remez(target, weight, -mpf_of(half), mpf_of(half), ERF_ROW_DEGREE)
-        doubles, exact = split_pairs(fit, ERF_ROW_PAIRS)
-        rounds, ratio, fast = erf_row_budget(doubles, center)
-        error = erf_row_error(center, half, exact) + rounds
+        doubles, _ = split_pairs(fit, ERF_ROW_PAIRS)
+        error, ratio, fast = erf_row_proof(doubles, center)
         fast_levels = [held and now for held, now in zip(fast_levels, fast, strict=True)]
         if error > worst:
             worst, worst_row = error, index
@@ -2396,6 +2488,7 @@ SUBCOMMANDS: dict[str, Callable[[], None]] = {
     "log": print_log,
     "logf": print_logf,
     "erf": print_erf,
+    "erf-margins": check_erf_margins,
     "erf-scan": print_erf_scan,
     "erf-bounded-v1": print_erf_bounded_v1,
     "erff": print_erff,
