@@ -1546,6 +1546,10 @@ witness <foundation/core/DataAddress.h> private | foundation::core::ForeignAddre
 # erased address comes from mint_erased_address, whose gate takes an object of
 # a type that is no type of bytes and not const.
 witness <foundation/core/CallRef.h> private | foundation::core::ErasedAddress | foundation::core::ErasedAddress{forge::rvalue<void*>()}
+# An ErasedCall claims that its function takes exactly its frame.  Its
+# constructor from an address and a function is private, so each call comes from
+# of<&run>(frame), which takes the two together.
+witness <foundation/core/CallRef.h> private | foundation::core::ErasedCall | foundation::core::ErasedCall{forge::rvalue<foundation::core::ErasedAddress>(), forge::rvalue<void (*)(foundation::core::ErasedAddress) noexcept>()}
 # An AlignedBytes and an UnwrittenBytes have no constructor from a count and
 # an alignment, so the destructor gives back only a block that a mint
 # allocated.  Each constructor takes the key that only AlignedBytesDoor
@@ -1888,7 +1892,7 @@ witness <fixy/os/ThreadName.h> private | fixy::ThreadNamed<"forged"> | fixy::Thr
 # An owned thread claims that the thread door started its thread, and that
 # its frame is the frame that the thread reads.  Its value constructor is
 # private, and the door of mint_owned_thread is the sole friend.
-witness <fixy/os/OwnedThread.h> private | fixy::thread::OwnedThread | fixy::thread::OwnedThread{forge::rvalue<fixy::thread::detail::thread_task*>(), forge::rvalue<void (*)(fixy::thread::detail::thread_task&) noexcept>(), forge::rvalue<foundation::os::ForkEpoch>()}
+witness <fixy/os/OwnedThread.h> private | fixy::thread::OwnedThread | fixy::thread::OwnedThread{forge::rvalue<fixy::thread::detail::owned_part_*>(), forge::rvalue<foundation::os::ForkEpoch>()}
 # A library claims that dlopen gave its handle, and its end closes the
 # library.  Its value constructor is private, and the door of with_library is
 # the sole friend.
