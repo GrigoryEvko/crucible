@@ -1528,6 +1528,15 @@ fixy_neg_compile_test(neg_refined_aligned_zero
   "template constraint failure for .template<long unsigned int Alignment> +requires +IsAlignment<Alignment> struct fixy::Aligned."
   "the expression .Alignment != 0 \\[with Alignment = 0\\]. evaluated to .false.")
 
+# A refinement of a reference would state a fact of an object that its owner can
+# change or end after the check, so each refinement holds a value.
+fixy_neg_compile_test(neg_refined_of_a_reference
+  "static assertion failed: fixy::Refined holds a value of its own, so the refined type is an object type"
+  "The owner of a referenced object can change it after the check: refine a copy of the value")
+fixy_neg_compile_test(neg_sealed_refined_of_a_reference
+  "static assertion failed: fixy::Refined holds a value of its own, so the refined type is an object type"
+  "The owner of a referenced object can change it after the check: refine a copy of the value")
+
 # The checked mint carries CRUCIBLE_PRE(Pred(v)); a refused value in a
 # constant expression reaches the macro's consteval trap through the
 # mint, and the expansion note names the macro inside Refined.h.

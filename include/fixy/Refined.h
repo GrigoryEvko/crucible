@@ -215,6 +215,12 @@ class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] Refinemen
                            ::foundation::algebra::lattices::BoolLattice<refined::predicate_t<Pred>>, T>,
       public refined::detail::sealed_row_discipline<Sealed> {
 public:
+    // A refinement of a reference would hold a proof of an object that its
+    // owner can change or end after the check.
+    static_assert(std::is_object_v<T>,
+                  "fixy::Refined holds a value of its own, so the refined type is an object type.  The owner of a "
+                  "referenced object can change it after the check: refine a copy of the value");
+
     using predicate_type = decltype(Pred);
 
     // The lattice is keyed by the predicate's type, so the type must be the
