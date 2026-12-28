@@ -481,6 +481,39 @@ constexpr void visit_bases_([[maybe_unused]] T const& object, [[maybe_unused]] V
     return facts.stops.meets(ByteStop::hidden_state) || facts.holds(ByteKind::checked_value);
 }
 
+// True when an enumerator of the enumeration has the value that the reflection
+// names.  Complexity: linear in the enumerators.
+[[nodiscard]] consteval bool names_value_at(std::meta::info enumeration, std::meta::info value) {
+    auto const enumerators = std::meta::enumerators_of(enumeration);
+    for (std::size_t index = 0; index < enumerators.size(); ++index) {
+        if (std::meta::constant_of(enumerators[index]) == value) return true;
+    }
+    return false;
+}
+
+// E is no closed enumeration, or one of its enumerators has the value zero.
+template <class E>
+concept NamesZero = (!is_closed_enumeration_at(^^E)) || names_value_at(^^E, std::meta::reflect_constant(E{}));
+
+// True when zero bytes name an enumerator in each closed enumeration of a value of
+// the type, at each depth.  The caller makes sure that the type is complete and holds
+// no union.  A gate can read it, because it is no template that a unit can
+// specialize.  Complexity: linear in the parts and in the enumerators.
+[[nodiscard]] consteval bool names_zero_throughout_at(std::meta::info spelled) {
+    std::meta::info const type = element_or_self_(spelled);
+    if (std::meta::is_enum_type(type)) {
+        return std::meta::extract<bool>(std::meta::substitute(^^NamesZero, {type}));
+    }
+    if (!std::meta::is_class_type(type)) return true;
+    for (std::size_t index = 0; index < base_count(type); ++index) {
+        if (!names_zero_throughout_at(base_type_at(type, index))) return false;
+    }
+    for (std::size_t index = 0; index < member_count(type); ++index) {
+        if (!names_zero_throughout_at(member_type_at(type, index))) return false;
+    }
+    return true;
+}
+
 // The predicate "the class hides state" of has_only_public_state: a hit is a
 // base or a non-static data member that is not public, in the class or in a
 // base at each depth, and a class that is not empty and shows no base and no

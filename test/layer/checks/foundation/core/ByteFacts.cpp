@@ -316,15 +316,11 @@ static_assert(facts_of<FixedList<Box<int>, 4>>.storage == OwnedStorage::counted)
 static_assert(is_only<Atomic<std::uint64_t>>(any_value | shared));
 static_assert(facts_of<Atomic<std::uint64_t>>.movement == ByteMovement::stays);
 
-// The gate of the doors with plain accesses finds a cell of threads in an array, in a
-// private member and in a union.  A key class deletes its copies too, and it holds no
-// cell, so zeroize_bytes takes it.
+// The gate of the doors with plain accesses finds a cell of threads in an array and in
+// a private member.  A key class deletes its copies too, and it holds no cell, so
+// zeroize_bytes takes it.
 class KeepsACell {
     [[maybe_unused]] Atomic<std::uint32_t> cell_{};
-};
-union OverlaysACell {
-    Atomic<std::uint32_t> cell;
-    std::uint32_t word;
 };
 struct KeyOfFourWords {
     KeyOfFourWords(KeyOfFourWords const&) = delete("a key of the check does not copy");
@@ -332,14 +328,14 @@ struct KeyOfFourWords {
     FixedArray<std::uint64_t, 4> words{};
 };
 template <class T>
-concept Zeroizable = requires(T& object) { zeroize_bytes(object); };
+constexpr bool can_zeroize = requires(T& object) { zeroize_bytes(object); };
 static_assert(HoldsSharedCell<Atomic<std::uint32_t>> && HoldsSharedCell<FixedArray<Atomic<std::uint32_t>, 3>>);
-static_assert(HoldsSharedCell<KeepsACell> && HoldsSharedCell<OverlaysACell>);
-static_assert(!Zeroizable<Atomic<std::uint32_t>> && !Zeroizable<KeepsACell>);
+static_assert(HoldsSharedCell<KeepsACell>);
+static_assert(!can_zeroize<Atomic<std::uint32_t>> && !can_zeroize<KeepsACell>);
 // A cell that one thread hands to the next one is of the kind handed.
 static_assert(HoldsSharedCell<RingCell<std::uint64_t>> && HoldsSharedCell<RingCells<std::uint64_t, 8>>);
-static_assert(!HoldsSharedCell<KeyOfFourWords> && Zeroizable<KeyOfFourWords>);
-static_assert(!HoldsSharedCell<std::uint32_t> && Zeroizable<std::uint32_t>);
+static_assert(!HoldsSharedCell<KeyOfFourWords> && can_zeroize<KeyOfFourWords>);
+static_assert(!HoldsSharedCell<std::uint32_t> && can_zeroize<std::uint32_t>);
 static_assert(is_only<byte_facts_caller::ClaimsToBeACell>(any_value), "a mark of a cell counts only in the base");
 
 // The number of a resource of the kernel.

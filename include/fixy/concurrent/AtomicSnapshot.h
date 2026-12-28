@@ -94,8 +94,7 @@ concept SnapshotValue = ::foundation::core::CopyElement<T> && sizeof(T) <= 256 &
 // default constructor is not constexpr.
 template <typename T>
 concept EmptySnapshotValue =
-    ::foundation::lifetime::ValueInitIsZeroBytes<T>
-    && ::foundation::core::detail::holds_value_of<T>(::foundation::core::detail::ByteImage<sizeof(T)>{}, 0);
+    ::foundation::lifetime::ValueInitIsZeroBytes<T> && ::foundation::core::detail::names_zero_throughout_at(^^T);
 
 // The reason of the refused twin of each constructor that takes no first value.
 #define CRUCIBLE_EMPTY_SNAPSHOT_REFUSAL                                                                             \

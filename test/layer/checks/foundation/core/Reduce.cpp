@@ -230,8 +230,9 @@ static_assert(!reduces_with<CombineThatCounts> && reduces_with<CombineWithTwoCal
 static_assert(TreeCombine<CombineWithAMutableMember, int>);
 consteval bool takes_the_const_call() {
     FixedArray<int, 11> values{};
+    int next = 0;
     for (Index<11> const at : IndexRange<11>{})
-        values.set(at, static_cast<int>(at.raw()) + 1);
+        values.set(at, ++next);
     return reduce_by_tree(View<int const>{values.view()}, CombineWithTwoCalls{}).value_or(0) == 66;
 }
 static_assert(takes_the_const_call());
