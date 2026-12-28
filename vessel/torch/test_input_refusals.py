@@ -78,10 +78,11 @@ from torch import nn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import crucible_native
 from case_runner import run_cases
 from crucible_native import (CALLS_BETWEEN_TRIES, FOLLOW_DIVERGENCES_TO_EAGER, INPUTS_WITH_A_RECORD, INPUTS_WITH_A_TRACE,
-                             MOST_REFUSED_INPUTS, REGIONS_WITH_A_PACE, TRY_CALLS, CrucibleNative, InputHistory, RegionInputs, ReplayFollow,
-                             ReplayOutcome)
+                             MOST_REFUSED_INPUTS, REGIONS_WITH_A_PACE, TRY_CALLS, CrucibleNative, InputHistory,
+                             RegionInputs, ReplayFollow, ReplayOutcome, VerifyPace)
 
 WIDTH = 8
 # The rows of a short batch of ShortNet.
@@ -293,16 +294,36 @@ class ShortNet(nn.Module):
         return self.lin(source)
 
 
+class KeptPace(VerifyPace):
+    """A pace that keeps each region that a session asks it for."""
+
+    asked: list[int] = []
+
+    def should_verify(self, region: int) -> bool:
+        """Keep the region, and give the answer of the pace."""
+        self.asked.append(region)
+        return super().should_verify(region)
+
+
 def judge_first_trace() -> list[str]:
-    """Call a net with rows of five usual inputs and two short ones, and look at the replays and at the refusal."""
-    model, calls = ShortNet(), 350
-    with CrucibleNative() as ctx, torch.no_grad():
-        ctx.enable_region_replay(model)
-        for call in range(calls):
-            model(torch.rand(5 if call % 7 < 5 else SHORT_ROWS, WIDTH))
-            ctx.flush()
-        replays, refusal = ctx.replay_outcomes[ReplayOutcome.DONE], str(ctx.replay_refusal)
+    """Call a net with rows of five usual inputs and two short ones, and look at the replays, at the refusal and at the
+    paces of the first short call."""
+    model, calls, paces = ShortNet(), 350, []
+    crucible_native.VerifyPace, KeptPace.asked = KeptPace, []
+    try:
+        with CrucibleNative() as ctx, torch.no_grad():
+            ctx.enable_region_replay(model)
+            for call in range(calls):
+                before = len(KeptPace.asked)
+                model(torch.rand(5 if call % 7 < 5 else SHORT_ROWS, WIDTH))
+                ctx.flush()
+                paces.append(KeptPace.asked[before:])
+            replays, refusal = ctx.replay_outcomes[ReplayOutcome.DONE], str(ctx.replay_refusal)
+    finally:
+        crucible_native.VerifyPace = VerifyPace
     problems = [] if replays > calls // 5 else [f"{replays} of {calls} calls replay"]
+    if paces[5] != [0] or not any(any(asked) for asked in paces[:5]):
+        problems.append(f"the first short call asks the paces of the regions {paces[5]}")
     if "short" not in refusal:
         problems.append(f"no trace saw the write, and the refusal is {refusal}")
     # Each input gets one trace, and many new inputs get them at a pace.
