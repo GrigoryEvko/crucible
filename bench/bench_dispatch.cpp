@@ -227,14 +227,28 @@ enum class InputSource : std::uint8_t {
     Parameter,  // a tensor that no op writes, at one address in each iteration
 };
 
-// What each op of a cycle holds: the source of its input, and the count of its
-// data scalars, which the replay of the op binds.
+// The ops of a cycle that hold data scalars.
+enum class ScalarOps : std::uint8_t {
+    Each,
+    One,  // the op at kScalarOp alone
+};
+constexpr uint32_t kScalarOp = 4;
+
+// What the ops of a cycle hold: the source of their input, and the data scalars,
+// which the replay of an op binds.
 struct OpLoad final {
     InputSource source;
     ScalarCount scalars = ::fixy::index<0>();
+    ScalarOps scalar_ops = ScalarOps::Each;
 
     constexpr OpLoad(InputSource input) noexcept : source{input} {}
-    constexpr explicit OpLoad(ScalarCount count) noexcept : source{InputSource::PreviousOutput}, scalars{count} {}
+    constexpr OpLoad(ScalarCount count, ScalarOps ops) noexcept
+        : source{InputSource::PreviousOutput}, scalars{count}, scalar_ops{ops} {}
+
+    // The count of the data scalars of the op at op_idx.
+    [[nodiscard]] constexpr ScalarCount scalars_of(uint32_t op_idx) const noexcept {
+        return scalar_ops == ScalarOps::Each || op_idx == kScalarOp ? scalars : ScalarCount{::fixy::index<0>()};
+    }
 };
 
 // Gives the entry count data scalars, in its first slots.
@@ -272,7 +286,7 @@ OpData make_op(uint32_t iter, uint32_t op_idx, OpLoad load = InputSource::Previo
                                                       built.shape_hash = SHAPE.at(slot);
                                                       built.num_inputs = (op_idx == 0) ? 0 : 1;
                                                       built.num_outputs = 1;
-                                                      put_data_scalars(built, load.scalars);
+                                                      put_data_scalars(built, load.scalars_of(op_idx));
                                                       return built;
                                                   }},
                   .records = SealedRecords<2>{std::move(records)}};
@@ -535,8 +549,8 @@ int main() {
     bench::print("  sizeof(TraceRing::Entry) : {} B\n", sizeof(TraceRing::Entry));
     bench::print("  sizeof(TensorMeta)       : {} B\n\n", sizeof(TensorMeta));
 
-    // The 25 rows of this function.
-    ::fixy::FixedList<bench::Report, 25> reports{};
+    // The 26 rows of this function.
+    ::fixy::FixedList<bench::Report, 26> reports{};
 
     // ── Sub-component baselines ────────────────────────────────────
     bench::print("--- sub-component baselines ---\n");
@@ -990,20 +1004,24 @@ int main() {
         return bench::run("dispatch_op [full 8-op iteration]", *home);
     }());
 
-    // The same cycle with data scalars: each op has one of them, or three, and
-    // the replay of the op binds the value of each.
-    const auto add_bound_scalars = [&reports, &pipeline_cores](ScalarCount count, ::fixy::TextView name) {
+    // The same cycle with data scalars, whose values the replay of an op binds.
+    // One op of eight with a scalar is near to a training step, where about one
+    // op of ten has one: the alpha of an add, or the value of a fill.  The other
+    // seven ops then meet a cursor that waits for a later op.  In the last two
+    // rows, each op has one scalar, or three.
+    const auto add_bound_scalars = [&reports, &pipeline_cores](OpLoad load, std::size_t bound, ::fixy::TextView name) {
         bench::add_report(reports, [&] {
             auto home = bench::build_row_home(
-                [&pipeline_cores, count]() noexcept { return CompiledVigil{OpLoad{count}, pipeline_cores}; },
-                dispatch_cycle);
+                [&pipeline_cores, load]() noexcept { return CompiledVigil{load, pipeline_cores}; }, dispatch_cycle);
             CRUCIBLE_BENCH_CHECK(home->state.unexpected_results == 0);
-            CRUCIBLE_BENCH_CHECK(count_bound_scalars(home->state.vigil) == NUM_OPS * count.raw());
+            CRUCIBLE_BENCH_CHECK(count_bound_scalars(home->state.vigil) == bound);
             return bench::run(name, *home);
         }());
     };
-    add_bound_scalars(::fixy::index<1>(), "dispatch_op [8-op iteration, one bound scalar]");
-    add_bound_scalars(::fixy::index<3>(), "dispatch_op [8-op iteration, three bound scalars]");
+    add_bound_scalars({::fixy::index<1>(), ScalarOps::One}, 1, "dispatch_op [8-op iteration, one op with a scalar]");
+    add_bound_scalars({::fixy::index<1>(), ScalarOps::Each}, NUM_OPS, "dispatch_op [8-op iteration, a scalar each]");
+    add_bound_scalars({::fixy::index<3>(), ScalarOps::Each}, NUM_OPS * 3,
+                      "dispatch_op [8-op iteration, 3 scalars each]");
 
     // Each body dispatches the op after the matched position of the last
     // result, so each body waits for that position.  The row times the path
