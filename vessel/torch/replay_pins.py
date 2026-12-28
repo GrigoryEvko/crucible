@@ -895,15 +895,28 @@ _CALL_FACTS: dict[int, _CallFacts] = {}
 _MOST_CALL_FACTS = 8192
 
 
+def _is_lasting(function: types.BuiltinFunctionType) -> bool:
+    """True for a function of C that stays the same object: one of a module, or one that stands in the dict of its class
+    of C, such as object.__new__ and torch.relu.
+
+    Another function of a class, such as dict.fromkeys, is a new object at each
+    access, and it keeps its class alive.  The class can be one of the program.
+    """
+    owner, name = function.__self__, function.__name__
+    if _is_a(owner, (types.NoneType, types.ModuleType)):
+        return True
+    return (_is_a(owner, type) and not _class_field(owner, "__flags__") & _HEAP_CLASS
+            and _class_field(owner, "__dict__").get(name) is function)
+
+
 def _facts_of(function: Any) -> _CallFacts | None:
-    """The facts of a function of C of a module or of a class, or None for each other object and for a function that is
-    bound to another object, whose life the facts must not extend."""
+    """The facts of a function of C that stays the same object, or None for each other object, whose life and whose
+    place the facts must not take."""
     facts = _CALL_FACTS.get(id(function))
     if facts is not None:
         return facts
     kind = type(function)
-    is_free = kind is types.BuiltinFunctionType and _is_a(function.__self__, (types.NoneType, types.ModuleType, type))
-    if kind is not types.MethodDescriptorType and not is_free:
+    if kind is not types.MethodDescriptorType and not (kind is types.BuiltinFunctionType and _is_lasting(function)):
         return None
     if len(_CALL_FACTS) >= _MOST_CALL_FACTS:
         return None

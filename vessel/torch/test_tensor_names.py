@@ -22,6 +22,8 @@ known names.
                code of a library and of the program
     kept facts the facts of a function of C hold the function, and none of one that is
                bound to an object of the program.  A new __module__ counts at once
+    life       a class that the forward makes ends with it, and a function that is a new
+               object at each access takes no place of the facts
     namespaces the sorted names of a code object are the ones that it reads, and the
                walk through the namespaces finds each module and each class that a
                name gives
@@ -82,8 +84,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from case_runner import run_cases
 from crucible_native import CrucibleNative, ReplayOutcome, VerifyPace, _DispatchLib
-from replay_pins import (ForwardTrace, NameRecorder, ReadKind, ReplayPins, _facts_of, _module_of, _names_of,
-                         _read_namespaces, is_library_code, reads_of)
+from replay_pins import (_CALL_FACTS, ForwardTrace, NameRecorder, ReadKind, ReplayPins, _facts_of, _module_of,
+                         _names_of, _read_namespaces, is_library_code, reads_of)
 from test_name_reader import CALLS, CLASSES, WIDTH, fields_of, module, warm_classes
 
 
@@ -441,6 +443,34 @@ def judge_quiet() -> list[str]:
     if quiet < 10_000:
         problems.append(f"only {quiet} calls take the short way")
     return problems[:8]
+
+
+def judge_life() -> list[str]:
+    """Ask a class of the forward and dict for a function that is a new object each time, and look what the facts keep."""
+    kept: list[weakref.ref[type]] = []
+
+    def read(source: torch.Tensor) -> float:
+        """Make a class that keeps its own function of C, ask it for the order of its bases, and make many dicts."""
+        kept.append(weakref.ref(kind := type("Local", (), {})))
+        kind.mro = kind.mro
+        return float(len(kind.mro()) + len([dict.fromkeys("a") for _ in range(2000)]))
+
+    before = len(_CALL_FACTS)
+    model = Asking(read)
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        for _ in range(CALLS):
+            model(torch.rand(4, WIDTH))
+            ctx.flush()
+    del ctx, model
+    gc.collect()
+    alive = sum(made() is not None for made in kept)
+    problems = [f"{alive} of {len(kept)} classes of the forward live on"] if alive else []
+    if len(_CALL_FACTS) - before > 200:
+        problems.append(f"the facts grow from {before} to {len(_CALL_FACTS)}")
+    lost = [function.__name__ for function in (torch.relu, torch.add, len, object.__new__, torch.Tensor.size)
+            if _facts_of(function) is None]
+    return problems + ([f"the facts do not take {lost}"] if lost else [])
 
 
 def judge_kept_facts() -> list[str]:
@@ -991,6 +1021,7 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "quiet": judge_quiet,
     "namespaces": judge_namespaces,
     "kept facts": judge_kept_facts,
+    "life": judge_life,
     "modules": judge_modules,
     "kept": judge_kept,
     "pace": judge_pace,
