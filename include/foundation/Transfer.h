@@ -1462,8 +1462,10 @@ struct DoorFinding {
 // The depth of the walks of a nested class and of the parameters of its doors
 // (can_write_owner and holds_plain_borrow).  A walk deeper than it counts as a
 // write of the owner, so the check fails closed.  The walks reach the cells of
-// the ring of a channel, such as the value of a cell, at about six levels.
-inline constexpr int nested_walk_depth = 12;
+// the ring of a channel, such as the value of a cell, at about six levels.  The
+// deepest door takes the iteration detector of the background pipeline.  Its walk
+// ends at a column of the chunks of a ChunkQueue, at 18 levels.
+inline constexpr int nested_walk_depth = 20;
 
 consteval bool can_write_plain_through(std::meta::info type, std::meta::info owner, int depth);
 
