@@ -249,6 +249,46 @@ struct HoldsTwoNumbers {
     bool operator()() const noexcept { return numbers.size() == 2; }
 };
 
+// A predicate of a class with two calls.  The const call counts itself and holds
+// from the call holds_at on.  The other call counts itself apart and holds at once.
+// The gate of a wait judges the call that the object of the caller runs, so a wait
+// on a const object runs the const call in each turn, also through a copy.
+class CountsEachCall final {
+public:
+    CountsEachCall(std::uint64_t& const_calls, std::uint64_t& other_calls, std::uint64_t holds_at) noexcept
+        : const_calls_{const_calls}, other_calls_{other_calls}, holds_at_{holds_at} {}
+
+    [[nodiscard]] bool operator()() const noexcept { return ++const_calls_ >= holds_at_; }
+    [[nodiscard]] bool operator()() noexcept {
+        ++other_calls_;
+        return true;
+    }
+
+private:
+    std::uint64_t& const_calls_;
+    std::uint64_t& other_calls_;
+    std::uint64_t holds_at_ = 0;
+};
+
+// Each turn of a back-off and of a claim runs the const call of a const object.
+// A copy that is not const runs the other call, which no gate judged.
+void test_a_back_off_keeps_the_const_of_its_bodies(TestRunnerCtx const& test) {
+    std::uint64_t reads = 0;
+    std::uint64_t claims = 0;
+    std::uint64_t other_calls = 0;
+    CountsEachCall const is_free{reads, other_calls, 5};
+    os::BackOffTurns backoff = os::BackOffTurns::first();
+    os::WaitEngine::back_off_until(os::SpinSite::locked_claim, backoff, is_free);
+    CRUCIBLE_TEST_ASSERT(test, reads == 5 && other_calls == 0);
+
+    // The read of is_free fails four times, and then each read holds.  The claim
+    // takes the lock at its third call.
+    reads = 0;
+    CountsEachCall const try_claim{claims, other_calls, 3};
+    os::WaitEngine::claim_with_back_off(os::SpinSite::locked_claim, try_claim, is_free);
+    CRUCIBLE_TEST_ASSERT(test, claims == 3 && reads == 6 && other_calls == 0);
+}
+
 // A claim that takes the lock at once reads is_free never.  A claim that
 // fails twice backs off on is_free between two claims, and ends at the third
 // claim.
@@ -361,6 +401,7 @@ int main() {
     test_a_gap_of_a_back_off_counts_one_sign(test);
     test_the_core_counter_back_off(test);
     test_a_claim_with_a_back_off(test);
+    test_a_back_off_keeps_the_const_of_its_bodies(test);
     test_the_core_counter_wait(test);
     test_the_lent_wait(test);
     ::fixy::check::pass(test, "test_os_wait_engine: all PASSED\n");

@@ -312,9 +312,10 @@ public:
     // back-off).  A predicate that holds at the first read reads no counter
     // and no budget.  The rest of the wait runs in a cold function that takes
     // a copy of the predicate, which holds the same references, so the
-    // predicate copies with no exception.  Complexity: one read of the
-    // predicate for each cap of turns at the cap, and one read of the counter
-    // for each check_pauses turns of the budget of the process.
+    // predicate copies with no exception.  The copy of a const predicate is
+    // const, so each turn runs the call that the gate judged.  Complexity: one
+    // read of the predicate for each cap of turns at the cap, and one read of
+    // the counter for each check_pauses turns of the budget of the process.
     template <class Domain, std::int64_t Most, class Predicate>
         requires WaitPredicate<Predicate> && std::is_nothrow_copy_constructible_v<Predicate>
     static void back_off_until(SpinSite site,
@@ -322,7 +323,8 @@ public:
                                Predicate& predicate) noexcept {
         if (::foundation::linear::call_lent(predicate)) [[likely]]
             return;
-        backoff = back_off_with_the_core_counter_(site, backoff, predicate);
+        using Turns = ::foundation::core::Backoff<::foundation::core::unit::Count<Domain>, 1, Most>;
+        backoff = back_off_with_the_core_counter_<Turns, Predicate>(site, backoff, predicate);
     }
     template <class Domain, std::int64_t Most, class Predicate>
         requires(!::foundation::core::StoresNoBorrowOutside<Predicate&>)
@@ -356,7 +358,7 @@ public:
     static void claim_with_back_off(SpinSite site, TryClaim& try_claim, IsFree& is_free) noexcept {
         if (::foundation::linear::call_lent(try_claim)) [[likely]]
             return;
-        claim_after_a_back_off_(site, try_claim, is_free);
+        claim_after_a_back_off_<TryClaim, IsFree>(site, try_claim, is_free);
     }
     template <class TryClaim, class IsFree>
         requires StoringWaitBodies<TryClaim, IsFree>
@@ -368,16 +370,17 @@ private:
     // The claims after a first claim that failed (claim with a back-off).
     // It takes copies of the two calls, which hold the same references, so
     // the path of a first claim that takes the lock stores neither of them.
-    // Each call runs through call_lent (foundation/Linear.h).  The back-off
-    // is the one of back_off_until with no question about the captures:
-    // claim_with_back_off asked the object of the caller, and a copy of a
-    // const object is not const.
+    // Each call runs through call_lent (foundation/Linear.h).  The caller names
+    // the two types, because a deduced type loses the const of the object.  A
+    // copy that is not const runs a different call of a class with two calls,
+    // and no gate judged that call.  The back-off is the one of back_off_until
+    // with no question about the captures, which claim_with_back_off asked.
     template <class TryClaim, class IsFree>
     CRUCIBLE_COLD static void claim_after_a_back_off_(SpinSite site, TryClaim try_claim, IsFree is_free) noexcept {
         BackOffTurns backoff = BackOffTurns::first();
         do {
             if (!::foundation::linear::call_lent(is_free)) {
-                backoff = back_off_with_the_core_counter_(site, backoff, is_free);
+                backoff = back_off_with_the_core_counter_<BackOffTurns, IsFree>(site, backoff, is_free);
             }
         } while (!::foundation::linear::call_lent(try_claim));
     }
@@ -388,7 +391,8 @@ private:
     // state and the predicate by value, so the path of a wait whose first
     // read holds stores neither of them and keeps the frame of a test and a
     // return.  back_off_ calls the copy of the predicate through call_lent
-    // (foundation/Linear.h).
+    // (foundation/Linear.h).  The caller names Predicate, so the copy of a
+    // const predicate stays const (claim_after_a_back_off_).
     template <class Turns, class Predicate>
     [[nodiscard]] CRUCIBLE_COLD static Turns back_off_with_the_core_counter_(SpinSite site, Turns backoff,
                                                                              Predicate predicate) noexcept {
