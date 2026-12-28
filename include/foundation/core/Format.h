@@ -13,7 +13,8 @@
 // capacity, and the caller can read them through out.view().  The text and
 // the view never leave the buffer of out.
 //
-// The view borrows out, so format() refuses a temporary FixedText.
+// The view borrows out, so format() refuses a temporary FixedText.  A view of
+// out that is older than the call ends at the call.
 
 #include <foundation/core/Choice.h>
 #include <foundation/core/Report.h>
@@ -28,6 +29,8 @@ template <std::size_t Capacity, class... Args>
     requires(Formattable<Args> && ...)
 [[nodiscard]] Result<TextView, Full<char>>
 format(FixedText<Capacity>& out, Fmt<std::type_identity_t<Args>...> const& fmt, Args... args) noexcept {
+    // The text begins empty, so each older view of its characters ends here.
+    out.clear();
     std::size_t length = 0;
     if constexpr (sizeof...(Args) == 0) {
         length = detail::format_window_(detail::text_bytes_(out), Capacity, 0, detail::fmt_text_(fmt), nullptr, 0);

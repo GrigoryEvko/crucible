@@ -803,7 +803,7 @@ template <eff::IsCtx Ctx, std::size_t Capacity>
 [[nodiscard]] inline ::foundation::core::Result<Linear<TypeInfoHandle>, LoadRefusal>
 mint_bpf_type_info(Ctx const& ctx, ::foundation::core::View<std::uint8_t const> records,
                    ::foundation::core::FixedText<Capacity>& log) noexcept {
-    ::foundation::core::detail::text_resize_(log, 0);
+    log.clear();
     CRUCIBLE_LET_ELSE(size, detail::kernel_count_(records.size()).ok(),
                       ::foundation::core::err(LoadRefusal{.error = ::foundation::os::Errno::e2big}));
     auto const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::bpf>(ctx);
@@ -856,7 +856,7 @@ template <eff::IsCtx Ctx, std::size_t Capacity>
     requires CtxFitsBpfLoad<Ctx, Capacity>
 [[nodiscard]] inline ::foundation::core::Result<Linear<ProgramHandle>, LoadRefusal>
 mint_bpf_program(Ctx const& ctx, ProgramShape const& shape, ::foundation::core::FixedText<Capacity>& log) noexcept {
-    ::foundation::core::detail::text_resize_(log, 0);
+    log.clear();
     CRUCIBLE_LET_ELSE(count, detail::kernel_count_(shape.instructions.size()).ok(),
                       ::foundation::core::err(LoadRefusal{.error = ::foundation::os::Errno::e2big}));
     ::foundation::core::View<UntypedMapRef<map_rights> const> const maps = shape.maps.view();

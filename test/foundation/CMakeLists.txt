@@ -3221,6 +3221,14 @@ foundation_neg_compile_test(neg_core_format_temporary_text
 foundation_neg_compile_test(neg_core_format_result_dropped
   "ignoring return value of .foundation::core::Result<foundation::core::TextView, foundation::core::Full<char> > foundation::core::format\\("
   "declared with attribute .nodiscard.")
+# A door that writes a text again first clears it, so each older view of the
+# characters ends at the call.
+foundation_neg_compile_test(neg_core_format_under_an_older_view
+  "neg_core_format_under_an_older_view\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of buffer in first"
+  "after a call of foundation::core::format with buffer")
+foundation_neg_compile_test(neg_os_read_file_under_an_older_view
+  "neg_os_read_file_under_an_older_view\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of text in load"
+  "after a call of foundation::os::read_file with text")
 foundation_neg_compile_test(neg_core_format_argument_long_double
   "no matching function for call to .format\\(foundation::core::FixedText<32>&, const char \\[16\\], long double\\)."
   "the expression .\\(Formattable<Args> && ...\\) \\[with Args = \\{long double\\}\\]. evaluated to .false.")

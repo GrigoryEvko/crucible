@@ -209,7 +209,7 @@ public:
     void flush() noexcept {
         std::size_t const count = buffer_.size();
         if (count > 0) core::detail::write_sink_(sink_, core::detail::text_bytes_(buffer_), count);
-        core::detail::text_resize_(buffer_, 0);
+        buffer_.clear();
     }
 
 private:
@@ -222,9 +222,7 @@ private:
 template <std::size_t Capacity>
 class text_json_sink {
 public:
-    explicit text_json_sink(core::FixedText<Capacity>& out) noexcept : out_{&out} {
-        core::detail::text_resize_(*out_, 0);
-    }
+    explicit text_json_sink(core::FixedText<Capacity>& out) noexcept : out_{&out} { out_->clear(); }
     text_json_sink(const text_json_sink&) = delete("a sink writes one record into one text");
     text_json_sink& operator=(const text_json_sink&) = delete("a sink writes one record into one text");
 
@@ -474,7 +472,7 @@ template <std::size_t Capacity, class Unused = void>
     detail::text_json_sink<Capacity> sink{out};
     if (!detail::write_json_record<detail::counting_json_sink, Unused>(counter, rec)
         || !detail::write_json_record<detail::text_json_sink<Capacity>, Unused>(sink, rec)) {
-        core::detail::text_resize_(out, 0);
+        out.clear();
         return core::none;
     }
     return core::Option<core::TextView>::some(out.view());

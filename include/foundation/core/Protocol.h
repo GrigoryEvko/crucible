@@ -2079,7 +2079,7 @@ template <HeapDecodable T, class Marker>
 template <std::size_t Capacity, class T>
     requires(Encodable<T> || HeapEncodable<T>)
 [[nodiscard]] Result<TextView, Full<char>> format(FixedText<Capacity>& out, T const& value) noexcept {
-    detail::text_resize_(out, 0);
+    out.clear();
     if (!detail::put_part_(out, value)) return err(Full<char>{});
     return out.view();
 }

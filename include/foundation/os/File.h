@@ -91,7 +91,7 @@ namespace detail {
 template <std::size_t Capacity>
 [[nodiscard]] core::Result<core::Unit, Errno> read_file_floor_(AbsoluteCText path,
                                                                core::FixedText<Capacity>& text) noexcept {
-    core::detail::text_resize_(text, 0);
+    text.clear();
     core::View<char> const buffer = core::detail::buffer_of_text_(text);
     // The arm of the count writes the size of the text of the caller, so the
     // read is a match and not a map.
