@@ -74,6 +74,21 @@
 //       Ends the plan and its watch now.  A later replay of it gives STALE.  The
 //       call also drops each plan that another thread ended, whose Vigil belongs
 //       to the calling thread, and None does this alone.
+//   reads_names: bool
+//       True when the reader of names works for this version of CPython.
+//   read_names(key, known, on_name) -> bool
+//       Starts a trace of the calling thread with an integer as its key:
+//       on_name(tensor, name) runs for each name that code asks of a tensor and
+//       that the frozenset known does not hold (name_reader.h).  False when
+//       CPython gives no version tag, and no trace starts then.
+//   see_classes() -> bool
+//       True when each class of a tensor has the reader of names.  Else each
+//       trace that runs missed a name.
+//   end_names(key) -> bool
+//       Ends the trace with a key.  True when it saw each name, and False for a
+//       key with no trace too.
+//   end_all_names() -> bool
+//       Ends each trace, for the child of a fork.  True when a trace ran.
 //   counts() -> dict
 //       watched_writes, the events of the watched dicts, stale_calls, the
 //       calls that a watched write or a changed reference sent to the eager
@@ -150,6 +165,8 @@
 #include <Python.h>
 
 #include "dispatch_api.h"
+#include "name_reader.h"
+#include "places.h"
 #include "replay_api.h"
 #include "thp_variable.h"
 #include "vessel_api.h"
@@ -470,23 +487,6 @@ silent_type_status(::fixy::Option<std::ptrdiff_t> place) {
                                                   .refused_op = {.index = index}};
 }
 
-// The first place below count for which is_found gives true, or none.  The walk
-// stops there.  Linear in count.
-template <class IsFound>
-[[nodiscard]] constexpr ::fixy::Option<std::ptrdiff_t> first_place(std::ptrdiff_t count, IsFound&& is_found) {
-    for (std::ptrdiff_t place = 0; place < count; ++place) {
-        if (is_found(place)) return ::fixy::some(place);
-    }
-    return ::fixy::none;
-}
-
-// True when holds gives true for each place below count.  The walk stops at the
-// first false.  Linear in count.
-template <class Holds>
-[[nodiscard]] constexpr bool holds_each(std::ptrdiff_t count, Holds&& holds) {
-    return first_place(count, [&](std::ptrdiff_t place) { return !holds(place); }).is_none();
-}
-
 // True when holds gives true for each entry of an array.  The walk stops at the
 // first false.  Linear in the entries.
 template <class Entries, class Holds>
@@ -657,7 +657,7 @@ CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::core::Immortal<std::vector<
 // Linear in the tuple.
 template <class IsItem>
 [[nodiscard]] static ::fixy::Option<std::ptrdiff_t> place_of_item(PyObject* tuple, IsItem&& is_item) {
-    return first_place(PyTuple_GET_SIZE(tuple), [&](std::ptrdiff_t place) { return is_item(item_of(tuple, place)); });
+    return find_place(PyTuple_GET_SIZE(tuple), [&](std::ptrdiff_t place) { return is_item(item_of(tuple, place)); });
 }
 
 // True when is_item holds for an item of the tuple.  The walk stops at the
@@ -1309,19 +1309,18 @@ static PyObject* counts(PyObject* /*module*/, PyObject* const* /*args*/, Py_ssiz
 
 // Ends the arm of an eager forward: ends the watch of the outputs, and unwatches
 // each armed dict that no plan watches.  Gives the tuple (dict, key) of the first
-// write, a new reference, or null for none.  No error of Python stays set.
+// write, a new reference, or null with no error for no write, or null with an
+// error of Python when the tuple finds no memory.
 static PyObject* end_arm() {
     state.armed_outputs.end();
-    PyObject* written = nullptr;
-    if (state.written_dict != nullptr) {
-        written = PyTuple_Pack(2, state.written_dict, state.written_key);
-        Py_DECREF(std::exchange(state.written_dict, nullptr));
-        Py_DECREF(std::exchange(state.written_key, nullptr));
-    }
     PyObject* const dicts = std::exchange(state.armed_dicts, nullptr);
     if (dicts != nullptr) for_each_item(dicts, unwatch_dict);
     PyErr_Clear();
     Py_XDECREF(dicts);
+    if (state.written_dict == nullptr) return nullptr;
+    PyObject* const written = PyTuple_Pack(2, state.written_dict, state.written_key);
+    Py_DECREF(std::exchange(state.written_dict, nullptr));
+    Py_DECREF(std::exchange(state.written_key, nullptr));
     return written;
 }
 
@@ -1351,7 +1350,7 @@ static PyObject* arm(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nar
 // write to an armed dict during the forward, or None.
 static PyObject* disarm(PyObject* /*module*/, PyObject* const* /*args*/, Py_ssize_t /*nargs*/) {
     PyObject* const written = end_arm();
-    return written != nullptr ? written : Py_NewRef(Py_None);
+    return written != nullptr || PyErr_Occurred() != nullptr ? written : Py_NewRef(Py_None);
 }
 
 // The free of a module object.  The free of the last live one drops each
@@ -1452,7 +1451,8 @@ PyMODINIT_FUNC PyInit__crucible_replay() {
     // The count goes up before the first DECREF that can free the module, so
     // the free of a refused module object takes back its own count only.
     ++state.live_modules;
-    if (PyModule_AddObjectRef(module, "HandleStatusError", state.handle_status_error) != 0) {
+    if (PyModule_AddObjectRef(module, "HandleStatusError", state.handle_status_error) != 0
+        || crucible::vessel::name_reader::add_entries(module) != 0) {
         Py_DECREF(module);
         return nullptr;
     }
