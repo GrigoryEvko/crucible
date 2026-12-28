@@ -31,6 +31,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/core/CaptureStore.h>
+#include <foundation/core/Choice.h>
 #include <foundation/core/Frame.h>
 
 #include <meta>
@@ -90,11 +91,13 @@ using keyed_owner_t = ::foundation::linear::lent_result_t<Make const&, MintedBra
 // stateless callable that holds no linear value, takes the proof of the brand
 // and the arguments with no throw, and gives a class with a data member
 // HolderKey as a prvalue.  No argument can keep a borrow of a local of the maker
-// (LentArgument of foundation/core/CaptureStore.h).
+// (LentArgument of foundation/core/CaptureStore.h), and the holder borrows no part
+// of an rvalue argument (BorrowsNoRvalueArgument of foundation/core/Choice.h).
 template <class Make, class Brand, class... Arguments>
 concept OwnHolderMake = std::is_empty_v<Make> && (LentArgument<Arguments> && ...)
                      && ::foundation::linear::LentNothrowCall<Make const&, MintedBrand<Brand>, Arguments&&...>
-                     && detail::holds_own_key_(^^keyed_owner_t<Make, Brand, Arguments...>);
+                     && detail::holds_own_key_(^^keyed_owner_t<Make, Brand, Arguments...>)
+                     && BorrowsNoRvalueArgument<keyed_owner_t<Make, Brand, Arguments...>, Arguments...>;
 
 // The mint of a holder of its own key (the definition below).
 // KeyedMintFrameKeyDoor names it as a friend, so this declaration stands before
@@ -191,8 +194,8 @@ template <class... Refused, class Make, class... Arguments, ::foundation::brand:
     requires(sizeof...(Refused) == 0) && OwnHolderMake<Make, Fresh, Arguments...>
 [[nodiscard]] constexpr keyed_owner_t<Make, ::foundation::brand::undeducible_brand_t<Fresh>, Arguments...>
 mint_keyed(Make const& make, Arguments&&... arguments) noexcept {
-    return ::foundation::linear::call_lent(make, KeyedMintFrameKeyDoor::proof_<Fresh>(),
-                                           static_cast<Arguments&&>(arguments)...);
+    return detail::call_with_arguments_(make, KeyedMintFrameKeyDoor::proof_<Fresh>(),
+                                        static_cast<Arguments&&>(arguments)...);
 }
 
 }  // namespace foundation::core

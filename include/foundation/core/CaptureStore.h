@@ -144,6 +144,8 @@
 // Complexity: linear in the distinct pairs that the body reaches, times the
 // scan of the visited list, at compile time only.
 
+#include <foundation/Linear.h>
+#include <foundation/Platform.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/TypeParts.h>
 #include <foundation/core/TypeWalk.h>
@@ -1202,6 +1204,13 @@ inline constexpr bool calls_as_const_v = calls_as_const_<Closure, TwinArgument>(
     return false;
 }
 
+// An rvalue argument of a door whose object can keep a borrow of a local of the
+// body.  The body can take it by an rvalue reference, so a reference to the object
+// of the caller would let the body write that object.  Argument is the type that
+// the door deduces.
+template <class Argument>
+concept GivenAsValue = (!std::is_lvalue_reference_v<Argument>) && stores_borrow_in_(^^Argument&);
+
 }  // namespace detail
 
 // A body of a frame door that stores no borrow outside the frame (the walk):
@@ -1262,8 +1271,50 @@ concept LentElement = !detail::stores_borrow_in_(^^Element&);
 //     value.  A Ref, a ViewMut or a pointer still names an object of the caller
 // A member that nothing binds again, such as the Ref of a lease to its ring, is
 // const, and the walk reads a const member as no slot.
+//
+// The door calls the body through call_with_arguments_, which makes the body the
+// owner of an rvalue (GivenAsValue).  Such an rvalue moves with no throw.
 template <class Argument>
-concept LentArgument = !detail::stores_borrow_in_(^^Argument);
+concept LentArgument = !detail::stores_borrow_in_(^^Argument)
+                    && (!detail::GivenAsValue<Argument> || std::is_nothrow_move_constructible_v<Argument>);
+
+namespace detail {
+
+// The call of a body with the arguments of a caller, for each door that asks
+// LentArgument.  It does what call_lent of foundation/Linear.h does, and an argument of
+// GivenAsValue goes into the body as a value.  A parameter by value starts as that
+// value, with the one move that a reference to the argument costs too.  A parameter
+// by reference names an object of the full expression of the call, at the cost of one
+// more move, so the body writes no object of the caller.  The function takes the place
+// of call_lent and does not call it, so a match compiles no second function for each arm.
+// Complexity: the cost of the body.
+template <class Body, class... Arguments>
+    requires ::foundation::linear::LentCall<Body&&, Arguments&&...>
+          && (!::foundation::linear::ReturnsIntoRvalueArgument<Body, Arguments...>)
+[[= ::foundation::linear::lent_door{}]] CRUCIBLE_INLINE constexpr decltype(auto) call_with_arguments_(
+    Body&& body, Arguments&&... arguments) noexcept(::foundation::linear::LentNothrowCall<Body&&, Arguments&&...>) {
+    return static_cast<Body&&>(body)(static_cast<std::conditional_t<GivenAsValue<Arguments>, Arguments, Arguments&&>>(
+        static_cast<Arguments&&>(arguments))...);
+}
+
+// The two twins of call_lent, for a body that holds a linear value by value and for a
+// reference result that names the storage of an rvalue argument.
+template <class Body, class... Arguments>
+    requires(!::foundation::linear::HoldsNoLinearValue<Body>)
+constexpr void call_with_arguments_(Body&& body, Arguments&&... arguments) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+template <class Body, class... Arguments>
+    requires ::foundation::linear::LentCall<Body&&, Arguments&&...>
+              && ::foundation::linear::ReturnsIntoRvalueArgument<Body, Arguments...>
+constexpr void call_with_arguments_(Body&& body,
+                                    Arguments&&... arguments) = delete(CRUCIBLE_LENT_RVALUE_REFERENCE_REFUSAL);
+
+}  // namespace detail
+
+// The way out for an argument that LentArgument refuses.  Each reason of a door with
+// arguments ends with it.
+#define CRUCIBLE_LENT_ARGUMENT_CURE                                                                        \
+    "give such an object as const, or give it up as an rvalue whose move throws nothing (LentArgument of " \
+    "foundation/core/CaptureStore.h)"
 
 // The reason of the refused twin of a frame door whose body stores a borrow
 // outside the frame, or whose element or argument can keep one.
@@ -1272,6 +1323,6 @@ concept LentArgument = !detail::stores_borrow_in_(^^Argument);
     "reference, and capture only the part of an object that the body writes (StoresNoBorrowOutside of "            \
     "foundation/core/CaptureStore.h).  The door also lends no element that can keep a borrow of a local of the "   \
     "body: give the element its value with set or exchange (LentElement of foundation/core/CaptureStore.h).  The " \
-    "same holds for an argument that the door forwards to the body (LentArgument)"
+    "same holds for an argument that the door forwards to the body: " CRUCIBLE_LENT_ARGUMENT_CURE
 
 }  // namespace foundation::core

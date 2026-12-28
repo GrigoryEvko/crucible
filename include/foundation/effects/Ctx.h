@@ -1438,7 +1438,7 @@ template <class Brand, ::foundation::core::FpMode Mode, class Kernel, class... A
 void run_kernel(KernelCtx<Brand, Mode> const& ctx, Kernel&& kernel, Args&&... args) noexcept {
     host::require_kernel_scope(ctx);
     KernelCall<Brand, Mode> const call{ctx};
-    ::foundation::linear::call_lent(kernel, call, static_cast<Args&&>(args)...);
+    ::foundation::core::detail::call_with_arguments_(kernel, call, static_cast<Args&&>(args)...);
 }
 
 // A kernel that holds a linear value by value binds to this overload, so the

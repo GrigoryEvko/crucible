@@ -426,11 +426,20 @@ concept GivesNoColumnsWriter = ReachesNoErasedObject<Arg> && LentArgument<Arg>
 // gives a value that does not hold the brand (LeavesScope of
 // foundation/core/ScopeMint.h), as the body of mint_branded_scope does.  The
 // store gate reads the captures of the body alone, as the read frame of a Box
-// with arguments does.
+// with arguments does.  The value borrows no part of an rvalue argument
+// (BorrowsNoRvalueArgument of foundation/core/Choice.h).
 template <class Body, class Brand, class Rows, class... Args>
 concept ReadsRows = ::foundation::brand::IsBrand<Brand> && ::foundation::linear::LentNothrowCall<Body&&, Rows, Args...>
                  && FrameGates<Body> && !std::is_void_v<::foundation::linear::lent_result_t<Body&&, Rows, Args...>>
-                 && LeavesScope<::foundation::linear::lent_result_t<Body&&, Rows, Args...>, Brand>;
+                 && LeavesScope<::foundation::linear::lent_result_t<Body&&, Rows, Args...>, Brand>
+                 && BorrowsNoRvalueArgument<::foundation::linear::lent_result_t<Body&&, Rows, Args...>, Args...>;
+
+// A body of the rows of a scope whose result can borrow a part of an rvalue
+// argument: the result twin of each form of with_rows binds to it.
+template <class Body, class Rows, class... Args>
+concept BorrowsArgumentOfRows =
+    FrameGates<Body> && ::foundation::linear::LentNothrowCall<Body&&, Rows, Args...>
+    && (!BorrowsNoRvalueArgument<::foundation::linear::lent_result_t<Body&&, Rows, Args...>, Args...>);
 
 namespace detail {
 
@@ -571,8 +580,8 @@ template <class... Refused, class... Ts, class Body, class... Args, ::foundation
              && ReachesNoColumnsWriter<Body, Ts...> && (GivesNoColumnsWriter<Args, Ts...> && ...))
 CRUCIBLE_INLINE constexpr scope_result_t<Fresh, detail::rows_result_t<Body, ColumnRows<Fresh, Ts...>, Args...>>
 with_rows(ColumnsView<Ts...> view, Body&& body, Args&&... args) noexcept {
-    return ::foundation::linear::call_lent(static_cast<Body&&>(body), ColumnRows<Fresh, Ts...>{view},
-                                           static_cast<Args&&>(args)...);
+    return detail::call_with_arguments_(static_cast<Body&&>(body), ColumnRows<Fresh, Ts...>{view},
+                                        static_cast<Args&&>(args)...);
 }
 
 // A body that holds a linear value by value binds to this overload, so the
@@ -590,6 +599,13 @@ template <class... Refused, class... Ts, class Body, class... Args,
              && StoringBody<Body> && ::foundation::linear::LentCall<Body&&, ColumnRows<Fresh, Ts...>, Args...>
 void with_rows(ColumnsView<Ts...> view, Body&& body, Args&&... args) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
+// A body whose result can borrow a part of an rvalue argument binds to this
+// overload, so the refusal gives its reason (BorrowsArgumentOfRows).
+template <class... Refused, class... Ts, class Body, class... Args,
+          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires(sizeof...(Refused) == 0) && BorrowsArgumentOfRows<Body, ColumnRows<Fresh, Ts...>, Args...>
+void with_rows(ColumnsView<Ts...> view, Body&& body, Args&&... args) = delete(CRUCIBLE_RVALUE_ARGUMENT_RESULT_REFUSAL);
+
 // A body or an argument that reaches a writer of the columns, or an erased
 // object, binds to this overload (ReachesNoColumnsWriter,
 // GivesNoColumnsWriter).  The test of the reach comes first, so the twin
@@ -603,7 +619,7 @@ void with_rows(ColumnsView<Ts...> view, Body&& body, Args&&... args) =
     delete("a body or an argument of the rows of a scope reaches a writer of a HeapColumns or of a FixedColumns of the "
            "types of the columns, or an erased object, so code in the body could free or write the storage that the "
            "rows name: give the body the columns as const, and write them before or after the scope.  An argument "
-           "also keeps no borrow of a local of the body (LentArgument of foundation/core/CaptureStore.h)");
+           "also keeps no borrow of a local of the body: " CRUCIBLE_LENT_ARGUMENT_CURE);
 
 // The columns of one count on the heap: one HeapArray for each column.  The
 // mint gives each column the same count, and no door changes a count, so the
@@ -1157,8 +1173,8 @@ template <class... Refused, std::size_t N, class... Ts, class Body, class... Arg
              && ReachesNoFixedColumnsWriter<Body, N, Ts...> && (GivesNoFixedColumnsWriter<Args, N, Ts...> && ...))
 CRUCIBLE_INLINE constexpr scope_result_t<Fresh, detail::rows_result_t<Body, ColumnRows<Fresh, Ts...>, Args...>>
 with_rows(FixedColumns<N, Ts...> const& columns, Body&& body, Args&&... args) noexcept {
-    return ::foundation::linear::call_lent(static_cast<Body&&>(body), ColumnRows<Fresh, Ts...>{columns.view()},
-                                           static_cast<Args&&>(args)...);
+    return detail::call_with_arguments_(static_cast<Body&&>(body), ColumnRows<Fresh, Ts...>{columns.view()},
+                                        static_cast<Args&&>(args)...);
 }
 
 // The rows of temporary columns would end with the full expression.
@@ -1183,6 +1199,14 @@ template <class... Refused, std::size_t N, class... Ts, class Body, class... Arg
 void with_rows(FixedColumns<N, Ts...> const& columns, Body&& body,
                Args&&... args) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
+// A body whose result can borrow a part of an rvalue argument binds to this
+// overload, so the refusal gives its reason (BorrowsArgumentOfRows).
+template <class... Refused, std::size_t N, class... Ts, class Body, class... Args,
+          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires(sizeof...(Refused) == 0) && BorrowsArgumentOfRows<Body, ColumnRows<Fresh, Ts...>, Args...>
+void with_rows(FixedColumns<N, Ts...> const& columns, Body&& body,
+               Args&&... args) = delete(CRUCIBLE_RVALUE_ARGUMENT_RESULT_REFUSAL);
+
 // A body or an argument that reaches a writer of the columns, or an erased
 // object, binds to this overload (ReachesNoFixedColumnsWriter,
 // GivesNoFixedColumnsWriter).  The test of the reach comes first, so the twin
@@ -1197,6 +1221,6 @@ void with_rows(FixedColumns<N, Ts...> const& columns, Body&& body, Args&&... arg
            "columns, or an erased object, so code in the body could end the columns, through a reset of their owner "
            "or a placement new, while the rows name their storage: give the body the columns and their owner as "
            "const, and write them before or after the scope.  An argument also keeps no borrow of a local of the "
-           "body (LentArgument of foundation/core/CaptureStore.h)");
+           "body: " CRUCIBLE_LENT_ARGUMENT_CURE);
 
 }  // namespace foundation::core

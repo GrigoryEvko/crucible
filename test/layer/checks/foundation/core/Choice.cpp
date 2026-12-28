@@ -1128,6 +1128,10 @@ static_assert(!BorrowsNoPart<RefersByNumber<Measured>, Measured>);
 static_assert(BorrowsNoPart<RefersByNumber<OutsideObject>, Measured>);
 static_assert(!BorrowsNoPart<Meters const*, Option<Meters>>
               && !BorrowsNoPart<Meters const*, Code, Result<Meters, Code>>);
+// An rvalue argument of a door is an end, and an lvalue argument is none.
+static_assert(BorrowsNoRvalueArgument<Meters const*, Measured&, OutsideObject>);
+static_assert(!BorrowsNoRvalueArgument<Meters const*, OutsideObject&, Measured>);
+static_assert(BorrowsNoRvalueArgument<int, Measured> && BorrowsNoRvalueArgument<Meters const*>);
 // An arm is an end: a borrow of a capture by value would dangle at the end of
 // the full expression of the match.  A captured address, such as this, owns no
 // object.

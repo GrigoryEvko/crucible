@@ -2690,7 +2690,9 @@ fixy_neg_compile_test(neg_locked_value_keeps_a_view
   "no matching function for call to .foundation::Locked<.anonymous.::Holder>::with\\("
   "required for the satisfaction of .LentElement<T>.")
 # An argument that a door forwards to its body can keep no borrow of a local of the
-# body (LentArgument of foundation/core/CaptureStore.h).
+# body (LentArgument of foundation/core/CaptureStore.h).  test_moved_argument moves an
+# object with a View into each door, and it counts the moves.
+fixy_test(test_moved_argument)
 fixy_neg_compile_test(neg_mint_own_holder_argument_keeps_a_view
   "no matching function for call to .mint_keyed\\("
   "the expression .\\(LentArgument<Arguments> && \\.\\.\\.\\) \\[with Arguments = \\{<unnamed>::Holder&\\}\\]. evaluated to .false.")

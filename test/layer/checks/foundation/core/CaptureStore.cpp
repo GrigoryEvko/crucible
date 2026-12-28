@@ -257,6 +257,22 @@ struct BoundOnce {
     Ref<int, CheckBrand> const target;
 };
 static_assert(LentArgument<BoundOnce&> && LentArgument<BoundOnce>);
+// The call makes the body the owner of an rvalue that can keep a borrow, and of no other
+// argument.  Such an rvalue moves with no throw.
+static_assert(GivenAsValue<View<int>> && GivenAsValue<Cache> && GivenAsValue<int const*> && GivenAsValue<Cell const>);
+static_assert(!GivenAsValue<int> && !GivenAsValue<View<int>&> && !GivenAsValue<View<int> const>);
+static_assert(!GivenAsValue<BoundOnce>);
+struct ThrowingMove {
+    View<int const> note{};
+    ThrowingMove() noexcept = default;
+    ThrowingMove(ThrowingMove&& other) noexcept(false) : note{other.note} {}
+};
+struct NoMove {
+    int number = 0;
+    NoMove() noexcept = default;
+    NoMove(NoMove&&) = delete("the check moves no object");
+};
+static_assert(!LentArgument<ThrowingMove> && !LentArgument<int const* [2]> && LentArgument<NoMove>);
 // The windows of foundation/AlignedBytes.h take only a BitValid element, and no
 // address is one, so their doors do not ask the element.
 static_assert(BitValid<int> && !BitValid<int const*> && !BitValid<View<int>> && !BitValid<Cache>);

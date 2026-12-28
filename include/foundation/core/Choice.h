@@ -1958,6 +1958,22 @@ concept BorrowsNoPart = HoldsNoBorrow<Given>
                      || detail::is_clear_named_root_<detail::ReachesPart, detail::EndList<Ends...>>(
                             ^^detail::borrow_root_t<Given>, detail::ReachesPart::owned);
 
+// A result of a door with arguments that borrows no part of an rvalue argument.  The
+// body owns such an argument (LentArgument of foundation/core/CaptureStore.h), so the
+// argument ends with the call.  An lvalue argument stays with the caller, and it is no
+// end.  Arguments are the types that the door deduces.  The test is by type, so it also
+// refuses a class that owns ints and holds a View of ints, when the class moves in and
+// comes back as the result: give the body the class by a const reference, or keep the
+// View beside it in the caller.  A call with no rvalue argument walks no type.
+template <class Given, class... Arguments>
+concept BorrowsNoRvalueArgument = (std::is_lvalue_reference_v<Arguments> && ...)
+                               || ((std::is_lvalue_reference_v<Arguments> || BorrowsNoPart<Given, Arguments>) && ...);
+
+// The reason of the twin of a door whose result can borrow such a part.
+#define CRUCIBLE_RVALUE_ARGUMENT_RESULT_REFUSAL                                                                      \
+    "the result of the body can borrow a part of an argument that the caller gives as an rvalue, and that argument " \
+    "ends with the call: name the argument and give it as an lvalue, or give a result with no borrow of it"
+
 namespace detail {
 
 // Pushes the start node of one capture of a body for the walk of

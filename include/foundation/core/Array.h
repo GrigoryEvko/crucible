@@ -1744,6 +1744,7 @@ public:
         requires MakesElementInPlace<Fn, T, Args...> && StatelessMake<Fn> && ArmsHoldNoLinearValue<Fn>
               && ArgumentsReachNoArrayPart<FixedArray, Args...> && ArgumentsHoldNoLinearValue<Args...>
               && ArgumentsReadBeforeBuild<T, Args...> && (LentArgument<Args> && ...)
+              && BorrowsNoRvalueArgument<T, Args...>
     void build_at(Index<N> index, Fn&& fn, Args&&... args) & noexcept {
         // GCC reads an array of one element at the end of a class as an array
         // of one byte, and its check of a placement new then refuses the
@@ -1751,13 +1752,13 @@ public:
         // and the check reads no array there.
         void* const slot = __builtin_launder(&elements_[index.raw()]);
         if constexpr (BuiltBesideItsSlot<T>) {
-            T made = ::foundation::linear::call_lent(fn, static_cast<Args&&>(args)...);
+            T made = detail::call_with_arguments_(fn, static_cast<Args&&>(args)...);
             ::new(slot) T(static_cast<T&&>(made));
         } else {
             // Each copy of read_before_build_ exists before the call below
             // starts, so the new element takes its slot after each read.
             [slot, &fn]<class... Held>(Held&&... held) noexcept {
-                ::new(slot) T(::foundation::linear::call_lent(fn, static_cast<Args&&>(held)...));
+                ::new(slot) T(detail::call_with_arguments_(fn, static_cast<Args&&>(held)...));
             }(detail::read_before_build_<T, Args>(static_cast<Args&&>(args))...);
         }
     }
@@ -1792,6 +1793,12 @@ public:
                   && ArgumentsReachNoArrayPart<FixedArray, Args...> && ArgumentsHoldNoLinearValue<Args...>
                   && ArgumentsReadBeforeBuild<T, Args...> && (!(LentArgument<Args> && ...))
     void build_at(Index<N> index, Fn&& fn, Args&&... args) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+    template <class Fn, class... Args>
+        requires MakesElementInPlace<Fn, T, Args...> && StatelessMake<Fn>
+                  && ArgumentsReachNoArrayPart<FixedArray, Args...> && ArgumentsHoldNoLinearValue<Args...>
+                  && ArgumentsReadBeforeBuild<T, Args...> && (LentArgument<Args> && ...)
+                  && (!BorrowsNoRvalueArgument<T, Args...>)
+    void build_at(Index<N> index, Fn&& fn, Args&&... args) & = delete(CRUCIBLE_RVALUE_ARGUMENT_RESULT_REFUSAL);
     template <class Fn, class... Args>
         requires MakesElementInPlace<Fn, T, Args...>
     void build_at(Index<N> index, Fn&& fn,

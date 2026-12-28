@@ -182,7 +182,7 @@ concept MovedOwner = (!std::is_reference_v<Owner>) && (!std::is_const_v<Owner>);
     "a body of the read frame of a Box reaches a writer of a Box of the type of the frame, or an erased object, "    \
     "through a capture or an argument, so code in the body could end the object that the body reads: give the body " \
     "the other Box as const, and write the Box before or after the frame.  An argument also keeps no borrow of a "   \
-    "local of the body (LentArgument of foundation/core/CaptureStore.h)"
+    "local of the body: " CRUCIBLE_LENT_ARGUMENT_CURE
 
 // The reason of the twin of call_arm: the arm reaches a writer of an object of
 // the class of the receiver of a borrow match.
@@ -208,23 +208,24 @@ concept GivesNoWriterOf =
 // is a writer of an object of the class of the receiver (GivesNoWriterOf).
 #define CRUCIBLE_ARGUMENT_WRITER_REFUSAL                                                                         \
     "an argument of a frame door is a writer of an object of the type of the receiver, or it reaches an erased " \
-    "object, or it can keep a borrow of a local of the body (LentArgument of foundation/core/CaptureStore.h): "  \
-    "give such an argument as const, or write that object before or after the frame"
+    "object, or it can keep a borrow of a local of the body: write that object before or after the frame, "      \
+    "or " CRUCIBLE_LENT_ARGUMENT_CURE
 
 // The arm door.  A borrow match calls each arm that gets a reference into its
 // receiver through this function.  The gate refuses an arm that reaches a
 // writer of an object of the class of the receiver: through a capture by
 // reference, a pointer, a borrow or this.  It judges by type, so it also
 // refuses an arm that writes a second sum of that class, the alias route.  A
-// static sum is outside the gate.  The call goes on through call_lent, which
-// refuses an arm that holds a linear value.  The receiver names the object
-// that the match lends, and the door reads no byte of it.
+// static sum is outside the gate.  The call goes on through call_with_arguments_
+// of foundation/core/CaptureStore.h, which refuses an arm that holds a linear
+// value.  The receiver names the object that the match lends, and the door reads
+// no byte of it.
 template <class Receiver, class Arm, class... Arguments>
     requires ReachesNoWriterOf<std::remove_cvref_t<Arm>, std::remove_cvref_t<Receiver>>
 [[= ::foundation::linear::arm_door{}]] CRUCIBLE_INLINE constexpr decltype(auto)
     call_arm(Receiver const& /*receiver*/, Arm&& arm,
              Arguments&&... arguments) noexcept(::foundation::linear::LentNothrowCall<Arm&&, Arguments&&...>) {
-    return ::foundation::linear::call_lent(static_cast<Arm&&>(arm), static_cast<Arguments&&>(arguments)...);
+    return detail::call_with_arguments_(static_cast<Arm&&>(arm), static_cast<Arguments&&>(arguments)...);
 }
 
 // An arm that reaches a writer of the sum binds to this overload, so the

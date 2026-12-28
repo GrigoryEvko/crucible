@@ -259,12 +259,14 @@ using held_owner_t = ::foundation::linear::lent_result_t<Make const&, MintedBran
 // with no throw, and gives an owner that a holder has doors for, as a prvalue.
 // The makers of the arrays are such makers, such as fixed_array_owner of
 // foundation/core/Array.h.  No argument can keep a borrow of a local of the
-// maker (LentArgument of foundation/core/CaptureStore.h).
+// maker (LentArgument of foundation/core/CaptureStore.h), and no element of the
+// owner borrows a part of an rvalue argument (BorrowsNoRvalueArgument).
 template <class Make, class... Arguments>
 concept HeldOwnerMake =
     std::is_empty_v<Make> && ::foundation::linear::HoldsNoLinearValue<Make> && (LentArgument<Arguments> && ...)
     && ::foundation::linear::LentNothrowCall<Make const&, MintedBrand<Unkeyed>, Arguments&&...>
-    && KeyedOwner<held_owner_t<Make, Arguments...>>;
+    && KeyedOwner<held_owner_t<Make, Arguments...>>
+    && BorrowsNoRvalueArgument<held_owner_t<Make, Arguments...>, Arguments...>;
 
 // The arms of the element door of a holder of a HeapArray: on_some takes the
 // element and on_none takes nothing, with no throw, and the two give one type
@@ -344,8 +346,8 @@ public:
     template <class Make, class... Arguments>
         requires HeldOwnerMake<Make, Arguments...> && std::same_as<held_owner_t<Make, Arguments...>, Owner>
     constexpr explicit Keyed(Make const& make, Arguments&&... arguments) noexcept
-        : owner_(::foundation::linear::call_lent(make, KeyedMintFrameKeyDoor::proof_<Unkeyed>(),
-                                                 static_cast<Arguments&&>(arguments)...)) {}
+        : owner_(detail::call_with_arguments_(make, KeyedMintFrameKeyDoor::proof_<Unkeyed>(),
+                                              static_cast<Arguments&&>(arguments)...)) {}
 
     [[nodiscard]] constexpr std::size_t size() const noexcept { return owner_.size(); }
 

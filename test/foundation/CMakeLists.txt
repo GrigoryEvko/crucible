@@ -1480,6 +1480,28 @@ foundation_neg_compile_test(neg_core_lent_argument_of_mint_keyed_keeps_a_view
 foundation_neg_compile_test(neg_os_wait_engine_argument_keeps_a_view
   "no matching function for call to .foundation::os::WaitEngine::spin_then_park_lent\\("
   "required for the satisfaction of .LentArgument<Lent&>. \\[with Lent = <unnamed>::Holder\\]")
+# The body owns an rvalue argument that can keep a borrow.  So the argument moves with no
+# throw, and the result of the body borrows no part of it (BorrowsNoRvalueArgument of
+# foundation/core/Choice.h).  test_moved_argument of test/fixy gives such an argument to
+# each door.
+foundation_neg_compile_test(neg_core_moved_argument_with_a_throwing_move
+  "use of deleted function .void foundation::core::with_view\\(const Box<T, Place>&, Body&&, Args&& \\.\\.\\.\\)"
+  "also keeps no borrow of a local of the body.*give it up as an rvalue whose move throws nothing")
+foundation_neg_compile_test(neg_core_result_of_rows_borrows_a_moved_argument
+  "use of deleted function .void foundation::core::with_rows\\(ColumnsView<Ts \\.\\.\\.>, Body&&, Args&& \\.\\.\\.\\)"
+  "the result of the body can borrow a part of an argument that the caller gives as an rvalue")
+foundation_neg_compile_test(neg_core_result_of_fixed_rows_borrows_a_moved_argument
+  "use of deleted function .void foundation::core::with_rows\\(const FixedColumns<N, Ts \\.\\.\\.>&, Body&&, Args&& \\.\\.\\.\\)"
+  "the result of the body can borrow a part of an argument that the caller gives as an rvalue")
+foundation_neg_compile_test(neg_core_element_of_build_at_borrows_a_moved_argument
+  "use of deleted function .void foundation::core::FixedArray<T, N>::build_at\\(foundation::core::Index<Count>, Fn&&, Args&& \\.\\.\\.\\) &"
+  "the result of the body can borrow a part of an argument that the caller gives as an rvalue")
+foundation_neg_compile_test(neg_core_owner_of_mint_keyed_borrows_a_moved_argument
+  "no matching function for call to .mint_keyed\\("
+  "required for the satisfaction of .BorrowsNoRvalueArgument<")
+foundation_neg_compile_test(neg_core_own_holder_borrows_a_moved_argument
+  "no matching function for call to .mint_keyed\\("
+  "required for the satisfaction of .BorrowsNoRvalueArgument<")
 foundation_neg_compile_test(neg_core_with_mut_body_stores_a_ref_of_a_scoped_local
   "use of deleted function .void foundation::core::with_mut\\("
   "a body of a frame door stores no borrow outside the frame")
