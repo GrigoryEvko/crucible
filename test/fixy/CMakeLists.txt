@@ -7370,6 +7370,10 @@ set_tests_properties(test_sleep_roster PROPERTIES PROCESSORS 4)
 fixy_neg_compile_test(neg_sleep_roster_find_work_from_the_foreground
   "no matching function for call to .*find_work"
   "CtxMayUseFutex")
+# No capture of a search keeps a borrow of a local of the search.
+fixy_neg_compile_test(neg_sleep_roster_search_stores_a_view_in_a_capture
+  "use of deleted function .void fixy::concurrent::SleepRoster<MaxWorkers>::Seat::find_work\\(const Ctx&, Search&&\\)"
+  "a body of a frame door stores no borrow outside the frame")
 # find_work is a door of the seat of a worker only, and a seat binds its
 # roster, so a temporary roster gives no seat.
 fixy_neg_compile_test(neg_sleep_roster_find_work_with_no_seat

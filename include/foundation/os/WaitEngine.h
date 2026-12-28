@@ -148,10 +148,16 @@ enum class WaitOutcome : std::uint8_t {
 
 class WaitEngine;
 
+namespace detail {
+class UnaskedWait;
+}  // namespace detail
+
 // The read of the counter of the core with no tag of Nondet (counter with
-// no tag).  Its read is private, and its one reader is the engine.
+// no tag).  Its read is private, and its two readers are the engine and the wait of
+// the engine that asks nothing (UnaskedWait).
 class EngineCounter final : ::foundation::NoObject<EngineCounter> {
     friend class ::foundation::os::WaitEngine;
+    friend class ::foundation::os::detail::UnaskedWait;
 
     [[nodiscard]] static std::uint64_t read_() noexcept { return read_spin_counter(); }
 };
@@ -165,16 +171,19 @@ concept SpinCounterSource = requires(Counter& counter) {
 
 // A predicate of a wait: a call with no argument that gives a bool.  The wait
 // calls it many times with no consume, so it holds no linear value by value
-// (LentCall of foundation/Linear.h).  The park and the forms with a lent
-// object hold the same rule.  No form asks whether a capture of the predicate or of
-// the park can keep a borrow of a local of it (StoresNoBorrowOutside of
-// foundation/core/CaptureStore.h).
+// (LentCall of foundation/Linear.h).  No capture of the predicate can keep a borrow
+// of a local of it past the wait (StoresNoBorrowOutside of
+// foundation/core/CaptureStore.h).  The caller names the predicate, so the check
+// reads it as an object that the caller can read after the wait.  The park and the
+// forms with a lent object hold the same two rules.
 template <class Predicate>
-concept WaitPredicate = ::foundation::linear::LentNothrowCallTo<bool, Predicate&>;
+concept WaitPredicate =
+    ::foundation::core::StoresNoBorrowOutside<Predicate&> && ::foundation::linear::LentNothrowCallTo<bool, Predicate&>;
 
 // A park of a wait: a call with no argument that gives a ParkOutcome.
 template <class Park>
-concept WaitPark = ::foundation::linear::LentNothrowCallTo<ParkOutcome, Park&>;
+concept WaitPark =
+    ::foundation::core::StoresNoBorrowOutside<Park&> && ::foundation::linear::LentNothrowCallTo<ParkOutcome, Park&>;
 
 // A predicate and a park of a wait that borrow one object of the caller: a
 // call with a reference to the LENT object (lent).  The object can keep no borrow
@@ -182,10 +191,17 @@ concept WaitPark = ::foundation::linear::LentNothrowCallTo<ParkOutcome, Park&>;
 // foundation/core/CaptureStore.h).
 template <class Predicate, class Lent>
 concept LentWaitPredicate =
-    ::foundation::core::LentArgument<Lent&> && ::foundation::linear::LentNothrowCallTo<bool, Predicate&, Lent&>;
+    ::foundation::core::StoresNoBorrowOutside<Predicate&> && ::foundation::core::LentArgument<Lent&>
+    && ::foundation::linear::LentNothrowCallTo<bool, Predicate&, Lent&>;
 template <class Park, class Lent>
-concept LentWaitPark =
-    ::foundation::core::LentArgument<Lent&> && ::foundation::linear::LentNothrowCallTo<ParkOutcome, Park&, Lent&>;
+concept LentWaitPark = ::foundation::core::StoresNoBorrowOutside<Park&> && ::foundation::core::LentArgument<Lent&>
+                    && ::foundation::linear::LentNothrowCallTo<ParkOutcome, Park&, Lent&>;
+
+// Two bodies of a wait, of which one stores a borrow outside its call.  The refused
+// overload of each door of the engine states it.
+template <class First, class Second>
+concept StoringWaitBodies =
+    !::foundation::core::StoresNoBorrowOutside<First&> || !::foundation::core::StoresNoBorrowOutside<Second&>;
 
 // The most turns between two reads of a spin with no park (back-off).
 inline constexpr std::int64_t kMostBackOffTurns = 128;
@@ -255,6 +271,12 @@ public:
         return park_(predicate, park);
     }
 
+    // A body that stores a borrow outside its call binds to the refused overload of
+    // its door, here and below, so the refusal gives its reason.
+    template <class Predicate, class Park>
+        requires StoringWaitBodies<Predicate, Park>
+    static void spin_then_park(WaitBudget const&, Predicate&, Park&) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
     // The wait with the counter of the core and an object that the caller
     // lends to each call of the predicate and of the park (lent).  A
     // predicate that reads a linear object of its caller, such as the handle
@@ -268,6 +290,10 @@ public:
         if (spin_(read, budget, predicate, lent)) return WaitOutcome::held;
         return park_(predicate, park, lent);
     }
+    template <class Lent, class Predicate, class Park>
+        requires StoringWaitBodies<Predicate, Park>
+    static void spin_then_park_lent(WaitBudget const&, Lent&, Predicate&,
+                                    Park&) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // The wait with a counter of a test, which fakes the time between two
     // reads: the test door of the sign and of the budget.
@@ -299,6 +325,10 @@ public:
             return;
         backoff = back_off_with_the_core_counter_(site, backoff, predicate);
     }
+    template <class Domain, std::int64_t Most, class Predicate>
+        requires(!::foundation::core::StoresNoBorrowOutside<Predicate&>)
+    static void back_off_until(SpinSite, ::foundation::core::Backoff<::foundation::core::unit::Count<Domain>, 1, Most>&,
+                               Predicate&) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // The back-off with a counter of a test and the budget of the test, which
     // fake the time between two reads: the test door of the sign of a
@@ -329,8 +359,13 @@ public:
             return;
         claim_after_a_back_off_(site, try_claim, is_free);
     }
+    template <class TryClaim, class IsFree>
+        requires StoringWaitBodies<TryClaim, IsFree>
+    static void claim_with_back_off(SpinSite, TryClaim&, IsFree&) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 private:
+    friend class detail::UnaskedWait;
+
     // The claims after a first claim that failed (claim with a back-off).
     // It takes copies of the two calls, which hold the same references, so
     // the path of a first claim that takes the lock stores neither of them.
@@ -430,5 +465,29 @@ private:
         }
     }
 };
+
+namespace detail {
+
+// The wait of the engine with no question about the captures of its two bodies, for a
+// wait of the base that calls a body of its caller from a closure of its own.  That
+// closure holds the body by reference, so the store check reads each value in the body
+// as an object of the caller, and it would refuse a body that holds a View by value.
+// Such a wait asks the body itself, in the form that its caller gave.  The plugin rule
+// owners refuses this name outside the base.
+class UnaskedWait final : ::foundation::NoObject<UnaskedWait> {
+public:
+    template <class Predicate, class Park, class... Lent>
+        requires(::foundation::core::LentArgument<Lent&> && ...)
+             && ::foundation::linear::LentNothrowCallTo<bool, Predicate&, Lent&...>
+             && ::foundation::linear::LentNothrowCallTo<ParkOutcome, Park&, Lent&...>
+    [[nodiscard]] static WaitOutcome spin_then_park(WaitBudget const& budget, Predicate& predicate, Park& park,
+                                                    Lent&... lent) noexcept {
+        auto read = []() noexcept { return EngineCounter::read_(); };
+        if (WaitEngine::spin_(read, budget, predicate, lent...)) return WaitOutcome::held;
+        return WaitEngine::park_(predicate, park, lent...);
+    }
+};
+
+}  // namespace detail
 
 }  // namespace foundation::os

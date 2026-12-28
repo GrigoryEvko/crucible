@@ -1480,6 +1480,14 @@ foundation_neg_compile_test(neg_core_lent_argument_of_mint_keyed_keeps_a_view
 foundation_neg_compile_test(neg_os_wait_engine_argument_keeps_a_view
   "no matching function for call to .foundation::os::WaitEngine::spin_then_park_lent\\("
   "required for the satisfaction of .LentArgument<Lent&>. \\[with Lent = <unnamed>::Holder\\]")
+# No capture of a body of the wait engine keeps a borrow of a local of that body
+# (StoresNoBorrowOutside of foundation/core/CaptureStore.h).
+foundation_neg_compile_test(neg_os_wait_engine_predicate_stores_a_view_in_a_capture
+  "use of deleted function .static void foundation::os::WaitEngine::spin_then_park\\("
+  "a body of a frame door stores no borrow outside the frame")
+foundation_neg_compile_test(neg_os_wait_engine_back_off_stores_a_view_in_a_capture
+  "use of deleted function .static void foundation::os::WaitEngine::back_off_until\\("
+  "a body of a frame door stores no borrow outside the frame")
 # The body owns an rvalue argument that can keep a borrow.  So the argument moves with no
 # throw, and the result of the body borrows no part of it (BorrowsNoRvalueArgument of
 # foundation/core/Choice.h).  test_moved_argument of test/fixy gives such an argument to

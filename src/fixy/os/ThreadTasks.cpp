@@ -88,13 +88,15 @@ void write_start_gate(thread_task& task, StartGate gate) noexcept {
 // run or cancel, and the door wakes it.  A wake, a changed word and a handler
 // of a signal each lead to a read of the gate again.
 [[nodiscard]] StartGate wait_at_start_gate(thread_task& task) noexcept {
-    auto const is_decided = [&task]() noexcept {
-        StartGate const gate = read_start_gate(task);
+    // The two bodies capture the word of the gate and not the task, which holds an
+    // erased body (StoresNoBorrowOutside of foundation/core/CaptureStore.h).
+    auto const is_decided = [&word = task.start_gate]() noexcept {
+        StartGate const gate = word.load_acquire();
         return gate != StartGate::wait && gate != StartGate::parked;
     };
-    auto const park = [&task]() noexcept {
-        static_cast<void>(task.start_gate.try_move_acq_rel(StartGate::wait, StartGate::parked));
-        ::fixy::futex::detail::wait_on(gate_futex_key(), task.start_gate, StartGate::parked, ::foundation::core::none)
+    auto const park = [&word = task.start_gate]() noexcept {
+        static_cast<void>(word.try_move_acq_rel(StartGate::wait, StartGate::parked));
+        ::fixy::futex::detail::wait_on(gate_futex_key(), word, StartGate::parked, ::foundation::core::none)
             .match([](::fixy::futex::WaitEnd) noexcept {},
                    [](::foundation::os::Errno error) noexcept {
                        ::foundation::core::fatal("a new thread cannot sleep at its start gate: the futex wait failed "
@@ -326,12 +328,12 @@ void wait_for_tail(thread_task const& task) noexcept {
 // thread before the end of the join.  The join then waits for the tail of the
 // thread (wait_for_tail).
 void join_thread_task(thread_task& task, ::foundation::core::Alloc alloc) noexcept {
-    auto const has_ended = [&task]() noexcept { return task.end_word.load_acquire() == EndState::exited; };
-    auto const park = [&task, alloc]() noexcept {
+    auto const has_ended = [&word = task.end_word]() noexcept { return word.load_acquire() == EndState::exited; };
+    auto const park = [&word = task.end_word, alloc]() noexcept {
         ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(alloc);
         static_cast<void>(flushed);
-        static_cast<void>(task.end_word.try_move_acq_rel(EndState::running, EndState::parked));
-        ::fixy::futex::detail::wait_on(gate_futex_key(), task.end_word, EndState::parked, ::foundation::core::none)
+        static_cast<void>(word.try_move_acq_rel(EndState::running, EndState::parked));
+        ::fixy::futex::detail::wait_on(gate_futex_key(), word, EndState::parked, ::foundation::core::none)
             .match([](::fixy::futex::WaitEnd) noexcept {},
                    [](::foundation::os::Errno error) noexcept {
                        ::foundation::core::fatal("the join of a thread of the thread door cannot sleep on its end "

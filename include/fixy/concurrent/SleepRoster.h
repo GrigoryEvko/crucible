@@ -202,6 +202,7 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/AtomicBitSet.h>
+#include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Index.h>
@@ -278,6 +279,17 @@ concept WorkSearch = requires(Search& search, SearchReach reach) {
     { search(reach).is_some() } -> std::same_as<bool>;
 };
 
+namespace detail {
+
+// The mark of a search whose captures find_work does not ask.  The search of a member
+// of a pool reaches the pool and the frame of its own join, which hold borrows, and it
+// stores no borrow of its own local there.  The caller names the mark as a template
+// argument, so it costs no parameter.  The plugin rule owners refuses this name outside
+// the base.
+struct UnaskedSearch final {};
+
+}  // namespace detail
+
 template <std::size_t MaxWorkers>
 class SleepRoster : ::foundation::Pinned<SleepRoster<MaxWorkers>> {
     static_assert(MaxWorkers >= 1 && MaxWorkers <= 1023, "a count of a roster holds 10 bits");
@@ -330,12 +342,16 @@ public:
         // Searches, and parks when it finds no work, until search gives a
         // value (the worker).  The call gives that value.  The park flushes
         // the outbox of the heap of the thread, so the call takes the
-        // allocation capability.  The form with a key takes the key of the
-        // futex call and the tag of Alloc that a context gave, as a pool
-        // holds them for its workers (the gate).
+        // allocation capability.  No capture of the search can keep a borrow
+        // of a local of the search past the call (StoresNoBorrowOutside of
+        // foundation/core/CaptureStore.h).  The form with a mark is for a pool
+        // (UnaskedSearch).  It takes the key of the futex call and the tag of
+        // Alloc that a context gave, as a pool holds them for its workers (the
+        // gate).
         template <class Ctx, WorkSearch Search>
             requires ::fixy::futex::CtxMayUseFutex<Ctx>
                   && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Alloc>
+                  && ::foundation::core::StoresNoBorrowOutside<Search>
         [[nodiscard]] auto find_work(Ctx const& ctx, Search&& search) noexcept {
             ::foundation::linear::lend_kept(search);
             return roster_->search_and_park_(
@@ -343,7 +359,11 @@ public:
                 ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx), worker_,
                 static_cast<Search&&>(search));
         }
-        template <WorkSearch Search>
+        template <class Ctx, WorkSearch Search>
+            requires(!::foundation::core::StoresNoBorrowOutside<Search>)
+        void find_work(Ctx const&, Search&&) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+        template <class Mark, WorkSearch Search>
+            requires std::same_as<Mark, detail::UnaskedSearch>
         [[nodiscard]] auto find_work(::fixy::futex::FutexKey key, ::foundation::effects::cap::Alloc const& alloc,
                                      Search&& search) noexcept {
             ::foundation::linear::lend_kept(search);
@@ -668,7 +688,7 @@ private:
             return found.is_some();
         };
         auto give_up = []() noexcept { return ::foundation::os::ParkOutcome::gave_up; };
-        static_cast<void>(::foundation::os::WaitEngine::spin_then_park(budget_, has_cause, give_up));
+        static_cast<void>(::foundation::os::detail::UnaskedWait::spin_then_park(budget_, has_cause, give_up));
         return found;
     }
 

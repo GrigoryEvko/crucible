@@ -2,6 +2,8 @@
 
 #include <foundation/os/WaitEngine.h>
 
+#include <foundation/core/Choice.h>
+#include <foundation/core/Region.h>
 #include <foundation/reflect/EnumName.h>
 
 #include <cstddef>
@@ -34,6 +36,46 @@ inline constexpr auto is_true = []() noexcept { return true; };
 inline constexpr auto wakes = []() noexcept { return ParkOutcome::woke; };
 static_assert(WaitPredicate<decltype(is_true)> && !WaitPredicate<MayThrow>);
 static_assert(WaitPark<decltype(wakes)> && !WaitPark<decltype(is_true)>);
+
+// Each door of the engine asks StoresNoBorrowOutside of each body.  A body that
+// captures by reference an Option of a View can keep a View past the wait, so the
+// door refuses it.  The same body with an Option of a number passes.  The wait of
+// the base that asks nothing takes both.
+template <class Kept, class Result>
+struct Body final {
+    ::foundation::core::Option<Kept>& kept;
+    Result operator()(auto&... /*lent*/) const noexcept { return Result{}; }
+};
+using View = ::foundation::core::View<int const>;
+template <class Kept>
+using Test = Body<Kept, bool>;
+template <class Kept>
+using Park = Body<Kept, ParkOutcome>;
+
+template <class Predicate, class Parks>
+concept SpinsThenParks =
+    requires(WaitBudget budget, Predicate test, Parks park) { WaitEngine::spin_then_park(budget, test, park); };
+template <class Predicate, class Parks>
+concept SpinsThenParksLent = requires(WaitBudget budget, int lent, Predicate test, Parks park) {
+    WaitEngine::spin_then_park_lent(budget, lent, test, park);
+};
+template <class Predicate>
+concept BacksOff =
+    requires(BackOffTurns backoff, Predicate test) { WaitEngine::back_off_until(SpinSite::once_wait, backoff, test); };
+template <class TryClaim, class IsFree>
+concept Claims = requires(TryClaim try_claim, IsFree is_free) {
+    WaitEngine::claim_with_back_off(SpinSite::once_wait, try_claim, is_free);
+};
+template <class Predicate, class Parks>
+concept WaitsUnasked =
+    requires(WaitBudget budget, Predicate test, Parks park) { UnaskedWait::spin_then_park(budget, test, park); };
+static_assert(SpinsThenParks<Test<int>, Park<int>> && !SpinsThenParks<Test<View>, Park<int>>
+              && !SpinsThenParks<Test<int>, Park<View>>);
+static_assert(SpinsThenParksLent<Test<int>, Park<int>> && !SpinsThenParksLent<Test<View>, Park<int>>
+              && !SpinsThenParksLent<Test<int>, Park<View>>);
+static_assert(BacksOff<Test<int>> && !BacksOff<Test<View>>);
+static_assert(Claims<Test<int>, Test<int>> && !Claims<Test<View>, Test<int>> && !Claims<Test<int>, Test<View>>);
+static_assert(WaitsUnasked<Test<View>, Park<View>>);
 
 // No object of the engine or of its counter exists.
 static_assert(!std::is_default_constructible_v<WaitEngine> && !std::is_default_constructible_v<EngineCounter>);

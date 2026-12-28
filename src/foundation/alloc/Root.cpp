@@ -348,7 +348,9 @@ struct RootDoor {
     // foundation/os/WaitEngine.h).
     static void wait_for_live(AllocRoot const& root) noexcept {
         os::BackOffTurns backoff = os::BackOffTurns::first();
-        auto const is_repaired = [&root]() noexcept { return is_live(root); };
+        auto const is_repaired = [&canary = std::as_const(root.canary_())]() noexcept {
+            return read_look(canary).live().is_some();
+        };
         os::WaitEngine::back_off_until(os::SpinSite::root_repair, backoff, is_repaired);
     }
 
@@ -448,8 +450,10 @@ struct RootDoor {
         return root.state_.cas_acq_rel(RootWord{}, RootWord::starting_in(epoch)).is_ok();
     }
 
-    // The state word of the root, with acquire.
-    [[nodiscard]] static RootWord word(AllocRoot const& root) noexcept { return root.state_.load_acquire(); }
+    // The state word of the root, for a wait that reads it with acquire.
+    [[nodiscard]] static core::Atomic<RootWord> const& state_word(AllocRoot const& root) noexcept {
+        return root.state_;
+    }
 
     // A fresh slot of the heap table, built and started for a heap of the
     // node, or the refusal of a full table or of the memory of the slot (the
@@ -723,8 +727,8 @@ core::Result<core::Unit, TakeRefusal> start_root_() noexcept {
         // lost core for SpinSite::root_start (back_off_until of
         // foundation/os/WaitEngine.h).
         RootWord seen{};
-        auto const has_settled = [&root, &seen, epoch]() noexcept {
-            seen = RootDoor::word(root);
+        auto const has_settled = [&word = RootDoor::state_word(root), &seen, epoch]() noexcept {
+            seen = word.load_acquire();
             return seen != RootWord::starting_in(epoch);
         };
         os::BackOffTurns backoff = os::BackOffTurns::first();

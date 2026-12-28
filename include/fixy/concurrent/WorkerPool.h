@@ -1347,7 +1347,8 @@ private:
         };
         bool is_waiting = true;
         while (is_waiting) {
-            WaitStep step = self.seat_.find_work(key_, alloc_, search).expect("a search of a member gives a value");
+            WaitStep step = self.seat_.template find_work<detail::UnaskedSearch>(key_, alloc_, search)
+                                .expect("a search of a member gives a value");
             if (last_reach != SearchReach::near) wake_for_a_left_ticket_(self.index_);
             roster_.wake_for_left_jobs(
                 key_, RosterWorker{self.index_},

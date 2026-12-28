@@ -388,13 +388,12 @@ park_wait_(Ctx const& ctx, EventCount& events, Test& test,
                  ? ::foundation::os::ParkOutcome::gave_up
                  : ::foundation::os::ParkOutcome::woke;
     };
-    return ::foundation::os::WaitEngine::spin_then_park(budget, held, park);
+    return ::foundation::os::detail::UnaskedWait::spin_then_park(budget, held, park);
 }
 
 // park_wait_ for a condition that borrows one object of its caller: the
 // engine lends the object to each call of the condition and of the park, so
-// no closure holds a reference to it (spin_then_park_lent of
-// foundation/os/WaitEngine.h).  The wait has no deadline.
+// no closure holds a reference to it.  The wait has no deadline.
 template <class Policy, class Ctx, class Lent, class Condition>
 [[nodiscard]] ::foundation::os::WaitOutcome park_wait_lent_(Ctx const& ctx, EventCount& events, Lent& lent,
                                                             Condition& condition) noexcept {
@@ -414,7 +413,7 @@ template <class Policy, class Ctx, class Lent, class Condition>
         static_cast<void>(entry.commit_wait(ctx, ::foundation::core::none));
         return ::foundation::os::ParkOutcome::woke;
     };
-    return ::foundation::os::WaitEngine::spin_then_park_lent(budget, lent, held, park);
+    return ::foundation::os::detail::UnaskedWait::spin_then_park(budget, held, park, lent);
 }
 
 // The wait of wait_for with no question about the captures of the condition.

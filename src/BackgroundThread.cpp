@@ -1162,7 +1162,8 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
     // counts it (drain_record_wakes).  A record that races a call counts no
     // wake.  The deadline of the bound ends the wait, and the stage then takes
     // the ops that the ring holds.
-    auto const park = [&ring_side, &stage, &ctx, &is_called, &wait, &is_idle, &owner]() noexcept {
+    auto const park = [&ring_side, &stage, &ctx, &is_called, &wait, &is_idle,
+                       &record_wakes = owner.drain_record_wakes_]() noexcept {
         TraceRing::ParkBound const bound = wait.bound(ctx, is_idle);
         ::fixy::concurrent::ParkEnd const end =
             ring_side.with_end(stage, [&ctx, &bound, &is_called](TraceRing::Consumer& ring) noexcept {
@@ -1171,7 +1172,7 @@ void BackgroundThread::Pipeline::DrainTraceRingFn(Input&& in, Output&& out, Pipe
         if (end == ::fixy::concurrent::ParkEnd::deadline_passed) return ::foundation::os::ParkOutcome::gave_up;
         bool const was_woken =
             end == ::fixy::concurrent::ParkEnd::woken || end == ::fixy::concurrent::ParkEnd::raced_a_wake;
-        if (was_woken && !is_called()) static_cast<void>(owner.drain_record_wakes_.bump());
+        if (was_woken && !is_called()) static_cast<void>(record_wakes.bump());
         return ::foundation::os::ParkOutcome::woke;
     };
 
