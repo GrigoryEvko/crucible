@@ -69,6 +69,19 @@ struct PageSourceDoor {
         bool const is_same_size = census.units_.raw() * core::kHugePageBytes.raw() == range.size().raw();
         return census.owner_ == range.reserved_.owner_ && is_same_start && is_same_size;
     }
+
+    // The whole range has read and write access from now on.
+    static void note_whole_commit(Reservation& reservation) noexcept {
+        reservation.access_ = ReserveAccess::read_write;
+    }
+
+    // The bodies of the decommits.  They change the pages of a reservation and no field of it.  Each
+    // door that calls them takes its reservations for a write.
+    [[nodiscard]] static core::Result<PurgeKind, DecommitRefusal>
+    release_range(Reservation const& owner, CommittedRange const& range, PurgeKind kind) noexcept;
+    template <class OwnerAt>
+    [[nodiscard]] static DecommitRangeSet release_ranges(DecommitRanges const& ranges,
+                                                         OwnerAt const& owner_at) noexcept;
 };
 
 // The source of the keys of the calls of this file (SyscallKey of
@@ -419,8 +432,14 @@ core::View<std::uint8_t> Reservation::bytes_of(CommittedRange const& range) & no
     return core::CommittedRangeDoor::committed_bytes_(first, range.size().raw());
 }
 
-// A reservation that reserve_read_write mapped has read and write access
-// already, so its commit checks the range and issues no call.
+core::Result<Reservation, Errno> commit_once(Reservation reservation) noexcept {
+    CRUCIBLE_TRY(committed, reservation.commit(reservation.whole()));
+    static_cast<void>(committed);
+    detail::PageSourceDoor::note_whole_commit(reservation);
+    return reservation;
+}
+
+// A reservation with read and write access checks the range and issues no call.
 core::Result<CommittedRange, Errno> Reservation::commit(ReservedRange const& range) noexcept {
     std::uint8_t* const first = first_of_(range);
     if (access_ == ReserveAccess::read_write) return detail::PageSourceDoor::committed(range);
@@ -434,12 +453,13 @@ core::Result<CommittedRange, Errno> Reservation::commit(ReservedRange const& ran
 // mlockall(MCL_FUTURE).  MADV_DONTNEED_LOCKED drops the frames of such a
 // range too.  A range of this door is mapped, so each other refusal comes
 // from outside the door, and the refusal gives it to the caller.
-core::Result<PurgeKind, DecommitRefusal> Reservation::decommit(CommittedRange const& range, PurgeKind kind) noexcept {
+core::Result<PurgeKind, DecommitRefusal>
+detail::PageSourceDoor::release_range(Reservation const& owner, CommittedRange const& range, PurgeKind kind) noexcept {
     using Decommitted = core::Result<PurgeKind, DecommitRefusal>;
-    std::uint8_t* const first = first_of_(range);
+    std::uint8_t* const first = owner.first_of_(range);
     std::size_t const bytes = range.size().raw();
-    // A test refuses each decommit of this reservation, with no call.
-    if (decommit_admission_ == DecommitAdmission::refused_by_test) [[unlikely]] {
+    // A test refuses each decommit of the reservation, with no call.
+    if (owner.decommit_admission_ == DecommitAdmission::refused_by_test) [[unlikely]] {
         return Decommitted{core::err(DecommitRefusal{Errno::einval})};
     }
     if (kind == PurgeKind::lazy_free) {
@@ -464,6 +484,10 @@ core::Result<PurgeKind, DecommitRefusal> Reservation::decommit(CommittedRange co
         unit_of(raw_syscall(key_of<Syscall::madvise>(), first, bytes, kAdviseDontNeedLocked));
     if (released_locked.is_ok()) return PurgeKind::dont_need_locked;
     return Decommitted{core::err(DecommitRefusal{released_locked.err().value_or(Errno::einval)})};
+}
+
+core::Result<PurgeKind, DecommitRefusal> Reservation::decommit(CommittedRange const& range, PurgeKind kind) noexcept {
+    return detail::PageSourceDoor::release_range(*this, range, kind);
 }
 
 bool has_call_for_ranges() noexcept {
@@ -504,15 +528,21 @@ struct RangesAnswer final {
 
 }  // namespace
 
-// One range takes a decommit, which costs less than a call with a list.
-DecommitRangeSet Reservation::decommit_all(DecommitRanges const& ranges) noexcept {
+// The give-back of a list of ranges.  owner_at gives the reservation of the range at a place.  One
+// range takes a decommit, which costs less than a call with a list.
+template <class OwnerAt>
+DecommitRangeSet detail::PageSourceDoor::release_ranges(DecommitRanges const& ranges,
+                                                        OwnerAt const& owner_at) noexcept {
     KernelRange words[kMaxDecommitRanges]{};
     std::size_t count = 0;
+    bool is_admitted = true;
     for (CommittedRange const& range : ranges) {
-        words[count] = KernelRange{.first = word_of(first_of_(range)), .bytes = range.size().raw()};
+        Reservation const& owner = owner_at(count);
+        words[count] = KernelRange{.first = word_of(owner.first_of_(range)), .bytes = range.size().raw()};
+        is_admitted = is_admitted && owner.decommit_admission_ == DecommitAdmission::admitted;
         ++count;
     }
-    bool const is_one_call = count > 1 && decommit_admission_ == DecommitAdmission::admitted;
+    bool const is_one_call = count > 1 && is_admitted;
     RangesAnswer const answer = is_one_call ? release_in_one_call(words, count) : RangesAnswer{};
     std::uint64_t bytes_left = answer.bytes;
     DecommitRangeSet refused{};
@@ -526,7 +556,7 @@ DecommitRangeSet Reservation::decommit_all(DecommitRanges const& ranges) noexcep
         }
         // The call stopped in this range or before it.
         bytes_left = 0;
-        if (decommit(range, PurgeKind::dont_need).is_err()) {
+        if (release_range(owner_at(place.raw()), range, PurgeKind::dont_need).is_err()) {
             refused.set(place);
         } else if (place.raw() == 0 && answer.reach == RefusalReach::each_call) {
             // The first range goes back alone, so the call for all of them was the cause.
@@ -534,6 +564,19 @@ DecommitRangeSet Reservation::decommit_all(DecommitRanges const& ranges) noexcep
         }
     }
     return refused;
+}
+
+DecommitRangeSet Reservation::decommit_all(DecommitRanges const& ranges) noexcept {
+    return detail::PageSourceDoor::release_ranges(ranges,
+                                                  [this](std::size_t) noexcept -> Reservation const& { return *this; });
+}
+
+DecommitRangeSet decommit_each(DecommitOwners& owners, DecommitRanges const& ranges) noexcept {
+    CRUCIBLE_FATAL_INVARIANT(owners.size() == ranges.size());
+    core::View<Reservation const> const each = owners.view();
+    return detail::PageSourceDoor::release_ranges(ranges, [each](std::size_t place) noexcept -> Reservation const& {
+        return *each.get(place).expect("the two lists have one length");
+    });
 }
 
 Placement Reservation::bind(ReservedRange const& range, Placement placement) noexcept {
@@ -804,10 +847,11 @@ core::Result<BookedSpan, Errno> book_span(BookingKey, core::Alloc, core::IO io, 
                                           RootSetRef const& roots, BookingFloor const& floor, SpanUnits units,
                                           Placement placement) noexcept {
     std::size_t const bytes = units.raw() * core::kHugePageBytes.raw();
-    CRUCIBLE_TRY(reservation, reserve(ByteCount{bytes}, ReserveAlignment::span_place));
-    ReservedRange const whole = reservation.whole();
+    CRUCIBLE_TRY(mapped, reserve(ByteCount{bytes}, ReserveAlignment::span_place));
+    ReservedRange const whole = mapped.whole();
     Placement const placed =
-        placement.kind() == PlacementKind::unknown ? Placement::unknown() : reservation.bind(whole, placement);
+        placement.kind() == PlacementKind::unknown ? Placement::unknown() : mapped.bind(whole, placement);
+    CRUCIBLE_TRY(reservation, commit_once(std::move(mapped)));
     CRUCIBLE_TRY(range, reservation.commit(whole));
     bool const is_huge_arm = booking_arm_of(reservation.page_size(), floor.fault()) == BookingArm::huge_units;
     core::View<std::uint8_t> const span = reservation.bytes_of(range);

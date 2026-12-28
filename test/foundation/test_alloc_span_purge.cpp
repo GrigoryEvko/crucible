@@ -10,6 +10,8 @@
 //   - A span of more bytes than one step goes back in parts, from its end on.  A take
 //     between two steps gets it, and it counts only the bytes that can hold data.  After
 //     its next give, the whole span counts again.
+//   - The spans of one step go back in one call of the kernel, and no step asks for the access
+//     of a span again.
 //   - A span whose decommit the kernel refuses keeps its bytes on the node stack, and the
 //     purge ends.
 //   - A refused take finds the spans of the aged stacks.  It unmaps a purged span before
@@ -32,11 +34,14 @@
 #include <fixy/os/Process.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/core/Algorithms.h>
+#include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Immortal.h>
+#include <foundation/core/List.h>
 #include <foundation/core/Report.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/KernelFloor.h>
 #include <foundation/os/PageSource.h>
 #include <foundation/os/Poison.h>
 
@@ -241,6 +246,67 @@ void long_span_goes_back_in_parts(TestRunnerCtx const& test) {
 // The exit code of a child on a host that refuses a filter of its system calls.
 constexpr std::uint8_t kNoFilter = 4;
 
+// Runs a case in a child.  It gives false on a host that refuses a filter.
+template <class Case>
+[[nodiscard]] bool run_in_filtered_child(TestRunnerCtx const& test, Case const& body) {
+    fp::ChildReport const report =
+        fp::wait(fp::spawn_child(test, body).expect("the test starts a child")).expect("the test waits for its child");
+    if (report.is_exit_with(kNoFilter)) {
+        core::report(core::Sink::Err, "[skipped] the host refuses a filter of the system calls of a child\n");
+        return false;
+    }
+    require_clean_exit(test, report);
+    return true;
+}
+
+// The spans of one step go back in one call, and the step changes no access.  A madvise or an mprotect
+// of the bytes of one span ends the child.  The first span of the next step goes back in the next one.
+void spans_of_a_step_go_back_in_one_call(TestRunnerCtx const& test) {
+    bool const has_call_for_many =
+        CRUCIBLE_TEST_UNDER_EMULATOR == 0
+        && os::judge_flag(os::KernelFlag::advise_ranges, os::running_kernel()) == os::FlagVerdict::admitted;
+    if (!has_call_for_many) return;
+    constexpr std::size_t kSpanBytes = kStepBytes / 2;
+    constexpr std::size_t kSpans = 4;
+    auto const body = [&test] noexcept {
+        alloc::SpanSource source{fresh_registry()};
+        {
+            core::FixedList<alloc::NodeSpan, kSpans> held{};
+            while (held.size() < kSpans) {
+                alloc::NodeSpan span = source.take(request_of(kSpanBytes)).expect("the source gives a span");
+                core::fill(span.view(), kStamp);
+                static_cast<void>(held.append(std::move(span)).expect("the list has room for each span"));
+            }
+        }
+        static_cast<void>(TestPurger::run_period(source));
+        for (auto const call : core::FixedArray<::crucible::test::FilteredSyscall, 2>{
+                 ::crucible::test::FilteredSyscall::madvise, ::crucible::test::FilteredSyscall::mprotect}) {
+            if (!::crucible::test::end_process_at(
+                    {.call = call, .argument = ::crucible::test::CallArgument::second, .value = kSpanBytes})) {
+                fp::exit_now(test, kNoFilter);
+            }
+        }
+        alloc::PurgeStep const first = TestPurger::step(source);
+        CRUCIBLE_TEST_ASSERT(test, first.progress == alloc::PurgeProgress::carried);
+        CRUCIBLE_TEST_ASSERT(test, first.census.purged_spans.raw() == 2);
+        CRUCIBLE_TEST_ASSERT(test, counts_of(source, kSpanBytes) == (StackCounts{.older = 2, .purged = 2}));
+        alloc::PurgeStep const second = TestPurger::step(source);
+        CRUCIBLE_TEST_ASSERT(test, second.progress == alloc::PurgeProgress::flipped);
+        CRUCIBLE_TEST_ASSERT(test, counts_of(source, kSpanBytes) == StackCounts{.purged = kSpans});
+        // A span that ends goes back onto its node stack, so the case holds each one.
+        core::FixedList<alloc::NodeSpan, kSpans> taken{};
+        while (taken.size() < kSpans) {
+            alloc::UnwrittenSpan span = source.take_unwritten(request_of(kSpanBytes)).expect("a purged span");
+            CRUCIBLE_TEST_ASSERT(test, span.old_bytes().raw() == 0);
+            alloc::NodeSpan zeroed = std::move(span).zeroed();
+            CRUCIBLE_TEST_ASSERT(test, reads_zero(zeroed.view()));
+            static_cast<void>(taken.append(std::move(zeroed)).expect("the list has room for each span"));
+        }
+        CRUCIBLE_TEST_ASSERT(test, source.counts().fresh_maps == kSpans);
+    };
+    if (run_in_filtered_child(test, body)) pass(test, "  spans_of_a_step_go_back_in_one_call: PASSED\n");
+}
+
 void refused_decommit_keeps_the_span(TestRunnerCtx const& test) {
     auto const body = [&test] noexcept {
         alloc::SpanSource source{fresh_registry()};
@@ -261,14 +327,7 @@ void refused_decommit_keeps_the_span(TestRunnerCtx const& test) {
         CRUCIBLE_TEST_ASSERT(test, taken.address() == address && taken.old_bytes().raw() == kStepBytes);
         CRUCIBLE_TEST_ASSERT(test, reads_zero_when_zeroed(std::move(taken)));
     };
-    fp::ChildReport const report =
-        fp::wait(fp::spawn_child(test, body).expect("the test starts a child")).expect("the test waits for its child");
-    if (report.is_exit_with(kNoFilter)) {
-        core::report(core::Sink::Err, "[skipped] the host refuses a filter of the system calls of a child\n");
-        return;
-    }
-    require_clean_exit(test, report);
-    pass(test, "  refused_decommit_keeps_the_span: PASSED\n");
+    if (run_in_filtered_child(test, body)) pass(test, "  refused_decommit_keeps_the_span: PASSED\n");
 }
 
 // Under a limit that holds no fresh span, a request of 5 MiB gets the purged span of 8 MiB.
@@ -426,6 +485,7 @@ int main() {
     idle_span_loses_its_pages_after_two_flips(test);
     used_span_keeps_its_pages(test);
     long_span_goes_back_in_parts(test);
+    spans_of_a_step_go_back_in_one_call(test);
     refused_decommit_keeps_the_span(test);
     if (kIsUnderEmulator) {
         core::report(core::Sink::Err, "the two cases under a limit: SKIPPED (qemu-user ignores the limit)\n");

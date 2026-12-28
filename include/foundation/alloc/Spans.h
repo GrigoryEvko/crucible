@@ -197,9 +197,10 @@
 //        stack of its class, which is empty then.  So each span of an older stack is free
 //        since a time before the flip.
 //     2. The steps of the next period take the spans from the older stacks.  One step gives
-//        back at most kSpanPurgeBytesPerStep bytes, from the end of a span on.  A span that
-//        keeps a part of its pages goes back onto its older stack, so a take can get it
-//        between two steps.  A span with no page left goes onto the purged stack.
+//        back at most kSpanPurgeBytesPerStep bytes of some spans in one call of the kernel, from
+//        the end of a span on.  A span that keeps a part of its pages goes back onto its older
+//        stack, so a take can get it between two steps.  A span with no page left goes onto the
+//        purged stack.
 //   So a span whose pages go back was free for one period or more, and the last page goes
 //   in the period after that.  The caller of the purge states the period (the decay of
 //   fixy/os/ChunkPurger.h).  With no purger, each free span keeps its pages.
@@ -229,18 +230,18 @@
 //   Purger
 //     One thread at a time purges a source, which the SpanPurgeWriter of the caller proves.  So
 //     only one thread puts a chain onto an older stack, and nothing can come there between the
-//     two exchanges.  The purger holds the turn of the refused takes while it holds a span, when
-//     the turn is free.  A refused take thus does not miss that span.
+//     two exchanges.  The purger holds the turn of the refused takes while it holds the spans of a
+//     step, when the turn is free.  A refused take thus does not miss these spans.
 //
-//     A take that nothing refused can miss that span.  The purger holds one span at a time, for
-//     one decommit of at most kSpanPurgeBytesPerStep bytes, which takes about 0.5 ms.  A take
+//     A take that nothing refused can miss them.  The purger holds the spans of one step, of
+//     which kSpanPurgeBytesPerStep bytes at most go back, for one call of about 2 ms.  A take
 //     that finds no other free span of its class in that time does not wait, and it maps a fresh
 //     one.
 //
 //   Fork
 //     The mark of a flip names the fork epoch of its process, so a take in a child waits for no
 //     flip of its parent.  A fork in the middle of a flip or of a step leaves the chain or the
-//     span of the purger on no stack of the child.  The spans stay mapped there.
+//     spans of the purger on no stack of the child.  The spans stay mapped there.
 //
 //   The huge stacks take no part, because the pages of their spans come from a broker.
 //
@@ -360,6 +361,7 @@
 #include <foundation/core/Convert.h>
 #include <foundation/core/HandoffSlot.h>
 #include <foundation/core/Index.h>
+#include <foundation/core/List.h>
 #include <foundation/core/NonZeroCount.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Quantity.h>
@@ -459,9 +461,10 @@ inline constexpr ::foundation::os::Nanoseconds kRefusalTurnWait{std::uint64_t{50
 inline constexpr ::foundation::os::Nanoseconds kRefusalTurnSpin{std::uint64_t{50} * 1000};
 inline constexpr ::foundation::os::Nanoseconds kRefusalTurnSleep{std::uint64_t{100} * 1000};
 
-// The most bytes that one step of the purge gives back (the purge): 4 MiB.  The kernel took about
-// 550 us for them on the development host, and a purger with other work waits that long for a step.
-inline constexpr ::foundation::core::ByteCount kSpanPurgeBytesPerStep{std::size_t{4} << 20};
+// The most bytes that one step of the purge gives back (the purge): 16 MiB.  A step makes one call of
+// the kernel, which took about 2.2 ms for them on the development host, and a purger with other work
+// waits that long for a step.
+inline constexpr ::foundation::core::ByteCount kSpanPurgeBytesPerStep{std::size_t{16} << 20};
 
 // The longest wait of a take for the end of a flip (the purge): 200 us.  A flip took less than 30 us
 // on the development host, for each count of spans.  Only a purger that loses its CPU takes longer.
@@ -994,8 +997,7 @@ public:
     // older stacks, at most kSpanPurgeBytesPerStep bytes.  Its progress is carried when
     // an older stack still holds a span at the end, and else flipped: the caller can end
     // the period with flip().  The writer proves the one purger of the source.
-    // Complexity: O(kNodeStackCount * kSpanClassCount) reads, and one decommit for each
-    // span of the step.
+    // Complexity: O(kNodeStackCount * kSpanClassCount) reads, and one call of the kernel.
     template <class Owner>
     [[nodiscard]] PurgeStep purge_older(SpanPurgeWriter<Owner> const& /*writer*/) noexcept {
         return purge_older_();
@@ -1044,6 +1046,18 @@ private:
         SpanBuilt record;
         ::foundation::core::ByteCount written{std::size_t{0}};
     };
+
+    // A span that a step of the purge popped: the written bytes that it keeps, and the ones after
+    // them that go back.
+    struct PurgePart final {
+        SpanBuilt record;
+        ::foundation::core::ByteCount kept{std::size_t{0}};
+        ::foundation::core::ByteCount bytes{std::size_t{0}};
+    };
+    // The spans of one step.  Each part holds one unit or more, so this count is the most of a step.
+    static constexpr std::size_t kMostPurgeParts =
+        kSpanPurgeBytesPerStep.raw() / ::foundation::core::kHugePageBytes.raw();
+    using PurgeParts = ::foundation::core::FixedList<PurgePart, kMostPurgeParts>;
 
     // The heads of the stacks of one node, the heads of its huge stacks, and
     // the demand word of each huge class, on lines of their own, and the
@@ -1162,13 +1176,12 @@ private:
     [[nodiscard]] ::foundation::core::Option<FreeSpan> pop_past_node_stack_(SpanStack own) noexcept;
     void wait_for_flip_() const noexcept;
     [[nodiscard]] PurgeStep purge_older_() noexcept;
-    // Gives back at most the bytes from the end of a span that the purger popped, and puts the
-    // span onto its next stack.  It gives the bytes that the step spent.
-    [[nodiscard]] ::foundation::core::ByteCount purge_part_(SpanBuilt record, ::foundation::core::ByteCount most,
-                                                            PurgeCensus& census) noexcept;
-    // True when the kernel took the pages of the part of the span of a record from the offset on.
-    [[nodiscard]] bool decommit_part_(SpanBuilt record, ::foundation::core::ByteCount offset,
-                                      ::foundation::core::ByteCount part) noexcept;
+    // Pops spans off the older stacks for one step, up to the bytes of a step, and gives the progress
+    // of the step.
+    [[nodiscard]] PurgeProgress pop_parts_(PurgeParts& parts) noexcept;
+    // Gives the pages of the parts back in one call, and puts each span onto its next stack.
+    void give_parts_back_(PurgeParts const& parts, PurgeCensus& census) noexcept;
+    void settle_part_(PurgePart const& part, bool is_refused, PurgeCensus& census) noexcept;
     void flip_() noexcept;
     // The two exchanges of a move: the chain of a stack, which is empty then, and the same chain
     // onto an empty stack.

@@ -53,6 +53,15 @@ void clear_old_bytes(core::detail::owner::UnwrittenSpanState const& held) noexce
     }
 }
 
+// The bytes of a span from the offset on, for a decommit.  Each span is committed whole
+// (commit_once of foundation/os/PageSource.h), so the commit of a part issues no call.
+[[nodiscard]] os::CommittedRange committed_part(os::Reservation& span, core::ByteCount offset,
+                                                core::ByteCount bytes) noexcept {
+    os::ReservedRange const part =
+        span.range(os::RangeStart{offset}, bytes).expect("a part of a span is a whole count of units inside it");
+    return span.commit(part).expect("a span is committed whole, so no call can refuse a part of it");
+}
+
 }  // namespace
 
 namespace detail {
@@ -437,17 +446,19 @@ core::Result<SpanBuilt, AllocError> SpanSource::map_fresh_(os::Placement const& 
         push_(free_records_, record);
         return core::err(AllocError::out_of_memory);
     }
-    os::Reservation reservation = std::move(reserved).expect("a reserve with no error");
-    os::ReservedRange const whole = reservation.whole();
+    os::Reservation mapped = std::move(reserved).expect("a reserve with no error");
+    os::ReservedRange const whole = mapped.whole();
     // A refused bind keeps the policy of the thread (the fallbacks of
     // foundation/os/PageSource.h).
     if (placement.kind() != os::PlacementKind::unknown) {
-        static_cast<void>(reservation.bind(whole, placement));
+        static_cast<void>(mapped.bind(whole, placement));
     }
-    if (reservation.commit(whole).is_err()) {
+    core::Result<os::Reservation, os::Errno> committed = os::commit_once(std::move(mapped));
+    if (committed.is_err()) {
         push_(free_records_, record);
         return core::err(AllocError::out_of_memory);
     }
+    os::Reservation reservation = std::move(committed).expect("the test above found the committed span");
     // With no table, no release by an address could find the span, so the take
     // gives the mapping and the record back (the unit table).
     core::Result<core::Unit, AllocError> table = units_.reserve_();
@@ -906,6 +917,13 @@ PurgeStep SpanSource::purge_older_() noexcept {
     if (!has_aged_()) return step;
     detail::RefusalTurn turn{refusal_turn_, os::Nanoseconds{std::uint64_t{0}}};
     static_cast<void>(turn.try_take());
+    PurgeParts parts{};
+    step.progress = pop_parts_(parts);
+    if (parts.size() != 0) give_parts_back_(parts, step.census);
+    return step;
+}
+
+PurgeProgress SpanSource::pop_parts_(PurgeParts& parts) noexcept {
     std::size_t left = kSpanPurgeBytesPerStep.raw();
     for (SpanClass const span_class : core::IndexRange<kSpanClassCount>{}) {
         for (NodeStackIndex const node : core::IndexRange<kNodeStackCount>{}) {
@@ -914,64 +932,71 @@ PurgeStep SpanSource::purge_older_() noexcept {
             while (left != 0) {
                 core::Option<SpanBuilt> popped = pop_(older);
                 if (popped.is_none()) break;
-                left -= purge_part_(std::move(popped).expect("the test above found a record"), core::ByteCount{left},
-                                    step.census)
-                            .raw();
+                SpanBuilt const record = std::move(popped).expect("the test above found a record");
+                std::size_t const written = held_bytes_of_(record).raw();
+                std::size_t const bytes = core::min(written, left);
+                left -= bytes;
+                static_cast<void>(parts
+                                      .append(PurgePart{.record = record,
+                                                        .kept = core::ByteCount{written - bytes},
+                                                        .bytes = core::ByteCount{bytes}})
+                                      .expect("a part of a step holds one unit or more"));
+                // The span comes back onto its older stack after the step.
+                if (bytes != written) return PurgeProgress::carried;
             }
-            if (left == 0 && !older.load_acquire().link().is_none()) {
-                step.progress = PurgeProgress::carried;
-                return step;
-            }
+            if (left == 0 && !older.load_acquire().link().is_none()) return PurgeProgress::carried;
         }
     }
-    return step;
+    return PurgeProgress::flipped;
 }
 
-core::ByteCount SpanSource::purge_part_(SpanBuilt record, core::ByteCount most, PurgeCensus& census) noexcept {
-    auto held = records_.view().at(record);
+void SpanSource::give_parts_back_(PurgeParts const& parts, PurgeCensus& census) noexcept {
+    os::DecommitOwners owners{};
+    os::DecommitRanges ranges{};
+    for (PurgePart const& part : parts) {
+        os::Reservation range = records_.view()
+                                    .at(part.record)
+                                    ->reservation_.take()
+                                    .expect("the record of a mapped span holds its reservation");
+        static_cast<void>(
+            ranges.append(committed_part(range, part.kept, part.bytes)).expect("one call takes the parts of a step"));
+        static_cast<void>(owners.append(std::move(range)).expect("one call takes the parts of a step"));
+    }
+    os::DecommitRangeSet const refused = os::decommit_each(owners, ranges);
+    for (std::size_t rank = parts.size(); rank-- > 0;) {
+        SpanBuilt const record = parts.get(rank).expect("a rank below the size holds a part")->record;
+        records_.view().at(record)->reservation_.fill(owners.take_last().expect("each part has its reservation"));
+    }
+    std::size_t rank = 0;
+    for (PurgePart const& part : parts) {
+        settle_part_(part, refused.test(core::Index<os::kMaxDecommitRanges>::mask(rank)), census);
+        ++rank;
+    }
+}
+
+void SpanSource::settle_part_(PurgePart const& part, bool is_refused, PurgeCensus& census) noexcept {
+    auto held = records_.view().at(part.record);
     core::Option<SpanStack> stack = held->stack_;
     SpanStack const own = std::move(stack).expect("a span of an older stack holds the name of its stack");
-    std::size_t const written = held->mapped_bytes_.raw() - held->purged_bytes_.raw();
-    core::ByteCount const part{core::min(written, most.raw())};
-    std::size_t const kept = written - part.raw();
-    if (!decommit_part_(record, core::ByteCount{kept}, part)) [[unlikely]] {
+    if (is_refused) [[unlikely]] {
         // The kernel keeps the pages, so each byte of the span counts as old again.
         process_held_memory.note_mapped(held->purged_bytes_);
         held->purged_bytes_ = core::ByteCount{std::size_t{0}};
         census.refused_spans = core::ElementCount{census.refused_spans.raw() + 1};
-        push_(nodes_[own.node.raw()].heads[own.span_class.raw()], record);
-        return part;
+        push_(nodes_[own.node.raw()].heads[own.span_class.raw()], part.record);
+        return;
     }
-    process_held_memory.note_returned(part);
+    process_held_memory.note_returned(part.bytes);
     // The next fault in the span maps a base page.
     held->huge_units_ = os::SpanUnitSet{};
-    held->purged_bytes_ = core::ByteCount{held->mapped_bytes_.raw() - kept};
+    held->purged_bytes_ = core::ByteCount{held->mapped_bytes_.raw() - part.kept.raw()};
     AgedStacks& aged = aged_of_(own.node);
-    if (kept != 0) {
-        push_(aged.older[own.span_class.raw()], record);
-        return part;
+    if (part.kept.raw() != 0) {
+        push_(aged.older[own.span_class.raw()], part.record);
+        return;
     }
     census.purged_spans = core::ElementCount{census.purged_spans.raw() + 1};
-    push_(aged.purged[own.span_class.raw()], record);
-    return part;
-}
-
-bool SpanSource::decommit_part_(SpanBuilt record, core::ByteCount offset, core::ByteCount part) noexcept {
-    auto held = records_.view().at(record);
-    os::Reservation range = held->reservation_.take().expect("the record of a mapped span holds its reservation");
-    os::ReservedRange const pages =
-        range.range(os::RangeStart{offset}, part).expect("a part of a span is a whole count of units inside it");
-    // The span has read and write access already, so this commit changes nothing.  It gives the
-    // CommittedRange that a decommit takes.
-    core::Result<os::CommittedRange, os::Errno> committed = range.commit(pages);
-    os::DecommitRanges one{};
-    if (committed.is_ok()) {
-        static_cast<void>(one.append(std::move(committed).expect("the test before found a range"))
-                              .expect("an empty list has room for a range"));
-    }
-    bool const is_returned = one.size() != 0 && range.decommit_all(one).is_empty();
-    held->reservation_.fill(std::move(range));
-    return is_returned;
+    push_(aged.purged[own.span_class.raw()], part.record);
 }
 
 void SpanSource::flip_() noexcept {
@@ -1109,7 +1134,11 @@ bool SpanSource::try_unmap_span_(SpanBuilt record) noexcept {
 void SpanSource::keep_span_(SpanBuilt record) noexcept {
     auto kept = records_.view().at(record);
     core::ByteCount const mapped = kept->mapped_bytes_;
-    bool const is_returned = decommit_part_(record, core::ByteCount{std::size_t{0}}, mapped);
+    os::Reservation range = kept->reservation_.take().expect("the record of a mapped span holds its reservation");
+    bool const is_returned =
+        range.decommit(committed_part(range, core::ByteCount{std::size_t{0}}, mapped), os::PurgeKind::dont_need)
+            .is_ok();
+    kept->reservation_.fill(std::move(range));
     kept->purged_bytes_ = is_returned ? mapped : core::ByteCount{std::size_t{0}};
     hold_kept_(record);
 }

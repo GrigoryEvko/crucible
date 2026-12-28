@@ -3,7 +3,8 @@
 //   - While a test refuses the decommits of a reservation, a decommit gives
 //     the refusal einval, and the range keeps its bytes.  After admit, the
 //     decommit gives MADV_DONTNEED, and the range reads zero.
-//   - The decommit of many ranges then names each of them as refused.
+//   - The decommit of many ranges then names each of them as refused, and the one
+//     of a range of each of two reservations names only the one that refuses.
 //   - The state lives in the one reservation: a second reservation decommits
 //     while the first refuses, and a move gives the state to the target.
 
@@ -93,6 +94,30 @@ void refused_ranges_are_in_the_set(TestRunnerCtx const& test) {
     pass(test, "  refused_ranges_are_in_the_set: PASSED\n");
 }
 
+// With one range of each of two reservations, the set names the one that refuses, and the other range
+// goes back.
+void refused_reservation_is_in_the_set(TestRunnerCtx const& test) {
+    os::DecommitOwners owners{};
+    os::DecommitRanges ranges{};
+    for (bool const is_refusing : ::fixy::FixedArray<bool, 2>{true, false}) {
+        os::Reservation owner = reserve_or_end();
+        os::CommittedRange const committed = commit_whole(owner);
+        write_mark(owner, committed);
+        if (is_refusing) pages::refuse_decommits(test, owner);
+        static_cast<void>(ranges.append(committed).expect("the list has room for two ranges"));
+        static_cast<void>(owners.append(std::move(owner)).expect("the list has room for two reservations"));
+    }
+    os::DecommitRangeSet const refused = os::decommit_each(owners, ranges);
+    CRUCIBLE_TEST_ASSERT(test, refused.size() == 1 && refused.test(::fixy::index<0>()));
+    for (std::size_t place = owners.size(); place-- > 0;) {
+        os::Reservation owner = owners.take_last().expect("the list holds each reservation");
+        os::CommittedRange const range = *ranges.get(place).expect("the list holds each range");
+        CRUCIBLE_TEST_ASSERT(test, first_byte(owner, range) == (place == 0 ? kMark : std::uint8_t{0}));
+        pages::admit_decommits(test, owner);
+    }
+    pass(test, "  refused_reservation_is_in_the_set: PASSED\n");
+}
+
 void refusal_lives_in_one_reservation(TestRunnerCtx const& test) {
     os::Reservation refusing = reserve_or_end();
     os::Reservation other = reserve_or_end();
@@ -114,6 +139,7 @@ int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
     refused_decommit_keeps_the_bytes(test);
     refused_ranges_are_in_the_set(test);
+    refused_reservation_is_in_the_set(test);
     refusal_lives_in_one_reservation(test);
     pass(test, "test_os_decommit_refusal: PASSED\n");
     return 0;

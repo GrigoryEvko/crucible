@@ -55,6 +55,7 @@ namespace crucible::test {
 // A system call that a test filters.
 enum class FilteredSyscall : std::uint8_t {
     madvise,
+    mprotect,
     munmap,
     prctl,
     process_madvise,
@@ -142,6 +143,8 @@ namespace crucible::test {
     switch (call) {
         case FilteredSyscall::madvise:
             return SYS_madvise;
+        case FilteredSyscall::mprotect:
+            return SYS_mprotect;
         case FilteredSyscall::munmap:
             return SYS_munmap;
         case FilteredSyscall::prctl:

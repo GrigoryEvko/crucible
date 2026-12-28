@@ -65,8 +65,8 @@
 //   - A child of a fork does not wait for the flip of its parent.
 //   - A take whose span is on the older stack does not wait.
 //
-// The wrapper of Reservation::decommit_all holds the decommit of a span or of the chunks of a
-// step, or loses a half of the one of a span.
+// The wrappers of decommit_each and of Reservation::decommit_all hold the decommit of the spans or
+// of the chunks of a step, or lose a half of the one of a span.
 //   - A take while the purger has the one free span in its hand gets a fresh span, and the
 //     decommit changes no byte of it.
 //   - After an error of the kernel in the middle of a decommit, each byte of the span counts
@@ -366,15 +366,14 @@ template <class Ask>
     return unmapped;
 }
 
-// The stack that a case flips: the spans of 4 MiB of node 0.  One step of the purge gives back one
-// such span.
+// The stack that a case flips: the spans of 4 MiB of node 0.
 constexpr std::size_t kFlippedBytes = 4 * kMiB;
 
 // The bytes of the chunks that one full step of the purge gives back in one run.
 constexpr std::size_t kChunkStepBytes = alloc::kChunkPurgeBytesPerStep.raw();
 
-// What the wrapper of Reservation::decommit_all does with the next list of ranges that hold
-// planned_bytes together.  Each other list goes to the kernel.
+// What the wrappers of decommit_each and of Reservation::decommit_all do with the next list of
+// ranges that hold planned_bytes together.  Each other list goes to the kernel.
 enum class DecommitPlan : std::uint8_t {
     // Asks the kernel.
     kernel,
@@ -400,6 +399,7 @@ void stop_until_released() noexcept {
     wait_for(is_purger_released);
 }
 
+// owner is the reservation of the first range, which is the one range of a list that loses a half.
 template <class Ask>
 [[nodiscard]] os::DecommitRangeSet answer_decommit_all(os::Reservation const& owner, os::DecommitRanges const& ranges,
                                                        Ask ask) noexcept {
@@ -500,6 +500,11 @@ core::Result<core::Unit, os::Errno> __real__ZN10foundation2os11Reservation19advi
 int __real___cxa_thread_atexit_impl(void (*destructor)(void*), std::uintptr_t object,
                                     std::uintptr_t object_symbol) noexcept;
 core::Result<core::Unit, os::Errno> __real__ZN10foundation2os11Reservation9try_unmapEv(os::Reservation& self) noexcept;
+core::Result<os::Reservation, os::Errno>
+__real__ZN10foundation2os11commit_onceENS0_11ReservationE(os::Reservation reservation) noexcept;
+os::DecommitRangeSet
+__real__ZN10foundation2os13decommit_eachERNS_4core9FixedListINS0_11ReservationELm64EEERKNS2_INS0_14CommittedRangeELm64EEE(
+    os::DecommitOwners& owners, os::DecommitRanges const& ranges) noexcept;
 os::DecommitRangeSet
 __real__ZN10foundation2os11Reservation12decommit_allERKNS_4core9FixedListINS0_14CommittedRangeELm64EEE(
     os::Reservation& self, os::DecommitRanges const& ranges) noexcept;
@@ -528,6 +533,11 @@ core::Result<core::Unit, os::Errno> __wrap__ZN10foundation2os11Reservation19advi
 int __wrap___cxa_thread_atexit_impl(void (*destructor)(void*), std::uintptr_t object,
                                     std::uintptr_t object_symbol) noexcept;
 core::Result<core::Unit, os::Errno> __wrap__ZN10foundation2os11Reservation9try_unmapEv(os::Reservation& self) noexcept;
+core::Result<os::Reservation, os::Errno>
+__wrap__ZN10foundation2os11commit_onceENS0_11ReservationE(os::Reservation reservation) noexcept;
+os::DecommitRangeSet
+__wrap__ZN10foundation2os13decommit_eachERNS_4core9FixedListINS0_11ReservationELm64EEERKNS2_INS0_14CommittedRangeELm64EEE(
+    os::DecommitOwners& owners, os::DecommitRanges const& ranges) noexcept;
 os::DecommitRangeSet
 __wrap__ZN10foundation2os11Reservation12decommit_allERKNS_4core9FixedListINS0_14CommittedRangeELm64EEE(
     os::Reservation& self, os::DecommitRanges const& ranges) noexcept;
@@ -590,6 +600,22 @@ int __wrap___cxa_thread_atexit_impl(void (*destructor)(void*), std::uintptr_t ob
 }
 core::Result<core::Unit, os::Errno> __wrap__ZN10foundation2os11Reservation9try_unmapEv(os::Reservation& self) noexcept {
     return answer_unmap([&self] noexcept { return __real__ZN10foundation2os11Reservation9try_unmapEv(self); });
+}
+// A refusal ends the reservation, as the one of the door does.
+core::Result<os::Reservation, os::Errno>
+__wrap__ZN10foundation2os11commit_onceENS0_11ReservationE(os::Reservation reservation) noexcept {
+    return answer(commit_request(reservation, reservation.whole()), os::Errno::enomem, [&reservation] noexcept {
+        return __real__ZN10foundation2os11commit_onceENS0_11ReservationE(std::move(reservation));
+    });
+}
+os::DecommitRangeSet
+__wrap__ZN10foundation2os13decommit_eachERNS_4core9FixedListINS0_11ReservationELm64EEERKNS2_INS0_14CommittedRangeELm64EEE(
+    os::DecommitOwners& owners, os::DecommitRanges const& ranges) noexcept {
+    return answer_decommit_all(
+        *owners.get(0).expect("a step has a span"), ranges, [&owners](os::DecommitRanges const& asked) noexcept {
+            return __real__ZN10foundation2os13decommit_eachERNS_4core9FixedListINS0_11ReservationELm64EEERKNS2_INS0_14CommittedRangeELm64EEE(
+                owners, asked);
+        });
 }
 os::DecommitRangeSet
 __wrap__ZN10foundation2os11Reservation12decommit_allERKNS_4core9FixedListINS0_14CommittedRangeELm64EEE(
@@ -1748,7 +1774,7 @@ void take_old_span_and_write_it(TestRunnerCtx const& test, alloc::SpanSource& so
 // other half and then gives an error.  From then on each byte of the span counts as old: for a take
 // from the node stack, and also after the next flip, when the span has old data in each byte again.
 void refused_part_counts_each_byte_as_old(TestRunnerCtx const& test) {
-    constexpr std::size_t kTwoSteps = 2 * kFlippedBytes;
+    constexpr std::size_t kTwoSteps = 2 * alloc::kSpanPurgeBytesPerStep.raw();
     fp::ChildReport const report = run_child(test, [&test] noexcept {
         alloc::SpanSource source{
             alloc::reserve_span_registry(core::ElementCount{64}).expect("the host reserves a registry")};
@@ -1758,7 +1784,7 @@ void refused_part_counts_each_byte_as_old(TestRunnerCtx const& test) {
         }
         CasePurger::flip(source);
         CRUCIBLE_TEST_ASSERT(test, CasePurger::step(source).progress == alloc::PurgeProgress::carried);
-        plan_decommit(DecommitPlan::lose_half, kFlippedBytes);
+        plan_decommit(DecommitPlan::lose_half, kTwoSteps / 2);
         CRUCIBLE_TEST_ASSERT(test, CasePurger::step(source).census.refused_spans.raw() == 1);
         take_old_span_and_write_it(test, source, kTwoSteps);
         CasePurger::flip(source);

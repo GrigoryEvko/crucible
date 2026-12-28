@@ -45,8 +45,13 @@
 //
 // Calls
 //   commit(range)          mprotect to read and write, and no call for a
-//                          reservation of reserve_read_write.  The pages
-//                          fault in at their first touch, and each reads zero
+//                          reservation of reserve_read_write or of
+//                          commit_once.  The pages fault in at their first
+//                          touch, and each reads zero
+//   commit_once(reservation)
+//                          commit of the whole range.  The reservation comes
+//                          back with that fact, so no later commit of a part
+//                          issues a call
 //   part_of(range, start, bytes)
 //                          a part of a committed range, with no call
 //   decommit(range, kind)  MADV_DONTNEED or MADV_FREE, and
@@ -57,6 +62,9 @@
 //                          one process_madvise of the own process, which
 //                          passes MADV_DONTNEED_LOCKED.  That advice takes a
 //                          range with a lock and one with none
+//   decommit_each(owners, ranges)
+//                          the same call for one range of each of some
+//                          reservations
 //   bind(range, placement) mbind with MPOL_PREFERRED for one node or
 //                          MPOL_INTERLEAVE for a set of nodes
 //   advise_huge(range)     MADV_HUGEPAGE
@@ -290,8 +298,8 @@ enum class ReserveAlignment : std::uint8_t {
 // The period of the places of spans: 16 places, one for each huge page.
 inline constexpr ByteCount kSpanPlacePeriod{16 * core::kHugePageBytes.raw()};
 
-// The access of a reservation at its map: none, as reserve gives, or reads
-// and writes, as reserve_read_write gives.
+// The access that each page of a reservation has: none for sure, as reserve
+// gives, or reads and writes, as reserve_read_write and commit_once give.
 enum class ReserveAccess : std::uint8_t {
     none,
     read_write,
@@ -741,9 +749,9 @@ public:
     [[nodiscard]] core::View<std::uint8_t> bytes_of(CommittedRange const& range) & noexcept;
     void bytes_of(CommittedRange const&) && = delete("a View of a temporary reservation points into an unmapped range");
 
-    // Gives the range read and write access (the calls).  A reservation that
-    // reserve_read_write mapped has that access already, so its commit issues
-    // no call.
+    // Gives the range read and write access (the calls).  A reservation of
+    // reserve_read_write or of commit_once has that access already, so its
+    // commit issues no call.
     [[nodiscard]] core::Result<CommittedRange, Errno> commit(ReservedRange const& range) noexcept;
 
     // The part of bytes at start of a committed range, which has the access of
@@ -910,6 +918,20 @@ private:
     DecommitAdmission decommit_admission_ = DecommitAdmission::admitted;
     std::uint8_t padding_ = 0;
 };
+
+// The reservations of the ranges of one decommit_each.
+using DecommitOwners = core::FixedList<Reservation, kMaxDecommitRanges>;
+
+// The decommit_all for one range of each of some reservations: the range at a place of the
+// list is one of the reservation at the same place of owners.  Lists of different lengths
+// end the process.  Complexity: as decommit_all.
+[[nodiscard]] DecommitRangeSet decommit_each(DecommitOwners& owners, DecommitRanges const& ranges) noexcept;
+
+// Gives the whole range read and write access, and gives the reservation back with that
+// fact, so each later commit issues no call.  The reservation comes by value, so no other
+// thread commits a part of it in that time.  A refusal of the kernel ends the reservation.
+// A range that the reservation made before stays one of it.  Complexity: one call.
+[[nodiscard]] core::Result<Reservation, Errno> commit_once(Reservation reservation) noexcept;
 
 // Reserves bytes of address space at the alignment (the reservation).
 [[nodiscard]] core::Result<Reservation, Errno> reserve(ByteCount bytes, ReserveAlignment alignment) noexcept;

@@ -31,7 +31,10 @@
 // The ranges of one call: a decommit of many ranges makes one call, also with a
 // lock on a part of a range.  A process that refuses the call takes one call for
 // each range, and it asks one time only.  A range past the bytes of one call goes
-// back too, and the set of the answer names each refused range and no other one.
+// back too, and the set of the answer names each refused range and no other one.  One
+// range of each of some reservations goes back in one call too, and a range at the
+// place of another reservation ends the process.  After a commit of the whole range,
+// the commit of a part issues no call.
 //
 // The census of a test: a census that a test states names the huge units of
 // the test, and the door refuses a range of no whole units.
@@ -1049,6 +1052,93 @@ void test_decommit_all_goes_on_after_a_stop(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::pass(test, "a stop of the one call and a refused range leave no later range behind\n");
 }
 
+// A reservation of some pages that is committed whole, with each page written.
+[[nodiscard]] os::Reservation written_reservation(std::size_t place) noexcept {
+    ByteCount const bytes{(8 + place) * host_page_bytes()};
+    os::Reservation written =
+        os::commit_once(reserve_or_end(bytes, os::ReserveAlignment::page)).expect("the host commits some pages");
+    write_each_page(written.bytes_of(commit_whole(written)), kWritten);
+    return written;
+}
+
+// The commit of a part of a reservation that was committed whole issues no call, also after a move of
+// the reservation.  In the child, an mprotect of the bytes of the part ends the process.
+void test_whole_commit_is_the_last_one(::fixy::TestRunnerCtx const& test) {
+    auto const body = [test]() noexcept {
+        ByteCount const part{3 * host_page_bytes()};
+        std::uint32_t const bytes = ::fixy::narrow<std::uint32_t>(part.raw()).expect("three pages fit a word");
+        os::Reservation reservation = written_reservation(0);
+        if (!::crucible::test::end_process_at({.call = ::crucible::test::FilteredSyscall::mprotect,
+                                               .argument = ::crucible::test::CallArgument::second,
+                                               .value = bytes})) {
+            return false;
+        }
+        os::Reservation moved{std::move(reservation)};
+        os::ReservedRange const asked = moved.range(start_at(2 * host_page_bytes()), part).expect("three later pages");
+        os::CommittedRange const committed = moved.commit(asked).expect("a commit with no call has no refusal");
+        CRUCIBLE_TEST_ASSERT(test, holds_each_page(moved.bytes_of(committed), kWritten));
+        return true;
+    };
+    CRUCIBLE_LET_ELSE(report, report_of_filtered_child(test, body), );
+    ::crucible::test::require_clean_exit(test, report);
+    ::fixy::check::pass(test, "a commit after the one of the whole range issues no call\n");
+}
+
+// One range of each of three reservations goes back in one call, and the pages beside the ranges keep
+// their bytes.  In the child, a madvise of one range ends the process.
+void test_decommit_each_takes_one_call(::fixy::TestRunnerCtx const& test) {
+    if (!has_many_ranges_call()) return;
+    auto const body = [test]() noexcept {
+        constexpr std::size_t kOwners = 3;
+        std::size_t const page = host_page_bytes();
+        os::DecommitOwners owners{};
+        os::DecommitRanges ranges{};
+        for (std::size_t place = 0; place < kOwners; ++place) {
+            os::Reservation owner = written_reservation(place);
+            os::CommittedRange const whole = commit_whole(owner);
+            static_cast<void>(
+                ranges
+                    .append(owner.part_of(whole, start_at((place + 1) * page), ByteCount{2 * page}).expect("two pages"))
+                    .expect("the list has room for each range"));
+            static_cast<void>(owners.append(std::move(owner)).expect("the list has room for each reservation"));
+        }
+        if (!::crucible::test::end_process_at(one_range_call())) return false;
+        CRUCIBLE_TEST_ASSERT(test, os::decommit_each(owners, ranges).is_empty());
+        for (std::size_t place = kOwners; place-- > 0;) {
+            os::Reservation owner = owners.take_last().expect("the list holds each reservation");
+            os::CommittedRange const given = *ranges.get(place).expect("the list holds each range");
+            CRUCIBLE_TEST_ASSERT(test, reads_zero(owner.bytes_of(given)));
+            os::CommittedRange const whole = commit_whole(owner);
+            os::CommittedRange const before =
+                owner.part_of(whole, start_at(0), ByteCount{(place + 1) * page}).expect("the first pages");
+            os::CommittedRange const after =
+                owner.part_of(whole, start_at((place + 3) * page), ByteCount{page}).expect("a later page");
+            CRUCIBLE_TEST_ASSERT(test, holds_each_page(owner.bytes_of(before), kWritten));
+            CRUCIBLE_TEST_ASSERT(test, holds_each_page(owner.bytes_of(after), kWritten));
+        }
+        return true;
+    };
+    CRUCIBLE_LET_ELSE(report, report_of_filtered_child(test, body), );
+    ::crucible::test::require_clean_exit(test, report);
+    ::fixy::check::pass(test, "one call gives a range of each of some reservations back\n");
+}
+
+// A range at the place of another reservation ends the process before the call.
+void test_decommit_each_refuses_a_foreign_range(::fixy::TestRunnerCtx const& test) {
+    ::fixy::check::expect_dies(
+        test,
+        [] noexcept {
+            os::Reservation first = written_reservation(0);
+            os::Reservation second = written_reservation(0);
+            os::DecommitRanges ranges{};
+            static_cast<void>(ranges.append(commit_whole(second)).expect("an empty list has room"));
+            os::DecommitOwners owners{};
+            static_cast<void>(owners.append(std::move(first)).expect("an empty list has room"));
+            static_cast<void>(os::decommit_each(owners, ranges));
+        },
+        "a range of a different reservation reached the reservation");
+}
+
 // Under a limit of the address space, the kernel admits a commit while its bytes and one period of
 // the places of spans fit.  The door gives its map back, so a hundred questions get one answer.
 void test_admits_commit(::fixy::TestRunnerCtx const& test) {
@@ -1672,6 +1762,9 @@ int main() {
     test_decommit_all_asks_again_after_a_lack_of_memory(test);
     test_decommit_all_asks_again_after_a_refused_range(test);
     test_decommit_all_goes_on_after_a_stop(test);
+    test_whole_commit_is_the_last_one(test);
+    test_decommit_each_takes_one_call(test);
+    test_decommit_each_refuses_a_foreign_range(test);
     test_admits_commit(test);
     test_read_host_memory(test);
     test_reserved_page_faults(test);
