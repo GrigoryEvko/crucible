@@ -1314,7 +1314,7 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
                     push_iteration(reset, iterations, sources, state, output, 0);
                 // The exits at the point of a gap go first (IterationDetector::note_gap).
                 if (ring->has_gap_from(state.trace_cursor)) [[unlikely]]
-                    state.detector.note_gap(alloc);
+                    state.detector.note_gap();
                 ++state.stream_ops;
                 if (state.detector.is_between_forwards()) {
                     state.skip_op(stage, log, entry, meta_start);
@@ -1356,7 +1356,7 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
         if (owner.reset_.give_due_marks(detect.marks_read, detect.stream_ops, detect.detector, DueMarks::exits))
             push_iteration(owner.reset_, owner.iterations_completed, owner.boundary_sources, detect, sink, 0);
         if (has_gap) [[unlikely]]
-            detect.detector.note_gap(alloc);
+            detect.detector.note_gap();
         // No later iteration can hold the ops of a forward that ended, or an op before a
         // gap.  The stage drops them here and not at its next op, so the commit marker of
         // this batch releases their records and their tails.  A full log or a full tail

@@ -71,15 +71,19 @@ void test_prefix_that_never_recurs() {
 
 void test_history_is_bounded() {
     // Ops that never repeat give no period.  The detector forgets its oldest
-    // op for each new op once the history fills the largest ring.
+    // op for each new op once the history holds its most ops.  It also removes
+    // the window of that op, so the table stops at 3 windows for 8 slots.
     constexpr uint64_t kHistoryBound = uint64_t{1} << 19;
+    constexpr uint64_t kBucketBound = kHistoryBound / 3 * 8 / 1024 + 1;
     IterationDetector d;
     for (uint64_t i = 0; i < 3 * kHistoryBound; ++i) {
         CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, SchemaHash{0x7000000 + i}));
         CRUCIBLE_TEST_ASSERT(kTest, d.pos_ - d.base_ <= kHistoryBound);
+        CRUCIBLE_TEST_ASSERT(kTest, d.history_chunks() <= kHistoryBound / 1024 + 1);
+        CRUCIBLE_TEST_ASSERT(kTest, d.table_buckets() <= kBucketBound);
     }
     CRUCIBLE_TEST_ASSERT(kTest, kHistoryBound == IterationDetector::HISTORY_MAX_CAPACITY);
-    CRUCIBLE_TEST_ASSERT(kTest, d.history_capacity() == IterationDetector::HISTORY_MAX_CAPACITY);
+    CRUCIBLE_TEST_ASSERT(kTest, d.history_chunks() >= kHistoryBound / 1024);
     // The detector still finds a period after the bound.
     CRUCIBLE_TEST_ASSERT(kTest, feed_prefix_then_body(d, 0, 400) >= 395);
 }
@@ -170,8 +174,9 @@ uint64_t next_random(uint64_t& state) {
 // it and to a detector with no history.  Checks that each op gives one answer from the
 // two.  Gives the count of the boundaries.
 uint32_t expect_a_fresh_history(IterationDetector& detector, uint64_t seed) {
-    detector.note_gap(kAlloc);
+    detector.note_gap();
     CRUCIBLE_TEST_ASSERT(kTest, detector.oldest_claimable() == detector.pos_);
+    CRUCIBLE_TEST_ASSERT(kTest, detector.history_chunks() <= 1 && detector.table_buckets() == 0);
     IterationDetector fresh;
     uint32_t boundaries = 0;
     for (uint32_t body = 0; body < 6; ++body) {
@@ -211,7 +216,7 @@ void test_a_gap_starts_the_history_again() {
     // A gap before each op leaves a history of one op, and no window.
     IterationDetector torn;
     for (uint64_t n = 0; n < 10000; ++n) {
-        torn.note_gap(kAlloc);
+        torn.note_gap();
         CRUCIBLE_TEST_ASSERT(kTest, !torn.check(kAlloc, SchemaHash{0xA000000 + n}));
         CRUCIBLE_TEST_ASSERT(kTest, torn.pos_ - torn.base_ == 1 && torn.signature_len.get() == 1);
     }
@@ -241,20 +246,20 @@ void test_a_gap_after_a_growth_fits_the_table() {
     // The windows of the body repeat up to its last ops, so the first iteration starts
     // there, and the detector holds nearly three copies of the body.  The history then
     // grows while the period holds, and the window table does not grow with it.  The
-    // table after the gap has room for each window of the larger history.  A table with
-    // no empty slot would give the search of a slot no end.
+    // table after the gap grows again with the windows of the new ops.  A table with no
+    // empty slot would give the search of a slot no end.
     constexpr uint64_t kBody = 2800;
     IterationDetector d;
-    uint64_t capacity_at_period = 0;
-    for (uint64_t n = 0; n < 3 * kBody && d.history_capacity() <= 8192; ++n) {
+    uint64_t chunks_at_period = 0;
+    for (uint64_t n = 0; n < 3 * kBody && d.history_chunks() <= 8; ++n) {
         const uint64_t place = n % kBody;
         const uint64_t key = place < kBody - 10 ? 1 + square_free_letter(place) : 0x700 + place;
         static_cast<void>(d.check(kAlloc, SchemaHash{key}));
-        if (d.confirmed && capacity_at_period == 0) capacity_at_period = d.history_capacity();
+        if (d.confirmed && chunks_at_period == 0) chunks_at_period = d.history_chunks();
     }
-    CRUCIBLE_TEST_ASSERT(kTest, d.confirmed && capacity_at_period == 8192 && d.history_capacity() == 16384);
-    d.note_gap(kAlloc);
-    for (uint64_t n = 0; n < d.history_capacity(); ++n)
+    CRUCIBLE_TEST_ASSERT(kTest, d.confirmed && chunks_at_period < 8 && d.history_chunks() > 8);
+    d.note_gap();
+    for (uint64_t n = 0; n < 16384; ++n)
         CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, SchemaHash{0xB000000 + n}));
     CRUCIBLE_TEST_ASSERT(kTest, feed_prefix_then_body(d, 0, 40) > 30);
 }
@@ -269,7 +274,7 @@ void test_a_gap_in_a_forward_gives_its_ops_back() {
     for (uint64_t op = 0; op < 4; ++op)
         static_cast<void>(d.check(kAlloc, SchemaHash{0x9000000 + op}));
     CRUCIBLE_TEST_ASSERT(kTest, d.oldest_claimable() == entry);
-    d.note_gap(kAlloc);
+    d.note_gap();
     static_cast<void>(d.check(kAlloc, SchemaHash{0x9000000 + 5}));
     CRUCIBLE_TEST_ASSERT(kTest, d.oldest_claimable() == d.pos_);
     IterationDetector::ForwardEnd end{};
@@ -278,7 +283,7 @@ void test_a_gap_in_a_forward_gives_its_ops_back() {
     CRUCIBLE_TEST_ASSERT(kTest, !d.end_forward(end));
     // The print of the forwards before the gap stays, so the next equal one is an
     // iteration, also with a gap at its entry.
-    d.note_gap(kAlloc);
+    d.note_gap();
     CRUCIBLE_TEST_ASSERT(kTest, iterations_of_forwards(d, 8, 1) == 1);
 }
 
@@ -302,7 +307,7 @@ uint32_t boundaries_of_steps(IterationDetector& detector, RefusedOp refused, boo
             const bool is_refused =
                 (refused == RefusedOp::first && op == 0) || (refused == RefusedOp::middle && op == kMiddle);
             if (is_refused) {
-                if (gives_gap) detector.note_gap(kAlloc);
+                if (gives_gap) detector.note_gap();
                 continue;
             }
             if (!detector.check(kAlloc, SchemaHash{0x300 + op})) continue;

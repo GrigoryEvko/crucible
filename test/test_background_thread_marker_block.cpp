@@ -76,10 +76,11 @@ constexpr std::size_t kTakesOfABatch = 7;
 
 // The takes of one run of the pipeline over the batches, from its start to its
 // join.  Each op has a hash of its own, so the detector finds no iteration and the
-// pipeline builds no region.  The count of the ops stays below the first size of
-// the history of the detector, so no state grows after the first op.
+// pipeline builds no region.  The count of the ops stays below the 384 windows of
+// the first bucket of the detector and the 1,024 ops of its first chunk, so no
+// state grows after the first window.
 [[nodiscard]] std::size_t takes_of_run(std::uint64_t batches) {
-    CRUCIBLE_TEST_ASSERT(kTest, batches < crucible::IterationDetector::HISTORY_MIN_CAPACITY);
+    CRUCIBLE_TEST_ASSERT(kTest, batches < 384);
     crucible::test::TraceRig rig{};
     std::size_t const before = crucible::test::heap_takes();
     crucible::with_background_thread(

@@ -1561,21 +1561,40 @@ void test_reset_clears_everything() {
     ::fixy::check::pass(kTest, "  test_reset:                      PASSED\n");
 }
 
-// The four rings of the history share one state through one growth: before
-// the first check() each ring is empty, the first check() gives each ring
-// the smallest capacity, and the op past a full ring doubles each one.  A
-// stream of distinct keys holds no period, so the history keeps each op.
-void test_each_growth_gives_each_ring_the_capacity() {
+// The history and its table grow by one chunk and one bucket at a time, so no op
+// moves the ops before it.  A stream of distinct keys holds no period, so the
+// history keeps each op.  An accepted period gives the chunks back.
+void test_each_op_makes_at_most_one_chunk_and_one_bucket() {
     IterationDetector d;
-    CRUCIBLE_TEST_ASSERT(kTest, d.history_capacity() == 0 && d.has_one_history_capacity());
-    static_cast<void>(d.check(kAlloc, H(0)));
-    CRUCIBLE_TEST_ASSERT(kTest, d.history_capacity() == IterationDetector::HISTORY_MIN_CAPACITY);
-    CRUCIBLE_TEST_ASSERT(kTest, d.has_one_history_capacity());
-    for (uint32_t i = 1; i <= IterationDetector::HISTORY_MIN_CAPACITY; i++)
+    CRUCIBLE_TEST_ASSERT(kTest, d.history_chunks() == 0 && d.table_buckets() == 0);
+    constexpr uint64_t kOps = 20000;
+    for (uint64_t i = 0; i < kOps; i++) {
+        const uint64_t chunks = d.history_chunks();
+        const uint64_t buckets = d.table_buckets();
         CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, H(i)));
-    CRUCIBLE_TEST_ASSERT(kTest, d.history_capacity() == 2 * IterationDetector::HISTORY_MIN_CAPACITY);
-    CRUCIBLE_TEST_ASSERT(kTest, d.has_one_history_capacity());
-    ::fixy::check::pass(kTest, "  test_each_growth_gives_each_ring_the_capacity: PASSED\n");
+        CRUCIBLE_TEST_ASSERT(kTest, d.history_chunks() <= chunks + 1 && d.table_buckets() <= buckets + 1);
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, d.history_chunks() == kOps / 1024 + 1 && d.table_buckets() > 1);
+    for (uint64_t i = 0; i < 40; i++)
+        static_cast<void>(d.check(kAlloc, H(kOps + i % 8)));
+    CRUCIBLE_TEST_ASSERT(kTest, d.confirmed && d.history_chunks() == 1);
+    ::fixy::check::pass(kTest, "  test_one_chunk_and_one_bucket:   PASSED\n");
+}
+
+// A detector whose first op came after a mark never searched, so it holds no
+// table.  After reset() the search starts, and it finds the period.
+void test_a_reset_after_marks_starts_the_search() {
+    IterationDetector d;
+    d.note_mark(IterationDetector::MarkKind::forward_entry, d.pos_, d.pos_);
+    for (uint64_t i = 0; i < 40; i++)
+        static_cast<void>(d.check(kAlloc, H(i)));
+    CRUCIBLE_TEST_ASSERT(kTest, d.source() == IterationDetector::BoundarySource::forward_mark);
+    CRUCIBLE_TEST_ASSERT(kTest, d.table_buckets() == 0);
+    d.reset();
+    for (uint64_t i = 0; i < 40; i++)
+        static_cast<void>(d.check(kAlloc, H(i % 8)));
+    CRUCIBLE_TEST_ASSERT(kTest, d.confirmed && d.last_completed_len == 8);
+    ::fixy::check::pass(kTest, "  test_reset_after_marks:          PASSED\n");
 }
 
 void test_typestate_witness_minting() {
@@ -1657,8 +1676,9 @@ int main() {
     test_a_period_holds_only_with_a_full_window();
     test_a_run_of_opaque_ops_gives_no_period();
     test_reset_clears_everything();
-    test_each_growth_gives_each_ring_the_capacity();
+    test_each_op_makes_at_most_one_chunk_and_one_bucket();
+    test_a_reset_after_marks_starts_the_search();
     test_typestate_witness_minting();
-    ::fixy::check::pass(kTest, "test_iteration_detector: 39 groups, all passed\n");
+    ::fixy::check::pass(kTest, "test_iteration_detector: 40 groups, all passed\n");
     return 0;
 }
