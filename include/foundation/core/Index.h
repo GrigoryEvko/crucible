@@ -343,6 +343,9 @@ class CyclicIndex final {
     Word live_ = static_cast<Word>(Count);
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
+    // True for each count that live_ can hold.
+    [[nodiscard]] static constexpr bool is_live_count_(std::size_t count) noexcept { return count <= Count; }
+
 public:
     // Each of the Count positions lives, and the cursor is at position 0.
     constexpr CyclicIndex() noexcept = default;
@@ -350,10 +353,13 @@ public:
     // The position of the cursor, which is below Count in each state.
     [[nodiscard]] constexpr Index<Count> at() const noexcept { return Index<Count>{at_}; }
 
-    // The count of the live positions, from 0 to Count.
+    // The count of the live positions, from 0 to Count.  The optimizer reads the
+    // bound.  The assume calls a predicate, for the reason of raw() of a Ranged
+    // below.  It reads the word before the word becomes a std::size_t.  With an
+    // assume on the wide value, GCC 16 kept a later check of the count.
     [[nodiscard]] constexpr std::size_t live() const noexcept {
-        std::size_t const live = live_;
-        [[assume(live <= Count)]];
+        Word const live = live_;
+        [[assume(is_live_count_(live))]];
         return live;
     }
 

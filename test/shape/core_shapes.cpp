@@ -857,6 +857,11 @@ struct SlotOfWords {
     return value;
 }
 
+// The element of a View at a position, or zero past the count.
+[[gnu::used]] std::uint32_t view_get(fixy::View<std::uint32_t const> view, std::size_t position) noexcept {
+    return view.get(position).match([](auto element) noexcept { return *element; }, [] noexcept { return 0u; });
+}
+
 // The sum of a run of a View: a loop over the Option of the window of the
 // run, and a loop over the elements of the window.
 [[gnu::used]] std::uint32_t view_window_sum(fixy::View<std::uint32_t const> view, std::size_t offset,
@@ -2806,6 +2811,13 @@ struct RawWindowStack final {
         value = value * 10u + static_cast<std::uint32_t>(*cursor - '0');
     }
     return value;
+}
+
+[[gnu::used]] std::uint32_t view_get_raw(RawColumn view, std::size_t position) noexcept {
+    if (position >= view.count) [[unlikely]] {
+        return 0;
+    }
+    return view.first[position];
 }
 
 [[gnu::used]] std::uint32_t view_window_sum_raw(std::uint32_t const* first, std::size_t size, std::size_t offset,

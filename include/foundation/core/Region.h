@@ -474,17 +474,21 @@ class RegionRefDoor final : ::foundation::NoObject<RegionRefDoor> {
     // The element at position of the count elements from first, as an Option
     // of a Ref of the brand, or no value at or past the count.  first is not
     // null when count is above zero: the caller is a View, and each door of a
-    // View proves that.  So the assumption states the fact, and the full Option
-    // takes no test of the null pointer.  A ViewMut that gave its run up holds
-    // a null pointer beside a fixed extent, so it does not call this door.
+    // View proves that.  So the element is an object, the assumption states the
+    // fact, and the full Option takes no test of the null pointer.  The
+    // assumption names the element.  With an assumption about first, GCC 16
+    // tests the address of each element, also in each step of a loop.  A ViewMut
+    // that gave its run up holds a null pointer beside a fixed extent, so it does
+    // not call this door.
     template <::foundation::brand::IsBrand Brand, class T>
     [[nodiscard]] CRUCIBLE_INLINE static constexpr auto element_at_(T* first, std::size_t count,
                                                                     std::size_t position) noexcept {
         if (position >= count) [[unlikely]] {
             return Option<Ref<T, Brand>>{none};
         }
-        [[assume(first != nullptr)]];
-        return Option<Ref<T, Brand>>::some(detail::RefDoor::lend<Brand>(first[position]));
+        T& element = first[position];
+        [[assume(__builtin_addressof(element) != nullptr)]];
+        return Option<Ref<T, Brand>>::some(detail::RefDoor::lend<Brand>(element));
     }
 
     // The root stage of enumerate() over each element of a View of Count

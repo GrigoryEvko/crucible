@@ -5,6 +5,7 @@
 // have a fixed extent, so no sum has code for a short run or for a rest of one.
 
 #include <foundation/core/Branded.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Region.h>
 
@@ -52,6 +53,34 @@ struct ComparedWord final {
     std::uint32_t sum = 0;
     for (Word const& element : run)
         sum += element.raw();
+    return sum;
+}
+
+// The sum of the words that get() of a View gives.  The bound of the loop folds
+// the test of each position, and the door proves each element an object.
+[[gnu::used, gnu::noinline]] static std::uint32_t gotten_sum(core::View<std::uint32_t const, kWords> run) noexcept {
+    std::uint32_t sum = 0;
+    for (std::size_t position = 0; position < kWords; ++position)
+        sum += *run.get(position).expect("the position is below the count");
+    return sum;
+}
+
+// The sum of the live counts of a run of cyclic indexes.
+[[gnu::used, gnu::noinline]] static std::uint32_t
+live_count_sum(core::View<core::CyclicIndex<64> const, kWords> run) noexcept {
+    std::uint32_t sum = 0;
+    for (core::CyclicIndex<64> const& turn : run)
+        sum += core::wrapping_narrow<std::uint32_t>(turn.live());
+    return sum;
+}
+
+// The sum of the first live words of a run.  The count of the live positions is
+// at most the extent of the run, so no step tests its position.
+[[gnu::used, gnu::noinline]] static std::uint32_t live_run_sum(core::CyclicIndex<kWords> const& turn,
+                                                               core::View<std::uint32_t const, kWords> run) noexcept {
+    std::uint32_t sum = 0;
+    for (std::size_t position = 0; position < turn.live(); ++position)
+        sum += *run.get(position).expect("a live position is below the count of the run");
     return sum;
 }
 

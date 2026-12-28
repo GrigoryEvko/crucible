@@ -67,6 +67,10 @@ public:
         return NumaNodeId{static_cast<std::uint32_t>(N)};
     }
 
+    // The Index of the node.  The assume states the bound of the class as a plain
+    // comparison, so the check below folds in the take of a large block of the
+    // allocator.  With a predicate, as raw() of a Ranged has, GCC 16 adds
+    // instructions to that take.
     [[nodiscard]] constexpr index_type index() const noexcept {
         std::uint32_t const value = raw_;
         [[assume(value < kMaxNumaNodes)]];

@@ -841,6 +841,11 @@ PROBES: tuple[Probe, ...] = (
         branches=True,
     ),
     Probe(
+        "view_get",
+        "get of a View is one compare of the position and one load, with no test of the address of the element: the "
+        "door proves the element an object",
+    ),
+    Probe(
         "view_window_sum",
         "a loop over the window of a View is the bounds compare of the window and the loop of a raw pointer, with no "
         "call.  The family side tests an empty window and the tail of the vector loop with compares of two pointers, "

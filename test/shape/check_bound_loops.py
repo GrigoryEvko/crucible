@@ -11,6 +11,10 @@ Claim
     A door of a branded scope that reads or writes an element at a proven index
     has no check, so it states no bound.
 
+    get() of a View states that the element is an object, so its Option takes
+    no test of a null address.  An assume about the first element of the run
+    leaves the test of each other element in the loop.
+
 Rows
     Each row of LOOPS names a function of test/shape/bound_loops.cpp and one of
     these:
@@ -60,6 +64,9 @@ LOOPS = {
     "crucible::shape::place_sum": "crucible::shape::plain_sum",
     "crucible::shape::scope_dot": "crucible::shape::plain_dot",
     "crucible::shape::scope_step": "crucible::shape::plain_step",
+    "crucible::shape::gotten_sum": "crucible::shape::plain_sum",
+    "crucible::shape::live_count_sum": CLEAN,
+    "crucible::shape::live_run_sum": CLEAN,
     "crucible::shape::index_sum": BRANCHED,
     "crucible::shape::compared_sum": BRANCHED,
 }
