@@ -764,13 +764,51 @@ UnitResult take_rename_fault_() noexcept { return take_commit_fault_(CommitFault
 
 UnitResult take_sync_fault_() noexcept { return take_commit_fault_(CommitFaultStep::sync); }
 
-core::Result<FileIdentity, os::Errno> file_identity_(StatusReadKey key, os::OpenNumber number) noexcept {
+core::Result<FileStatus, os::Errno> file_status_(StatusReadKey key, os::OpenNumber number) noexcept {
     int const descriptor = number.raw();
     ::stat status{};
     return os::result_of(os::raw_syscall(::fixy::granted_call(key), descriptor, static_cast<void const*>(&status)))
         .map([&status](std::uint64_t) noexcept {
-            return FileIdentity{.device = status.st_dev, .inode = os::InodeNumber{status.st_ino}};
+            return FileStatus{
+                .identity = FileIdentity{.device = status.st_dev, .inode = os::InodeNumber{status.st_ino}},
+                .size = FileOffset{static_cast<std::int64_t>(status.st_size)},
+                .owner = ::fixy::process::UserId{status.st_uid},
+                .group = GroupId{status.st_gid},
+                .permissions = FilePermissions{status.st_mode & kPermissionBits},
+            };
         });
+}
+
+core::Result<FileIdentity, os::Errno> file_identity_(StatusReadKey key, os::OpenNumber number) noexcept {
+    return file_status_(key, number).map([](FileStatus status) noexcept { return status.identity; });
+}
+
+core::Result<FileStatus, os::Errno> file_status_beneath_(OwnerReadKeys keys, int directory, core::CText path) noexcept {
+    constexpr os::OpenHowFlags kEntryFlags{os::kOpenPath | os::kOpenNoFollow | os::kOpenCloseOnExec};
+    auto const status_key = keys.key<sc::SyscallId::fstat>();
+    return open_beneath_(keys.key<sc::SyscallId::openat2>(), directory, core::detail::c_text_first_(path), kEntryFlags,
+                         0)
+        .and_then([status_key](int entry) noexcept {
+            ScopedNumber const held{CloseNumber{}, entry};
+            return os::OpenNumber::admit(entry).and_then(
+                [status_key](os::OpenNumber number) noexcept { return file_status_(status_key, number); });
+        });
+}
+
+UnitResult set_file_rights_(FileRightsKeys keys, os::OpenNumber number, FileStatus const& from) noexcept {
+    int const descriptor = number.raw();
+    std::uint32_t const group = std::to_underlying(from.group);
+    auto const owner_call = ::fixy::granted_call(keys.key<sc::SyscallId::fchown>());
+    auto const change_owner = [owner_call, descriptor, group](std::uint32_t owner) noexcept {
+        return os::unit_of(os::raw_syscall(owner_call, descriptor, owner, group)).is_ok();
+    };
+    // The owner that fchown reads as no change.
+    constexpr std::uint32_t kSameOwner = ~std::uint32_t{0};
+    bool const has_group = change_owner(std::to_underlying(from.owner)) || change_owner(kSameOwner);
+    std::uint32_t const bits = std::to_underlying(from.permissions);
+    std::uint32_t const permissions = has_group ? bits : bits & ~kGroupPermissionBits;
+    return os::unit_of(
+        os::raw_syscall(::fixy::granted_call(keys.key<sc::SyscallId::fchmod>()), descriptor, permissions));
 }
 
 // One file of the poison set.  The writer stores the device and the inode,
@@ -859,10 +897,7 @@ UnitResult write_full_test_(WriteKey key, os::OpenNumber number, void const* fir
 }
 
 core::Result<std::int64_t, os::Errno> file_size_(StatusReadKey key, os::OpenNumber number) noexcept {
-    int const descriptor = number.raw();
-    ::stat status{};
-    return os::result_of(os::raw_syscall(::fixy::granted_call(key), descriptor, static_cast<void const*>(&status)))
-        .map([&status](std::uint64_t) noexcept { return static_cast<std::int64_t>(status.st_size); });
+    return file_status_(key, number).map([](FileStatus status) noexcept { return status.size.raw(); });
 }
 
 // Each step reads at the offset of the call plus the bytes that the steps

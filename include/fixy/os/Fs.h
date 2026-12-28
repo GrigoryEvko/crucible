@@ -322,6 +322,8 @@ using RenameKeys =
     ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::openat2, ::fixy::atom::syscall::SyscallId::renameat>;
 using RenameNoReplaceKeys =
     ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::openat2, ::fixy::atom::syscall::SyscallId::renameat2>;
+using FileRightsKeys =
+    ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::fchown, ::fixy::atom::syscall::SyscallId::fchmod>;
 using OwnerReadKeys =
     ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::openat2, ::fixy::atom::syscall::SyscallId::fstat>;
 
@@ -693,13 +695,52 @@ link_beneath_(LinkKeys keys, ::foundation::os::OpenNumber descriptor, int direct
 struct FileIdentity {
     std::uint64_t device = 0;
     ::foundation::os::InodeNumber inode{std::uint64_t{0}};
+
+    [[nodiscard]] friend constexpr bool operator==(FileIdentity const&, FileIdentity const&) noexcept = default;
+};
+
+// The id of a group of users.  Each file has one beside its owner.
+enum class GroupId : std::uint32_t {
+};
+
+// The permission bits of a file, as chmod counts them: three bits for the owner,
+// three for the group and three for each other user.
+enum class FilePermissions : std::uint32_t {
+};
+
+// What the kernel tells of a file (file_status): its identity, its size, its
+// owner and its group, and its permission bits.
+struct FileStatus {
+    FileIdentity identity{};
+    FileOffset size{0};
+    ::fixy::process::UserId owner{};
+    GroupId group{};
+    FilePermissions permissions{};
+    std::uint32_t pad_to_end = 0;
 };
 
 namespace detail {
 
-// The identity of the file of descriptor (fstat).
+// The permission bits of a mode, and the part of them for the group.
+inline constexpr std::uint32_t kPermissionBits = 0777;
+inline constexpr std::uint32_t kGroupPermissionBits = 0070;
+
+// The status of the file of descriptor (fstat).
+[[nodiscard]] ::foundation::core::Result<FileStatus, ::foundation::os::Errno>
+file_status_(StatusReadKey key, ::foundation::os::OpenNumber descriptor) noexcept;
+
+// The identity of the file of descriptor (file_status_).
 [[nodiscard]] ::foundation::core::Result<FileIdentity, ::foundation::os::Errno>
 file_identity_(StatusReadKey key, ::foundation::os::OpenNumber descriptor) noexcept;
+
+// The status of the entry path beneath directory (file_status_at).
+[[nodiscard]] ::foundation::core::Result<FileStatus, ::foundation::os::Errno>
+file_status_beneath_(OwnerReadKeys keys, int directory, ::foundation::core::CText path) noexcept;
+
+// Gives the file of descriptor the owner, the group and the permission bits of
+// from (set_file_rights).
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+set_file_rights_(FileRightsKeys keys, ::foundation::os::OpenNumber descriptor, FileStatus const& from) noexcept;
 
 // Puts identity in the poison set of the process (the durable log).  The set
 // holds a bounded count of files.  When it is full, it poisons each file, so
@@ -2330,6 +2371,21 @@ has_entry_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText
                                       path);
 }
 
+// The status of the entry at path under dir.  The door opens the entry with
+// O_PATH and O_NOFOLLOW, so it reads no data, and a symbolic link at the last
+// part gives the status of the link.  A name with no entry gives enoent.
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
+    requires CtxFitsFileCallWith<Ctx, Rights, ::fixy::os::RightSet::lookup, ::fixy::atom::syscall::SyscallId::openat2,
+                                 ::fixy::atom::syscall::SyscallId::fstat>
+[[nodiscard]] inline ::foundation::core::Result<FileStatus, ::foundation::os::Errno>
+file_status_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText path) noexcept {
+    CRUCIBLE_TRY(directory, ::fixy::os::detail::HandleDoor::number_of(dir));
+    return detail::file_status_beneath_(
+        ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::openat2, ::fixy::atom::syscall::SyscallId::fstat>(
+            ctx),
+        directory.raw(), path);
+}
+
 // Tree removal
 //   remove_tree_at removes the entry at a path under a directory.  When the
 //   entry is a directory, the door first removes each entry below it.
@@ -2972,6 +3028,34 @@ file_size(Ctx const& ctx, FileRef<Rights> file) noexcept {
     CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(file));
     return detail::file_size_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fstat>(ctx), descriptor)
         .map([](std::int64_t bytes) noexcept { return FileOffset{bytes}; });
+}
+
+// The status of the file.
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
+    requires CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fstat>
+[[nodiscard]] inline ::foundation::core::Result<FileStatus, ::foundation::os::Errno>
+file_status(Ctx const& ctx, FileRef<Rights> file) noexcept {
+    CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(file));
+    return detail::file_status_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fstat>(ctx), descriptor);
+}
+
+// Gives the file the owner, the group and the permission bits of from, the
+// status of another file.  The owner comes first (fchown) and the bits after it
+// (fchmod), because a change of the owner clears bits.  A process that may not
+// set the owner keeps its own and sets the group alone.  When it may not set the
+// group too, the file gets no permission for its group, which would be another
+// group than that of from.  An error of the bits is the error of the call.  An
+// access control list of the other file does not go over.
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
+    requires CtxFitsFileCallWith<Ctx, Rights, ::fixy::os::RightSet::write, ::fixy::atom::syscall::SyscallId::fchown,
+                                 ::fixy::atom::syscall::SyscallId::fchmod>
+[[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+set_file_rights(Ctx const& ctx, FileRef<Rights> file, FileStatus const& from) noexcept {
+    CRUCIBLE_TRY(descriptor, ::fixy::os::detail::HandleDoor::number_of(file));
+    return detail::set_file_rights_(
+        ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::fchown, ::fixy::atom::syscall::SyscallId::fchmod>(
+            ctx),
+        descriptor, from);
 }
 
 // Reads into the run of a frame from the byte offset of the file, until the

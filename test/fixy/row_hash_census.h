@@ -2609,6 +2609,7 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::fs::FramedLog, kDescriptor},
     {^^::fixy::fs::FramesRead, kPayload},
     {^^::fixy::fs::FileIdentity, kPayload},
+    {^^::fixy::fs::FileStatus, kPayload},
     {^^::fixy::fs::CheckedRegularOpen, kDescriptor},
     {^^::fixy::fs::LinkKeys,
      "the key of the link of a file with no name, the tags of its fallback from a context, and the borrow of the "

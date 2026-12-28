@@ -9979,6 +9979,9 @@ fixy_neg_compile_test(neg_os_handle_ref_after_a_departure
   "neg_os_handle_ref_after_a_departure\\.cpp:19:[0-9]+: error: this use reads a borrow of socket in borrow"
   "after a call of fixy::os::Handle::depart with socket, which ends the number of the resource that it owns")
 
+# The status of a file by its path and by its open file, and the owner, the group
+# and the permission bits that one file takes from another.
+fixy_test(test_os_file_rights)
 # The copy of a file holds its range after the file changes, and refuses a range
 # outside the file.  The control shows the two risks of a private map.
 fixy_test(test_os_file_copy)
