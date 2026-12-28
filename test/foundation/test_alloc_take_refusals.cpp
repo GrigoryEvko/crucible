@@ -67,8 +67,8 @@
 //
 // The wrappers of decommit_each and of Reservation::decommit_all hold the decommit of the spans or
 // of the chunks of a step, or lose a half of the one of a span.
-//   - A take while the purger has the one free span in its hand gets a fresh span, and the
-//     decommit changes no byte of it.
+//   - Three takes while the purger has the three free spans of a step in its hand get fresh
+//     spans, and the decommit changes no byte of them.
 //   - After an error of the kernel in the middle of a decommit, each byte of the span counts
 //     as old, also when an earlier step gave a part of it back.
 //   - A take of a chunk passes over the chunks of a step that stands still, and it does not
@@ -1497,38 +1497,57 @@ void take_with_an_older_span_waits_for_no_flip(TestRunnerCtx const& test) {
     pass(test, "  take_with_an_older_span_waits_for_no_flip: PASSED\n");
 }
 
-// The purger stops before the decommit of the one free span, which it has in its hand.  A take gets a
-// fresh span in that time, and the decommit does not touch it.  Then the old span is purged.
-void take_during_a_decommit_gets_another_span(TestRunnerCtx const& test) {
+// The purger stops before the decommit of the three free spans, which it has in its hand.  Three takes
+// get fresh spans in that time, and the decommit does not touch them.  Then the old spans are purged.
+void takes_during_a_decommit_get_other_spans(TestRunnerCtx const& test) {
+    constexpr std::size_t kSpans = 3;
+    static_assert(kSpans * kFlippedBytes <= alloc::kSpanPurgeBytesPerStep.raw());
     fp::ChildReport const report = run_child(test, [&test] noexcept {
-        core::FixedList<std::uintptr_t, 1> const places = free_spans<1>(kFlippedBytes);
-        std::uintptr_t const place = *places.get(0).expect("the list holds the address of the free span");
-        plan_decommit(DecommitPlan::hold, kFlippedBytes);
+        core::FixedList<std::uintptr_t, kSpans> const places = free_spans<kSpans>(kFlippedBytes);
+        auto const is_old_place = [&places](alloc::NodeSpan const& span) noexcept {
+            bool is_old = false;
+            for (std::uintptr_t const place : places)
+                is_old = is_old || span.address() == place;
+            return is_old;
+        };
+        plan_decommit(DecommitPlan::hold, kSpans * kFlippedBytes);
         ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
         auto thread = ::fixy::thread::mint_owned_thread(bg, ::fixy::thread::ThreadOptions{}, [] noexcept {
                           TestRunnerCtx const context{::foundation::effects::testing::test()};
                           ::fixy::Box<::fixy::pages::HostChunkPurger> purger =
                               ::fixy::pages::mint_host_chunk_purger(context, ::fixy::pages::kHostChunkDecay)
                                   .expect("no other purger of the host lives in the case");
-                          CRUCIBLE_TEST_ASSERT(context, purger->trim(context).purged_spans.raw() == 1);
+                          CRUCIBLE_TEST_ASSERT(context, purger->trim(context).purged_spans.raw() == kSpans);
                       }).expect("the host starts the thread of the purger");
         wait_for(is_purger_stopped);
-        alloc::NodeSpan taken =
-            alloc::mint_node_span(alloc_of_test(), on_node_zero(kFlippedBytes)).expect("the host maps a span");
-        CRUCIBLE_TEST_ASSERT(test, taken.address() != place);
-        core::fill(taken.view(), kStamp);
+        core::FixedList<alloc::NodeSpan, 2 * kSpans> taken{};
+        while (taken.size() < kSpans) {
+            alloc::NodeSpan span =
+                alloc::mint_node_span(alloc_of_test(), on_node_zero(kFlippedBytes)).expect("the host maps a span");
+            CRUCIBLE_TEST_ASSERT(test, !is_old_place(span));
+            core::fill(span.view(), kStamp);
+            static_cast<void>(taken.append(std::move(span)).expect("the list has room for each span"));
+        }
         is_purger_released.store_release(1);
         std::move(thread).join();
-        bool is_whole = true;
-        for (std::uint8_t const byte : taken.view())
-            is_whole = is_whole && byte == kStamp;
-        CRUCIBLE_TEST_ASSERT(test, is_whole && alloc::process_span_counts().fresh_maps == 2);
-        alloc::NodeSpan const purged =
-            alloc::mint_node_span(alloc_of_test(), on_node_zero(kFlippedBytes)).expect("the purged span");
-        CRUCIBLE_TEST_ASSERT(test, purged.address() == place);
+        while (taken.size() < 2 * kSpans) {
+            alloc::NodeSpan span =
+                alloc::mint_node_span(alloc_of_test(), on_node_zero(kFlippedBytes)).expect("a purged span");
+            CRUCIBLE_TEST_ASSERT(test, is_old_place(span));
+            static_cast<void>(taken.append(std::move(span)).expect("the list has room for each span"));
+        }
+        CRUCIBLE_TEST_ASSERT(test, alloc::process_span_counts().fresh_maps == 2 * kSpans);
+        while (taken.size() != 0) {
+            alloc::NodeSpan span = taken.take_last().expect("the list holds a span");
+            std::uint8_t const wanted = taken.size() < kSpans ? kStamp : std::uint8_t{0};
+            bool is_whole = true;
+            for (std::uint8_t const byte : span.view())
+                is_whole = is_whole && byte == wanted;
+            CRUCIBLE_TEST_ASSERT(test, is_whole);
+        }
     });
     require_clean_exit(test, report);
-    pass(test, "  take_during_a_decommit_gets_another_span: PASSED\n");
+    pass(test, "  takes_during_a_decommit_get_other_spans: PASSED\n");
 }
 
 // The one purger of the source of the next case.
@@ -1954,7 +1973,7 @@ int main() {
     stopped_flip_delays_for_the_stated_time(test);
     child_of_a_fork_waits_for_no_flip(test);
     take_with_an_older_span_waits_for_no_flip(test);
-    take_during_a_decommit_gets_another_span(test);
+    takes_during_a_decommit_get_other_spans(test);
     refused_part_counts_each_byte_as_old(test);
     take_passes_over_the_chunks_of_a_step(test);
     child_takes_the_chunks_of_a_stopped_step(test);
