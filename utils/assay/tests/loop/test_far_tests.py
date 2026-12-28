@@ -620,6 +620,44 @@ def state_cases(expect: testing.Expect) -> None:
         _, gone = inputs.changes(["build"])
         expect("a program that goes out during a scan is not gone", gone == [] and str(late) in inputs.extra)
 
+        async def late_steps() -> list[str]:
+            """Let the file of a test wait in each step of its send, and return the steps that the reason names."""
+            owner = farm_near.Near("", str(tree), str(work / "near.socket"), lambda: 1000.0, f"{tree}.lock")
+            job = {"build_dir": str(tree / "build"), "program": str(late), "state": "", "needs": []}
+            owner.builds.add("build")
+            full = asyncio.Event()
+            owner.writer = mock.Mock(drain=full.wait)
+
+            def slow(path: str) -> bytes:
+                """Read a program slowly, as a strip of a large one does."""
+                time.sleep(SLOW_S)
+                return farm.read_file(path)
+
+            with mock.patch.object(farm_near, "PREPARE_S", SLOW_S / 10), mock.patch.object(farm, "lean_bytes", slow):
+                await owner.far_test(job)
+                async with owner.send_turn:
+                    await asyncio.sleep(2 * SLOW_S)
+                    await owner.far_test(job)
+                await asyncio.sleep(0)
+                # The file is in the pipe, and a test that needs it again waits for the same send.
+                owner.inputs.forget([str(late.relative_to(tree))])
+                await owner.far_test(job)
+                full.set()
+                await asyncio.gather(*owner.sending.values())
+            return list(owner.reasons)
+
+        named_first = farm_near.Near("", str(tree), str(work / "near.socket"), lambda: 1000.0, f"{tree}.lock")
+        named_first.builds.add("build")
+        state = (0, 0, 0, 0)
+        named_first.steps = {("a", state, False): farm_near.TURN_STEP, ("b", state, True): farm_near.STRIP_STEP}
+        first = [named_first.late_step("build", paths) for paths in ({"a", "b"}, {"a"}, {"c"})]
+        wanted = [farm_near.STRIP_STEP, farm_near.TURN_STEP, farm_near.PIPE_STEP]
+        expect("with two late files, the reason names the step of the one that is behind", first == wanted)
+        steps = asyncio.run(late_steps())
+        named = (farm_near.STRIP_STEP, farm_near.TURN_STEP, farm_near.PIPE_STEP)
+        is_named = len(steps) == 3 and all(step in reason for step, reason in zip(named, steps, strict=True))
+        expect(f"the reason of a late test names the step of its file: {steps}", is_named)
+
         async def waits() -> tuple[bool, set[str]]:
             """End a session while a file has the turn, and let a scan of a build take longer than a test waits."""
             owner = farm_near.Near("", str(tree), str(work / "near.socket"), lambda: 1000.0, f"{tree}.lock")

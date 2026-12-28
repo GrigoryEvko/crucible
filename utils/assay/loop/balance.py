@@ -26,8 +26,10 @@ from typing import TextIO
 SAMPLE_S = 1.0
 FILE_NAME = "balance.tsv"
 # The columns of the table: the time, the tasks that can run and the idle CPUs of each host, the misplaced CPUs, and the
-# counts of the farm (Near.counts_now() of assay.loop.farm_near).
-COUNTS = ("places_here", "places_there", "waiting", "for_scan", "sent", "for_check")
+# counts of the farm (Near.counts_now() of assay.loop.farm_near).  The last ones are the memory of the far host in MB:
+# its budget, the sum of the peaks that count against it, its free memory, and the memory that the session really holds.
+FAR_MEMORY = ("budget_there", "peaks_there", "free_there", "own_there")
+COUNTS = ("places_here", "places_there", "waiting", "for_scan", "sent", "for_check", *FAR_MEMORY)
 COLUMNS = ("second", "tasks_here", "idle_here", "tasks_there", "idle_there", "misplaced", *COUNTS)
 
 

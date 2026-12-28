@@ -61,8 +61,15 @@ CHECK_S = 0.05
 HOST_FILE = "farm-host.txt"
 SOCKET_NAME = "farm.socket"
 READY = "ready"
-# The options of the connection.  A far host that does not answer for one minute ends it, and each compile runs here.
-SSH_OPTIONS = ("BatchMode=yes", "ConnectTimeout=10", "ServerAliveInterval=15", "ServerAliveCountMax=4")
+# The options of the connection.  A far host that does not answer for one minute ends it, and each compile runs here.  The
+# connection is never a shared one, so its server gives it a control group of its own (own_memory_mb() of assay.loop.farm).
+SSH_OPTIONS = (
+    "BatchMode=yes",
+    "ConnectTimeout=10",
+    "ServerAliveInterval=15",
+    "ServerAliveCountMax=4",
+    "ControlPath=none",
+)
 # The host of a far process on this host, for a test, and the suffix of its tree.
 OWN_HOST = "-"
 OWN_SUFFIX = "-far"
@@ -77,6 +84,11 @@ REASONS = 40
 # The most seconds that a test waits for its files on the far host (Near.far_test()).  Some tests have a limit of 10 s
 # and need 6 s of it.
 PREPARE_S = 1.0
+# The steps of the send of a file in their sequence, which the reason of a late test names (Near.late_step()).
+SCAN_STEP = "the scan of its build went on"
+READ_STEP, STRIP_STEP = "the read of a file went on", "the strip of its program went on"
+TURN_STEP, PIPE_STEP = "a file waited for the files before it", "a file was on its way"
+SEND_STEPS = (STRIP_STEP, READ_STEP, TURN_STEP, PIPE_STEP)
 # The most files that send_ahead() reads and sends at one time.  A test that waits for its own file has at most these
 # files before it.
 AHEAD_FILES = 32
@@ -205,6 +217,7 @@ class Near:
         near_spare_mb = near_mb * desk.SPARE_PART
         near = desk.Seats(proc.DEFAULT_JOBS, int(near_mb * desk.PEAK_PART), near_spare_mb, desk.paced(read_mb))
         self.far_free_mb = 0
+        self.far_own_mb = 0
         self.desk = desk.Desk(near, desk.Costs(known))
         self.starved = heavy.Starved()
         near.other_tasks = desk.paced(self.other_work)
@@ -241,6 +254,8 @@ class Near:
         self.reasons: dict[str, int] = {}
         # The send of each state of a file that no scan finds (the tests of assay.loop.farm).
         self.sending: dict[tuple[str, tuple[int, int, int, int], bool], asyncio.Task[None]] = {}
+        # The step of each such send at this moment (late_step()).
+        self.steps: dict[tuple[str, tuple[int, int, int, int], bool], str] = {}
         self.send_turn = asyncio.Lock()
         # Each compile and each test that ended, in the sequence of the ends, and the read of the facts of the far host.
         self.ended: list[Compile] = []
@@ -350,8 +365,10 @@ class Near:
     def counts_now(self) -> tuple[int, ...]:
         """Return the counts of the farm at this moment, with the names assay.loop.balance.COUNTS."""
         waiting = sum(map(len, self.desk.queues.values()))
-        places = (self.desk.near.running, self.desk.far.running)
-        return (*places, waiting, self.scans.open, len(self.waiting), self.checks.open)
+        far = self.desk.far
+        places = (self.desk.near.running, far.running)
+        memory = (far.budget_mb, sum(far.held_mb), self.far_free_mb, self.far_own_mb)
+        return (*places, waiting, self.scans.open, len(self.waiting), self.checks.open, *memory)
 
     async def ask(self, head: Head) -> tuple[Head, bytes]:
         """Send one question to the far process, and wait for its answer.
@@ -630,8 +647,11 @@ class Near:
 
         async def deliver() -> None:
             """Read the file, send it, and hold its state with the number of the message."""
+            self.steps[key] = STRIP_STEP if is_lean else READ_STEP
             data = await asyncio.to_thread(farm.lean_bytes if is_lean else farm.read_file, path)
+            self.steps[key] = TURN_STEP
             async with self.send_turn:
+                self.steps[key] = PIPE_STEP
                 found = os.lstat(path)
                 if farm.signature(found) != state or self.writer is None:
                     raise FarmError(f"{path} changed, or the connection to the far host ended")
@@ -651,7 +671,7 @@ class Near:
         if key not in self.sending:
             self.sending[key] = asyncio.create_task(deliver())
             # The states of the inputs tell what the far host has after the send, and a forgotten file goes over again.
-            self.sending[key].add_done_callback(lambda _: self.sending.pop(key, None))
+            self.sending[key].add_done_callback(lambda _: (self.sending.pop(key, None), self.steps.pop(key, None)))
         await asyncio.shield(self.sending[key])
 
     async def scanned(self, build: str) -> None:
@@ -719,6 +739,17 @@ class Near:
         if scan is not None:
             await asyncio.shield(scan)
 
+    def late_step(self, build: str, paths: set[str]) -> str:
+        """Return the step that a test with some files waited for when its time was over (far_test()).
+
+        With some files on their way, it is the step of the file that is the furthest behind.
+        """
+        scan = self.scanning.get(build)
+        if build not in self.builds or (scan is not None and not scan.done()):
+            return SCAN_STEP
+        late = [step for (path, *_), step in self.steps.items() if path in paths]
+        return min(late, key=SEND_STEPS.index, default=PIPE_STEP)
+
     async def far_test(self, job: Head) -> tuple[Head, bytes] | None:
         """Run a test on the far host and give its answer, or None for a test that must run here.
 
@@ -737,7 +768,8 @@ class Near:
                     await self.send_file(str(job["program"]), True)
                 await asyncio.gather(*(self.send_file(str(path), False) for path in job["needs"]))
         except TimeoutError:
-            self.refuse(f"the files of a test were not there after {PREPARE_S:.0f} s")
+            step = self.late_step(build, {str(job["program"]), *map(str, job["needs"])})
+            self.refuse(f"the files of a test were not there after {PREPARE_S:.0f} s: {step}")
             return None
         head, body = await self.ask(job)
         if "problem" in head:
@@ -1049,7 +1081,8 @@ async def measure(near: Near, table: balance.Balance) -> None:
                 async with asyncio.timeout(ANSWER_S):
                     head, _ = await near.ask({"kind": "load"})
                 far = balance.Load(*head["load"])
-                near.far_free_mb = int(head["free_mb"])
+                near.far_free_mb, near.far_own_mb = int(head["free_mb"]), int(head["own_mb"])
+                near.desk.far.follow(near.far_free_mb, near.far_own_mb)
             except TimeoutError:
                 near.shut(f"the far process gives no answer in {ANSWER_S:.0f} s")
             except FarmError, OSError:

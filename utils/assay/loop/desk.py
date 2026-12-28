@@ -28,6 +28,13 @@ Memory
     its free memory is less than SPARE_PART of the memory that was free at the start.  The compiles that run need that
     part to grow.
 
+    Other work of the far host can hold memory at the start and give it back later, and it can take memory later.  So
+    the budget and the spare part of the far host follow its memory at each look (Seats.follow()).  The memory that a
+    session can use is the free one and the one that its own processes hold.  With no other work, the sum stays that of
+    the start.  In a round of 2026-12-28, other builds held memory of the far host for the first minute only, but its
+    budget came from the start of the session.  It then held 180 to 200 compiles for four minutes, with 30 idle CPUs
+    and 2,000 compiles that waited.
+
     On the near host, the tests need memory too, and their leases reserve it (assay.loop.heavy).  The compiles there
     get at most what these reservations leave (Seats.shared_mb).  A read of the free memory is not enough, because the
     tests and the compiles that start in the same seconds see the same free memory.  In a full round on 2026-12-27, the
@@ -247,6 +254,12 @@ class Seats:
         # The sum of the peaks of the small compiles and that of the large ones.
         self.held_mb = [0, 0]
 
+    def follow(self, free_mb: int, own_mb: int) -> None:
+        """Take the budget and the spare part from the free memory and the memory that the session holds (the memory)."""
+        usable_mb = free_mb + own_mb
+        self.budget_mb = int(usable_mb * PEAK_PART)
+        self.spare_mb = usable_mb * SPARE_PART
+
     def has_place(self) -> bool:
         """Tell if the host has a place beside its other work, whatever the memory (the other work)."""
         least = min(self.count, max(1, int(self.count * LEAST_PART)))
@@ -352,7 +365,8 @@ class Desk:
 
     def open_far(self, cpus: int, free_mb: int, read_mb: Callable[[], float]) -> None:
         """Give out the places of a far host with a count of CPUs, its free memory, and the last value of that memory."""
-        self.far = Seats(cpus, int(free_mb * PEAK_PART), free_mb * SPARE_PART, read_mb)
+        self.far = Seats(cpus, 0, 0.0, read_mb)
+        self.far.follow(free_mb, 0)
 
     def close_far(self) -> None:
         """Give out no more place of the far host.  Each compile there gives its own place back at its end."""

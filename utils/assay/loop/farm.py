@@ -1015,6 +1015,23 @@ def store_files(
     stored.update(zip((name for name, *_ in entries), states, strict=True))
 
 
+def own_group() -> str:
+    """Return the folder of the control group of this process."""
+    return "/sys/fs/cgroup" + read_file("/proc/self/cgroup").decode("utf-8").rpartition("::")[2].strip()
+
+
+def own_memory_mb() -> int:
+    """Return the memory in MB that the control group of this process holds, with no file page.
+
+    The server of ssh gives each connection a group of its own.  So on the far host, the number is that of the compiles
+    and the tests of this session.  A host that does not give it gives 0.
+    """
+    with contextlib.suppress(OSError, ValueError, KeyError):
+        stat = dict(line.split() for line in read_file(f"{own_group()}/memory.stat").decode("ascii").splitlines())
+        return int(stat["anon"]) >> 20
+    return 0
+
+
 def free_memory_mb() -> int:
     """Return the memory in MB that this host can give to new processes of this one.
 
@@ -1023,7 +1040,7 @@ def free_memory_mb() -> int:
     """
     with open("/proc/meminfo", encoding="ascii") as handle:
         free = next(int(line.split()[1]) >> 10 for line in handle if line.startswith("MemAvailable:"))
-    group = "/sys/fs/cgroup" + read_file("/proc/self/cgroup").decode("utf-8").rpartition("::")[2].strip()
+    group = own_group()
     while len(group) > len("/sys/fs/cgroup"):
         with contextlib.suppress(OSError, ValueError):
             limit = int(read_file(f"{group}/memory.high"))
@@ -1522,7 +1539,8 @@ def run_far(tree: str, lock_path: str) -> int:
             keep_token(tree, str(head["token"]), [str(name) for name in head["builds"]], stored)
             answer({"id": head["id"]})
         elif kind == "load":
-            answer({"id": head["id"], "load": host_load(), "free_mb": free_memory_mb()})
+            memory = {"free_mb": free_memory_mb(), "own_mb": own_memory_mb()}
+            answer({"id": head["id"], "load": host_load(), **memory})
         elif kind == "digest":
             threading.Thread(target=compare, args=(head,), daemon=True).start()
         else:

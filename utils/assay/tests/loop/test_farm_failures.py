@@ -317,6 +317,44 @@ def timer_cases(expect: testing.Expect) -> None:
     expect(f"a far process that ends at once gives its reason and no other error: {problem}", problem == ended)
 
 
+def memory_cases(expect: testing.Expect) -> None:
+    """Hold the memory of the far host: what a session measures there, and the budget and the table that get it."""
+    with tempfile.TemporaryDirectory(prefix="farm-group-") as folder:
+        Path(folder, "memory.stat").write_text(f"anon {300 << 20}\nfile {900 << 20}\n", encoding="ascii")
+        with mock.patch.object(farm, "own_group", lambda: folder):
+            expect("the own memory of a session holds no file page", farm.own_memory_mb() == 300)
+        with mock.patch.object(farm, "own_group", lambda: f"{folder}/none"):
+            expect("a host that gives no number gives 0", farm.own_memory_mb() == 0)
+
+    async def followed(tree: Path, work: Path) -> list[tuple[int, ...]]:
+        """Run the samples of a session whose far host gets free, and return the counts of each row."""
+        near, rows = near_of(tree, work), []
+        near.is_open = True
+        near.desk.open_far(200, 20_000, lambda: 20_000.0)
+        looks = iter([(20_000, 0), (90_000, 10_000), (30_000, 10_000)])
+
+        async def answer(_head: farm.Head) -> tuple[farm.Head, bytes]:
+            """Give the load of the far host with the next look at its memory."""
+            free_mb, own_mb = next(looks)
+            return {"load": farm.host_load(), "free_mb": free_mb, "own_mb": own_mb}, b""
+
+        table = mock.Mock(add=lambda _near, _far, counts: rows.append(counts))
+        with mock.patch.object(balance, "SAMPLE_S", 0.001), mock.patch.object(near, "ask", answer):
+            measuring = asyncio.create_task(farm_near.measure(near, table))
+            with contextlib.suppress(StopIteration, RuntimeError):
+                await measuring
+        return rows
+
+    with planted_tree() as (tree, work):
+        rows = asyncio.run(followed(tree, work))
+    names = [balance.COUNTS.index(name) for name in balance.FAR_MEMORY]
+    budgets, _, free, own = ([row[at] for row in rows[:3]] for at in names)
+    expect(
+        f"the budget of the far host follows its memory at each sample: {budgets}", budgets[1] > budgets[2] > budgets[0]
+    )
+    expect("the table has the memory of each sample", (free, own) == ([20_000, 90_000, 30_000], [0, 10_000, 10_000]))
+
+
 def write_cases(expect: testing.Expect) -> None:
     """Hold a far tree that takes no file, as with a full disk: each compile runs here, and the last line tells why."""
     with planted_tree() as (tree, work):
@@ -454,6 +492,7 @@ def main(argv: list[str]) -> int:
         foreign_cases,
         late_cases,
         timer_cases,
+        memory_cases,
         write_cases,
         silent_cases,
         alone_cases,

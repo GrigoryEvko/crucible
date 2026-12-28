@@ -108,6 +108,37 @@ def seat_cases(expect: testing.Expect) -> None:
     expect("a paced reader keeps its value for a short time", [*seen, value()] == [5.0, 5.0, 6.0])
 
 
+def follow_cases(expect: testing.Expect) -> None:
+    """Hold the budget of the far host while other work there takes memory and gives it back."""
+    total_mb, small = 100_000, 500
+    free = [20_000.0]
+    counter = desk.Desk(desk.Seats(1, 0), desk.Costs())
+    counter.open_far(200, int(free[0]), lambda: free[0])
+    far = counter.far
+    beside = far.budget_mb
+    for _ in range(beside // small):
+        far.change(1, small)
+    expect("beside other work, the far host takes the compiles that its free memory holds", not far.fits(small, True))
+    # The other work ends.  The compiles of the session hold 10 GB by now.
+    free[0] = total_mb - 10_000
+    far.follow(int(free[0]), 10_000)
+    expect("the budget grows when the other work gives its memory back", far.fits(small, True))
+    empty = desk.Desk(desk.Seats(1, 0), desk.Costs())
+    empty.open_far(200, total_mb, lambda: float(total_mb))
+    most = (empty.far.budget_mb, empty.far.spare_mb)
+    expect("it grows to the budget of a start on a free host", (far.budget_mb, far.spare_mb) == most)
+    far.follow(total_mb - 60_000, 60_000)
+    expect("the memory of the session itself changes no budget", (far.budget_mb, far.spare_mb) == most)
+    # The next work takes 70 GB, and the session holds 10 GB.
+    free[0] = 20_000.0
+    far.follow(int(free[0]), 10_000)
+    expect("the budget falls when other work takes memory", far.budget_mb < most[0] // 3)
+    far.change(1, desk.LARGE_MB + small)
+    for _ in range(far.budget_mb // small):
+        far.change(1, small)
+    expect("the far host then takes no compile past that budget", not far.fits(small, True))
+
+
 def quiet_cases(expect: testing.Expect) -> None:
     """Hold the times at which one size can use the whole budget: not at the start, and after a pause of the other size."""
     taken: list[str] = []
@@ -379,6 +410,7 @@ def main(argv: list[str]) -> int:
         cost_cases,
         neighbor_cases,
         seat_cases,
+        follow_cases,
         quiet_cases,
         order_cases,
         build_cases,
