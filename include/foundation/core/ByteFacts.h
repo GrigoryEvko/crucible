@@ -668,7 +668,11 @@ struct ByteFold final {
         facts.is_union_fill = marks.is_union_fill;
         facts.needs_a_count = state.is_union && marks.has_counted_slots;
         facts.has_raw_words = is_word_cell_(folded.type);
-        if (is_library_atomic_(folded.type)) facts.kinds.add(ByteKind::shared);
+        // An atomic of the library has no copy and no move, so only a class that
+        // stays asks for the compare of its name.
+        if (facts.movement == ByteMovement::stays && is_library_atomic_(folded.type)) {
+            facts.kinds.add(ByteKind::shared);
+        }
         if (marks.states_secret) {
             check_secret_shape_(folded.type);
             facts.sources.add(ByteSource::secret);
