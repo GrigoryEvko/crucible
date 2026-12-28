@@ -452,7 +452,13 @@ def reason_cases(expect: testing.Expect) -> None:
         host.run("true")
         with away.called(no_build, away.AUTO, (), [host.host()]) as code:
             expect("a call with no build goes to the host of the last build", code == 9)
+        partial = replace(call, is_partial=True)
+        with away.called(partial, away.AUTO, (), [host.host()]) as code:
+            expect("a call of some tests goes to the host of the last build", code == 9)
         host.run("true", on=away.HERE)
+        for name, one in (("no build", no_build), ("some tests", partial)):
+            with away.called(one, away.AUTO, (), [host.host()]) as code:
+                expect(f"after a build here, a call with {name} stays here", code is None)
         names = cache.work_root() / "land" / farm_near.HOST_FILE
         names.parent.mkdir(parents=True, exist_ok=True)
         names.write_text("vm-one vm-two\nvm-three\n", encoding="utf-8")
@@ -521,6 +527,11 @@ def word_cases(expect: testing.Expect) -> None:
         expect("their values go over", values == {"--jobs": "7", "--labels": "x|y", "--only": "/far/given"})
         expect("the words for ctest go over", words[-3:] == ["--", "-R", "a"])
         expect("the file of --only goes over", calls[0].given == b"test_a\n" and not calls[0].must_build)
+        with mock.patch.object(away, "called", called):
+            for words in ([], ["--only", str(only)], ["--labels", "x"]):
+                affected.main([str(host.tree / "build"), "--on", "vm", *words])
+        partial = [each.is_partial for each in calls]
+        expect(f"a call of some tests tells it: {partial}", partial == [True, False, True, True])
 
 
 def tree_change_cases(expect: testing.Expect) -> None:

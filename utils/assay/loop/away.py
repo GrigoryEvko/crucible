@@ -29,8 +29,9 @@ Choice
       * a call in a different heavy step, such as a step of a landing or a command of `loop heavy`
       * a call with --plan, and a call with a word for ctest that names a path, because its file must be here
       * a call for the main work tree, or for a tree that is no work tree of the repository.
-    With --no-build, a call goes to the host of the last call of the build directory, because its programs are there.  A
-    command of `loop heavy` with no build in it, such as a ctest, goes there too.
+    With --no-build, a call goes to the host of the last build of the build directory, because its programs are there.  A
+    command of `loop heavy` with no build in it, such as a ctest, goes there too.  So does a call with --only or
+    --labels: it runs some tests only, and a guard among them reads the records that the other ones left before.
 
 Tree
     The near host sends the text of each file of the tree: its mode and its digest.  The far host answers with the names
@@ -191,7 +192,8 @@ class Call:
     """One call: its tree, the name of its build directory in the tree, or "" for a command that names none, and its slots.
 
     `command` gives the words of the call from the path of the tree and the path of `given`, a file outside the tree
-    that the call reads.
+    that the call reads.  `must_build` tells if the call builds, and `is_partial` if it leaves out tests by a choice of
+    the caller.
     """
 
     repo: str
@@ -202,6 +204,7 @@ class Call:
     given: bytes = b""
     must_build: bool = True
     title: str = TEST_TITLE
+    is_partial: bool = False
 
 
 def hosts(work: Path) -> list[Host]:
@@ -856,9 +859,12 @@ def called(
     if on not in (AUTO, HERE) and reason:
         check_report.write_line(f"{call.title}: the call runs here and not on {on}, because {reason}")
     kept = Known(work, call.tree)
-    if on == AUTO and not call.must_build:
+    if on == AUTO and (call.is_partial or not call.must_build):
         on = kept.last.get(call.build, HERE)
     if on == HERE or reason or not known:
+        if call.must_build and kept.last.get(call.build, HERE) != HERE:
+            kept.last[call.build] = HERE
+            kept.save()
         yield None
         return
     asked = [host for host in known if on in (AUTO, host.name)]

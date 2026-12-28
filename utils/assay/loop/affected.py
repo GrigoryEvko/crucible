@@ -4253,7 +4253,9 @@ def away_call(options: argparse.Namespace, ctest_arguments: Sequence[str]) -> aw
         return [*words, "--", *ctest_arguments]
 
     given = options.only.read_bytes() if options.only is not None else b""
-    return away.Call(str(repo), str(tree), build, options.jobs, command, given, not options.no_build)
+    is_partial = options.only is not None or options.labels is not None
+    return away.Call(str(repo), str(tree), build, options.jobs, command, given, not options.no_build,
+                     is_partial=is_partial)
 
 
 def option_parser() -> argparse.ArgumentParser:
