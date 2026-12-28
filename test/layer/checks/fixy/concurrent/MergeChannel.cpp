@@ -1,0 +1,91 @@
+// The compile-time checks of fixy/concurrent/MergeChannel.h.
+
+#include <fixy/concurrent/MergeChannel.h>
+
+#include <fixy/concurrent/HandleTraits.h>
+#include <fixy/os/ThreadTasks.h>
+#include <foundation/EndProof.h>
+#include <foundation/Linear.h>
+#include <foundation/Transfer.h>
+
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+#include <utility>
+
+namespace fixy::concurrent::detail::merge_checks {
+
+struct CheckBrand final {};
+using Shape = MergeOf<std::uint64_t, LaneCells{64}, LaneCount{8}>;
+using CheckChannel = Shape::channel<CheckBrand>;
+using Producer = CheckChannel::ProducerEnd;
+using Consumer = CheckChannel::ConsumerEnd;
+
+// Each end is linear and owes a consume, the drop door does not end it, and a thread can own
+// it (the ends).  Only an end that the caller gives up closes, and it gives its proof.
+template <class End>
+concept Closes = requires(End end) {
+    { static_cast<End>(end).close() } -> std::same_as<::foundation::EndProof<std::remove_cvref_t<End>>>;
+};
+template <class End>
+inline constexpr bool ends_only_at_its_close =
+    ::foundation::linear::is_linear_v<End> && ::foundation::linear::owes_consume_at_end(^^End)
+    && !::foundation::linear::DroppableLinear<End> && ::fixy::thread::ThreadRight<End> && !Closes<End&> && Closes<End&&>
+    && !std::is_copy_constructible_v<End> && !std::is_move_assignable_v<End>;
+static_assert(ends_only_at_its_close<Producer> && ends_only_at_its_close<Consumer>);
+
+// A producer has the size that the header gives: its channel, its lane and its position.
+static_assert(sizeof(Producer) == 32 && sizeof(Consumer) == 8);
+
+// A pipeline reads the two poles of the channel, and the pop of the consumer is a merge.
+static_assert(is_producer_handle_v<Producer> && is_consumer_handle_v<Consumer> && is_merge_consumer_handle_v<Consumer>);
+static_assert(HandlesShareChannel<Producer, Consumer> && HandlesAgreeOnCapacity<Producer, Consumer>);
+
+// Only the scope mint builds a channel.  Two threads can write it, because each door of it
+// that writes takes the key of an end.
+static_assert(!std::is_default_constructible_v<CheckChannel> && !std::is_move_constructible_v<CheckChannel>);
+static_assert(::foundation::transfer::Synchronized<CheckChannel>);
+
+// The bound of a shape is the bound of the list of its producers (the count of the
+// producers).  A larger bound adds nothing to the channel.
+template <std::size_t Most>
+concept HasAShape = requires { typename MergeOf<std::uint64_t, LaneCells{64}, LaneCount{Most}>; };
+static_assert(HasAShape<1> && HasAShape<1024> && !HasAShape<1025> && !HasAShape<0>);
+static_assert(sizeof(CheckChannel)
+              == sizeof(MergeOf<std::uint64_t, LaneCells{64}, LaneCount{1024}>::channel<CheckBrand>));
+
+// The schedule of one producer beside one consumer: the last push and the end of the producer
+// come together, just before the call at place event of the walks and the reads of the
+// count.
+struct LastPush final {
+    std::uint32_t event = 0;
+    std::uint32_t calls = 0;
+    bool is_taken = false;
+
+    [[nodiscard]] constexpr bool has_come() noexcept { return calls++ >= event; }
+    [[nodiscard]] constexpr ::foundation::core::Option<std::uint64_t> walk() noexcept {
+        if (!has_come() || is_taken) return ::foundation::core::none;
+        is_taken = true;
+        return ::foundation::core::Option<std::uint64_t>::some(std::uint64_t{7});
+    }
+};
+
+// True when a row of receives gives the item one time and then the end of the stream.
+[[nodiscard]] consteval bool gets_the_last_push(std::uint32_t event) noexcept {
+    LastPush push{.event = event};
+    std::uint32_t items = 0;
+    bool has_ended = false;
+    for (std::uint32_t receive = 0; receive < 8 && !has_ended; ++receive) {
+        merge::receive_from_<std::uint64_t>([&push]() noexcept { return push.walk(); },
+                                            [&push]() noexcept { return push.has_come(); })
+            .match([&items](std::uint64_t item) noexcept { items += item == 7 ? 1 : 100; }, [](RingEmpty) noexcept {},
+                   [&has_ended](StreamEnded) noexcept { has_ended = true; });
+    }
+    return has_ended && items == 1;
+}
+// The event at place 1 comes between the walk that finds no item and the read of the count.
+static_assert(gets_the_last_push(0) && gets_the_last_push(1) && gets_the_last_push(2) && gets_the_last_push(3)
+              && gets_the_last_push(4));
+
+}  // namespace fixy::concurrent::detail::merge_checks

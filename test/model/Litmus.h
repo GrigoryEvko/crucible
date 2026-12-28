@@ -6,6 +6,8 @@
 //   is_part_run      the choice between the parts of a test
 //   is_large_run     the choice between the sizes of the gate and the large ones
 //   pick_spin_budget no spin before a sleep, or one that ends only for its cause
+//   run_owning_threads
+//                    threads whose bodies own linear values, such as the ends of a channel
 //   expect_success   a search with no failure, and its size
 //   expect_failure   a search that must fail for one reason, and the replay of it
 //   expect_orders    the orders of a source file that some programs do not need
@@ -14,10 +16,12 @@
 
 #include <fixy/Core.h>
 #include <fixy/os/Args.h>
+#include <foundation/Linear.h>
 #include <foundation/core/AtomicWord.h>
 #include <foundation/os/WaitBudget.h>
 
 #include <cstdint>
+#include <utility>
 
 namespace crucible::test::model {
 
@@ -79,6 +83,34 @@ void expect_orders(::fixy::TextView file, ::fixy::TextView questions, Body const
     if (found.view() == questions) return;
     ::fixy::report(::fixy::Sink::Err, "the orders of {} with no failure in a weaker form:\n{}", file, found.view());
     ::fixy::fatal("the orders that a test does not need are different from its text");
+}
+
+// The body of a thread that owns a linear value and moves it out.  A second call of such a
+// body would give the value two times, so the call takes the body out and gives it to the once
+// door (foundation/Linear.h).
+template <class Body>
+class OwningBody final {
+    ::fixy::Option<Body> body_;
+
+public:
+    explicit OwningBody(Body body) noexcept : body_{::fixy::Option<Body>::some(std::move(body))} {}
+    void operator()() noexcept {
+        ::foundation::linear::call_once(body_.take().expect("a thread runs its body one time"));
+    }
+    // The end after the join.
+    void expect_run() && noexcept { std::move(body_).expect_none("each thread ran its body"); }
+};
+template <class... Bodies>
+void run_owned_bodies(Run run, OwningBody<Bodies>... bodies) noexcept {
+    run.threads(bodies...);
+    (std::move(bodies).expect_run(), ...);
+}
+
+// Runs each of bodies in a thread of its own, as Run::threads does.  Each body can own linear
+// values.
+template <class... Bodies>
+void run_owning_threads(Run run, Bodies... bodies) noexcept {
+    run_owned_bodies(run, OwningBody<Bodies>{std::move(bodies)}...);
 }
 
 // The search of body fails, the reason starts with reason, and the choices give the

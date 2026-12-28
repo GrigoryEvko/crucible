@@ -1,0 +1,300 @@
+// Tests of the merge channel of fixy/concurrent/MergeChannel.h.
+//
+//   walk_the_end      The order of the steps is fixed.  The first producer ends before
+//                     the second one pushes, and the consumer still gets the item of
+//                     the second.  The second producer goes to a next holder.
+//   walk_the_batches  The batch push and the batch receive, with a full lane.
+//   walk_each_lane    One item in either of two lanes, with the cursor at either lane.
+//   lose_a_producer   A producer ends with no close, and the mint ends the process.
+//   race_the_end      Each producer is on a thread of its own and closes directly
+//                     after its last push.  The consumer receives from the start, so
+//                     its empty walks meet the last pushes and the ends.  It must get
+//                     each item, in the order of its producer, before StreamEnded.
+//                     The race runs with 2 to 64 producers and with each form of the
+//                     receive.  The tsan preset runs the same binary.
+//
+// A lane of the race holds fewer items than its producer pushes, so a producer also
+// waits for room.  The check file of the header drives the receive with a script of the
+// schedule, so a receive with no second walk is red there with no luck.
+
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <fixy/concurrent/EventCount.h>
+#include <fixy/concurrent/MergeChannel.h>
+#include <fixy/os/ThreadTasks.h>
+
+#include <foundation/Platform.h>
+#include <foundation/effects/Ctx.h>
+
+#include <cstdint>
+#include <utility>
+
+#include "slot_rig.h"
+
+namespace {
+
+namespace c = ::fixy::concurrent;
+namespace eff = ::foundation::effects;
+using ::slot_rig::WorkerCtx;
+
+using Item = std::uint64_t;
+
+constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
+constexpr eff::cap::Nondet kNondet = eff::testing::test().nondet;
+
+// The codes of an answer with no item.  No test pushes an item with such a number.
+constexpr Item kEmpty = ~Item{0};
+constexpr Item kEnded = ~Item{1};
+
+// The item of an answer, or the code of the case.
+[[nodiscard]] Item code_of(c::Received<Item> got) noexcept {
+    return std::move(got).match([](Item item) noexcept { return item; }, [](c::RingEmpty) noexcept { return kEmpty; },
+                                [](c::StreamEnded) noexcept { return kEnded; });
+}
+
+void walk_the_end() noexcept {
+    using Shape = c::MergeOf<Item, c::LaneCells{4}, c::LaneCount{8}>;
+    static_assert(Shape::producer_count::check(0).is_none() && Shape::producer_count::check(9).is_none());
+    bool const is_walked = c::mint_merge<Shape>(
+        eff::testing::test().alloc, Shape::producer_count::check(2).expect("two producers fit the shape"),
+        [](auto& channel, auto consumer, auto producers) noexcept {
+            CRUCIBLE_TEST_ASSERT(kTest, producers.size() == 2);
+            auto second = producers.take_last().expect("the list holds two producers");
+            auto first = producers.take_last().expect("the list holds two producers");
+
+            CRUCIBLE_TEST_ASSERT(kTest, code_of(consumer.try_receive(kNondet)) == kEmpty);
+            CRUCIBLE_TEST_ASSERT(kTest, first.try_push(1));
+            static_cast<void>(std::move(first).close());
+            CRUCIBLE_TEST_ASSERT(kTest, code_of(consumer.try_receive(kNondet)) == 1);
+            // The second producer did not end, so the empty ring is no end of the stream.
+            CRUCIBLE_TEST_ASSERT(kTest, code_of(consumer.try_receive(kNondet)) == kEmpty && !channel.has_ended());
+
+            for (Item item = 2; item <= 5; ++item)
+                CRUCIBLE_TEST_ASSERT(kTest, second.try_push(item));
+            CRUCIBLE_TEST_ASSERT(kTest, !second.try_push(6));
+            CRUCIBLE_TEST_ASSERT(kTest, code_of(consumer.try_receive(kNondet)) == 2);
+            // The next holder of the producer is a thread, and it goes on in the same lane.
+            ::slot_rig::run_two_sides(
+                WorkerCtx{eff::testing::bg()},
+                [holder = std::move(second)](auto const&) mutable noexcept {
+                    CRUCIBLE_TEST_ASSERT(kTest, holder.try_push(6));
+                    static_cast<void>(std::move(holder).close());
+                },
+                []() noexcept {});
+            CRUCIBLE_TEST_ASSERT(kTest, channel.has_ended());
+            for (Item item = 3; item <= 6; ++item)
+                CRUCIBLE_TEST_ASSERT(kTest, code_of(consumer.try_receive(kNondet)) == item);
+            CRUCIBLE_TEST_ASSERT(kTest, code_of(consumer.try_receive(kNondet)) == kEnded);
+            CRUCIBLE_TEST_ASSERT(kTest, code_of(consumer.try_receive(kNondet)) == kEnded);
+            static_cast<void>(std::move(consumer).close());
+            std::move(producers).expect_empty("the list held two producers");
+            return true;
+        });
+    CRUCIBLE_TEST_ASSERT(kTest, is_walked);
+}
+
+void walk_the_batches() noexcept {
+    using Shape = c::MergeOf<Item, c::LaneCells{16}, c::LaneCount{1}>;
+    static_cast<void>(c::mint_merge<Shape>(
+        eff::testing::test().alloc, Shape::producer_count::check(1).expect("one producer fits the shape"),
+        [](auto&, auto consumer, auto producers) noexcept {
+            auto producer = producers.take_last().expect("the list holds one producer");
+            ::fixy::FixedArray<Item, 20> items{};
+            for (::fixy::Index<20> const index : items.indices())
+                items.set(index, index.raw() + 1);
+            ::fixy::View<Item const> rest{items.view()};
+            CRUCIBLE_TEST_ASSERT(kTest, producer.try_push_batch(rest) == 16 && rest.size() == 4);
+            CRUCIBLE_TEST_ASSERT(kTest, producer.try_push_batch(rest) == 0 && rest.size() == 4);
+
+            Item next = 1;
+            bool is_in_order = true;
+            auto const take = [&next, &is_in_order](::fixy::View<Item const> run) noexcept {
+                for (Item const item : run) {
+                    is_in_order = is_in_order && item == next;
+                    ++next;
+                }
+            };
+            // The code of a batch is its count, or the case.
+            while (code_of(consumer.try_receive_batch(kNondet, take)) != kEmpty) {}
+            CRUCIBLE_TEST_ASSERT(kTest, next == 17 && is_in_order);
+            CRUCIBLE_TEST_ASSERT(kTest, producer.try_push_batch(rest) == 4 && rest.size() == 0);
+            static_cast<void>(std::move(producer).close());
+            while (code_of(consumer.try_receive_batch(kNondet, take)) != kEnded) {}
+            CRUCIBLE_TEST_ASSERT(kTest, next == 21 && is_in_order);
+            static_cast<void>(std::move(consumer).close());
+            std::move(producers).expect_empty("the list held one producer");
+        }));
+}
+
+// The one item of the channel is in the lane of one of two producers, and the cursor of the
+// consumer is at either lane.  The next receive must find the item in one call, so each walk
+// reads each lane.
+void walk_each_lane() noexcept {
+    using Shape = c::MergeOf<Item, c::LaneCells{4}, c::LaneCount{2}>;
+    bool const is_walked = c::mint_merge<Shape>(
+        eff::testing::test().alloc, Shape::producer_count::check(2).expect("two producers fit the shape"),
+        [](auto&, auto consumer, auto producers) noexcept {
+            auto second = producers.take_last().expect("the list holds two producers");
+            auto first = producers.take_last().expect("the list holds two producers");
+            auto const nothing = [](::fixy::View<Item const>) noexcept {};
+            // An empty walk of two lanes leaves the cursor where it was, and an item leaves
+            // it at the lane of the item.  So the eight turns meet each pair of the two lanes.
+            for (Item const is_first : ::fixy::FixedArray<Item, 8>{1U, 1U, 0U, 0U, 1U, 0U, 1U, 0U}) {
+                CRUCIBLE_TEST_ASSERT(kTest, is_first != 0 ? first.try_push(7) : second.try_push(7));
+                CRUCIBLE_TEST_ASSERT(kTest, code_of(consumer.try_receive_batch(kNondet, nothing)) == 1);
+                CRUCIBLE_TEST_ASSERT(kTest, code_of(consumer.try_receive_batch(kNondet, nothing)) == kEmpty);
+                CRUCIBLE_TEST_ASSERT(kTest, is_first != 0 ? first.try_push(8) : second.try_push(8));
+                CRUCIBLE_TEST_ASSERT(kTest, code_of(consumer.try_receive(kNondet)) == 8);
+            }
+            static_cast<void>(std::move(first).close());
+            static_cast<void>(std::move(second).close());
+            static_cast<void>(std::move(consumer).close());
+            std::move(producers).expect_empty("the list held two producers");
+            return true;
+        });
+    CRUCIBLE_TEST_ASSERT(kTest, is_walked);
+}
+
+// A holder whose member returns early, so its producer ends with no close and no rule sees
+// it (the ends of fixy/concurrent/MergeChannel.h).
+template <class End>
+struct ForgetfulHolder final {
+    End end;
+
+    void finish(bool is_early) && noexcept {
+        if (is_early) return;
+        static_cast<void>(std::move(end).close());
+    }
+};
+
+// The body returns while the count still holds the lost producer, so the mint ends the
+// process.
+void lose_a_producer() noexcept {
+    using Shape = c::MergeOf<Item, c::LaneCells{4}, c::LaneCount{1}>;
+    static_cast<void>(c::mint_merge<Shape>(
+        eff::testing::test().alloc, Shape::producer_count::check(1).expect("one producer fits the shape"),
+        [](auto&, auto consumer, auto producers) noexcept {
+            ForgetfulHolder holder{producers.take_last().expect("the list holds one producer")};
+            std::move(holder).finish(true);
+            static_cast<void>(std::move(consumer).close());
+            std::move(producers).expect_empty("the list held one producer");
+        }));
+}
+
+// The form of the receive of a race.
+enum class Receive : std::uint8_t {
+    single,
+    batch,
+    waiting,
+};
+
+constexpr std::size_t kMostProducers = 64;
+constexpr std::uint32_t kItemsEach = 3;
+using RaceShape = c::MergeOf<Item, c::LaneCells{2}, c::LaneCount{kMostProducers}>;
+
+// What the consumer of a race got: the count of the items, and whether each one came at
+// the next place of its producer.
+class Arrivals {
+    ::fixy::FixedArray<std::uint32_t, kMostProducers> next_{};
+    std::uint64_t count_ = 0;
+    bool is_in_order_ = true;
+
+public:
+    // An item holds its producer in the high word and its place in the low word.
+    void take(Item item) noexcept {
+        ::fixy::Index<kMostProducers> const producer =
+            ::fixy::Index<kMostProducers>::check(item >> 32).expect("an item names its producer");
+        is_in_order_ = is_in_order_ && next_.at(producer) == (item & 0xFFFFFFFFU);
+        next_.set(producer, next_.at(producer) + 1);
+        ++count_;
+    }
+    [[nodiscard]] bool has_each_item_of(std::uint32_t producers) const noexcept {
+        return is_in_order_ && count_ == std::uint64_t{producers} * kItemsEach;
+    }
+};
+
+// Receives until the stream ended.
+template <Receive How, class Consumer>
+[[nodiscard]] Arrivals receive_the_stream(WorkerCtx const& ctx, Consumer& consumer, c::EventCount& events) noexcept {
+    Arrivals got{};
+    bool has_ended = false;
+    auto const end = [&has_ended](c::StreamEnded) noexcept { has_ended = true; };
+    auto const wait = [](c::RingEmpty) noexcept { CRUCIBLE_SPIN_PAUSE; };
+    while (!has_ended) {
+        if constexpr (How == Receive::single) {
+            consumer.try_receive(kNondet).match([&got](Item item) noexcept { got.take(item); }, wait, end);
+        } else if constexpr (How == Receive::batch) {
+            auto const take = [&got](::fixy::View<Item const> run) noexcept {
+                for (Item const item : run)
+                    got.take(item);
+            };
+            consumer.try_receive_batch(kNondet, take).match([](std::size_t /*count*/) noexcept {}, wait, end);
+        } else {
+            consumer.template receive_waiting<::slot_rig::ParkAtOnce>(ctx, events, kNondet)
+                .match([&got](Item item) noexcept { got.take(item); }, end);
+        }
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, code_of(consumer.try_receive(kNondet)) == kEnded);
+    return got;
+}
+
+template <Receive How>
+void race_the_end(std::uint32_t producer_count) noexcept {
+    WorkerCtx const ctx{eff::testing::bg()};
+    c::EventCount events{};
+    Arrivals const got = c::mint_merge<RaceShape>(
+        eff::testing::test().alloc,
+        RaceShape::producer_count::check(producer_count).expect("the race has 1 to 64 producers"),
+        [&ctx, &events](auto&, auto consumer, auto producers) noexcept {
+            auto const push_and_end = [&events](::fixy::thread::BesideIndex index, auto producer,
+                                                auto const& own_ctx) noexcept {
+                for (std::uint32_t place = 0; place < kItemsEach; ++place) {
+                    while (!producer.try_push(Item{index.raw()} << 32 | place))
+                        CRUCIBLE_SPIN_PAUSE;
+                    if constexpr (How == Receive::waiting) events.notify_all(own_ctx);
+                }
+                auto proof = std::move(producer).close();
+                if constexpr (How == Receive::waiting) events.notify_all(own_ctx);
+                return proof;
+            };
+            auto receive = [&ctx, &events, own = std::move(consumer)]() mutable noexcept {
+                Arrivals const arrivals = receive_the_stream<How>(ctx, own, events);
+                static_cast<void>(std::move(own).close());
+                return arrivals;
+            };
+            return ::fixy::thread::run_beside_rights(ctx, ::fixy::thread::ThreadOptions{}, std::move(producers),
+                                                     push_and_end, std::move(receive))
+                .match([](Arrivals arrivals) noexcept { return arrivals; },
+                       [](auto /*refusal*/) noexcept -> Arrivals { ::fixy::fatal("the door starts each producer"); });
+        });
+    CRUCIBLE_TEST_ASSERT(kTest, got.has_each_item_of(producer_count));
+}
+
+template <Receive How>
+void race_each_count() noexcept {
+    struct Run {
+        std::uint32_t producers = 0;
+        std::uint32_t rounds = 0;
+    };
+    for (Run const run : ::fixy::FixedArray<Run, 5>{Run{1, 50}, Run{2, 200}, Run{3, 100}, Run{16, 20}, Run{64, 5}}) {
+        for (std::uint32_t round = 0; round < run.rounds; ++round)
+            race_the_end<How>(run.producers);
+    }
+}
+
+}  // namespace
+
+int main() {
+    // The child starts while the test has one thread.
+    ::fixy::check::expect_dies(kTest, lose_a_producer, ::fixy::TextView{"fatal invariant failed: channel.has_ended()"});
+    walk_the_end();
+    walk_the_batches();
+    walk_each_lane();
+    ::fixy::check::pass(kTest, "  the walk gets each item before the end of the stream\n");
+    race_each_count<Receive::single>();
+    race_each_count<Receive::batch>();
+    race_each_count<Receive::waiting>();
+    ::fixy::check::pass(kTest, "  each race gets the last push of each producer before the end of the stream\n");
+    return 0;
+}

@@ -45,6 +45,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/concurrent/ChaseLevDeque.h>
+#include <fixy/concurrent/MergeChannel.h>
 #include <fixy/concurrent/MergeRing.h>
 #include <fixy/concurrent/PermissionedBoxChannel.h>
 #include <fixy/concurrent/PermissionedChannel.h>
@@ -301,6 +302,68 @@ void spsc_producer_moved_by_failed_try() {
                  });
 }
 
+// The attacks on a spent end of mint_merge.  A producer that moved or closed holds an
+// emptied lane writer, and a closed end holds no channel.
+enum class SpentMergeEnd : std::uint8_t {
+    push_after_a_move,
+    batch_after_a_move,
+    push_after_the_close,
+    second_close,
+    receive_after_the_close,
+};
+
+// A holder of an end of mint_merge that uses the end after it is spent.  No rule reads the
+// member of a holder, so the end is its own guard.
+template <class End>
+struct SpentHolder final {
+    End end;
+
+    template <SpentMergeEnd Attack>
+    void use_the_spent_end() && noexcept {
+        if constexpr (Attack == SpentMergeEnd::push_after_a_move || Attack == SpentMergeEnd::batch_after_a_move) {
+            End taken{std::move(end)};
+            if constexpr (Attack == SpentMergeEnd::push_after_a_move) {
+                static_cast<void>(opaque_ref(end).try_push(1));
+            } else {
+                ::fixy::FixedArray<int, 2> const items{1, 2};
+                ::fixy::View<int const> rest{items.view()};
+                static_cast<void>(opaque_ref(end).try_push_batch(rest));
+            }
+            static_cast<void>(std::move(taken).close());
+        } else {
+            static_cast<void>(std::move(end).close());
+            if constexpr (Attack == SpentMergeEnd::push_after_the_close) {
+                static_cast<void>(opaque_ref(end).try_push(1));
+            } else if constexpr (Attack == SpentMergeEnd::second_close) {
+                static_cast<void>(std::move(opaque_ref(end)).close());
+            } else {
+                static_cast<void>(opaque_ref(end).try_receive(::foundation::effects::testing::test().nondet));
+            }
+        }
+    }
+};
+
+template <SpentMergeEnd Attack>
+void use_a_spent_merge_end() {
+    using Shape = c::MergeOf<int, c::LaneCells{4}, c::LaneCount{2}>;
+    auto attack = [](auto&, auto consumer, auto producers) noexcept {
+        auto other = producers.take_last().expect("the channel has two producers");
+        SpentHolder producer{producers.take_last().expect("the channel has two producers")};
+        SpentHolder receiver{std::move(consumer)};
+        if constexpr (Attack == SpentMergeEnd::receive_after_the_close) {
+            std::move(receiver).template use_the_spent_end<Attack>();
+            static_cast<void>(std::move(producer.end).close());
+        } else {
+            std::move(producer).template use_the_spent_end<Attack>();
+            static_cast<void>(std::move(receiver.end).close());
+        }
+        static_cast<void>(std::move(other).close());
+        std::move(producers).expect_empty("the channel has two producers");
+    };
+    static_cast<void>(c::mint_merge<Shape>(::foundation::effects::testing::test().alloc,
+                                           Shape::producer_count::constant<2>(), attack));
+}
+
 // The MPSC producer is not linear, and the kind moved-use refuses each shape on
 // it too.  At run time the binding is its one guard.
 template <typename Shape>
@@ -474,6 +537,11 @@ void moved_from_handles_end_the_process(::fixy::TestRunnerCtx const& test) {
     constexpr ::fixy::TextView kGivenAway{"a push went through a lane writer that a move or its end emptied"};
     ::fixy::check::expect_dies(test, lane_writer_after_move, kGivenAway);
     ::fixy::check::expect_dies(test, lane_writer_batch_after_end, kGivenAway);
+    ::fixy::check::expect_dies(test, use_a_spent_merge_end<SpentMergeEnd::push_after_a_move>, kGivenAway);
+    ::fixy::check::expect_dies(test, use_a_spent_merge_end<SpentMergeEnd::batch_after_a_move>, kGivenAway);
+    ::fixy::check::expect_dies(test, use_a_spent_merge_end<SpentMergeEnd::push_after_the_close>, kGivenAway);
+    ::fixy::check::expect_dies(test, use_a_spent_merge_end<SpentMergeEnd::second_close>, kNoChannel);
+    ::fixy::check::expect_dies(test, use_a_spent_merge_end<SpentMergeEnd::receive_after_the_close>, kNoChannel);
     ::fixy::check::pass(test, "  each use of a moved-from handle or binding ends the process\n");
 }
 
@@ -627,6 +695,6 @@ int main() {
     CRUCIBLE_TEST_ASSERT(test, moved_into_handles_work() == 0 && "a moved-into handle lost its channel");
     CRUCIBLE_TEST_ASSERT(test, moved_into_owner_end_works() == 0 && "a moved-into OwnerEnd lost its deque");
     CRUCIBLE_TEST_ASSERT(test, handle_moved_into_a_thread() == 0 && "a handle moved into a thread lost items");
-    ::fixy::check::pass(test, "test_channel_moved_from: 23 attacks refused\n");
+    ::fixy::check::pass(test, "test_channel_moved_from: 28 attacks refused\n");
     return 0;
 }

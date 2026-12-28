@@ -107,6 +107,7 @@ fixy/concurrent/Barrier.cpp | unmeasured | ::foundation::transfer::door_probe_co
 fixy/concurrent/CountLatch.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/HugePageBroker.cpp | 0.8 | ::foundation::effects::cap, ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/LaneRing.cpp | 2.3 | ::foundation::transfer::door_probe_contexts, unknown
+fixy/concurrent/MergeChannel.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/MergeRing.cpp | 3.0 | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/ParkedChannel.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/concurrent/PayloadRow.cpp | 1.9 | ::foundation::effects::cap

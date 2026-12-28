@@ -7,8 +7,8 @@
 //   open_past_the_last_lane An open with no lane left ends the process, so no lane gets a
 //                           second writer.
 //
-// test_merge_ring tests the walk of the ring, and test_channel_moved_from pushes through a
-// writer that a move or its end emptied.
+// test_merge_ring tests the walk of the ring, test_channel_moved_from pushes through a writer
+// that a move or its end emptied, and test_merge_channel runs this form with threads.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>

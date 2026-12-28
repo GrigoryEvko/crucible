@@ -237,3 +237,16 @@ CRUCIBLE_MODEL_REFUSED(int, atexit, "atexit", (void (*hook)()), (hook))
 CRUCIBLE_MODEL_REFUSED(int, at_quick_exit, "at_quick_exit", (void (*hook)()), (hook))
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+// The release of a block of the heap asks the allocator of the sanitizer for the owner and the
+// size of the block (src/foundation/os/Heap.cpp).  The runtime of the checker has no such
+// allocator.  A block with no owner leaves out only the compare of the two sizes.  The hooks
+// take the address as a number, which goes in the same register.
+extern "C" {
+int __sanitizer_get_ownership(std::uintptr_t storage) noexcept;
+std::size_t __sanitizer_get_allocated_size(std::uintptr_t storage) noexcept;
+[[gnu::visibility("default")]] int __sanitizer_get_ownership(std::uintptr_t /*storage*/) noexcept { return 0; }
+[[gnu::visibility("default")]] std::size_t __sanitizer_get_allocated_size(std::uintptr_t /*storage*/) noexcept {
+    return 0;
+}
+}

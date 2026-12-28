@@ -40,6 +40,7 @@
 #include <fixy/concurrent/EventCount.h>
 #include <fixy/concurrent/HandleTraits.h>
 #include <fixy/concurrent/LaneRing.h>
+#include <fixy/concurrent/MergeChannel.h>
 #include <fixy/concurrent/MergeRing.h>
 #include <fixy/concurrent/ParkedChannel.h>
 #include <fixy/concurrent/MpmcRing.h>
@@ -810,6 +811,8 @@ using SwmrWitness =
 // a handle on the scope brand of its call, and no code names that brand, so
 // the witnesses name a brand of their own.
 struct FrameScopeBrand {};
+using MergeWitness = ::fixy::concurrent::MergeChannel<int, ::fixy::concurrent::LaneCells{8},
+                                                      ::fixy::concurrent::LaneCount{2}, FrameScopeBrand>;
 using SpscProducerHandleWitness = ::fixy::concurrent::ProducerHandle<SpscWitness, FrameScopeBrand>;
 using SpscConsumerHandleWitness = ::fixy::concurrent::ConsumerHandle<SpscWitness, FrameScopeBrand>;
 using SwmrWriterHandleWitness = ::fixy::channels::swmr_session::WriterHandle<SwmrWitness, FrameScopeBrand>;
@@ -951,6 +954,9 @@ inline constexpr CarrierWitness kCarriers[] = {
     {^^::fixy::concurrent::LaneRing, ^^::fixy::concurrent::LaneRing<int, 8, ::fixy::concurrent::LaneCount{2}, void>},
     {^^::fixy::concurrent::MergeRing,
      ^^::fixy::concurrent::MergeRing<int, ::fixy::concurrent::LaneCells{8}, ::fixy::concurrent::LaneCount{2}, void>},
+    {^^::fixy::concurrent::MergeChannel, ^^MergeWitness},
+    {^^::fixy::concurrent::MergeProducer, ^^MergeWitness::ProducerEnd},
+    {^^::fixy::concurrent::MergeConsumer, ^^MergeWitness::ConsumerEnd},
     {^^::fixy::concurrent::PermissionedChannel, ^^SpscWitness},
     {^^::fixy::concurrent::CarrierChannel, ^^SpscBoxWitness},
     {^^::fixy::concurrent::ProducerHandle, ^^SpscProducerHandleWitness},
@@ -2908,6 +2914,9 @@ inline constexpr StatedZero kZeros[] = {
      "a barrier of phases: an owner that its parties hold in place, never a value in a kernel signature"},
     {^^::fixy::concurrent::BarrierSlotTag, "the tag of the slot of a barrier, a latch or a phaser: it holds no value"},
     {^^::fixy::concurrent::MintedLaneTag, "the tag of the index of a lane of a lane block: it holds no value"},
+    {^^::fixy::concurrent::MergeOf, "the shape of a merge channel, a list of arguments of its mint: it is no value"},
+    {^^::fixy::concurrent::RingEmpty, "the answer of a receive that found no item: an empty class with no claim"},
+    {^^::fixy::concurrent::StreamEnded, "the answer of a receive after the last item: an empty class with no claim"},
     {^^::fixy::concurrent::WorkerPlan,
      "the places, the CPUs and the steal order of the workers of a pool, which the pool reads, never a value in "
      "a kernel signature"},

@@ -29,6 +29,10 @@
 //             sixth parameter, the bound of the live producer handles, and
 //             Capacity is the capacity of each lane.  A push is the push of
 //             one SPSC ring, so no two producers write one line.
+//             A producer that opens after the last one ended can lose its items.
+//             So a merge of values takes mint_merge of fixy/concurrent/
+//             MergeChannel.h.  This form stands only for the Box channel and the
+//             parked channel, which hold it inside.
 //     lanes   Producer shares that a pool lends, each with one lane of the
 //             ring of lanes of fixy/concurrent/LaneRing.h, and one linear
 //             consumer token.  The consumer reads the lanes in one fixed

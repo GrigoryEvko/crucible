@@ -43,6 +43,7 @@
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/OneOf.h>
 
 #include <cstdint>
 
@@ -55,6 +56,19 @@ enum class NoItem : std::uint8_t {
     // The last producer handle ended, and the ring is empty.
     Closed = 1,
 };
+
+// The two answers of a receive with no item, as types of their own (Received).  The
+// ring is empty, and a producer can still push.
+struct RingEmpty final {};
+// Each producer ended, and each item of the stream left the ring.
+struct StreamEnded final {};
+
+// The answer of a receive with one arm for each case: match takes the item, the
+// empty ring and the end of the stream.  A merge channel gives it
+// (fixy/concurrent/MergeChannel.h).  Each form of fixy/concurrent/
+// PermissionedChannel.h gives a Result with a NoItem in its place.
+template <class T>
+using Received = ::foundation::core::OneOf<T, RingEmpty, StreamEnded>;
 
 // The live producer handles of one channel, and the end of its stream (the
 // word of the roster).  Each producer handle of the channel writes it, and

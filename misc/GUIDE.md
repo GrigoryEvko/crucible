@@ -83,6 +83,7 @@ These classes have the annotation:
 - The loan `ReadLoan`, the parked token `LentPermission` and the receipt `Disjoint`
 - The session markers that hold a token or a loan
 - The right of one slot to arrive: the `LatchArrival` of a `CountLatch`, the `BarrierSeat` of a `TreeBarrier` and a `CentralBarrier`, and the `PartySeat` of a `Phaser`
+- The ends of a merge channel: the `MergeProducer` of each lane and the one `MergeConsumer`
 - Each handle or owner that holds a token.
 
 The move constructor and the destructor of a token are trivial, so the ABI passes a token in a register. The move assignment is user-provided, so `std::bit_cast` cannot make a token from bytes. A token is an implicit-lifetime type, and the annotation `foundation::lifetime::no_start_over_bytes` refuses the checked lifetime start. A handle or an owner that holds a token gives the token back through its door `release()`. The `Option` and the `Result` of `include/foundation/core/Choice.h` give a linear payload or a linear error only through a consumer that takes them as an rvalue.

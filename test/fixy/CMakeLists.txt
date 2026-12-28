@@ -5846,6 +5846,11 @@ set_tests_properties(test_merge_ring PROPERTIES PROCESSORS 64)
 # The same ring with the count of its lanes from the constructor.
 fixy_test(test_merge_lane_block)
 
+# The merge channel, whose producers each close directly after their last push.  Its
+# largest race has 64 producers beside the consumer.
+fixy_test(test_merge_channel)
+set_tests_properties(test_merge_channel PROPERTIES PROCESSORS 65)
+
 # The parked merge channel with 64 producers of 10^6 items each, and the
 # consumer, in four races of a quarter of the items.  Only the tsan preset
 # builds it: there, a missing order of a lane, a claim, a wake or the roster is
@@ -7374,6 +7379,26 @@ fixy_neg_compile_test(neg_phaser_thread_gives_the_proof_of_its_child
 fixy_neg_compile_test(neg_phaser_thread_gives_the_proof_of_a_grandchild
   "use of deleted function .void fixy::thread::run_beside_rights\\("
   "the body gives back no proof that its right ended at its consumer, so a thread can end with no arrival")
+# The mint of a merge channel, on the same scope.  No door opens a producer after the end of
+# the stream, no thread and no code loses a producer, and a receive has an arm for the end.
+fixy_neg_compile_test(neg_mint_merge_body_stores_the_channel
+  "use of deleted function .void fixy::concurrent::mint_merge\\("
+  "no capture of it can store a borrow outside the call")
+fixy_neg_compile_test(neg_mint_merge_result_holds_the_producers
+  "use of deleted function .void fixy::concurrent::mint_merge\\("
+  "Its result holds no right and no borrow, because the object ends with the call")
+fixy_neg_compile_test(neg_merge_late_producer
+  "no matching function for call to .with_producer\\(fixy::concurrent::MergeChannel<int, "
+  "neg_merge_late_producer\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_merge_thread_loses_its_producer
+  "use of deleted function .void fixy::thread::run_beside_rights\\("
+  "the body gives back no proof that its right ended at its consumer, so a thread can end with no arrival")
+fixy_neg_compile_test(neg_merge_producer_discarded
+  "the code discards a temporary linear sum, so its payload can drop: .*temporary .foundation::core::Option<fixy::concurrent::MergeProducer<fixy::concurrent::MergeChannel<int, .*>"
+  "neg_merge_producer_discarded\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_merge_receive_with_no_arm_for_the_end
+  "no matching function for call to .foundation::core::OneOf<int, fixy::concurrent::RingEmpty, fixy::concurrent::StreamEnded>::match\\("
+  "neg_merge_receive_with_no_arm_for_the_end\\.cpp:[0-9]+:[0-9]+: error")
 
 # ── The marked link and the wait door of one posted link ──────────────
 #

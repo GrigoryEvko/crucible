@@ -527,6 +527,11 @@
       "constructor": "(?<!~)\\bLatchArrival\\("
     },
     {
+      "name": "neg_witness_concurrent_mergechannel_direct_construction",
+      "reason": "no matching function for call",
+      "constructor": "(?<!~)\\bMergeChannel\\("
+    },
+    {
       "name": "neg_witness_concurrent_mergering_consumerproof_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bConsumerProof\\("
@@ -3437,6 +3442,10 @@
     {
       "type": "fixy::concurrent::Phaser<fixy::concurrent::Spin, 4, forge::brand>::PartySeat<fixy::concurrent::PartyJoin::first>",
       "header": "fixy/concurrent/Phaser.h"
+    },
+    {
+      "type": "fixy::concurrent::MergeChannel<int, fixy::concurrent::LaneCells{8}, fixy::concurrent::LaneCount{2}, forge::brand>",
+      "header": "fixy/concurrent/MergeChannel.h"
     },
     {
       "type": "fixy::concurrent::StageCpuClaim<1>",

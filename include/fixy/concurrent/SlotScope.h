@@ -1,8 +1,8 @@
 #pragma once
 
 // The scope of an object that gives one right for each of its slots.
-// mint_count_latch, mint_tree_barrier, mint_central_barrier and mint_phaser
-// share it.
+// mint_count_latch, mint_tree_barrier, mint_central_barrier, mint_phaser and
+// mint_merge share it.
 //
 // Scope
 //   A mint builds its object in its frame, and it gives the body the object
@@ -19,6 +19,8 @@
 //   each slot that its type admits.  So max_slots bounds the slots of each object.
 //   With 1024 slots, a tree barrier has 217 KB, a phaser 205 KB and a count latch
 //   74 KB.  The build refuses a frame of more than 512 KiB (-Wstack-usage).
+//   A merge channel holds its lanes on the heap, so there max_slots bounds only the
+//   list of its producers.
 //
 // End of a right
 //   A right is linear and owes a consume (foundation/Linear.h).  Its one
@@ -33,8 +35,8 @@
 //
 // Object of a scope
 //   The object states the list of its rights as Rights.  An object with more than
-//   one role, such as a producer and a consumer, states a Record with the rights of
-//   each role, and the body gets each part as an argument of its own.  The object has
+//   one role, such as a merge channel, states a Record with the rights of each
+//   role, and the body gets each part as an argument of its own.  The object has
 //   two public doors that take the ScopeKey: the constructor, with the shape of the
 //   object, and rights_of_each_slot, which the scope calls one time.  Only the scope
 //   makes a key.  So the two doors need no friend, and the door check of
@@ -99,7 +101,7 @@ private:
     std::uint32_t groups_ = 0;
 };
 
-// The one builder of an object of a scope: the four mints call it.
+// The one builder of an object of a scope: the five mints call it.
 class ScopeDoor;
 
 // The key of the two doors of an object that only the scope calls.
