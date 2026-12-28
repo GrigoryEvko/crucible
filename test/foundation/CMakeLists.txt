@@ -9096,6 +9096,14 @@ foundation_neg_compile_test(neg_core_scan_plan_combine_keeps_an_operand
 foundation_neg_compile_test(neg_core_walk_chain_step_keeps_a_link
   "use of deleted function .void foundation::core::walk_chain\\(Option<T>, Step\\)"
   "a body of a frame door stores no borrow outside the frame")
+# A combine whose call is not const can change its next call, and a tree and a scan
+# state no sequence of the calls.
+foundation_neg_compile_test(neg_core_reduce_combine_counts_its_calls
+  "use of deleted function .void foundation::core::reduce_by_tree\\(View<T, Extent>, Combine\\)"
+  "the call of the combine is not const, so a call can change the next one")
+foundation_neg_compile_test(neg_core_scan_combine_draws_a_number
+  "use of deleted function .void foundation::core::scan_inclusive\\(View<const T>, ViewMut<T, Brand, Extent>, Combine\\)"
+  "the call of the combine is not const, so a call can change the next one")
 # A door that lends a part of a sum, find_if and the strided walk refuse a body
 # that can store a borrow of what they lend outside the door, and the store
 # twin of each door gives the reason (LentArmStoresNoBorrow of

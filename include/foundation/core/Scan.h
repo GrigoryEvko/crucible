@@ -178,7 +178,7 @@ template <class T, class Combine, ScanKind Kind>
 struct ScanRun {
     T const* in = nullptr;
     T* out = nullptr;
-    Combine* combine = nullptr;
+    Combine const* combine = nullptr;
     T const* empty = nullptr;
 };
 
@@ -191,7 +191,7 @@ struct ScanRun {
 template <class T, class Combine, ScanKind Kind>
 [[nodiscard]] constexpr T scan_node_(ScanRun<T, Combine, Kind> const& run, std::size_t position, std::size_t count,
                                      T const* carry, bool is_sum_needed) noexcept {
-    Combine& combine = *run.combine;
+    Combine const& combine = *run.combine;
     if (count == 1) {
         T const value = run.in[position];
         if constexpr (Kind == ScanKind::Inclusive) {
@@ -227,7 +227,7 @@ template <class T, class Combine, ScanKind Kind>
 // The scan of a run with the carry of its first element, or none.
 template <ScanKind Kind, class T, class Combine>
 constexpr void scan_run_(T const* in, T* out, std::size_t count, T const* carry, T const* empty,
-                         Combine& combine) noexcept {
+                         Combine const& combine) noexcept {
     if (count == 0) return;
     ScanRun<T, Combine, Kind> const run{in, out, &combine, empty};
     static_cast<void>(scan_node_(run, 0, count, carry, false));
@@ -273,9 +273,10 @@ template <class T, class Brand, std::size_t Extent, class Combine>
 }
 
 // A combine that holds a linear value by value binds to the first overload,
-// and a combine that stores a borrow outside the door to the second, and so
-// to the same twins of each other scan, so each refusal gives its reason
-// (LinearTreeCombine and StoringTreeCombine of foundation/core/Reduce.h).
+// a combine that stores a borrow outside the door to the second, and a combine
+// with only a call that is not const to the third.  Each other scan has the
+// same twins, so each refusal gives its reason (LinearTreeCombine,
+// StoringTreeCombine and WritingTreeCombine of foundation/core/Reduce.h).
 template <class T, class Brand, std::size_t Extent, class Combine>
     requires LinearTreeCombine<Combine, T>
 void scan_inclusive(View<T const> in, ViewMut<T, Brand, Extent> out,
@@ -284,6 +285,10 @@ template <class T, class Brand, std::size_t Extent, class Combine>
     requires StoringTreeCombine<Combine, T>
 void scan_inclusive(View<T const> in, ViewMut<T, Brand, Extent> out,
                     Combine combine) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+template <class T, class Brand, std::size_t Extent, class Combine>
+    requires WritingTreeCombine<Combine, T>
+void scan_inclusive(View<T const> in, ViewMut<T, Brand, Extent> out,
+                    Combine combine) = delete(CRUCIBLE_WRITING_COMBINE_REFUSAL);
 
 // The exclusive scan of in into out, by the order: out[0] is empty, and
 // out[k] combines in[0] to in[k - 1].  The runs obey the rules of
@@ -309,6 +314,10 @@ template <class T, class Brand, std::size_t Extent, class Combine>
     requires StoringTreeCombine<Combine, T>
 void scan_exclusive(View<T const> in, ViewMut<T, Brand, Extent> out, T const& empty,
                     Combine combine) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+template <class T, class Brand, std::size_t Extent, class Combine>
+    requires WritingTreeCombine<Combine, T>
+void scan_exclusive(View<T const> in, ViewMut<T, Brand, Extent> out, T const& empty,
+                    Combine combine) = delete(CRUCIBLE_WRITING_COMBINE_REFUSAL);
 
 // ── The sum scans with SIMD lanes ───────────────────────────────────────
 
@@ -538,7 +547,7 @@ constexpr void scan_each_grain_of_(GrainRange<GrainInputs::RunAndCarries, Grain,
 
 template <ScanKind Kind, std::size_t Grain, class T, class Out, class Combine>
 constexpr void scan_grains_(GrainRange<GrainInputs::RunAndCarries, Grain, T, Out> range, T const* empty,
-                            Combine& combine) noexcept {
+                            Combine const& combine) noexcept {
     scan_each_grain_of_(
         static_cast<GrainRange<GrainInputs::RunAndCarries, Grain, T, Out>&&>(range),
         [empty, &combine](T const* first, T* part, std::size_t size, T const* carry) constexpr noexcept {
@@ -577,6 +586,10 @@ template <std::size_t Grain, class T, class Out, class Combine>
     requires StoringTreeCombine<Combine, T>
 void scan_inclusive_grains(GrainRange<GrainInputs::RunAndCarries, Grain, T, Out> range,
                            Combine combine) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+template <std::size_t Grain, class T, class Out, class Combine>
+    requires WritingTreeCombine<Combine, T>
+void scan_inclusive_grains(GrainRange<GrainInputs::RunAndCarries, Grain, T, Out> range,
+                           Combine combine) = delete(CRUCIBLE_WRITING_COMBINE_REFUSAL);
 
 // The exclusive scan of the grains of a scan range, with the outputs and the
 // carries of scan_inclusive_grains.  out[0] of the run is empty.
@@ -597,6 +610,10 @@ template <std::size_t Grain, class T, class Out, class Combine>
     requires StoringTreeCombine<Combine, T>
 void scan_exclusive_grains(GrainRange<GrainInputs::RunAndCarries, Grain, T, Out> range, T const& empty,
                            Combine combine) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+template <std::size_t Grain, class T, class Out, class Combine>
+    requires WritingTreeCombine<Combine, T>
+void scan_exclusive_grains(GrainRange<GrainInputs::RunAndCarries, Grain, T, Out> range, T const& empty,
+                           Combine combine) = delete(CRUCIBLE_WRITING_COMBINE_REFUSAL);
 
 inline namespace CRUCIBLE_SIMD_TARGET {
 
@@ -763,7 +780,7 @@ evaluate_scan_plan(View<TreeStep const> steps, View<PlanNode const> outputs, Vie
         if (left >= count + index || right >= count + index) return err(PlanError::NodeNotReady);
         T const& left_value = left < count ? leaf[left] : value[left - count];
         T const& right_value = right < count ? leaf[right] : value[right - count];
-        value[index] = ::foundation::linear::call_lent(combine, left_value, right_value);
+        value[index] = ::foundation::linear::call_lent(std::as_const(combine), left_value, right_value);
     }
     for (std::size_t position = 0; position < count; ++position) {
         if (output[position] == empty_plan_node) {
@@ -787,5 +804,10 @@ template <class T, class ScratchBrand, std::size_t ScratchExtent, class OutBrand
 void evaluate_scan_plan(View<TreeStep const> steps, View<PlanNode const> outputs, View<T const> leaves,
                         ViewMut<T, ScratchBrand, ScratchExtent> scratch, ViewMut<T, OutBrand, OutExtent> out,
                         T const& empty, Combine combine) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+template <class T, class ScratchBrand, std::size_t ScratchExtent, class OutBrand, std::size_t OutExtent, class Combine>
+    requires WritingTreeCombine<Combine, T>
+void evaluate_scan_plan(View<TreeStep const> steps, View<PlanNode const> outputs, View<T const> leaves,
+                        ViewMut<T, ScratchBrand, ScratchExtent> scratch, ViewMut<T, OutBrand, OutExtent> out,
+                        T const& empty, Combine combine) = delete(CRUCIBLE_WRITING_COMBINE_REFUSAL);
 
 }  // namespace foundation::core

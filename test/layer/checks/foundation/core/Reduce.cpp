@@ -198,6 +198,34 @@ constexpr bool reduces_with =
     requires(View<int const> elements, Combine combine) { reduce_by_tree(elements, static_cast<Combine&&>(combine)); };
 static_assert(reduces_with<CombinesWithNoToken> && !reduces_with<CombinesWithToken>);
 
+// Each door calls the combine as const.  A combine with only a call that is not const
+// binds to the write twin.  A combine with two calls passes, and the door takes the
+// const one.  A mutable member stays open: its const call can write it.
+using CombineThatCounts =
+    decltype([calls = 0](int const& left, int const& right) mutable noexcept { return left + right + calls++; });
+struct CombineWithTwoCalls {
+    [[nodiscard]] constexpr int operator()(int const& left, int const& right) noexcept { return left - right; }
+    [[nodiscard]] constexpr int operator()(int const& left, int const& right) const noexcept { return left + right; }
+};
+struct CombineWithAMutableMember {
+    mutable int calls = 0;
+    [[nodiscard]] constexpr int operator()(int const& left, int const& right) const noexcept {
+        ++calls;
+        return left + right;
+    }
+};
+static_assert(WritingTreeCombine<CombineThatCounts, int> && !TreeCombine<CombineThatCounts, int>);
+static_assert(!WritingTreeCombine<CombinesWithToken, int> && !WritingTreeCombine<CombinesWithNoToken, int>);
+static_assert(!reduces_with<CombineThatCounts> && reduces_with<CombineWithTwoCalls>);
+static_assert(TreeCombine<CombineWithAMutableMember, int>);
+consteval bool takes_the_const_call() {
+    FixedArray<int, 11> values{};
+    for (Index<11> const at : IndexRange<11>{})
+        values.set(at, static_cast<int>(at.raw()) + 1);
+    return reduce_by_tree(View<int const>{values.view()}, CombineWithTwoCalls{}).value_or(0) == 66;
+}
+static_assert(takes_the_const_call());
+
 }  // namespace detail::reduce_checks
 
 }  // namespace foundation::core

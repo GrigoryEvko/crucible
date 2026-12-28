@@ -122,8 +122,12 @@
 // Calls of a combine
 //   The tree states the two operands of each combine, and not the sequence of
 //   the calls: a leaf makes the combines of one level before the next level.
-//   So a combine gives a value that depends only on its two operands, and a
-//   state of the combine must not change its result.
+//   So a combine gives a value that depends only on its two operands.  Each
+//   door calls the combine as const and refuses one that has only a call that
+//   is not const, so no call changes a plain member or a value capture of the
+//   combine (WritingTreeCombine).  Two states stay open, because the type of
+//   the combine does not show them: a mutable member, and an object behind a
+//   reference or a pointer of the combine.  A result must not depend on them.
 //
 // Target
 //   sum_by_tree, sum_by_tree_in_lanes, sum_runs_by_tree, sum_segments_by_tree and
@@ -153,6 +157,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
+#include <utility>
 
 namespace foundation::core {
 
@@ -162,16 +167,16 @@ concept TreeValue = std::is_object_v<T> && !std::is_array_v<T> && !std::is_const
                  && std::is_nothrow_copy_constructible_v<T> && std::is_nothrow_move_constructible_v<T>
                  && std::is_nothrow_destructible_v<T>;
 
-// A combine of a tree: it takes the left operand and the right operand, gives
-// a value of the same type, does not throw, and passes the gates of a body
-// (FrameGates of foundation/core/DoorGates.h).  It holds no linear value by
+// A combine of a tree: it takes the left operand and the right operand in a
+// call as const, gives a value of the same type, does not throw, and passes the
+// gates of a body (FrameGates of foundation/core/DoorGates.h).  It holds no linear value by
 // value: a door calls the combine many times and ends it, and a call is no
 // consume.  It stores no borrow outside the door: an operand can be a partial
 // value of the tree, which ends in the door.
 template <class Combine, class T>
 concept TreeCombine =
-    ::foundation::linear::LentNothrowCall<Combine&, T const&, T const&>
-    && std::same_as<::foundation::linear::lent_result_t<Combine&, T const&, T const&>, T> && FrameGates<Combine>;
+    ::foundation::linear::LentNothrowCall<Combine const&, T const&, T const&>
+    && std::same_as<::foundation::linear::lent_result_t<Combine const&, T const&, T const&>, T> && FrameGates<Combine>;
 
 // A combine that holds a linear value by value: the deleted twin of each
 // door of a tree and of a scan binds to it.  The test reads no call, as the
@@ -183,6 +188,18 @@ concept LinearTreeCombine = LinearBody<Combine>;
 // the door: the store twin of each door of a tree and of a scan binds to it.
 template <class Combine, class T>
 concept StoringTreeCombine = StoringBody<Combine> && ::foundation::linear::LentCall<Combine&, T const&, T const&>;
+
+// A combine that passes the gates of a body and has only a call that is not
+// const: the write twin of each door of a tree and of a scan binds to it.
+template <class Combine, class T>
+concept WritingTreeCombine = FrameGates<Combine> && ::foundation::linear::LentCall<Combine&, T const&, T const&>
+                          && !::foundation::linear::LentCall<Combine const&, T const&, T const&>;
+
+// The reason of each write twin.
+#define CRUCIBLE_WRITING_COMBINE_REFUSAL                                                                               \
+    "the call of the combine is not const, so a call can change the next one, and the tree states no sequence of its " \
+    "calls: make the call operator const, and drop the mutable of a lambda.  A state that each element adds to is a "  \
+    "part of the value of the tree"
 
 // An element of sum_by_tree: a float or a double.
 template <class T>
@@ -228,7 +245,7 @@ concept TreeLeafValue = std::is_trivially_copyable_v<T> && std::is_nothrow_defau
 // operand.  The count is a constant, so the loop of a plain combine is a
 // vector loop with no tail.
 template <std::size_t Width, class T, class Combine>
-CRUCIBLE_INLINE constexpr void combine_level_(T const* source, T* target, Combine& combine) noexcept {
+CRUCIBLE_INLINE constexpr void combine_level_(T const* source, T* target, Combine const& combine) noexcept {
     for (std::size_t position = 0; position < Width; ++position) {
         target[position] = ::foundation::linear::call_lent(combine, source[2 * position], source[2 * position + 1]);
     }
@@ -238,7 +255,7 @@ CRUCIBLE_INLINE constexpr void combine_level_(T const* source, T* target, Combin
 // level: the two scratch arrays take turns, so no level writes a value that it
 // reads.
 template <std::size_t Width, class T, class Combine>
-[[nodiscard]] CRUCIBLE_INLINE constexpr T tree_of_levels_(T* source, T* target, Combine& combine) noexcept {
+[[nodiscard]] CRUCIBLE_INLINE constexpr T tree_of_levels_(T* source, T* target, Combine const& combine) noexcept {
     if constexpr (Width == 1) {
         return source[0];
     } else {
@@ -254,7 +271,7 @@ template <std::size_t Width, class T, class Combine>
 // level is the node of the order over its aligned block, so the last value is
 // the tree of the run.  Count - 1 combines.
 template <std::size_t Count, class T, class Combine>
-[[nodiscard]] constexpr T tree_of_leaf_(T const* first, Combine& combine) noexcept {
+[[nodiscard]] constexpr T tree_of_leaf_(T const* first, Combine const& combine) noexcept {
     T low[Count / 2]{};
     T high[Count / 4]{};
     combine_level_<Count / 2>(first, low, combine);
@@ -319,7 +336,7 @@ struct LeavesFrom {
 // no register.
 template <class Combine>
 struct CombineAt {
-    Combine* combine = nullptr;
+    Combine const* combine = nullptr;
 
     template <class T>
     [[nodiscard]] CRUCIBLE_INLINE constexpr T operator()(T const& left, T const& right) const noexcept {
@@ -523,15 +540,19 @@ template <class T, std::size_t Extent, class Combine>
 }
 
 // A combine that holds a linear value by value binds to the first overload,
-// and a combine that stores a borrow outside the door to the second, and so
-// to the same twins of each other door of a tree and of a scan, so each
-// refusal gives its reason (LinearTreeCombine and StoringTreeCombine).
+// a combine that stores a borrow outside the door to the second, and a combine
+// with only a call that is not const to the third.  Each other door of a tree
+// and of a scan has the same twins, so each refusal gives its reason
+// (LinearTreeCombine, StoringTreeCombine and WritingTreeCombine).
 template <class T, std::size_t Extent, class Combine>
     requires LinearTreeCombine<Combine, std::remove_const_t<T>>
 void reduce_by_tree(View<T, Extent> elements, Combine combine) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 template <class T, std::size_t Extent, class Combine>
     requires StoringTreeCombine<Combine, std::remove_const_t<T>>
 void reduce_by_tree(View<T, Extent> elements, Combine combine) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+template <class T, std::size_t Extent, class Combine>
+    requires WritingTreeCombine<Combine, std::remove_const_t<T>>
+void reduce_by_tree(View<T, Extent> elements, Combine combine) = delete(CRUCIBLE_WRITING_COMBINE_REFUSAL);
 
 inline namespace CRUCIBLE_SIMD_TARGET {
 
@@ -1023,6 +1044,10 @@ template <class T, class Out, class Combine>
     requires StoringTreeCombine<Combine, T>
 void reduce_segments_by_tree(CheckedSegments<T, Out> segments, T const& empty,
                              Combine combine) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+template <class T, class Out, class Combine>
+    requires WritingTreeCombine<Combine, T>
+void reduce_segments_by_tree(CheckedSegments<T, Out> segments, T const& empty,
+                             Combine combine) = delete(CRUCIBLE_WRITING_COMBINE_REFUSAL);
 
 // The tree of each segment with the combine of the caller: results[s] is the
 // tree of the elements [offsets[s], offsets[s + 1]), and an empty segment
@@ -1048,6 +1073,10 @@ template <class T, class Brand, std::size_t Extent, class Combine>
     requires StoringTreeCombine<Combine, T>
 void reduce_segments_by_tree(View<T const> elements, View<std::size_t const> offsets, ViewMut<T, Brand, Extent> results,
                              T const& empty, Combine combine) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+template <class T, class Brand, std::size_t Extent, class Combine>
+    requires WritingTreeCombine<Combine, T>
+void reduce_segments_by_tree(View<T const> elements, View<std::size_t const> offsets, ViewMut<T, Brand, Extent> results,
+                             T const& empty, Combine combine) = delete(CRUCIBLE_WRITING_COMBINE_REFUSAL);
 
 // ── The split into grains ───────────────────────────────────────────────
 
@@ -1311,7 +1340,7 @@ namespace detail {
 // of the run.
 template <std::size_t Grain, class T, class Combine>
 constexpr void reduce_grains_by_tree_(View<T const> elements, std::size_t first_grain, T* out, std::size_t partials,
-                                      Combine& combine) noexcept {
+                                      Combine const& combine) noexcept {
     std::size_t const count = elements.size();
     T const* const first = first_of_(BaseLayerRead{}, elements);
     for (std::size_t index = 0; index < partials; ++index) {
@@ -1388,6 +1417,10 @@ template <std::size_t Grain, class T, class Out, class Combine>
     requires StoringTreeCombine<Combine, T>
 void reduce_grains_by_tree(GrainRange<GrainInputs::Run, Grain, T, Out> range,
                            Combine combine) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+template <std::size_t Grain, class T, class Out, class Combine>
+    requires WritingTreeCombine<Combine, T>
+void reduce_grains_by_tree(GrainRange<GrainInputs::Run, Grain, T, Out> range,
+                           Combine combine) = delete(CRUCIBLE_WRITING_COMBINE_REFUSAL);
 
 // ── The plan of the tree ────────────────────────────────────────────────
 
@@ -1505,7 +1538,7 @@ template <class T, class Brand, std::size_t Extent, class Combine>
         if (left >= leaf_count + index || right >= leaf_count + index) return err(PlanError::NodeNotReady);
         T const& left_value = left < leaf_count ? leaf[left] : value[left - leaf_count];
         T const& right_value = right < leaf_count ? leaf[right] : value[right - leaf_count];
-        value[index] = ::foundation::linear::call_lent(combine, left_value, right_value);
+        value[index] = ::foundation::linear::call_lent(std::as_const(combine), left_value, right_value);
     }
     return count == 0 ? leaf[0] : value[count - 1];
 }
@@ -1518,5 +1551,9 @@ template <class T, class Brand, std::size_t Extent, class Combine>
     requires StoringTreeCombine<Combine, T>
 void evaluate_tree_plan(View<TreeStep const> steps, View<T const> leaves, ViewMut<T, Brand, Extent> scratch,
                         Combine combine) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+template <class T, class Brand, std::size_t Extent, class Combine>
+    requires WritingTreeCombine<Combine, T>
+void evaluate_tree_plan(View<TreeStep const> steps, View<T const> leaves, ViewMut<T, Brand, Extent> scratch,
+                        Combine combine) = delete(CRUCIBLE_WRITING_COMBINE_REFUSAL);
 
 }  // namespace foundation::core

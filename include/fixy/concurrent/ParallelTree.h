@@ -314,6 +314,14 @@ reduce_by_tree_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::View
         form, ctx, parts, std::as_const(elements), std::move(partials), std::as_const(combine));
 }
 
+// Each thread copies the combine, so a combine that its call can change would have one
+// state for each thread.  The write twin refuses it, as in foundation/core/Reduce.h.
+template <typename Ctx, typename Parts, typename T, typename Whole, typename Brand, typename Combine>
+    requires ::foundation::core::WritingTreeCombine<Combine, T>
+void reduce_by_tree_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::View<T const> elements,
+                                ::fixy::OwnedRegion<T, Whole, Brand>&& partials,
+                                Combine combine) = delete(CRUCIBLE_WRITING_COMBINE_REFUSAL);
+
 inline namespace CRUCIBLE_SIMD_TARGET {
 
 // The sum scan of input into out, by the three phases of the writes of a
@@ -468,6 +476,12 @@ reduce_by_tree_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::Allo
     // the sum form above.
     return std::move(value).expect("the form makes one slot for each grain of the run");
 }
+
+template <typename Ctx, typename Parts, typename T, typename Combine>
+    requires ::foundation::core::WritingTreeCombine<Combine, T>
+void reduce_by_tree_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::Alloc alloc,
+                                ::foundation::core::View<T const> elements,
+                                Combine combine) = delete(CRUCIBLE_WRITING_COMBINE_REFUSAL);
 
 inline namespace CRUCIBLE_SIMD_TARGET {
 
