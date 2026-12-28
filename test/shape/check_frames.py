@@ -11,9 +11,9 @@ Rows
       heavy   at least one save of a register or one realignment of the
               stack.
       moved   at least one save of a register by a mov.
-    A heavy row and a moved row are controls.  They show that the check reads
-    the frame of a function and each form of a save, so a lean row cannot pass
-    on code that the check does not read.
+    A control is a heavy row or a moved row of a function that must save.  The
+    controls show that the check reads the frame of a function and each form of
+    a save, so a lean row cannot pass on code that the check does not read.
 
     dispatch  dispatch_frame_probe of test/shape/hot_frames.cpp, one call of
               Vigil::dispatch_op, builds a lean frame.  The record of an op
@@ -22,7 +22,13 @@ Rows
               own (Vigil::record_dispatched_).  In one frame with the replay,
               each replay op saves registers for the copy that it does not
               run.
-    controls  saved_frame_control of test/shape/hot_frames.cpp keeps five
+    built     built_frame_probe of test/shape/hot_frames.cpp, one call of
+              Vigil::dispatch_built_op, moves registers to the stack at its
+              entry.  The door of a kernel builds the entry of the op in its
+              slot and replays it from there, and that takes more registers
+              than the caller-saved ones.  The row is no control.  When the door
+              builds a lean frame, the row becomes a lean row.
+    controls saved_frame_control of test/shape/hot_frames.cpp keeps five
               arguments live across a call, so it pushes registers.
               two_arm_control keeps one argument live across a call on each of
               its two arms and more on one arm, so it moves the register of the
@@ -96,6 +102,7 @@ class FrameRow:
 HOT_FRAMES = "test/shape/hot_frames.cpp"
 FRAMES = (
     FrameRow(HOT_FRAMES, "crucible::shape::dispatch_frame_probe", LEAN, "a call of Vigil::dispatch_op"),
+    FrameRow(HOT_FRAMES, "crucible::shape::built_frame_probe", MOVED, "a call of Vigil::dispatch_built_op"),
     FrameRow(HOT_FRAMES, "crucible::shape::saved_frame_control", HEAVY, "five values live across a call, the control"),
     FrameRow(HOT_FRAMES, "crucible::shape::two_arm_control", MOVED, "a save that one arm does not share, the control"),
 )
@@ -162,7 +169,7 @@ def frame_problems(row: FrameRow, name: str, block: list) -> list[str]:
     if row.frame == MOVED:
         if moved:
             return []
-        return [f"{name}, {row.claim}, saves no register by a mov in its entry block, so the control does not hold"]
+        return [f"{name}, {row.claim}, saves no register by a mov in its entry block, so its row does not hold"]
     if row.frame == HEAVY:
         if pushed or moved or aligns:
             return []

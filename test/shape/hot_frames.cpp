@@ -17,6 +17,26 @@ namespace crucible::shape {
     return vigil.dispatch_op(op);
 }
 
+// The build of the entry of an op with two records, as the kernel of an op gives
+// it to the door of its source.
+struct EntryBuildOfProbe final {
+    SchemaHash schema_hash{};
+    ShapeHash shape_hash{};
+
+    void operator()(TraceRing::Entry& built, ::fixy::View<TensorMeta const>) const noexcept {
+        built.schema_hash = schema_hash;
+        built.shape_hash = shape_hash;
+    }
+};
+
+// One dispatch of an op of a recording kernel, whose entry the dispatch builds in
+// place: the replay arm of Vigil::dispatch_built_op, and the calls of its other
+// arms.
+[[gnu::used, gnu::noinline]] static DispatchResult
+built_frame_probe(VigilOpNest const& nest, RecordedOpSource<2, EntryBuildOfProbe> const& source) {
+    return Vigil::dispatch_built_op(nest, source);
+}
+
 // A step that the optimizer cannot see into, for the control below.
 [[gnu::noipa]] static std::uint64_t opaque_step(std::uint64_t value) noexcept { return value + 1; }
 
