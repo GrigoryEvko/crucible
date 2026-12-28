@@ -474,6 +474,11 @@ static_assert(is_refused<CapturesCallRef<void(View<int const>) noexcept>>());
 static_assert(is_refused<CapturesCallRef<void(int) noexcept>>());
 static_assert(is_refused<CapturesCallRef<bool() noexcept>>());
 static_assert(is_refused<CapturesHolderOfACallRef>());
+// An ErasedCall hides the type of its frame in the same way.
+struct CapturesErasedCall {
+    ErasedCall const& call;
+};
+static_assert(is_refused<CapturesErasedCall>() && !LentArgument<ErasedCall const&>);
 static_assert(!StoresNoBorrowOutside<CallRef<bool() noexcept>>);
 static_assert(!StoresNoBorrowOutside<CallRef<bool() noexcept>&>);
 static_assert(!StoresNoBorrowOutside<CallRef<bool() noexcept> const&>);

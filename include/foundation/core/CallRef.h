@@ -252,8 +252,10 @@ concept FrameFunction =
 //   It borrows the frame as an erased address does, so the rule view-escape refuses one
 //   in static storage and one that leaves the scope of its frame.  It names no brand of
 //   that scope, because one door starts tasks of different frames through one type.
-//   The door that takes it keeps the frame alive until the call ended.
-class [[nodiscard]][[= ::foundation::transfer::refers{}]] ErasedCall final {
+//   The door that takes it keeps the frame alive until the call ended.  It hides what
+//   the frame keeps, as a CallRef does, so a frame door refuses a body that captures one
+//   (the door of the base).
+class [[nodiscard]][[= ::foundation::transfer::refers{}]][[= calls_erased{}]] ErasedCall final {
 public:
     // The empty call, of a task that has no work yet.
     constexpr ErasedCall() noexcept = default;
