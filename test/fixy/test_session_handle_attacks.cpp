@@ -289,7 +289,7 @@ struct PollLeftBox {
     std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + kAttackDeadline;
 
     template <typename End>
-    [[nodiscard]] ::fixy::Option<Ping> operator()(End& end) const noexcept {
+    [[nodiscard]] ::fixy::Option<Ping> operator()(End const& end) const noexcept {
         Mailbox& box = pipe_of(end.pipe).to_left;
         if (!box.full.load_acquire()) {
             if (std::chrono::steady_clock::now() > deadline) deadlock_detected(where);
@@ -622,7 +622,8 @@ struct GiveAwayBody;
 using RightHead =
     s::detail::forked_head_t<s::dual_of_t<LeftProto>, RightEnd, s::DefaultAbandonmentPolicy, GiveAwayBody, RightCtx>;
 using RightTracked = decltype(s::HandleFactory::release(std::declval<RightCtx const&>(), std::declval<RightHead>()));
-using RightDone = decltype(std::declval<RightTracked>().send(Ping{}, [](RightEnd&, Ping&) noexcept { return true; }));
+using RightDone =
+    decltype(std::declval<RightTracked>().send(Ping{}, [](RightEnd const&, Ping&) noexcept { return true; }));
 
 // The attack moves the handle through a global, where no fork put it, and a
 // handle holds a borrow, which the rule view-escape refuses in a global.
@@ -653,8 +654,9 @@ template <Receive How, typename Head>
     if constexpr (How == Receive::Polling) {
         return std::move(head).recv(PollLeftBox{where});
     } else {
-        return std::move(head).recv(
-            [where](LeftEnd& e, s::watch::wait_scope&) noexcept { return Ping{take(pipe_of(e.pipe).to_left, where)}; });
+        return std::move(head).recv([where](LeftEnd const& e, s::watch::wait_scope&) noexcept {
+            return Ping{take(pipe_of(e.pipe).to_left, where)};
+        });
     }
 }
 
@@ -667,7 +669,7 @@ struct TakesBothBody {
     auto operator()(Head head, perm::WriteView<attack_tags::Left, Brand> const&, auto const&) noexcept {
         RightTracked other = g_right_endpoint.take("the left body, for the right endpoint");
         auto [ping, done] = receive_ping<How>(std::move(head), "left recv");
-        g_right_done.put(std::move(other).send(Ping{ping.value}, [](RightEnd& e, Ping& p) noexcept {
+        g_right_done.put(std::move(other).send(Ping{ping.value}, [](RightEnd const& e, Ping& p) noexcept {
             put(pipe_of(e.pipe).to_left, p.value);
             return true;
         }));
@@ -710,7 +712,7 @@ template <Receive How>
     auto [left_again, right_again] =
         s::HandleFactory::rewind_channel<LeftProto, void>(std::move(left_end), std::move(right_end))
             .expect("the watch has a record for each end");
-    auto right_done = std::move(right_again).send(Ping{1}, [](RightEnd&, Ping&) noexcept { return false; });
+    auto right_done = std::move(right_again).send(Ping{1}, [](RightEnd const&, Ping&) noexcept { return false; });
     std::move(right_done).detach(s::detach_reason::TestInstrumentation{});
     std::move(left_again).detach(s::detach_reason::TestInstrumentation{});
     ::fixy::fatal("the watch let a thread wait on a rewound end while it held the other end");
@@ -729,8 +731,10 @@ using CycleHeadB =
     s::detail::forked_head_t<s::dual_of_t<LeftProto>, RightEnd, s::DefaultAbandonmentPolicy, CycleRightB, RightCtx>;
 using CycleTrackedA = decltype(s::HandleFactory::release(std::declval<RightCtx const&>(), std::declval<CycleHeadA>()));
 using CycleTrackedB = decltype(s::HandleFactory::release(std::declval<RightCtx const&>(), std::declval<CycleHeadB>()));
-using CycleDoneA = decltype(std::declval<CycleTrackedA>().send(Ping{}, [](RightEnd&, Ping&) noexcept { return true; }));
-using CycleDoneB = decltype(std::declval<CycleTrackedB>().send(Ping{}, [](RightEnd&, Ping&) noexcept { return true; }));
+using CycleDoneA =
+    decltype(std::declval<CycleTrackedA>().send(Ping{}, [](RightEnd const&, Ping&) noexcept { return true; }));
+using CycleDoneB =
+    decltype(std::declval<CycleTrackedB>().send(Ping{}, [](RightEnd const&, Ping&) noexcept { return true; }));
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[cycle-endpoint]: the attack moves a session handle through a global slot")
 Slot<CycleTrackedA> g_cycle_endpoint_a;
@@ -761,7 +765,7 @@ struct CycleLeftA {
     auto operator()(Head head, perm::WriteView<attack_tags::Left, Brand> const&, auto const&) noexcept {
         CycleTrackedB other = g_cycle_endpoint_b.take("session A's left body, for session B's endpoint");
         auto [ping, done] = receive_ping<Receive::Polling>(std::move(head), "A recv");
-        g_cycle_done_b.put(std::move(other).send(Ping{ping.value}, [](RightEnd& e, Ping& p) noexcept {
+        g_cycle_done_b.put(std::move(other).send(Ping{ping.value}, [](RightEnd const& e, Ping& p) noexcept {
             put(pipe_of(e.pipe).to_left, p.value);
             return true;
         }));
@@ -773,7 +777,7 @@ struct CycleLeftB {
     auto operator()(Head head, perm::WriteView<attack_tags::Left2, Brand> const&, auto const&) noexcept {
         CycleTrackedA other = g_cycle_endpoint_a.take("session B's left body, for session A's endpoint");
         auto [ping, done] = receive_ping<Receive::Polling>(std::move(head), "B recv");
-        g_cycle_done_a.put(std::move(other).send(Ping{ping.value}, [](RightEnd& e, Ping& p) noexcept {
+        g_cycle_done_a.put(std::move(other).send(Ping{ping.value}, [](RightEnd const& e, Ping& p) noexcept {
             put(pipe_of(e.pipe).to_left, p.value);
             return true;
         }));
@@ -877,7 +881,7 @@ using OneRead = s::Recv<int, s::End>;
             (void)handle;
         }};
         auto right = s::mint_session<s::dual_of_t<LeftSide>>(ctx, RightEnd{::fixy::some(::fixy::to(pipe))});
-        auto waits = std::move(right).send(Ping{round}, [](RightEnd& e, Ping& p) noexcept {
+        auto waits = std::move(right).send(Ping{round}, [](RightEnd const& e, Ping& p) noexcept {
             put(pipe_of(e.pipe).to_left, p.value);
             return true;
         });

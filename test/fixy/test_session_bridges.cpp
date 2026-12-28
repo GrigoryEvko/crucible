@@ -232,7 +232,7 @@ constexpr auto report_seven = [](auto head) noexcept {
 // The transport is the publish step of the lease.  Each Send branch exists
 // for exactly one of its overloads, so the branch index and the transition
 // type cannot drift apart without a compile error.
-constexpr auto apply = []<typename Transition>(vm::ModeLease& lease, Transition& transition) noexcept {
+constexpr auto apply = []<typename Transition>(vm::ModeLease const& lease, Transition& transition) noexcept {
     return lease.publish_from_session(transition);
 };
 

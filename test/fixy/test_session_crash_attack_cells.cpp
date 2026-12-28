@@ -95,7 +95,7 @@ void crash_between_check_and_write_loses_token() {
             auto [token, reply] = std::move(branch).recv(read_token);
             auto chosen = std::move(reply).template select<0>(push_label);
             auto [end, undelivered] =
-                std::move(chosen).send(std::move(token), [&cell_p, &to_p](Port& port, Token&& held) noexcept {
+                std::move(chosen).send(std::move(token), [&cell_p, &to_p](Port const& port, Token&& held) noexcept {
                     crash_endpoint(cell_p, to_p, s::CrashCause::Abort);
                     return push_token(port, std::move(held));
                 });
@@ -300,10 +300,10 @@ void keyed_messages_to_a_third_role_count_in_its_pair() {
     // The port of the third role: its queue takes each message of p to it.
     // A write to the third role captures the queue, which holds no pointer.
     Port third_port{&to_third, &to_third};
-    const auto push_to_third = [&to_third](Port&, s::LabelWord word) noexcept {
+    const auto push_to_third = [&to_third](Port const&, s::LabelWord word) noexcept {
         return push_word(to_third, std::to_underlying(word));
     };
-    const auto push_int_to_third = [&to_third](Port&, int& value) noexcept {
+    const auto push_int_to_third = [&to_third](Port const&, int& value) noexcept {
         return push_word(to_third, static_cast<std::uint64_t>(value));
     };
     auto p = s::mint_crash_session<SendsToThird, P, Q, s::ReliableSet<Third>>(
@@ -353,10 +353,10 @@ void keyed_messages_to_a_third_role_survive_the_peer_crash() {
     report_crash(cell_q, s::CrashCause::Abort);
     // A write to the third role captures the queue, which holds no pointer.
     Port third_port{&to_third, &to_third};
-    const auto push_to_third = [&to_third](Port&, s::LabelWord word) noexcept {
+    const auto push_to_third = [&to_third](Port const&, s::LabelWord word) noexcept {
         return push_word(to_third, std::to_underlying(word));
     };
-    const auto push_int_to_third = [&to_third](Port&, int& value) noexcept {
+    const auto push_int_to_third = [&to_third](Port const&, int& value) noexcept {
         return push_word(to_third, static_cast<std::uint64_t>(value));
     };
     auto p = s::mint_crash_session<SendsToThird, P, Q, s::ReliableSet<Third>>(
@@ -391,7 +391,7 @@ void reported_sender_stops_at_a_message_to_the_third_role() {
     CellOfQ cell_q;
     CellOfPForThird cell_p_for_third;
     // A write to the third role captures the queue, which holds no pointer.
-    const auto push_to_third = [&to_third](Port&, s::LabelWord word) noexcept {
+    const auto push_to_third = [&to_third](Port const&, s::LabelWord word) noexcept {
         return push_word(to_third, std::to_underlying(word));
     };
     auto p = s::mint_crash_session<SendsToThird, P, Q, s::ReliableSet<Third>>(

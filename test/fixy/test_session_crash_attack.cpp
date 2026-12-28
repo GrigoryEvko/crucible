@@ -538,7 +538,7 @@ void on_watchdog(int) { std::_Exit(kDeadlockExit); }
     int out = 0;
     OneHolderChannel channel{&in, &out};
     auto head = s::mint_session<s::Send<int, s::End>>(bg_ctx(), std::move(channel));
-    auto at_end = std::move(head).send(9, [](OneHolderChannel& ch, int& value) noexcept {
+    auto at_end = std::move(head).send(9, [](OneHolderChannel const& ch, int& value) noexcept {
         *ch.out = value;
         return true;
     });

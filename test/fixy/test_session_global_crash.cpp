@@ -20,7 +20,6 @@
 
 #include <cstdint>
 #include <cstdio>
-#include <deque>
 #include <optional>
 #include <type_traits>
 #include <utility>
@@ -244,8 +243,9 @@ static_assert(s::is_crash_dual_v<BinaryP, BinaryQ>);
 static_assert(s::CrashSessionAdmissible<BinaryP, P, Q, s::NoReliableRoles>);
 static_assert(s::CrashSessionAdmissible<BinaryQ, Q, P, s::NoReliableRoles>);
 
+// A queue of wire words.  A test queues a few words at a time.
 struct Mailbox {
-    std::deque<std::uint64_t> slots;
+    ::fixy::FixedList<std::uint64_t, 64> slots{};
 };
 
 struct Port {
@@ -257,27 +257,20 @@ struct Port {
 
 // Every message of these binary views is keyed, so each is its label word
 // and then its value.
-constexpr auto push_label = [](Port& port, s::LabelWord label) noexcept {
-    port.out->slots.push_back(std::to_underlying(label));
-    return true;
+constexpr auto push_label = [](Port const& port, s::LabelWord label) noexcept {
+    return port.out->slots.append(std::to_underlying(label)).is_ok();
 };
-constexpr auto push_int = [](Port& port, int& value) noexcept {
-    port.out->slots.push_back(static_cast<std::uint64_t>(static_cast<std::uint32_t>(value)));
-    return true;
+constexpr auto push_int = [](Port const& port, int& value) noexcept {
+    return port.out->slots.append(static_cast<std::uint64_t>(static_cast<std::uint32_t>(value))).is_ok();
 };
 // A crash-watched reception reads with no wait: the word when one is
 // queued, and no value otherwise.
-constexpr auto poll_slot = [](Port& port) noexcept -> ::fixy::Option<std::uint64_t> {
-    if (port.in->slots.empty()) return ::fixy::none;
-    const std::uint64_t slot = port.in->slots.front();
-    port.in->slots.pop_front();
-    return ::fixy::some(slot);
-};
-constexpr auto poll_label = [](Port& port) noexcept -> ::fixy::Option<s::LabelWord> {
+constexpr auto poll_slot = [](Port const& port) noexcept { return port.in->slots.remove(::fixy::index<0>()); };
+constexpr auto poll_label = [](Port const& port) noexcept -> ::fixy::Option<s::LabelWord> {
     return poll_slot(port).match([](std::uint64_t slot) noexcept { return ::fixy::some(s::LabelWord{slot}); },
                                  []() noexcept { return ::fixy::Option<s::LabelWord>{}; });
 };
-constexpr auto poll_int = [](Port& port) noexcept -> ::fixy::Option<int> {
+constexpr auto poll_int = [](Port const& port) noexcept -> ::fixy::Option<int> {
     return poll_slot(port).match(
         [](std::uint64_t slot) noexcept { return ::fixy::some(static_cast<int>(static_cast<std::uint32_t>(slot))); },
         []() noexcept { return ::fixy::Option<int>{}; });
@@ -309,8 +302,9 @@ int run_sender_crashes_after_send() {
     if (p_label_lost.is_some()) ::fixy::fatal("a label to a live peer came back");
     auto [p_wait, p_value_lost] = std::move(p_value).send(11, push_int);
     if (p_value_lost.is_some()) ::fixy::fatal("a value to a live peer came back");
-    if (to_q.slots.size() != 2 || to_q.slots.front() != std::to_underlying(s::step_wire_word_v<BinaryP>)
-        || to_q.slots.back() != 11) {
+    if (to_q.slots.size() != 2
+        || *to_q.slots.get(0).expect("the queue holds two words") != std::to_underlying(s::step_wire_word_v<BinaryP>)
+        || *to_q.slots.get(1).expect("the queue holds two words") != 11) {
         ::fixy::fatal("the keyed send did not write its label word and then its value");
     }
     (void)std::move(p_wait).crash(s::CrashCause::Abort);
@@ -333,7 +327,7 @@ int run_sender_crashes_after_send() {
             (void)std::move(q_end).close();
         }
     });
-    if (!to_p.slots.empty()) return fail("a message reached the queue of a crashed peer");
+    if (to_p.slots.size() != 0) return fail("a message reached the queue of a crashed peer");
     if (value_on_q != 11) return fail("q did not read the value of the queued message");
     return reply_was_lost ? 0 : fail("the reply of q to the crashed p was not lost");
 }

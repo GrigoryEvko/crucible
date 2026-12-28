@@ -197,7 +197,7 @@ void r_sends_seven(Mailbox& to_q) noexcept {
 // A polling read of an int that also writes the value into a slot of the
 // attack, so a step needs no pair of the value and the next handle.
 [[nodiscard]] auto read_int_into(int& slot) noexcept {
-    return [&slot](Port& port) noexcept -> ::fixy::Option<int> {
+    return [&slot](Port const& port) noexcept -> ::fixy::Option<int> {
         ::fixy::Option<int> got = read_int(port);
         for (int const value : got)
             slot = value;

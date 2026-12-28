@@ -4227,6 +4227,30 @@ fixy_neg_compile_test(neg_sess_transport_holds_linear
 fixy_neg_compile_test(neg_sess_transport_keeps_a_view_of_the_resource
   "use of deleted function .void fixy::session::SessionHandle<fixy::session::Send<T, R>, Resource, LoopCtx, Policy, PS>::send\\(fixy::session::detail::sent_value_t<T>, Transport\\) &&"
   "a body of a frame door stores no borrow outside the frame")
+# A step lends a Resource that has a borrow slot to its transport as const, and
+# a mint refuses a Resource that can keep a borrow also behind const
+# (LentResource and KeepsNoLentBorrow of fixy/session/Admission.h).  So no
+# transport leaves a View of its own local in the Resource.
+fixy_neg_compile_test(neg_sess_send_writes_a_view_into_the_resource
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Send<T, R>, Resource, LoopCtx, Policy, PS>::send\\(fixy::session::detail::sent_value_t<T>, Transport\\) &&"
+  "A step lends a Resource that has a borrow slot as const, so a transport over it takes Resource const&")
+fixy_neg_compile_test(neg_sess_send_writes_a_view_into_a_pinned_resource
+  "use of deleted function .void fixy::session::SessionHandle<fixy::session::Send<T, R>, Resource, LoopCtx, Policy, PS>::send\\(fixy::session::detail::sent_value_t<T>, Transport\\) &&"
+  "A step lends a Resource that has a borrow slot as const, so a transport over it takes Resource const&")
+fixy_neg_compile_test(neg_sess_recv_writes_a_view_into_the_resource
+  "main\\(\\)::<lambda\\(auto:[0-9]+&\\)> \\[with auto:[0-9]+ = const neg_sess_recv_writes_a_view_into_the_resource_types::Wire\\]"
+  "passing .const foundation::core::View<const int>. as .this. argument discards qualifiers")
+fixy_neg_compile_test(neg_sess_crash_branch_writes_a_view_into_the_resource
+  "main\\(\\)::<lambda\\(auto:[0-9]+&\\)> \\[with auto:[0-9]+ = const neg_sess_crash_branch_writes_a_view_into_the_resource_types::Wire\\]"
+  "passing .const foundation::core::View<const int>. as .this. argument discards qualifiers")
+fixy_neg_compile_test(neg_sess_resource_names_a_mailbox_of_views
+  "use of deleted function .void fixy::session::mint_session\\(const Ctx&, Resource, MintSite\\)"
+  ": \\[Resource_Keeps_A_Borrow\\] a transport of the session can write a borrow slot of the Resource"
+  "Resource = neg_sess_resource_names_a_mailbox_of_views_types::Port")
+fixy_neg_compile_test(neg_sess_resource_holds_a_mutable_view
+  "use of deleted function .void fixy::session::mint_session\\(const Ctx&, Resource, MintSite\\)"
+  ": \\[Resource_Keeps_A_Borrow\\] a transport of the session can write a borrow slot of the Resource"
+  "Resource = neg_sess_resource_holds_a_mutable_view_types::Wire")
 fixy_neg_compile_test(neg_sess_token_send_holds_linear
   "use of deleted function .void fixy::session::SessionHandle<fixy::session::Send<T, R>, Resource, LoopCtx, Policy, PS>::send\\(Transport\\) &&"
   "the body holds a linear value by value, and the door calls it with no consume")

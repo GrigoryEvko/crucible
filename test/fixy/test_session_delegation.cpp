@@ -70,7 +70,8 @@ struct RecipientEndOf {
 // write takes it by move and gives it back while the slot is full.
 template <class Payload>
 struct PutEndpoint {
-    [[nodiscard]] ::fixy::Option<Payload> operator()(SenderEndOf<Payload>& end, Payload&& payload) const noexcept {
+    [[nodiscard]] ::fixy::Option<Payload> operator()(SenderEndOf<Payload> const& end,
+                                                     Payload&& payload) const noexcept {
         if (end.slot->held.is_some()) return ::fixy::Option<Payload>::some(std::move(payload));
         end.slot->held.fill(std::move(payload));
         return ::fixy::none;
@@ -226,7 +227,7 @@ static_assert(!s::PermissionFlowCloses<s::Recv<CarriesRegion, s::End>, fp::PermS
 
     auto sender_done = std::move(sender).send(std::move(carried), PutEndpoint<Carried>{});
     auto [received, recipient_done] = std::move(recipient).recv(
-        [](RecipientEnd& end) noexcept -> ::fixy::Option<Carried> { return end.slot->held.take(); });
+        [](RecipientEnd const& end) noexcept -> ::fixy::Option<Carried> { return end.slot->held.take(); });
     static_cast<void>(std::move(sender_done).close());
     static_cast<void>(std::move(recipient_done).close());
 
@@ -339,7 +340,7 @@ using HandsRegion = s::Send<ParcelOfRegion<Brand>, s::End>;
 // Option around it.  The sender fills the slot on the same thread before the
 // read, so the read does not wait.
 template <class Brand>
-[[nodiscard]] static ParcelOfRegion<Brand> take_parcel(RecipientEndOf<ParcelOfRegion<Brand>>& end,
+[[nodiscard]] static ParcelOfRegion<Brand> take_parcel(RecipientEndOf<ParcelOfRegion<Brand>> const& end,
                                                        s::watch::wait_scope&) noexcept {
     return end.slot->held.take().expect("the sender put no endpoint into the slot");
 }

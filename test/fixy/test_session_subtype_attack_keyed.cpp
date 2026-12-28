@@ -72,16 +72,16 @@ struct OffererEnd {
 [[nodiscard]] std::pair<int, int> labels_on_a_word_wire() {
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
     WordWire wire{};
-    const auto push_value = [](PickerEnd& end, int& value) noexcept {
+    const auto push_value = [](PickerEnd const& end, int& value) noexcept {
         end.wire->values[end.wire->written++] = value;
         return true;
     };
-    const auto pop_value = [](OffererEnd& end) noexcept -> ::fixy::Option<int> {
+    const auto pop_value = [](OffererEnd const& end) noexcept -> ::fixy::Option<int> {
         if (end.wire->read == end.wire->written) return ::fixy::none;
         return ::fixy::some(end.wire->values[end.wire->read++]);
     };
     auto picker = s::mint_session<Permuted>(ctx, PickerEnd{&wire});
-    auto chosen = std::move(picker).template select<0>([](PickerEnd& end, s::LabelWord word) noexcept {
+    auto chosen = std::move(picker).template select<0>([](PickerEnd const& end, s::LabelWord word) noexcept {
         end.wire->word = word;
         return true;
     });
@@ -94,7 +94,7 @@ struct OffererEnd {
     // reads them, so each poll finds its value.
     int received = -1;
     auto offerer = s::mint_session<s::dual_of_t<Projected>>(ctx, OffererEnd{&wire});
-    std::move(offerer).branch([](OffererEnd& end) noexcept { return ::fixy::some(end.wire->word); },
+    std::move(offerer).branch([](OffererEnd const& end) noexcept { return ::fixy::some(end.wire->word); },
                               [&received, &pop_value](auto handle) noexcept {
                                   using Head = typename decltype(handle)::protocol;
                                   if constexpr (std::is_same_v<Head, Recv<int, Recv<int, End>>>) {
@@ -130,12 +130,14 @@ static_assert(s::step_wire_word_v<SendsL1Step> == s::branch_wire_word_v<Projecte
               "the keyed step sends the word of its branch in the wider Select");
 
 // One writer and one reader.  The writer stores a value, and then
-// publishes the count of values with a release store.
+// publishes the count of values with a release store.  Only the reader uses
+// the count of the values that it read.
 struct SharedWire {
     std::atomic<std::uint64_t> word{0};
     std::atomic<bool> has_word{false};
     std::array<std::atomic<int>, 4> values{};
     std::atomic<std::size_t> written{0};
+    std::size_t read = 0;
 };
 struct StepEnd {
     static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
@@ -145,7 +147,6 @@ struct StepEnd {
 struct WideEnd {
     static constexpr ::fixy::session::SessionReach session_reach = ::fixy::session::SessionReach::Local;
     SharedWire* wire = nullptr;
-    std::size_t read = 0;
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
 
@@ -156,14 +157,14 @@ struct WideEnd {
     int received = -1;
     {
         std::jthread offerer_thread{[&wire, &received] {
-            const auto pop_value = [](WideEnd& end) noexcept -> ::fixy::Option<int> {
-                if (end.read == end.wire->written.load(std::memory_order_acquire)) return ::fixy::none;
-                return ::fixy::some(end.wire->values[end.read++].load(std::memory_order_relaxed));
+            const auto pop_value = [](WideEnd const& end) noexcept -> ::fixy::Option<int> {
+                if (end.wire->read == end.wire->written.load(std::memory_order_acquire)) return ::fixy::none;
+                return ::fixy::some(end.wire->values[end.wire->read++].load(std::memory_order_relaxed));
             };
             const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
             auto offerer = s::mint_session<s::dual_of_t<Projected>>(ctx, WideEnd{&wire});
             std::move(offerer).branch(
-                [](WideEnd& end) noexcept -> ::fixy::Option<s::LabelWord> {
+                [](WideEnd const& end) noexcept -> ::fixy::Option<s::LabelWord> {
                     if (!end.wire->has_word.load(std::memory_order_acquire)) return ::fixy::none;
                     return ::fixy::Option<s::LabelWord>::some(
                         s::LabelWord{end.wire->word.load(std::memory_order_relaxed)});
@@ -183,7 +184,7 @@ struct WideEnd {
                 });
         }};
         std::jthread stepper_thread{[&wire] {
-            const auto push_value = [](StepEnd& end, int& value) noexcept {
+            const auto push_value = [](StepEnd const& end, int& value) noexcept {
                 const std::size_t slot = end.wire->written.load(std::memory_order_relaxed);
                 end.wire->values[slot].store(value, std::memory_order_relaxed);
                 end.wire->written.store(slot + 1, std::memory_order_release);
@@ -191,7 +192,7 @@ struct WideEnd {
             };
             const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
             auto stepper = s::mint_session<SendsL1Step>(ctx, StepEnd{&wire});
-            auto label_value = std::move(stepper).send([](StepEnd& end, s::LabelWord word) noexcept {
+            auto label_value = std::move(stepper).send([](StepEnd const& end, s::LabelWord word) noexcept {
                 end.wire->word.store(std::to_underlying(word), std::memory_order_relaxed);
                 end.wire->has_word.store(true, std::memory_order_release);
                 return true;

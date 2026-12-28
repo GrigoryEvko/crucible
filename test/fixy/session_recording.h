@@ -4,6 +4,7 @@
 // the queues, the transports, and the checks that
 // test_session_recording_decorators.cpp holds.
 
+#include <fixy/Core.h>
 #include <fixy/session/Delegate.h>
 #include <fixy/session/Projection.h>
 #include <fixy/session/Recording.h>
@@ -13,7 +14,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <deque>
 #include <optional>
 
 namespace test_session_recording_types {
@@ -40,8 +40,9 @@ inline constexpr s::RoleTagId kPeer{22};
 
 // ── The wire ────────────────────────────────────────────────────────
 
+// A queue of wire words.  A test queues a few words at a time.
 struct Mailbox {
-    std::deque<std::uint64_t> slots;
+    ::fixy::FixedList<std::uint64_t, 64> slots{};
 };
 
 struct Port {
@@ -51,27 +52,20 @@ struct Port {
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
 
-// A write tries, and the queue has no bound, so each try takes the value.
-// A read polls: the slot when one is queued, and no value otherwise.
-inline constexpr auto push_label = [](Port& port, s::LabelWord label) noexcept {
-    port.out->slots.push_back(std::to_underlying(label));
-    return true;
+// A write tries: true when the queue has room for the value.  A read polls: the
+// first slot when one is queued, and no value otherwise.
+inline constexpr auto push_label = [](Port const& port, s::LabelWord label) noexcept {
+    return port.out->slots.append(std::to_underlying(label)).is_ok();
 };
-inline constexpr auto push_int = [](Port& port, int& value) noexcept {
-    port.out->slots.push_back(static_cast<std::uint64_t>(value));
-    return true;
+inline constexpr auto push_int = [](Port const& port, int& value) noexcept {
+    return port.out->slots.append(static_cast<std::uint64_t>(value)).is_ok();
 };
-inline constexpr auto pop_slot = [](Port& port) noexcept -> ::fixy::Option<std::uint64_t> {
-    if (port.in->slots.empty()) return ::fixy::none;
-    const std::uint64_t slot = port.in->slots.front();
-    port.in->slots.pop_front();
-    return ::fixy::some(slot);
-};
-inline constexpr auto pop_label = [](Port& port) noexcept -> ::fixy::Option<s::LabelWord> {
+inline constexpr auto pop_slot = [](Port const& port) noexcept { return port.in->slots.remove(::fixy::index<0>()); };
+inline constexpr auto pop_label = [](Port const& port) noexcept -> ::fixy::Option<s::LabelWord> {
     return pop_slot(port).match([](std::uint64_t slot) noexcept { return ::fixy::some(s::LabelWord{slot}); },
                                 []() noexcept { return ::fixy::Option<s::LabelWord>{}; });
 };
-inline constexpr auto pop_int = [](Port& port) noexcept -> ::fixy::Option<int> {
+inline constexpr auto pop_int = [](Port const& port) noexcept -> ::fixy::Option<int> {
     return pop_slot(port).match([](std::uint64_t slot) noexcept { return ::fixy::some(static_cast<int>(slot)); },
                                 []() noexcept { return ::fixy::Option<int>{}; });
 };

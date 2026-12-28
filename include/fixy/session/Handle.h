@@ -904,7 +904,7 @@ constexpr void cancel_resource(std::remove_reference_t<Resource>& resource) noex
 // nothing.
 struct no_label_t {
     template <typename Resource>
-    constexpr bool operator()(Resource&, LabelWord&) const noexcept {
+    constexpr bool operator()(Resource const&, LabelWord&) const noexcept {
         return true;
     }
 };
@@ -1103,7 +1103,7 @@ namespace detail {
 // context only for this call.
 template <typename Next, typename Resource, typename Source>
 [[gnu::always_inline]] constexpr void
-write_word_through(Source& source, Resource& resource, LabelWord word,
+write_word_through(Source& source, LentResource<Resource>& resource, LabelWord word,
                    watch::endpoint_id endpoint) noexcept(PoleWritesWordIn<Resource, Source>
                                                          || write_is_nothrow<Source, Resource, LabelWord>()) {
     // The calls are qualified, so argument-dependent lookup finds no
@@ -1128,7 +1128,7 @@ concept ReadsPoleWordWith = sizeof...(Args) == 1 && (PoleReadsWordIn<Resource, s
 // through the source as a transport.
 template <typename Resource, typename Source>
 [[nodiscard, gnu::always_inline]] constexpr LabelWord
-read_word_through(Source& source, Resource& resource,
+read_word_through(Source& source, LentResource<Resource>& resource,
                   watch::endpoint_id endpoint) noexcept(PoleReadsWordIn<Resource, Source>
                                                         || read_is_nothrow<Source, Resource, LabelWord>()) {
     if constexpr (PoleReadsWordIn<Resource, Source>) {
@@ -1367,26 +1367,26 @@ class HandleFactory final : ::foundation::NoObject<HandleFactory> {
         const watch::endpoint_id endpoint = core.session_().endpoint;
         const detail::step_origin origin = core.step_origin_();
         auto [resource, held_slots] = std::move(handle).release_parts_();
+        LentResource<Resource>& lent = resource;
         if constexpr (slot_form_v<T> != SlotForm::Plain) {
             auto [message, next_slots] = HoldFactory::message_from_slots<T>(std::move(held_slots), std::move(value));
             if constexpr (std::is_same_v<Stop, detail::no_stop>) {
-                detail::write_through<T>(transport, resource, std::move(message), endpoint);
+                detail::write_through<T>(transport, lent, std::move(message), endpoint);
                 return step_<R, Resource, LoopCtx, Policy, Next>(std::forward<Resource>(resource),
                                                                  std::move(next_slots), origin);
             } else {
-                ::fixy::Option<T> kept =
-                    detail::write_unless<T>(transport, stop, resource, std::move(message), endpoint);
+                ::fixy::Option<T> kept = detail::write_unless<T>(transport, stop, lent, std::move(message), endpoint);
                 auto next = step_<R, Resource, LoopCtx, Policy, Next>(std::forward<Resource>(resource),
                                                                       std::move(next_slots), origin);
                 return StoppedSend<decltype(next), T>{std::move(next), std::move(kept)};
             }
         } else if constexpr (std::is_same_v<Stop, detail::no_stop>) {
-            detail::write_through<T>(transport, resource, std::move(value), endpoint);
+            detail::write_through<T>(transport, lent, std::move(value), endpoint);
             HoldSlots<Next> slots = HoldFactory::as_set<Next>(std::move(held_slots));
             return step_<R, Resource, LoopCtx, Policy, Next>(std::forward<Resource>(resource), std::move(slots),
                                                              origin);
         } else {
-            ::fixy::Option<T> kept = detail::write_unless<T>(transport, stop, resource, std::move(value), endpoint);
+            ::fixy::Option<T> kept = detail::write_unless<T>(transport, stop, lent, std::move(value), endpoint);
             HoldSlots<Next> slots = HoldFactory::as_set<Next>(std::move(held_slots));
             auto next =
                 step_<R, Resource, LoopCtx, Policy, Next>(std::forward<Resource>(resource), std::move(slots), origin);
@@ -1401,7 +1401,7 @@ class HandleFactory final : ::foundation::NoObject<HandleFactory> {
     // decays to a pointer to it.
     template <typename T, typename Resource, typename Source>
     [[nodiscard, gnu::always_inline]] static constexpr T read_value_(
-        Resource& resource, Source&& source,
+        LentResource<Resource>& resource, Source&& source,
         watch::endpoint_id endpoint) noexcept(ChannelPole<Resource>
                                               || (detail::read_is_nothrow<std::decay_t<Source>, Resource, T>()
                                                   && std::is_nothrow_constructible_v<std::decay_t<Source>, Source>)) {
@@ -1419,12 +1419,13 @@ class HandleFactory final : ::foundation::NoObject<HandleFactory> {
     // The same read, unless `stop` reports before a try.  The result holds
     // the value, and no value when `stop` reported.
     template <typename T, typename Resource, typename Source, typename Stop>
-    [[nodiscard]] static constexpr ::fixy::Option<T>
-    read_value_unless_(Resource& resource, Source&& source, Stop& stop, watch::endpoint_id endpoint) noexcept(
-        ::foundation::linear::LentNothrowCall<Stop&>
-        && (ChannelPole<Resource>
-            || (detail::read_is_nothrow<std::decay_t<Source>, Resource, T>()
-                && std::is_nothrow_constructible_v<std::decay_t<Source>, Source>))) {
+    [[nodiscard]] static constexpr ::fixy::Option<T> read_value_unless_(
+        LentResource<Resource>& resource, Source&& source, Stop& stop,
+        watch::endpoint_id
+            endpoint) noexcept(::foundation::linear::LentNothrowCall<Stop&>
+                               && (ChannelPole<Resource>
+                                   || (detail::read_is_nothrow<std::decay_t<Source>, Resource, T>()
+                                       && std::is_nothrow_constructible_v<std::decay_t<Source>, Source>))) {
         if constexpr (ChannelPole<Resource>) {
             auto table_read = [&source](Resource& pole) noexcept -> ::fixy::Option<T> {
                 return pole_table_t<Resource>::template read<T>(source, pole);
@@ -1828,7 +1829,8 @@ public:
             };
             detail::write_through<T>(table_write, resource, std::move(token), endpoint);
         } else {
-            detail::write_through<T>(transport, resource, std::move(token), endpoint);
+            LentResource<Resource>& lent = resource;
+            detail::write_through<T>(transport, lent, std::move(token), endpoint);
         }
         return step_<R, Resource, LoopCtx, Policy, Next>(std::forward<Resource>(resource),
                                                          HoldFactory::as_set<Next>(std::move(rest)), origin);
@@ -2361,7 +2363,8 @@ protected:
         return released_parts{std::forward<Resource>(resource_), std::move(slots_)};
     }
 
-    [[nodiscard, gnu::always_inline]] constexpr Resource& live_resource_() noexcept {
+    // The Resource as a step lends it to its transport or to its pole table.
+    [[nodiscard, gnu::always_inline]] constexpr LentResource<Resource>& live_resource_() noexcept {
         this->require_live_();
         return resource_;
     }
@@ -2674,7 +2677,8 @@ public:
     void send(detail::sent_value_t<T>, Transport) && = delete(
         "[Transport_Shape] a write either tries, as bool(Resource&, T&), and returns false with the value unchanged "
         "while it has no room, or declares its wait, as void(Resource&, T&&, fixy::session::watch::wait_scope&).  A "
-        "write of another shape can wait where the watch of fixy/session/Watch.h does not see it.");
+        "write of another shape can wait where the watch of fixy/session/Watch.h does not see "
+        "it." CRUCIBLE_LENT_RESOURCE_CURE);
 
     template <typename Transport>
         requires(!is_keyed) && (slot_form != SlotForm::Token) && (!ChannelPole<Resource>)
@@ -2847,7 +2851,8 @@ public:
     void recv(Transport) && = delete("[Transport_Shape] a read either polls, as fixy::Option<T>(Resource&), and "
                                      "returns no value while nothing is there, or declares its wait, as "
                                      "T(Resource&, fixy::session::watch::wait_scope&).  A read of another shape can "
-                                     "wait where the watch of fixy/session/Watch.h does not see it.");
+                                     "wait where the watch of fixy/session/Watch.h does not see "
+                                     "it." CRUCIBLE_LENT_RESOURCE_CURE);
 
     // A read of a read shape that holds a linear value by value binds to the
     // first overload, and one that stores a borrow outside the call to the

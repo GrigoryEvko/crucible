@@ -230,15 +230,16 @@ struct LeftBody {
     template <typename Head, typename Brand>
     auto operator()(Head head, perm::WriteView<async_tags::Left, Brand> const&, auto const&) noexcept {
         g_live_in_left_body.store(s::watch::live_count(), std::memory_order_relaxed);
-        const auto send_ping = [deadline = Deadline{"the left send"}](LeftEnd& e, Ping& p) noexcept {
+        const auto send_ping = [deadline = Deadline{"the left send"}](LeftEnd const& e, Ping& p) noexcept {
             return try_put(e.pipe->to_right, p.value, deadline);
         };
         auto waiting = std::move(head).send(Ping{11}, send_ping);
-        auto [pong, done] = std::move(waiting).recv([deadline = Deadline{"the left receive"}](LeftEnd& e) noexcept {
-            return try_take(e.pipe->to_left, deadline)
-                .match([](int value) noexcept { return ::fixy::some(Pong{value}); },
-                       []() noexcept { return ::fixy::Option<Pong>{}; });
-        });
+        auto [pong, done] =
+            std::move(waiting).recv([deadline = Deadline{"the left receive"}](LeftEnd const& e) noexcept {
+                return try_take(e.pipe->to_left, deadline)
+                    .match([](int value) noexcept { return ::fixy::some(Pong{value}); },
+                           []() noexcept { return ::fixy::Option<Pong>{}; });
+            });
         g_left_received.store(pong.value, std::memory_order_relaxed);
         return std::move(done);
     }
@@ -247,15 +248,16 @@ struct LeftBody {
 struct RightBody {
     template <typename Head, typename Brand>
     auto operator()(Head head, perm::WriteView<async_tags::Right, Brand> const&, auto const&) noexcept {
-        const auto send_pong = [deadline = Deadline{"the right send"}](RightEnd& e, Pong& p) noexcept {
+        const auto send_pong = [deadline = Deadline{"the right send"}](RightEnd const& e, Pong& p) noexcept {
             return try_put(e.pipe->to_left, p.value, deadline);
         };
         auto waiting = std::move(head).send(Pong{22}, send_pong);
-        auto [ping, done] = std::move(waiting).recv([deadline = Deadline{"the right receive"}](RightEnd& e) noexcept {
-            return try_take(e.pipe->to_right, deadline)
-                .match([](int value) noexcept { return ::fixy::some(Ping{value}); },
-                       []() noexcept { return ::fixy::Option<Ping>{}; });
-        });
+        auto [ping, done] =
+            std::move(waiting).recv([deadline = Deadline{"the right receive"}](RightEnd const& e) noexcept {
+                return try_take(e.pipe->to_right, deadline)
+                    .match([](int value) noexcept { return ::fixy::some(Ping{value}); },
+                           []() noexcept { return ::fixy::Option<Ping>{}; });
+            });
         g_right_received.store(ping.value, std::memory_order_relaxed);
         return std::move(done);
     }

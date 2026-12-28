@@ -834,7 +834,7 @@ public:
                                         "false with the value unchanged while it has no room, or declares its wait, "
                                         "as void(Resource&, T&&, fixy::session::watch::wait_scope&).  A write of "
                                         "another shape can wait where the watch of fixy/session/Watch.h does not see "
-                                        "it.");
+                                        "it." CRUCIBLE_LENT_RESOURCE_CURE);
 
     template <typename T, typename Transport>
         requires is_send_v<protocol> && (!is_keyed_step_v<protocol>) && (!ChannelPole<resource_type>)
@@ -856,7 +856,8 @@ public:
     void recv(Transport) && = delete("[Transport_Shape] a read either polls, as fixy::Option<T>(Resource&), and "
                                      "returns no value while nothing is there, or declares its wait, as "
                                      "T(Resource&, fixy::session::watch::wait_scope&).  A read of another shape can "
-                                     "wait where the watch of fixy/session/Watch.h does not see it.");
+                                     "wait where the watch of fixy/session/Watch.h does not see "
+                                     "it." CRUCIBLE_LENT_RESOURCE_CURE);
 
     // A recorded session over a pole of a channel steps in the context of
     // the step, through the transport of the pole table, as the inner handle

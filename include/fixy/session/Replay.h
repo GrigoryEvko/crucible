@@ -82,12 +82,19 @@ namespace detail::replay {
 // The state of a cursor, which the hashing of its log does not change: the
 // prefix of the events and of the images of one log, the place of the next
 // event and of the next image, and the two roles of the replayed endpoint.
+//
+// A step lends its Resource as const (LentResource of
+// fixy/session/Admission.h), and each step of a replay moves the place of the
+// cursor, so the three numbers of the place are mutable.  They are plain
+// numbers, so no transport can keep a borrow in them.  A mutable number makes a
+// cursor not Shareable (foundation/Transfer.h), so no two threads move one
+// place.
 struct cursor_state {
     SessionEventLog::events_type events_;
     SessionEventLog::images_type images_;
-    std::size_t next_event_ = 0;
-    std::uint64_t next_image_ = 0;
-    std::size_t image_offset_ = 0;
+    mutable std::size_t next_event_ = 0;
+    mutable std::uint64_t next_image_ = 0;
+    mutable std::size_t image_offset_ = 0;
     RoleTagId self_{no_role};
     RoleTagId peer_{no_role};
 };
@@ -311,7 +318,8 @@ class ReplayDoor final : ::foundation::NoObject<ReplayDoor> {
     }
 
     // Takes the next event when it records the step of expected.
-    [[nodiscard]] static Checked take_(detail::replay::cursor_state& cursor, SessionEvent const& expected) noexcept {
+    [[nodiscard]] static Checked take_(detail::replay::cursor_state const& cursor,
+                                       SessionEvent const& expected) noexcept {
         std::uint64_t const position = cursor.next_event_;
         if (!has_next_(cursor)) return diverged_(position, DivergenceKind::LogEnded, expected.op(), expected.op());
         Checked checked = compare_(position, next_(cursor), expected);
@@ -323,7 +331,7 @@ class ReplayDoor final : ::foundation::NoObject<ReplayDoor> {
     // position, whose payload has Bytes bytes, and gives its offset in the
     // image list.  The image must be the next image of the log.
     template <std::size_t Bytes>
-    [[nodiscard]] static Checked take_image_(detail::replay::cursor_state& cursor, SessionEvent const& recorded,
+    [[nodiscard]] static Checked take_image_(detail::replay::cursor_state const& cursor, SessionEvent const& recorded,
                                              std::uint64_t position, std::size_t& offset) noexcept {
         SessionOp const op = recorded.op();
         return recorded.image_ref().match(
@@ -396,7 +404,7 @@ class ReplayDoor final : ::foundation::NoObject<ReplayDoor> {
 
     // The check of a send of value.
     template <typename Message, typename Hashing>
-    [[nodiscard]] static Checked check_send_(ReplayCursor<Hashing>& cursor, Message const& value) noexcept {
+    [[nodiscard]] static Checked check_send_(ReplayCursor<Hashing> const& cursor, Message const& value) noexcept {
         SessionEvent const expected = detail::recording::event_for_send<Hashing, Message>(
             cursor.self_, cursor.peer_, DeliveryFate::Delivered, detail::recording::payload_digest<Message>(value));
         std::uint64_t const position = cursor.next_event_;
@@ -416,7 +424,7 @@ class ReplayDoor final : ::foundation::NoObject<ReplayDoor> {
     // The check of a receive, which writes the value of the image of the
     // next event to received.
     template <typename Message, typename Hashing>
-    [[nodiscard]] static Checked receive_(ReplayCursor<Hashing>& cursor, Message& received) noexcept {
+    [[nodiscard]] static Checked receive_(ReplayCursor<Hashing> const& cursor, Message& received) noexcept {
         std::uint64_t const position = cursor.next_event_;
         if (!has_next_(cursor)) return diverged_(position, DivergenceKind::LogEnded, SessionOp::Recv, SessionOp::Recv);
         SessionEvent const recorded = next_(cursor);
@@ -445,7 +453,7 @@ class ReplayDoor final : ::foundation::NoObject<ReplayDoor> {
     // The check of a select of branch I, and of the active checkpoint event
     // of the branch.
     template <typename Choice, std::size_t I, typename Hashing>
-    [[nodiscard]] static Checked check_select_(ReplayCursor<Hashing>& cursor) noexcept {
+    [[nodiscard]] static Checked check_select_(ReplayCursor<Hashing> const& cursor) noexcept {
         Checked checked = take_(cursor, SessionEvent::select(cursor.self_, cursor.peer_, BranchIndex{std::uint8_t{I}},
                                                              DeliveryFate::Delivered,
                                                              detail::recording::label_word_for_select<Choice, I>()));
@@ -456,7 +464,7 @@ class ReplayDoor final : ::foundation::NoObject<ReplayDoor> {
     // The check of the checkpoint event of a branch that opens one, and no
     // check for another branch.
     template <typename Branch, typename Hashing>
-    [[nodiscard]] static Checked check_checkpoint_(ReplayCursor<Hashing>& cursor, CheckpointRole role) noexcept {
+    [[nodiscard]] static Checked check_checkpoint_(ReplayCursor<Hashing> const& cursor, CheckpointRole role) noexcept {
         for (SessionEvent const& expected :
              detail::recording::checkpoint_event<Hashing, Branch>(cursor.self_, cursor.peer_, role))
             return take_(cursor, expected);
@@ -466,7 +474,7 @@ class ReplayDoor final : ::foundation::NoObject<ReplayDoor> {
     // The check of the passive checkpoint event of the branch at the place
     // taken.  Complexity: linear in the branches.
     template <typename Choice, typename Hashing, std::size_t... Is>
-    [[nodiscard]] static Checked check_passive_(ReplayCursor<Hashing>& cursor, std::size_t taken,
+    [[nodiscard]] static Checked check_passive_(ReplayCursor<Hashing> const& cursor, std::size_t taken,
                                                 std::index_sequence<Is...>) noexcept {
         Checked checked{::foundation::core::none};
         static_cast<void>(
@@ -480,7 +488,7 @@ class ReplayDoor final : ::foundation::NoObject<ReplayDoor> {
     // branch that it names to word, and of the passive checkpoint event of
     // that branch.
     template <typename Choice, typename Hashing>
-    [[nodiscard]] static Checked check_offer_(ReplayCursor<Hashing>& cursor, LabelWord& word) noexcept {
+    [[nodiscard]] static Checked check_offer_(ReplayCursor<Hashing> const& cursor, LabelWord& word) noexcept {
         std::uint64_t const position = cursor.next_event_;
         if (!has_next_(cursor)) {
             return diverged_(position, DivergenceKind::LogEnded, SessionOp::Offer, SessionOp::Offer);
@@ -523,7 +531,7 @@ public:
         using Message = typename H::protocol::message_type;
         using Cursor = typename H::resource_type;
         return wrap_(
-            std::move(replayed.inner_).send(std::forward<T>(value), [](Cursor& cursor, Message& sent) noexcept {
+            std::move(replayed.inner_).send(std::forward<T>(value), [](Cursor const& cursor, Message& sent) noexcept {
                 detail::replay::end_on_divergence(check_send_<Message>(cursor, sent));
                 return true;
             }));
@@ -538,7 +546,7 @@ public:
     [[nodiscard]] static constexpr auto recv(Replayed<H>&& replayed) {
         using Message = typename H::protocol::message_type;
         using Cursor = typename H::resource_type;
-        auto [value, next] = std::move(replayed.inner_).recv([](Cursor& cursor) noexcept {
+        auto [value, next] = std::move(replayed.inner_).recv([](Cursor const& cursor) noexcept {
             Message received{};
             detail::replay::end_on_divergence(receive_<Message>(cursor, received));
             return ::fixy::Option<Message>{::foundation::core::some(received)};
@@ -551,7 +559,7 @@ public:
     [[nodiscard]] static constexpr auto select(Replayed<H>&& replayed) {
         using Choice = typename H::protocol;
         using Cursor = typename H::resource_type;
-        return wrap_(std::move(replayed.inner_).template select<I>([](Cursor& cursor, LabelWord) noexcept {
+        return wrap_(std::move(replayed.inner_).template select<I>([](Cursor const& cursor, LabelWord) noexcept {
             detail::replay::end_on_divergence(check_select_<Choice, I>(cursor));
             return true;
         }));
@@ -566,7 +574,7 @@ public:
         using Cursor = typename H::resource_type;
         return std::move(replayed.inner_)
             .branch(
-                [](Cursor& cursor) noexcept {
+                [](Cursor const& cursor) noexcept {
                     LabelWord word{};
                     detail::replay::end_on_divergence(check_offer_<Choice>(cursor, word));
                     return ::fixy::Option<LabelWord>{::foundation::core::some(word)};

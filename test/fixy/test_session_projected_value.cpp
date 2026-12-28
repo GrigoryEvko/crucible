@@ -11,6 +11,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/SpinLock.h>
 #include <fixy/session/Entry.h>
 #include <fixy/session/Global.h>
 #include <fixy/session/Handle.h>
@@ -22,8 +23,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <deque>
-#include <mutex>
 #include <optional>
 #include <thread>
 #include <type_traits>
@@ -77,11 +76,17 @@ static_assert(std::is_same_v<s::keyed_landing_t<s::Recv<s::PeerMsg<P, Hello, int
 static_assert(std::is_same_v<s::keyed_landing_t<s::Send<s::PeerMsg<Q, Hello, void>, s::End>>, s::End>,
               "a payload of void has no value step");
 
+// The context that takes the lock of a lane: it owns Div, and neither IO nor
+// Block.
+namespace eff = ::foundation::effects;
+constexpr eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::Div>> kSpinner{eff::testing::test()};
+
 // One direction of the channel.  A lock guards the queue, because the
 // writer and the reader run on two threads.
+using Words = ::fixy::FixedList<std::uint64_t, 8>;
+struct WordsTag final {};
 struct Lane : ::foundation::Pinned<Lane> {
-    std::mutex lock;
-    std::deque<std::uint64_t> words;
+    ::fixy::spin::SpinLocked<Words, WordsTag, ::fixy::GateLevel{1}> words{};
 };
 
 // The Resource of one end: the lane it reads and the lane it writes.  The
@@ -93,30 +98,28 @@ struct Port {
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
 
-// A write tries, and the queue has no bound, so each try takes the word.
-// A read polls: the next word when one is queued, and no value otherwise.
-constexpr auto write_word = [](Port& port, s::LabelWord word) noexcept {
-    const std::lock_guard guard{port.out->lock};
-    port.out->words.push_back(std::to_underlying(word));
-    return true;
+// A write tries: true when the queue has room for the word.  A read polls: the
+// next word when one is queued, and no value otherwise.
+constexpr auto write_slot = [](Port const& port, std::uint64_t slot) noexcept {
+    return port.out->words.with(kSpinner, [slot](Words& words) noexcept { return words.append(slot).is_ok(); });
 };
-constexpr auto write_int = [](Port& port, int& value) noexcept {
-    const std::lock_guard guard{port.out->lock};
-    port.out->words.push_back(static_cast<std::uint64_t>(static_cast<std::uint32_t>(value)));
-    return true;
+constexpr auto write_word = [](Port const& port, s::LabelWord word) noexcept {
+    return write_slot(port, std::to_underlying(word));
 };
-constexpr auto read_slot = [](Port& port) noexcept -> ::fixy::Option<std::uint64_t> {
-    const std::lock_guard guard{port.in->lock};
-    if (port.in->words.empty()) return ::fixy::none;
-    const std::uint64_t slot = port.in->words.front();
-    port.in->words.pop_front();
-    return ::fixy::some(slot);
+constexpr auto write_int = [](Port const& port, int& value) noexcept {
+    return write_slot(port, static_cast<std::uint64_t>(static_cast<std::uint32_t>(value)));
 };
-constexpr auto read_word = [](Port& port) noexcept -> ::fixy::Option<s::LabelWord> {
+constexpr auto read_slot = [](Port const& port) noexcept -> ::fixy::Option<std::uint64_t> {
+    return port.in->words.with(kSpinner, [](Words& words) noexcept { return words.remove(::fixy::index<0>()); });
+};
+constexpr auto count_words = [](Lane const& lane) noexcept {
+    return lane.words.with(kSpinner, [](Words const& words) noexcept { return words.size(); });
+};
+constexpr auto read_word = [](Port const& port) noexcept -> ::fixy::Option<s::LabelWord> {
     return read_slot(port).match([](std::uint64_t slot) noexcept { return ::fixy::some(s::LabelWord{slot}); },
                                  []() noexcept { return ::fixy::Option<s::LabelWord>{}; });
 };
-constexpr auto read_int = [](Port& port) noexcept -> ::fixy::Option<int> {
+constexpr auto read_int = [](Port const& port) noexcept -> ::fixy::Option<int> {
     return read_slot(port).match(
         [](std::uint64_t slot) noexcept { return ::fixy::some(static_cast<int>(static_cast<std::uint32_t>(slot))); },
         []() noexcept { return ::fixy::Option<int>{}; });
@@ -173,7 +176,7 @@ int main() {
                      outcome.answer_on_p);
         return 1;
     }
-    if (!p_to_q.words.empty() || !q_to_p.words.empty()) {
+    if (count_words(p_to_q) != 0 || count_words(q_to_p) != 0) {
         std::fprintf(stderr, "test_session_projected_value: a word stayed on the channel\n");
         return 1;
     }

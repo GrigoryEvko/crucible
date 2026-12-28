@@ -88,11 +88,11 @@ using BgCtx = ::foundation::effects::detail::ctx_witnesses::BgWitness;
     const BgCtx ctx{::foundation::effects::testing::bg()};
     std::uint64_t written = 0;
     auto head = s::mint_session<KeyedHello>(ctx, WordWire{&written});
-    auto at_value = std::move(head).send([](WordWire& wire, s::LabelWord& word) noexcept {
+    auto at_value = std::move(head).send([](WordWire const& wire, s::LabelWord& word) noexcept {
         *wire.written = std::to_underlying(word);
         return true;
     });
-    auto at_end = std::move(at_value).send(1, [](WordWire&, int&) noexcept { return true; });
+    auto at_end = std::move(at_value).send(1, [](WordWire const&, int&) noexcept { return true; });
     static_cast<void>(std::move(at_end).close());
     return written;
 }
@@ -102,7 +102,7 @@ using BgCtx = ::foundation::effects::detail::ctx_witnesses::BgWitness;
     const BgCtx ctx{::foundation::effects::testing::bg()};
     std::uint64_t written = 0;
     auto head = s::mint_session<KeyedPick>(ctx, WordWire{&written});
-    auto at_end = std::move(head).select<0>([](WordWire& wire, s::LabelWord& word) noexcept {
+    auto at_end = std::move(head).select<0>([](WordWire const& wire, s::LabelWord& word) noexcept {
         *wire.written = std::to_underlying(word);
         return true;
     });

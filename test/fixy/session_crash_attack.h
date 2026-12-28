@@ -149,16 +149,16 @@ void p_sends(CellOfP& cell_p, const CellOfQ& cell_q, Mailbox& in, Mailbox& out, 
     box.push(word);
     return true;
 }
-inline constexpr auto push_label = [](Port& port, s::LabelWord label) noexcept {
+inline constexpr auto push_label = [](Port const& port, s::LabelWord label) noexcept {
     return push_word(*port.out, std::to_underlying(label));
 };
-inline constexpr auto push_int = [](Port& port, int& value) noexcept {
+inline constexpr auto push_int = [](Port const& port, int& value) noexcept {
     return push_word(*port.out, static_cast<std::uint64_t>(value));
 };
 // A token is linear, so its write takes it by move and gives it back while
 // the queue of the peer is closed.  The queue keeps the value of the token,
 // and the write ends the token through the drop door.
-inline constexpr auto push_token = [](Port& port, Token&& token) noexcept -> ::fixy::Option<Token> {
+inline constexpr auto push_token = [](Port const& port, Token&& token) noexcept -> ::fixy::Option<Token> {
     if (port.out->is_closed) return ::fixy::Option<Token>::some(std::move(token));
     port.out->push(static_cast<std::uint64_t>(token.peek()));
     ::foundation::linear::drop(std::move(token));
@@ -166,14 +166,14 @@ inline constexpr auto push_token = [](Port& port, Token&& token) noexcept -> ::f
 };
 // A crash-watched reception reads with no wait: the payload when one is
 // queued, and no value otherwise.
-inline constexpr auto read_int = [](Port& port) noexcept -> ::fixy::Option<int> {
+inline constexpr auto read_int = [](Port const& port) noexcept -> ::fixy::Option<int> {
     return port.in->take_first().match(
         [](std::uint64_t const slot) noexcept { return ::fixy::Option<int>::some(static_cast<int>(slot)); },
         []() noexcept { return ::fixy::Option<int>{::fixy::none}; });
 };
 // The read returns the token in one place, so the token has one route out of
 // the read.
-inline constexpr auto read_token = [](Port& port) noexcept -> ::fixy::Option<Token> {
+inline constexpr auto read_token = [](Port const& port) noexcept -> ::fixy::Option<Token> {
     ::fixy::Option<std::uint64_t> slot = port.in->take_first();
     if (slot.is_none()) return ::fixy::none;
     // Only the door of a hold builds a marker: the wire carries the value,
@@ -184,7 +184,7 @@ inline constexpr auto read_token = [](Port& port) noexcept -> ::fixy::Option<Tok
     static_cast<void>(std::move(rest).into_permissions());
     return ::fixy::some(std::move(message));
 };
-inline constexpr auto poll_label = [](Port& port) noexcept -> ::fixy::Option<s::LabelWord> {
+inline constexpr auto poll_label = [](Port const& port) noexcept -> ::fixy::Option<s::LabelWord> {
     return port.in->take_first().match(
         [](std::uint64_t const slot) noexcept { return ::fixy::Option<s::LabelWord>::some(s::LabelWord{slot}); },
         []() noexcept { return ::fixy::Option<s::LabelWord>{::fixy::none}; });

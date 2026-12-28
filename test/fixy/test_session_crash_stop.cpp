@@ -28,7 +28,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <deque>
 #include <memory>
 #include <meta>
 #include <optional>
@@ -233,8 +232,9 @@ static_assert(!s::is_subtype_sync_v<Guarded, PureCrash>);
 
 // ── The mint ────────────────────────────────────────────────────────
 
+// A queue of wire words.  A test queues a few words at a time.
 struct Mailbox {
-    std::deque<std::uint64_t> slots;
+    ::fixy::FixedList<std::uint64_t, 64> slots{};
 };
 
 // One endpoint's view of the wire.  It reaches the two queues, so it has
@@ -246,38 +246,31 @@ struct Port {
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
 
-// A crash-watched send tries its write: the queue has no bound, so each
-// try takes the value.
-constexpr auto push_label = [](Port& port, s::LabelWord label) noexcept {
-    port.out->slots.push_back(std::to_underlying(label));
-    return true;
+// A crash-watched send tries its write: true when the queue has room for the
+// value.
+constexpr auto push_label = [](Port const& port, s::LabelWord label) noexcept {
+    return port.out->slots.append(std::to_underlying(label)).is_ok();
 };
-constexpr auto push_text = [](Port& port, Text& text) noexcept {
-    port.out->slots.push_back(text.view().size());
-    return true;
+constexpr auto push_text = [](Port const& port, Text& text) noexcept {
+    return port.out->slots.append(text.view().size()).is_ok();
 };
-constexpr auto push_int = [](Port& port, int& value) noexcept {
-    port.out->slots.push_back(static_cast<std::uint64_t>(value));
-    return true;
+constexpr auto push_int = [](Port const& port, int& value) noexcept {
+    return port.out->slots.append(static_cast<std::uint64_t>(value)).is_ok();
 };
 // A crash-watched reception reads with no wait: the payload when one is
 // queued, and no value otherwise.
-constexpr auto read_int = [](Port& port) noexcept -> ::fixy::Option<int> {
-    if (port.in->slots.empty()) return ::fixy::none;
-    const std::uint64_t slot = port.in->slots.front();
-    port.in->slots.pop_front();
-    return ::fixy::some(static_cast<int>(slot));
+constexpr auto pop_slot = [](Port const& port) noexcept { return port.in->slots.remove(::fixy::index<0>()); };
+constexpr auto read_int = [](Port const& port) noexcept -> ::fixy::Option<int> {
+    return pop_slot(port).match([](std::uint64_t slot) noexcept { return ::fixy::some(static_cast<int>(slot)); },
+                                []() noexcept { return ::fixy::Option<int>{}; });
 };
-constexpr auto read_text = [](Port& port) noexcept -> ::fixy::Option<Text> {
-    if (port.in->slots.empty()) return ::fixy::none;
-    port.in->slots.pop_front();
+constexpr auto read_text = [](Port const& port) noexcept -> ::fixy::Option<Text> {
+    if (pop_slot(port).is_none()) return ::fixy::none;
     return ::fixy::some(Text{"abc"});
 };
-constexpr auto poll_label = [](Port& port) noexcept -> ::fixy::Option<s::LabelWord> {
-    if (port.in->slots.empty()) return ::fixy::none;
-    const std::uint64_t slot = port.in->slots.front();
-    port.in->slots.pop_front();
-    return ::fixy::some(s::LabelWord{slot});
+constexpr auto poll_label = [](Port const& port) noexcept -> ::fixy::Option<s::LabelWord> {
+    return pop_slot(port).match([](std::uint64_t slot) noexcept { return ::fixy::some(s::LabelWord{slot}); },
+                                []() noexcept { return ::fixy::Option<s::LabelWord>{}; });
 };
 
 // The cell of a pair watches its first role for its second role.
@@ -393,7 +386,7 @@ int run_receiver_crashes_first() {
     const bool is_payload_back = p_undelivered.match([](Text const& text) noexcept { return text.view() == "abc"; },
                                                      []() noexcept { return false; });
     if (!is_payload_back) ::fixy::fatal("the lost payload did not come back");
-    if (!to_q.slots.empty()) ::fixy::fatal("a message reached the queue of a crashed peer");
+    if (to_q.slots.size() != 0) ::fixy::fatal("a message reached the queue of a crashed peer");
 
     bool took_crash_branch = false;
     std::move(p_wait).branch(poll_label, [&](auto p_branch) {
@@ -443,7 +436,7 @@ int run_sender_crashes_after_send() {
             (void)std::move(q_end).close();
         }
     });
-    if (!to_p.slots.empty()) return fail("a message reached the queue of a crashed peer");
+    if (to_p.slots.size() != 0) return fail("a message reached the queue of a crashed peer");
     return took_message ? 0 : fail("q lost the message that was queued before the crash");
 }
 
@@ -518,7 +511,7 @@ int run_stream_across_threads() {
             for (;;) {
                 StreamQHandle current = q.take().expect("each turn starts with a handle");
                 ::fixy::Option<StreamQHandle> next_turn = std::move(current).branch(
-                    [](WirePort& port) noexcept -> ::fixy::Option<s::LabelWord> {
+                    [](WirePort const& port) noexcept -> ::fixy::Option<s::LabelWord> {
                         const auto word = port.in->pop();
                         if (!word) return ::fixy::none;
                         return ::fixy::some(s::LabelWord{*word});
@@ -532,7 +525,7 @@ int run_stream_across_threads() {
                             return ::fixy::none;
                         } else {
                             auto [value, next] =
-                                std::move(branch).recv([](WirePort& port) noexcept -> ::fixy::Option<int> {
+                                std::move(branch).recv([](WirePort const& port) noexcept -> ::fixy::Option<int> {
                                     const auto word = port.in->pop();
                                     if (!word) return ::fixy::none;
                                     return ::fixy::some(static_cast<int>(*word));
@@ -553,11 +546,11 @@ int run_stream_across_threads() {
         auto p = s::mint_crash_session<StreamP, P, Q>(bg_ctx(), WirePort{&to_p, &to_q}, cell_q,
                                                       s::mint_crash_writer(cell_p));
         for (int message = 0; message < kStreamMessages; ++message) {
-            auto chosen = std::move(p).select<0>([](WirePort& port, s::LabelWord label) noexcept {
+            auto chosen = std::move(p).select<0>([](WirePort const& port, s::LabelWord label) noexcept {
                 port.out->push(std::to_underlying(label));
                 return true;
             });
-            auto [next, undelivered] = std::move(chosen).send(message, [](WirePort& port, int& value) noexcept {
+            auto [next, undelivered] = std::move(chosen).send(message, [](WirePort const& port, int& value) noexcept {
                 port.out->push(static_cast<std::uint64_t>(value));
                 return true;
             });

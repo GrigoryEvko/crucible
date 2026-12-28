@@ -25,7 +25,6 @@
 
 #include <cstdint>
 #include <cstdio>
-#include <deque>
 #include <meta>
 #include <string_view>
 #include <type_traits>
@@ -289,8 +288,9 @@ static_assert(asks_the_verdict_sixteen_times(), "each ask after the first reads 
 
 // ── The runtime ─────────────────────────────────────────────────────
 
+// A queue of wire words.  A test queues a few words at a time.
 struct Mailbox {
-    std::deque<std::uint64_t> slots;
+    ::fixy::FixedList<std::uint64_t, 64> slots{};
 };
 
 struct Port {
@@ -301,39 +301,31 @@ struct Port {
 };
 
 // The two ends run on one thread, and each send comes before its receive.
-// A write tries, and the queue has no bound, so each try takes the value.
-// A read polls, so the handle never waits while the queue holds a slot.
-constexpr auto push_label = [](Port& port, s::LabelWord label) noexcept {
-    port.out->slots.push_back(std::to_underlying(label));
-    return true;
+// A write tries: true when the queue has room for the value.  A read polls,
+// so the handle never waits while the queue holds a slot.
+constexpr auto push_label = [](Port const& port, s::LabelWord label) noexcept {
+    return port.out->slots.append(std::to_underlying(label)).is_ok();
 };
 // A Text travels as its first character, which is enough to tell the
 // three texts of the example apart.
-constexpr auto push_text = [](Port& port, Text& text) noexcept {
-    port.out->slots.push_back(static_cast<std::uint64_t>(static_cast<unsigned char>(*text.view().begin())));
-    return true;
+constexpr auto push_text = [](Port const& port, Text& text) noexcept {
+    return port.out->slots.append(static_cast<std::uint64_t>(static_cast<unsigned char>(*text.view().begin()))).is_ok();
 };
-constexpr auto push_int = [](Port& port, int& value) noexcept {
-    port.out->slots.push_back(static_cast<std::uint64_t>(value));
-    return true;
+constexpr auto push_int = [](Port const& port, int& value) noexcept {
+    return port.out->slots.append(static_cast<std::uint64_t>(value)).is_ok();
 };
-constexpr auto pop_slot = [](Port& port) noexcept -> ::fixy::Option<std::uint64_t> {
-    if (port.in->slots.empty()) return ::fixy::none;
-    const std::uint64_t slot = port.in->slots.front();
-    port.in->slots.pop_front();
-    return ::fixy::some(slot);
-};
-constexpr auto pop_label = [](Port& port) noexcept -> ::fixy::Option<s::LabelWord> {
+constexpr auto pop_slot = [](Port const& port) noexcept { return port.in->slots.remove(::fixy::index<0>()); };
+constexpr auto pop_label = [](Port const& port) noexcept -> ::fixy::Option<s::LabelWord> {
     return pop_slot(port).match([](std::uint64_t slot) noexcept { return ::fixy::some(s::LabelWord{slot}); },
                                 []() noexcept { return ::fixy::Option<s::LabelWord>{}; });
 };
-constexpr auto pop_int = [](Port& port) noexcept -> ::fixy::Option<int> {
+constexpr auto pop_int = [](Port const& port) noexcept -> ::fixy::Option<int> {
     return pop_slot(port).match([](std::uint64_t slot) noexcept { return ::fixy::some(static_cast<int>(slot)); },
                                 []() noexcept { return ::fixy::Option<int>{}; });
 };
 // A Text holds a pointer, so the rvalue match does not give it.  The read
 // takes the slot out with expect after the test.
-constexpr auto pop_text = [](Port& port) noexcept -> ::fixy::Option<Text> {
+constexpr auto pop_text = [](Port const& port) noexcept -> ::fixy::Option<Text> {
     ::fixy::Option<std::uint64_t> slot = pop_slot(port);
     if (slot.is_none()) return ::fixy::none;
     const std::uint64_t first = std::move(slot).expect("the test found a slot");
@@ -472,7 +464,7 @@ int run_video_on_demand() {
                      trace.aborts, trace.videos, trace.commits);
         return 1;
     }
-    if (!to_user.slots.empty() || !to_service.slots.empty()) {
+    if (to_user.slots.size() != 0 || to_service.slots.size() != 0) {
         std::fprintf(stderr, "test_session_rollback: a message was left on the wire\n");
         return 1;
     }

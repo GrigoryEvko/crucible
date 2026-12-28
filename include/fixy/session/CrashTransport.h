@@ -729,6 +729,7 @@ template <typename Position, typename Peer, typename Sender, typename Read, type
 // never touches the watch.
 template <typename Position, typename Peer, typename Sender, typename Read, typename Resource,
           typename Payload = ::foundation::linear::lent_result_t<Read&, Resource&>>
+    requires IsLentForm<Resource>
 [[nodiscard]] constexpr Payload await_payload(Read& read, Resource& resource, const CrashCellCore& cell,
                                               std::uint64_t received, watch::endpoint_id endpoint) {
     Payload payload = ::fixy::session::detail::crash_transport::read_payload_once<Position, Peer, Sender>(
@@ -769,6 +770,7 @@ wait_for_word(Poll& poll, Resource& resource, const CrashCellCore& cell, std::ui
 // The word of an Offer, as wait_for_word gives it.  The first try stands in
 // the caller, and a word that waits in the queue costs no call.
 template <bool IsFromPeer, typename Poll, typename Resource>
+    requires IsLentForm<Resource>
 [[nodiscard]] constexpr ::fixy::Option<LabelWord> await_word(Poll& poll, Resource& resource, const CrashCellCore& cell,
                                                              std::uint64_t received, watch::endpoint_id endpoint) {
     if constexpr (IsFromPeer) {
@@ -909,15 +911,15 @@ struct session_frame {
 template <typename Resource, typename Transport>
 [[nodiscard]] constexpr auto watched_word_write(const CrashCellCore* receiver_cell, Transport transport,
                                                 bool& is_written) noexcept {
-    return
-        [receiver_cell, transport = std::move(transport), &is_written](
-            Resource& resource,
-            LabelWord& word) mutable noexcept(::foundation::linear::LentNothrowCall<Transport&, Resource&, LabelWord&>)
-            -> bool {
-            if (receiver_cell != nullptr && receiver_cell->has_crashed()) return true;
-            is_written = ::foundation::linear::call_lent(transport, resource, word);
-            return is_written;
-        };
+    using Lent = LentResource<Resource>;
+    return [receiver_cell, transport = std::move(transport), &is_written](
+               Lent& resource,
+               LabelWord& word) mutable noexcept(::foundation::linear::LentNothrowCall<Transport&, Lent&, LabelWord&>)
+               -> bool {
+        if (receiver_cell != nullptr && receiver_cell->has_crashed()) return true;
+        is_written = ::foundation::linear::call_lent(transport, resource, word);
+        return is_written;
+    };
 }
 
 }  // namespace detail::crash_transport
@@ -1062,7 +1064,7 @@ public:
                                              Transport transport) {
         ::foundation::linear::lend_kept(transport);
         using T = typename Handle::protocol::message_type;
-        using Resource = typename Handle::resource_type;
+        using Lent = LentResource<typename Handle::resource_type>;
         // The payload of a keyed message goes to the role that the message
         // names, and each other payload goes to the channel peer.
         using Receiver = typename detail::crash_transport::payload_receiver<Position, Peer>::type;
@@ -1072,13 +1074,13 @@ public:
         // write gives it back while it has no room.
         auto write = [transport = std::move(transport)]() mutable noexcept {
             if constexpr (::foundation::linear::LinearValue<T>) {
-                return [transport = std::move(transport)](Resource& resource, T&& payload) mutable noexcept(
-                           ::foundation::linear::LentNothrowCall<Transport&, Resource&, T&&>) -> ::fixy::Option<T> {
+                return [transport = std::move(transport)](Lent& resource, T&& payload) mutable noexcept(
+                           ::foundation::linear::LentNothrowCall<Transport&, Lent&, T&&>) -> ::fixy::Option<T> {
                     return ::foundation::linear::call_lent(transport, resource, std::move(payload));
                 };
             } else {
-                return [transport = std::move(transport)](Resource& resource, T& payload) mutable noexcept(
-                           ::foundation::linear::LentNothrowCall<Transport&, Resource&, T&>) -> bool {
+                return [transport = std::move(transport)](Lent& resource, T& payload) mutable noexcept(
+                           ::foundation::linear::LentNothrowCall<Transport&, Lent&, T&>) -> bool {
                     return ::foundation::linear::call_lent(transport, resource, payload);
                 };
             }
@@ -1192,7 +1194,7 @@ public:
                       "fixy::session::diagnostic [Crash_Read_Must_Poll]: recv(): the read is not a polling read, "
                       "fixy::Option<T>(Resource&).  A read of another shape waits inside the transport, where no "
                       "crash is seen, so a dead peer blocks it for ever.  Return the payload when one is queued, and "
-                      "no value otherwise.");
+                      "no value otherwise." CRUCIBLE_LENT_RESOURCE_CURE);
         using Sender = typename detail::crash_transport::payload_sender<Position, Peer>::type;
         // The read of the inner recv waits for the payload and gives it by its
         // result: await_payload gives a full Option, so the first read ends
@@ -1203,7 +1205,7 @@ public:
         auto const received = watched.counts_.received;
         auto const endpoint = watched.inner_.watch_endpoint();
         auto [value, next] = std::move(watched.inner_)
-                                 .recv([&read, &cell, received, endpoint](Resource& resource) noexcept(
+                                 .recv([&read, &cell, received, endpoint](LentResource<Resource>& resource) noexcept(
                                            std::is_nothrow_move_constructible_v<T>) -> ::fixy::Option<T> {
                                      if constexpr (PollRead<Read, Resource, T>) {
                                          return detail::crash_transport::await_payload<Position, Peer, Sender>(
@@ -1235,14 +1237,16 @@ public:
             PollRead<Poll, Resource, LabelWord>,
             "fixy::session::diagnostic [Crash_Read_Must_Poll]: recv(): the read of a keyed message is not "
             "a polling read, fixy::Option<fixy::session::LabelWord>(Resource&).  A read of another shape waits inside "
-            "the transport, where no crash is seen, so a dead peer blocks it for ever.");
+            "the transport, where no crash is seen, so a dead peer blocks it for ever." CRUCIBLE_LENT_RESOURCE_CURE);
         // The word and the value come from the role that the message names.
         using Sender = detail::crash_transport::keyed_sender_t<P, Peer>;
+        LentResource<Resource>& lent = watched.inner_.resource();
         const ::fixy::Option<LabelWord> word = detail::crash_transport::await_payload<Position, Peer, Sender>(
-            poll, watched.inner_.resource(), *watched.frame_.peer_cell, watched.counts_.received,
-            watched.inner_.watch_endpoint());
+            poll, lent, *watched.frame_.peer_cell, watched.counts_.received, watched.inner_.watch_endpoint());
         auto next =
-            std::move(watched.inner_).recv([&word](Resource&) noexcept -> ::fixy::Option<LabelWord> { return word; });
+            std::move(watched.inner_).recv([&word](LentResource<Resource>&) noexcept -> ::fixy::Option<LabelWord> {
+                return word;
+            });
         // The count holds the messages of the watched peer only, because the
         // report of the peer counts only those.
         const detail::crash_transport::message_counts counts =
@@ -1265,9 +1269,10 @@ public:
                       "fixy::session::diagnostic [Crash_Branch_Unwatched]: this crash branch names a role other "
                       "than the watched peer, so no detector can have triggered it.");
         const CrashCause cause = watched.frame_.peer_cell->crash_cause().value_or(CrashCause::Unknown);
-        auto [record, next] = std::move(watched.inner_).recv([cause](Resource&) noexcept -> ::fixy::Option<Record> {
-            return ::fixy::some(Record{cause});
-        });
+        auto [record, next] =
+            std::move(watched.inner_).recv([cause](LentResource<Resource>&) noexcept -> ::fixy::Option<Record> {
+                return ::fixy::some(Record{cause});
+            });
         return ::foundation::core::Record{record, wrap_(watched, std::move(next), watched.counts_)};
     }
 
@@ -1289,7 +1294,7 @@ private:
             detail::crash_transport::abort_on_crash_label(std::to_underlying(word),
                                                           detail::crash_transport::message_branch_count<P>::value);
         return std::move(inner).branch_indexed(
-            [word](typename Handle::resource_type&) noexcept -> ::fixy::Option<LabelWord> {
+            [word](LentResource<typename Handle::resource_type>&) noexcept -> ::fixy::Option<LabelWord> {
                 return ::fixy::some(word);
             },
             [frame, counts, handler = std::move(handler)]<std::size_t I>(std::integral_constant<std::size_t, I>,
@@ -1333,7 +1338,7 @@ public:
                       "polling read, fixy::Option<fixy::session::LabelWord>(Resource&).  A read of another shape "
                       "waits inside "
                       "the transport, where no crash is seen, so a dead peer blocks it for ever.  Return the word "
-                      "when a message is queued, and no value otherwise.");
+                      "when a message is queued, and no value otherwise." CRUCIBLE_LENT_RESOURCE_CURE);
         using OfferSender =
             std::conditional_t<std::is_same_v<offer_sender_t<P>, AnonymousPeer>, Peer, offer_sender_t<P>>;
         constexpr bool is_watched = !reliable_set_contains_v<Reliable, OfferSender>;
@@ -1352,9 +1357,9 @@ public:
         // body, so the build gives one error.
         ::fixy::Option<LabelWord> word{};
         if constexpr (PollRead<Poll, typename Handle::resource_type, LabelWord>) {
+            LentResource<typename Handle::resource_type>& lent = watched.inner_.resource();
             word = detail::crash_transport::await_word<is_from_peer>(
-                poll, watched.inner_.resource(), *watched.frame_.peer_cell, watched.counts_.received,
-                watched.inner_.watch_endpoint());
+                poll, lent, *watched.frame_.peer_cell, watched.counts_.received, watched.inner_.watch_endpoint());
         }
         if (word.is_some()) {
             // A word of the peer is one more message received.  The crash
@@ -1463,7 +1468,7 @@ public:
         "false while the queue of the peer has no room or is closed, or a closure fixy::Option<T>(Resource&, T&&) for "
         "a linear T, which gives the value back then.  A write of another shape waits inside the transport, where no "
         "crash is seen, or puts the payload into a queue that no one reads, or moves a linear payload out of a "
-        "reference.");
+        "reference." CRUCIBLE_LENT_RESOURCE_CURE);
 
     // A trying write that holds a linear value by value binds to the first
     // overload, and one that stores a borrow outside the call to the second,
@@ -1498,7 +1503,7 @@ public:
     void send(Transport) && = delete("[Crash_Write_Must_Try] the write of a word in a crash session is a trying write, "
                                      "bool(Resource&, fixy::session::LabelWord).  A write of another shape waits "
                                      "inside the "
-                                     "transport, where no crash is seen.");
+                                     "transport, where no crash is seen." CRUCIBLE_LENT_RESOURCE_CURE);
 
     // The twins of the gates of the write of the word, as for the send of a
     // value.
@@ -1532,7 +1537,7 @@ public:
     void select(Transport) && = delete("[Crash_Write_Must_Try] the write of a label in a crash session is a trying "
                                        "write, bool(Resource&, fixy::session::LabelWord).  A write of another shape "
                                        "waits inside "
-                                       "the transport, where no crash is seen.");
+                                       "the transport, where no crash is seen." CRUCIBLE_LENT_RESOURCE_CURE);
 
     // The twins of the gates of the write of the label, as for the send of a
     // value.

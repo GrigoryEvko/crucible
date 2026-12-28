@@ -48,7 +48,9 @@ void check_recorded_step_into_a_name(TestCtx const& test) {
                   "the step resolves the named state, so the handle stands at the protocol of the name");
     auto at_end = std::move(told).send(9, push_int);
     static_cast<void>(std::move(at_end).close());
-    CRUCIBLE_TEST_ASSERT(test, to_peer.slots.size() == 2 && to_peer.slots[0] == 5 && to_peer.slots[1] == 9);
+    CRUCIBLE_TEST_ASSERT(test, to_peer.slots.size() == 2);
+    CRUCIBLE_TEST_ASSERT(test, to_peer.slots.remove(::fixy::index<0>()) == ::fixy::some(std::uint64_t{5}));
+    CRUCIBLE_TEST_ASSERT(test, to_peer.slots.remove(::fixy::index<0>()) == ::fixy::some(std::uint64_t{9}));
     CRUCIBLE_TEST_ASSERT(test, log.size() == 3);
     CRUCIBLE_TEST_ASSERT(test, log[0].op() == s::SessionOp::Send && log[1].op() == s::SessionOp::Send);
     CRUCIBLE_TEST_ASSERT(test, log[1].payload_schema() == s::default_schema_hash<int>);

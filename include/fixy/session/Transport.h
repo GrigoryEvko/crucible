@@ -9,6 +9,7 @@
 // the step is legal at its protocol position.
 
 #include <fixy/Core.h>
+#include <fixy/session/Admission.h>
 #include <fixy/session/Protocol.h>
 #include <fixy/session/Registry.h>
 #include <fixy/session/Watch.h>
@@ -42,6 +43,11 @@ namespace fixy::session {
 //   a polling read     fixy::Option<T>(Resource&)    no value while nothing
 //                                                    is there
 //   a declared read    T(Resource&, watch::wait_scope&)
+//
+// Resource& stands for the form of the loan, LentResource<Resource>& of
+// fixy/session/Admission.h.  It is const for a Resource with a borrow slot, so
+// a transport over such a Resource takes Resource const&, and it writes only
+// what a pointer or a borrow of the Resource names.
 //
 // The word of a choice or of a keyed message is a LabelWord of
 // fixy/session/Wire.h, with the same shapes.  When a trying write finds no room, or a polling read finds
@@ -78,7 +84,7 @@ namespace fixy::session {
 // gates of a body (FrameGates), so a transport that holds a linear value
 // meets the gates, and no twin of a shape refuses it with a reason of a shape.
 template <typename F, typename Resource, typename T>
-concept TryWriteByReference = requires(F& write, Resource& resource, T& value) {
+concept TryWriteByReference = requires(F& write, LentResource<Resource>& resource, T& value) {
     { write(resource, value) } -> std::same_as<bool>;
 };
 
@@ -87,7 +93,7 @@ concept TryWriteByReference = requires(F& write, Resource& resource, T& value) {
 // that takes the linear value.  A function and a pointer to a function are no
 // such class: a pointer can be null, and a call through one names no body.
 template <typename F, typename Resource, typename T>
-concept TryWriteByMove = std::is_class_v<F> && requires(F& write, Resource& resource, T&& value) {
+concept TryWriteByMove = std::is_class_v<F> && requires(F& write, LentResource<Resource>& resource, T&& value) {
     { write(resource, static_cast<T&&>(value)) } -> std::same_as<::fixy::Option<T>>;
 };
 
@@ -96,10 +102,10 @@ concept TryWrite = (::foundation::linear::LinearValue<T> && TryWriteByMove<F, Re
                 || (!::foundation::linear::LinearValue<T> && TryWriteByReference<F, Resource, T>);
 
 template <typename F, typename Resource, typename T>
-concept DeclaredWrite =
-    !TryWrite<F, Resource, T> && requires(F& write, Resource& resource, T&& value, watch::wait_scope& scope) {
-        { write(resource, static_cast<T&&>(value), scope) } -> std::same_as<void>;
-    };
+concept DeclaredWrite = !TryWrite<F, Resource, T>
+                     && requires(F& write, LentResource<Resource>& resource, T&& value, watch::wait_scope& scope) {
+                            { write(resource, static_cast<T&&>(value), scope) } -> std::same_as<void>;
+                        };
 
 // A write of one of the two shapes.  A door refuses a write of another shape
 // with [Transport_Shape].
@@ -109,6 +115,12 @@ concept WriteShape = TryWrite<F, Resource, T> || DeclaredWrite<F, Resource, T>;
 template <typename F, typename Resource, typename T>
 concept WriteTransport = WriteShape<F, Resource, T> && ::foundation::core::FrameGates<F>;
 
+// The way out for a transport that takes a Resource with a borrow slot for
+// writing.  The reason of each refused shape ends with it.
+#define CRUCIBLE_LENT_RESOURCE_CURE                                                                            \
+    "  A step lends a Resource that has a borrow slot as const, so a transport over it takes Resource const& " \
+    "(LentResource of fixy/session/Admission.h)."
+
 // The reason of the deleted twin of each send of a linear payload, for a
 // write that has no write shape of a linear payload.
 #define CRUCIBLE_LINEAR_WRITE_REFUSAL                                                                                \
@@ -117,7 +129,7 @@ concept WriteTransport = WriteShape<F, Resource, T> && ::foundation::core::Frame
     "A write of a linear payload can also declare its wait, as void(Resource&, T&&, "                                \
     "fixy::session::watch::wait_scope&).  A write through a reference leaves the handle a moved-out value, or a "    \
     "value that ends with no consume.  A function and a pointer to a function are no closure, because a pointer "    \
-    "can be null."
+    "can be null." CRUCIBLE_LENT_RESOURCE_CURE
 
 // A stop test of a trying write or of a polling read: bool(), true when the
 // step must stop.  A send gives the value back to the caller, and a receive
@@ -131,21 +143,22 @@ concept StepStop = ::foundation::core::FrameGates<F> && requires(F& stop) {
 template <typename F, typename Resource, typename T>
 concept CallableTryWrite =
     TryWrite<F, Resource, T>
-    && (requires(F& write, Resource& resource, T& value) {
+    && (requires(F& write, LentResource<Resource>& resource, T& value) {
            { write(resource, value) } -> std::same_as<bool>;
-       } || requires(F& write, Resource& resource, T&& value) {
+       } || requires(F& write, LentResource<Resource>& resource, T&& value) {
            { write(resource, static_cast<T&&>(value)) } -> std::same_as<::fixy::Option<T>>;
        });
 
 template <typename F, typename Resource, typename T>
-concept PollRead = requires(F& read, Resource& resource) {
+concept PollRead = requires(F& read, LentResource<Resource>& resource) {
     { read(resource) } -> std::same_as<::fixy::Option<T>>;
 };
 
 template <typename F, typename Resource, typename T>
-concept DeclaredRead = !PollRead<F, Resource, T> && requires(F& read, Resource& resource, watch::wait_scope& scope) {
-    { read(resource, scope) } -> std::same_as<T>;
-};
+concept DeclaredRead =
+    !PollRead<F, Resource, T> && requires(F& read, LentResource<Resource>& resource, watch::wait_scope& scope) {
+        { read(resource, scope) } -> std::same_as<T>;
+    };
 
 // A read of one of the two shapes.  A door refuses a read of another shape
 // with [Transport_Shape].
@@ -160,34 +173,36 @@ concept ReadTransport = ReadShape<F, Resource, T> && ::foundation::core::FrameGa
 #define CRUCIBLE_WORD_WRITE_SHAPE_REFUSAL                                                                          \
     "[Transport_Shape] a write of a word either tries, as bool(Resource&, fixy::session::LabelWord), or declares " \
     "its wait, as void(Resource&, fixy::session::LabelWord, fixy::session::watch::wait_scope&).  A write of "      \
-    "another shape can wait where the watch of fixy/session/Watch.h does not see it."
+    "another shape can wait where the watch of fixy/session/Watch.h does not see it." CRUCIBLE_LENT_RESOURCE_CURE
 
 // The reason of the deleted twin of each step that reads a word (a label of
 // a choice or of a keyed message), for a read that has no read shape.
 #define CRUCIBLE_WORD_READ_SHAPE_REFUSAL                                                                         \
     "[Transport_Shape] a read of a word either polls, as fixy::Option<fixy::session::LabelWord>(Resource&), or " \
     "declares its wait, as fixy::session::LabelWord(Resource&, fixy::session::watch::wait_scope&).  A read of "  \
-    "another shape can wait where the watch of fixy/session/Watch.h does not see it."
+    "another shape can wait where the watch of fixy/session/Watch.h does not see it." CRUCIBLE_LENT_RESOURCE_CURE
 
 namespace detail {
 
 template <typename F, typename Resource, typename T>
 consteval bool write_is_nothrow() noexcept {
+    using Lent = LentResource<Resource>;
     if constexpr (TryWrite<F, Resource, T> && ::foundation::linear::LinearValue<T>) {
-        return ::foundation::linear::LentNothrowCall<F&, Resource&, T&&> && std::is_nothrow_move_constructible_v<T>;
+        return ::foundation::linear::LentNothrowCall<F&, Lent&, T&&> && std::is_nothrow_move_constructible_v<T>;
     } else if constexpr (TryWrite<F, Resource, T>) {
-        return ::foundation::linear::LentNothrowCall<F&, Resource&, T&>;
+        return ::foundation::linear::LentNothrowCall<F&, Lent&, T&>;
     } else {
-        return ::foundation::linear::LentNothrowCall<F&, Resource&, T&&, watch::wait_scope&>;
+        return ::foundation::linear::LentNothrowCall<F&, Lent&, T&&, watch::wait_scope&>;
     }
 }
 
 template <typename F, typename Resource, typename T>
 consteval bool read_is_nothrow() noexcept {
+    using Lent = LentResource<Resource>;
     if constexpr (PollRead<F, Resource, T>) {
-        return ::foundation::linear::LentNothrowCall<F&, Resource&> && std::is_nothrow_move_constructible_v<T>;
+        return ::foundation::linear::LentNothrowCall<F&, Lent&> && std::is_nothrow_move_constructible_v<T>;
     } else {
-        return ::foundation::linear::LentNothrowCall<F&, Resource&, watch::wait_scope&>;
+        return ::foundation::linear::LentNothrowCall<F&, Lent&, watch::wait_scope&>;
     }
 }
 
@@ -313,6 +328,7 @@ template <typename Transport, typename Stop, typename Resource, typename T>
 // and one call.  The caller gives the value by move, and a write of a
 // copyable payload reads it through a reference.
 template <typename T, typename Transport, typename Stop, typename Resource>
+    requires IsLentForm<Resource>
 [[nodiscard]] constexpr ::fixy::Option<T>
 write_unless(Transport& transport, Stop& stop, Resource& resource, T&& value,
              watch::endpoint_id endpoint) noexcept(write_is_nothrow<Transport, Resource, T>()
@@ -340,6 +356,7 @@ write_unless(Transport& transport, Stop& stop, Resource& resource, T&& value,
 // caller gives the value by move, and a write of a copyable payload reads it
 // through a reference.
 template <typename T, typename Transport, typename Resource>
+    requires IsLentForm<Resource>
 [[gnu::always_inline]] constexpr void
 write_through(Transport& transport, Resource& resource, T&& value,
               watch::endpoint_id endpoint) noexcept(write_is_nothrow<Transport, Resource, T>()) {
@@ -370,6 +387,7 @@ write_through(Transport& transport, Resource& resource, T&& value,
 // stands right after the test of the same Option, so the compiler folds its
 // check.
 template <typename T, typename Transport, typename Resource>
+    requires IsLentForm<Resource>
 [[nodiscard, gnu::always_inline]] constexpr T
 read_through(Transport& transport, Resource& resource,
              watch::endpoint_id endpoint) noexcept(read_is_nothrow<Transport, Resource, T>()) {
@@ -392,7 +410,7 @@ read_through(Transport& transport, Resource& resource,
 // read waits inside its call, where no test of `stop` runs, so this read
 // takes only a polling read.
 template <typename T, typename Transport, typename Stop, typename Resource>
-    requires PollRead<Transport, Resource, T>
+    requires IsLentForm<Resource> && PollRead<Transport, Resource, T>
 [[nodiscard]] constexpr ::fixy::Option<T>
 read_unless(Transport& transport, Stop& stop, Resource& resource,
             watch::endpoint_id endpoint) noexcept(read_is_nothrow<Transport, Resource, T>()
@@ -411,16 +429,17 @@ read_unless(Transport& transport, Stop& stop, Resource& resource,
 // capture of the read as its own, as the gate of the decorator read it.
 template <typename T, typename Resource, typename Read, typename Seen>
 [[nodiscard]] constexpr auto observed_read(Read read, Seen seen) noexcept {
+    using Lent = LentResource<Resource>;
     if constexpr (PollRead<Read, Resource, T>) {
         return [read = std::move(read),
-                seen](Resource& resource) mutable noexcept(read_is_nothrow<Read, Resource, T>()) -> ::fixy::Option<T> {
+                seen](Lent& resource) mutable noexcept(read_is_nothrow<Read, Resource, T>()) -> ::fixy::Option<T> {
             ::fixy::Option<T> got = ::foundation::linear::call_lent(read, resource);
             for (T const& value : got)
                 ::foundation::linear::call_lent(seen, value);
             return got;
         };
     } else {
-        return [read = std::move(read), seen](Resource& resource, watch::wait_scope& wait) mutable noexcept(
+        return [read = std::move(read), seen](Lent& resource, watch::wait_scope& wait) mutable noexcept(
                    read_is_nothrow<Read, Resource, T>()) -> T {
             T got = ::foundation::linear::call_lent(read, resource, wait);
             ::foundation::linear::call_lent(seen, got);
@@ -434,8 +453,9 @@ template <typename T, typename Resource, typename Read, typename Seen>
 // of observed_read does.
 template <typename T, typename Resource, typename Write, typename Taken>
 [[nodiscard]] constexpr auto observed_write(Write write, Taken taken) noexcept {
+    using Lent = LentResource<Resource>;
     if constexpr (TryWrite<Write, Resource, T> && ::foundation::linear::LinearValue<T>) {
-        return [write = std::move(write), taken](Resource& resource, T&& value) mutable noexcept(
+        return [write = std::move(write), taken](Lent& resource, T&& value) mutable noexcept(
                    write_is_nothrow<Write, Resource, T>()) -> ::fixy::Option<T> {
             ::fixy::Option<T> back = ::foundation::linear::call_lent(write, resource, std::move(value));
             if (back.is_none()) ::foundation::linear::call_lent(taken);
@@ -443,18 +463,17 @@ template <typename T, typename Resource, typename Write, typename Taken>
         };
     } else if constexpr (TryWrite<Write, Resource, T>) {
         return [write = std::move(write),
-                taken](Resource& resource, T& value) mutable noexcept(write_is_nothrow<Write, Resource, T>()) -> bool {
+                taken](Lent& resource, T& value) mutable noexcept(write_is_nothrow<Write, Resource, T>()) -> bool {
             const bool is_taken = ::foundation::linear::call_lent(write, resource, value);
             if (is_taken) ::foundation::linear::call_lent(taken);
             return is_taken;
         };
     } else {
-        return
-            [write = std::move(write), taken](Resource& resource, T&& value, watch::wait_scope& wait) mutable noexcept(
-                write_is_nothrow<Write, Resource, T>()) {
-                ::foundation::linear::call_lent(write, resource, std::move(value), wait);
-                ::foundation::linear::call_lent(taken);
-            };
+        return [write = std::move(write), taken](Lent& resource, T&& value, watch::wait_scope& wait) mutable noexcept(
+                   write_is_nothrow<Write, Resource, T>()) {
+            ::foundation::linear::call_lent(write, resource, std::move(value), wait);
+            ::foundation::linear::call_lent(taken);
+        };
     }
 }
 

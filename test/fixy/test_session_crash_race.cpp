@@ -33,7 +33,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <deque>
 #include <optional>
 #include <thread>
 #include <utility>
@@ -56,8 +55,9 @@ constexpr int kMessages = 64;
 // A queue of wire words with no atomic in it.  Each schedule gives it to
 // one thread at a time, or orders the two threads through the crash
 // report, so tsan sees each access that no edge orders.
+// The room holds the label and the value of each message of one run.
 struct Mailbox {
-    std::deque<std::uint64_t> slots;
+    ::fixy::FixedList<std::uint64_t, 2 * kMessages> slots{};
 };
 
 struct Port {
@@ -67,31 +67,24 @@ struct Port {
     [[no_unique_address]] s::MoveOnlyResource one_holder{};
 };
 
-constexpr auto push_label = [](Port& port, s::LabelWord label) noexcept {
-    port.out->slots.push_back(std::to_underlying(label));
-    return true;
+constexpr auto push_label = [](Port const& port, s::LabelWord label) noexcept {
+    return port.out->slots.append(std::to_underlying(label)).is_ok();
 };
-constexpr auto push_int = [](Port& port, int& value) noexcept {
-    port.out->slots.push_back(static_cast<std::uint64_t>(value));
-    return true;
+constexpr auto push_int = [](Port const& port, int& value) noexcept {
+    return port.out->slots.append(static_cast<std::uint64_t>(value)).is_ok();
 };
 
-[[nodiscard]] std::optional<std::uint64_t> pop(Port& port) noexcept {
-    if (port.in->slots.empty()) return std::nullopt;
-    const std::uint64_t word = port.in->slots.front();
-    port.in->slots.pop_front();
-    return word;
+[[nodiscard]] ::fixy::Option<std::uint64_t> pop(Port const& port) noexcept {
+    return port.in->slots.remove(::fixy::index<0>());
 }
 
-constexpr auto poll_word = [](Port& port) noexcept -> ::fixy::Option<s::LabelWord> {
-    const auto word = pop(port);
-    if (!word) return ::fixy::none;
-    return ::fixy::some(s::LabelWord{*word});
+constexpr auto poll_word = [](Port const& port) noexcept -> ::fixy::Option<s::LabelWord> {
+    return pop(port).match([](std::uint64_t word) noexcept { return ::fixy::some(s::LabelWord{word}); },
+                           []() noexcept { return ::fixy::Option<s::LabelWord>{}; });
 };
-constexpr auto read_int = [](Port& port) noexcept -> ::fixy::Option<int> {
-    const auto word = pop(port);
-    if (!word) return ::fixy::none;
-    return ::fixy::some(static_cast<int>(*word));
+constexpr auto read_int = [](Port const& port) noexcept -> ::fixy::Option<int> {
+    return pop(port).match([](std::uint64_t word) noexcept { return ::fixy::some(static_cast<int>(word)); },
+                           []() noexcept { return ::fixy::Option<int>{}; });
 };
 
 // p sends one value to the peer and waits for a reply or for the crash.
@@ -151,7 +144,8 @@ template <typename Sent>
     if (sent.undelivered.is_some()) {
         if (sent.undelivered != ::fixy::some(value)) return fail("the payload that came back is not the one sent");
         if (queued > 1) return fail("a payload came back and also reached the queue");
-    } else if (queued != 2 || queue.slots[1] != static_cast<std::uint64_t>(value)) {
+    } else if (queued != 2
+               || *queue.slots.get(1).expect("the queue holds two words") != static_cast<std::uint64_t>(value)) {
         return fail("a payload that did not come back is missing from the queue");
     }
     const std::uint64_t messages = queued == 2 ? 1 : 0;
@@ -230,7 +224,7 @@ int run_reports_race_sends() {
         const std::uint64_t counted_late = sent_late.next.messages_sent();
         const bool is_late_crash = take_crash_branch(std::move(sent_late.next)) == s::CrashCause::Abort;
         if (!is_given_back) return fail("a send to a peer that crashed before it did not give the payload back");
-        if (!to_late.slots.empty()) return fail("a send to a crashed peer reached its queue");
+        if (to_late.slots.size() != 0) return fail("a send to a crashed peer reached its queue");
         if (counted_late != 0) return fail("a label that was not written was counted");
         if (!is_late_crash) return fail("the late session did not take the crash branch");
     }
@@ -254,11 +248,11 @@ int run_crash_inside_send_transport() {
         });
 
         auto chosen = std::move(to_peer).select<0>(push_label);
-        auto sent = std::move(chosen).send(400 + run, [&barrier](Port& port, int& value) noexcept {
-            port.out->slots.push_back(static_cast<std::uint64_t>(value));
+        auto sent = std::move(chosen).send(400 + run, [&barrier](Port const& port, int& value) noexcept {
+            bool const is_written = push_int(port, value);
             barrier.is_running.store(true, std::memory_order_release);
             wait_for(barrier.is_released);
-            return true;
+            return is_written;
         });
         detector.join();
 
@@ -297,7 +291,7 @@ int run_crash_inside_branch_poll() {
 
         int value = -1;
         DrainHandle after = std::move(draining).branch(
-            [&barrier](Port& port) noexcept -> ::fixy::Option<s::LabelWord> {
+            [&barrier](Port const& port) noexcept -> ::fixy::Option<s::LabelWord> {
                 barrier.is_running.store(true, std::memory_order_release);
                 wait_for(barrier.is_released);
                 return poll_word(port);

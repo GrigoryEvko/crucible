@@ -114,11 +114,11 @@ public:
     // transition, written with the lent writer.  The answer is always true,
     // and a cell that is not at the source of the edge ends the process with
     // VigilModeBridge_Edge_Not_At_Source.
-    bool publish_from_session(ModeRecordingToCompiled) noexcept {
+    bool publish_from_session(ModeRecordingToCompiled) const noexcept {
         return cell_->take_edge(writer_, Mode::RECORDING, Mode::COMPILED);
     }
 
-    bool publish_from_session(ModeCompiledToRecording) noexcept {
+    bool publish_from_session(ModeCompiledToRecording) const noexcept {
         return cell_->take_edge(writer_, Mode::COMPILED, Mode::RECORDING);
     }
 

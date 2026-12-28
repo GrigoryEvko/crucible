@@ -79,7 +79,7 @@ public:
     static constexpr SessionReach session_reach = SessionReach::Local;
 
     [[nodiscard]] constexpr const State& state() const& noexcept { return machine_->data(); }
-    [[nodiscard]] constexpr State& state_mut() & noexcept { return machine_->data_mut(); }
+    [[nodiscard]] constexpr State& state_mut() const& noexcept { return machine_->data_mut(); }
 };
 
 // The gate of a view: the gate of with_session over the lease, and a body

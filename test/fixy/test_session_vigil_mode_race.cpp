@@ -148,7 +148,7 @@ void wait_until(auto const& ctx, Shared& shared, ::foundation::core::Atomic<std:
 }
 
 // The transport of each Send step of the mode session.
-constexpr auto apply = []<typename Transition>(vm::ModeLease& lease, Transition& transition) noexcept {
+constexpr auto apply = []<typename Transition>(vm::ModeLease const& lease, Transition& transition) noexcept {
     return lease.publish_from_session(transition);
 };
 

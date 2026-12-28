@@ -322,8 +322,8 @@ int check_plain_recording() {
     auto handle = s::mint_recorded_session(s::mint_session<Proto>(bg_ctx(), Port{&to_self, &to_peer}),
                                            s::mint_session_event_writer(test_alloc(), log), kSelf, kPeer);
     auto waiting = std::move(handle).send(5, push_int);
-    to_self.slots.push_back(0);
-    to_self.slots.push_back(9);
+    static_cast<void>(to_self.slots.append(0).expect("the queue has room for the label"));
+    static_cast<void>(to_self.slots.append(9).expect("the queue has room for the value"));
     int got = 0;
     std::move(waiting).branch(pop_label, [&](auto branch) {
         if constexpr (std::is_same_v<typename decltype(branch)::protocol, s::Recv<int, s::End>>) {
@@ -680,9 +680,10 @@ int check_keyed_recording() {
     auto stepper = s::mint_recorded_session(s::mint_session<SayNo>(bg_ctx(), Port{&step_in, &step_out}),
                                             s::mint_session_event_writer(test_alloc(), log_step), kSelf, kPeer);
     (void)std::move(stepper).send(push_label).send(9, push_int).close();
-    if (step_out.slots.size() != 2 || step_out.slots.front() != std::to_underlying(s::step_wire_word_v<SayNo>)
-        || step_out.slots.front() != std::to_underlying(s::branch_wire_word_v<KeyedAsk, 1>)
-        || step_out.slots.back() != 9)
+    static_assert(s::step_wire_word_v<SayNo> == s::branch_wire_word_v<KeyedAsk, 1>);
+    if (step_out.slots.size() != 2
+        || step_out.slots.remove(::fixy::index<0>()) != ::fixy::some(std::to_underlying(s::step_wire_word_v<SayNo>))
+        || step_out.slots.remove(::fixy::index<0>()) != ::fixy::some(std::uint64_t{9}))
         return fail("the keyed step did not send the word of its label, which the wider Select sends for No, and "
                     "then its value");
     if (log_step.size() != 3 || log_step[0].op() != s::SessionOp::Send || log_step[1].op() != s::SessionOp::Send

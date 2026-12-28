@@ -49,7 +49,7 @@ namespace {
 }
 
 // The wire carries the place of a block, and the read builds the block.
-inline constexpr auto pop_block = [](Port& port) noexcept -> ::fixy::Option<Block> {
+inline constexpr auto pop_block = [](Port const& port) noexcept -> ::fixy::Option<Block> {
     return pop_slot(port).match([](std::uint64_t slot) noexcept { return ::fixy::some(block_of(slot)); },
                                 []() noexcept { return ::fixy::Option<Block>{}; });
 };

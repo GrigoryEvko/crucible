@@ -146,6 +146,7 @@ fixy/session/Handle.cpp | 1.4 | ::fixy::session::combinators, ::fixy::session::p
 fixy/session/Network.cpp | 0.0 | ::fixy::session::combinators
 fixy/session/Protocol.cpp | 0.3 | ::fixy::session::combinators
 fixy/session/ProtocolChannel.cpp | 2.2 | ::fixy::session::combinators, ::fixy::session::pole_tables, ::foundation::transfer::door_probe_contexts, unknown
+fixy/session/Replay.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 fixy/session/Turns.cpp | 2.0 | ::fixy::session::combinators, unknown
 fixy/session/VigilMode.cpp | 0.0 | ::fixy::session::combinators
 fixy/session/Witnessed.cpp | 0.2 | ::fixy::session::combinators, ::foundation::permissions::permission_rows

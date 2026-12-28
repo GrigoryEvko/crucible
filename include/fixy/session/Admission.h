@@ -19,6 +19,7 @@
 
 #include <foundation/Pinned.h>
 #include <foundation/Transfer.h>
+#include <foundation/core/CaptureStore.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/TypeWalk.h>
 #include <foundation/effects/Ctx.h>
@@ -748,10 +749,51 @@ using pole_channel_t = typename[:detail::pole_channel_of(^^Pole):];
 template <typename Resource>
 concept ReachesAChannelPole = detail::reaches_a_channel_pole(^^Resource);
 
-// A Resource that a mint of a protocol of its caller admits: a
-// SessionResource that reaches no pole of a channel.
+// ── The loan of the Resource to a transport ──────────────────────────
+//
+// A step lends the Resource to the transport of its caller for one call, and
+// the Resource outlives the call.  So a transport that writes a borrow of its
+// own local into a borrow slot of the Resource leaves a borrow of an ended
+// object there.  Two facts close each such slot, and neither costs an
+// instruction when the program runs:
+//
+//   - LentResource is the form of the loan.  A Resource with a borrow slot
+//     goes to its transport as const, so no transport writes the slot.
+//   - KeepsNoLentBorrow is the question of each mint.  Const does not reach
+//     the target of a pointer, the target of a borrow or a mutable member.  So
+//     a Resource that can keep a borrow there, such as one with a pointer to a
+//     mailbox of Views, gets no session.
+//
+// The walk of foundation/core/CaptureStore.h answers both, and it names what a
+// borrow slot is.
+
+// True when a step lends the Resource for writing: a Resource with no borrow
+// slot can keep no borrow, so its transport may write it.  A pole of a channel
+// goes only to its pole table, which the base writes.
 template <typename Resource>
-concept PlainSessionResource = SessionResource<Resource> && !ReachesAChannelPole<Resource>;
+concept LentForWriting = ChannelPole<Resource> || ::foundation::core::LentElement<std::remove_reference_t<Resource>>;
+
+// The form in which a step lends the Resource to its transport.
+template <typename Resource>
+using LentResource = std::conditional_t<LentForWriting<Resource>, std::remove_reference_t<Resource>,
+                                        std::remove_reference_t<Resource> const>;
+
+// True for a Resource in the form of the loan.  Each function that calls a
+// transport asks it, so a step that forgets the form does not compile.
+template <typename Resource>
+concept IsLentForm = std::same_as<Resource, LentResource<Resource>>;
+
+// True when the Resource can keep no borrow of a local of a transport, also
+// behind const.
+template <typename Resource>
+concept KeepsNoLentBorrow = ::foundation::core::LentElement<std::remove_reference_t<Resource> const>;
+
+// A Resource that a mint of a protocol of its caller admits: a
+// SessionResource that reaches no pole of a channel, and that can keep no
+// borrow of a local of its transport.
+template <typename Resource>
+concept PlainSessionResource =
+    SessionResource<Resource> && (!ReachesAChannelPole<Resource>) && KeepsNoLentBorrow<Resource>;
 
 // The reach gate of a carrier (fixy/session/NetworkModel.h): the carrier
 // states its reach, and a carrier that leaves its process carries a
