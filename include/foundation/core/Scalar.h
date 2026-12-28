@@ -639,12 +639,13 @@ concept ClosedEnumeration = Enumerated<E> && !detail::is_open_enumeration_at(^^E
 // detail::is_plain_at accepts it.  Each bit of From is a value bit, so no
 // padding bit of the source becomes a value bit of To.  An array of bytes,
 // a float and a double have this property.  To is not an array and not
-// cv-qualified, because a function cannot return such a type.
+// cv-qualified, because a function cannot return such a type.  Neither type
+// holds a cell that threads write, because the copy reads with plain accesses.
 template <class To, class From>
-concept DecodableFrom =
-    std::is_object_v<To> && !std::is_array_v<To> && std::same_as<To, std::remove_cv_t<To>>
-    && std::is_trivially_copyable_v<To> && std::is_trivially_copyable_v<From> && sizeof(To) == sizeof(From)
-    && detail::is_plain_at(^^To) && detail::is_plain_at(^^From) && detail::has_no_padding_bit_at(^^From);
+concept DecodableFrom = std::is_object_v<To> && !std::is_array_v<To> && std::same_as<To, std::remove_cv_t<To>>
+                     && std::is_trivially_copyable_v<To> && std::is_trivially_copyable_v<From>
+                     && sizeof(To) == sizeof(From) && detail::is_plain_at(^^To) && detail::is_plain_at(^^From)
+                     && detail::has_no_padding_bit_at(^^From) && (!HoldsSharedCell<To>) && (!HoldsSharedCell<From>);
 
 // A type of which each bit pattern of its bytes is a value: plain, with no
 // bool, no closed enumeration and no part that declares a niche.  An
@@ -730,6 +731,16 @@ template <class To, class From>
 [[nodiscard]] constexpr To bit_cast(From const& source) noexcept {
     return __builtin_bit_cast(To, source);
 }
+
+// The bits of a cell that threads write bind to these two overloads, so the
+// refusal gives its reason (HoldsSharedCell of foundation/core/ByteFacts.h).
+template <class To, class From>
+    requires HoldsSharedCell<To> || HoldsSharedCell<From>
+void decode(From const& source) = delete(CRUCIBLE_SHARED_CELL_REFUSAL);
+
+template <class To, class From>
+    requires HoldsSharedCell<To> || HoldsSharedCell<From>
+void bit_cast(From const& source) = delete(CRUCIBLE_SHARED_CELL_REFUSAL);
 
 // A class whose fields for_each_field gives, and whose bases for_each_base
 // gives: each field of the class and of its bases is public, or the class is

@@ -3884,6 +3884,26 @@ foundation_neg_compile_test(neg_core_linear_member_lifetime_start
 foundation_neg_compile_test(neg_core_bit_cast_into_one_of
   "no matching function for call to .bit_cast<Reading>\\(ForgedReading\\)."
   "required for the satisfaction of .BitValid<To>. \\[with To = foundation::core::OneOf<")
+# A cell that threads write takes no plain access to its bytes, alone or as a member
+# (HoldsSharedCell of foundation/core/ByteFacts.h).
+foundation_neg_compile_test(neg_core_bit_cast_of_an_atomic
+  "use of deleted function .void foundation::core::bit_cast\\(const From&\\)"
+  "these bytes hold a cell that other threads write, so a plain access of them is a data race")
+foundation_neg_compile_test(neg_core_decode_of_a_class_with_an_atomic
+  "use of deleted function .void foundation::core::decode\\(const From&\\)"
+  "these bytes hold a cell that other threads write, so a plain access of them is a data race")
+foundation_neg_compile_test(neg_core_bytes_of_an_atomic
+  "use of deleted function .void foundation::core::bytes\\(const T&\\)"
+  "these bytes hold a cell that other threads write, so a plain access of them is a data race")
+foundation_neg_compile_test(neg_core_bytes_of_a_class_with_an_atomic
+  "use of deleted function .void foundation::core::bytes\\(const T&\\) .with T = .*::Row"
+  "these bytes hold a cell that other threads write, so a plain access of them is a data race")
+foundation_neg_compile_test(neg_core_zeroize_of_an_atomic
+  "use of deleted function .void foundation::core::zeroize_bytes\\(T&\\)"
+  "these bytes hold a cell that other threads write, so a plain access of them is a data race")
+foundation_neg_compile_test(neg_core_zeroize_of_a_class_with_an_atomic
+  "use of deleted function .void foundation::core::zeroize_bytes\\(T&\\) .with T = .*::CountedKey"
+  "these bytes hold a cell that other threads write, so a plain access of them is a data race")
 # Each sum refuses the two bit copies: std::bit_cast through the rule
 # forged-tag, and the bit copy door of the Scalar family through BitValid.
 foundation_neg_compile_test(neg_core_option_bit_cast_forged_tag

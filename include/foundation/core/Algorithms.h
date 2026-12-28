@@ -361,10 +361,11 @@ void find_lower_bound_by_key(View<T, Extent> view, Key key, Probe probe) = delet
 // An object whose bytes are its whole value: each byte is a value byte, and
 // the walk of Scalar accepts its type, so it holds no pointer, no
 // reference, no union, no bit-field, no empty class and no sealed class.
-// Its bytes then reach a hash or a wire with no padding and no address.
+// Its bytes then reach a hash or a wire with no padding and no address.  It
+// holds no cell that threads write, because a View reads with plain accesses.
 template <class T>
-concept ByteImageable =
-    std::is_trivially_copyable_v<T> && std::has_unique_object_representations_v<T> && detail::is_plain_at(^^T);
+concept ByteImageable = std::is_trivially_copyable_v<T> && std::has_unique_object_representations_v<T>
+                     && detail::is_plain_at(^^T) && (!HoldsSharedCell<T>);
 
 // The bytes of object, as a View of its size.  The View borrows object, so
 // the bytes of a temporary are refused: the View would dangle at the end of
@@ -377,5 +378,8 @@ template <ByteImageable T>
 
 template <ByteImageable T>
 void bytes(T const&&) = delete("the bytes of a temporary object dangle at the end of the full expression");
+
+template <HoldsSharedCell T>
+void bytes(T const& object) = delete(CRUCIBLE_SHARED_CELL_REFUSAL);
 
 }  // namespace foundation::core

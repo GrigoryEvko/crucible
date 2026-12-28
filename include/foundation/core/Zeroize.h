@@ -66,15 +66,21 @@ CRUCIBLE_INLINE void zeroize_storage_(void* first, std::size_t count) noexcept {
 // Writes zero to each byte of the object, with the kept clear of
 // zeroize_storage_.  A const object does not convert to the void pointer of
 // the clear, so it does not compile.  A constant evaluation writes nothing,
-// because its bytes never reach memory that a later read can see.
+// because its bytes never reach memory that a later read can see.  An object with
+// a cell that other threads write is refused, because the memset is a plain store.
+// A class with a deleted copy and no such cell, such as a key, is accepted.
 // Complexity: one memset of sizeof(T) bytes.
 template <typename T>
-    requires std::is_trivially_copyable_v<T>
+    requires std::is_trivially_copyable_v<T> && (!HoldsSharedCell<T>)
 CRUCIBLE_INLINE constexpr void zeroize_bytes(T& object) noexcept {
     if !consteval {
         ::foundation::core::detail::zeroize_storage_(static_cast<void*>(__builtin_addressof(object)), sizeof(T));
     }
 }
+
+template <typename T>
+    requires std::is_trivially_copyable_v<T> && HoldsSharedCell<T>
+void zeroize_bytes(T& object) = delete(CRUCIBLE_SHARED_CELL_REFUSAL);
 
 // The annotation of the clear door of a class: a public member function named
 // zeroize that writes zero to each byte of the value that the class holds,

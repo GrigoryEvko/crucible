@@ -859,4 +859,20 @@ consteval void refuse_bytes_with_no_answer_(ByteFacts const& facts) {
 template <class T>
 concept OutsideData = byte_facts_of(^^T).comes_from(ByteSource::outside);
 
+// A type that holds a word of a cell that threads write with atomic steps, such as
+// an Atomic, an array of them, or a class with such a member.  GCC calls such a
+// class trivially copyable when it deletes each copy, so that trait lets a plain
+// read of its bytes through.  Each door that reads or writes the bytes of an object
+// with plain accesses refuses such a type: bit_cast and decode of
+// foundation/core/Scalar.h, bytes of foundation/core/Algorithms.h and zeroize_bytes
+// of foundation/core/Zeroize.h.  A key class deletes its copies too, but it holds no
+// such cell, so zeroize_bytes takes it.
+template <class T>
+concept HoldsSharedCell = detail::read_each_byte_facts_(^^T).holds(ByteKind::shared);
+
+// The reason of the deleted twin of such a door.
+#define CRUCIBLE_SHARED_CELL_REFUSAL                                                                                 \
+    "these bytes hold a cell that other threads write, so a plain access of them is a data race: load or store the " \
+    "value through the doors of the cell"
+
 }  // namespace foundation::core
