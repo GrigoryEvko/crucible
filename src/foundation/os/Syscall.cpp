@@ -510,6 +510,10 @@ constexpr long kNoCall = -1;
             return __NR_wait4;
         case Syscall::process_madvise:
             return __NR_process_madvise;
+        case Syscall::fchown:
+            return __NR_fchown;
+        case Syscall::fchmod:
+            return __NR_fchmod;
         default:
             return kNoCall;
     }
@@ -743,11 +747,11 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
 // AT_EMPTY_PATH, which came in 2.6.39.  execve came before 2.6.0, and
 // close_range came in 5.9.  membarrier came in 4.3, and the membarrier door
 // uses MEMBARRIER_CMD_PRIVATE_EXPEDITED and its registration, which came in
-// 4.14.  sched_yield, sysinfo and wait4 came before 2.6.0.  process_madvise came in
-// 5.10, and the row advise_ranges of flag_floor gives the release that takes the words
-// of the page source door.  bpf came in 3.18, and the
-// release of each command and flag of the bpf door is a row of flag_floor.
-// The file door opens
+// 4.14.  sched_yield, sysinfo, wait4, fchown and fchmod came before 2.6.0.
+// process_madvise came in 5.10, and the row advise_ranges of flag_floor gives
+// the release that takes the words of the page source door.  bpf came in 3.18,
+// and the release of each command and flag of the bpf door is a row of
+// flag_floor.  The file door opens
 // each path under a directory with openat2 and RESOLVE_BENEATH, and an open
 // with openat would follow a path out of the directory with no error.  So
 // openat2 is no feature call, and it sets the floor at 5.6.
@@ -876,6 +880,8 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
         case Syscall::sched_yield:
         case Syscall::sysinfo:
         case Syscall::wait4:
+        case Syscall::fchown:
+        case Syscall::fchmod:
         default:
             break;
     }

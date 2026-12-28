@@ -243,6 +243,10 @@ enum class Syscall : std::uint8_t {
     // The advice of many ranges of the calling process in one call, with which
     // the page source door of foundation/os/PageSource.h gives their frames back.
     process_madvise,
+    // The owner and the group, and the permission bits, of the file of a
+    // descriptor, which set_file_rights of fixy/os/Fs.h gives a file.
+    fchown,
+    fchmod,
 };
 
 // True when the call can wait for a long time: for another thread or process

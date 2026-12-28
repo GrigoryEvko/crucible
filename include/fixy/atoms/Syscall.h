@@ -227,6 +227,11 @@ enum class SyscallId : std::uint16_t {
     // The advice for many ranges of the own process in one call, with which a
     // purge of fixy/os/ChunkPurger.h gives its pages back.
     process_madvise = 88,
+
+    // The owner and the group, and the permission bits, of the file of a
+    // descriptor, which set_file_rights of fixy/os/Fs.h sets.
+    fchown = 89,
+    fchmod = 90,
 };
 
 }  // namespace fixy::atom::syscall
@@ -304,6 +309,8 @@ inline constexpr SyscallFamilyRow syscall_family_table[] = {
     {sc::SyscallId::renameat, sc::SyscallFamily::FileMutation},
     {sc::SyscallId::renameat2, sc::SyscallFamily::FileMutation},
     {sc::SyscallId::unlinkat, sc::SyscallFamily::FileMutation},
+    {sc::SyscallId::fchown, sc::SyscallFamily::FileMutation},
+    {sc::SyscallId::fchmod, sc::SyscallFamily::FileMutation},
 
     {sc::SyscallId::mmap, sc::SyscallFamily::MemoryMapping},
     {sc::SyscallId::munmap, sc::SyscallFamily::MemoryMapping},
@@ -653,7 +660,8 @@ using syscall_call_atom_roster = Pack<
     syscall::per<sc::SyscallId::unlinkat>, syscall::per<sc::SyscallId::statx>, syscall::per<sc::SyscallId::pipe2>,
     syscall::per<sc::SyscallId::dup3>, syscall::per<sc::SyscallId::close_range>, syscall::per<sc::SyscallId::getrlimit>,
     syscall::per<sc::SyscallId::fstatfs>, syscall::per<sc::SyscallId::membarrier>,
-    syscall::per<sc::SyscallId::process_madvise>>;
+    syscall::per<sc::SyscallId::process_madvise>, syscall::per<sc::SyscallId::fchown>,
+    syscall::per<sc::SyscallId::fchmod>>;
 
 // Every family, in the order of the chain.  The check file holds this
 // list to the enumerators of SyscallFamily in the same way.
