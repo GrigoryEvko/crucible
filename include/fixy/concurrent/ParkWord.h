@@ -117,10 +117,12 @@ concept CtxMayParkOnWord = ::fixy::futex::CtxMayUseFutex<Ctx>
                         && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Alloc>;
 
 // The test of a park: a call with the parts of the caller that gives a bool and
-// does not throw.  A park does not ask whether a part or a capture of the check can
-// keep a borrow of a local of the check (LentArgument and StoresNoBorrowOutside of
-// foundation/core/CaptureStore.h): a stage passes the end of its input as a part,
-// and that end names its channel.
+// does not throw.  One limit stays: a check that puts a View of its own array into an
+// object of the caller, such as a class with a View that is a part or a capture,
+// compiles, and the caller then reads an ended array.  The park cannot ask LentArgument
+// and StoresNoBorrowOutside of foundation/core/CaptureStore.h, because a stage passes
+// the end of its input as a part, and that end reaches the owner of the stage.  A caller
+// whose check only reads passes its parts as const.
 template <class HasWork, class... Parts>
 concept ParkCheck = requires(HasWork&& check, Parts&... parts) {
     { static_cast<HasWork&&>(check)(parts...) } noexcept;

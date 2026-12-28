@@ -756,20 +756,21 @@ private:
             // test of the lack would end the park at once.  The park ends at a
             // notify: a miss, a demand or a stop.  The next round then puts
             // the spare in the slot that the take emptied, with no booking.
-            auto const has_notice = [](HugePageBroker& broker) noexcept {
+            auto const has_notice = [](HugePageBroker const& broker) noexcept {
                 return broker.should_stop_.load_acquire() || broker.has_feed_demand_();
             };
-            static_cast<void>(parker_.park_unless(ctx, wake_word_(), has_notice, *this));
+            static_cast<void>(parker_.park_unless(ctx, wake_word_(), has_notice, std::as_const(*this)));
             return;
         }
-        auto const has_work = [](HugePageBroker& broker) noexcept {
+        auto const has_work = [](HugePageBroker const& broker) noexcept {
             return broker.should_stop_.load_acquire() || broker.lacks_spans_() || broker.has_feed_demand_();
         };
         if (!has_demand_()) {
-            static_cast<void>(parker_.park_unless(ctx, wake_word_(), has_work, *this));
+            static_cast<void>(parker_.park_unless(ctx, wake_word_(), has_work, std::as_const(*this)));
             return;
         }
-        static_cast<void>(parker_.park_unless_until(ctx, wake_word_(), deadline_of_(ctx, backoff), has_work, *this));
+        static_cast<void>(
+            parker_.park_unless_until(ctx, wake_word_(), deadline_of_(ctx, backoff), has_work, std::as_const(*this)));
     }
 
     // Parks the thread until the deadline or a stop.  The refused demand still
@@ -779,10 +780,12 @@ private:
     // only after its delay.  Complexity: one park, and one more for each wake
     // before the deadline.
     void wait_out_delay_(BrokerCtx const& ctx, ::fixy::futex::Deadline until) noexcept {
-        auto const should_stop = [](HugePageBroker& broker) noexcept { return broker.should_stop_.load_acquire(); };
+        auto const should_stop = [](HugePageBroker const& broker) noexcept {
+            return broker.should_stop_.load_acquire();
+        };
         ParkEnd ended = ParkEnd::woken;
         while (ended == ParkEnd::woken) {
-            ended = parker_.park_unless_until(ctx, wake_word_(), until, should_stop, *this);
+            ended = parker_.park_unless_until(ctx, wake_word_(), until, should_stop, std::as_const(*this));
         }
     }
 
