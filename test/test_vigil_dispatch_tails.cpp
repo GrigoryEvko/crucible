@@ -297,15 +297,154 @@ struct LongForwards {
     }
 };
 
+// A Vigil whose tail ring gets full, because its publish stage works long on one region.
+//
+// Each output of a heavy forward has one reader far behind it, and the readers come in a
+// mixed order.  So the packing of the memory plan walks many of the placed slots for each
+// slot (src/PlanBlocks.h).  That work is quadratic in the ops, and the record of the ops is
+// linear.  The pipeline releases a tail only after each region before it, so the ring keeps
+// each tail behind a heavy forward until the plan of its region ends.
+class HeldTails final {
+public:
+    HeldTails()
+        : vigil_{crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {})},
+          heavy_ops_{::fixy::mint_heap_array_with<OpData>(
+              kTest.cap().alloc, ::fixy::HeapCount<OpData>::constant<kHeavyOps>(), &make_heavy_op_)} {
+        // The first forward of a model gives no region, so the next one is the first to hold.
+        record_heavy_forward_();
+    }
+
+    [[nodiscard]] Vigil& vigil() noexcept { return vigil_; }
+
+    // Records two heavy forwards and then, in a new forward of the model, as many tailed ops
+    // as the tail ring holds.  The trace ring is empty before them, so it has room for each
+    // one at each pace of the pipeline.  The next tailed op finds a full tail ring, unless
+    // both plans ended.
+    //
+    // The boxes between the stages fill with the small batches of a slow recorder, and the
+    // trace ring keeps the other ops.  The end of the first plan empties the boxes, and the
+    // drain then takes the other ops in some large batches.  So the trace ring gets empty
+    // while the second plan holds each tail.
+    void fill_the_tail_ring(IterationDetector::ModelNumber model) {
+        flush();
+        for (uint32_t forward = 0; forward < 2; ++forward) {
+            record_heavy_forward_();
+            wait_for_an_empty_trace_ring();
+        }
+        enter_forward(model);
+        CRUCIBLE_FATAL_INVARIANT(record_tailed(MetaLog::TAIL_CAPACITY) == MetaLog::TAIL_CAPACITY
+                                 && "the rings have room for each op");
+    }
+
+    void enter_forward(IterationDetector::ModelNumber model) {
+        vigil_.mark_forward_entry(vigil_.mint_producer_context(), model);
+    }
+
+    // Records count ops of the open forward, each with its tail, and gives the count of the
+    // ops that the rings took.  A refused op counts one time, at the ring that refused it,
+    // and a taken op counts at no ring.
+    uint32_t record_tailed(uint32_t count) {
+        const uint64_t produced = vigil_.ring_total_produced();
+        const uint64_t refused = count_refused_();
+        (void)vigil_.take_entry_marks(vigil_.mint_producer_context());
+        const uint32_t taken = crucible::test::with_synthetic_op(
+            tailed_.entry, tailed_.metas, tailed_.n_metas, [this, count](ValidatedOp const& op) noexcept {
+                uint32_t kept = 0;
+                for (uint32_t given = 0; given < count; ++given) {
+                    vigil_.op_record_stack(vigil_.mint_producer_context()).give_live_tail(tail_);
+                    if (vigil_.record_op(op)) ++kept;
+                }
+                return kept;
+            });
+        lost_ += count - taken;
+        CRUCIBLE_FATAL_INVARIANT(vigil_.ring_total_produced() - produced == taken);
+        CRUCIBLE_FATAL_INVARIANT(count_refused_() - refused == count - taken
+                                 && "a refused op counts one time, at the ring that refused it");
+        return taken;
+    }
+
+    // Records one op with no tail in the open forward.  A full tail ring takes it.
+    void record_plain() {
+        (void)vigil_.take_entry_marks(vigil_.mint_producer_context());
+        CRUCIBLE_FATAL_INVARIANT(crucible::test::record_synthetic(vigil_, plain_.entry, plain_.metas, plain_.n_metas));
+    }
+
+    // The exit of the open forward of the model.  A forward that lost an op is not whole, and
+    // the front end learns it.  True for a whole forward.
+    bool end_forward(IterationDetector::ModelNumber model) {
+        const bool is_whole = lost_ == 0;
+        lost_ = 0;
+        vigil_.mark_forward_exit(vigil_.mint_producer_context(), model, ForwardExit::returned);
+        CRUCIBLE_FATAL_INVARIANT(vigil_.meta_log_figures().refused_ops == 0 && "the log has room for each record");
+        CRUCIBLE_FATAL_INVARIANT(vigil_.has_forward_with_refused_ops() == !is_whole);
+        // The next forward is one of another model with the same number, so its entry
+        // activates no region of this one, and it records each op.
+        vigil_.forget_model(vigil_.mint_producer_context(), model);
+        return is_whole;
+    }
+
+    void wait_for_an_empty_trace_ring() const {
+        while (vigil_.ring_size().peek() != 0)
+            CRUCIBLE_SPIN_PAUSE;
+    }
+
+    void flush() { CRUCIBLE_FATAL_INVARIANT(vigil_.flush(kTest).is_ok()); }
+
+    // The iterations of the heavy forwards: each one after the first equals the one before it.
+    [[nodiscard]] uint32_t heavy_iterations() const noexcept { return heavy_forwards_ - 1; }
+
+private:
+    static constexpr IterationDetector::ModelNumber kHeavyModel{11};
+    static constexpr uint32_t kHeavyOps = 1 << 14;
+    static constexpr uint32_t kBlockOps = 1 << 10;
+
+    // The op of a heavy forward at the position.  Its output has an address of its own.  The
+    // ops of a block read the outputs of the block before it, each output one time, in the
+    // order of the multiples of 5.  The ops of the first block read one outside tensor, whose
+    // address is past each output.
+    [[nodiscard]] static OpData make_heavy_op_(std::size_t position) noexcept {
+        constexpr uint32_t kOutside = 100;
+        const uint32_t op = ::fixy::narrow<uint32_t>(position).expect("a heavy forward has kHeavyOps ops");
+        const uint32_t source = op < kBlockOps ? 0 : (op / kBlockOps - 1) * kBlockOps + op * 5 % kBlockOps;
+        OpData heavy = make_op(0, kFusedOp + 1);
+        heavy.metas = ::fixy::FixedArray<TensorMeta, 2>{make_meta(fake_ptr(op < kBlockOps ? kOutside : 0, source)),
+                                                        make_meta(fake_ptr(0, op))};
+        return heavy;
+    }
+
+    void record_heavy_forward_() {
+        enter_forward(kHeavyModel);
+        for (OpData const& heavy : heavy_ops_.view()) {
+            (void)vigil_.take_entry_marks(vigil_.mint_producer_context());
+            CRUCIBLE_FATAL_INVARIANT(crucible::test::record_synthetic(vigil_, heavy.entry, heavy.metas, heavy.n_metas));
+        }
+        CRUCIBLE_FATAL_INVARIANT(end_forward(kHeavyModel));
+        ++heavy_forwards_;
+    }
+
+    // The ops that the two rings refused.
+    [[nodiscard]] uint64_t count_refused_() const {
+        return vigil_.ring_drops() + vigil_.meta_log_figures().refused_tails;
+    }
+
+    Vigil vigil_;
+    ::fixy::HeapArray<OpData> const heavy_ops_;
+    OpData const tailed_ = make_tailed_op(0, kFusedOp, fused_of(0));
+    OpData const plain_ = make_tailed_op(0, kFusedOp + 1, fused_of(0));
+    ScalarTail const tail_ = crucible::vessel::tail_of_scalars(fused_args(fused_of(0)), TensorOverflow{});
+    // The ops of the open forward that a ring refused.
+    uint32_t lost_ = 0;
+    uint32_t heavy_forwards_ = 0;
+};
+
 }  // namespace
 
 // The pipeline copies each tail out of the tail ring with the batch of its op, so an
 // open forward can have more tailed ops than the ring has records.  The recording loses
 // none of them, and two equal forwards give a region.
 //
-// No test here fills the trace ring or the tail ring inside a marked forward, because the
-// pipeline of a Vigil drains the two at its own pace.  test_background_thread_refused_ops
-// fills each of them with no race, and it checks that no region misses a refused op.
+// The flushes keep the ring from filling at each pace of the host.
+// test_a_refused_tail_counts_and_asks_the_drain_stage fills the ring.
 void test_a_forward_with_more_tails_than_the_ring_gets_a_region() {
     constexpr uint32_t kOps = MetaLog::TAIL_CAPACITY + 8;
     LongForwards forwards{crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {})};
@@ -331,6 +470,60 @@ void test_steps_with_more_tails_than_the_ring_give_a_region() {
     CRUCIBLE_FATAL_INVARIANT(steps.has_lost_nothing());
     CRUCIBLE_FATAL_INVARIANT(steps.has_any_region() && "equal steps that lose no op give a region");
     ::fixy::check::pass(kTest, "  test_steps_with_more_tails:       PASSED\n");
+}
+
+// A full tail ring refuses an op.  The Vigil counts it one time, and the front end learns that
+// the forward is not whole (HeldTails::record_tailed and HeldTails::end_forward).
+//
+// A refused tail with an empty trace ring also asks the drain stage, so the stage brings the
+// gap to the detect stage with no later op (Vigil::ask_drain_at_gap_).  Only the recorder
+// wakes the drain here, and a refused op publishes nothing.  So a wake that the refused op
+// paid is the ask.  The op with no tail moves the stream past the last gap.  In the pause, the
+// drain takes that op and parks for the next one.  A drain that runs late gets a new try, and
+// a plan that ended gets a new round.
+//
+// The ring is still full after the ask.  Two short forwards then lose the same op, so their
+// recorded ops are equal, and the detector takes no iteration from them.  When the plan ends
+// before them, the two are whole, and the second one is an iteration.
+void test_a_refused_tail_counts_and_asks_the_drain_stage() {
+    constexpr auto kNondet = ::foundation::effects::testing::test().nondet;
+    constexpr IterationDetector::ModelNumber kShortModel{10};
+    constexpr uint8_t kRounds = 4;
+    constexpr uint64_t kPauseNanos = 3000000;
+    const auto pause = ::fixy::time::mint_bounded_sleep<kPauseNanos>(kTest);
+    HeldTails held{};
+    bool is_asked = false;
+    uint32_t tries = 0;
+    for (uint8_t round = 0; round < kRounds && !is_asked; ++round) {
+        // Two long forwards of two models are no iteration, also when both are whole.
+        const IterationDetector::ModelNumber model{round};
+        held.fill_the_tail_ring(model);
+        bool is_refused = true;
+        while (is_refused && !is_asked) {
+            held.record_plain();
+            held.wait_for_an_empty_trace_ring();
+            static_cast<void>(pause.sleep_for(kPauseNanos));
+            const uint32_t wakes = held.vigil().drain_wakes(kNondet);
+            is_refused = held.record_tailed(1) == 0;
+            is_asked = is_refused && held.vigil().drain_wakes(kNondet) == wakes + 1;
+            ++tries;
+        }
+        static_cast<void>(held.end_forward(model));
+    }
+    CRUCIBLE_FATAL_INVARIANT(is_asked && "no refused tail asked the drain stage");
+
+    uint32_t whole = 0;
+    for (uint32_t forward = 0; forward < 2; ++forward) {
+        held.enter_forward(kShortModel);
+        held.record_plain();
+        static_cast<void>(held.record_tailed(1));
+        if (held.end_forward(kShortModel)) ++whole;
+    }
+    held.flush();
+    CRUCIBLE_FATAL_INVARIANT(held.vigil().bg_iterations_completed() == held.heavy_iterations() + whole / 2
+                             && "a forward that misses an op is an iteration");
+    ::fixy::check::pass(kTest, "  test_a_refused_tail:              PASSED ({} tries, {} whole short forwards)\n",
+                        tries, whole);
 }
 
 // The metadata log also holds the records of a forward until its exit.  A log of the

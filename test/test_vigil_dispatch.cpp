@@ -207,6 +207,7 @@ int main() {
     test_a_data_scalar_past_the_tail_is_counted();
     test_a_forward_with_more_tails_than_the_ring_gets_a_region();
     test_steps_with_more_tails_than_the_ring_give_a_region();
+    test_a_refused_tail_counts_and_asks_the_drain_stage();
     test_a_forward_with_refused_records_gets_no_region();
     test_output_watch_names_the_slot_of_each_output();
     ::fixy::check::pass(kTest, "test_vigil_dispatch: all tests passed\n");
