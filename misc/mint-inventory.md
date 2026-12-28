@@ -190,7 +190,7 @@ that the axis does not apply to the row.
 | `mint_fn(T0_2)` | `include/fixy/Fn.h` | Y | Y | Y | Y | token | · | HS14: 9 |
 | `mint_fn_for` | `include/fixy/Fn.h` | Y | Y | Y | Y | token | · | HS14: 3 |
 | `mint_foreign_owned_region` | `include/fixy/OwnedRegion.h` | Y | Y | Y | Y | token | · | HS14: 2 |
-| `mint_linear` | `include/fixy/Qtt.h` | Y | Y | Y | Y | token | · | HS14: 21 |
+| `mint_linear` | `include/fixy/Qtt.h` | Y | Y | Y | Y | token | · | HS14: 22 |
 | `mint_linear_view` | `include/fixy/ScopedView.h` | Y | Y | Y | Y | token | · | HS14: 4 |
 | `mint_machine` | `include/fixy/Machine.h` | Y | Y | Y | Y | token | · | HS14: 2 |
 | `mint_monotonic` | `include/fixy/Mutation.h` | Y | Y | Y | Y | token | · | HS14: 8 |
@@ -275,7 +275,7 @@ that the axis does not apply to the row.
 
 | mint | site | nd | cx | ne | rq | cb | fit | HS14 |
 |---|---|---|---|---|---|---|---|---|
-| `mint_published` | `include/fixy/handle/Published.h` | Y | Y | Y | Y | token | · | HS14: 3 |
+| `mint_published` | `include/fixy/handle/Published.h` | Y | Y | Y | Y | token | · | HS14: 6 |
 
 ## include/fixy/os/
 
@@ -389,7 +389,7 @@ that the axis does not apply to the row.
 | `mint_epoch_arena` | `include/foundation/alloc/EpochArena.h` | Y | - | Y | Y | token | · | HS14: 31 |
 | `mint_layout` | `include/foundation/alloc/Layout.h` | Y | Y | Y | · | token | · | HS14: 2 |
 | `mint_node_span` | `include/foundation/alloc/Spans.h` | Y | - | Y | Y | token | · | HS14: 2 |
-| `mint_page_box` | `include/foundation/alloc/PageOwners.h` | Y | - | Y | Y | token | · | HS14: 2 |
+| `mint_page_box` | `include/foundation/alloc/PageOwners.h` | Y | - | Y | Y | token | · | HS14: 3 |
 | `mint_record_lease` | `include/foundation/alloc/RecordLease.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_reserved_ring` | `include/foundation/alloc/ReservedRing.h` | Y | - | Y | Y | token | · | HS14: 4 |
 | `mint_zero_page_array` | `include/foundation/alloc/PageOwners.h` | Y | - | Y | Y | token | · | HS14: 2 |
@@ -422,7 +422,7 @@ that the axis does not apply to the row.
 | `mint_frame_partition` | `include/foundation/core/ArenaFrame.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_grain_range` | `include/foundation/core/Reduce.h` | Y | Y | Y | Y | token | · | HS14: 3 |
 | `mint_grow_text` | `include/foundation/core/Grow.h` | Y | Y | Y | · | token | · | HS14: 7 |
-| `mint_heap_array` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 78 |
+| `mint_heap_array` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 79 |
 | `mint_heap_array_copy(T0_2, const foundation::core::HeapArray<T0_0, T0_1, T0_2>&)` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_heap_array_copy(T0_2, std::type_identity_t<foundation::core::View<const T0_0, 18446744073709551615> >)` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_heap_array_with` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 9 |
@@ -505,7 +505,7 @@ that the axis does not apply to the row.
 | `mint_permission_combine` | `include/foundation/permissions/Permission.h` | Y | Y | Y | Y | token | · | HS14: 9 |
 | `mint_permission_combine_n` | `include/foundation/permissions/Permission.h` | Y | Y | Y | Y | token | · | HS14: 10 |
 | `mint_permission_fork_inline` | `include/foundation/permissions/PermissionFork.h` | Y | Y | Y | Y | ctx | Y | HS14: 11 |
-| `mint_permission_root` | `include/foundation/permissions/Permission.h` | Y | Y | Y | Y | token | · | HS14: 420 |
+| `mint_permission_root` | `include/foundation/permissions/Permission.h` | Y | Y | Y | Y | token | · | HS14: 425 |
 | `mint_permission_share` | `include/foundation/permissions/SharedPermission.h` | Y | Y | Y | Y | token | · | HS14: 4 |
 | `mint_permission_split` | `include/foundation/permissions/Permission.h` | Y | Y | Y | Y | token | · | HS14: 88 |
 | `mint_permission_split_n` | `include/foundation/permissions/Permission.h` | Y | Y | Y | Y | token | · | HS14: 16 |

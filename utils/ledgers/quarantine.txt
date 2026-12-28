@@ -1090,6 +1090,7 @@ test/foundation/neg/ | opted-out | 1 | PROBE[holds-token-class-library-trait] | 
 test/foundation/neg/ | opted-out | 1 | PROBE[holds-token-class] | each fixture of the library-holder refusal of the linear trait holds a token in a class of the standard library in a PROBE region
 test/foundation/neg/ | opted-out | 3 | PROBE[keeping-text] | a PROBE region holds a declaration that a test plants in a namespace of the base, so that a check of the base can refuse it
 test/foundation/neg/ | opted-out | 1 | PROBE[laundered-shard] | a PROBE region holds a declaration that a test plants in a namespace of the base, so that a check of the base can refuse it
+test/foundation/neg/ | opted-out | 4 | PROBE[library-atomic] | the fixture of the bytes of a library atomic holds and names the atomics of the standard library in a PROBE region, because the base must refuse them by their names
 test/foundation/neg/ | opted-out | 1 | PROBE[looks-like-acatalog-tag] | a PROBE region holds a declaration that a test plants in a namespace of the base, so that a check of the base can refuse it
 test/foundation/neg/ | opted-out | 2 | PROBE[loose-site] | a PROBE region holds a declaration that a test plants in a namespace of the base, so that a check of the base can refuse it
 test/foundation/neg/ | opted-out | 3 | PROBE[loose-text] | a PROBE region holds a declaration that a test plants in a namespace of the base, so that a check of the base can refuse it
@@ -1141,6 +1142,7 @@ test/foundation/neg/ | region | 1 | PROBE[holds-token-class] | each fixture of t
 test/foundation/neg/ | region | 1 | PROBE[keeping-text] | a PROBE region holds a declaration that a test plants in a namespace of the base, so that a check of the base can refuse it
 test/foundation/neg/ | region | 1 | PROBE[lattice-canonical-id] | each forged specialization of an attack test or a fixture stands in a PROBE: region, because the rule specialization-home makes it a compile error
 test/foundation/neg/ | region | 1 | PROBE[laundered-shard] | a PROBE region holds a declaration that a test plants in a namespace of the base, so that a check of the base can refuse it
+test/foundation/neg/ | region | 1 | PROBE[library-atomic] | the fixture of the bytes of a library atomic holds and names the atomics of the standard library in a PROBE region, because the base must refuse them by their names
 test/foundation/neg/ | region | 1 | PROBE[looks-like-acatalog-tag] | a PROBE region holds a declaration that a test plants in a namespace of the base, so that a check of the base can refuse it
 test/foundation/neg/ | region | 1 | PROBE[loose-site] | a PROBE region holds a declaration that a test plants in a namespace of the base, so that a check of the base can refuse it
 test/foundation/neg/ | region | 1 | PROBE[loose-text] | a PROBE region holds a declaration that a test plants in a namespace of the base, so that a check of the base can refuse it
