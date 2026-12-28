@@ -219,9 +219,9 @@ inline constexpr UnitMap kAllUnitsFree{~std::uint32_t{0}};
 // The bits of a run of units units from the unit start, which lies in the
 // chunk with the run.  Complexity: O(1).
 [[nodiscard]] constexpr std::uint32_t run_bits(UnitIndex start, std::uint32_t units) noexcept {
-    CRUCIBLE_FATAL_INVARIANT(units != 0 && units <= kUnitsPerChunk - start.raw());
-    std::uint32_t const run = units == kUnitsPerChunk ? ~std::uint32_t{0} : (std::uint32_t{1} << units) - 1;
-    return run << start.raw();
+    // The sum is a word of 64 bits, so it does not wrap.
+    CRUCIBLE_FATAL_INVARIANT(units != 0 && start.raw() + units <= kUnitsPerChunk);
+    return (~std::uint32_t{0} >> (kUnitsPerChunk - units)) << start.raw();
 }
 
 // The step of the starts of a run of units units: the largest power of two

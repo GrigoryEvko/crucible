@@ -417,13 +417,20 @@ private:
         // each longer one.  A link keeps the order of the addresses, so the
         // lowest link is the lowest chunk.  A free run that is shorter than
         // the run and its step can start at a unit that is no whole count of
-        // the step, so the map of the chunk decides.
-        SlabLink lowest{};
-        std::uint32_t lengths = heap.free_lengths_ & ~std::uint32_t{0} << (units - 1);
+        // the step, so the map of the chunk decides.  A chunk of the last slab
+        // heap has each unit free, as a fresh one, so its run starts at its
+        // first unit with no search.
+        SlabLink lowest = heap.large_chunks_.heaps[kUnitsPerChunk - 1].min();
+        UnitIndex start = kFirstUnit;
+        constexpr std::uint32_t kShorterLengths = ~std::uint32_t{0} >> 1;
+        std::uint32_t lengths = heap.free_lengths_ & kShorterLengths & ~std::uint32_t{0} << (units - 1);
         for (; lengths != 0; lengths &= lengths - 1) {
             SlabLink const candidate = heap.large_chunks_.heaps[core::countr_zero(lengths)].min();
             if (!lowest.is_none() && !(candidate < lowest)) continue;
-            if (first_aligned_run(free_units_at(heap, candidate), units).is_some()) lowest = candidate;
+            for (UnitIndex const found : first_aligned_run(free_units_at(heap, candidate), units)) {
+                lowest = candidate;
+                start = found;
+            }
         }
         CRUCIBLE_TRY(first_unit, lowest.is_none()
                                      ? start_large_chunk(heap, claimed)
@@ -433,17 +440,16 @@ private:
         // chunk is built too (the voucher of foundation/alloc/Metadata.h).
         ChunkBuilt const chunk_built = ChunkVoucher::chunk_of(first_unit);
         auto const chunk = heap.chunk_records_.at(chunk_built);
-        UnitMap const before = chunk->free_units();
-        // The search above found the run in the map, and a fresh chunk has
-        // each unit free.  The map is metadata in memory, so the check runs
-        // here.
-        UnitIndex const start = first_aligned_run(before, units).expect("the chunk of the search holds the run");
-        UnitMap const after{static_cast<std::uint32_t>(before) & ~run_bits(start, units)};
-        chunk->set_free_units(after);
-        static_cast<void>(chunk->take_units(run_bits(start, units)));
-        heap.file_large_chunk_(first_unit, before, after);
         SlabBuilt const run = ChunkVoucher::slab_of(heap.chunk_records_, chunk_built, start)
                                   .expect("a chunk of large runs has the record of each unit built");
+        std::uint32_t const bits = run_bits(start, units);
+        UnitMap const before = chunk->free_units();
+        // The map is metadata in memory, so the check runs here.
+        CRUCIBLE_FATAL_INVARIANT((bits & ~static_cast<std::uint32_t>(before)) == 0);
+        UnitMap const after{static_cast<std::uint32_t>(before) & ~bits};
+        chunk->set_free_units(after);
+        static_cast<void>(chunk->take_units(bits));
+        heap.file_large_chunk_(first_unit, before, after);
         heap.slab_records_.at(run)->set_size_class(size_class);
         return AddressWord{slab_first_byte(heap.front_.window_base_, run)};
     }
