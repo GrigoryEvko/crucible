@@ -7,8 +7,8 @@
 // values.
 //
 //   Joins and grains  a half and a grain that another member runs have the
-//                     mode of the thread that gave them away, also inside a
-//                     scope that a job opens
+//                     mode of the thread that gave them away, also in a run that a
+//                     job starts inside a scope of its own
 //   Foreign writes    a run has the mode that foreign code set before it
 //   Started threads   a thread starts in the mode of its starter
 //   After a call      the caller has its mode back
@@ -104,8 +104,8 @@ constexpr std::uint32_t kNoMode = ~std::uint32_t{0};
 }
 
 // The joins and the grains of a caller in Mode on the host.  A job that opens a
-// scope gives its own jobs the mode of the scope, and the jobs after the scope
-// have the mode of the caller again.
+// scope and starts a run there gives the jobs of that run the mode of the scope, and
+// the jobs after the scope have the mode of the caller again.
 template <core::FpMode Mode>
 void test_jobs_of_a_caller(Host const& host) {
     constexpr std::uint32_t kRounds = 25;
@@ -113,13 +113,20 @@ void test_jobs_of_a_caller(Host const& host) {
     os::run_in_fp_mode<Mode>(
         [inner](Host const& pool) noexcept {
             std::uint32_t const own = read_mode();
-            auto const body = [own, inner](Worker& caller) noexcept {
+            auto const body = [own, inner, &pool](Worker& caller) noexcept {
                 bool is_right = true;
                 for (std::uint32_t round = 0; round < kRounds; ++round) {
                     is_right = is_right && read_mode_of_a_stolen_half(caller) == own;
                     is_right = is_right && each_grain_has_mode(caller, own);
+                    // A worker can keep a borrow, so the body of the scope takes the host and
+                    // starts a run of its own there.
                     std::uint32_t const nested = os::run_in_fp_mode<kUpward>(
-                        [](Worker& worker) noexcept { return read_mode_of_a_stolen_half(worker); }, caller);
+                        [](Host const& host_of_run) noexcept {
+                            return host_of_run.run(RunCtx{eff::testing::bg()}, [](Worker& worker) noexcept {
+                                return read_mode_of_a_stolen_half(worker);
+                            });
+                        },
+                        pool);
                     is_right = is_right && nested == inner;
                 }
                 return is_right && read_mode() == own;

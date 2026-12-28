@@ -159,6 +159,9 @@ void test_each_door_keeps_the_object_of_its_caller(TestRunnerCtx const& test) {
                 ctx, [](auto const&, Holder&& other) noexcept { store_a_local(other); }, std::move(outer));
         });
     });
+    expect_kept(test, [](Holder& outer) noexcept {
+        os::run_in_fp_mode<core::kFpModeIeee>([](Holder&& other) noexcept { store_a_local(other); }, std::move(outer));
+    });
     ::fixy::check::pass(test, "no door lets its body write an object that the caller moved into it\n");
 }
 

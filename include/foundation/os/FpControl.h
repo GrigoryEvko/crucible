@@ -122,12 +122,16 @@
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/FpMode.h>
+#include <foundation/core/TypeWalk.h>
+#include <foundation/reflect/Members.h>
 
 #include <cstdint>
+#include <meta>
 #include <type_traits>
 
 namespace foundation::os {
@@ -359,17 +363,40 @@ template <core::FpMode Mode, class Body>
     requires EncodableFpMode<Mode> && FpScopeBody<Body, Mode>
 auto with_fp_scope(Body&& body) noexcept -> ::foundation::linear::lent_result_t<Body&, FpScope<Mode> const&>;
 
+// A closure that code of the base wrote.  The layer foundation cannot name a class of
+// the layer fixy, such as a pool, so the test reads the namespace of the closure
+// (is_class_of_the_base_ of foundation/reflect/Members.h).  A callable object of the
+// base that a caller fills, such as a CallRef, is no closure, so it does not pass.
+template <class Body>
+concept ClosureOfTheBase = core::detail::is_closure_class_(std::meta::dealias(^^std::remove_cvref_t<Body>))
+                        && ::foundation::reflect::is_class_of_the_base_(^^std::remove_cvref_t<Body>);
+
 // The body of a run in a mode with the arguments of the caller.  The door gives
 // the body no scope, so the result cannot name the scope.  The result borrows
 // no part of the body, which can be a temporary (BorrowsNoPart of
 // foundation/core/Choice.h).  So a borrow in the result names an object of the
 // caller, such as the slots of a region that the caller gave.  The test goes by
 // type: a body whose result borrows elements of a type takes each value that
-// can own such an element as an argument, and not as a capture.
+// can own such an element as an argument, and not as a capture.  The body owns an
+// rvalue argument, so the result borrows no part of it either
+// (BorrowsNoRvalueArgument).  A closure of the base takes no such test: the tree forms
+// of fixy/concurrent/ParallelTree.h take a region by a move and give it back, and a
+// region borrows slots that it does not own.  No capture and no argument can keep a
+// borrow of a local of the body (StoresNoBorrowOutside and LentArgument of
+// foundation/core/CaptureStore.h).
 template <class Body, class... Arguments>
 concept FpModeBody =
     ::foundation::linear::LentNothrowCall<Body&, Arguments&&...>
-    && core::BorrowsNoPart<::foundation::linear::lent_result_t<Body&, Arguments&&...>, std::remove_cvref_t<Body>>;
+    && core::BorrowsNoPart<::foundation::linear::lent_result_t<Body&, Arguments&&...>, std::remove_cvref_t<Body>>
+    && core::StoresNoBorrowOutside<Body> && (core::LentArgument<Arguments> && ...)
+    && (ClosureOfTheBase<Body>
+        || core::BorrowsNoRvalueArgument<::foundation::linear::lent_result_t<Body&, Arguments&&...>, Arguments...>);
+
+// A body of a run in a mode that can store a borrow of its own local in a capture
+// or in an argument: the store twin of run_in_fp_mode binds to it.
+template <class Body, class... Arguments>
+concept StoringFpModeBody = ::foundation::linear::LentNothrowCall<Body&, Arguments&&...>
+                         && !(core::StoresNoBorrowOutside<Body> && (core::LentArgument<Arguments> && ...));
 
 namespace detail {
 
@@ -489,7 +516,7 @@ private:
     template <class Body, class... Arguments>
     [[gnu::noipa]] static auto run_body_(Body& body, Arguments&&... arguments) noexcept
         -> ::foundation::linear::lent_result_t<Body&, Arguments&&...> {
-        return ::foundation::linear::call_lent(body, static_cast<Arguments&&>(arguments)...);
+        return core::detail::call_with_arguments_(body, static_cast<Arguments&&>(arguments)...);
     }
 
     template <core::FpMode FriendMode, class Body>
@@ -522,11 +549,7 @@ template <core::FpMode Mode, class Body>
 // Calls the body with the arguments in the mode Mode, and gives its result
 // (FpModeBody).  The body gets no scope, so it can take each value as an
 // argument, also a linear one.  A body that needs a kernel context takes
-// with_fp_scope.  This door and run_in_fp_control do not ask whether an argument
-// or a capture of the body can keep a borrow of a local of the body (LentArgument
-// and StoresNoBorrowOutside of foundation/core/CaptureStore.h).  A body of a pool
-// passes its worker as an argument here, and the pool passes the frame of a job,
-// which holds the job on purpose.
+// with_fp_scope.  A worker of a pool can keep a borrow, so no body takes one here.
 template <core::FpMode Mode, class Body, class... Arguments>
     requires EncodableFpMode<Mode> && FpModeBody<Body, Arguments...>
 [[gnu::noipa]] auto run_in_fp_mode(Body&& body, Arguments&&... arguments) noexcept
@@ -535,10 +558,27 @@ template <core::FpMode Mode, class Body, class... Arguments>
     return FpScope<Mode>::run_body_(body, static_cast<Arguments&&>(arguments)...);
 }
 
+// A body that can store a borrow of its own local outside the run binds to this
+// overload, so the refusal gives its reason (StoringFpModeBody).
+template <core::FpMode Mode, class Body, class... Arguments>
+    requires EncodableFpMode<Mode> && StoringFpModeBody<Body, Arguments...>
+void run_in_fp_mode(Body&& body, Arguments&&... arguments) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
+// A body whose result can borrow a part of an rvalue argument binds to this overload.
+template <core::FpMode Mode, class Body, class... Arguments>
+    requires EncodableFpMode<Mode> && ::foundation::linear::LentNothrowCall<Body&, Arguments&&...>
+              && (!StoringFpModeBody<Body, Arguments...>) && (!ClosureOfTheBase<Body>)
+              && (!core::BorrowsNoRvalueArgument<::foundation::linear::lent_result_t<Body&, Arguments && ...>,
+                                                 Arguments...>)
+void run_in_fp_mode(Body&& body, Arguments&&... arguments) = delete(CRUCIBLE_RVALUE_ARGUMENT_RESULT_REFUSAL);
+
 // The body of a job that a thread runs for another one: it takes the arguments
-// of the job as lvalues, and it gives void.
+// of the job as lvalues, and it gives void.  It is a closure of the base, such as the
+// one of a pool, so no caller of the base gives a body to the door.  The arguments of a
+// pool are the frame of a job and its worker, which hold borrows on purpose, and no
+// gate of the types tells them from another object that keeps one.
 template <class Body, class... Arguments>
-concept FpJobBody = ::foundation::linear::LentNothrowCall<Body const&, Arguments&...>
+concept FpJobBody = ClosureOfTheBase<Body> && ::foundation::linear::LentNothrowCall<Body const&, Arguments&...>
                  && std::is_void_v<::foundation::linear::lent_result_t<Body const&, Arguments&...>>;
 
 namespace detail {
@@ -555,6 +595,20 @@ template <class Body, class... Arguments>
     call_job_apart(body, arguments...);
 }
 
+// The run of the door run_in_fp_control below.  It asks nothing of the body, so only
+// the door and its test call it.
+template <class Body, class... Arguments>
+CRUCIBLE_INLINE void run_job_in_control_(FpControlWord control, Body const& body, Arguments&... arguments) noexcept {
+    if (!FpControlWord::read().has_same_control(control)) [[unlikely]] {
+        run_in_frame_of_control(control, body, arguments...);
+        return;
+    }
+    ::foundation::linear::call_lent(body, arguments...);
+    if constexpr (::foundation::has_test_oracles) {
+        CRUCIBLE_FATAL_INVARIANT(FpControlWord::read().has_same_control(control));
+    }
+}
+
 }  // namespace detail
 
 // Runs the body of a job with its arguments, in the control of the thread that
@@ -565,15 +619,16 @@ template <class Body, class... Arguments>
 template <class Body, class... Arguments>
     requires FpJobBody<Body, Arguments...>
 CRUCIBLE_INLINE void run_in_fp_control(FpControlWord control, Body const& body, Arguments&... arguments) noexcept {
-    if (!FpControlWord::read().has_same_control(control)) [[unlikely]] {
-        detail::run_in_frame_of_control(control, body, arguments...);
-        return;
-    }
-    ::foundation::linear::call_lent(body, arguments...);
-    if constexpr (::foundation::has_test_oracles) {
-        CRUCIBLE_FATAL_INVARIANT(FpControlWord::read().has_same_control(control));
-    }
+    detail::run_job_in_control_(control, body, arguments...);
 }
+
+// A body that is no closure of the base binds to this overload, so the refusal gives
+// its reason (FpJobBody).
+template <class Body, class... Arguments>
+    requires(!FpJobBody<Body, Arguments...>)
+void run_in_fp_control(FpControlWord control, Body const& body, Arguments&... arguments) = delete(
+    "run_in_fp_control runs the job of a pool, and only a closure of the base is such a body: it could store a borrow of "
+    "its own local in an argument.  Run the work through a pool, or change the mode with run_in_fp_mode");
 
 // The control of the register of one thread, for the jobs that the thread
 // gives to other threads (the jobs of other threads).  The thread builds the

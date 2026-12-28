@@ -11160,6 +11160,26 @@ fixy_neg_compile_test(neg_fp_mode_result_borrows_the_body
   "no matching function for call to .run_in_fp_mode<foundation::core::kFpModeIeee>"
   "required for the satisfaction of .BorrowsNoPart<"
   "error: this function gives back a borrow of the capture kept, and that object ends with the frame")
+# No argument and no capture of a body of the door can keep a borrow of a local of the
+# body, and the result borrows no part of an argument that moves in.
+# test_moved_argument moves an object with a View into the door.
+fixy_neg_compile_test(neg_fp_mode_argument_keeps_a_view
+  "use of deleted function .void foundation::os::run_in_fp_mode\\(Body&&, Arguments&& \\.\\.\\.\\)"
+  "a body of a frame door stores no borrow outside the frame.*same holds for an argument that the door forwards")
+fixy_neg_compile_test(neg_fp_mode_body_stores_a_view
+  "use of deleted function .void foundation::os::run_in_fp_mode\\(Body&&, Arguments&& \\.\\.\\.\\)"
+  "a body of a frame door stores no borrow outside the frame: capture a View or a Ref by value")
+fixy_neg_compile_test(neg_fp_mode_result_borrows_a_moved_argument
+  "use of deleted function .void foundation::os::run_in_fp_mode\\(Body&&, Arguments&& \\.\\.\\.\\)"
+  "the result of the body can borrow a part of an argument that the caller gives as an rvalue")
+# The door run_in_fp_control runs the jobs of a pool, so it takes only a closure that the
+# base wrote (FpJobBody).  Each unit with a pool shows that the closures of the pool pass.
+fixy_neg_compile_test(neg_fp_control_body_of_a_caller
+  "use of deleted function .void foundation::os::run_in_fp_control\\(FpControlWord, const Body&, Arguments& \\.\\.\\.\\)"
+  "run_in_fp_control runs the job of a pool, and only a closure of the base is such a body")
+fixy_neg_compile_test(neg_fp_control_body_in_a_call_ref
+  "use of deleted function .void foundation::os::run_in_fp_control\\(FpControlWord, const Body&, Arguments& \\.\\.\\.\\)"
+  "run_in_fp_control runs the job of a pool, and only a closure of the base is such a body")
 
 # The Kernel context: the brand of its thread, the FP mode of its register,
 # and the empty row.  A kernel reads no clock and allocates nothing.  The

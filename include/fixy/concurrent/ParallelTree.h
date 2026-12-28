@@ -308,8 +308,10 @@ reduce_by_tree_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::View
         });
         return TreeReduceParts<T, Whole, Brand>{std::move(value), std::move(whole)};
     };
-    return ::foundation::os::run_in_fp_mode<::foundation::core::kFpModeIeee>(form, ctx, parts, elements,
-                                                                             std::move(partials), combine);
+    // The form only reads the elements and the combine, so they go in as const, and the
+    // form can keep no borrow in them.
+    return ::foundation::os::run_in_fp_mode<::foundation::core::kFpModeIeee>(
+        form, ctx, parts, std::as_const(elements), std::move(partials), std::as_const(combine));
 }
 
 inline namespace CRUCIBLE_SIMD_TARGET {

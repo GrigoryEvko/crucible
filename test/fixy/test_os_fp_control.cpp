@@ -288,12 +288,13 @@ void test_a_job_runs_in_the_control_of_its_giver() {
             result = bits_of(add(1.0F, 0x1p-24F));
             is_apart = !os::is_innermost_fp_scope(of_taker);
         };
-        os::run_in_fp_control(upward, job, sum, has_own_epoch, epoch);
+        // The door takes only a closure of the base, so the test calls the run behind it.
+        os::detail::run_job_in_control_(upward, job, sum, has_own_epoch, epoch);
         CRUCIBLE_FATAL_INVARIANT(sum == 0x3F800001u && has_own_epoch);
         CRUCIBLE_FATAL_INVARIANT(os::FpControlWord::read().mode() == core::kFpModeFlushToZero);
         CRUCIBLE_FATAL_INVARIANT(os::is_innermost_fp_scope(epoch));
 
-        os::run_in_fp_control(os::FpControlWord::read_control(), job, sum, has_own_epoch, epoch);
+        os::detail::run_job_in_control_(os::FpControlWord::read_control(), job, sum, has_own_epoch, epoch);
         CRUCIBLE_FATAL_INVARIANT(sum == 0x3F800000u && !has_own_epoch);
     });
 }
