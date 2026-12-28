@@ -4317,7 +4317,7 @@ class CrucibleNative:
             if not pins.learn(asked):
                 reasons.note("getattr")
                 return result
-            refusal = pins.refusal_of(trace, asked, asked_of_tensors, args)
+            refusal = pins.refusal_of(trace, after.active_num_ops, asked, asked_of_tensors, args)
             if refusal is not None:
                 refuse(refusal, args)
                 return result

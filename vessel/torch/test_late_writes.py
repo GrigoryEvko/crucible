@@ -262,6 +262,15 @@ class Sub(Base):
 """
 
 
+# A class with 1,000 functions, and one of them.
+MANY_FUNCTIONS = ("class Kind:\n    pass\nfor place in range(1000): setattr(Kind, f'step{place}', lambda self: 1.0)\n"
+                  "read = Kind.step3")
+# A model with many ops that reads the name of that function.
+DEEP = ("\nclass Deep(BareNet):\n    def forward(self, source):\n"
+        "        for _ in range(16): source = torch.tanh(source @ self.weight)\n"
+        "        return source * (2.0 if read.__name__ == '<lambda>' and Kind else 3.0)")
+
+
 def of_list(read: str, setup: str = "") -> Case:
     """A read of a list of the config, whose content changes in place.  No code of the forward holds its name."""
     return Case(f"config.rates, key = [2.0], 'ra' + 'tes'\n{setup}", read, "vars(config)['rates'].__setitem__(0, 5.0)")
@@ -563,6 +572,12 @@ CASES: dict[str, Case] = {
     "silent end of a memo": Case(
         "@functools.lru_cache\ndef recall(_key):\n    return config.scale\nrecall(0)\nconfig.scale = 5.0", "recall(0)",
         "recall.cache_clear()"),
+    "silent name of one of many functions": Case(
+        MANY_FUNCTIONS, "2.0 if read.__name__ == '<lambda>' and Kind else 3.0", "setattr(read, '__na' + 'me__', 'x')", has_plan=False),
+    "silent name of one of many functions beside many ops": Case(
+        MANY_FUNCTIONS + DEEP, "None", "setattr(read, '__na' + 'me__', 'x')", "Deep()"),
+    "silent name of one of too many functions": Case(
+        MANY_FUNCTIONS.replace("1000", "4200") + DEEP, "None", "setattr(read, '__na' + 'me__', 'x')", "Deep()", has_plan=False),
     "silent end of a memo with no bound": Case(
         "@functools.cache\ndef recall(_key):\n    return config.scale\nrecall(0)\nconfig.scale = 5.0", "recall(0)",
         "recall.cache_clear()"),
@@ -820,7 +835,9 @@ def judge_unread_list() -> list[str]:
     # The walk itself must stop at the bound, because it looks at the lists that nobody reads too.
     if _lists_in([1.0] * (_MOST_ITEMS + 1)) is not None or _lists_in([1.0] * _MOST_ITEMS) is None:
         problems.append("the walk takes another count of items")
-    return problems + ([] if states and states[-1][-3:] == ((), (), ()) else ["a usual plan has a probe, a name or a list"])
+    # The references of a usual plan are the content of cells alone.
+    is_usual = states and states[-1][-2:] == ((), ()) and all(type(item) is types.CellType for item in states[-1][4][1::3])
+    return problems + ([] if is_usual else ["a usual plan has a probe, a name or a list"])
 
 
 def judge_unread_memo() -> list[str]:

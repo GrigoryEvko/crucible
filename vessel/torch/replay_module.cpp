@@ -15,20 +15,20 @@
 //       whether that forward changed the state of the default generator of the
 //       CPU, and an op that can draw then gives RANDOM.
 //       pinned is the pinned Python state of the bound module that a replay
-//       skips, the tuple (dicts, globals, types, functions, cells, objects,
-//       sets, probes, names, lists).
+//       skips, the tuple (dicts, globals, types, functions, references,
+//       objects, sets, probes, lists).
 //       With the outcome DONE, the module watches each dict of the tuple
 //       dicts, each dict of the pairs (dict, frozenset of names) of the tuple
 //       globals for the names of its set, each type of the tuple types, and
 //       each function of the tuple functions.  Each replay also compares the
-//       references of cells and objects, which no watcher of CPython sees.
-//       cells is a flat tuple of a closure cell and its content for each
-//       cell, and objects is a flat tuple of an object, its class and its
+//       parts references and objects, which no watcher of CPython sees.
+//       references is a flat tuple of a bool, a holder and an object for each
+//       reference: False, a closure cell and its content, or a bool, a class
+//       or a function, and its name.  The bool tells a __qualname__ from a
+//       __name__.  objects is a flat tuple of an object, its class and its
 //       __dict__ for each object.  A replay compares the count of each set of
 //       sets too, and the value of each probe.  probes holds a pair of a
 //       function of C and the value of its call for each fact with no event.
-//       names holds a descriptor of C, a class or a function, and the name that the
-//       descriptor gives for it, and a replay compares the name by identity.
 //       lists holds pairs of a list and a tuple of its items, and a replay
 //       compares each item by identity.
 //       A prepare whose references do not hold any more gives STALE
@@ -125,16 +125,17 @@
 // type, so none is freed while a plan holds it.  A submodule removed from
 // _modules ends the plan through the write to that dict.
 //
-// The compare: CPython has no watcher for three changes: a new content of a
-// closure cell, a new __dict__ of an object and a new class of an object.
+// The compare: CPython has no watcher for four changes: a new content of a closure
+// cell, a new __dict__ of an object, a new class of an object and a new name of a
+// class or of a function.
 // Each of them is one reference in the memory of the object, so a replay reads
 // it and compares it by identity (holds_references).  The tuples hold a strong
 // reference of each expected object, so no other object can take its address
 // while the plan holds it.  A change that comes back to the first object
 // leaves the plan live, because the forward then reads the first state again.
-// Two facts have neither an event nor a reference: the cache token of abc, which
-// each register() of a class changes, and the name of a class or of a function.  A
-// plan whose forward reads one of them has a probe for it (gives_other_value).
+// One fact has neither an event nor a reference: the cache token of abc, which each
+// register() of a class changes.  A plan whose forward reads it has a probe for it
+// (gives_other_value).
 //
 // What a replay does not see: the prepare refuses a forward, or a call
 // compares a state, for each fact that this build knows.  These facts have no
@@ -475,8 +476,10 @@ enum class PinnedPart : uint8_t {
     types,
     // The watched functions.
     functions,
-    // A flat tuple of a closure cell and its content for each cell.
-    cells,
+    // A flat tuple with three items for each content of a closure cell and for each
+    // name of a class or of a function: whether it is a qualified name, the holder,
+    // and the content or the name.
+    references,
     // A flat tuple of an object, its class and its __dict__ for each object.
     objects,
     // The sets whose counts hold, such as the names of the kernels that Python
@@ -485,15 +488,12 @@ enum class PinnedPart : uint8_t {
     // Each fact that has no event and no reference to compare, as a pair of a
     // function of C and the value of its call with no argument.
     probes,
-    // Each name of a class or of a function that a forward can read: a descriptor of
-    // C, the class or the function, and the name.
-    names,
     // Each list of plain values that a forward can read, as a pair of the list and a
     // tuple of its items.
     lists,
 };
-inline constexpr std::ptrdiff_t kPinnedParts = 10;
-inline constexpr std::ptrdiff_t kCellItems = 2;
+inline constexpr std::ptrdiff_t kPinnedParts = 9;
+inline constexpr std::ptrdiff_t kReferenceItems = 3;
 inline constexpr std::ptrdiff_t kObjectItems = 3;
 
 // The place of a part in the tuple of the pinned state.
@@ -623,10 +623,11 @@ inline constexpr std::size_t kMaxArgs = 8;
 // The bytes of the text of an error of PyTorch that a RuntimeError carries.
 inline constexpr uint32_t kErrorTextBytes = 512;
 
-// A closure cell with the content that it had at the prepare.
-struct PinnedCell {
-    PyObject* cell = nullptr;
-    PyObject* content = nullptr;
+// The place of a reference in the memory of its holder (place_of_reference), with
+// the object that it named at the prepare.
+struct PinnedReference {
+    PyObject* const* place = nullptr;
+    PyObject* object = nullptr;
 };
 
 // An object with the class and the __dict__ that it had at the prepare.
@@ -652,7 +653,7 @@ struct PinnedSet {
 // libraries that this one links (cmake/HeapDoor.cmake).
 struct PinnedState {
     PyObject* tuple = nullptr;
-    std::vector<PinnedCell> cells{};
+    std::vector<PinnedReference> references{};
     std::vector<PinnedObject> objects{};
     std::vector<PinnedSet> sets{};
 };
@@ -726,6 +727,12 @@ CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::core::Immortal<std::vector<
 
 [[nodiscard]] static bool is_tuple(PyObject* item) noexcept { return PyTuple_Check(item) != 0; }
 
+[[nodiscard]] static bool is_dict(PyObject* item) noexcept { return PyDict_Check(item) != 0; }
+
+[[nodiscard]] static bool is_type(PyObject* item) noexcept { return PyType_Check(item) != 0; }
+
+[[nodiscard]] static bool is_function(PyObject* item) noexcept { return PyFunction_Check(item) != 0; }
+
 // The status or the outcome of a call that gives no tensor, as an int of Python.
 static PyObject* outcome_object(uint32_t outcome) noexcept { return PyLong_FromUnsignedLong(outcome); }
 
@@ -760,14 +767,36 @@ static void for_each_item(PyObject* tuple, Body&& body) {
     }));
 }
 
+// The objects of CPython that keep a reference with no event for its write.
+using CellPointer = PyCellObject*;
+using HeapTypePointer = PyHeapTypeObject*;
+
+// The place where a closure cell keeps its content, or where a function or a class of
+// the heap keeps its __qualname__ or its __name__, or null for another holder.  A
+// write replaces the reference there, and CPython gives no event for it.
+[[nodiscard]] static PyObject* const* place_of_reference(PyObject* holder, bool is_qualified) noexcept {
+    if (PyCell_Check(holder)) return &_Py_CAST(CellPointer, holder)->ob_ref;
+    if (is_function(holder)) {
+        PyFunctionObject const& function = *_PyFunction_CAST(holder);
+        return is_qualified ? &function.func_qualname : &function.func_name;
+    }
+    if (!is_type(holder)) return nullptr;
+    PyHeapTypeObject const& type = *_Py_CAST(HeapTypePointer, holder);
+    if ((type.ht_type.tp_flags & Py_TPFLAGS_HEAPTYPE) == 0) return nullptr;
+    return is_qualified ? &type.ht_qualname : &type.ht_name;
+}
+
 // The pinned state of the tuple of a prepare (is_pinned_state), which the
-// result borrows.  Linear in the cells and the objects.
+// result borrows.  Linear in the references and the objects.
 [[nodiscard]] static PinnedState pinned_state_of(PyObject* tuple) {
-    PinnedState pinned{.tuple = tuple, .cells = {}, .objects = {}, .sets = {}};
-    for_each_entry(count_of(part_of(tuple, PinnedPart::cells)), kCellItems, [&pinned, tuple](std::ptrdiff_t place) {
-        pinned.cells.push_back(PinnedCell{.cell = item_of(part_of(tuple, PinnedPart::cells), place),
-                                          .content = item_of(part_of(tuple, PinnedPart::cells), place + 1)});
-    });
+    PinnedState pinned{.tuple = tuple, .references = {}, .objects = {}, .sets = {}};
+    for_each_entry(
+        count_of(part_of(tuple, PinnedPart::references)), kReferenceItems, [&pinned, tuple](std::ptrdiff_t place) {
+            pinned.references.push_back(PinnedReference{
+                .place = place_of_reference(item_of(part_of(tuple, PinnedPart::references), place + 1),
+                                            item_of(part_of(tuple, PinnedPart::references), place) == Py_True),
+                .object = item_of(part_of(tuple, PinnedPart::references), place + 2)});
+        });
     for_each_entry(count_of(part_of(tuple, PinnedPart::objects)), kObjectItems, [&pinned, tuple](std::ptrdiff_t place) {
         pinned.objects.push_back(PinnedObject{.object = item_of(part_of(tuple, PinnedPart::objects), place),
                                               .cls = item_of(part_of(tuple, PinnedPart::objects), place + 1),
@@ -792,15 +821,6 @@ static void for_each_item(PyObject* tuple, Body&& body) {
                            std::ptrdiff_t place) { return rows[place] == items[place]; });
 }
 
-// True when a class or a function has another name than at the prepare.  The getter
-// of the descriptor is the one of a class or of a function of CPython.  It runs no
-// Python code, and it gives the object that the holder has.
-[[nodiscard]] CRUCIBLE_COLD static bool has_other_name(PyObject* entry) {
-    PyObject* const found = Py_TYPE(item_of(entry, 0))->tp_descr_get(item_of(entry, 0), item_of(entry, 1), nullptr);
-    Py_XDECREF(found);
-    return found != item_of(entry, 2);
-}
-
 // True when a probe gives another value than at the prepare.  A probe is a pair of a
 // function of C and the value of its call with no argument, such as the cache token
 // of abc.  The call runs no Python code, so no plan ends inside of it.  The value is
@@ -813,16 +833,17 @@ static void for_each_item(PyObject* tuple, Body&& body) {
     return !is_same;
 }
 
-// True when each closure cell of the pinned state still holds its content,
-// each object still has its class and its __dict__, each set its count, each probe
-// its value and each list its items.  The read of a __dict__ makes none, because
-// the pinned state holds the dict that the object already has.  Each replay asks
-// this, so it reads the arrays.  Linear in the cells, the objects and the sets, one
-// load and one compare for each reference and for each count, in the probes, one
+// True when each closure cell of the pinned state still holds its content and each
+// class and each function its name, each object still has its class and its
+// __dict__, each set its count, each probe its value and each list its items.  The
+// read of a __dict__ makes none, because the pinned state holds the dict that the
+// object already has.  Each replay asks this, so it reads the arrays.  Linear in the
+// references, the objects and the sets, one load and one compare for each reference
+// and for each count, in the probes, one
 // call for each, and in the items of the lists.  A usual plan has no probe and no
 // list.
 [[nodiscard]] static bool holds_references(PinnedState const& pinned) {
-    return holds_every(pinned.cells, [](PinnedCell const& held) { return PyCell_GET(held.cell) == held.content; })
+    return holds_every(pinned.references, [](PinnedReference const& held) { return *held.place == held.object; })
         && holds_every(pinned.sets, [](PinnedSet const& held) { return PySet_GET_SIZE(held.set) == held.count; })
         && holds_every(pinned.objects,
                        [](PinnedObject const& held) {
@@ -831,7 +852,6 @@ static void for_each_item(PyObject* tuple, Body&& body) {
                                && *dict == held.dict;
                        })
         && !has_item(part_of(pinned.tuple, PinnedPart::probes), gives_other_value)
-        && !has_item(part_of(pinned.tuple, PinnedPart::names), has_other_name)
         && !has_item(part_of(pinned.tuple, PinnedPart::lists), has_other_items);
 }
 
@@ -1138,9 +1158,7 @@ template <class IsItem>
 }
 
 // True when tuple is a tuple of dicts, else false with a TypeError.
-[[nodiscard]] static bool is_dict_tuple(PyObject* tuple) {
-    return is_tuple_of(tuple, [](PyObject* dict) { return PyDict_Check(dict) != 0; }, "dicts");
-}
+[[nodiscard]] static bool is_dict_tuple(PyObject* tuple) { return is_tuple_of(tuple, is_dict, "dicts"); }
 
 // Watches a dict, and gives true with a Python error when the watch fails.
 [[nodiscard]] static bool fails_to_watch(PyObject* dict) { return PyDict_Watch(state.watcher, dict) != 0; }
@@ -1150,11 +1168,10 @@ template <class IsItem>
 // reference that the result takes, or None.  The name is None for an outcome
 // that names no op, and for an op that no schema table names.
 static PyObject* prepare_result(crucible::vessel::replay::ReplayStatus const& status, PyObject* plan) {
-    PyObject* const can_draw = status.can_draw ? Py_True : Py_False;
     for (const auto& name : crucible::vessel::replay::schema_name_of(status.refused_op.schema_hash))
-        return Py_BuildValue("(IsION)", status.outcome, ::foundation::core::foreign_c_str(name.value()),
-                             status.refused_op.index, can_draw, plan);
-    return Py_BuildValue("(IOION)", status.outcome, Py_None, status.refused_op.index, can_draw, plan);
+        return Py_BuildValue("(IsIpN)", status.outcome, ::foundation::core::foreign_c_str(name.value()),
+                             status.refused_op.index, status.can_draw, plan);
+    return Py_BuildValue("(IOIpN)", status.outcome, Py_None, status.refused_op.index, status.can_draw, plan);
 }
 
 // The result of a prepare that built no plan.
@@ -1179,7 +1196,7 @@ template <std::ptrdiff_t kCount>
 // True when item is a pair of a dict and a frozenset: one entry of the
 // globals of a prepare.
 [[nodiscard]] static bool is_global_pair(PyObject* item) {
-    return is_tuple_with<2>(item) && PyDict_Check(item_of(item, 0)) && PyFrozenSet_Check(item_of(item, 1));
+    return is_tuple_with<2>(item) && is_dict(item_of(item, 0)) && PyFrozenSet_Check(item_of(item, 1));
 }
 
 // True when item is a pair of a list and a tuple: one entry of the lists of a
@@ -1215,13 +1232,14 @@ template <std::ptrdiff_t kCount>
     return false;
 }
 
-// True when the first item of each entry of the cells is a closure cell, and
-// each item of the sets is a set, whose count is not negative (PySet_Size).
-// Else false with a TypeError.  Linear in the cells and the sets.
-[[nodiscard]] static bool holds_cells_and_sets(PinnedState const& pinned) {
-    return (holds_every(pinned.cells, [](PinnedCell const& held) { return PyCell_Check(held.cell) != 0; })
+// True when the holder of each reference is a closure cell, a function or a class of
+// the heap (place_of_reference), and each item of the sets is a set, whose count is
+// not negative (PySet_Size).  Else false with a TypeError.  Linear in the references
+// and the sets.
+[[nodiscard]] static bool holds_right_types(PinnedState const& pinned) {
+    return (holds_every(pinned.references, [](PinnedReference const& held) { return held.place != nullptr; })
             && holds_every(pinned.sets, [](PinnedSet const& held) { return held.count >= 0; }))
-        || refuse_with_type_error("an item of the cells or of the sets has the wrong type");
+        || refuse_with_type_error("an item of the references or of the sets has the wrong type");
 }
 
 // True when item is the pinned state of a prepare: a tuple of the parts, each
@@ -1229,19 +1247,15 @@ template <std::ptrdiff_t kCount>
 // false with a TypeError.
 [[nodiscard]] static bool is_pinned_state(PyObject* item) {
     if (!is_tuple_with<kPinnedParts>(item))
-        return refuse_with_type_error("the pinned state of a prepare is a tuple of ten tuples");
+        return refuse_with_type_error("the pinned state of a prepare is a tuple of nine tuples");
     return is_dict_tuple(part_of(item, PinnedPart::dicts))
         && is_tuple_of(part_of(item, PinnedPart::globals), is_global_pair, "globals")
-        && is_tuple_of(
-               part_of(item, PinnedPart::types), [](PyObject* type) { return PyType_Check(type) != 0; }, "types")
-        && is_tuple_of(
-               part_of(item, PinnedPart::functions), [](PyObject* function) { return PyFunction_Check(function) != 0; },
-               "functions")
-        && is_flat_tuple(part_of(item, PinnedPart::cells), kCellItems, "cells")
+        && is_tuple_of(part_of(item, PinnedPart::types), is_type, "types")
+        && is_tuple_of(part_of(item, PinnedPart::functions), is_function, "functions")
+        && is_flat_tuple(part_of(item, PinnedPart::references), kReferenceItems, "references")
         && is_flat_tuple(part_of(item, PinnedPart::objects), kObjectItems, "objects")
         && is_flat_tuple(part_of(item, PinnedPart::sets), 1, "sets")
         && is_tuple_of(part_of(item, PinnedPart::probes), is_tuple_with<2>, "probes")
-        && is_tuple_of(part_of(item, PinnedPart::names), is_tuple_with<3>, "names")
         && is_tuple_of(part_of(item, PinnedPart::lists), is_list_pair, "lists");
 }
 
@@ -1270,7 +1284,7 @@ static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t
     CRUCIBLE_LET_ELSE(handle, handle_of(args[0]), nullptr);
     if (!is_pinned_state(args[1])) return nullptr;
     PinnedState pinned = pinned_state_of(args[1]);
-    if (!holds_cells_and_sets(pinned)) return nullptr;
+    if (!holds_right_types(pinned)) return nullptr;
     std::vector<at::Tensor> bound;
     std::vector<at::Tensor> call;
     if (!read_tensors(args[2], bound) || !read_tensors(args[3], bound) || !read_tensors(args[4], call)) return nullptr;

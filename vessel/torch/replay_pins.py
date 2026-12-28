@@ -301,6 +301,10 @@ _FIELD_PARTS = frozenset({"default", "default_factory", "metadata", "type", "ini
 # The most items of all lists that a replay compares, and the most results of a memo.  Each walk looks at the class of each
 # item, also in the lists that no forward reads, and a compare of so many items takes 0.1 us of a call.
 _MOST_ITEMS = 256
+# The most names of classes and of functions that a replay compares, for each op of its region and in all.  One name takes
+# 1.4 ns up to some thousand names, and more when they leave the cache of the CPU.  The replay of one small layer saves
+# 2,000 ns, and its record holds 15 ops.  An op of a recurrent layer saves less, so the count has an end.
+_NAMES_PER_OP, _MOST_NAMES = 48, 4096
 # The containers whose content a program can change.
 _CONTAINERS = (dict, list, set, bytearray, collections.deque)
 # The functions that give the identity of an object.  hash() of a tensor runs the
@@ -2439,12 +2443,13 @@ class ReplayPins:
         self.held_lists: tuple[HeldList, ...] = tuple(walk.lists.values())
         self.lists: tuple[tuple[list[Any], tuple[Any, ...]], ...] = ()
         # The cache token of abc before the forward, each fact that a replay asks
-        # again, the names that the traced forward read with no name in its code, and
-        # each name of a class or of a function that it can read (hold_library_names).
+        # again (hold_library_names), the names that the traced forward read with no
+        # name in its code, and each name of a class or of a function that it can read
+        # (_hold_names).
         self.token = abc.get_cache_token()
         self.probes: tuple[tuple[Any, Any], ...] = ()
         self.read_names: frozenset[str] = frozenset()
-        self.names_of: tuple[tuple[Any, Any, Any], ...] = ()
+        self.names_of: tuple[Any, ...] = ()
         # Each walked function: a change of its code, its defaults or its
         # keyword defaults makes the plan stale through the function watch.
         self.functions: tuple[Any, ...] = tuple(walk.functions.values())
@@ -2493,20 +2498,20 @@ class ReplayPins:
 
     def pinned_state(self) -> tuple[tuple[Any, ...], ...]:
         """The state for the replay module, in the order of its PinnedPart: the watched dicts, globals, types and
-        functions, then each closure cell and its content in turn, each object, its class and its __dict__ in turn, the
-        sets whose counts must hold, the pairs of a probe and its value, the entries of a descriptor, a holder and its
-        name, and the pairs of a list and its items.
+        functions, then False, a closure cell and its content in turn, with the names (_hold_names) after them, each
+        object, its class and its __dict__ in turn, the sets whose counts must hold, the pairs of a probe and its value,
+        and the pairs of a list and its items.
 
         The sets are the names of the kernels that Python registered with the
         dispatcher, and the libraries that registered theirs in C++.  A replay
         calls each op at the key of the CPU, so it would run no new kernel at a
         key above it.  Linear in the cells and the objects.
         """
-        cells = tuple(item for _, cell, content in self.cells for item in (cell, content))
+        cells = tuple(item for _, cell, content in self.cells for item in (False, cell, content))
         objects = tuple(item for pin in self.objects for item in (pin.holder, pin.cls, pin.namespace))
         attributes = tuple((owner, self.known | self.asked_attributes) for owner in self.attribute_dicts)
-        return (self.dicts + self.memos, self.globals + attributes, self.types, self.functions, cells, objects,
-                (torch.library._impls, torch.ops.loaded_libraries), self.probes, self.names_of, self.lists)
+        return (self.dicts + self.memos, self.globals + attributes, self.types, self.functions, cells + self.names_of, objects,
+                (torch.library._impls, torch.ops.loaded_libraries), self.probes, self.lists)
 
     def holds_any(self, arguments: Iterable[Any]) -> bool:
         """True when an argument of a call is an object of the pins, such as a buffer of the module.
@@ -2553,9 +2558,9 @@ class ReplayPins:
             _NAMESPACE_READ in reads_of(code) and is_library_code(code) and not _is_vessel_file(code.co_filename)
             for code in trace.namespaces)
 
-    def _held_names(self, trace: ForwardTrace) -> tuple[tuple[Any, Any, Any], ...]:
-        """Each name of a class or of a function that the forward can read: the descriptor of C, the holder, and the
-        name.  No event tells a write of one.
+    def _hold_names(self, trace: ForwardTrace, most: int, ran: list[types.CodeType]) -> Refusal | None:
+        """Take each name of a class or of a function that the forward can read into the state of the plan, or tell that
+        they are too many: whether it is the __qualname__, the holder, and the name.  No event tells a write of one.
 
         The names of functions count only when some code can read them, which
         type(x).__name__ cannot.  Linear in the classes and the functions of the walk.
@@ -2567,8 +2572,15 @@ class ReplayPins:
         # A getter and a name that the forward computes do not tell which object they ask.
         is_told = all(map(_names_only_classes, readers)) and self.read_names.isdisjoint(_OWN_NAMES)
         functions = () if is_told else [value for value in self.functions if not is_library_code(value.__code__)]
-        return tuple((vars(kind)[field], holder, vars(kind)[field].__get__(holder)) for field in fields
-                     for kind, holders in ((type, self.types), (types.FunctionType, functions)) for holder in holders)
+        count = len(fields) * (len(self.types) + len(functions))
+        if count > most:
+            return Refusal(f"the forward reads {fields[0]}, which can be the name of {count} classes and functions, and each "
+                           f"replay would compare them, which is too much for the ops of the forward, so ask "
+                           f"type(x).{fields[0]} or keep the name in an attribute", place_of_name(ran, fields[0]))
+        self.names_of = tuple(
+            part for field in fields for kind, holders in ((type, self.types), (types.FunctionType, functions))
+            for holder in holders for part in (field == "__qualname__", holder, vars(kind)[field].__get__(holder)))
+        return None
 
     def hold_library_names(self, trace: ForwardTrace) -> None:
         """Watch each name that the code of the trace reads in a module or a class of a library, and torch.Tensor.
@@ -2595,7 +2607,6 @@ class ReplayPins:
         self.asked_attributes = frozenset(trace.attribute_names)
         if any(not _ABC_CHECKS.isdisjoint(code.co_names) for code in trace.namespaces):
             self.probes = ((abc.get_cache_token, self.token),)
-        self.names_of = self._held_names(trace)
         # With no reader of names, or with a function that code of C calls with no event, the trace does not tell which
         # tensor the forward asked, so each one counts.  A held tensor with no place, such as a sparse one, then gives
         # no replay, also when the forward never asks it: no compare could tell a change of the answer.
@@ -2688,15 +2699,16 @@ class ReplayPins:
                 return Refusal(f"the forward {_text_of_name(name)}", place_of_name(ran, name))
         return None
 
-    def refusal_of(self, trace: ForwardTrace, asked: frozenset[str] = frozenset(),
+    def refusal_of(self, trace: ForwardTrace, op_count: int, asked: frozenset[str] = frozenset(),
                    asked_of_tensors: frozenset[str] = frozenset(), args: tuple[Any, ...] = ()) -> Refusal | None:
         """What the traced forward did that a replay cannot keep, or None when the pins hold each value that it read.
         A trace that missed a name (missed_names) tells no more than that it found nothing.
 
-        asked holds the names that a recorder kept, each of them in known, and
-        asked_of_tensors the names that it kept of tensors.  args are the
-        arguments of the forward.  Linear in the instructions of the code that
-        ran, in the values with no watcher, in the bindings and in the tensors.
+        op_count is the count of the ops of the region, which bounds the names that a
+        replay compares.  asked holds the names that a recorder kept, each of them in
+        known, and asked_of_tensors the names that it kept of tensors.  args are the
+        arguments of the forward.  Linear in the instructions of the code that ran, in
+        the values with no watcher, in the bindings and in the tensors.
         """
         if not trace.is_active:
             return Refusal("the forward ran with no trace, because other tools hold each free tool id of "
@@ -2782,7 +2794,7 @@ class ReplayPins:
         if self.held_memos and "cache_info" in own | asked:
             return Refusal("the forward reads the counts of a memo, which a replay does not change",
                            place_of_name(ran, "cache_info"))
-        return self._hold_items(readers)
+        return self._hold_items(readers) or self._hold_names(trace, min(op_count * _NAMES_PER_OP, _MOST_NAMES), ran)
 
     def _hold_items(self, readers: set[Read | types.CodeType]) -> Refusal | None:
         """Take the lists that some reads reach and the memos that the forward called into the state of the plan, or tell
