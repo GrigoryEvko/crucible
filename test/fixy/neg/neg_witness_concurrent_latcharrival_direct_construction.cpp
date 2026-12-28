@@ -1,10 +1,10 @@
 // Written by `loop derive witness-fixtures --write` from the witness row of
-// fixy::concurrent::CountLatch<fixy::concurrent::Spin, 4, forge::brand>::Arrival in utils/rule-table.txt.  Edit the row, not this file.
+// fixy::concurrent::LatchArrival<fixy::concurrent::CountLatch<fixy::concurrent::Spin, 4, forge::brand>> in utils/rule-table.txt.  Edit the row, not this file.
 // clang-format off: the writer owns this layout, and --check compares it byte for byte.
 //
-// fixy::concurrent::CountLatch<fixy::concurrent::Spin, 4, forge::brand>::Arrival attests to a fact that it cannot see.  The expression below is
+// fixy::concurrent::LatchArrival<fixy::concurrent::CountLatch<fixy::concurrent::Spin, 4, forge::brand>> attests to a fact that it cannot see.  The expression below is
 // the raw data that a forger gives its constructor, and the fixture keeps the door
-// shut: the compiler must refuse the construction with "is private within this context".
+// shut: the compiler must refuse the construction with "no matching function for call".
 //
 // The second diagnostic is the constructor as the compiler writes it, with
 // parentheses.  The source spells it with braces, so the text of the fixture
@@ -28,6 +28,6 @@ struct brand {};
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::concurrent::CountLatch<fixy::concurrent::Spin, 4, forge::brand>::Arrival{forge::lvalue<fixy::concurrent::CountLatch<fixy::concurrent::Spin, 4, forge::brand>>(), fixy::concurrent::BarrierSlot{std::uint32_t{0}}};
+    [[maybe_unused]] auto forged = fixy::concurrent::LatchArrival<fixy::concurrent::CountLatch<fixy::concurrent::Spin, 4, forge::brand>>{forge::lvalue<fixy::concurrent::CountLatch<fixy::concurrent::Spin, 4, forge::brand>>(), fixy::concurrent::BarrierSlot{std::uint32_t{0}}};
     return 0;
 }

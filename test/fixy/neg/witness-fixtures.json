@@ -442,11 +442,6 @@
       "constructor": "(?<!~)\\bConsumerHandle\\("
     },
     {
-      "name": "neg_witness_concurrent_countlatch_arrival_direct_construction",
-      "reason": "is private within this context",
-      "constructor": "(?<!~)\\bArrival\\("
-    },
-    {
       "name": "neg_witness_concurrent_countlatch_direct_construction",
       "reason": "no matching function for call",
       "constructor": "(?<!~)\\bCountLatch\\("
@@ -525,6 +520,11 @@
       "name": "neg_witness_concurrent_laneschannelparts_direct_construction",
       "reason": "no matching function for call",
       "constructor": "(?<!~)\\bLanesChannelParts\\("
+    },
+    {
+      "name": "neg_witness_concurrent_latcharrival_direct_construction",
+      "reason": "no matching function for call",
+      "constructor": "(?<!~)\\bLatchArrival\\("
     },
     {
       "name": "neg_witness_concurrent_mergering_consumerproof_direct_construction",
@@ -3412,7 +3412,7 @@
       "header": "fixy/concurrent/CountLatch.h"
     },
     {
-      "type": "fixy::concurrent::CountLatch<fixy::concurrent::Spin, 4, forge::brand>::Arrival",
+      "type": "fixy::concurrent::LatchArrival<fixy::concurrent::CountLatch<fixy::concurrent::Spin, 4, forge::brand>>",
       "header": "fixy/concurrent/CountLatch.h"
     },
     {

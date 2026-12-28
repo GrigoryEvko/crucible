@@ -107,6 +107,41 @@ inline constexpr std::uint32_t parked_bit = std::uint32_t{1} << 31;
 
 }  // namespace detail::count_latch
 
+// The right of one slot to arrive at a latch of the class Latch (the scope of a
+// latch).  Only the latch makes the binding key of the constructor, so an arrival is
+// a proof of its latch (foundation/Transfer.h).  The class names its latch as its
+// argument, and the latch names the brand of the scope.  So a closure can hold an
+// arrival, as it can hold a seat of a barrier.
+template <class Latch>
+class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
+                   [[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]]
+    LatchArrival final {
+    ::foundation::ChannelBinding<Latch> latch_;
+    BarrierSlot slot_{std::uint32_t{0}};
+
+public:
+    [[nodiscard]] constexpr LatchArrival(Latch& latch, ::foundation::BindingKey<Latch> key, BarrierSlot slot) noexcept
+        : latch_{latch, key}, slot_{slot} {}
+    LatchArrival(LatchArrival const&) = delete("an arrival is the one right of its slot to arrive");
+    LatchArrival& operator=(LatchArrival const&) = delete("an arrival is the one right of its slot to arrive");
+    [[nodiscard]] constexpr LatchArrival(LatchArrival&&) noexcept = default;
+    LatchArrival& operator=(LatchArrival&&) = delete("an arrival binds one latch for its life");
+    ~LatchArrival() = default;
+
+    [[nodiscard]] constexpr BarrierSlot slot() const noexcept { return slot_; }
+
+    // Arrives at the latch, and opens it when it is the last arrival (the
+    // shards).  The arrival ends here, and the proof says so.  Complexity: that of
+    // take_arrival of the latch.
+    template <class Ctx>
+        requires CtxFitsBarrier<Ctx, typename Latch::policy_type>
+    auto arrive(Ctx const& ctx) && noexcept -> ::foundation::EndProof<LatchArrival> {
+        latch_->take_arrival(::foundation::algebra::grade_key<LatchArrival>{}, ctx, slot_);
+        latch_.unbind();
+        return {};
+    }
+};
+
 template <class Policy, std::size_t MaxArrivals, ::foundation::brand::IsBrand Brand>
     requires WaitPolicy<Policy> && (MaxArrivals > 0) && (MaxArrivals <= 4096)
 class[[= ::foundation::transfer::synchronized{}]] CountLatch
@@ -116,41 +151,9 @@ public:
     using brand_type = Brand;
     static constexpr std::size_t max_arrivals = MaxArrivals;
 
-    // The right of one slot to arrive (the scope of a latch).  Only the latch
-    // builds an arrival, so an arrival is a proof of its latch
-    // (foundation/Transfer.h).
-    class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]][
-        [= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]] Arrival final {
-        ::foundation::ChannelBinding<CountLatch> latch_;
-        BarrierSlot slot_{std::uint32_t{0}};
-
-        constexpr Arrival(CountLatch& latch, BarrierSlot slot) noexcept
-            : latch_{latch, ::foundation::BindingKey<CountLatch>{}}, slot_{slot} {}
-        friend class CountLatch;
-
-    public:
-        Arrival(Arrival const&) = delete("an arrival is the one right of its slot to arrive");
-        Arrival& operator=(Arrival const&) = delete("an arrival is the one right of its slot to arrive");
-        [[nodiscard]] constexpr Arrival(Arrival&&) noexcept = default;
-        Arrival& operator=(Arrival&&) = delete("an arrival binds one latch for its life");
-        ~Arrival() = default;
-
-        [[nodiscard]] constexpr BarrierSlot slot() const noexcept { return slot_; }
-
-        // Arrives at the latch, and opens it when it is the last arrival (the
-        // shards).  The arrival ends here, and the proof says so.  Complexity:
-        // one step of the count of the group, and one of the count of the groups
-        // for the last arrival of a group.
-        template <class Ctx>
-            requires CtxFitsBarrier<Ctx, Policy>
-        auto arrive(Ctx const& ctx) && noexcept -> ::foundation::EndProof<Arrival> {
-            latch_->arrive_(ctx, slot_);
-            latch_.unbind();
-            return {};
-        }
-    };
-
-    // The arrivals of the slots of a latch, in the order of the slots.
+    // The right of one slot, and the arrivals of the slots of a latch in the order
+    // of the slots.
+    using Arrival = LatchArrival<CountLatch>;
     using Rights = ::foundation::core::FixedList<Arrival, MaxArrivals>;
 
     // The count of the arrivals and of the groups of the shape.
@@ -193,26 +196,21 @@ public:
     [[nodiscard]] Rights rights_of_each_slot(detail::slot_scope::ScopeKey const& /*key*/) noexcept {
         Rights arrivals{};
         for (std::uint32_t slot = 0; slot < shape_.slots(); ++slot) {
-            static_cast<void>(
-                arrivals.append(Arrival{*this, BarrierSlot{slot}}).expect("a latch has at most MaxArrivals slots"));
+            static_cast<void>(arrivals.append(Arrival{*this, ::foundation::BindingKey<CountLatch>{}, BarrierSlot{slot}})
+                                  .expect("a latch has at most MaxArrivals slots"));
         }
         return arrivals;
     }
 
-private:
-    // True when the word of the groups counts none, with or without a waiter
-    // that sleeps.
-    [[nodiscard]] static constexpr bool is_zero_(std::uint32_t word) noexcept {
-        return (word & ~detail::count_latch::parked_bit) == 0;
-    }
-
     // The step of the count of the group of the slot, and of the count of the
-    // groups for the last arrival of a group (the shards).  A step past zero
-    // cannot occur: each slot has one arrival, and each arrival steps one time.
-    // After the step that opens the latch, the arrival reads no member (the last
-    // touch), so it takes the address of the word before that step.
+    // groups for the last arrival of a group (the shards).  Only an arrival calls
+    // it.  A step past zero cannot occur: each slot has one arrival, and each
+    // arrival steps one time.  After the step that opens the latch, the arrival
+    // reads no member (the last touch), so it takes the address of the word before
+    // that step.  Complexity: one step, or two for the last arrival of a group.
     template <class Ctx>
-    void arrive_(Ctx const& ctx, BarrierSlot slot) noexcept {
+    void take_arrival(::foundation::algebra::grade_key<Arrival> const& /*key*/, Ctx const& ctx,
+                      BarrierSlot slot) noexcept {
         std::uint32_t const group = shape_.group_of(slot.raw());
         std::uint32_t const before = groups_[group].remaining.fetch_sub_acq_rel(1);
         CRUCIBLE_FATAL_INVARIANT(before != 0);
@@ -227,6 +225,13 @@ private:
             static_cast<void>(ctx);
             static_cast<void>(address);
         }
+    }
+
+private:
+    // True when the word of the groups counts none, with or without a waiter
+    // that sleeps.
+    [[nodiscard]] static constexpr bool is_zero_(std::uint32_t word) noexcept {
+        return (word & ~detail::count_latch::parked_bit) == 0;
     }
 
     // Wakes each waiter that sleeps on the word at the address.  It is static, so

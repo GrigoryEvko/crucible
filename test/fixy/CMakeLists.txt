@@ -7279,10 +7279,10 @@ fixy_neg_compile_test(neg_phaser_claim_seat_of_a_temporary
 # Option, in a discarded temporary or in an expression would leave the other side in a wait
 # that never ends.
 fixy_neg_compile_test(neg_count_latch_arrival_ends_in_its_option
-  "a linear sum can end with a payload that no consumer took: .*forgotten .foundation::core::Option<fixy::concurrent::CountLatch<fixy::concurrent::Spin, 2, .*>::Arrival>"
+  "a linear sum can end with a payload that no consumer took: .*forgotten .foundation::core::Option<fixy::concurrent::LatchArrival<fixy::concurrent::CountLatch<fixy::concurrent::Spin, 2, .*>"
   "neg_count_latch_arrival_ends_in_its_option\\.cpp:[0-9]+:[0-9]+: error")
 fixy_neg_compile_test(neg_count_latch_arrival_discarded
-  "the code discards a temporary linear sum, so its payload can drop: .*temporary .foundation::core::Option<fixy::concurrent::CountLatch<fixy::concurrent::Spin, 2, .*>::Arrival>"
+  "the code discards a temporary linear sum, so its payload can drop: .*temporary .foundation::core::Option<fixy::concurrent::LatchArrival<fixy::concurrent::CountLatch<fixy::concurrent::Spin, 2, .*>"
   "neg_count_latch_arrival_discarded\\.cpp:[0-9]+:[0-9]+: error")
 # The three scope mints of fixy/concurrent/SlotScope.h: a body leaves no value of the scope and
 # stores no borrow, and the context of a latch can wait.
@@ -7291,9 +7291,7 @@ fixy_neg_compile_test(neg_mint_count_latch_body_stores_the_latch
   "no capture of it can store a borrow outside the call")
 fixy_neg_compile_test(neg_mint_count_latch_result_holds_the_arrivals
   "use of deleted function .void fixy::concurrent::mint_count_latch\\("
-  "Its result holds no right and no borrow, because the object ends with the call"
-  "static assertion failed: brand: a member of this named class holds a scope brand"
-  "static assertion failed: fixy::concurrent::CountLatch<fixy::concurrent::Spin, 2, .*>::Arrival::latch_")
+  "Its result holds no right and no borrow, because the object ends with the call")
 fixy_neg_compile_test(neg_mint_count_latch_ctx_cannot_park
   "no matching function for call to .mint_count_latch<fixy::concurrent::SpinThenPark<0>, 2>"
   "constraints not satisfied")

@@ -454,6 +454,24 @@ void run_two_sides(WorkerCtx const& ctx, Body body, Continuation continuation) n
                [](auto /*refusal*/) noexcept { ::fixy::fatal("the door starts the one thread"); });
 }
 
+// A thread owns one arrival of a latch, and the calling thread owns the other one.
+void arrive_from_two_closures() noexcept {
+    WorkerCtx const ctx{eff::testing::bg()};
+    static_cast<void>(
+        c::mint_count_latch<c::Spin, 2>(ctx, sizes_of(2U).view(), [&ctx](auto& latch, auto arrivals) noexcept {
+            auto beside =
+                [arrival = arrivals.take_last().expect("slot 1 has an arrival")](auto const& own_ctx) mutable noexcept {
+                    static_cast<void>(std::move(arrival).arrive(own_ctx));
+                };
+            auto calling = [&ctx, arrival = arrivals.take_last().expect("slot 0 has an arrival")]() mutable noexcept {
+                static_cast<void>(std::move(arrival).arrive(ctx));
+            };
+            run_two_sides(ctx, std::move(beside), std::move(calling));
+            CRUCIBLE_TEST_ASSERT(kTest, latch.is_open());
+            std::move(arrivals).expect_empty("the latch has two slots");
+        }));
+}
+
 // A thread owns one seat of a barrier, and the calling thread owns the other one.
 // Each adds one to the count before the last episode and reads two after it.
 template <Form Kind>
@@ -530,6 +548,7 @@ int main() {
         CRUCIBLE_TEST_ASSERT(kTest, !run_latch<ParkAtOnce>(many_groups, Plant::none, seed));
     }
 
+    arrive_from_two_closures();
     end_two_seats_from_two_closures<Form::tree>();
     end_two_seats_from_two_closures<Form::central>();
 

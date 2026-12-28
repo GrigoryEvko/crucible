@@ -2897,6 +2897,8 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::BarrierSeat,
      "the right of one participant to arrive at a barrier, which its thread holds, never a value in a kernel "
      "signature"},
+    {^^::fixy::concurrent::LatchArrival,
+     "the right of one slot to arrive at a latch, which its thread holds, never a value in a kernel signature"},
     {^^::fixy::concurrent::CountLatch,
      "a latch of a join: an owner that its arrivals and its waiter hold in place, never a value in a kernel "
      "signature"},
